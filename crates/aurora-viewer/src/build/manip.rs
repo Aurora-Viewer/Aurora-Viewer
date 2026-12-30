@@ -5,9 +5,13 @@
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llui.cpp,
-//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
+//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llworld.cpp, newview/llworld.h, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, pivot point controls), Kitty
+//     Barnett (RLVa:KB, duplicate check) and Armin Weatherwax (AW, OpenSim
+//     limits)
 //   [Alchemy] newview/llselectmgr.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -783,26 +787,27 @@ impl Manip {
             EditMode::Stretch | EditMode::Face | EditMode::Align => self.draw_scale(p, s, &f, drag),
         }
         // position / rotation / size readout (LLManip::renderXYZ)
+        // what we wear reads relative to its attachment point, body or HUD,
+        // as the Object tab does (getPositionEdit / getRotationEdit)
+        let primary = sel.first().and_then(|k| world.objects.index_of(k));
+        let worn = primary.and_then(|i| super::worn_edit_values(world, i));
         let values = match mode {
-            EditMode::Move => {
-                let off = sel.first().and_then(|k| world.region_offset(k.region)).unwrap_or(Vec3::ZERO);
-                if cam.hud.is_some() {
-                    sel.first()
-                        .and_then(|k| world.objects.index_of(k))
-                        .and_then(|i| world.objects.get(i))
-                        .map_or(Vec3::ZERO, |o| o.position)
-                        .to_array()
-                } else {
+            EditMode::Move => match worn {
+                // LLManipTranslate::renderText: an attachment shows the
+                // first object's getPositionEdit, not the pivot
+                Some((position, _)) => position.to_array(),
+                None => {
+                    let off = sel.first().and_then(|k| world.region_offset(k.region)).unwrap_or(Vec3::ZERO);
                     (f.pivot - off).to_array()
                 }
-            }
+            },
             EditMode::Rotate => {
-                let r = sel
-                    .first()
-                    .and_then(|k| world.objects.index_of(k))
-                    .and_then(|i| Scene::object_transform(world, i, now, 0))
-                    .map(|(_, r, _)| r);
-                // LLManipRotate::render: LLQuaternion::getEulerAngles (#4890)
+                let r = match worn {
+                    Some((_, rotation)) => Some(rotation),
+                    None => primary.and_then(|i| Scene::object_transform(world, i, now, 0)).map(|(_, r, _)| r),
+                };
+                // LLManipRotate::render: getRotationEdit, then
+                // LLQuaternion::getEulerAngles (#4890)
                 super::geom::euler_degrees_readout(r.unwrap_or(Quat::IDENTITY))
             }
             EditMode::Stretch | EditMode::Face | EditMode::Align => (f.bounds.half * 2.0).to_array(),
@@ -1666,22 +1671,31 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             o.angular_velocity = Vec3::ZERO;
             o.render.needs_records = true;
         }
+        // (the photo mode's frozen world shows the drag; one that only
+        // pressed the handle leaves the object held)
+        if (wp, wr, sc) != (m.pos, m.rot, m.scale) {
+            world.objects.show_local_edit(m.idx);
+        }
         if !m.root {
             continue;
         }
         if d.linked {
             // root moved alone: its other prims stay where they are
             for c in &m.children {
+                let position = wr.inverse() * (c.world_pos - wp) / m.visual_scale;
+                let rotation = (wr.inverse() * c.world_rot).normalize();
                 if let Some(o) = world.objects.get_mut(c.idx) {
-                    o.position = wr.inverse() * (c.world_pos - wp) / m.visual_scale;
-                    o.rotation = (wr.inverse() * c.world_rot).normalize();
+                    o.position = position;
+                    o.rotation = rotation;
                     o.render.needs_records = true;
                 }
+                world.objects.hold_at(c.idx, position, Some(rotation));
             }
         } else if (sc - m.scale).length_squared() > 1e-10 {
             // whole linkset stretched (uniformly, corners only)
             let f = sc / m.scale.max(Vec3::splat(1e-6));
             for c in &m.children {
+                world.objects.hold_at(c.idx, c.local_pos * f, None);
                 if let Some(o) = world.objects.get_mut(c.idx) {
                     o.position = c.local_pos * f;
                     o.scale = d.limits.clamp3(c.scale * f);
@@ -1958,14 +1972,10 @@ fn drag_update(
     }
 }
 
-/// Highest place an object may be dragged to (LLWorld::getRegionMaxHeight,
-/// MAX_OBJECT_Z).
-const MAX_OBJECT_Z: f32 = 4096.0;
-
 /// The bounds of a world move, from LLManipTranslate::handleHover
 /// (indra/newview/llmaniptranslate.cpp, originally LGPL 2.1): an object's
 /// centre goes no deeper than half its diagonal under the ground
-/// (LLWorld::getMinAllowedZ), no higher than [`MAX_OBJECT_Z`], and a root is
+/// (LLWorld::getMinAllowedZ), no higher than `World::max_object_height`, and a root is
 /// kept in the regions we see (LLWorld::clipToVisibleRegions), so a drag past
 /// the last region stops at its edge instead of sending the object off-world
 /// (#4877). The clip starts from where the object is drawn now, as the Legacy
@@ -1981,7 +1991,7 @@ fn clamp_world_moves(world: &World, movers: &[Mover], mut targets: Vec<(Vec3, Qu
         if let Some(ground) = world.ground_height(to) {
             to.z = to.z.max(ground - 0.5 * m.scale.length());
         }
-        to.z = to.z.min(MAX_OBJECT_Z);
+        to.z = to.z.min(world.max_object_height());
         if m.root && m.parent.is_none() {
             let from = world.objects.get(m.idx).map_or(m.pos, |o| m.region_off + o.position);
             to = world.clip_to_visible_regions(from, to);
@@ -3137,7 +3147,7 @@ mod tests {
 
     #[test]
     fn world_moves_stop_at_the_visible_regions_edge_and_the_height_limits() {
-        let world = hud_world();
+        let mut world = hud_world();
         let now = Instant::now();
         let movers = world
             .objects
@@ -3150,21 +3160,26 @@ mod tests {
             .find_map(|(_, o)| Some(save_movers(&world, &[o.key], false, EditMode::Move, now)).filter(|m| !m.is_empty()))
             .expect("a movable demo object");
         let m = &movers[0];
-        let at = |to: Vec3| clamp_world_moves(&world, &movers, vec![(to, m.rot, m.scale)])[0].0;
+        let clamped = |world: &World, to: Vec3| clamp_world_moves(world, &movers, vec![(to, m.rot, m.scale)])[0].0;
+        let at = |to: Vec3| clamped(&world, to);
         let size = world.objects.get(m.idx).and_then(|o| world.region_offset(o.key.region)).unwrap();
         let region = world.regions.values().next().unwrap();
         let edge = size.x + region.heightmap.size_x as f32;
         // Past the last region: held at its edge, like clipToVisibleRegions.
         let held = at(Vec3::new(edge + 40.0, m.pos.y, m.pos.z));
         assert!(held.x < edge && held.x > m.pos.x, "{held}");
-        // Too high: MAX_OBJECT_Z; underground: half the diagonal below the ground.
-        assert_eq!(at(Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, MAX_OBJECT_Z);
+        // Too high: Second Life's limit; underground: half the diagonal below the ground.
+        assert_eq!(at(Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, 4096.0);
         let ground = world.ground_height(m.pos).unwrap();
         let deep = at(Vec3::new(m.pos.x, m.pos.y, ground - 100.0));
         assert!((deep.z - (ground - 0.5 * m.scale.length())).abs() < 1e-4, "{deep}");
         // Inside the region, the move is left as it is.
         let inside = m.pos + Vec3::new(0.5, 0.5, 1.0);
         assert!(at(inside).abs_diff_eq(inside, 1e-5));
+        // An OpenSim grid: up to 10,000 m (#6079).
+        world.home_grid = Some("example.invalid:8002".into());
+        assert_eq!(clamped(&world, Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, 9000.0);
+        assert_eq!(clamped(&world, Vec3::new(m.pos.x, m.pos.y, 12_000.0)).z, 10_000.0);
     }
 
     fn hud_world() -> World {
@@ -3379,6 +3394,133 @@ mod tests {
         assert!(matches!(out.last(), Some(BuildCmd::Transform { updates, .. })
             if updates[0].scale.unwrap().abs_diff_eq(expected.1, 1e-5)
                 && updates[0].position.unwrap().abs_diff_eq(expected.0, 1e-5)));
+    }
+
+    /// The photo mode's frozen world: an object it holds follows the first
+    /// drag, before anything is sent; one only pressed stays held.
+    #[test]
+    fn a_held_object_follows_its_first_drag() {
+        let mut world = hud_world();
+        let mut update = crate::demo::hud::object(31, false);
+        update.parent_id = 0;
+        update.state = 0;
+        update.position = Vec3::new(128.0, 128.0, 32.0);
+        update.rotation = Quat::IDENTITY;
+        update.scale = Vec3::ONE;
+        let handle = world.main_region.unwrap();
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![update.clone()],
+        });
+        let idx = world.objects.index_of_uuid(&update.full_id).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let now = Instant::now();
+        let center = update.position;
+        world.objects.hold_poses(now, [(key, (center, Quat::IDENTITY))]);
+        let settings = BuildSettings {
+            snap: false,
+            ..Default::default()
+        };
+        let seen = |world: &World| Scene::object_transform(world, idx, now, 0).unwrap().0;
+        let start_at = seen(&world);
+        let eye = start_at + Vec3::new(4.0, -6.0, 3.0);
+        let mut camera = crate::camera::Camera::default();
+        camera.position = eye;
+        camera.target = start_at;
+        camera.fov_y = 60f32.to_radians();
+        let vp = camera.proj(1280.0 / 720.0) * camera.view();
+        let cam = Cam::new(eye, start_at, vp, camera.fov_y, 1280.0, 720.0, 1.0);
+        let start = cam.project_px(start_at + Vec3::X * cam.meters_for_pixels(start_at, 45.0)).unwrap();
+        let mut manip = Manip::default();
+        assert!(manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, start, now));
+        let mut out = Vec::new();
+        for (dx, held) in [(0.0, true), (60.0, false)] {
+            manip.update(
+                &mut world,
+                &settings,
+                &cam,
+                &[key],
+                false,
+                EditMode::Move,
+                (start.0 + dx, start.1),
+                false,
+                Mods::default(),
+                now,
+                &mut out,
+                None,
+            );
+            assert!(out.is_empty(), "nothing sent before the button is let go");
+            let o = world.objects.get(idx).unwrap();
+            assert_eq!(world.objects.held_pose(o).is_some(), held, "{dx} pixels");
+        }
+        assert!((seen(&world) - start_at).length() > 0.05, "it moves on screen");
+    }
+
+    /// "Edit linked parts" in a frozen world: the root moved alone leaves a
+    /// turning part where it is, and still.
+    #[test]
+    fn a_root_dragged_alone_leaves_its_held_parts_still() {
+        let mut world = hud_world();
+        let mut root = crate::demo::hud::object(31, false);
+        root.parent_id = 0;
+        root.state = 0;
+        root.position = Vec3::new(128.0, 128.0, 32.0);
+        root.rotation = Quat::IDENTITY;
+        root.scale = Vec3::ONE;
+        let mut part = root.clone();
+        part.local_id = root.local_id + 5000;
+        part.full_id = uuid::Uuid::from_u128(0x5000);
+        part.parent_id = root.local_id;
+        part.position = Vec3::Y;
+        part.angular_velocity = Vec3::Z;
+        let handle = world.main_region.unwrap();
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![root.clone(), part.clone()],
+        });
+        let idx = world.objects.index_of_uuid(&root.full_id).unwrap();
+        let part = world.objects.index_of_uuid(&part.full_id).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let now = Instant::now();
+        world.objects.hold_poses(now, []);
+        assert!(world.objects.held_pose(world.objects.get(part).unwrap()).is_some());
+        let settings = BuildSettings {
+            snap: false,
+            ..Default::default()
+        };
+        let seen = |world: &World, idx: usize| Scene::object_transform(world, idx, now, 0).unwrap();
+        let (at, before) = (seen(&world, idx).0, seen(&world, part));
+        let eye = at + Vec3::new(4.0, -6.0, 3.0);
+        let mut camera = crate::camera::Camera::default();
+        camera.position = eye;
+        camera.target = at;
+        camera.fov_y = 60f32.to_radians();
+        let vp = camera.proj(1280.0 / 720.0) * camera.view();
+        let cam = Cam::new(eye, at, vp, camera.fov_y, 1280.0, 720.0, 1.0);
+        let start = cam.project_px(at + Vec3::X * cam.meters_for_pixels(at, 45.0)).unwrap();
+        let mut manip = Manip::default();
+        assert!(manip.try_grab(&mut world, &settings, &cam, &[key], true, EditMode::Move, start, now));
+        for dx in [40.0, 80.0] {
+            manip.update(
+                &mut world,
+                &settings,
+                &cam,
+                &[key],
+                true,
+                EditMode::Move,
+                (start.0 + dx, start.1),
+                false,
+                Mods::default(),
+                now,
+                &mut Vec::new(),
+                None,
+            );
+            assert!((seen(&world, idx).0 - at).length() > 0.05, "the root moves");
+            let after = seen(&world, part);
+            assert!(after.0.abs_diff_eq(before.0, 1e-4), "{:?} {:?}", after.0, before.0);
+            assert!(after.1.abs_diff_eq(before.1, 1e-4));
+            assert!(world.objects.held_pose(world.objects.get(part).unwrap()).is_some(), "still");
+        }
     }
 
     #[test]
@@ -3712,9 +3854,10 @@ mod tests {
         manip.release(&mut world, &settings, true, &mut out);
         let mut build = super::super::BuildTool::default();
         build.click_select(&mut world, &settings, Some(child), false);
+        // typed relative to the HUD point, as its root is (getPositionEdit)
         let typed = Vec3::new(0.0, 0.1, 0.1);
         build.set_transform(&mut world, &settings, Some(typed), None, None, true);
-        assert!(world.objects.get(child).unwrap().position.abs_diff_eq(typed, 1e-5));
+        assert!(super::super::worn_edit_values(&world, child).unwrap().0.abs_diff_eq(typed, 1e-5));
     }
 
     #[test]

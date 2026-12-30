@@ -201,10 +201,11 @@ pub enum Tiles {
 #[derive(Default)]
 pub struct PlainTree {
     open: HashSet<Uuid>,
-    restored: bool,
+    keep: OpenKeep,
     revision: u64,
-    saved: u64,
     key: Option<(u64, Uuid, bool, bool, u64, Tiles)>,
+    /// The rows' last rebuild (`view::rebuild_stamp`).
+    stamp: u64,
     tiles_mode: Tiles,
     /// The first rows, drawn as tiles; the list draws the rows after them.
     pub tiles: usize,
@@ -227,9 +228,6 @@ pub struct PlainTree {
     pub groups: Vec<(String, usize)>,
     /// The groups closed, by name.
     closed_groups: HashSet<String>,
-    /// The filter or a closed group hid entries since the list was last
-    /// drawn: the selection drops what is no longer shown (`take_hidden`).
-    hid: bool,
 }
 
 impl PlainTree {
@@ -238,7 +236,6 @@ impl PlainTree {
     pub fn set_filter(&mut self, text: &str) {
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
         if words != self.filter {
-            self.hid |= !words.is_empty();
             self.filter = words;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -262,14 +259,8 @@ impl PlainTree {
     pub fn toggle_group(&mut self, name: &str) {
         if !self.closed_groups.remove(name) {
             self.closed_groups.insert(name.to_owned());
-            self.hid = true;
         }
         self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// Whether entries were hidden since the last call.
-    pub fn take_hidden(&mut self) -> bool {
-        std::mem::take(&mut self.hid)
     }
 
     /// Whether the folder filter keeps `id`.
@@ -335,6 +326,7 @@ impl PlainTree {
         if self.key == Some(key) {
             return false;
         }
+        self.stamp = super::view::rebuild_stamp();
         self.rows.clear();
         self.order.clear();
         self.listed_open.clear();
@@ -534,6 +526,11 @@ impl PlainTree {
         }
     }
 
+    /// The last rebuild of the rows (`view::rebuild_stamp`).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// The row of a folder or an item (not of a placeholder).
     pub fn position(&self, id: Uuid) -> Option<usize> {
         self.rows
@@ -559,18 +556,57 @@ impl PlainTree {
     /// The main window's open folders, kept with the layout like egui's
     /// collapsing states were: read once, written when they change.
     pub fn persist(&mut self, ctx: &egui::Context, id: egui::Id) {
-        if !self.restored {
-            self.restored = true;
-            if let Some(open) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
-                self.open.extend(open);
-                self.revision = self.revision.wrapping_add(1);
+        self.keep.sync(ctx, id, &mut self.open, &mut self.revision);
+    }
+}
+
+/// The open folders of the main window, shared by its two trees (this plain
+/// one and the Aurora style's folder column): each writes its changes to the
+/// layout under one id and picks up the other's, so a folder opened in one
+/// view is open in the other and after a restart (#6180). The Second Life
+/// viewer has one tree, so one state.
+#[derive(Default)]
+pub struct OpenKeep {
+    restored: bool,
+    saved: u64,
+    seen: u64,
+    /// The open folders as of this tree's last read or write: what it opened
+    /// or closed since is laid over the shared set it reads, so neither a
+    /// newer shared set nor a folder opened before the first read is lost.
+    base: HashSet<Uuid>,
+}
+
+impl OpenKeep {
+    pub fn sync(&mut self, ctx: &egui::Context, id: egui::Id, open: &mut HashSet<Uuid>, revision: &mut u64) {
+        let turn = id.with("turn");
+        let now = ctx.data_mut(|d| d.get_temp::<u64>(turn)).unwrap_or(0);
+        let mut write = self.saved != *revision;
+        if !self.restored || now != self.seen {
+            // first read, or the other tree wrote since: its folders, with
+            // what this tree opened or closed since its last sync
+            if let Some(shared) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
+                let mut merged = shared.clone();
+                merged.retain(|f| !self.base.contains(f) || open.contains(f));
+                merged.extend(open.difference(&self.base).copied());
+                write = merged != shared;
+                if merged != *open {
+                    *open = merged;
+                    *revision = revision.wrapping_add(1);
+                }
             }
-            self.saved = self.revision;
+            self.restored = true;
+            self.seen = now;
+            self.base = open.clone();
         }
-        if self.saved != self.revision {
-            self.saved = self.revision;
-            let open = self.open.clone();
-            ctx.data_mut(|d| d.insert_persisted(id, open));
+        self.saved = *revision;
+        if write {
+            let shared = open.clone();
+            ctx.data_mut(|d| {
+                d.insert_persisted(id, shared);
+                d.insert_temp(turn, now.wrapping_add(1));
+            });
+            self.seen = now.wrapping_add(1);
+            self.base = open.clone();
         }
     }
 }
@@ -608,7 +644,9 @@ pub(super) fn scroll(
     // the Legacy style sorts as the Legacy Viewer: by name or date, the
     // explorer's columns and reversed orders staying in the Aurora style
     let sort = prefs.sort_for(st.tab);
+    let timed = std::time::Instant::now();
     st.view.prepare(inv, if st.aurora.is_some() { sort } else { sort.legacy() });
+    crate::frame_profile::step("inv_view", timed);
     let collapsed = st.expand_all.take().is_some_and(|open| {
         st.plain.expand(&st.view, inv, root, show_root, prefs.show_library, open);
         !open
@@ -616,28 +654,29 @@ pub(super) fn scroll(
     // Back from a search: where the list was; else the place `list` gives it
     // (a revealed row below wins).
     let restore = st.scroll_restore.take();
+    // only the place an update holds, which the copied folder's pin outranks
+    let mut held = st.plain_scroll_restore.is_none() && super::held_place(restore, st.scroll_hold);
     let mut offset = st.plain_scroll_restore.take().or(restore);
     if collapsed {
         offset = Some(top_after_collapse(st));
+        held = false;
     }
     // The root opens the first time it is shown, scrolled to the top.
     if show_root && st.roots_seen.insert(root) {
         st.plain.set_open(root, true);
         offset = Some(0.0);
+        held = false;
     }
     // The ancestors of a revealed row open until it is shown.
     st.plain.open_all(st.reveal_path.iter().copied());
+    let timed = std::time::Instant::now();
     st.plain.prepare(&st.view, inv, root, show_root, prefs.show_library);
-    // what the filter or a closed group hides leaves the selection: a
-    // Delete after Ctrl+A acts only on what is shown
-    if st.plain.take_hidden() {
-        let shown: HashSet<Uuid> = st.plain.order.iter().copied().collect();
-        st.selection.retain(|id| shown.contains(id));
-        if st.selected.is_some_and(|id| !shown.contains(&id)) {
-            st.selected = None;
-        }
-    }
+    crate::frame_profile::step("inv_tree", timed);
     let navigated = keyboard::navigate(ui, inv, st, false);
+    // the keys chose a row, or changed the selection without choosing one
+    // (Esc, Invert selection): a copied folder still waiting gives up its
+    // reveal before it would override the keys' scroll or scroll to it
+    st.drop_stale_pending();
     let now = std::time::Instant::now();
     for id in &st.plain.listed_open {
         inv.request_shown(*id, now);
@@ -652,10 +691,24 @@ pub(super) fn scroll(
     }
     if navigated && let Some(index) = listed(st, st.selected) {
         offset = Some(keyboard::scroll_offset(st, index, height_of_row, pitch, height));
+        held = false;
     }
+    let room = super::list_room(st, height);
+    let end = super::list_end(start..st.plain.rows.len(), pitch, ui.spacing().item_spacing.y, room);
     if let Some(index) = listed(st, st.reveal) {
         // Bring it in sight; the row centres itself once drawn.
-        offset = Some((index as f32 * pitch - height / 2.0).max(0.0));
+        offset = Some((index as f32 * pitch - room / 2.0).clamp(0.0, end));
+        held = false;
+    }
+    // "Copy to inventory"'s folder moved by its items keeps its place on
+    // screen, when nothing above set the offset but a held place
+    let stamp = st.plain.stamp();
+    let pinned = super::pin_copied_folder(st, stamp, |st, id| listed(st, Some(id)), (pitch, height_of_row));
+    if (offset.is_none() || held)
+        && let Some(pinned) = pinned
+    {
+        st.scroll_hold = None;
+        offset = Some(pinned.min(end));
     }
     let mut area = list_scroll(ui, height);
     if let Some(offset) = offset {

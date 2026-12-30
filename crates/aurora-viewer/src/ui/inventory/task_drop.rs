@@ -275,7 +275,7 @@ pub fn confirm(ctx: &egui::Context, p: &Palette, pending: &mut std::collections:
             ui.label(RichText::new(&request.item.name).strong().color(p.ink));
             crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("task-transfer-warning"));
         } else {
-            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                 for request in &transfer.requests {
                     ui.label(RichText::new(&request.item.name).strong().color(p.ink));
                 }

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/llreflectionmapmanager.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Real-time diffuse global illumination by ray-traced irradiance probes:
 //! the "Traced" indirect light, an Aurora choice beside the Legacy Viewer's
 //! reflection-probe ambiance (`probes.rs`) and GTAO's screen-space indirect
@@ -29,7 +43,7 @@
 //!
 //! Every shader function of `gi_common.wgsl` has its twin here; the tests
 //! run the passes on the GPU against them. Not drawn yet: the tracer and the
-//! shading's read come with the ray-tracing module (TASKS.md, "Real-time
+//! shading's read come with the ray-tracing module (the AV plan, "Real-time
 //! global illumination").
 
 use crate::compute_modules::ComputeModules;
@@ -65,6 +79,11 @@ pub const BACKFACE_RATIO: f32 = 0.25;
 /// this radius in spacings (the paper's 0.45, so that two probes never
 /// cross).
 pub const MAX_OFFSET: f32 = 0.45;
+/// The updates after which a probe has settled: it no longer goes back
+/// towards its grid point. Beside an object it went back until it was too
+/// near again, was pushed away, and so on without end, and what its light
+/// reaches flickered at each push (the foot of a cube, about once a second).
+pub const SETTLED: u32 = 32;
 /// A ray's `w`: its hit's distance on a face's front, minus this share of
 /// it on a face's back, [`MISS`] for no hit.
 pub const BACK_SCALE: f32 = 0.2;
@@ -108,7 +127,7 @@ fn constants() -> String {
          const GI_MAX_HYSTERESIS: f32 = {:?};\nconst GI_DEPTH_SHARPNESS: f32 = {:?};\n\
          const GI_FIXED_RAYS: u32 = {}u;\nconst GI_MIN_FRONT: f32 = {:?};\nconst GI_BACKFACE_RATIO: f32 = {:?};\n\
          const GI_MAX_OFFSET: f32 = {:?};\nconst GI_BACK_SCALE: f32 = {:?};\nconst GI_MISS: f32 = {:e};\n\
-         const GI_CHANGE: f32 = {:?};\nconst GI_JUMP: f32 = {:?};\n",
+         const GI_CHANGE: f32 = {:?};\nconst GI_JUMP: f32 = {:?};\nconst GI_SETTLED: u32 = {}u;\n",
         CASCADES,
         RAYS,
         IRR_INTERIOR,
@@ -124,7 +143,8 @@ fn constants() -> String {
         BACK_SCALE,
         MISS,
         CHANGE,
-        JUMP
+        JUMP,
+        SETTLED
     )
 }
 
@@ -322,8 +342,11 @@ pub fn ray_dir(i: u32, rotation: &Mat3) -> Vec3 {
 /// from the 2021 paper's section 4.1: inside, out through the nearest back
 /// face; too near a front face, towards the farthest one unless it lies the
 /// same way; far from everything, back towards its grid point; never past
-/// [`MAX_OFFSET`].
-pub fn relocate(offset: Vec3, w: &[f32], spacing: f32) -> (Vec3, bool) {
+/// [`MAX_OFFSET`]. RTXGI's never come to rest beside some objects: once
+/// `settled` ([`SETTLED`]), a probe only moves out of a wall, or from a
+/// face in a way that takes it further from its grid point, which
+/// [`MAX_OFFSET`] ends.
+pub fn relocate(offset: Vec3, w: &[f32], spacing: f32, settled: bool) -> (Vec3, bool) {
     let far = 1.0e6;
     let mut backfaces = 0u32;
     let mut closest_back = (far, Vec3::ZERO);
@@ -352,11 +375,14 @@ pub fn relocate(offset: Vec3, w: &[f32], spacing: f32) -> (Vec3, bool) {
     let full = if inside {
         offset + closest_back.1 * (closest_back.0 + min_front * 0.5)
     } else if closest_front.0 < min_front {
-        if closest_front.1.dot(farthest_front.1) <= 0.0 {
+        let outward = !settled || farthest_front.1.dot(offset) >= 0.0;
+        if outward && closest_front.1.dot(farthest_front.1) <= 0.0 {
             offset + farthest_front.1 * farthest_front.0.min(0.25 * spacing)
         } else {
             offset
         }
+    } else if settled {
+        offset
     } else {
         let len = offset.length();
         let back = (closest_front.0 - min_front).min(len);
@@ -614,6 +640,76 @@ pub struct CascadeGpu {
     pub old_origin: [i32; 4],
     pub spacing: [f32; 4],
     pub plan: [u32; 4],
+}
+
+/// How much of its ambient a face takes by the traced probes' sight of the
+/// sky, the rest being kept whatever stands over it: what Preferences do not
+/// keep of the sky's light (`kept`, `RtTuning::sky_kept`, 1 for all of it).
+///
+/// Whole by default: a face keeps the ambient it has without ray tracing,
+/// and the traced light adds what is bounced ([`traced_shares`]). The probes
+/// find a room closed that the Second Life viewer lights, its automatic
+/// probes taking the sky through walls: a shopping event in a closed
+/// building, under a sky whose ambiance of 2 asks that viewer for a bright
+/// interior, was left black but for its vendor boards, and what was left of
+/// its light showed as grain on every face. At 0 a closed room is lit by its
+/// lamps, its glow and the light that comes in alone.
+///
+/// Under every sky alike, one without an ambiance (classic and linear
+/// lighting) included: that viewer's ambient reaches every place whole there,
+/// which is what keeping all of it gives. Left out of the choice, such a sky
+/// lit a closed room at 0 brighter at the library's Midnight, a classic sky,
+/// than at its Midday.
+pub fn ambient_share(kept: f32) -> f32 {
+    if !kept.is_finite() {
+        return 0.0;
+    }
+    1.0 - kept.clamp(0.0, 1.0)
+}
+
+/// How much of the bounce of the clouds' share of the ambient
+/// (probes.rs `cloud_ambient`) a face takes from the reflection probes, and
+/// the traced hits leave out (gi_hit.wgsl `sky_sent`): the probes' weight,
+/// the ambiance times its mix with the sky's own ambient, 1 at most. None
+/// under a sky without an ambiance, or with captures that hold none
+/// (`probe_clouds` false).
+pub fn cloud_carried(sky: &crate::types::SkyParams, probe_clouds: bool) -> f32 {
+    if !probe_clouds || sky.classic || sky.no_post || !sky.probe_ambiance.is_finite() {
+        return 0.0;
+    }
+    let ambiance = sky.probe_ambiance.max(0.0);
+    (ambiance * ambiance.min(1.0)).min(1.0)
+}
+
+/// Added to [`ambient_share`] in what the shaders take of it (common.wgsl
+/// `traced_ambient`, rt_light.wgsl `traced_share`): the bounced light is of
+/// the light that arrives alone ([`traced_shares`]).
+pub const ARRIVING: f32 = 2.0;
+
+/// What the shaders take of the traced light's shares: [`ambient_share`],
+/// and [`ARRIVING`] more with `arriving`, where the bounced light is of the
+/// light that arrives alone and is taken whole.
+///
+/// The ambient a face keeps whatever stands over it (the rest of
+/// `ambient_share`) is no light that arrives there: it is the Second Life
+/// viewer's own even fill. Bounced as light, it lit a closed room under a
+/// sky without an ambiance 3.6 times as bright as that viewer does with the
+/// probes, 2.6 times without them, the fill of each wall lighting the
+/// others bounce after bounce. So a hit of the indirect light sends back
+/// the light that arrives alone: the sun's, the lamps', a glow, the light
+/// bounced there, and of the sky's ambient what the probes see of the sky
+/// (without the probes, which know nothing of what stands over a face, the
+/// share `ambient_share` gives the traced light). A face then takes that
+/// bounced light whole under every sky, over the ambient `ambient_share`
+/// leaves it: Aurora's own, as the screen-space indirect light is over the
+/// Second Life viewer's lighting, and the same rule with and without the
+/// probes.
+///
+/// Without `arriving` (the diagnosis `AURORA_RT_AB=bounce` taken out): the
+/// kept ambient bounces as light and a face takes the bounced light by
+/// `ambient_share`, so none of it while all of the ambient is kept.
+pub fn traced_shares(kept: f32, arriving: bool) -> f32 {
+    ambient_share(kept) + if arriving { ARRIVING } else { 0.0 }
 }
 
 /// `GiUniforms` of gi_common.wgsl (its size is checked against naga's).

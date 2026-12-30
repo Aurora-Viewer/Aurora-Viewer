@@ -1,8 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llurlentry.cpp, newview/llviewermenu.cpp, newview/llweb.cpp,
-//   newview/llweb.h
+//   [Firestorm] llui/llurlentry.cpp, newview/llviewermenu.cpp,
+//   newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, trusted domains)
+//   [Second Life viewer] llui/llurlaction.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -32,11 +39,13 @@ pub enum BrowserEntryPoint {
     /// A link of a text, a notification, a script or a server reply
     /// (LLWeb::loadURL).
     Link,
-    /// A Marketplace page opened from outside the Marketplace window.
+    /// A Marketplace page: a link to it, or the Marketplace listings'
+    /// Edit listing and dashboard, which follow the browser choice (#5786):
+    /// "marketplace_edit_listing" of LLItemBridge::performAction
+    /// (indra/newview/llinventorybridge.cpp) opens the page through
+    /// LLUrlAction::openURL (indra/llui/llurlaction.cpp), which calls
+    /// LLWeb::loadURL.
     MarketplaceLink,
-    /// The Marketplace listings' open action: the Marketplace window in
-    /// every mode.
-    MarketplaceWindow,
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser in every mode.
     ExplicitExternal,
@@ -50,12 +59,50 @@ pub fn should_use_system_browser(url: &str, behavior: crate::settings::BrowserBe
     use crate::settings::BrowserBehavior;
     match (entry, behavior) {
         (BrowserEntryPoint::ExplicitExternal, _) => true,
-        (BrowserEntryPoint::MarketplaceWindow, _) => false,
         (_, BrowserBehavior::SystemForAll) => true,
         (_, BrowserBehavior::BuiltInForAll) => false,
         // the grid's Marketplace (its host can be Aditi's) keeps its window
         (BrowserEntryPoint::MarketplaceLink, BrowserBehavior::BuiltInForSecondLife) => false,
         (BrowserEntryPoint::Link, BrowserBehavior::BuiltInForSecondLife) => !second_life_host(url),
+    }
+}
+
+/// What a web link waits for before it opens (`App::open_web_link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkGate {
+    /// Opened at once.
+    Open,
+    /// The link warning, with the reason of a dangerous link.
+    Warn(Option<&'static str>),
+    /// The question before the system browser opens a link a page opened in
+    /// a new window, asked every time whatever the site's trust and the "Do
+    /// not warn me again" box, like LLWeb::loadURLExternal's
+    /// WebLaunchExternalTarget (indra/newview/llweb.cpp); with the reason of
+    /// a dangerous link.
+    AskSystemBrowser(Option<&'static str>),
+}
+
+/// The gate of a web link: `trust` from `classify`, `warn_external_links`
+/// the "Do not warn me again" setting, `new_window_to_system` a page's new
+/// window that the browser choice sends to the system browser. Firestorm
+/// asks before every page it hands the system browser until the resident
+/// ticks the question's ignore box ("Launch my browser to view a web page",
+/// `okcancelignore` in notifications.xml); Aurora asks for the new windows,
+/// which a page opens by itself, every time: its question has no such box,
+/// stricter than Firestorm. The links the resident clicks (an "Open in
+/// browser" button included) keep Aurora's link warning.
+pub fn link_gate(trust: Trust, warn_external_links: bool, new_window_to_system: bool) -> LinkGate {
+    let danger = match trust {
+        Trust::Dangerous(why) => Some(why),
+        Trust::Trusted | Trust::Unknown => None,
+    };
+    if new_window_to_system {
+        return LinkGate::AskSystemBrowser(danger);
+    }
+    match trust {
+        Trust::Dangerous(why) => LinkGate::Warn(Some(why)),
+        Trust::Unknown if warn_external_links => LinkGate::Warn(None),
+        Trust::Trusted | Trust::Unknown => LinkGate::Open,
     }
 }
 
@@ -92,6 +139,10 @@ pub fn second_life_host(url: &str) -> bool {
 const TRUSTED: &[&str] = &[
     // Second Life and Linden Lab
     "secondlife.com",
+    // Linden Lab's own short links (#7128), not a public shortener: they lead
+    // to Second Life's pages and its accounts on other sites. Unlisted, the
+    // name reads as an imitation of "secondlife"
+    "second.life",
     "lindenlab.com",
     "tilia-inc.com",
     // CasperTech (CasperVend, CasperLet), a Linden Lab company since 2022
@@ -104,8 +155,11 @@ const TRUSTED: &[&str] = &[
     // viewers
     "firestormviewer.org",
     "phoenixviewer.com",
-    // the project's official domain; the former auroraviewer.com is no
-    // longer trusted (once released, anyone could own it)
+    // the project's own domains, both held by the team: the website and the
+    // Hub are on the first; the second, the former address of the website,
+    // redirects there and holds the feedback board. A domain the team gives
+    // up leaves this list: anyone could own it then
+    "auroraviewer.com",
     "aurora-viewer.org",
     // OpenSimulator
     "opensimulator.org",
@@ -150,7 +204,8 @@ const TRUSTED: &[&str] = &[
     "tenor.com",
 ];
 
-/// URL shorteners and link hubs: the real destination is hidden.
+/// URL shorteners: the real destination is hidden. A link hub (linktr.ee,
+/// lnk.bio) is not one: its page shows where each link leads (#7477).
 const HIDDEN_DESTINATION: &[&str] = &[
     "bit.ly",
     "bitly.com",
@@ -172,8 +227,6 @@ const HIDDEN_DESTINATION: &[&str] = &[
     "short.io",
     "shorte.st",
     "adf.ly",
-    "linktr.ee",
-    "lnk.bio",
     "grabify.link",
     "iplogger.org",
     "iplogger.com",
@@ -451,6 +504,11 @@ fn classify_with(url: &str, sites: &TrustedSites) -> Trust {
         Host::Name(name) => name,
     };
     if in_list(&host, sites.domains()) {
+        // a script's address is an ordinary link; a domain the user added
+        // themselves stays trusted
+        if crate::link_preview::leads_to_script(url) && !in_list(&host, sites.added.iter().map(String::as_str)) {
+            return Trust::Unknown;
+        }
         return Trust::Trusted;
     }
     if !host.is_ascii() || host.split('.').any(|label| label.starts_with("xn--")) {
@@ -504,6 +562,25 @@ pub fn refused_scheme(url: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Review of PR #5705: what a page's new window sends to the system
+    /// browser always asks first (Firestorm's WebLaunchExternalTarget), even
+    /// for a trusted site and with the link warning off; the built-in
+    /// browser keeps the usual link warning.
+    #[test]
+    fn a_new_window_to_the_system_browser_always_asks() {
+        let why = "fake";
+        for warn in [true, false] {
+            assert_eq!(link_gate(Trust::Trusted, warn, true), LinkGate::AskSystemBrowser(None));
+            assert_eq!(link_gate(Trust::Unknown, warn, true), LinkGate::AskSystemBrowser(None));
+            assert_eq!(link_gate(Trust::Dangerous(why), warn, true), LinkGate::AskSystemBrowser(Some(why)));
+            // a link clicked, or a new window to the built-in browser
+            assert_eq!(link_gate(Trust::Trusted, warn, false), LinkGate::Open);
+            assert_eq!(link_gate(Trust::Dangerous(why), warn, false), LinkGate::Warn(Some(why)));
+        }
+        assert_eq!(link_gate(Trust::Unknown, true, false), LinkGate::Warn(None));
+        assert_eq!(link_gate(Trust::Unknown, false, false), LinkGate::Open);
+    }
+
     #[test]
     fn browser_behavior_routes_the_same_urls_by_preference() {
         use crate::settings::BrowserBehavior::{BuiltInForAll, BuiltInForSecondLife, SystemForAll};
@@ -533,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn marketplace_links_follow_the_choice_and_its_window_stays_inside() {
+    fn marketplace_links_follow_the_choice() {
         use crate::settings::BrowserBehavior::{BuiltInForAll, BuiltInForSecondLife, SystemForAll};
         let page = "https://marketplace.secondlife.com/p/item";
         // FSLoadSLMarketplace and loadURL: outside only with "system for all"
@@ -543,12 +620,6 @@ mod tests {
                 outside,
                 "{behavior:?}"
             );
-            // the listings' open action, even off the Marketplace host
-            assert!(!should_use_system_browser(
-                "https://not-the-marketplace.example/",
-                behavior,
-                BrowserEntryPoint::MarketplaceWindow
-            ));
         }
     }
 
@@ -579,6 +650,13 @@ mod tests {
             "https://www.casperdns.com/",
             "https://www.casperpanel.com/",
             "https://casperlet.com/",
+            // Linden Lab's short links (#7128)
+            "https://second.life/",
+            "https://second.life/scripted-agents",
+            // the project's two domains
+            "https://auroraviewer.com",
+            "https://www.auroraviewer.com/privacy/",
+            "https://hub.auroraviewer.com/problems",
             "https://aurora-viewer.org",
             "https://www.aurora-viewer.org/downloads",
             "https://github.com/Aurora-Viewer/Aurora-Viewer/pulls",
@@ -618,6 +696,9 @@ mod tests {
             "https://nottenor.com/view/x",
             "https://docs.google.com/forms/x",
             "https://www.dropbox.com/s/x",
+            // link hubs, which hide nothing (#7477)
+            "https://linktr.ee/x",
+            "https://lnk.bio/x",
             "ftp://secondlife.com/x",
             "secondlife.com",
         ] {
@@ -632,13 +713,21 @@ mod tests {
             "https://secondlife.com.evil.example/x",
             "https://evilsecondlife.com",
             "https://second-life-login.example",
+            // names that borrow the short links' domain (#7128)
+            "https://second.life.evil.example/x",
+            "https://second.life@evil.example/x",
+            "https://my-second.life",
+            "https://second-life.example",
             "https://firestorm-viewer.download",
-            "https://auroraviewer.com",
+            // look-alikes of the project's own domains
+            "https://auroraviewer.com.evil.example",
+            "https://auroraviewer.com@evil.example/x",
+            "https://my-auroraviewer.com",
+            "https://auroraviewer.example",
             "https://aurora-viewer.org.evil.example",
             "https://aurora-viewer-login.example",
             "https://youtube.com.evil.example/watch",
             "https://bit.ly/abc",
-            "https://linktr.ee/x",
             "https://abc.ngrok-free.app/login",
             "https://sl-login-demo.herokuapp.com/",
             "http://192.168.1.10/login",
@@ -760,6 +849,48 @@ mod tests {
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[test]
+    fn a_scripts_address_is_an_ordinary_link() {
+        const CAP: &str = "cap/3d6181b0-6a4b-97ef-18d8-722652995cf1";
+        for url in [
+            format!("http://simhost-0123456789abcdef0.agni.secondlife.io:12046/{CAP}"),
+            format!("https://simhost-0123456789abcdef0.agni.secondlife.io:12043/{CAP}/page?x=1"),
+            format!("https://SIMHOST-0123456789abcdef0.agni.secondlife.io.:12043/{CAP}"),
+            format!("http://sim10253.agni.lindenlab.com:12046/{CAP}"),
+            format!("http://simhost-0123456789abcdef0.aditi.secondlife.io/{CAP}"),
+            "https://simhost-0123456789abcdef0.agni.secondlife.io/".to_owned(),
+            format!("https://secondlife.io:12043/{CAP}"),
+            format!("https://secondlife.com/{CAP}"),
+            format!("https://secondlife.io.:12043/{CAP}"),
+            "https://anyname.casperdns.com/".to_owned(),
+        ] {
+            let trust = classify_with(&url, &TrustedSites::default());
+            assert_eq!(trust, Trust::Unknown, "{url}");
+            assert_eq!(link_gate(trust, true, false), LinkGate::Warn(None), "{url}");
+        }
+        for url in [
+            "https://secondlife.com/support",
+            "https://id.secondlife.com/openid/login",
+            "https://marketplace.secondlife.com/p/cap/1",
+            "https://wiki.secondlife.com/cap/tricorne",
+            "https://www.casperdns.com/",
+            "https://github.com/someone/project/tree/main/cap/readme",
+        ] {
+            assert_eq!(classify_with(url, &TrustedSites::default()), Trust::Trusted, "{url}");
+        }
+        // a site with such a name of its own is no region's
+        for url in ["https://simhosting.example.org/", "https://simhost.example.org:12043/"] {
+            assert!(!crate::link_preview::leads_to_script(url), "{url}");
+        }
+        // a relay the user trusts by name stays trusted
+        let sites = TrustedSites {
+            added: vec!["myshop.casperdns.com".into()],
+            ..TrustedSites::default()
+        };
+        assert_eq!(classify_with("https://myshop.casperdns.com/", &sites), Trust::Trusted);
+        assert_eq!(classify_with("https://other.casperdns.com/", &sites), Trust::Unknown);
     }
 
     #[test]

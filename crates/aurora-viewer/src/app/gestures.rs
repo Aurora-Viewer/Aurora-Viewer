@@ -11,6 +11,8 @@
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Nicky Dasmijn (ND, command lines in gestures) and
+//     PanteraPolnocy (FS:PP, gestures switch)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

@@ -23,7 +23,7 @@ pub(super) fn choices(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &
     }
     if !st.graphics_saved.is_empty() {
         menu::section(ui, p, tr!("graphics-saved-title"));
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("graphics_saved_list")
             .max_height(132.0)
             .show(ui, |ui| {
@@ -45,6 +45,7 @@ pub(super) fn choices(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &
 }
 
 pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let p = &p.window();
     // An ordinary egui tooltip closes on wheel input. This card is a
     // hover panel, like the system tip, so a long profile list can scroll.
     let ctx = &response.ctx;

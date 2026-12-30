@@ -20,13 +20,18 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs:
     if !sources.is_empty() {
         source(ui, p, imports, prefs, &sources);
     }
-    if imports
-        .entries
-        .iter()
-        .any(|entry| imports.choice.accepts(entry) && entry.source_folders.is_empty())
-    {
+    if has_loose(imports) {
         loose(ui, p, imports);
     }
+}
+
+/// Whether the queue, as filtered, holds files to upload that were added
+/// without a disk folder (a local preview is never uploaded).
+pub(super) fn has_loose(imports: &Imports) -> bool {
+    imports
+        .entries
+        .iter()
+        .any(|entry| !entry.local && imports.choice.accepts(entry) && entry.source_folders.is_empty())
 }
 
 fn source(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mut Preferences, sources: &BTreeSet<String>) {
@@ -53,9 +58,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mut Pre
                 egui::ComboBox::from_id_salt("import_source_root")
                     .selected_text(&editor.source)
                     .width(130.0)
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for source in sources {
-                            if ui.selectable_value(&mut editor.source, source.clone(), source).changed() {
+                            if crate::ui::widgets::choice_value(ui, &mut editor.source, source.clone(), source).changed() {
                                 editor.applied.clear();
                             }
                         }

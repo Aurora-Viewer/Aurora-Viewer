@@ -488,9 +488,25 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
                 }
             });
             ui.add_enabled_ui(e.can_edit && e.running.is_some() && e.saving.is_none(), |ui| {
-                let mut running = e.running.unwrap_or(false);
-                if crate::ui::widgets::checkbox(ui, p, &mut running, aurora_i18n::tr!("script-running")).changed() {
+                let mut running = e.requested_running.unwrap_or(e.running.unwrap_or(false));
+                let running_label = if e.requested_running.is_some() {
+                    if running {
+                        aurora_i18n::tr!("script-running-requested")
+                    } else {
+                        aurora_i18n::tr!("script-stopped-requested")
+                    }
+                } else {
+                    aurora_i18n::tr!("script-running")
+                };
+                if crate::ui::widgets::checkbox(ui, p, &mut running, running_label).changed() {
+                    e.request_running(running);
                     actions.push(Action::Running { target: e.target, running });
+                }
+                if e.compile_failed && e.can_edit && e.saving.is_none() {
+                    let mut resume_running = e.resume_running;
+                    if crate::ui::widgets::checkbox(ui, p, &mut resume_running, aurora_i18n::tr!("script-run-after-compile")).changed() {
+                        e.set_resume_running(resume_running);
+                    }
                 }
             });
         }
@@ -519,7 +535,7 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
         ui.label(RichText::new(aurora_i18n::tr!("script-source-too-large")).color(p.danger));
     }
     ui.label(RichText::new(&e.status).color(if e.compile_failed { p.danger } else { p.muted }));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt((id, "errors"))
         .max_height(65.0)
         .show(ui, |ui| {
@@ -607,7 +623,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                 let whole_words = search.whole_words;
                 let color_editable = e.loaded && e.can_edit && e.saving.is_none() && e.loading.is_none() && !e.tools.processed;
                 let editable = color_editable && !e.colors.active();
-                let mut scroll = egui::ScrollArea::new([!settings.word_wrap, true]);
+                let mut scroll = crate::ui::scroll_area::ScrollArea::new([!settings.word_wrap, true]);
                 if settings.word_wrap {
                     scroll = scroll.horizontal_scroll_offset(0.0);
                 }
@@ -630,7 +646,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                 e.folding.layout(&mut job);
                                 ui.fonts_mut(|f| f.layout_job(job))
                             };
-                            let mut show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
+                            let show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
                                 egui::TextEdit::multiline(buffer)
                                     .id(id)
                                     .code_editor()
@@ -645,12 +661,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                             let output = if editable {
                                 indent::edit(ui, id, &mut e.source, show)
                             } else {
-                                let mut text = if e.tools.processed {
+                                let text = if e.tools.processed {
                                     e.tools.processed_source.as_str()
                                 } else {
                                     e.source.as_str()
                                 };
-                                show(ui, &mut text)
+                                indent::read_only(ui, id, text, show)
                             };
                             let mut chosen = None;
                             menu::context_menu(&output.response, p, |ui| edit_menu(ui, p, e, base_id, &mut chosen));
@@ -763,7 +779,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                 if let Some(entry) = reference::get(editing::word(text, at, lua), lua) {
                                     (*output.response)
                                         .clone()
-                                        .on_hover_text(format!("{}\n{}", entry.signature, entry.tooltip));
+                                        .on_hover_text_at_pointer(format!("{}\n{}", entry.signature, entry.tooltip));
                                 }
                             }
                         });
@@ -795,7 +811,9 @@ fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id) {
                     }
                     crate::ui::widgets::divider(ui, p);
                     // Only the results scroll, keeping the search field visible.
-                    let mut results = egui::ScrollArea::vertical().id_salt((id, "insert_results")).max_height(220.0);
+                    let mut results = crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt((id, "insert_results"))
+                        .max_height(220.0);
                     if field.changed() {
                         results = results.vertical_scroll_offset(0.0);
                     }
@@ -903,7 +921,7 @@ pub(super) fn dialogs(
             crate::ui::widgets::search_text_edit(ui, p, &mut e.tools.insert_filter, |edit| edit);
             let filter = e.tools.insert_filter.to_lowercase();
             let mut keyword = None;
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                 for entry in reference::all(lua).iter().filter(|e| e.name.to_lowercase().contains(&filter)) {
                     if ui
                         .selectable_label(false, RichText::new(&entry.signature).monospace())
@@ -1099,6 +1117,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_running_checkbox_marks_unconfirmed_requests_as_requested() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let target = ScriptTarget {
+            object: Uuid::from_u128(90),
+            item: Uuid::from_u128(91),
+        };
+        let mut editors = super::super::Editors::default();
+        editors.open(target, "Script".into(), true, true, 0);
+        editors.documents[0].running = Some(false);
+
+        let labels = |editor: &mut super::super::Editor| {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    footer(ui, &theme.palette(), editor, Id::unique("running_test"), &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let editor = &mut editors.documents[0];
+        let confirmed = labels(editor);
+        assert!(confirmed.iter().any(|label| label == aurora_i18n::tr!("script-running")));
+
+        editor.request_running(true);
+        let pending = labels(editor);
+        assert!(pending.iter().any(|label| label == aurora_i18n::tr!("script-running-requested")));
+
+        editor.request_running(false);
+        let pending = labels(editor);
+        assert!(pending.iter().any(|label| label == aurora_i18n::tr!("script-stopped-requested")));
+
+        editor.request_running(true);
+        editor.running = Some(true);
+        editor.requested_running = None;
+        let confirmed = labels(editor);
+        assert!(confirmed.iter().any(|label| label == aurora_i18n::tr!("script-running")));
+
+        editor.compile_failed = true;
+        editor.set_resume_running(false);
+        let recovery = labels(editor);
+        assert!(recovery.iter().any(|label| label == aurora_i18n::tr!("script-running")));
+        assert!(!recovery.iter().any(|label| label == aurora_i18n::tr!("script-stopped-requested")));
+    }
+
+    #[test]
     fn script_reset_click_does_not_require_source_permissions_or_running_info() {
         use aurora_net::scripts::ScriptTarget;
         use uuid::Uuid;
@@ -1130,6 +1210,8 @@ mod tests {
                     compile: aurora_net::scripts::CompileTarget::Mono,
                     experience: None,
                     running: false,
+                    recovery: false,
+                    run_intent_revision: e.run_intent_revision,
                 });
             }
             assert!(e.running.is_none());
@@ -1180,6 +1262,87 @@ mod tests {
             assert!(e.source.is_empty());
             assert!(!e.can_save());
         }
+    }
+
+    #[test]
+    fn hover_docs_tooltip_follows_the_pointer() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(10),
+        };
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(
+            request,
+            target,
+            Ok("default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n".into()),
+        );
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("hover_docs_tooltip");
+        let mut frame = |events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    predicted_dt: 0.1,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let mut output = frame(Vec::new(), 0.0);
+        for step in 1..3 {
+            output = frame(Vec::new(), step as f64 * 0.1);
+        }
+        // Rest the pointer mid-"llSay", as a reader would.
+        let pointer = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.contains("llSay") => {
+                    let at = t.galley.job.text.find("llSay").expect("word painted") + 2;
+                    Some(
+                        t.galley
+                            .pos_from_cursor(egui::text::CCursor::new(at))
+                            .translate(t.pos.to_vec2())
+                            .center(),
+                    )
+                }
+                _ => None,
+            })
+            .expect("llSay painted");
+        let mut output = frame(vec![egui::Event::PointerMoved(pointer)], 0.3);
+        for step in 4..=20 {
+            output = frame(Vec::new(), step as f64 * 0.1);
+        }
+        let tooltip = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("void llSay") => Some(t.pos),
+            _ => None,
+        });
+        let tooltip = tooltip.expect("hover shows the llSay docs");
+        assert!(
+            (tooltip.y - pointer.y).abs() < 80.0,
+            "tooltip at {tooltip:?} should follow the pointer at {pointer:?}, not the editor's bottom"
+        );
+        assert!(
+            (tooltip.x - pointer.x).abs() < 60.0,
+            "tooltip at {tooltip:?} should start at the pointer {pointer:?}"
+        );
     }
 
     #[test]

@@ -56,7 +56,7 @@ pub fn show(dir: &Path, record: super::Record, summary: super::summary::Summary)
             aurora_i18n::tr!("crash-reason-thread")
         } else if dir.join("panic.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-rust")
-        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) {
+        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) && !super::ended_window_refused(dir) {
             aurora_i18n::tr!("crash-reason-oom")
         } else if dir.join("native.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-native")
@@ -274,7 +274,7 @@ impl Recovery {
                     .inner_margin(12.0)
                     .corner_radius(radius)
                     .show(ui, |ui| {
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt("crash-trace")
                             .auto_shrink([false, false])
                             .max_height(height)
@@ -397,7 +397,7 @@ impl Recovery {
             .inner_margin(12.0)
             .corner_radius(radius)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("crash-preview")
                     .auto_shrink([false, false])
                     .max_height(height)
@@ -606,14 +606,13 @@ impl ApplicationHandler for Recovery {
                 Some(title) => format!("{} — {title}", aurora_i18n::tr!("crash-title")),
                 None => aurora_i18n::tr!("crash-title").to_owned(),
             };
-            let window = Arc::new(
-                event_loop.create_window(
-                    crate::cli::with_desktop_id(Window::default_attributes())
-                        .with_title(title)
-                        .with_inner_size(winit::dpi::LogicalSize::new(840.0, 610.0))
-                        .with_min_inner_size(winit::dpi::LogicalSize::new(700.0, 500.0)),
-                )?,
-            );
+            let window = Arc::new(crate::window_show::create(
+                event_loop,
+                crate::cli::with_desktop_id(Window::default_attributes())
+                    .with_title(title)
+                    .with_inner_size(winit::dpi::LogicalSize::new(840.0, 610.0))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(700.0, 500.0)),
+            )?);
             let display = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let surface = softbuffer::Surface::new(&display, window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let input = egui_winit::State::new(

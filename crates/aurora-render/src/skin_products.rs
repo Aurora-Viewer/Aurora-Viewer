@@ -12,14 +12,17 @@ use crate::types::{AVATAR_WET_BLOCKS, AVATAR_WET_JOINTS, DrawRecord, flags};
 use crate::writes::GpuWrites;
 use std::collections::HashMap;
 
-// Bound the extra storage to 16 MiB for both poses and 1 MiB of jobs. A
-// face without room still takes the original vertex path. identity.z bit
-// zero is the foliage marker, bits 1..19 hold the one-based offset and
-// the high bits the joint count. Never index a neighbouring mesh.
+// Bound the extra storage to 24 MiB for the current, previous and shadow
+// products and 1 MiB of jobs. A face without room still takes the original
+// vertex path. In identity.z, bit zero is the foliage marker, bits 1..18
+// hold the one-based offset, bit 19 is the mark of a face that is not rigged
+// (`DrawRecord::OWN_NORMALS`) and the high bits hold the joint count.
 const CAPACITY: u32 = 1 << 17;
 const JOBS_PER_GROUP: usize = 64 / 4;
-const PAIR_BYTES: u64 = 2 * 64;
+const PRODUCT_PLANES: u64 = 3;
+const JOINT_BYTES: u64 = PRODUCT_PLANES * 64;
 const COUNT_SHIFT: u32 = 20;
+const _: () = assert!(CAPACITY << 1 < DrawRecord::OWN_NORMALS && DrawRecord::MARKS >> COUNT_SHIFT == 0);
 // Group 1 already uses six vertex storage buffers, with a seventh in
 // group 0. Keep one binding for the two avatar tables. Only the fixed
 // prefix persists between frames, and the compute pass binds the tail.
@@ -163,7 +166,9 @@ impl Products {
     fn desc(n: u64) -> wgpu::BufferDescriptor<'static> {
         wgpu::BufferDescriptor {
             label: Some("avatar wet memory and skin products"),
-            size: WET_BYTES + n * PAIR_BYTES,
+            // Even a device with no room for a joint needs one matrix
+            // for the runtime array in Frame::vertex_binding.
+            size: WET_BYTES + (n * JOINT_BYTES).max(64),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         }
@@ -172,6 +177,7 @@ impl Products {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let limits = device.limits();
         let bytes = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size);
+        let limit = (bytes.saturating_sub(WET_BYTES) / JOINT_BYTES).min(u64::from(CAPACITY));
         // Compare both paths in the same offline build with identical
         // vertices, draw order, poses and rendering settings. An empty
         // pool exercises the ordinary fallback on every allocation.
@@ -179,16 +185,16 @@ impl Products {
             log::info!("demo skinning: direct joint products");
             0
         } else {
-            CAPACITY
+            limit as u32
         };
         Self {
             direct: false,
             ranges: Ranges::new(capacity),
             jobs: GpuTable::new(device, "skin jobs", 1024, [0; 2]),
             dispatch: Dispatch::default(),
-            buffer: device.create_buffer(&Self::desc(1024)),
+            buffer: device.create_buffer(&Self::desc(1024.min(limit))),
             backoff: Backoff::default(),
-            limit: (bytes.saturating_sub(WET_BYTES) / PAIR_BYTES).min(u64::from(CAPACITY)),
+            limit,
         }
     }
 
@@ -210,7 +216,7 @@ impl Products {
                 self.dispatch.update(&r, false);
                 self.jobs.rewrite_unwatched(r).fill([0; 2]);
             });
-            rec.identity[2] &= DrawRecord::FOLIAGE;
+            rec.identity[2] &= DrawRecord::MARKS;
         }
     }
 
@@ -238,9 +244,9 @@ impl Products {
         // If a large allocation failed, retry only what is still in use.
         let capacity = (self.jobs.len().next_power_of_two() as u64).min(job_bytes / 8).min(self.limit);
         let needed = self.jobs.len() as u64;
-        if WET_BYTES + needed.min(capacity) * PAIR_BYTES > self.buffer.size() && self.backoff.ready(std::time::Instant::now()) {
+        if WET_BYTES + needed.min(capacity) * JOINT_BYTES > self.buffer.size() && self.backoff.ready(std::time::Instant::now()) {
             let result = try_buffer(device, &Self::desc(capacity)).or_else(|err| {
-                if needed < capacity && WET_BYTES + needed * PAIR_BYTES > self.buffer.size() {
+                if needed < capacity && WET_BYTES + needed * JOINT_BYTES > self.buffer.size() {
                     try_buffer(device, &Self::desc(needed))
                 } else {
                     Err(err)
@@ -264,8 +270,8 @@ impl Products {
     pub(crate) fn frame(&self) -> Frame {
         // Jobs already in the prefix stay in place. If growth was
         // refused, every group that still fits keeps its dispatch.
-        let pairs = ((self.buffer.size() - WET_BYTES) / PAIR_BYTES) as u32;
-        let groups = self.dispatch.groups.min(pairs.div_ceil(JOBS_PER_GROUP as u32));
+        let joints = ((self.buffer.size() - WET_BYTES) / JOINT_BYTES) as u32;
+        let groups = self.dispatch.groups.min(joints.div_ceil(JOBS_PER_GROUP as u32));
         Frame {
             jobs: self.jobs.buffer().clone(),
             buffer: self.buffer.clone(),
@@ -284,9 +290,18 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// The wet memory alone, for the culling (gpu_cull.rs).
+    pub(crate) fn wet_binding(&self) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.buffer,
+            offset: 0,
+            size: wgpu::BufferSize::new(WET_BYTES),
+        })
+    }
+
     pub(crate) fn vertex_binding(&self) -> wgpu::BindingResource<'_> {
         // The shader needs the wet memory and one element of the runtime
-        // array. One matrix yields zero pairs, forcing product_start to
+        // array. One matrix yields zero joints, forcing product_start to
         // return zero for every face without another per-vertex branch.
         wgpu::BindingResource::Buffer(wgpu::BufferBinding {
             buffer: &self.buffer,
@@ -380,6 +395,127 @@ impl Prepare {
 mod tests {
     use super::*;
 
+    fn product_function() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "weighted_products"
+        } else {
+            "weighted_products_sparse"
+        }
+    }
+
+    #[test]
+    fn both_poses_use_the_platform_joint_products() {
+        let shader = crate::object_shader_source(wgpu::Features::empty());
+        let call = format!("return {}(", product_function());
+        for pose in ["skin_matrix", "prev_skin_matrix"] {
+            let code = crate::blend_tests::shader_function(&shader, pose, &[]);
+            assert!(code.contains(&call), "{pose} must use {call}");
+        }
+    }
+
+    // The Mac runs Metal in the merge queue. Neither the Windows runner
+    // (WARP) nor the headless Linux runner guarantees a Vulkan adapter.
+    #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires a Vulkan device, run with --include-ignored")]
+    fn weighted_joint_products_are_finite_and_match_the_reference_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = crate::BACKENDS;
+        compare_joint_products(&wgpu::Instance::new(desc));
+    }
+
+    // Keep an automatic check on the Windows runner, independently of
+    // the comparison above which requires the viewer's own backend.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn weighted_joint_products_match_the_reference_on_the_default_windows_adapter() {
+        let _gpu = crate::test_gpu::lock();
+        compare_joint_products(&wgpu::Instance::default());
+    }
+
+    fn compare_joint_products(instance: &wgpu::Instance) {
+        use crate::blend_tests::{evaluate_on_adapter, shader_function};
+        let adapter =
+            pollster::block_on(instance.request_adapter(&Default::default())).expect("the joint matrix comparison requires a wgpu adapter");
+        eprintln!("joint matrix comparison on {:?}", adapter.get_info().backend);
+        // Keep the previous summation and normalisation as a GPU reference.
+        let original = r"fn original(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
+    // Preserve the sum's order even with holes in the weights.
+    let a = avatar_data.products[base + j.x] * w.x;
+    let b = avatar_data.products[base + j.y] * w.y;
+    if (w.z == 0.0 && w.w == 0.0) {
+        if (w.y > 0.0) { return (a + b) * (1.0 / ws); }
+        return a * (1.0 / ws);
+    }
+    let c = avatar_data.products[base + j.z] * w.z;
+    let d = avatar_data.products[base + j.w] * w.w;
+    var product = a;
+    if (w.y > 0.0) { product += b; }
+    if (w.z > 0.0) { product += c; }
+    if (w.w > 0.0) { product += d; }
+    return product * (1.0 / ws);
+}";
+        let object = crate::object_shader_source(wgpu::Features::empty());
+        let function = product_function();
+        let current = shader_function(&object, function, &[]);
+        let source = format!(
+            "{original}
+{current}
+struct Data {{products: array<mat4x4<f32>, 5>}}
+var<private> avatar_data: Data;
+fn compare(v: vec4<f32>, edge: f32) -> f32 {{
+    for (var k = 1u; k <= 4u; k++) {{
+        let a = f32(k) * 0.125 - 0.32;
+        avatar_data.products[k] = mat4x4<f32>(
+            vec4<f32>(a, edge, -0.5, 0.0),
+            vec4<f32>(select(edge, -edge, k > 2u && edge > 0.0), a, 0.25, 0.0),
+            vec4<f32>(-a, 0.9, a, select(0.0, -edge, edge > 0.0)),
+            vec4<f32>(a * 100.0, -3.1, 0.1, 1.0));
+    }}
+    let j = vec4<u32>(2u, 3u, 1u, 0u);
+    let sum = max(v.x + v.y + v.z + v.w, 1e-4);
+    let reference = original(1u, j, v, sum);
+    let candidate = {function}(1u, j, v, sum);
+    var result = 1.0;
+    for (var k = 0u; k < 4u; k++) {{
+        let bits = bitcast<vec4<u32>>(candidate[k]);
+        // Matching infinities or NaNs must not pass the comparison.
+        let exponent = vec4<u32>(0x7f800000u);
+        if (any((bits & exponent) == exponent)) {{ return -1.0; }}
+        if (any(bits != bitcast<vec4<u32>>(reference[k]))) {{ result = 0.0; }}
+    }}
+    return result;
+}}
+fn rule(v: vec4<f32>) -> f32 {{
+    // skin_binds.rs caps both factors at 2^60. A product entry
+    // can reach 4 * (2^60)^2 = 2^122, with either sign.
+    let largest = bitcast<f32>(0x7c800000u);
+    return min(compare(v, 0.0), compare(v, largest));
+}}"
+        );
+        let mut cases = vec![[1.0, 0.0, 0.0, 0.0], [1.0, 1.0 / 65535.0, 0.0, 0.0], [0.0; 4]];
+        for n in 0..=u16::MAX {
+            let a = f32::from(n) / 65535.0;
+            let b = f32::from(u16::MAX - n) / 65535.0;
+            cases.push([a, b, 0.0, 0.0]);
+            cases.push([0.0, a, 0.0, b]);
+            cases.push([a, 0.0, b, 0.0]);
+            cases.push([0.5 * a, 0.5 * b, 0.25, 0.25]);
+        }
+        // All 4,096 combinations include zero, sparse and unnormalised
+        // weights. 6/65535 and 7/65535 straddle the denominator floor.
+        let steps = [0_u16, 1, 6, 7, 32767, 32768, 65534, 65535];
+        for pattern in 0..steps.len().pow(4) {
+            cases.push(std::array::from_fn(|i| f32::from(steps[(pattern >> (3 * i)) & 7]) / 65535.0));
+        }
+        let results = evaluate_on_adapter(&adapter, &source, &cases, None);
+        assert_eq!(results.len(), cases.len());
+        for (case, passed) in cases.iter().zip(results) {
+            assert_ne!(passed, -1.0, "non-finite joint matrix for weights {case:?}");
+            assert_eq!(passed, 1.0, "joint matrix differs from the reference for weights {case:?}");
+        }
+    }
+
     // Run in a separate process. Only fallible allocations of at least
     // 1 MiB are refused. No real memory exhaustion is needed.
     #[test]
@@ -400,24 +536,24 @@ mod tests {
             };
             pool.attach(&mut record, 256);
         };
-        // 8,192 pairs exceed the limit. The 5,120 in use still fit.
-        for i in 0..20 {
+        // 8,192 joints exceed the limit. The 4,608 in use still fit.
+        for i in 0..18 {
             add(&mut products, i);
         }
         products.flush(&device, &mut writes, true);
-        assert_eq!(products.buffer.size(), WET_BYTES + 5120 * PAIR_BYTES);
-        assert_eq!(products.frame().groups, 320);
+        assert_eq!(products.buffer.size(), WET_BYTES + 4608 * JOINT_BYTES);
+        assert_eq!(products.frame().groups, 288);
         assert!(!products.backoff.waiting());
         // Even a recovered refusal is pressure for the whole renderer.
         assert!(crate::gpu_alloc::full_since().is_some());
         let retained = products.buffer.clone();
-        for i in 20..29 {
+        for i in 18..29 {
             add(&mut products, i);
         }
         // Now even the exact size fails. Excess ranges use direct skinning.
         products.flush(&device, &mut writes, true);
         assert_eq!(products.buffer, retained);
-        assert_eq!(products.frame().groups, 320);
+        assert_eq!(products.frame().groups, 288);
         assert!(products.backoff.waiting());
         writes.replay(&mut crate::writes::QueueSink(&queue));
         queue.submit([]);
@@ -586,11 +722,11 @@ mod tests {
         records.flush(&device, &mut writes);
         assert!(records.generation > before);
         assert_eq!(records.skin_products.frame().groups, 80);
-        assert!(records.skin_products.buffer.size() >= WET_BYTES + 1280 * PAIR_BYTES);
+        assert!(records.skin_products.buffer.size() >= WET_BYTES + 1280 * JOINT_BYTES);
         writes.replay(&mut crate::writes::QueueSink(&queue));
         let dst = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: crate::readback::readback_size(128),
+            size: crate::readback::readback_size(JOINT_BYTES),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -615,8 +751,11 @@ mod tests {
         };
         let binds = storage(8 * 80);
         let identity = Mat4::IDENTITY.to_cols_array();
+        // Binary fractions keep the expected product exact with and without
+        // contraction. Exercise the order of multiplication and translation.
+        let inverse_bind = Mat4::from_translation(glam::vec3(0.5, 0.25, -0.75));
         let bind = crate::SkinBind {
-            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+            inverse_bind: inverse_bind.to_cols_array_2d(),
             joint: [0; 4],
         };
         queue.write_buffer(&binds, 3 * 80, bytemuck::bytes_of(&bind));
@@ -663,7 +802,7 @@ mod tests {
             };
             let mut encoder = device.create_command_encoder(&Default::default());
             if motion {
-                saved = last;
+                saved = (Mat4::from_cols_array(&last) * inverse_bind).to_cols_array();
             }
             prepare.dispatch(
                 &device,
@@ -673,18 +812,22 @@ mod tests {
                 (&palettes, history, &binds),
                 None,
             );
-            encoder.copy_buffer_to_buffer(&frame.buffer, WET_BYTES + product_offset, &dst, 0, 64);
-            let offset = WET_BYTES + product_offset + (frame.buffer.size() - WET_BYTES) / 2;
-            encoder.copy_buffer_to_buffer(&frame.buffer, offset, &dst, 64, 64);
+            let plane_size = (frame.buffer.size() - WET_BYTES) / PRODUCT_PLANES;
+            for i in 0..PRODUCT_PLANES {
+                let offset = WET_BYTES + product_offset + i * plane_size;
+                encoder.copy_buffer_to_buffer(&frame.buffer, offset, &dst, i * 64, 64);
+            }
             queue.submit([encoder.finish()]);
             dst.map_async(wgpu::MapMode::Read, .., |_| {});
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             {
                 let bytes = dst.get_mapped_range(..).expect("mapped");
-                let values = crate::readback::f32s(&bytes[..128]);
+                let values = crate::readback::f32s(&bytes[..JOINT_BYTES as usize]);
                 assert!(values.iter().all(|v| v.is_finite()));
-                assert_eq!(&values[..16], &pose);
-                assert_eq!(&values[16..], &saved);
+                let expected = (Mat4::from_cols_array(&pose) * inverse_bind).to_cols_array();
+                assert_eq!(&values[..16], &expected);
+                assert_eq!(&values[16..32], &saved);
+                assert_eq!(&values[32..], &expected);
             }
             dst.unmap();
         }
@@ -761,6 +904,8 @@ mod tests {
         ranges.release(key, |_| {});
         assert_eq!(ranges.acquire(extra, |_, _| {}), Some(0));
         assert_eq!(WET_BYTES, 8192 * 16);
+        assert_eq!(Products::desc(0).size, WET_BYTES + 64);
+        assert_eq!(Products::desc(u64::from(CAPACITY)).size, WET_BYTES + (24 << 20));
         assert!(crate::common_wgsl().contains("wet: array<vec4<u32>, 8192>"));
     }
 }

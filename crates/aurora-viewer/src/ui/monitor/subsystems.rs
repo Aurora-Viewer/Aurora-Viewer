@@ -118,7 +118,7 @@ fn row_threads(r: RowId) -> &'static [&'static str] {
     match r {
         RowId::Render => &["aurora-render", "aurora-render-finish", "aurora-worker"],
         RowId::Textures => &["aurora-jobs", "aurora-pages", "aurora-texcache", "aurora-net"],
-        RowId::Meshes => &["aurora-jobs", "aurora-net"],
+        RowId::Meshes => &["aurora-jobs", "aurora-meshpack", "aurora-net"],
         RowId::Avatars => &["main", "aurora-worker"],
         RowId::Scene => &["main", "aurora-worker", "aurora-trash"],
         RowId::World => &["aurora-net", "main"],
@@ -323,7 +323,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
             ui.interact(r, ui.scope_id().with(("monitor-col-hint", i)), Sense::hover())
                 .on_hover_text(column_hint(*c));
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("monitor-subsystems")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -371,13 +371,7 @@ fn lines(m: &Monitor, s: &Snapshot) -> Vec<Entry> {
                     fold: None,
                     row: None,
                     select: Selected::Media(proc_.pid),
-                    badge: Some(if !proc_.video {
-                        "CEF".into()
-                    } else if cfg!(target_os = "linux") {
-                        "GStreamer".into()
-                    } else {
-                        "libvlc".into()
-                    }),
+                    badge: Some(proc_.engine.into()),
                 })
                 .collect();
         }

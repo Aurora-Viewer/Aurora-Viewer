@@ -227,19 +227,39 @@ fn rows<'a>(
     rows
 }
 
-fn cells(row: Rect) -> Vec<(Column, Rect)> {
+const TYPE_WIDTH: f32 = 172.0;
+
+/// The width the Type column wants, more where the kinds have longer words.
+fn type_width(ui: &egui::Ui) -> f32 {
+    [0, 1, 2, 4]
+        .into_iter()
+        .map(|flag| {
+            let galley = ui.painter().layout_no_wrap(
+                kind_label(Kind::Sound(flag)).to_owned(),
+                egui::FontId::proportional(12.5),
+                egui::Color32::PLACEHOLDER,
+            );
+            galley.size().x.ceil() + 13.0
+        })
+        .fold(TYPE_WIDTH, f32::max)
+}
+
+fn cells(row: Rect, type_width: f32) -> Vec<(Column, Rect)> {
     let total: f32 = Column::ALL.iter().map(|c| c.weight()).sum();
     // Keep all 36 characters legible even in a narrow, previously saved window.
     let uuid_width = 288.0f32.min(row.width());
-    let type_width = 172.0f32.min(row.width() - uuid_width);
-    let unit = (row.width() - uuid_width - type_width) / total;
+    let least = TYPE_WIDTH.min(row.width() - uuid_width);
+    let unit = (row.width() - uuid_width - least) / total;
+    // what longer kinds need comes from the names, the date keeps its width
+    let more = (type_width - least).clamp(0.0, unit * Column::Name.weight() / 2.0);
     let mut x = row.left();
     Column::ALL
         .into_iter()
         .map(|c| {
             let w = match c {
                 Column::Uuid => uuid_width,
-                Column::Type => type_width,
+                Column::Type => least + more,
+                Column::Name => unit * c.weight() - more,
                 _ => unit * c.weight(),
             };
             let cell = Rect::from_min_max(egui::pos2(x, row.top()), egui::pos2(x + w, row.bottom()));
@@ -254,7 +274,7 @@ impl BlacklistUi {
         let width = widgets::header_width(ui, ui.scope_id().with("blacklist_rows"));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.field);
-        for (column, cell) in cells(rect.with_max_x(rect.left() + width)) {
+        for (column, cell) in cells(rect.with_max_x(rect.left() + width), type_width(ui)) {
             let resp = ui.interact(cell, ui.scope_id().with(("blacklist_header", column as u8)), Sense::click());
             let sorted = self.sort.filter(|(c, _)| *c == column);
             let color = if sorted.is_some() || resp.hovered() { p.ink } else { p.muted };
@@ -333,88 +353,92 @@ impl BlacklistUi {
                 |ui| {
                     ui.set_height(height);
                     self.header(ui, p);
-                    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        if shown.is_empty() {
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(aurora_i18n::tr!("blacklist-empty")).size(12.0).color(p.muted));
-                        }
-                        let radius = ui.visuals().window_corner_radius;
-                        for (id, entry) in &shown {
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
-                            widgets::reveal_search_selection(
-                                ui,
-                                &resp,
-                                self.anchor
-                                    .filter(|id| self.selected.contains(id))
-                                    .or_else(|| self.selected.iter().next().copied())
-                                    == Some(*id),
-                            );
-                            if !ui.is_rect_visible(rect) {
-                                continue;
+                    let out = crate::ui::scroll_area::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            if shown.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(aurora_i18n::tr!("blacklist-empty")).size(12.0).color(p.muted));
                             }
-                            let selected = self.selected.contains(id);
-                            if selected {
-                                ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
-                            }
-                            for (column, cell) in cells(rect) {
-                                if column == Column::Permanent {
-                                    if entry.permanent
-                                        && let Some(texture) = crate::ui::icons::global("check")
-                                    {
-                                        let at = Rect::from_center_size(egui::pos2(cell.left() + 16.0, cell.center().y), Vec2::splat(14.0));
-                                        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                                        ui.painter().image(texture.id(), at, uv, p.ink);
-                                    }
+                            let radius = ui.visuals().window_corner_radius;
+                            let type_width = type_width(ui);
+                            for (id, entry) in &shown {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+                                widgets::reveal_search_selection(
+                                    ui,
+                                    &resp,
+                                    self.anchor
+                                        .filter(|id| self.selected.contains(id))
+                                        .or_else(|| self.selected.iter().next().copied())
+                                        == Some(*id),
+                                );
+                                if !ui.is_rect_visible(rect) {
                                     continue;
                                 }
-                                let text = cell_text(entry, column, *id, ids);
-                                let left = egui::pos2(cell.left() + 8.0, cell.center().y);
-                                let color = if column == Column::Name { p.ink } else { p.muted };
-                                let font = if column == Column::Uuid {
-                                    egui::FontId::monospace(12.0)
-                                } else {
-                                    egui::FontId::proportional(12.5)
-                                };
-                                widgets::paint_elided(ui, &text, left, cell.width() - 12.0, font, color);
-                            }
-                            let mut tip = format!("{}\n{}", name_of(entry), cell_text(entry, Column::Type, *id, ids));
-                            if id_shown(entry, *id, ids) {
-                                tip.push_str(&format!("\n{}", id.id));
-                            }
-                            resp.clone().on_hover_text(tip);
-                            if resp.clicked() {
-                                let modifiers = ui.input(|i| i.modifiers);
-                                self.click(*id, &order, modifiers);
-                            }
-                            // menu_fs_asset_blacklist.xml: "Remove" on the
-                            // selection, the row right-clicked joining it
-                            if resp.secondary_clicked() && !selected {
-                                self.selected.clear();
-                                self.selected.insert(*id);
-                                self.anchor = Some(*id);
-                            }
-                            super::menu::context_menu(&resp, p, |ui| {
-                                let mut seen = HashSet::new();
-                                let copied: Vec<_> = shown
-                                    .iter()
-                                    .filter(|(id, e)| self.selected.contains(id) && id_shown(e, *id, ids) && seen.insert(id.id))
-                                    .map(|(id, _)| id.id.to_string())
-                                    .collect();
-                                let label = aurora_i18n::tr!("build-ui-general-copy-uuid");
-                                if super::menu::item_if(ui, p, "copy-filled", label, !copied.is_empty()) {
-                                    ui.ctx().copy_text(copied.join("\n"));
-                                    ui.close();
+                                let selected = self.selected.contains(id);
+                                if selected {
+                                    ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
                                 }
-                                if super::menu::item(ui, p, "trash-filled", aurora_i18n::tr!("common-remove")) {
-                                    action = Some(BlacklistAction::Remove(self.selected.iter().copied().collect()));
-                                    ui.close();
+                                for (column, cell) in cells(rect, type_width) {
+                                    if column == Column::Permanent {
+                                        if entry.permanent
+                                            && let Some(texture) = crate::ui::icons::global("check")
+                                        {
+                                            let at =
+                                                Rect::from_center_size(egui::pos2(cell.left() + 16.0, cell.center().y), Vec2::splat(14.0));
+                                            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                                            ui.painter().image(texture.id(), at, uv, p.ink);
+                                        }
+                                        continue;
+                                    }
+                                    let text = cell_text(entry, column, *id, ids);
+                                    let left = egui::pos2(cell.left() + 8.0, cell.center().y);
+                                    let color = if column == Column::Name { p.ink } else { p.muted };
+                                    let font = if column == Column::Uuid {
+                                        egui::FontId::monospace(12.0)
+                                    } else {
+                                        egui::FontId::proportional(12.5)
+                                    };
+                                    widgets::paint_elided(ui, &text, left, cell.width() - 12.0, font, color);
                                 }
-                            });
-                        }
-                    });
+                                let mut tip = format!("{}\n{}", name_of(entry), cell_text(entry, Column::Type, *id, ids));
+                                if id_shown(entry, *id, ids) {
+                                    tip.push_str(&format!("\n{}", id.id));
+                                }
+                                resp.clone().on_hover_text(tip);
+                                if resp.clicked() {
+                                    let modifiers = ui.input(|i| i.modifiers);
+                                    self.click(*id, &order, modifiers);
+                                }
+                                // menu_fs_asset_blacklist.xml: "Remove" on the
+                                // selection, the row right-clicked joining it
+                                if resp.secondary_clicked() && !selected {
+                                    self.selected.clear();
+                                    self.selected.insert(*id);
+                                    self.anchor = Some(*id);
+                                }
+                                super::menu::context_menu(&resp, p, |ui| {
+                                    let mut seen = HashSet::new();
+                                    let copied: Vec<_> = shown
+                                        .iter()
+                                        .filter(|(id, e)| self.selected.contains(id) && id_shown(e, *id, ids) && seen.insert(id.id))
+                                        .map(|(id, _)| id.id.to_string())
+                                        .collect();
+                                    let label = aurora_i18n::tr!("build-ui-general-copy-uuid");
+                                    if super::menu::item_if(ui, p, "copy-filled", label, !copied.is_empty()) {
+                                        ui.ctx().copy_text(copied.join("\n"));
+                                        ui.close();
+                                    }
+                                    if super::menu::item(ui, p, "trash-filled", aurora_i18n::tr!("common-remove")) {
+                                        action = Some(BlacklistAction::Remove(self.selected.iter().copied().collect()));
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
                     widgets::remember_scroll_bar(ui, ui.scope_id().with("blacklist_rows"), &out);
                 },
             );

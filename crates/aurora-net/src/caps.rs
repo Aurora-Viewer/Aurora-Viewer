@@ -25,11 +25,20 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, COF version synced before a
+//     rebake) and Ansariel Hiller (FS:Ansariel, as a coroutine)
 //   [Second Life viewer] newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llaisapi.cpp
 //     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterperms.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llcorehttp/_httpinternal.h,
+//   llcorehttp/_httppolicy.cpp, llcorehttp/httpcommon.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llpbrterrainfeatures.cpp
 //     Copyright (C) 2024, Linden Research, Inc.
@@ -44,6 +53,7 @@
 
 use crate::http_body;
 use crate::probe::{self, HttpKind};
+use aurora_llsd::detect::Format;
 use aurora_llsd::{Llsd, from_xml, llsd_map, to_xml};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -591,6 +601,63 @@ pub enum CapsError {
     Llsd(#[from] aurora_llsd::LlsdError),
 }
 
+/// How long a region has to answer a request made to it by hand:
+/// HTTP_REQUEST_TIMEOUT_DEFAULT (Second Life viewer,
+/// indra/llcorehttp/_httpinternal.h). The client itself bounds the connection
+/// only, and a region that accepts a request may never answer it.
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A GET answered in LLSD XML within [`REPLY_TIMEOUT`].
+pub(crate) fn get_xml(http: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
+    http.get(url).header("Accept", "application/llsd+xml").timeout(REPLY_TIMEOUT)
+}
+
+/// [`get_xml`], asked again as llcorehttp does for every request made through
+/// HttpCoroutineAdapter::getAndSuspend (HttpPolicy::retryOp,
+/// HttpStatus::isRetryable: Second Life viewer, indra/llcorehttp/
+/// _httppolicy.cpp and httpcommon.cpp, originally LGPL 2.1): a transport
+/// failure or a 499 to 599 status, after the server's `Retry-After` or a
+/// doubling wait. For a read only, which can be sent twice. `name` is the
+/// capability's, for the log: its URL is a secret.
+pub(crate) async fn get_xml_retried(
+    http: &reqwest::Client,
+    url: &str,
+    name: &str,
+    policy: crate::fetch::RetryPolicy,
+) -> Result<Llsd, CapsError> {
+    use crate::fetch::{describe_transport_error, status_retryable, transport_retryable};
+    let mut retry = 0;
+    loop {
+        let (error, retryable, retry_after) = match get_xml(http, url).send().await {
+            Ok(response) if response.status().is_success() => match http_body::read(response, http_body::CAPABILITY_REPLY).await {
+                Ok(bytes) => return Ok(aurora_llsd::from_xml(&bytes)?),
+                Err(e) => (
+                    CapsError::Http(e.to_string()),
+                    matches!(e, http_body::BodyError::Transport(_)),
+                    None,
+                ),
+            },
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse().ok());
+                (CapsError::Status(status), status_retryable(status), retry_after)
+            }
+            Err(e) => (CapsError::Http(describe_transport_error(&e)), transport_retryable(&e), None),
+        };
+        if !retryable || retry >= policy.retries {
+            return Err(error);
+        }
+        let wait = policy.delay(retry, retry_after);
+        retry += 1;
+        log::info!("{name}: {error}; retry {retry} of {} in {} s", policy.retries, wait.as_secs());
+        tokio::time::sleep(wait).await;
+    }
+}
+
 pub async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd) -> Result<Llsd, CapsError> {
     request_llsd(http, url, body, false).await
 }
@@ -602,7 +669,7 @@ pub async fn post_llsd_as(http: &reqwest::Client, url: &str, body: &Llsd, kind: 
     send_llsd(req, kind).await
 }
 
-/// GET of an LLSD XML document (getAndSuspend).
+/// GET of an LLSD document (getAndSuspend).
 pub async fn get_llsd(http: &reqwest::Client, url: &str) -> Result<Llsd, CapsError> {
     send_llsd(http.get(url), HttpKind::Cap).await
 }
@@ -614,11 +681,21 @@ pub async fn get_llsd_as(http: &reqwest::Client, url: &str, kind: HttpKind) -> R
 /// POST, or PUT (RenderMaterials writes, LLMaterialMgr::processPutQueue), of LLSD XML.
 pub async fn request_llsd(http: &reqwest::Client, url: &str, body: &Llsd, put: bool) -> Result<Llsd, CapsError> {
     let req = if put { http.put(url) } else { http.post(url) };
+    send_cap_body(req, body).await
+}
+
+/// Keep request-specific deadlines inside the HTTP probe, including
+/// failures before the first response headers.
+pub(crate) async fn send_cap_body(req: reqwest::RequestBuilder, body: &Llsd) -> Result<Llsd, CapsError> {
     send_llsd(req.header("Content-Type", "application/llsd+xml").body(to_xml(body)), HttpKind::Cap).await
 }
 
-/// Send a capability request that answers in LLSD XML, timed by the HTTP
-/// probe under `kind` (AURORA_PROFILE).
+/// Send a capability request that answers in LLSD, timed by the HTTP probe
+/// under `kind` (AURORA_PROFILE).
+///
+/// XML is asked for, but the reply is read in the format it comes in, like
+/// responseToLLSD (Second Life viewer, indra/llmessage/llcorehttputil.cpp),
+/// and decompressed first when it is a gzip file (`http_body::gunzip`).
 async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd, CapsError> {
     let timed = probe::HttpRequest::start(kind);
     let finish = |timed: Option<probe::HttpRequest>, status: u16, bytes: usize, ok: bool| {
@@ -638,6 +715,8 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
         finish(timed, status.as_u16(), 0, false);
         return Err(CapsError::Status(status.as_u16()));
     }
+    let header = |name| resp.headers().get(name).cloned();
+    let (content_type, encoding) = (header(reqwest::header::CONTENT_TYPE), header(reqwest::header::CONTENT_ENCODING));
     // an inventory read is the largest answer a capability gives
     let limit = if matches!(kind, HttpKind::Inventory) {
         http_body::INVENTORY_REPLY
@@ -652,10 +731,32 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
         }
     };
     finish(timed, status.as_u16(), bytes.len(), true);
+    let received = bytes.len();
+    let bytes = http_body::gunzip(bytes, limit).map_err(|e| CapsError::Http(e.to_string()))?;
     if bytes.is_empty() {
         return Ok(Llsd::Undef);
     }
-    Ok(from_xml(&bytes)?)
+    // (neither line names the URL: it is a capability)
+    let (format, _) = aurora_llsd::detect::detect(&bytes);
+    match aurora_llsd::deserialize(&bytes) {
+        Ok(reply) => {
+            if format != Format::Xml || received != bytes.len() {
+                log::debug!(
+                    "capability reply of {received} bytes (type {content_type:?}, encoding {encoding:?}) read as {} bytes of LLSD {format:?}",
+                    bytes.len()
+                );
+            }
+            Ok(reply)
+        }
+        Err(e) => {
+            log::warn!(
+                "capability reply of {received} bytes (type {content_type:?}, encoding {encoding:?}) not read as LLSD {format:?}: {} bytes that start with \"{}\"",
+                bytes.len(),
+                bytes[..bytes.len().min(16)].escape_ascii()
+            );
+            Err(e.into())
+        }
+    }
 }
 
 /// How long the seed capability is asked for before the region is given up.
@@ -801,13 +902,24 @@ pub struct EqEvent {
     pub body: Llsd,
 }
 
-/// What an event queue hands to the session.
+/// What an event queue, or a task working for the session, hands to it.
 #[derive(Debug, Clone)]
 pub enum EqMessage {
     Event(EqEvent),
+    /// An answer for the viewer, told only while the session that asked for it
+    /// lasts (session/currency.rs).
+    Answer(Box<crate::types::NetEvent>),
     /// The poll of this simulator stopped after too many errors in a row:
-    /// nothing it sends through the queue will arrive any more.
-    Lost(std::net::SocketAddr),
+    /// nothing it sends through the queue will arrive any more. With the
+    /// number of that queue (`next_queue`): the simulator may have another
+    /// one by the time this is read.
+    Lost(std::net::SocketAddr, u64),
+}
+
+/// The number of the next event queue started: never 0, never twice.
+pub(crate) fn next_queue() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// Which request of the grid a reading of its clock came from (the log
@@ -948,6 +1060,15 @@ enum PollEnd {
     /// A 200, with or without events.
     Reply,
     Status(u16),
+    /// A reply said to be LLSD that cannot be read: status 499 for
+    /// HttpCoroLLSDHandler::handleSuccess (Second Life viewer,
+    /// indra/llmessage/llcorehttputil.cpp), an error for the poll however
+    /// long it was held.
+    Unreadable,
+    /// A 200 that is blank or of another type (a proxy's page): there it
+    /// counts as no event. Here only when the poll was held, or it would be
+    /// asked again at once without end.
+    NotLlsd,
     /// Our own timeout.
     Timeout,
     /// The connection failed or was cut before a complete reply.
@@ -976,8 +1097,8 @@ fn after_poll(end: PollEnd, held: Duration, errors: &mut u32) -> Next {
     let no_event = match end {
         PollEnd::Reply => true,
         PollEnd::Status(404 | 410) => return Next::Closed,
-        PollEnd::Status(499 | 500 | 502 | 503 | 504) | PollEnd::Timeout | PollEnd::Transport => held >= MIN_HELD,
-        PollEnd::Status(_) => false,
+        PollEnd::Status(499 | 500 | 502 | 503 | 504) | PollEnd::NotLlsd | PollEnd::Timeout | PollEnd::Transport => held >= MIN_HELD,
+        PollEnd::Status(_) | PollEnd::Unreadable => false,
     };
     if no_event {
         *errors = 0;
@@ -991,12 +1112,18 @@ fn after_poll(end: PollEnd, held: Duration, errors: &mut u32) -> Next {
     Next::Wait(wait)
 }
 
+/// A media type is written in any case.
+fn is_llsd(content_type: &[u8]) -> bool {
+    const LLSD: &[u8] = b"application/llsd+xml";
+    content_type.get(..LLSD.len()).is_some_and(|t| t.eq_ignore_ascii_case(LLSD))
+}
+
 /// Long-poll `EventQueueGet` until the receiver is dropped, the simulator
 /// closes the queue (404) or too many polls in a row fail.
 pub async fn event_queue_loop(
     http: reqwest::Client,
     url: String,
-    sim: std::net::SocketAddr,
+    (sim, queue, lost): (std::net::SocketAddr, u64, std::sync::Arc<std::sync::atomic::AtomicBool>),
     tx: mpsc::UnboundedSender<EqMessage>,
     stats: std::sync::Arc<crate::NetStats>,
 ) {
@@ -1018,30 +1145,38 @@ pub async fn event_queue_loop(
         // (errors are described without their URL: it is a capability)
         let (end, why) = match send_timed(req, GridReply::EventQueue).await {
             Ok(resp) => match resp.status().as_u16() {
-                200 => match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
-                    Ok(bytes) => {
-                        match from_xml(&bytes) {
-                            // like Firestorm, a reply without an id keeps the previous ack
-                            Ok(v) if !v["id"].is_undef() => {
-                                ack = v["id"].clone();
-                                for ev in v["events"].as_array() {
-                                    let e = EqEvent {
-                                        sim,
-                                        message: ev["message"].as_str().to_owned(),
-                                        body: ev["body"].clone(),
-                                    };
-                                    if tx.send(EqMessage::Event(e)).is_err() {
-                                        return;
+                200 => {
+                    let llsd = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .is_some_and(|t| is_llsd(t.as_bytes()));
+                    match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
+                        Ok(bytes) => {
+                            let mut end = (PollEnd::Reply, String::new());
+                            match from_xml(&bytes) {
+                                // like Firestorm, a reply without an id keeps the previous ack
+                                Ok(v) if !v["id"].is_undef() => {
+                                    ack = v["id"].clone();
+                                    for ev in v["events"].as_array() {
+                                        let e = EqEvent {
+                                            sim,
+                                            message: ev["message"].as_str().to_owned(),
+                                            body: ev["body"].clone(),
+                                        };
+                                        if tx.send(EqMessage::Event(e)).is_err() {
+                                            return;
+                                        }
                                     }
                                 }
+                                Ok(_) => log::warn!("event queue for {sim}: reply without an id"),
+                                Err(_) if llsd && !bytes.is_empty() => end = (PollEnd::Unreadable, "malformed LLSD".to_owned()),
+                                Err(_) => end = (PollEnd::NotLlsd, "a reply that is not LLSD".to_owned()),
                             }
-                            Ok(_) => log::warn!("event queue for {sim}: reply without an id"),
-                            Err(_) => log::warn!("event queue for {sim}: malformed LLSD"),
+                            end
                         }
-                        (PollEnd::Reply, String::new())
+                        Err(e) => (PollEnd::Transport, e.to_string()),
                     }
-                    Err(e) => (PollEnd::Transport, e.to_string()),
-                },
+                }
                 status => (PollEnd::Status(status), format!("status {status}")),
             },
             Err(e) if e.is_timeout() => (PollEnd::Timeout, String::new()),
@@ -1065,15 +1200,36 @@ pub async fn event_queue_loop(
                     held.as_secs_f32(),
                     wait.as_secs()
                 );
-                tokio::time::sleep(wait).await;
+                // Keep healthy long polls and their acknowledgments untouched.
+                // A failed poll retains its ack. Stagger its retry with the other
+                // circuits on recovery, giving up immediately on session end.
+                tokio::select! {
+                    _=tx.closed()=>return,
+                    _=retry_poll(&stats.connectivity,wait)=>{}
+                }
             }
             Next::GiveUp => {
                 stats.eq_errors.fetch_add(1, Ordering::Relaxed);
                 log::warn!("event queue for {sim}: {why}, giving up after {MAX_ERRORS} errors in a row");
-                let _ = tx.send(EqMessage::Lost(sim));
+                // (seen at once by a session that reads a crossing first)
+                lost.store(true, Ordering::Release);
+                let _ = tx.send(EqMessage::Lost(sim, queue));
                 return;
             }
         }
+    }
+}
+
+async fn retry_poll(link: &crate::connectivity::Connectivity, wait: Duration) {
+    let mut rx = link.subscribe();
+    if !*rx.borrow_and_update() {
+        tokio::select! {
+            _=tokio::time::sleep(wait)=>if !*rx.borrow_and_update(){return;},
+            _=rx.changed()=>{}
+        }
+    }
+    if rx.wait_for(|quiet| !*quiet).await.is_ok() {
+        tokio::time::sleep(jittered(Duration::from_millis(500))).await;
     }
 }
 
@@ -1081,6 +1237,19 @@ pub async fn event_queue_loop(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_poll_resumes_once_after_an_outage() {
+        let link = crate::connectivity::Connectivity::default();
+        let start = tokio::time::Instant::now();
+        link.observe(start.into_std(), Some(Duration::from_secs(12)));
+        let resume = async {
+            tokio::time::sleep(Duration::from_secs(33)).await;
+            link.observe(tokio::time::Instant::now().into_std(), Some(Duration::ZERO));
+        };
+        tokio::join!(retry_poll(&link, Duration::from_secs(1)), resume);
+        assert!((Duration::from_millis(33500)..Duration::from_secs(34)).contains(&start.elapsed()));
+    }
 
     const HELD: Duration = Duration::from_secs(30);
     const FAST: Duration = Duration::from_millis(200);
@@ -1090,7 +1259,7 @@ mod tests {
         // every way a held poll ends without an event, for hours
         let mut errors = 0;
         for _ in 0..500 {
-            for end in [PollEnd::Transport, PollEnd::Status(502), PollEnd::Timeout, PollEnd::Status(499)] {
+            for end in [PollEnd::Transport, PollEnd::Status(502), PollEnd::Timeout, PollEnd::NotLlsd] {
                 assert_eq!(after_poll(end, HELD, &mut errors), Next::Again);
             }
         }
@@ -1109,7 +1278,7 @@ mod tests {
         let mut total = Duration::ZERO;
         for n in 0..MAX_ERRORS {
             // a refused connection, a gateway error at once, a forbidden cap
-            let end = [PollEnd::Transport, PollEnd::Status(503), PollEnd::Status(403)][n as usize % 3];
+            let end = [PollEnd::Transport, PollEnd::Status(503), PollEnd::Status(403), PollEnd::NotLlsd][n as usize % 4];
             let Next::Wait(wait) = after_poll(end, FAST, &mut errors) else {
                 panic!("error {n} should be retried");
             };
@@ -1122,6 +1291,30 @@ mod tests {
         // a status that is not a gateway one is an error however long it took
         let mut errors = 0;
         assert_eq!(after_poll(PollEnd::Status(403), HELD, &mut errors), Next::Wait(ERROR_RETRY));
+    }
+
+    #[test]
+    fn the_llsd_media_type_is_read_in_any_case() {
+        for (t, llsd) in [
+            ("application/llsd+xml", true),
+            ("Application/LLSD+XML; charset=utf-8", true),
+            ("application/xml", false),
+            ("", false),
+        ] {
+            assert_eq!(is_llsd(t.as_bytes()), llsd, "{t}");
+        }
+    }
+
+    /// Unreadable LLSD is an error also after a held poll: a queue that
+    /// answers nothing else is lost in the end, and the session told.
+    #[test]
+    fn unreadable_replies_lose_the_queue_however_long_they_were_held() {
+        let mut errors = 0;
+        for n in 0..MAX_ERRORS {
+            let wait = ERROR_RETRY + ERROR_RETRY_INC * n;
+            assert_eq!(after_poll(PollEnd::Unreadable, HELD, &mut errors), Next::Wait(wait));
+        }
+        assert_eq!(after_poll(PollEnd::Unreadable, HELD, &mut errors), Next::GiveUp);
     }
 
     #[test]
@@ -1209,7 +1402,7 @@ mod tests {
         let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
         let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
         let stats = std::sync::Arc::new(crate::NetStats::default());
-        event_queue_loop(http, url, sim, tx, stats.clone()).await;
+        event_queue_loop(http, url, (sim, 1, Default::default()), tx, stats.clone()).await;
         let snap = stats.snapshot();
         assert_eq!((snap.eq_errors, snap.eq_idle_polls), (1, 0));
         let Some(EqMessage::Event(e)) = rx.recv().await else {
@@ -1251,7 +1444,14 @@ mod tests {
             let (tx, _rx) = mpsc::unbounded_channel();
             let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
             let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
-            event_queue_loop(http, url, sim, tx, std::sync::Arc::new(crate::NetStats::default())).await;
+            event_queue_loop(
+                http,
+                url,
+                (sim, 1, Default::default()),
+                tx,
+                std::sync::Arc::new(crate::NetStats::default()),
+            )
+            .await;
             server.await.expect("server");
         };
         let now = Duration::ZERO;
@@ -1543,6 +1743,26 @@ mod tests {
         assert!(features["AvatarHoverHeightEnabled"].as_bool());
         assert_eq!(features["VoiceServerType"].as_str(), "webrtc");
         assert_eq!(server.await.expect("feature server"), 4);
+    }
+
+    #[tokio::test]
+    async fn a_read_is_retried_on_the_statuses_of_a_busy_server_only() {
+        let policy = crate::fetch::RetryPolicy {
+            retries: 2,
+            backoff_min: Duration::from_millis(1),
+            backoff_max: Duration::from_millis(2),
+        };
+        for (statuses, last) in [(&[503, 502, 503][..], 503), (&[503, 404][..], 404), (&[403][..], 403)] {
+            let (url, server) = features_server(statuses.iter().map(|&s| (s, Vec::new())).collect()).await;
+            let answer = get_xml_retried(&client(), &url, "Test", policy).await;
+            assert!(matches!(answer, Err(CapsError::Status(s)) if s == last), "{answer:?}");
+            assert_eq!(server.await.expect("server"), statuses.len());
+        }
+        // an answer that is not LLSD is no reason to ask again
+        let (url, server) = features_server(vec![(200, b"not XML".to_vec())]).await;
+        let answer = get_xml_retried(&client(), &url, "Test", policy).await;
+        assert!(matches!(answer, Err(CapsError::Llsd(_))), "{answer:?}");
+        assert_eq!(server.await.expect("server"), 1);
     }
 
     #[tokio::test]

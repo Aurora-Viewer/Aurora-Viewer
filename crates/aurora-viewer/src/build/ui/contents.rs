@@ -6,6 +6,7 @@
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, contents locks and previews)
 //   newview/skins/default/xui/en/floater_tools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -71,7 +72,7 @@ impl Projection {
                 let item = &inv.items[i];
                 !item.is_folder
                     && filters.matches(item)
-                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter))
+                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter, false))
             })
             .collect();
         // The key function runs once per item, not once per comparison.
@@ -138,7 +139,11 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         return;
     };
     tool.request_contents(world, idx, false);
+    // New Script and Reset Scripts ask to own the object or be in its
+    // group (LLPanelContents::getState); deleting an item inside asks only
+    // the object's modify right (LLTaskInvFVBridge::isItemRemovable, #3701)
     let editable = tool.contents_editable(world, idx);
+    let removable = tool.contents_removable(world, idx);
     let single = tool.roots(world).len() == 1 || tool.sel_prims(world).len() == 1;
     // LLPanelContents::getState: the Lua choice only where the object's region runs SLua
     let lua_region = world
@@ -149,43 +154,64 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     let lua = lua_region && tool.ui.new_script_lua.unwrap_or(true);
 
     let font_size = if super::legacy::active(ui) { 11.0 } else { 12.0 };
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                editable && single,
-                egui::Button::new(RichText::new(aurora_i18n::tr!("common-new-script")).size(font_size)),
-            )
-            .clicked()
-        {
-            tool.new_script(world, idx, lua);
-        }
-        if lua_region {
-            new_script_language(ui, tool, lua);
-        }
-        if ui
-            .add_enabled(
-                editable && single,
-                egui::Button::new(RichText::new(aurora_i18n::tr!("build-ui-contents-reset-scripts")).size(font_size)),
-            )
-            .clicked()
-        {
-            tool.reset_scripts(world);
-        }
-        if ui
-            .button(RichText::new(aurora_i18n::tr!("build-ui-contents-refresh")).size(font_size))
-            .clicked()
-        {
-            tool.request_contents(world, idx, true);
-        }
-        let lit = tool.ui.contents_filters_open || tool.ui.contents_filters.active();
-        if crate::ui::widgets::icon_toggle(
-            ui,
-            p,
-            "adjustments-horizontal-filled",
-            aurora_i18n::tr!("build-ui-contents-filters"),
-            lit,
-        ) {
-            tool.ui.contents_filters_open = !tool.ui.contents_filters_open;
+    ui.scope(|ui| {
+        // one line in every language where the words leave the room: beside the
+        // buttons, the filters' icon and the choice of the language
+        let gap = ui.spacing().item_spacing.x;
+        let beside = 20.0 + if lua_region { script_language_width(ui) + gap } else { 0.0 };
+        let labels = [
+            aurora_i18n::tr!("common-new-script"),
+            aurora_i18n::tr!("build-ui-contents-reset-scripts"),
+            aurora_i18n::tr!("build-ui-contents-refresh"),
+        ];
+        let room = ui.available_width() - beside;
+        let fitted = crate::ui::widgets::fit_buttons(ui, &labels, font_size, room);
+        let font_size = fitted.unwrap_or(font_size);
+        // else each button whole, on as many lines as they take
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        let line = |ui: &mut egui::Ui| {
+            if ui
+                .add_enabled(
+                    editable && single,
+                    egui::Button::new(RichText::new(aurora_i18n::tr!("common-new-script")).size(font_size)),
+                )
+                .clicked()
+            {
+                tool.new_script(world, idx, lua);
+            }
+            if lua_region {
+                new_script_language(ui, tool, lua);
+            }
+            if ui
+                .add_enabled(
+                    editable && single,
+                    egui::Button::new(RichText::new(aurora_i18n::tr!("build-ui-contents-reset-scripts")).size(font_size)),
+                )
+                .clicked()
+            {
+                tool.reset_scripts(world);
+            }
+            if ui
+                .button(RichText::new(aurora_i18n::tr!("build-ui-contents-refresh")).size(font_size))
+                .clicked()
+            {
+                tool.request_contents(world, idx, true);
+            }
+            let lit = tool.ui.contents_filters_open || tool.ui.contents_filters.active();
+            if crate::ui::widgets::icon_toggle(
+                ui,
+                p,
+                "adjustments-horizontal-filled",
+                aurora_i18n::tr!("build-ui-contents-filters"),
+                lit,
+            ) {
+                widgets::flip_floater(ui.ctx(), "build_contents_filters", &mut tool.ui.contents_filters_open);
+            }
+        };
+        if fitted.is_some() {
+            ui.horizontal(line);
+        } else {
+            ui.horizontal_wrapped(line);
         }
     });
     ui.horizontal(|ui| {
@@ -205,7 +231,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             .on_hover_text(aurora_i18n::tr!("build-ui-contents-change-content-permissions"))
             .clicked()
         {
-            tool.ui.bulk_perms_open = !tool.ui.bulk_perms_open;
+            widgets::flip_floater(ui.ctx(), "bulk_perms", &mut tool.ui.bulk_perms_open);
         }
         let response = permissions::rights_button(ui, p, &mut tool.ui.contents_rights, 26.0);
         #[cfg(test)]
@@ -269,7 +295,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             .map(|index| index + 1);
         let area = crate::ui::widgets::search_scroll_to_row(
             ui,
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .id_salt("task_contents_list")
                 .max_width(ui.available_width())
                 .max_height(height)
@@ -286,7 +312,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                     let items = tool.contents.objects.get(&object_id).map(|inv| inv.items.as_slice()).unwrap_or(&[]);
                     root_row(ui, p, world, object_id, items, item_count, loading, owned);
                 } else if let Some(item) = row_item(tool, object_id, row - 1) {
-                    item_row(ui, p, tool, world, idx, object_id, &item, editable);
+                    item_row(ui, p, tool, world, idx, object_id, &item, removable);
                 }
             }
             // A renamer scrolled out of sight keeps its row drawn, so it keeps
@@ -299,7 +325,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 let top = row_top(ui.max_rect().top(), index + 1, visible.start, pitch);
                 let rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().left(), top), egui::vec2(ui.max_rect().width(), row_height));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    item_row(ui, p, tool, world, idx, object_id, &item, editable);
+                    item_row(ui, p, tool, world, idx, object_id, &item, removable);
                 });
             }
             // The faint line along the items, under the root folder:
@@ -441,11 +467,11 @@ fn item_row(
     idx: usize,
     object_id: uuid::Uuid,
     item: &TaskItem,
-    editable: bool,
+    removable: bool,
 ) {
     // the seat held by RLVa takes nothing in and lets nothing out, but its
     // items keep their names and their scripts their switch
-    let items_editable = editable || tool.contents_items_editable(world, idx);
+    let items_editable = removable || tool.contents_items_editable(world, idx);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         widgets::inventory_spacing(ui);
@@ -550,7 +576,7 @@ fn item_row(
             ) {
                 contents_selection::begin_rename(tool, world, object_id, item.item_id);
             }
-            if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), editable) {
+            if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), removable) {
                 contents_selection::delete_selected(tool, world);
             }
             // a no-copy item leaves the object: the row says so
@@ -570,7 +596,7 @@ fn item_row(
             }
             if item.asset_type == AT_LSL_TEXT {
                 menu::separator(ui, p);
-                let on = running.map(|r| r.0).unwrap_or(true);
+                let on = tool.script_running_for_menu(object_id, item.item_id);
                 let (icon, label) = if on {
                     ("player-stop-filled", aurora_i18n::tr!("common-stop"))
                 } else {
@@ -596,23 +622,42 @@ fn item_row(
     });
 }
 
+/// The least width of the choice below.
+const SCRIPT_LANGUAGE_WIDTH: f32 = 56.0;
+
+fn script_language_label(lua: bool) -> &'static str {
+    if lua {
+        aurora_i18n::tr!("script-target-luau")
+    } else {
+        aurora_i18n::tr!("build-ui-contents-script-lsl")
+    }
+}
+
+/// How wide the choice below gets, whichever language it shows: wider than its
+/// least width where the interface's text is large (a drop-down writes in the
+/// body's letters, a button in its own).
+fn script_language_width(ui: &egui::Ui) -> f32 {
+    let label = |lua| {
+        egui::WidgetText::from(script_language_label(lua))
+            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+            .size()
+            .x
+    };
+    let spacing = ui.spacing();
+    let beside = spacing.icon_spacing + spacing.icon_width + 2.0 * spacing.button_padding.x;
+    SCRIPT_LANGUAGE_WIDTH.max(label(false).max(label(true)) + beside)
+}
+
 /// The language of "New script" on a region with SLua (the `button new
 /// script` combo of floater_tools.xml: LSL or Lua).
 fn new_script_language(ui: &mut egui::Ui, tool: &mut BuildTool, lua: bool) {
-    let label = |lua: bool| {
-        if lua {
-            aurora_i18n::tr!("script-target-luau")
-        } else {
-            aurora_i18n::tr!("build-ui-contents-script-lsl")
-        }
-    };
     let mut chosen = lua;
     egui::ComboBox::from_id_salt("contents_new_script_language")
-        .selected_text(label(lua))
-        .width(56.0)
+        .selected_text(script_language_label(lua))
+        .width(SCRIPT_LANGUAGE_WIDTH)
         .show_ui(ui, |ui| {
             for option in [false, true] {
-                ui.selectable_value(&mut chosen, option, label(option));
+                ui.selectable_value(&mut chosen, option, script_language_label(option));
             }
         })
         .response
@@ -625,6 +670,31 @@ fn new_script_language(ui: &mut egui::Ui, tool: &mut BuildTool, lua: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The room kept for the choice of the script language is what it takes,
+    /// also where the interface's text is large.
+    #[test]
+    fn the_script_language_gets_the_room_it_takes() {
+        for size in [10.0, 12.5, 18.0, 25.0] {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|style| {
+                style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(size));
+            });
+            let (mut kept, mut taken) = (0.0, 0.0_f32);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.horizontal(|ui| {
+                    kept = script_language_width(ui);
+                    for lua in [false, true] {
+                        let left = ui.cursor().left();
+                        ui.push_id(lua, |ui| new_script_language(ui, &mut BuildTool::default(), lua));
+                        taken = taken.max(ui.min_rect().right() - left);
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            assert!((kept - taken).abs() < 1.0, "text of {size}: {kept} kept, {taken} taken");
+        }
+    }
 
     /// A row scrolled out by the top is placed above the first row built (a
     /// renamer there keeps the keyboard), one scrolled out by the bottom

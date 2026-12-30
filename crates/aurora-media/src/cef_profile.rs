@@ -84,10 +84,23 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 pub(crate) struct Profile {
     dir: PathBuf,
     lock_path: PathBuf,
-    /// Locked while the folder is ours.
-    lock: Option<File>,
+    /// Held while the folder is ours.
+    lock: Option<Locked>,
     /// The process was reaped.
     ended: bool,
+}
+
+/// A lock file this process has locked, unlocked when dropped. Closing the
+/// file is not enough: the lock belongs to the open file (`flock`), and on
+/// Linux a program another thread is starting holds a copy of it until it
+/// runs, so a lock let go would stay held for that moment and a sweep would
+/// leave its folder.
+pub struct Locked(pub File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 fn lock_path(root: &Path, name: &str) -> PathBuf {
@@ -145,7 +158,7 @@ impl Profile {
             }
             // for the sweep, once this viewer has let it go: without it, a
             // folder could be removed under a plugin still running
-            if let Err(e) = lock.write_all(plugin.to_string().as_bytes()) {
+            if let Err(e) = lock.0.write_all(plugin.to_string().as_bytes()) {
                 // still held: no one else takes it meanwhile
                 let _ = std::fs::remove_file(&lock_path);
                 return Err(e);
@@ -257,9 +270,10 @@ fn new_lock(path: &Path) -> std::io::Result<File> {
 /// locked it (and perhaps made again): a lock on a removed file holds
 /// nothing, and a folder made or removed behind it would be no one's. A lock
 /// is removed only by whoever holds it, so once this returns it stays named.
-fn hold(lock: File, path: &Path) -> Option<File> {
+fn hold(lock: File, path: &Path) -> Option<Locked> {
     lock.try_lock().ok()?;
-    is_file_at(&lock, path).then_some(lock)
+    let lock = Locked(lock);
+    is_file_at(&lock.0, path).then_some(lock)
 }
 
 /// Whether `file` is the file at `path` (a removed one is no longer, and a
@@ -307,14 +321,14 @@ fn is_file_at(_file: &File, path: &Path) -> bool {
 
 /// The lock at `path`, held and still named: None when it is missing or
 /// held.
-fn take(path: &Path) -> Option<File> {
+fn take(path: &Path) -> Option<Locked> {
     let lock = OpenOptions::new().read(true).write(true).open(path).ok()?;
     hold(lock, path)
 }
 
 /// The lock at `path`, held and still named, made when it is missing (then
 /// with `true`). None when someone else holds it.
-fn claim(path: &Path) -> Option<(File, bool)> {
+fn claim(path: &Path) -> Option<(Locked, bool)> {
     match OpenOptions::new().read(true).write(true).open(path) {
         Ok(lock) => hold(lock, path).map(|lock| (lock, false)),
         Err(e) if e.kind() == ErrorKind::NotFound => new_lock(path).ok().and_then(|lock| hold(lock, path)).map(|lock| (lock, true)),
@@ -334,9 +348,9 @@ enum Noted {
     Unreadable,
 }
 
-fn noted(lock: &mut File) -> Noted {
+fn noted(lock: &mut Locked) -> Noted {
     let mut text = String::new();
-    if lock.read_to_string(&mut text).is_err() {
+    if lock.0.read_to_string(&mut text).is_err() {
         return Noted::Unreadable;
     }
     let text = text.trim();
@@ -385,6 +399,23 @@ fn process_runs(pid: u32) -> bool {
 #[cfg(not(any(unix, windows)))]
 fn process_runs(_pid: u32) -> bool {
     false
+}
+
+/// Whether the profile folder of a plugin that may still run is under
+/// `root`: its lock is held until the plugin was reaped and the folder
+/// removed. Chromium writes its files once more as it exits and makes its
+/// folders again for that, so a folder removed from under it comes back.
+pub fn in_use(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let is_lock = name.to_str().and_then(|n| n.strip_suffix(".lock")).is_some_and(is_profile_name);
+        let path = entry.path();
+        // a lock removed meanwhile cannot be taken either
+        is_lock && take(&path).is_none() && path.exists()
+    })
 }
 
 /// At start, off the UI thread: remove the profile folders under `root`
@@ -493,6 +524,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         !path.exists()
+    }
+
+    #[test]
+    fn a_folder_is_in_use_until_its_plugin_has_ended() {
+        let root = root("in-use");
+        assert!(!in_use(&root), "no folder");
+        let mut p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
+        write_profile(&p);
+        assert!(in_use(&root));
+        let (dir, lock_path) = (p.dir.clone(), p.lock_path.clone());
+        p.ended();
+        drop(p);
+        assert!(gone(&dir) && gone(&lock_path));
+        assert!(!in_use(&root));
+        // a lock nobody holds (left by a crash), and another program's file
+        std::fs::write(&lock_path, NO_PROCESS.to_string()).expect("lock");
+        std::fs::write(root.join("in-use.lock"), b"").expect("file");
+        assert!(!in_use(&root));
+        // let go without its end seen: it may still run
+        let p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
+        drop(p);
+        assert!(in_use(&root));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -791,6 +845,27 @@ mod tests {
             "its plugin still runs"
         );
         assert!(!ended.exists() && !ended_lock.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A program started by another thread holds a copy of this viewer's open
+    /// files until it runs (between fork and exec): a lock let go by closing
+    /// its file stayed held until then, and the sweep left its folder now and
+    /// then. A second handle on the lock file stands for that copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_let_go_is_free_while_a_copy_of_it_is_open() {
+        let root = root("copy");
+        let mut p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
+        let (dir, lock_path) = (p.dir.clone(), p.lock_path.clone());
+        let lock = p.lock.take().expect("lock");
+        let copy = lock.0.try_clone().expect("copy");
+        sweep(&root);
+        assert!(dir.exists(), "held: the sweep leaves its folder");
+        drop(lock);
+        sweep(&root);
+        assert!(!dir.exists() && !lock_path.exists(), "let go: swept at once, though a copy is open");
+        drop(copy);
         let _ = std::fs::remove_dir_all(&root);
     }
 

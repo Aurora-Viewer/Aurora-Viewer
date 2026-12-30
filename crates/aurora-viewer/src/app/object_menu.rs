@@ -1,14 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentbenefits.cpp,
-//   newview/llagentbenefits.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llagent.cpp, newview/llagent.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/lltoolselect.cpp, newview/lltoolselect.h,
 //   newview/llviewermenu.cpp, newview/llviewerparcelmgr.cpp,
 //   newview/llviewerparcelmgr.h, newview/llviewerwindow.cpp,
 //   newview/llviewerwindow.h, newview/llvoavatarself.cpp,
 //   newview/llvoavatarself.h
-//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, delete, edit and fartouch checks)
 //   newview/character/avatar_lad.xml,
 //   newview/skins/default/xui/en/menu_attachment_self.xml,
 //   newview/skins/default/xui/en/menu_object.xml
@@ -41,8 +42,6 @@ use uuid::Uuid;
 const ATTACHMENT_ADD: u8 = 0x80;
 /// LL_PCODE_VOLUME: only prims are worn (object_selected_and_point_valid).
 const PCODE_VOLUME: u8 = 9;
-/// The attachment limit when the account benefits do not give one.
-const DEFAULT_ATTACHMENT_LIMIT: usize = 38;
 
 /// What the object menus wait for between frames.
 #[derive(Default)]
@@ -65,16 +64,61 @@ pub(super) struct ObjectMenu {
     /// own distance (the temporary selection of
     /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
     pub near: Option<ObjKey>,
+    pub near_take_surface: Option<crate::build::TakeNearSurface>,
+}
+
+impl ObjectMenu {
+    /// The question asked before an action on one of these objects goes,
+    /// unanswered; so does one about an object another has replaced.
+    pub(super) fn drop_question(&mut self, ids: &[Uuid], world: &World) {
+        let gone = |key: ObjKey, id: Uuid| ids.contains(&id) || is_replaced(world, &key, id);
+        let asked = self.confirm.as_ref().is_some_and(|(confirm, _)| match confirm {
+            Confirm::Return { handle, objects } => {
+                let region = *handle;
+                objects.iter().any(|&(local_id, id)| gone(ObjKey { region, local_id }, id))
+            }
+            Confirm::Take(pending) => pending.property_ids().any(|id| ids.contains(&id)),
+            Confirm::Drop(key, id) => gone(*key, *id),
+            Confirm::Scripts(_, objects) => objects.iter().any(|(id, _)| ids.contains(id)),
+        });
+        if asked {
+            self.confirm = None;
+        }
+    }
+
+    pub(super) fn take_property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.confirm
+            .iter()
+            .filter_map(|(confirm, _)| match confirm {
+                Confirm::Take(pending) => Some(pending),
+                _ => None,
+            })
+            .flat_map(|pending| pending.property_ids())
+    }
+}
+
+/// Whether another object than `id` is at this local id now.
+fn is_replaced(world: &World, key: &ObjKey, id: Uuid) -> bool {
+    let object = world.objects.index_of(key).and_then(|idx| world.objects.get(idx));
+    object.is_some_and(|o| o.full_id != id)
+}
+
+/// The local ids of the objects of a question that are still theirs.
+fn not_replaced(world: &World, region: aurora_net::RegionHandle, objects: &[(u32, Uuid)]) -> Vec<u32> {
+    let still = |&&(local_id, id): &&(u32, Uuid)| !is_replaced(world, &ObjKey { region, local_id }, id);
+    objects.iter().filter(still).map(|&(local_id, _)| local_id).collect()
 }
 
 enum Confirm {
     /// The objects to return, saved when asked (LLObjectReturn keeps
-    /// mReturnableObjects: the dialog drops the selection).
+    /// mReturnableObjects: the dialog drops the selection), by local id
+    /// and with their own.
     Return {
         handle: aurora_net::RegionHandle,
-        local_ids: Vec<u32>,
+        objects: Vec<(u32, Uuid)>,
     },
-    Drop(ObjKey),
+    Take(crate::build::PendingTake),
+    Drop(ObjKey, Uuid),
     Scripts(QueueKind, Vec<(Uuid, String)>),
 }
 
@@ -185,6 +229,7 @@ impl App {
         m.particle_hits.clear();
         m.touch = None;
         m.near = None;
+        m.near_take_surface = None;
         m.ray = ray;
         let Some((origin, dir)) = ray else {
             return;
@@ -299,7 +344,7 @@ impl App {
             && r & flags::AFFECTS_NAVMESH == 0
             && !seated_on
             && !f.stand
-            && w.worn_attachment_points().len() < self.attachment_limit()
+            && w.worn_attachment_points().len() < w.attachment_limit()
             // attaching takes the object from the world (@rez); the locks on
             // the points grey their entries (`rlva_can_attach_object`)
             && !w.rlva.has("rez")
@@ -321,16 +366,6 @@ impl App {
             .then(|| crate::scene::animesh::owner(&w.objects, idx))
             .flatten()
             .map(|(id, _)| id);
-    }
-
-    /// LLAgentBenefits::getAttachmentLimit, from the login's account benefits.
-    fn attachment_limit(&self) -> usize {
-        self.world
-            .login
-            .as_ref()
-            .map(|l| l.raw["account_level_benefits"]["attachment_limit"].as_i32())
-            .filter(|n| *n > 0)
-            .map_or(DEFAULT_ATTACHMENT_LIMIT, |n| n as usize)
     }
 
     /// allowAgentBuild on the parcel we stand on.
@@ -374,22 +409,19 @@ impl App {
 
     /// Object.Touch: ObjectGrab then ObjectDeGrab with the surface the
     /// right click picked (handle_object_touch).
-    pub(super) fn menu_touch(&mut self, local_id: u32) {
-        let Some((key, surface)) = self.object_menu.touch.filter(|(k, _)| k.local_id == local_id) else {
-            self.send(NetCommand::Touch { local_id });
+    pub(super) fn menu_touch(&mut self, key: ObjKey) {
+        let ObjKey { region: handle, local_id } = key;
+        let Some((_, surface)) = self.object_menu.touch.filter(|(k, _)| *k == key) else {
+            self.send(NetCommand::Touch { handle, local_id });
             return;
         };
         self.send(NetCommand::ObjectGrab {
-            handle: key.region,
+            handle,
             local_id,
             offset: Vec3::ZERO,
             surface,
         });
-        self.send(NetCommand::ObjectRelease {
-            handle: key.region,
-            local_id,
-            surface,
-        });
+        self.send(NetCommand::ObjectRelease { handle, local_id, surface });
     }
 
     /// The first message `menu_touch` would send for the prim `key`, for the
@@ -402,7 +434,10 @@ impl App {
                 offset: Vec3::ZERO,
                 surface,
             },
-            None => NetCommand::Touch { local_id: key.local_id },
+            None => NetCommand::Touch {
+                handle: key.region,
+                local_id: key.local_id,
+            },
         }
     }
 
@@ -416,25 +451,28 @@ impl App {
 
     /// "Return" of the Area Search menu: every selected row together.
     pub(super) fn ask_return_objects(&mut self, ids: &[Uuid]) {
-        let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
-        self.ask_return_selection();
+        // (none of them taken: what was selected before is not returned)
+        if self.select_objects(ids) {
+            self.ask_return_selection();
+        }
     }
 
     fn ask_return_selection(&mut self) {
         self.flush_build();
         // get_derezzable_objects(DRD_RETURN_TO_OWNER): roots that are not
         // attachments, all in one region (AcquireErrorObjectSpan)
-        let roots: Vec<(aurora_net::RegionHandle, u32)> = self
+        let roots: Vec<(ObjKey, Uuid)> = self
             .build
             .roots(&self.world)
             .into_iter()
             .filter(|&r| crate::ui::context::wearer(&self.world, r).is_none())
-            .filter_map(|r| self.world.objects.get(r).map(|o| (o.key.region, o.key.local_id)))
+            .filter_map(|r| self.world.objects.get(r).map(|o| (o.key, o.full_id)))
             .collect();
         self.release_action_selection();
-        let Some(&(handle, _)) = roots.first() else { return };
-        if roots.iter().any(|(h, _)| *h != handle) {
+        let Some(handle) = roots.first().map(|(key, _)| key.region) else {
+            return;
+        };
+        if roots.iter().any(|(key, _)| key.region != handle) {
             self.world.notifications.push(
                 Kind::Alert,
                 aurora_i18n::tr!("ui-context-return"),
@@ -443,8 +481,8 @@ impl App {
             );
             return;
         }
-        let local_ids = roots.into_iter().map(|(_, l)| l).collect();
-        let ask = Confirm::Return { handle, local_ids };
+        let objects = roots.into_iter().map(|(key, id)| (key.local_id, id)).collect();
+        let ask = Confirm::Return { handle, objects };
         if self.settings.confirm_return_to_owner {
             self.object_menu.confirm = Some((ask, false));
         } else {
@@ -465,10 +503,13 @@ impl App {
 
     /// Attachment.Drop: asked first.
     pub(super) fn ask_drop(&mut self, key: ObjKey) {
+        let object = self.world.objects.index_of(&key).and_then(|idx| self.world.objects.get(idx));
+        let Some(id) = object.map(|o| o.full_id) else { return };
+        let ask = Confirm::Drop(key, id);
         if self.settings.confirm_attachment_drop {
-            self.object_menu.confirm = Some((Confirm::Drop(key), false));
+            self.object_menu.confirm = Some((ask, false));
         } else {
-            self.object_menu_confirmed(Confirm::Drop(key));
+            self.object_menu_confirmed(ask);
         }
     }
 
@@ -523,7 +564,11 @@ impl App {
 
     fn object_menu_confirmed(&mut self, c: Confirm) {
         match c {
-            Confirm::Return { handle, local_ids } => {
+            Confirm::Return { handle, objects } => {
+                let local_ids = not_replaced(&self.world, handle, &objects);
+                if local_ids.is_empty() {
+                    return;
+                }
                 // derez_objects(DRD_RETURN_TO_OWNER, null): one transaction,
                 // the agent's active group
                 self.build.send(BuildCmd::DeRez {
@@ -536,7 +581,13 @@ impl App {
                 self.world.ui_sounds.push(UiSound::ObjectRezOut);
                 self.flush_build();
             }
-            Confirm::Drop(key) => self.drop_attachment(key),
+            Confirm::Take(pending) => {
+                self.rlva_sync_settings();
+                self.build.confirm_take(&mut self.world, pending);
+                self.flush_build();
+            }
+            Confirm::Drop(key, id) if is_replaced(&self.world, &key, id) => {}
+            Confirm::Drop(key, _) => self.drop_attachment(key),
             Confirm::Scripts(kind, objects) => self.object_menu.queue = Some(ScriptQueue::new(kind, objects)),
         }
     }
@@ -658,12 +709,17 @@ impl App {
         }
     }
 
-    /// Object.TakeSeparate / TakeSeparateCopy: each root its own item.
-    pub(super) fn take_separate(&mut self, id: Uuid, copy: bool) {
+    /// Object.Take / TakeCopy / TakeSeparate / TakeSeparateCopy.
+    pub(super) fn take_object(&mut self, id: Uuid, copy: bool, separate: bool) {
         if let Some(idx) = self.world.objects.index_of_uuid(&id)
             && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
         {
-            self.build.take_separate(&mut self.world, copy);
+            if let Some(pending) = self
+                .build
+                .request_take(&mut self.world, copy, separate, self.object_menu.near_take_surface)
+            {
+                self.object_menu.confirm = Some((Confirm::Take(pending), false));
+            }
             self.release_action_selection();
         }
     }
@@ -682,7 +738,43 @@ impl App {
 
     /// Each frame: the question, the script queue and its window.
     pub(super) fn object_menu_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut() {
+        let mut take_loading = false;
+        if let Some((Confirm::Take(pending), _)) = self.object_menu.confirm.as_mut()
+            && pending.waiting_for_properties()
+        {
+            // Do not let input on the loading modal answer a confirmation
+            // that becomes ready during the same frame.
+            take_loading = true;
+            if !self.build.advance_take(&self.world, pending, Instant::now()) {
+                self.object_menu.confirm = None;
+                self.world.notifications.push(
+                    crate::world::notifications::Kind::Alert,
+                    aurora_i18n::tr!("ui-context-take"),
+                    self.build.status.clone(),
+                    crate::world::notifications::Data::None,
+                );
+            } else if pending.waiting_for_properties() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                if ui::context::choose(
+                    ctx,
+                    p,
+                    "object_take_properties",
+                    aurora_i18n::tr!("ui-context-take"),
+                    &[aurora_i18n::tr!("build-ui-general-waiting-for-simulator-properties")],
+                    &[],
+                )
+                .is_some()
+                {
+                    self.object_menu.confirm = None;
+                    self.build.status.clear();
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut()
+            && !take_loading
+        {
             let (id, title, text, yes, no) = match confirm {
                 Confirm::Return { .. } => (
                     "object_return_confirm",
@@ -695,7 +787,14 @@ impl App {
                     aurora_i18n::tr!("common-ok"),
                     aurora_i18n::tr!("common-cancel"),
                 ),
-                Confirm::Drop(_) => (
+                Confirm::Take(pending) => (
+                    "object_take_confirm",
+                    aurora_i18n::tr!("ui-context-take"),
+                    pending.warning.text(),
+                    aurora_i18n::tr!("common-ok"),
+                    aurora_i18n::tr!("common-cancel"),
+                ),
+                Confirm::Drop(..) => (
                     "attachment_drop_confirm",
                     aurora_i18n::tr!("ui-context-drop"),
                     aurora_i18n::tr!("ui-context-drop-question").to_string(),
@@ -716,16 +815,18 @@ impl App {
                 text: &text,
                 yes,
                 no,
+                allow_ignore: !matches!(confirm, Confirm::Take(_)),
             };
             if let Some(yes) = ui::context::ask(ctx, p, &q, dont_ask)
                 && let Some((confirm, dont_ask)) = self.object_menu.confirm.take()
                 && yes
             {
-                if dont_ask {
+                if dont_ask && !matches!(&confirm, Confirm::Take(_)) {
                     let s = &mut self.settings;
                     match confirm {
                         Confirm::Return { .. } => s.confirm_return_to_owner = false,
-                        Confirm::Drop(_) => s.confirm_attachment_drop = false,
+                        Confirm::Take(_) => {}
+                        Confirm::Drop(..) => s.confirm_attachment_drop = false,
                         Confirm::Scripts(..) => s.confirm_script_modify = false,
                     }
                     s.save();
@@ -751,5 +852,56 @@ fn linked_item(world: &World, id: Uuid) -> Uuid {
     match world.inventory.items.get(&id) {
         Some(it) if it.asset_type == AT_LINK && !it.asset_id.is_nil() => it.asset_id,
         _ => id,
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+
+    /// A question goes with the object it is about, or once another one has
+    /// its local id, and stays when it is about something else.
+    #[test]
+    fn a_question_about_another_object_stays() {
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library);
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        let id = crate::demo::action_id(972);
+        let idx = world.objects.index_of_uuid(&id).expect("the Pay cube");
+        let key = world.objects.get(idx).expect("the Pay cube").key;
+        let gone = ObjKey { local_id: 987_020, ..key };
+        let returned = |key: ObjKey, id: Uuid| Confirm::Return {
+            handle: key.region,
+            objects: vec![(key.local_id, id)],
+        };
+        let scripts = || Confirm::Scripts(QueueKind::Reset, vec![(id, String::new())]);
+        let other = crate::demo::action_id(971);
+        // what was at the local id of the cube before it
+        let before = Uuid::from_u128(987_021);
+        for (confirm, changed, stays) in [
+            (returned(key, id), other, true),
+            (returned(key, id), id, false),
+            (returned(key, before), other, false),
+            (returned(gone, before), other, true),
+            (returned(gone, before), before, false),
+            (Confirm::Drop(key, id), other, true),
+            (Confirm::Drop(key, id), id, false),
+            (Confirm::Drop(key, before), other, false),
+            (scripts(), other, true),
+            (scripts(), id, false),
+        ] {
+            let mut menu = ObjectMenu {
+                confirm: Some((confirm, false)),
+                ..Default::default()
+            };
+            menu.drop_question(&[changed], &world);
+            assert_eq!(menu.confirm.is_some(), stays);
+        }
+        // and a yes is for the objects asked about alone
+        let asked = [(key.local_id, id), (gone.local_id, before)];
+        assert_eq!(not_replaced(&world, key.region, &asked), [key.local_id, gone.local_id]);
+        assert!(not_replaced(&world, key.region, &[(key.local_id, before)]).is_empty());
     }
 }

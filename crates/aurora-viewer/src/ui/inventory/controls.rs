@@ -12,16 +12,11 @@
 //! Firestorm inventory view menu and finder options, presented with Aurora widgets.
 use super::view::{Age, Creator, Filters, InventoryPreferences, Links, SearchField, types};
 use super::{Inventory, InventoryUi, Palette};
-use crate::ui::widgets::{self, Floater, flat_button, switch, underlined_button};
+use crate::ui::widgets::{self, ChoiceList as _, Floater, flat_button, switch, underlined_button};
 use egui::{RichText, Vec2};
 
 fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
-    ui.horizontal(|ui| {
-        let changed = switch(ui, p, value).changed();
-        ui.label(RichText::new(label).color(p.ink));
-        changed
-    })
-    .inner
+    widgets::switch_labeled(ui, p, value, RichText::new(label).color(p.ink)).changed()
 }
 
 /// A type filter's switch: the type's symbol before its name, as its items
@@ -81,6 +76,17 @@ pub(super) fn preferences_for_tab(ui: &mut egui::Ui, p: &Palette, prefs: &mut In
     changed |= check(ui, p, aurora_i18n::tr!("inventory-hover-tooltips"), &mut prefs.show_hover_tooltips);
     changed |= check(ui, p, aurora_i18n::tr!("inventory-hover-pictures"), &mut prefs.thumbnail_tooltips);
     changed |= check(ui, p, aurora_i18n::tr!("inventory-folder-colors"), &mut prefs.folder_colors_enabled);
+    if prefs.folder_colors_enabled {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            changed |= check(
+                ui,
+                p,
+                aurora_i18n::tr!("inventory-folder-colors-inherit"),
+                &mut prefs.folder_colors_inherit,
+            );
+        });
+    }
     changed |= check(ui, p, aurora_i18n::tr!("ui-inventory-controls-recent-tab"), &mut prefs.show_recent);
     if prefs.show_recent {
         ui.horizontal(|ui| {
@@ -153,13 +159,15 @@ pub fn recent_period(ui: &mut egui::Ui, hours: &mut u32) -> bool {
         } else {
             aurora_i18n::tr!("ui-inventory-recent-set-period")
         })
-        .show_ui(ui, |ui| {
-            changed |= ui
-                .selectable_value(&mut since_logout, true, aurora_i18n::tr!("ui-inventory-controls-since-last-logout"))
-                .changed();
-            changed |= ui
-                .selectable_value(&mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period"))
-                .changed();
+        .show_choices(ui, |ui| {
+            changed |= widgets::choice_value(
+                ui,
+                &mut since_logout,
+                true,
+                aurora_i18n::tr!("ui-inventory-controls-since-last-logout"),
+            )
+            .changed();
+            changed |= widgets::choice_value(ui, &mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period")).changed();
         });
     if since_logout {
         *hours = 0;
@@ -208,6 +216,11 @@ pub fn init_filters(st: &mut InventoryUi, prefs: &InventoryPreferences) {
     }
 }
 
+/// The Filters button shows or hides their window.
+pub(super) fn flip_filters(ctx: &egui::Context, st: &mut InventoryUi) {
+    widgets::flip_floater(ctx, &format!("inventory_filters_{}", st.ui_id), &mut st.filters_open);
+}
+
 fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     if underlined_button(
         ui,
@@ -217,10 +230,10 @@ fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     )
     .clicked()
     {
-        st.filters_open = !st.filters_open;
+        flip_filters(ui.ctx(), st);
     }
     if underlined_button(ui, p, aurora_i18n::tr!("common-preferences"), st.preferences_open).clicked() {
-        st.preferences_open = !st.preferences_open;
+        widgets::flip_floater(ui.ctx(), &format!("inventory_preferences_{}", st.ui_id), &mut st.preferences_open);
     }
     // LLPanelMainInventory::toggleViewMode hides `collapse_expand_buttons`
     // in single folder mode: its list opens no folder in place.
@@ -272,7 +285,9 @@ pub fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Inventor
                     (SearchField::Uuid, "UUID"),
                     (SearchField::All, aurora_i18n::tr!("ui-inventory-controls-all-fields")),
                 ] {
-                    ui.selectable_value(&mut prefs.search_field, field, label);
+                    if ui.selectable_value(&mut prefs.search_field, field, label).changed() {
+                        st.view_changed();
+                    }
                 }
                 // A mode, not a field: it keeps the typed text as rules.
                 if ui
@@ -319,9 +334,9 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
                 .width(100.0)
                 .truncate()
                 .selected_text(current.unwrap_or_else(|| aurora_i18n::tr!("inventory-smart-section").to_owned()))
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for s in &saved {
-                        if ui.selectable_label(Some(s.id) == st.active_smart, &s.name).clicked() {
+                        if widgets::choice_label(ui, Some(s.id) == st.active_smart, &s.name).clicked() {
                             open = Some((s.id, s.query.clone()));
                         }
                     }
@@ -369,11 +384,21 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
     if searching && st.search.trim().is_empty() && !st.result_view() {
         st.plain_scroll_restore = Some(st.plain_scroll);
     }
-    if searching
-        && st.search.trim().is_empty()
-        && let Some(id) = st.selected.filter(|id| st.selection.contains(id))
-    {
-        st.reveal_item(inv, id);
+    if searching && st.search.trim().is_empty() {
+        // "Copy to inventory"'s folder selected in this very frame gives the
+        // selection it replaced back on a change of the view
+        // (`drop_stale_pending`): that one is revealed, not the folder
+        st.drop_stale_pending();
+        // (the row last chosen may have left the results: any other selected
+        // is revealed then)
+        let main = st.selected.filter(|id| st.selection.contains(id));
+        if let Some(id) = main.or_else(|| st.selection.iter().min().copied()) {
+            st.reveal_item(inv, id);
+            // the others selected stay in sight too (LLOpenFoldersWithSelection)
+            for other in st.selection.clone() {
+                st.open_path(inv, other);
+            }
+        }
     }
 }
 
@@ -392,7 +417,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut st.preferences_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -416,7 +441,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut filters_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {

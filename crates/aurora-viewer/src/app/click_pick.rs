@@ -10,6 +10,9 @@
 //   newview/rlveffects.cpp, newview/rlveffects.h
 //     Copyright (c) 2021, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] newview/lltoolgrab.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -98,8 +101,10 @@ pub(super) enum Held {
         pressed: bool,
         over_ui: bool,
     },
-    /// Mouse motion (camera drags), summed while nothing comes between.
-    Motion(f32, f32),
+    /// Mouse motion (camera drags), summed while nothing comes between, and
+    /// whether it is a position's (`absolute`, in screen pixels, not counts:
+    /// camera::drag_width), summed only with motion of the same kind.
+    Motion(f32, f32, bool),
     Click(Click),
     LeftRelease(MouseRelease),
     /// The build tools' own release (demo script).
@@ -321,13 +326,23 @@ impl ClickWait {
     }
 
     pub(super) fn hold(&mut self, input: Held) {
-        if let (Held::Motion(dx, dy), Some(Held::Motion(x, y))) = (&input, self.held.back_mut()) {
+        if let (Held::Motion(dx, dy, absolute), Some(Held::Motion(x, y, last))) = (&input, self.held.back_mut())
+            && absolute == last
+        {
             *x += dx;
             *y += dy;
         } else {
             self.held.push_back(input);
         }
     }
+}
+
+/// `App::interface_under_cursor`. While the camera holds the cursor, no
+/// window owns it, as in `ui_takes_pointer` (#1343): the hold sends egui
+/// `PointerGone` for that (cursor_hold.rs), and the hover the world shows
+/// follows the hidden cursor whatever lies under it.
+fn interface_under(ctx: &egui::Context, pos: egui::Pos2, held: bool) -> bool {
+    !held && ui::widgets::interface_at(ctx, pos)
 }
 
 impl App {
@@ -352,11 +367,24 @@ impl App {
             // the hidden cursor is the camera's: the crosshair, never a window (#1343)
             return false;
         }
-        if self.ik_editor.manipulator_owns_pointer() {
+        if self.command_search.is_open() || self.ik_editor.manipulator_owns_pointer() {
             return true;
         }
+        ui::widgets::pointer_over_ui(&self.egui_ctx, self.cursor_points())
+    }
+
+    /// The window cursor in egui's points.
+    fn cursor_points(&self) -> egui::Pos2 {
         let ppp = self.egui_ctx.pixels_per_point();
-        ui::widgets::pointer_over_ui(&self.egui_ctx, egui::pos2(self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp))
+        egui::pos2(self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp)
+    }
+
+    /// A window lies under the cursor, for what the world shows on hover
+    /// (name plates, cursors, media, focus): decided at the cursor itself,
+    /// as `ui_takes_pointer` decides a press, not at egui's pointer, which
+    /// typing clears until the mouse moves (#6657).
+    pub(super) fn interface_under_cursor(&self) -> bool {
+        interface_under(&self.egui_ctx, self.cursor_points(), self.cursor_hold.held())
     }
 
     /// A mouse button of the window, pressed or released: handled now, or
@@ -375,7 +403,22 @@ impl App {
         }
     }
 
+    /// Which faces the picks take, from Build's window, tool and Select
+    /// invisible objects as they are now. Every frame, and before each button
+    /// is handled: Build may have opened, closed or changed tool since the
+    /// last frame.
+    pub(super) fn refresh_pick_policy(&mut self) {
+        // LLToolGrab::handleMouseDown always picks transparent ("scripters
+        // rely on this"), whatever Select invisible objects says
+        let select_invisible = self.settings.build.select_invisible && !(self.demo && world_click_demo::build_select_invisible_off());
+        self.scene.set_pick_transparent(
+            self.build.open && select_invisible,
+            self.build.open && self.build.tool == crate::build::Tool::Grab,
+        );
+    }
+
     fn mouse_button(&mut self, button: MouseButton, pressed: bool, over_ui: bool) {
+        self.refresh_pick_policy();
         match button {
             MouseButton::Right => self.on_right_button(pressed, over_ui),
             MouseButton::Left if pressed && self.mouse_mode == MouseMode::Steer && self.steer_by_right => {
@@ -441,6 +484,13 @@ impl App {
     /// cursor without having it (`click_pick`), it asks for it and returns:
     /// `resolve_clicks` runs it again with the answer.
     fn run_click(&mut self, click: Click) {
+        // the select-traces demo benchmark (demo.rs, build/demo.rs)
+        // logs each press run with its counters; a press that waits for
+        // the depth runs twice and logs twice, which the log shows
+        let traced = std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some();
+        if traced {
+            self.scene.take_exact_tests();
+        }
         let started = Instant::now();
         self.clicks.running = Some(click);
         match click {
@@ -468,6 +518,16 @@ impl App {
             "run"
         };
         self.note_pick(format_args!("{click:?} {run} in {ms:.2} ms"));
+        if traced {
+            let counts = self.scene.take_exact_tests();
+            log::info!(
+                "demo select-traces press ({click:?} {run}): took {ms:.3} ms, triangles {}, hierarchies {}, selected {:?}, drag {}",
+                counts[2],
+                counts[3],
+                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                self.build.manip.drag.is_some()
+            );
+        }
     }
 
     /// The cursor ray and the depth under the cursor for the click being
@@ -732,7 +792,7 @@ impl App {
             Held::Button { button, pressed, over_ui } => {
                 self.with_mouse_mods(|app| app.mouse_button(button, pressed, over_ui));
             }
-            Held::Motion(dx, dy) => self.camera_mouse_delta(dx, dy),
+            Held::Motion(dx, dy, absolute) => self.camera_mouse_delta(dx, dy, absolute),
             Held::Click(click) => self.run_click(click),
             Held::LeftRelease(release) => self.apply_left_release(release),
             Held::BuildRelease(release) => self.finish_build_release(release),
@@ -841,10 +901,27 @@ impl App {
         {
             p.forget(&mut g.renderer);
         }
+        // a queued build release discarded here never completes, so a
+        // slots restore tied to it (picking.rs) would wait for ever:
+        // end the pause now instead
+        self.scene.restore_pick_slots_now_if_pending();
         self.clicks.held.clear();
         self.build.drop_press();
         // nor does a click on our own plate run its action
         self.own_plate_click = None;
+    }
+
+    /// How many releases already wait behind the current click: the
+    /// demo script's slots restore (app.rs) is tied to the release
+    /// queued after them, not to the next one to complete. Every held
+    /// release counts, build or left: both complete through
+    /// `finish_build_release`, so each one consumes a skip.
+    pub(super) fn queued_releases(&self) -> u32 {
+        self.clicks
+            .held
+            .iter()
+            .filter(|held| matches!(held, Held::BuildRelease(_) | Held::LeftRelease(_)))
+            .count() as u32
     }
 
     /// The build tools' release of a demo script, behind its press.
@@ -880,7 +957,7 @@ impl App {
                 );
             }
             DemoNote::Camera(frame) => log::info!(
-                "demo camera f{frame}: {} (mouse {:?}, agent yaw {:.2}, right orbit={}, menu={}, down={}, cursor held={}, alt free={}, typing={})",
+                "demo camera f{frame}: {} (mouse {:?}, agent yaw {:.2}, right orbit={}, menu={}, down={}, cursor held={}, alt free={}, typing={}, look-at {})",
                 self.camera.describe(),
                 self.mouse_mode,
                 self.world.agent.yaw,
@@ -890,7 +967,8 @@ impl App {
                 self.cursor_hold.held(),
                 self.alt_cursor.free(),
                 // the keys go to a field instead of moving the avatar
-                self.egui_ctx.egui_wants_keyboard_input()
+                self.egui_ctx.egui_wants_keyboard_input(),
+                self.world.look_at.own.target.describe(self.camera.forward())
             ),
             DemoNote::Action(mode) => log::info!(
                 "demo action click: {mode}; dialog={}, seated={}, contents={}, parcel_playing={}, parcel_paused={}, selected={:?}, focus={:?}, focus_object={:?}, media_url={}",
@@ -1079,6 +1157,8 @@ impl App {
         }
         let selection = (spec.kind == DemoKind::ObjectView).then(|| {
             self.object_view = true;
+            // set with Build already open: not a change of tool
+            self.object_view_build = super::controls::build_state(&self.build);
             self.panels.camera_controls = true;
             self.build.selection.clone()
         });
@@ -1248,6 +1328,40 @@ fn overlay_pick(tag: bool, particles: bool, hud: Option<bool>, surface: bool) ->
 mod tests {
     use super::*;
 
+    /// The hover sites ask `interface_under_cursor`: a window under the
+    /// cursor is the interface's, after typing too (#6657), but never while
+    /// the camera holds the hidden cursor (#1343), which is the world's.
+    #[test]
+    fn the_cursor_the_camera_holds_is_never_over_a_window() {
+        let ctx = egui::Context::default();
+        let window = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 150.0));
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    // the hold's own PointerGone (cursor_hold.rs)
+                    events: vec![egui::Event::PointerGone],
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    egui::Area::new(egui::Id::unique("held_cursor_window"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(window.min)
+                        .show(&ctx, |ui| {
+                            ui.allocate_exact_size(window.size(), egui::Sense::click());
+                        });
+                    ui::widgets::record_root_room(ui);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let over = window.center();
+        assert!(interface_under(&ctx, over, false), "a resting cursor over the window");
+        assert!(!interface_under(&ctx, over, true), "the camera's hidden cursor");
+        assert!(!interface_under(&ctx, egui::pos2(600.0, 500.0), false), "bare world");
+    }
+
     fn pending_pick() -> Pending {
         Pending {
             through_ignored: false,
@@ -1353,7 +1467,7 @@ mod tests {
     #[test]
     fn older_motion_and_release_stay_before_the_new_press() {
         let mut h = ReplayHarness::default();
-        h.clicks.hold(Held::Motion(5.0, -2.0));
+        h.clicks.hold(Held::Motion(5.0, -2.0, false));
         h.clicks.hold(release());
         h.clicks.hold(ui_turn());
         h.clicks.hold(press());
@@ -1361,7 +1475,7 @@ mod tests {
         assert_eq!(
             h.seen,
             [
-                (Held::Motion(5.0, -2.0), None),
+                (Held::Motion(5.0, -2.0, false), None),
                 (release(), None),
                 (press(), Some(((10.0, 20.0), [false, false, true])))
             ]
@@ -1501,16 +1615,41 @@ mod tests {
     fn what_follows_a_waiting_click_keeps_its_order() {
         let mut w = ClickWait::default();
         assert!(!w.waiting());
-        w.hold(Held::Motion(1.0, 2.0));
-        w.hold(Held::Motion(3.0, -1.0));
+        w.hold(Held::Motion(1.0, 2.0, false));
+        w.hold(Held::Motion(3.0, -1.0, false));
         w.hold(release());
-        w.hold(Held::Motion(1.0, 1.0));
+        w.hold(Held::Motion(1.0, 1.0, false));
         w.hold(Held::Click(Click::Menu));
         // motion is summed only while nothing comes between: a drag held
         // before the release must not move the camera after it
         assert_eq!(
             w.held,
-            [Held::Motion(4.0, 1.0), release(), Held::Motion(1.0, 1.0), Held::Click(Click::Menu)]
+            [
+                Held::Motion(4.0, 1.0, false),
+                release(),
+                Held::Motion(1.0, 1.0, false),
+                Held::Click(Click::Menu)
+            ]
+        );
+    }
+
+    /// A tablet's pixels and a mouse's counts turn the camera by different
+    /// widths (camera::drag_width): held behind a click, they stay apart.
+    #[test]
+    fn held_motion_is_summed_only_with_motion_of_the_same_device_kind() {
+        let mut w = ClickWait::default();
+        w.hold(Held::Motion(96.0, 0.0, true));
+        w.hold(Held::Motion(4.0, 1.0, true));
+        w.hold(Held::Motion(96.0, 0.0, false));
+        w.hold(Held::Motion(2.0, 0.0, false));
+        w.hold(Held::Motion(1.0, 0.0, true));
+        assert_eq!(
+            w.held,
+            [
+                Held::Motion(100.0, 1.0, true),
+                Held::Motion(98.0, 0.0, false),
+                Held::Motion(1.0, 0.0, true)
+            ]
         );
     }
 

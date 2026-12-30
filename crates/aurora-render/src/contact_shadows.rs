@@ -22,7 +22,7 @@
 //! resolution for what touches: feet on the ground, objects resting on a
 //! surface, folds, jewellery; a short march towards the light on screen
 //! finds those occluders and the shading takes the darker of the two
-//! (`contact_shadow` in common.wgsl). Opaque faces of the main view only.
+//! (`contact_light` in common.wgsl). Opaque faces of the main view only.
 //!
 //! The dispatches are laid out around the light's point on screen
 //! ([`build_dispatch_list`], a port of Bend's `BuildDispatchList`,
@@ -34,6 +34,22 @@
 //! (`SCREEN_BLEND_ALPHA`: the many mesh bodies, shoes and hair whose faces
 //! are blended though they look opaque) and the impostor cards; those
 //! blended faces then also receive them.
+//!
+//! How deep a caster is: one depth a pixel does not say. Right behind its
+//! visible face, and near the pixel, the march is sure, and so it is of a
+//! caster it meets within a centimetre or two. Further off, it guesses the
+//! caster as deep as it is wide along the ray ([`OCCLUDER_DEPTH`],
+//! [`DEPTH_FOR_WIDTH`]) and leaves the guess in the mask: the sun's shadow
+//! map, too coarse to draw a contact but not to say whether the place is in
+//! the shade, settles it (`contact_light` in common.wgsl). Further off than a
+//! few centimetres the shadow is the map's alone. The edges are then softened,
+//! more and more with the distance to the caster
+//! (contact_shadows_filter.wgsl).
+//!
+//! How far the march goes: 60 pixels, and 15 cm at least from 40 cm on: a
+//! pixel near the camera takes its last samples further and further apart
+//! (`stretch_of`), or the march would end inside the toe it meets and take it
+//! for a thin thing.
 //!
 //! What takes none: a surface turned from the light (`turned_from_light`,
 //! contact_shadows.wgsl). The march finds that surface itself in front of
@@ -61,9 +77,14 @@ const SAMPLE_COUNT: f32 = 60.0;
 const HARD_SHADOW_SAMPLES: f32 = 4.0;
 
 /// The most samples per pixel (8 times Bend's), for a photo up to 8 times
-/// taller than the viewfinder's view of it: 9 depth reads per thread, 2.3 KB
-/// of workgroup memory.
+/// taller than the viewfinder's view of it: 9 depth reads per thread, 39
+/// where the wavefront has a pixel near the camera ([`STRETCH_MOST`]), and
+/// 10 KB of workgroup memory (of the 16 KB every device has).
 pub(crate) const MAX_SAMPLE_COUNT: i32 = 480;
+
+/// How many times its samples the march is long at most, in pixels, for a
+/// pixel near the camera (contact_shadows.wgsl `STRETCH_MOST`).
+const STRETCH_MOST: i32 = 5;
 
 /// The samples per pixel and the hard ones for an image `scale` times
 /// taller than the viewfinder's view of the same field (1 in the window).
@@ -79,7 +100,7 @@ pub(crate) fn samples(scale: f32) -> (i32, i32) {
 
 /// The shader for `count` samples per pixel, `hard` of them hard
 /// ([`samples`]): Bend's own for 60 and 4, otherwise its constants
-/// rewritten, the last 2 x `hard` fading out and as many depth reads per
+/// rewritten, the last fifth fading out and as many depth reads per
 /// thread as the samples need. A constant of the shader rather than of the
 /// dispatch: with loops of a count only known when it runs, the window's
 /// pass took 0.84 ms instead of 0.45 (crowd of 40, 2400 x 1350), so the
@@ -94,8 +115,9 @@ pub(crate) fn shader_source(count: i32, hard: i32) -> String {
     for (from, to) in [
         constant("SAMPLE_COUNT", 60, count),
         constant("HARD_SHADOW_SAMPLES", 4, hard),
-        constant("FADE_OUT_SAMPLES", 8, (2 * hard).min(count - hard)),
+        constant("FADE_OUT_SAMPLES", 12, count / 5),
         constant("READ_COUNT", 2, count / WAVE_SIZE + 2),
+        constant("READ_MOST", 6, STRETCH_MOST * count / WAVE_SIZE + 2),
     ] {
         out = out.replacen(&from, &to, 1);
     }
@@ -103,17 +125,39 @@ pub(crate) fn shader_source(count: i32, hard: i32) -> String {
 }
 
 /// How far, in pixels of the image, the contact shadow of a pixel reads the
-/// depth around it at `scale` ([`samples`]): its samples, the bilinear
-/// read beside the ray, and the filter's radius (contact_shadows_filter.wgsl).
+/// depth around it at `scale` ([`samples`]): its samples, stretched as they
+/// are near the camera ([`STRETCH_MOST`]), the bilinear read beside the ray,
+/// and the filter's two radii (contact_shadows_filter.wgsl).
 /// A photo drawn in tiles draws this much around each one; 0 when the
 /// contact shadows are off (`on`, the setting; `AURORA_CONTACT_SHADOWS`
 /// included).
 pub fn tile_reach(on: bool, scale: f32) -> u32 {
     if Override::from_env().needed(on) {
-        samples(scale).0 as u32 + 1 + 2
+        let count = samples(scale).0;
+        let spread: f32 = spread_lengths(count).iter().map(|l| SPREAD_MOST * l / SAMPLE_COUNT).sum();
+        (STRETCH_MOST * count) as u32 + 1 + 2 + spread.ceil() as u32
     } else {
         0
     }
+}
+
+/// The most the filter's second pass widens an edge on each side, in pixels
+/// for a march of 60 (contact_shadows_filter.wgsl `SPREAD_MOST`).
+const SPREAD_MOST: f32 = 7.0;
+
+/// The marches the passes of the filter's `spread` are made for (its
+/// `LENGTH`), for a march of `count` samples: that one alone in the window.
+/// A photo's edges are as many times wider in pixels, and five taps across
+/// them would show: narrower passes come first, each half as wide as the
+/// next. An odd number: they go from one mask to the other and end in the
+/// one the shading reads.
+fn spread_lengths(count: i32) -> Vec<f32> {
+    let passes = match count {
+        ..=90 => 1,
+        91..=240 => 3,
+        _ => 5,
+    };
+    (0..passes).rev().map(|k| count as f32 / (1 << k) as f32).collect()
 }
 
 /// Bend's starting values (DispatchParameters::SetDefaults): the surface
@@ -125,18 +169,23 @@ const SURFACE_THICKNESS: f32 = 0.005;
 const BILINEAR_THRESHOLD: f32 = 0.02;
 const SHADOW_CONTRAST: f32 = 4.0;
 
-/// The deepest an occluder is taken to be behind its visible face, in
-/// metres. Bend's window is a shell of one surface thickness (1.5 cm at
-/// 3 m): a ray that went under a shoe or a hoof, through its body behind the
-/// visible faces, was not stopped, and only the outline where the edges
-/// cross the ray darkened the ground (issue 988). The shader takes the body
-/// as deep as the ray went under it, back to the pixel's own depth, up to
-/// this (`depth_delta`, contact_shadows.wgsl); one shell from 10 m on. With
-/// one layer of depth a ray that passes beside or behind a caster looks the
-/// same, so each caster also darkens a little of the ground beside it: at
-/// 15 cm that copy of its outline showed (demo `AURORA_DEMO_FEET`, sun
-/// ahead), at 5 cm it stays within the shadow's own edge.
-const OCCLUDER_DEPTH: f32 = 0.05;
+/// The deepest a caster is taken to be behind its visible face, in metres.
+/// Bend's window is a shell of one surface thickness (1.5 cm at 3 m): a ray
+/// that went under a shoe or a hoof, through its body behind the visible
+/// faces, was not stopped, and only the outline where the edges cross the ray
+/// darkened the ground (issue 988). The shader takes a caster as deep as it
+/// is wide along the ray ([`caster_width`]), up to this: the length of a
+/// foot's front half, or a forearm's width. A hand or a foot off the surface
+/// by more than this leaves its shadow to the shadow map.
+const OCCLUDER_DEPTH: f32 = 0.12;
+
+/// How deep a caster is taken to be for each metre of its width along the
+/// ray. Over 1: the march crosses a foot or an arm at a slant and seldom
+/// through its middle, so that it sees less than its width. At 1 the ground
+/// under a paw kept lit patches (demo `AURORA_DEMO_CONTACT_SHADOWS=paws`);
+/// at 2 a post 3 cm wide casts a wider shadow than the traced sun gives it
+/// (`thin`).
+const DEPTH_FOR_WIDTH: f32 = 1.6;
 
 /// The shader's `tuning.w`: [`OCCLUDER_DEPTH`] in units of surface
 /// thickness per unit of reversed depth. With an infinite reversed
@@ -149,6 +198,16 @@ pub(crate) fn occluder_units(depth: f32, near: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// The shader's `caster.x`: the depth of a caster for each pixel of its
+/// width along the ray ([`DEPTH_FOR_WIDTH`]), in units of surface thickness,
+/// through a lens whose pixel is `pixel` metres high a metre away ([`lens`]).
+/// A pixel at `z` metres is `pixel × z` metres high and a unit `thickness ×
+/// z` metres deep: the distance drops out.
+pub(crate) fn caster_width(pixel: f32) -> f32 {
+    let width = DEPTH_FOR_WIDTH * pixel.abs() / SURFACE_THICKNESS;
+    if width.is_finite() { width } else { 0.0 }
 }
 
 /// One compute dispatch: workgroup counts and its first wave relative to
@@ -479,7 +538,7 @@ fn without_shared(mut src: String) -> String {
         "    let skip_pixel = sampling_depth[0] >= NEAR_DEPTH || sampling_depth[0] <= FAR_DEPTH;\n    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n    let wave = Wave(start_xy, end_xy, xy_delta, x_axis_major, reverse_direction, major_axis_start, ma_light_frac, direction, z_sign);\n",
     );
     let read = "depth_data[";
-    assert_eq!(src.matches(read).count(), 8, "contact shadows variant: the shared reads");
+    assert_eq!(src.matches(read).count(), 5, "contact shadows variant: the shared reads");
     while let Some(at) = src.find(read) {
         let end = at + src[at..].find(']').expect("contact shadows variant: a read's end");
         let index = src[at + read.len()..end].to_owned();
@@ -512,7 +571,13 @@ pub(crate) fn variant_source(variant: Variant) -> String {
         Variant::Short => shader_source(16, 1),
         Variant::NoEarlyOut => {
             let mut src = lf();
-            cut(&mut src, "    if (workgroupUniformLoad(&any_live) == 0u) {", "    }\n", "");
+            // (every wavefront reads as far as a near pixel looks)
+            cut(
+                &mut src,
+                "    let live = workgroupUniformLoad(&any_live);\n",
+                "    }\n",
+                "    let live = 3u;\n",
+            );
             src
         }
         Variant::NoShared => without_shared(lf()),
@@ -539,6 +604,7 @@ struct ParamsU {
     wave_offset: [i32; 4],
     tuning: [f32; 4],
     lens: [f32; 4],
+    caster: [f32; 4],
 }
 
 /// The shader's `lens` for an image of `size` pixels drawn through `proj`
@@ -561,13 +627,27 @@ pub(crate) fn light_projection(view_proj: Mat4, towards_light: Vec3) -> [f32; 4]
     (view_proj * towards_light.normalize_or(Vec3::Z).extend(0.0)).to_array()
 }
 
+/// The view the contact shadows of a frame are for.
+#[derive(Clone, Copy)]
+pub(crate) struct View {
+    /// The projection the depth prepass was drawn with.
+    pub proj: Mat4,
+    /// How many times taller the image is than the viewfinder's view of it
+    /// ([`samples`]).
+    pub scale: f32,
+    /// The sun is ray-traced: its shadow is exact down to what casts it, and
+    /// a guess at a caster's depth would only smudge its edge. The casters are
+    /// then Bend's shell.
+    pub traced: bool,
+}
+
 /// The pipeline and the constants of the dispatches, made once.
 pub(crate) struct ContactShadows {
     /// Bend's 60 samples: the window's.
     pipeline: wgpu::ComputePipeline,
     /// A photo's, for its samples ([`shader_source`]), made with its first
     /// frame and kept for the next photo of the same scale.
-    photo: Option<((i32, i32), wgpu::ComputePipeline)>,
+    photo: Option<Photo>,
     /// This frame's samples: those of `photo` when it is not Bend's.
     samples: (i32, i32),
     pipeline_layout: wgpu::PipelineLayout,
@@ -587,12 +667,24 @@ pub(crate) struct ContactShadows {
     variant: Variant,
 }
 
+/// The pipelines of a photo of one scale.
+struct Photo {
+    samples: (i32, i32),
+    march: wgpu::ComputePipeline,
+    spread: Vec<wgpu::ComputePipeline>,
+}
+
 /// The softening of the mask before the shading reads it
 /// (shaders/contact_shadows_filter.wgsl).
 struct Filter {
     soft: wgpu::ComputePipeline,
+    /// The window's second pass, whose edges widen with the distance to the
+    /// caster; a photo has its own ([`Filter::spread`]).
+    spread: Vec<wgpu::ComputePipeline>,
     copy: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
 }
 
 impl Filter {
@@ -637,24 +729,43 @@ impl Filter {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make = |entry: &'static str, constants: &[(&str, f64)]| {
-            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-                label: Some("contact shadows filter"),
-                layout: Some(&pl),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
-                },
-                cache: None,
-            })
-        };
+        let make = |entry, constants: &[(&str, f64)]| Self::pipeline(device, &pl, &module, entry, constants);
         Filter {
             soft: make("main", &[("SKIP_LIT", f64::from(skip_lit))]),
+            spread: Self::spread(device, &pl, &module, samples(1.0).0),
             copy: make("copy", &[]),
             layout,
+            module,
+            pipeline_layout: pl,
         }
+    }
+
+    fn pipeline(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        module: &wgpu::ShaderModule,
+        entry: &'static str,
+        constants: &[(&str, f64)],
+    ) -> wgpu::ComputePipeline {
+        device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("contact shadows filter"),
+            layout: Some(layout),
+            module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+            cache: None,
+        })
+    }
+
+    /// The second pass for a march of `count` samples ([`spread_lengths`]).
+    fn spread(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, count: i32) -> Vec<wgpu::ComputePipeline> {
+        spread_lengths(count)
+            .into_iter()
+            .map(|length| Self::pipeline(device, layout, module, "spread", &[("LENGTH", f64::from(length))]))
+            .collect()
     }
 }
 
@@ -673,17 +784,20 @@ pub(crate) struct Targets {
     group: wgpu::BindGroup,
     /// Reading `depth`: the prepass with the blended faces and the cards.
     group_more: wgpu::BindGroup,
-    /// The filter's, reading the same depths and the pass's mask.
-    filter_group: wgpu::BindGroup,
-    filter_group_more: wgpu::BindGroup,
+    /// The filter's, reading the same depths: from the pass's mask to the
+    /// second one, then back.
+    filter_group: [wgpu::BindGroup; 2],
+    filter_group_more: [wgpu::BindGroup; 2],
     depth_texture: wgpu::Texture,
     depth: wgpu::TextureView,
-    /// The shadow in `.r`, 0 lit, 1 in contact shadow, softened; read by the
-    /// shading.
+    /// The shadow in `.r`, 0 lit, 1 in contact shadow, softened, and the
+    /// march's guesses in `.ba` (`caster_guess`, contact_shadows.wgsl); read by
+    /// the shading. The pass writes it, the filter takes it to `between` and
+    /// back.
     pub result: wgpu::TextureView,
-    /// The pass's mask before the filter (the variants' test).
+    /// The mask after the filter's first pass (its test).
     #[cfg(test)]
-    raw: wgpu::TextureView,
+    between: wgpu::TextureView,
 }
 
 const RESULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -792,7 +906,7 @@ impl ContactShadows {
     /// on the photo's first frame, never in the window's).
     fn prepare(&mut self, device: &wgpu::Device, scale: f32) {
         self.samples = samples(scale);
-        if self.samples == samples(1.0) || self.photo.as_ref().is_some_and(|(s, _)| *s == self.samples) {
+        if self.samples == samples(1.0) || self.photo.as_ref().is_some_and(|p| p.samples == self.samples) {
             return;
         }
         let (count, hard) = self.samples;
@@ -809,7 +923,11 @@ impl ContactShadows {
             cache: None,
         });
         log::info!("contact shadows: {count} samples per pixel for the photo");
-        self.photo = Some((self.samples, pipeline));
+        self.photo = Some(Photo {
+            samples: self.samples,
+            march: pipeline,
+            spread: Filter::spread(device, &self.filter.pipeline_layout, &self.filter.module, count),
+        });
     }
 
     /// The mask for a window of `width` x `height` reading `depth` (the
@@ -845,8 +963,8 @@ impl ContactShadows {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        // the pass writes `raw`, the filter `result`
-        let (raw, result) = (mask("contact shadows raw"), mask("contact shadows"));
+        // the pass writes `result`, the filter goes to `between` and back
+        let (between, result) = (mask("contact shadows filter"), mask("contact shadows"));
         let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("contact shadows depth"),
             size: wgpu::Extent3d {
@@ -881,12 +999,12 @@ impl ContactShadows {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&raw),
+                        resource: wgpu::BindingResource::TextureView(&result),
                     },
                 ],
             })
         };
-        let filter_group = |depth: &wgpu::TextureView| {
+        let filter_group = |depth: &wgpu::TextureView, from: &wgpu::TextureView, to: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("contact shadows filter"),
                 layout: &self.filter.layout,
@@ -897,42 +1015,47 @@ impl ContactShadows {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&raw),
+                        resource: wgpu::BindingResource::TextureView(from),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&result),
+                        resource: wgpu::BindingResource::TextureView(to),
                     },
                 ],
             })
         };
+        let there_and_back = |depth: &wgpu::TextureView| [filter_group(depth, &result, &between), filter_group(depth, &between, &result)];
         Targets {
             size,
             group: group(depth),
             group_more: group(&own_depth),
-            filter_group: filter_group(depth),
-            filter_group_more: filter_group(&own_depth),
+            filter_group: there_and_back(depth),
+            filter_group_more: there_and_back(&own_depth),
             depth_texture,
             depth: own_depth,
             result,
             #[cfg(test)]
-            raw,
+            between,
         }
     }
 
     /// The dispatches and their constants for a light at `light` (clip
-    /// position, [`light_projection`]) seen through a projection whose near
-    /// plane is `near` metres away, in an image `scale` times taller than
-    /// the viewfinder's view of it (its pipeline, [`Self::prepare`]), before
-    /// the encoder runs.
-    pub(crate) fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, t: &Targets, light: [f32; 4], proj: Mat4, scale: f32) {
-        self.prepare(device, scale);
+    /// position, [`light_projection`]) seen through `view` (its pipeline,
+    /// [`Self::prepare`]), before the encoder runs.
+    pub(crate) fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, t: &Targets, light: [f32; 4], view: View) {
+        let proj = view.proj;
+        self.prepare(device, view.scale);
         // an infinite reversed projection keeps its near plane there
         // (centred or not: tiled photos)
         let near = proj.w_axis.z;
         let (w, h) = (t.size.0 as i32, t.size.1 as i32);
         self.list = build_dispatch_list(light, [w, h], [0, 0], [w, h], WAVE_SIZE);
-        let occluder = occluder_units(Override::from_env().occluder_depth(), near);
+        let occluder = if view.traced {
+            0.0
+        } else {
+            occluder_units(Override::from_env().occluder_depth(), near)
+        };
+        let lens = lens(proj, t.size);
         let mut bytes = vec![0u8; (self.stride as usize) * self.list.count];
         for (i, d) in self.list.dispatches().iter().enumerate() {
             let u = ParamsU {
@@ -940,15 +1063,19 @@ impl ContactShadows {
                 // z: what `AURORA_RT_AB` takes out, 1 for the surfaces turned
                 // from the light shadowed as they were (`turned`), 2 for
                 // the faces of a pixel's own rounding casting on it
-                // (`beside`)
+                // (`beside`), 4 for a caster told lit from the march's own
+                // samples (`march`)
                 wave_offset: [
                     d.wave_offset[0],
                     d.wave_offset[1],
-                    i32::from(crate::rt_shadows::ab_turned_off()) | i32::from(crate::rt_shadows::ab_beside_off()) << 1,
+                    i32::from(crate::rt_shadows::ab_turned_off())
+                        | i32::from(crate::rt_shadows::ab_beside_off()) << 1
+                        | i32::from(crate::rt_shadows::ab_march_off()) << 2,
                     0,
                 ],
                 tuning: [SURFACE_THICKNESS, BILINEAR_THRESHOLD, SHADOW_CONTRAST, occluder],
-                lens: lens(proj, t.size),
+                lens,
+                caster: [caster_width(lens[1]), 0.0, 0.0, 0.0],
             };
             let at = i * self.stride as usize;
             bytes[at..at + std::mem::size_of::<ParamsU>()].copy_from_slice(bytemuck::bytes_of(&u));
@@ -963,18 +1090,23 @@ impl ContactShadows {
     /// needed between them: each writes its own pixels, the sky lit (0).
     /// The pixel under the light's point, which no wavefront writes, is set
     /// lit first, so every pixel of the target is written each frame without
-    /// emptying it. Then the filter softens the mask into `result`, over the
-    /// same depth.
+    /// emptying it. Then the filter softens the mask, over the same depth.
     pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder, t: &Targets, more: bool) {
-        let (group, filter_group) = if more {
-            (&t.group_more, &t.filter_group_more)
-        } else {
-            (&t.group, &t.filter_group)
-        };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("contact shadows"),
             timestamp_writes: None,
         });
+        self.march(&mut pass, t, more);
+        self.soften(&mut pass, t, more);
+    }
+
+    /// The pipelines of this frame's photo, None for the window's.
+    fn photo(&self) -> Option<&Photo> {
+        self.photo.as_ref().filter(|p| p.samples == self.samples)
+    }
+
+    fn march(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, more: bool) {
+        let group = if more { &t.group_more } else { &t.group };
         pass.set_bind_group(0, group, &[0]);
         if self.variant == Variant::Skip {
             pass.set_pipeline(&self.clear);
@@ -983,11 +1115,7 @@ impl ContactShadows {
             pass.set_pipeline(&self.clear_light);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        let pipeline = match &self.photo {
-            Some((s, photo)) if *s == self.samples => photo,
-            _ => &self.pipeline,
-        };
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(self.photo().map_or(&self.pipeline, |p| &p.march));
         let list = if self.variant == Variant::Skip {
             &[][..]
         } else {
@@ -997,9 +1125,23 @@ impl ContactShadows {
             pass.set_bind_group(0, group, &[(i as u64 * self.stride) as u32]);
             pass.dispatch_workgroups(d.wave_count[0] as u32, d.wave_count[1] as u32, d.wave_count[2] as u32);
         }
-        pass.set_pipeline(if soft_from_env() { &self.filter.soft } else { &self.filter.copy });
-        pass.set_bind_group(0, filter_group, &[]);
-        pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+    }
+
+    /// The filter's passes, from the mask to the other one and back.
+    fn soften(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, more: bool) {
+        let groups = if more { &t.filter_group_more } else { &t.filter_group };
+        let copy = [&self.filter.copy, &self.filter.copy];
+        let spread = self.photo().map_or(&self.filter.spread, |p| &p.spread);
+        let passes: Vec<&wgpu::ComputePipeline> = if soft_from_env() {
+            std::iter::once(&self.filter.soft).chain(spread).collect()
+        } else {
+            copy.to_vec()
+        };
+        for (i, pipeline) in passes.into_iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &groups[i & 1], &[]);
+            pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+        }
     }
 }
 
@@ -1180,10 +1322,10 @@ mod tests {
                 "{z} m: {units} units, {expected} expected"
             );
         }
-        // 5 cm is ten shells at 1 m, less than one past 10 m (the shader
+        // 12 cm is 24 shells at 1 m, less than one past 24 m (the shader
         // keeps one there)
-        assert!((w * near / 1.0 - 10.0).abs() < 1e-3);
-        assert!(w * near / 12.0 < 1.0);
+        assert!((w * near / 1.0 - 24.0).abs() < 1e-3);
+        assert!(w * near / 25.0 < 1.0);
         assert_eq!(occluder_units(Override::Shell.occluder_depth(), near), 0.0);
         assert_eq!(occluder_units(OCCLUDER_DEPTH, 0.0), 0.0);
         assert_eq!(Override::None.occluder_depth(), OCCLUDER_DEPTH);
@@ -1222,8 +1364,12 @@ mod tests {
         // up to the workgroup memory the shader has
         assert_eq!(samples(8.0), (480, 32));
         assert_eq!(samples(20.0), (MAX_SAMPLE_COUNT, 32));
-        // the tiles' guard band covers the samples and the filter
-        assert_eq!(tile_reach(true, 4.0), 243);
+        // the tiles' guard band covers the samples and the filter: the rays at
+        // their longest, the bilinear read, the filter's 2 pixels, then what
+        // its second pass spreads (7 pixels for a march of 60; three passes at
+        // this scale, for marches of 60, 120 and 240)
+        assert_eq!(tile_reach(true, 1.0), 300 + 1 + 2 + 7);
+        assert_eq!(tile_reach(true, 4.0), 1200 + 1 + 2 + 49);
     }
 
     #[test]
@@ -1236,14 +1382,66 @@ mod tests {
         for line in [
             "const SAMPLE_COUNT: i32 = 240;",
             "const HARD_SHADOW_SAMPLES: i32 = 16;",
-            "const FADE_OUT_SAMPLES: i32 = 32;",
+            "const FADE_OUT_SAMPLES: i32 = 48;",
             "const READ_COUNT: i32 = 5;",
+            "const READ_MOST: i32 = 20;",
         ] {
             assert!(photo.contains(line), "{line}");
         }
-        for line in ["const SAMPLE_COUNT: i32 = 60;", "const READ_COUNT: i32 = 2;"] {
+        assert!(bend.contains(&format!("const STRETCH_MOST: i32 = {STRETCH_MOST};")));
+        // the furthest sample a thread reads is in the memory the wavefront
+        // shares
+        for count in [60, 16, 240, MAX_SAMPLE_COUNT] {
+            let furthest = WAVE_SIZE + STRETCH_MOST * (count - 1) + 2;
+            assert!(4 * WAVE_SIZE * (STRETCH_MOST * count / WAVE_SIZE + 2) <= 16_000, "{count}");
+            assert!(furthest < WAVE_SIZE * (STRETCH_MOST * count / WAVE_SIZE + 2), "{count}");
+        }
+        for line in [
+            "const SAMPLE_COUNT: i32 = 60;",
+            "const READ_COUNT: i32 = 2;",
+            "const READ_MOST: i32 = 6;",
+        ] {
             assert!(!photo.contains(line), "{line}");
         }
+    }
+
+    /// The filter's second pass ends in the mask the shading reads: after the
+    /// first one, an odd number of passes, the last for the whole march.
+    #[test]
+    fn the_edges_spread_in_an_odd_number_of_passes() {
+        for count in 60..=MAX_SAMPLE_COUNT {
+            let lengths = spread_lengths(count);
+            assert_eq!(lengths.len() % 2, 1, "{count}");
+            assert_eq!(lengths.last(), Some(&(count as f32)));
+            assert!(lengths.windows(2).all(|p| p[1] == 2.0 * p[0]), "{count}: {lengths:?}");
+            // no first pass so wide that its five taps show (3.5 pixels
+            // apart for a march of 60)
+            assert!(lengths[0] <= 90.0, "{count}: {lengths:?}");
+        }
+        assert_eq!(spread_lengths(60), [60.0]);
+        let filter = include_str!("shaders/contact_shadows_filter.wgsl");
+        assert!(filter.contains(&format!("const SPREAD_MOST: f32 = {SPREAD_MOST:.1};")));
+        assert!(filter.contains(&format!("override LENGTH: f32 = {SAMPLE_COUNT:.1};")));
+    }
+
+    /// A caster's pixels along the ray give its depth in the units the shader
+    /// compares: [`DEPTH_FOR_WIDTH`] times its width in metres, at any
+    /// distance.
+    #[test]
+    fn a_casters_width_gives_its_depth() {
+        let (near, size) = (0.1, (1600u32, 900u32));
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 16.0 / 9.0, near);
+        let pixel = lens(proj, size)[1];
+        let width = 0.05;
+        for z in [0.5f32, 2.0, 8.0] {
+            let pixels = width / (pixel * z);
+            let units = pixels * caster_width(pixel);
+            let expected = DEPTH_FOR_WIDTH * width / (SURFACE_THICKNESS * z);
+            assert!((units - expected).abs() < expected * 1e-3, "{z} m: {units}, {expected} expected");
+        }
+        // (an image upside down, no image)
+        assert_eq!(caster_width(-pixel), caster_width(pixel));
+        assert_eq!(caster_width(f32::INFINITY), 0.0);
     }
 
     #[test]
@@ -1311,7 +1509,7 @@ mod tests {
             assert!(!photo.contains(gone), "{gone}");
         }
         assert!(photo.contains(&format!("const SAMPLE_COUNT: i32 = {count};")));
-        assert_eq!(photo.matches("stored_depth(wave, sample_index").count(), 8);
+        assert_eq!(photo.matches("stored_depth(wave, sample_index").count(), 5);
     }
 
     /// Each variant drops what it says and only that (the shaders' own
@@ -1327,13 +1525,15 @@ mod tests {
         for gone in ["var<workgroup>", "workgroupBarrier", "workgroupUniformLoad", "depth_data"] {
             assert!(!no_shared.contains(gone), "{gone}");
         }
-        assert_eq!(no_shared.matches("stored_depth(wave, sample_index").count(), 8);
+        assert_eq!(no_shared.matches("stored_depth(wave, sample_index").count(), 5);
         assert!(variant_source(Variant::Short).contains("const SAMPLE_COUNT: i32 = 16;"));
     }
 
     /// A device and a reversed depth of its own, for the tests that run the
     /// pass on the GPU.
     struct Rig {
+        /// The near plane its depths are read with, metres ([`Rig::closer`]).
+        near: f32,
         device: wgpu::Device,
         queue: wgpu::Queue,
         _depth: wgpu::Texture,
@@ -1437,6 +1637,7 @@ mod tests {
             }
             queue.submit([encoder.finish()]);
             Some(Self {
+                near: 0.1,
                 device,
                 queue,
                 _depth: texture,
@@ -1444,6 +1645,14 @@ mod tests {
                 w,
                 h,
             })
+        }
+
+        /// The same view a tenth of the size: a scene metres away, a pixel
+        /// of it centimetres wide, comes to where a contact is looked at (the
+        /// march is sure of the last 3 to 6 cm only).
+        fn closer(mut self) -> Self {
+            self.near *= 0.1;
+            self
         }
 
         fn extent(&self) -> wgpu::Extent3d {
@@ -1454,8 +1663,21 @@ mod tests {
             }
         }
 
-        /// The red channel of `texture`, row by row.
-        fn read(&self, texture: &wgpu::Texture) -> Vec<u8> {
+        fn write(&self, texture: &wgpu::Texture, pixels: &[u8]) {
+            self.queue.write_texture(
+                texture.as_image_copy(),
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.w * 4),
+                    rows_per_image: Some(self.h),
+                },
+                self.extent(),
+            );
+        }
+
+        /// The pixels of `texture`, row by row.
+        fn read_all(&self, texture: &wgpu::Texture) -> Vec<u8> {
             let (w, h) = (self.w, self.h);
             let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -1482,46 +1704,64 @@ mod tests {
             self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             let data = buffer.slice(..).get_mapped_range().expect("mapped");
             data.chunks(row as usize)
-                .flat_map(|r| r[..(w * 4) as usize].chunks(4).map(|p| p[0]))
+                .flat_map(|r| r[..(w * 4) as usize].iter().copied())
                 .collect()
         }
 
-        /// The pass's mask and the filter's result for `light`, the mask
+        /// The pass's mask and the filter's result for `light` (each pixel's
+        /// shadow or guess, the greater), the mask
         /// filled with `fill` first (the target is not emptied each frame:
         /// every pixel must be written whatever it held), and the result
         /// checked against the filter's without its skip of the tiles with no
         /// shadow, over the same mask.
         fn run(&self, variant: Variant, scale: f32, light: [f32; 4], fill: u8) -> (Vec<u8>, Vec<u8>) {
+            let dark = |all: Vec<u8>| -> Vec<u8> { all.chunks(4).map(|p| p[0].max(p[2]).max(p[3])).collect() };
+            let (mask, result) = self.masks(variant, scale, light, fill);
+            (dark(mask), dark(result))
+        }
+
+        /// [`Self::run`] with every channel of the two masks.
+        fn masks(&self, variant: Variant, scale: f32, light: [f32; 4], fill: u8) -> (Vec<u8>, Vec<u8>) {
             let (w, h) = (self.w, self.h);
             let mut cs = ContactShadows::with_variant(&self.device, variant);
             let t = cs.targets(&self.device, &self.depth_view, RIG_DEPTH, w, h);
-            self.queue.write_texture(
-                t.raw.texture().as_image_copy(),
-                &vec![fill; (w * h * 4) as usize],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(w * 4),
-                    rows_per_image: Some(h),
-                },
-                self.extent(),
-            );
-            cs.write(&self.device, &self.queue, &t, light, rig_proj(w, h), scale);
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            cs.encode(&mut encoder, &t, false);
-            self.queue.submit([encoder.finish()]);
-            let (raw, result) = (self.read(t.raw.texture()), self.read(t.result.texture()));
+            let fill = vec![fill; (w * h * 4) as usize];
+            self.write(t.result.texture(), &fill);
+            let mut proj = rig_proj(w, h);
+            proj.w_axis.z = self.near;
+            let view = View {
+                proj,
+                scale,
+                traced: false,
+            };
+            cs.write(&self.device, &self.queue, &t, light, view);
+            let pass = |work: &dyn Fn(&mut wgpu::ComputePass<'_>)| {
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                work(&mut encoder.begin_compute_pass(&Default::default()));
+                self.queue.submit([encoder.finish()]);
+            };
+            pass(&|p| cs.march(p, &t, false));
+            let mask = self.read_all(t.result.texture());
+            pass(&|p| cs.soften(p, &t, false));
+            let result = self.read_all(t.result.texture());
+            // the first pass again over the same mask, without its skip
+            let between = self.read_all(t.between.texture());
+            self.write(t.result.texture(), &mask);
             let full = Filter::new(&self.device, false);
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&full.soft);
-                pass.set_bind_group(0, &t.filter_group, &[]);
-                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            pass(&|p| {
+                p.set_pipeline(&full.soft);
+                p.set_bind_group(0, &t.filter_group[0], &[]);
+                p.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            });
+            if cs.photo().is_none() {
+                let differ = between
+                    .iter()
+                    .zip(self.read_all(t.between.texture()))
+                    .filter(|(a, b)| **a != *b)
+                    .count();
+                assert_eq!(differ, 0, "{variant:?}: the filter's skip changed {differ} values");
             }
-            self.queue.submit([encoder.finish()]);
-            let differ = result.iter().zip(self.read(t.result.texture())).filter(|(a, b)| **a != *b).count();
-            assert_eq!(differ, 0, "{variant:?}: the filter's skip changed {differ} pixels");
-            (raw, result)
+            (mask, result)
         }
     }
 
@@ -1631,7 +1871,8 @@ mod tests {
             "let ridge = select(0.052 - 0.0001 * (pos.x - 160.0), 0.02 + 0.0002 * pos.x, pos.x < 160.0);
             let in_box = pos.x >= 60.0 && pos.x < 80.0 && pos.y >= 80.0 && pos.y < 112.0;
             return select(ridge, ridge * 1.02, in_box);",
-        ) else {
+        )
+        .map(Rig::closer) else {
             return;
         };
         // the light in front of the camera, its point a screen's width to
@@ -1713,10 +1954,10 @@ mod tests {
                 .filter(|&(x, y)| raw[at(x, y)] != 0)
                 .count()
         };
-        let Some(hollow) = Rig::new(w, h, &valley(12.0, 13.0)) else {
+        let Some(hollow) = Rig::new(w, h, &valley(12.0, 13.0)).map(Rig::closer) else {
             return;
         };
-        let wall = Rig::new(w, h, &valley(60.0, 13.0)).expect("the second depth");
+        let wall = Rig::new(w, h, &valley(60.0, 13.0)).expect("the second depth").closer();
         for variant in [Variant::Bend, Variant::NoShared] {
             let (raw, soft) = hollow.run(variant, 1.0, light, 0);
             // the right side, from two pixels clear of the crease to the box
@@ -1748,6 +1989,110 @@ mod tests {
         }
     }
 
+    /// A ball 10 cm wide, 2 cm over the ground, seen from above as a resident
+    /// looks at their own feet: a toe, a claw's root, a hovering shoe. What
+    /// the mask says of the ground is held against the ball's exact shadow.
+    /// Bend's shell gave the ground a band in the shape of the ball's
+    /// outline, with a lit gap between the two: the ray from right under the
+    /// ball goes further behind its visible face than the shell (grid report
+    /// of 2026-12-27). In an image three times finer, as seen from a third of
+    /// the distance, the march of 60 pixels ended inside the ball, and its
+    /// shadow came out in pieces.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_shadow_of_what_hovers_reaches_it() {
+        let _gpu = crate::test_gpu::lock();
+        for (w, h) in [(960, 540), (1620, 1620)] {
+            hovering_ball(w, h);
+        }
+    }
+
+    /// [`the_shadow_of_what_hovers_reaches_it`] in an image of `w` by `h`.
+    fn hovering_ball(w: u32, h: u32) {
+        // the camera's space: 0.5 m from the ball, 40 degrees down at it
+        let pitch = 40f32.to_radians();
+        let up = Vec3::new(0.0, pitch.cos(), pitch.sin());
+        let (ball, radius) = (Vec3::new(0.0, 0.0, -0.5), 0.05);
+        let ground = up.dot(ball) - radius - 0.02;
+        let depth = format!(
+            "let ray = vec3<f32>((pos.x / {w}.0 * 2.0 - 1.0) * {w}.0 / {h}.0, 1.0 - pos.y / {h}.0 * 2.0, -1.0);
+            let up = vec3<f32>(0.0, {uy}, {uz});
+            let on_ground = {ground} / dot(ray, up);
+            let b = dot(ray, vec3<f32>(0.0, 0.0, {bz}));
+            let a = dot(ray, ray);
+            let under = b * b - a * ({bz} * {bz} - {radius} * {radius});
+            let on_ball = (b - sqrt(max(under, 0.0))) / a;
+            let away = select(select(on_ground, 1e9, on_ground <= 0.0), on_ball, under > 0.0);
+            return select(0.1 / away, 0.0, away > 1e8);",
+            uy = up.y,
+            uz = up.z,
+            bz = ball.z,
+        );
+        let Some(rig) = Rig::new(w, h, &depth) else {
+            return;
+        };
+        // ahead of the camera, behind it and beside it, high and low
+        for (azimuth, elevation) in [(0f32, 60f32), (30.0, 40.0), (90.0, 55.0), (160.0, 70.0), (-60.0, 45.0)] {
+            let (azimuth, elevation) = (azimuth.to_radians(), elevation.to_radians());
+            let ahead = Vec3::new(0.0, up.z, -up.y);
+            let sun = (ahead * azimuth.cos() + Vec3::X * azimuth.sin()) * elevation.cos() + up * elevation.sin();
+            let light = (rig_proj(w, h) * sun.extend(0.0)).to_array();
+            for variant in [Variant::Bend, Variant::NoShared] {
+                let (_, soft) = rig.masks(variant, 1.0, light, 0);
+                // the ground within 5 cm of the ball on the screen (further
+                // off the shadow map takes over): how far from the shadow's
+                // edge each pixel is (metres, under 0 inside), and what the
+                // mask says; within 1 cm, whatever the map says
+                let (mut shade, mut told, mut close, mut sure, mut lit, mut wrong) = (0, 0, 0, 0, 0, 0);
+                for y in 0..h {
+                    for x in 0..w {
+                        let ray = Vec3::new(
+                            ((x as f32 + 0.5) / w as f32 * 2.0 - 1.0) * w as f32 / h as f32,
+                            1.0 - (y as f32 + 0.5) / h as f32 * 2.0,
+                            -1.0,
+                        );
+                        let miss = (ball - ray * (ball.dot(ray) / ray.length_squared())).length() - radius;
+                        let away = ground / ray.dot(up);
+                        if miss < 1.0 / h as f32 || miss > 0.05 || away <= 0.0 {
+                            continue;
+                        }
+                        let to_ball = ball - ray * away;
+                        let edge = (to_ball - sun * to_ball.dot(sun)).length() - radius;
+                        let mask = &soft[((y * w + x) * 4) as usize..][..4];
+                        // (the edges' softness apart: 6 mm)
+                        if edge < -0.006 {
+                            shade += 1;
+                            told += usize::from(mask[0].max(mask[2]) > 128);
+                            if miss < 0.01 {
+                                close += 1;
+                                sure += usize::from(mask[0] > 128);
+                            }
+                        } else if edge > 0.012 {
+                            lit += 1;
+                            wrong += usize::from(mask[0] > 64);
+                        }
+                    }
+                }
+                let what = format!(
+                    "{w} x {h}, {variant:?}, sun {:.0} {:.0}",
+                    azimuth.to_degrees(),
+                    elevation.to_degrees()
+                );
+                println!("{what}: shade {shade}, told {told}; close {close}, sure {sure}; lit {lit}, wrong {wrong}");
+                assert!(shade > 200, "{what}: {shade} pixels of shade to compare");
+                assert!(
+                    told * 100 >= shade * 90,
+                    "{what}: {told} of {shade} pixels in the ball's shadow are told so"
+                );
+                assert!(
+                    sure * 100 >= close * 90,
+                    "{what}: {sure} of {close} pixels in shadow beside the ball are surely so"
+                );
+                assert!(wrong * 100 <= lit * 3, "{what}: {wrong} of {lit} pixels in the sun are dark");
+            }
+        }
+    }
+
     /// A level view under a sun straight overhead, as mouselook starts at
     /// midday: the light's point is as far off screen as it gets, some 1e7
     /// pixels in a window 2048 high. A bare ground must come out lit
@@ -1770,6 +2115,124 @@ mod tests {
                 let wrong = raw.iter().filter(|&&v| v != 0).count();
                 let rows = raw.chunks(w as usize).filter(|r| r.iter().any(|&v| v != 0)).count();
                 assert_eq!(wrong, 0, "{variant:?}, w {light_w}: {wrong} pixels in {rows} rows are not lit");
+            }
+        }
+    }
+    /// The wall of a sculpted sky dome seen from its platform, 500 m away,
+    /// as a megaprim's sculpt map makes it: 32 facets round, their corners
+    /// on the map's 8 bits, 4 to 15 degrees from one to the next, and each
+    /// sloping across the image as well as along it. Under a sun that skims
+    /// the wall, a facet it still reaches takes no shadow from the next ones
+    /// round, which are turned from it (`on_rounding`). The march used to
+    /// tell such a caster lit from three of its own samples and skip the
+    /// rule (`march_side`): the samples sit on pixel centres, off the
+    /// march's line, so their slope was the facet's along the image's major
+    /// axis alone, wrong by half or more where the facet slopes across it.
+    /// Each such facet edge kept a hatched dark band, 20 to 60 pixels wide:
+    /// 2.4 % of the pixels the sun reaches (2026-12-13, grid report: dark
+    /// bars, an L and a hatched strip on a weather dome's wall). A valley
+    /// that slopes along the march alone, as the test above draws, never
+    /// showed it. What is left, under one pixel in 2500, lies beside the
+    /// corners where several facets meet and no plane is the sample's own.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_facet_takes_no_shadow_of_the_next_one_round_whatever_way_it_slopes() {
+        let _gpu = crate::test_gpu::lock();
+        let (w, h) = (1024u32, 1536u32);
+        let (radius, side) = (500.0f32, 32i32);
+        let corner = |i: i32, j: i32| -> Vec3 {
+            let theta = j as f32 / (side - 1) as f32 * std::f32::consts::PI;
+            let phi = i.rem_euclid(side) as f32 / side as f32 * std::f32::consts::TAU;
+            let p = Vec3::new(theta.sin() * phi.cos(), theta.sin() * phi.sin(), theta.cos());
+            (((p * 0.5 + Vec3::splat(0.5)) * 255.0).round() / 255.0 - Vec3::splat(0.5)) * 2.0 * radius
+        };
+        // the part of the wall the view takes in, two triangles a quad
+        let mut facets: Vec<[Vec3; 3]> = Vec::new();
+        for i in -7..7 {
+            for j in 3..25 {
+                let (a, b, c, d) = (corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1));
+                facets.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        // the eye off the dome's centre, looking at the wall 25 degrees up
+        let eye = Vec3::new(-100.0, 40.0, -60.0);
+        let forward = Vec3::new(25f32.to_radians().cos(), 0.0, 25f32.to_radians().sin());
+        let right = forward.cross(Vec3::Z).normalize();
+        let up = right.cross(forward);
+        let aspect = w as f32 / h as f32;
+        let v3 = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        let corners: Vec<String> = facets.iter().flatten().map(|&p| v3(p - eye)).collect();
+        // each pixel's ray against every facet (Moller and Trumbore's
+        // test, the eye at the origin), the nearest one's distance drawn
+        let depth = format!(
+            "var facet = array<vec3<f32>, {n}>({corners});
+            let dir = {right} * ((pos.x / {w}.0 * 2.0 - 1.0) * {aspect:?}) + {up} * (1.0 - pos.y / {h}.0 * 2.0) + {forward};
+            var away = 1e30;
+            for (var k = 0; k < {count}; k++) {{
+                let a = facet[3 * k];
+                let e1 = facet[3 * k + 1] - a;
+                let e2 = facet[3 * k + 2] - a;
+                let p = cross(dir, e2);
+                let det = dot(e1, p);
+                let q = cross(-a, e1);
+                let u = dot(-a, p) / det;
+                let v = dot(dir, q) / det;
+                let t = dot(e2, q) / det;
+                if (abs(det) > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < away) {{ away = t; }}
+            }}
+            return select(0.1 / away, 0.0, away > 1e29);",
+            n = facets.len() * 3,
+            corners = corners.join(", "),
+            count = facets.len(),
+            right = v3(right),
+            up = v3(up),
+            forward = v3(forward),
+        );
+        let Some(rig) = Rig::new(w, h, &depth) else {
+            return;
+        };
+        // the same ray here, for the normal of the facet under each pixel
+        // (towards the inside of the dome), four pixels clear of the
+        // image's edges, where no plane can be read
+        let mut normals: Vec<Option<Vec3>> = vec![None; (w * h) as usize];
+        for y in 4..h - 4 {
+            for x in 4..w - 4 {
+                let dir =
+                    right * (((x as f32 + 0.5) / w as f32 * 2.0 - 1.0) * aspect) + up * (1.0 - (y as f32 + 0.5) / h as f32 * 2.0) + forward;
+                let mut best = (f32::MAX, None);
+                for t in &facets {
+                    let (e1, e2, s) = (t[1] - t[0], t[2] - t[0], eye - t[0]);
+                    let p = dir.cross(e2);
+                    let det = e1.dot(p);
+                    let q = s.cross(e1);
+                    let (u, v, away) = (s.dot(p) / det, dir.dot(q) / det, e2.dot(q) / det);
+                    if det.abs() > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && away > 0.0 && away < best.0 {
+                        let n = e1.cross(e2).normalize();
+                        best = (away, Some(if n.dot(t[0]) < 0.0 { n } else { -n }));
+                    }
+                }
+                normals[(y * w + x) as usize] = best.1;
+            }
+        }
+        // the sun `over` degrees above the plane of the wall ahead (under
+        // it: negative), `round` degrees round in that plane from level
+        for (round, over) in [(45f32, 2f32), (90.0, -4.0), (135.0, 2.0), (45.0, 15.0)] {
+            let (g, a) = (over.to_radians(), round.to_radians());
+            let sun = Vec3::new(-g.sin(), g.cos() * a.cos(), g.cos() * a.sin());
+            let light = (rig_proj(w, h) * Vec3::new(sun.dot(right), sun.dot(up), -sun.dot(forward)).extend(0.0)).to_array();
+            for variant in [Variant::Bend, Variant::NoShared] {
+                let (raw, _) = rig.run(variant, 1.0, light, 0);
+                // the facets the sun reaches by a degree or more
+                let reached = || normals.iter().zip(&raw).filter(|(n, _)| n.is_some_and(|n| n.dot(sun) >= 0.0175));
+                let (lit, dark) = (reached().count(), reached().filter(|(_, v)| **v != 0).count());
+                assert!(
+                    lit > 300_000,
+                    "{variant:?}, sun {round} round, {over} over: {lit} pixels of the wall face it"
+                );
+                assert!(
+                    dark * 2500 <= lit,
+                    "{variant:?}, sun {round} round, {over} over: {dark} of {lit} pixels the sun reaches are in the contact shadow of the next facets round"
+                );
             }
         }
     }

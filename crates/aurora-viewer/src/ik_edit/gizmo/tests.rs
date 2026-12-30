@@ -38,6 +38,24 @@ fn rolled_geometry(basis: Quat, roll: f32, aside: Vec3) -> Geometry {
     Geometry::new(&proj, pivot, basis, Tool::Rotate).expect("rolled perspective geometry")
 }
 
+/// Handles in front of what they are for look nearer than it, at any size of
+/// the interface, and never smaller than the others.
+#[test]
+fn handles_before_their_subject_are_larger() {
+    for ppp in [1.0, 2.0] {
+        let g = geometry(Tool::Move, Quat::IDENTITY, ppp, false);
+        let at = |depths: f32| g.cam.eye + (g.pivot - g.cam.eye) * depths;
+        let grown = |depths: f32| g.larger_before(at(depths), 2.0).length / g.length;
+        for (depths, times) in [(1.0, 1.0), (1.5, 1.5), (2.0, 2.0), (10.0, 2.0), (0.5, 1.0), (-1.0, 1.0)] {
+            assert!((grown(depths) - times).abs() < 1e-3, "{depths}: {}", grown(depths));
+        }
+        // what is drawn is what is held
+        let g = g.larger_before(at(10.0), 2.0);
+        let tip = g.cam.project(g.pivot + g.axis(0) * g.length).expect("in view");
+        assert!(g.pick(tip) == Some(Part::Axis(0)));
+    }
+}
+
 #[test]
 fn bone_gizmo_axes_and_planes_follow_world_or_rotated_bone_axes_at_every_ui_scale() {
     let local = Quat::from_rotation_z(0.65) * Quat::from_rotation_x(0.35);

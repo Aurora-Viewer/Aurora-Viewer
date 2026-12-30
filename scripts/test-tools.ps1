@@ -13,7 +13,7 @@ if ($ConsoleFixture) {
         $ErrorActionPreference = 'Stop'
         Assert-ToolsTest $Interactive 'The fixture requires a real console.'
         $raw = $Host.UI.RawUI
-        # On Linux the console has no buffer to read or set: test-tools-console.py
+        # On Linux and macOS the console has no buffer to read or set: test-tools-console.py
         # runs this fixture on a pseudo-terminal, and writes the screen it models
         # to $env:AURORA_TEST_SCREEN (first line: the cursor state) when asked.
         function Get-PtyDump {
@@ -28,10 +28,10 @@ if ($ConsoleFixture) {
             Get-Content -LiteralPath $env:AURORA_TEST_SCREEN -Encoding UTF8
         }
         function Test-CursorShown {
-            if ($IsLinux) { (Get-PtyDump | Select-Object -First 1) -eq 'cursor=1' } else { [Console]::CursorVisible }
+            if (-not $OnWindows) { (Get-PtyDump | Select-Object -First 1) -eq 'cursor=1' } else { [Console]::CursorVisible }
         }
         function Set-TestSize([int]$Width, [int]$Height) {
-            if ($IsLinux) {
+            if (-not $OnWindows) {
                 Clear-Host
                 stty rows $Height cols $Width
                 Start-Sleep -Milliseconds 300
@@ -45,7 +45,7 @@ if ($ConsoleFixture) {
             Clear-Host
         }
         function Get-TestScreen {
-            if ($IsLinux) { return Get-PtyDump | Select-Object -Skip 1 }
+            if (-not $OnWindows) { return Get-PtyDump | Select-Object -Skip 1 }
             $cells = $raw.GetBufferContents([Management.Automation.Host.Rectangle]::new(0, 0, $raw.WindowSize.Width - 1, $raw.WindowSize.Height - 1))
             for ($y = 0; $y -lt $cells.GetLength(0); $y++) {
                 $line = [Text.StringBuilder]::new()
@@ -175,7 +175,8 @@ New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 try {
     $output = Join-Path $fixture 'console.txt'
     $engine = (Get-Process -Id $PID).Path
-    if ($IsLinux) {
+    # Windows PowerShell 5.1 leaves $IsWindows unset; that edition is Windows.
+    if (-not (($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows)) {
         python3 (Join-Path $PSScriptRoot 'test-tools-console.py') (Join-Path $fixture 'screen.txt') $engine '-NoProfile' '-File' $PSCommandPath '-ConsoleFixture' '-OutputFile' $output
         Assert-ToolsTest ($LASTEXITCODE -eq 0) "Console failure: $(Get-Content -Raw -LiteralPath $output -ErrorAction SilentlyContinue)"
     } else {
@@ -233,6 +234,88 @@ param([string]$Action, [switch]$DryRun)
     $result = Get-Content -Raw -LiteralPath (Join-Path $modules 'reloaded.json') | ConvertFrom-Json
     Assert-ToolsTest ($result.Process -ne $PID -and $result.Action -eq 'menu' -and $result.DryRun) 'Reload must use a fresh process, reopen the menu and preserve DryRun.'
     Write-Output 'Reload: unchanged, changed, added/removed modules, partial failure and fresh process passed.'
+
+    # The helpers of the installation, their native commands replaced by
+    # functions: nothing is downloaded, installed or opened.
+    foreach ($source in @(, @('tools/aurora-tools.ps1', 'Expand-HomePath'); , @('tools/actions.ps1', 'Start-MacTerminal'); , @('tools/checks.ps1', 'Install-Rustup'); , @('tools/checks.ps1', 'Request-XcodeTools'))) {
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $source[0]), [ref]$tokens, [ref]$errors)
+        $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $source[1] }, $true)
+        Assert-ToolsTest ($null -ne $definition) "$($source[1]) must be defined in $($source[0])."
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    Assert-ToolsTest ((Expand-HomePath '~/Developer/Aurora-Viewer') -eq (Join-Path $HOME 'Developer/Aurora-Viewer')) 'A typed ~/ path must start at the home folder.'
+    Assert-ToolsTest ((Expand-HomePath '~') -eq $HOME) 'A typed ~ must be the home folder.'
+    Assert-ToolsTest ((Expand-HomePath '/opt/~/x') -eq '/opt/~/x' -and (Expand-HomePath '~other/x') -eq '~other/x' -and (Expand-HomePath 'Dev/x') -eq 'Dev/x') 'Only a leading ~, alone or before a separator, is the home folder.'
+    # Windows PowerShell 5.1 has an alias named curl, which wins over a function; these two helpers are Linux's and macOS's.
+    if (-not (($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows)) {
+        $launchers = { @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'aurora-tools-*.command' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+        $before = & $launchers
+        function chmod { $global:LASTEXITCODE = 0 }
+        function open { $global:LASTEXITCODE = 1 }
+        $failed = $false
+        try { Start-MacTerminal $fixture @{ AURORA_DEMO = '1' } @('viewer', '--title', 'Test') } catch { $failed = $true }
+        Assert-ToolsTest $failed 'A Terminal that did not open must be reported, not taken for a started viewer.'
+        Assert-ToolsTest (-not (Compare-Object @($before) @(& $launchers))) 'The launcher file that nothing ran must be removed.'
+        function open { $global:LASTEXITCODE = 0 }
+        Start-MacTerminal $fixture @{ AURORA_DEMO = '1' } @('viewer', '--title', 'Test')
+        $left = @(& $launchers | Where-Object { $before -notcontains $_ })
+        Assert-ToolsTest ($left.Count -eq 1 -and (Get-Content -Raw -LiteralPath $left[0]).Contains("exec 'viewer' '--title' 'Test'")) 'An opened launcher must be left for Terminal, with its command.'
+        Remove-Item -LiteralPath $left[0] -Force
+
+        # the Desktop shortcuts, in a folder of the fixture for the home folder
+        $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-MacShortcut' }, $true)
+        if (-not $definition) {
+            $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'tools/actions.ps1'), [ref]$tokens, [ref]$errors)
+            $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-MacShortcut' }, $true)
+        }
+        $fakeHome = Join-Path $fixture 'home'
+        New-Item -ItemType Directory -Path (Join-Path $fakeHome 'Desktop') -Force | Out-Null
+        $fakeTools = Join-Path $fixture 'repository/scripts/tools'
+        . ([scriptblock]::Create($definition.Extent.Text.Replace('$HOME', '$fakeHome').Replace('$PSScriptRoot', '$fakeTools')))
+        $script:said = @()
+        function Read-YesNo { $true }
+        function Wait-Back { }
+        function Write-Color { $script:said += $args[0] }
+        function chmod { $global:LASTEXITCODE = 1 }
+        $failed = $false
+        try { Invoke-MacShortcut } catch { $failed = $true }
+        Assert-ToolsTest ($failed -and -not ($script:said -match 'Created')) 'A shortcut that could not be made executable must be reported, not announced as created.'
+        function chmod { $global:LASTEXITCODE = 0 }
+        $script:said = @()
+        Invoke-MacShortcut
+        Assert-ToolsTest (($script:said -match 'Created') -and (Test-Path -LiteralPath (Join-Path $fakeHome 'Desktop/Aurora Tools.command'))) 'The shortcuts must be written and announced.'
+        function Write-Color { }
+
+        # Apple's installer of the command line tools: asked for, or refused in xcode-select's own words
+        function xcode-select { $global:LASTEXITCODE = 1; 'xcode-select: note: Command line tools are already installed.' }
+        $message = ''
+        try { Request-XcodeTools } catch { $message = $_.Exception.Message }
+        Assert-ToolsTest ($message -match 'did not open' -and $message -match 'already installed') "An installer that did not open must be reported with what xcode-select said: '$message'."
+        function xcode-select { $global:LASTEXITCODE = 0; 'xcode-select: note: install requested for command line developer tools' }
+        $message = ''
+        try { Request-XcodeTools } catch { $message = $_.Exception.Message }
+        Assert-ToolsTest ($message -match 'is open' -and $message -notmatch 'did not open') "An installer that opened must be waited for: '$message'."
+
+        $installers = { @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'rustup-init-*.sh' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+        $before = & $installers
+        $script:ran = @()
+        function curl { $script:ran += 'curl'; $global:LASTEXITCODE = 6 }
+        function sh { $script:ran += "sh $($args[-1])"; $global:LASTEXITCODE = 0 }
+        $message = ''
+        try { Install-Rustup 'Rust (rustup)' } catch { $message = $_.Exception.Message }
+        Assert-ToolsTest ($message -match 'download' -and ($script:ran -join ',') -eq 'curl') "A failed download of rustup's installer must be reported, and no empty script run: '$message', $($script:ran -join ',')."
+        function curl { $script:ran += 'curl'; $global:LASTEXITCODE = 0 }
+        function sh { $script:ran += "sh $($args[-1])"; $global:LASTEXITCODE = 9 }
+        $message = ''
+        try { Install-Rustup 'Rust (rustup)' } catch { $message = $_.Exception.Message }
+        Assert-ToolsTest ($message -match 'code 9') "A failed installer must be reported with its code: '$message'."
+        function sh { $script:ran += "sh $($args[-1])"; $global:LASTEXITCODE = 0 }
+        $script:ran = @()
+        Install-Rustup 'Rust (rustup)'
+        Assert-ToolsTest (($script:ran -join ',') -eq 'curl,sh -y') 'The downloaded installer must be run for the account, without questions.'
+        Assert-ToolsTest (-not (Compare-Object @($before) @(& $installers))) 'The downloaded installer must not be left behind.'
+    }
+    Write-Output 'Installation helpers: typed home paths, Terminal launch failure, shortcuts, the command line tools'' installer and rustup download failure passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixture)
     if ((Split-Path $resolved -Parent) -ne [IO.Path]::GetFullPath($scratch) -or (Split-Path $resolved -Leaf) -notlike 'tools-test-*') { throw 'Cleanup outside fixture refused.' }

@@ -176,20 +176,28 @@ fn paint_pill(ui: &egui::Ui, p: &Palette, text: &str, tone: Tone, left: f32, cen
     widgets::paint_row_tag(ui, p, text, tone == Tone::Worn, left, center_y)
 }
 
-/// The pills of an item: worn (where, at the wide width) or an active
-/// gesture, and a link.
-fn pills(inv: &Inventory, it: &aurora_net::inventory::InvItem, facts: &Facts, layout: Layout) -> Vec<(String, Tone)> {
+/// What a worn item's pill and worn column say: "Worn", and the point it is
+/// attached to for an object, at every width of the window.
+/// LLObjectBridge::getLabelSuffix (Second Life viewer,
+/// indra/newview/llinventorybridge.cpp; Firestorm and Alchemy keep it as it
+/// is) names the simulator's current point after every worn object, whatever
+/// the size of the inventory; a wearable has none and says only "worn".
+fn worn_with_point(facts: &Facts, original: Uuid) -> String {
+    let worn = aurora_i18n::tr!("common-worn");
+    match facts.worn_at.get(&original) {
+        Some(point) => format!("{worn} · {point}"),
+        None => worn.to_owned(),
+    }
+}
+
+/// The pills of an item: worn (and where) or an active gesture, and a link.
+fn pills(inv: &Inventory, it: &aurora_net::inventory::InvItem, facts: &Facts) -> Vec<(String, Tone)> {
     let mut pills = Vec::new();
     let original = rules::original(inv, it.id).unwrap_or(it.id);
     if facts.active_gestures.contains(&original) {
         pills.push((aurora_i18n::tr!("gesture-active").to_owned(), Tone::Worn));
     } else if facts.worn.contains(&original) {
-        let worn = aurora_i18n::tr!("common-worn");
-        let text = match facts.worn_at.get(&original) {
-            Some(point) if layout == Layout::Wide => format!("{worn} · {point}"),
-            _ => worn.to_owned(),
-        };
-        pills.push((text, Tone::Worn));
+        pills.push((worn_with_point(facts, original), Tone::Worn));
     }
     if matches!(it.asset_type, 24 | 25) {
         pills.push((aurora_i18n::tr!("inventory-pill-link").to_owned(), Tone::Plain));
@@ -400,18 +408,14 @@ pub(in super::super) fn creator_key(inv: &Inventory, it: &aurora_net::inventory:
     (original.creator, owner)
 }
 
-/// What the worn column says of an item: worn (where, at the wide width),
-/// or an active gesture.
-fn worn_text(inv: &Inventory, id: Uuid, facts: &Facts, layout: Layout) -> Option<String> {
+/// What the worn column says of an item: worn (and where), or an active
+/// gesture.
+fn worn_text(inv: &Inventory, id: Uuid, facts: &Facts) -> Option<String> {
     let original = rules::original(inv, id).unwrap_or(id);
     if facts.active_gestures.contains(&original) {
         Some(aurora_i18n::tr!("gesture-active").to_owned())
     } else if facts.worn.contains(&original) {
-        let worn = aurora_i18n::tr!("common-worn");
-        Some(match facts.worn_at.get(&original) {
-            Some(point) if layout == Layout::Wide => format!("{worn} · {point}"),
-            _ => worn.to_owned(),
-        })
+        Some(worn_with_point(facts, original))
     } else {
         None
     }
@@ -486,7 +490,7 @@ fn paint_columns(
                 }
             }
             ColumnId::Worn => {
-                if let Some(worn) = worn_text(inv, id, facts, frame.layout) {
+                if let Some(worn) = worn_text(inv, id, facts) {
                     text(fit, column, range, &worn);
                 }
             }
@@ -519,6 +523,7 @@ pub(in super::super) fn item(
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
     let (rect, full) = row_rects(ui);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let cols = Columns::new(frame, full);
     #[cfg(test)]
@@ -564,7 +569,7 @@ pub(in super::super) fn item(
     } else {
         0.0
     };
-    let pills = pills(inv, it, facts, frame.layout);
+    let pills = pills(inv, it, facts);
     let pills_w: f32 = pills.iter().map(|(text, _)| pill_width(ui, text) + 6.0).sum();
     let favorite = rules::is_favorite(inv, id);
     let star_w = if favorite { 20.0 } else { 0.0 };
@@ -665,6 +670,7 @@ pub(in super::super) fn folder(
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
     let (rect, full) = row_rects(ui);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let cols = Columns::new(frame, full);
     let caret_center = Pos2::new(rect.left() + 2.0 + CARET / 2.0, rect.center().y);
@@ -807,6 +813,10 @@ pub(in super::super) fn folder(
     ui.set_opacity(opacity);
     let r = folder_response(ui, p, inv, id, r, lead, open, st, prefs, facts, actions);
     if frame.explorer {
+        // Explorer's and Dolphin's middle click opens a tab behind: the
+        // folder takes the press before an auto-scroll of Preferences ›
+        // Accessibility › Scrolling starts
+        crate::ui::scroll_area::claim_middle(ui, &r);
         // The explorer goes into a folder (a double-click, or cargo held
         // over it) instead of opening it in place.
         if r.double_clicked() || (*open && !was_open) {
@@ -814,7 +824,6 @@ pub(in super::super) fn folder(
             st.selection.clear();
             st.selected = None;
         } else if r.middle_clicked() {
-            // Explorer's and Dolphin's middle click: a tab behind
             super::tabs::open(st, prefs, id, false);
         }
         *open = false;
@@ -1075,6 +1084,47 @@ pub(super) mod tests {
         assert_eq!(short_date(1_791_936_000, now), date(None, 10, 14));
         assert_eq!(short_date(1_756_857_600, now), date(Some(2025), 9, 3));
         assert_eq!(short_date(0, now), "");
+    }
+
+    #[test]
+    fn a_worn_object_names_its_point_in_the_pill_and_the_worn_column() {
+        use aurora_net::inventory::InvItem;
+        // an object, a link to it, a skirt, a gesture, an object not worn
+        let (object, link, skirt, gesture, loose) = (1_u128, 2, 3, 4, 5);
+        let mut inv = Inventory::default();
+        for (n, asset_type, asset_id) in [(object, 6, 0), (link, 24, object), (skirt, 5, 0), (gesture, 21, 0), (loose, 6, 0)] {
+            inv.items.insert(
+                Uuid::from_u128(n),
+                InvItem {
+                    id: Uuid::from_u128(n),
+                    asset_type,
+                    asset_id: Uuid::from_u128(asset_id),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut facts = Facts::default();
+        facts.worn.extend([Uuid::from_u128(object), Uuid::from_u128(skirt)]);
+        facts.worn_at.insert(Uuid::from_u128(object), "Chest".to_owned());
+        facts.active_gestures.insert(Uuid::from_u128(gesture));
+        let worn = aurora_i18n::tr!("common-worn");
+        let at_chest = format!("{worn} · Chest");
+        let pill = |n: u128| {
+            let it = &inv.items[&Uuid::from_u128(n)];
+            pills(&inv, it, &facts).into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        // LLObjectBridge::getLabelSuffix: the point, whatever the width
+        assert_eq!(pill(object), std::slice::from_ref(&at_chest));
+        assert_eq!(worn_text(&inv, Uuid::from_u128(object), &facts).as_deref(), Some(at_chest.as_str()));
+        // a link says where its original is worn
+        assert_eq!(pill(link), [at_chest.clone(), aurora_i18n::tr!("inventory-pill-link").to_owned()]);
+        assert_eq!(worn_text(&inv, Uuid::from_u128(link), &facts).as_deref(), Some(at_chest.as_str()));
+        // a wearable has no point: "worn" alone, as LLItemBridge::getLabelSuffix
+        assert_eq!(pill(skirt), [worn.to_owned()]);
+        assert_eq!(worn_text(&inv, Uuid::from_u128(skirt), &facts).as_deref(), Some(worn));
+        assert_eq!(pill(gesture), [aurora_i18n::tr!("gesture-active").to_owned()]);
+        assert!(pill(loose).is_empty());
+        assert_eq!(worn_text(&inv, Uuid::from_u128(loose), &facts), None);
     }
 
     #[test]

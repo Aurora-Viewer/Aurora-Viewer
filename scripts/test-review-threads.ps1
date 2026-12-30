@@ -88,30 +88,5 @@ Assert-Thread ($r -and $r -match 'no review thread') 'an unknown id is refused'
 $r = Get-ReplyRefusal $all 18
 Assert-Thread ($r -and $r -notmatch 'resolved') 'a thread of a deleted account is refused'
 
-# --- the merge gate ----------------------------------------------------------------
-$head = '21d94a529abcdef0123456789'
-function Run([string]$Name, [string]$Status, [string]$Conclusion) { [pscustomobject]@{ name = $Name; status = $Status; conclusion = $Conclusion } }
-function Status([string]$Context, [string]$State) { [pscustomobject]@{ context = $Context; state = $State } }
-$ci = Run 'check' 'COMPLETED' 'SUCCESS'
-$c = ConvertTo-CheckContext @((Run 'CodeRabbit' 'IN_PROGRESS' $null), (Status 'CodeRabbit' 'SUCCESS'), $null)
-Assert-Thread ($c.Count -eq 2 -and $c[0].State -eq 'PENDING' -and $c[1].State -eq 'SUCCESS') 'a check run not completed is pending; a commit status keeps its state'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @($ci)) 0 $head
-Assert-Thread ($r -and $r -match 'not reported on 21d94a529\b') 'no CodeRabbit check on the head: refused, naming the short head'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @($ci, (Run 'CodeRabbit' 'IN_PROGRESS' $null))) 0 $head
-Assert-Thread ($r -and $r -match 'still reviewing') 'its review still running: refused'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'), (Status 'CodeRabbit' 'PENDING'))) 0 $head
-Assert-Thread ($r -and $r -match 'still reviewing') 'its check run done but its status pending: still refused'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'FAILURE'))) 0 $head
-Assert-Thread ($r -and $r -match 'FAILURE') 'its check failed: refused, naming the result'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'))) 2 $head
-Assert-Thread ($r -and $r -match '2 CodeRabbit threads') 'threads still open: refused, counting them'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'))) 1 $head
-Assert-Thread ($r -and $r -match '1 CodeRabbit thread still') 'one thread: singular'
-Assert-Thread ($null -eq (Get-MergeGateRefusal (ConvertTo-CheckContext @($ci, (Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'), (Status 'CodeRabbit' 'SUCCESS'))) 0 $head)) 'its check passed and no thread open: the merge may go'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'NEUTRAL'))) 0 $head
-Assert-Thread ($r -and $r -match 'NEUTRAL' -and $r -match 'coderabbitai review') 'a neutral check (rate-limited or failed review) is refused'
-$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'), (Status 'CodeRabbit' 'ERROR'))) 0 $head
-Assert-Thread ($r -and $r -match 'ERROR') 'a check run passed but a status in error: refused, naming the error'
-
 if ($failures) { Write-Host "$failures review thread fixture(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'Review thread rules: all fixtures pass.' -ForegroundColor Green

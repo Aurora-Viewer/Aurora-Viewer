@@ -6,6 +6,8 @@
 //   newview/llviewerparcelmgr.h, llprimitive/object_flags.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, advanced object tips)
+//     and Zi Ree (FS:Zi, group title in avatar tips)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -28,6 +30,7 @@
 
 use crate::settings::HoverTips;
 use crate::world::World;
+use crate::world::objects::ObjKey;
 use aurora_net::build::{ObjectProps, perm};
 use aurora_net::{ParcelInfo, RegionHandle, parcel_flags as pf};
 use egui::{Pos2, Rect};
@@ -272,6 +275,11 @@ pub struct Frame {
 }
 
 impl Timing {
+    /// What the tip on screen is about.
+    pub fn subject(&self) -> Option<Subject> {
+        self.shown.map(|s| s.subject)
+    }
+
     pub fn hide(&mut self) {
         self.shown = None;
         self.pending = None;
@@ -449,7 +457,7 @@ pub enum TipAction {
     /// Buy the object (its root), pay or touch the prim under the pointer.
     Buy(Uuid),
     Pay(Uuid),
-    Touch(u32),
+    Touch(ObjKey),
     /// The window of the object's prims (the Legacy Viewer's object inspector).
     Inspect(Uuid),
     Profile(Uuid),
@@ -711,7 +719,10 @@ fn object_tip(world: &mut World, idx: usize, root: usize, root_id: Uuid, s: &Sou
         actions.push(TipAction::Pay(prim_id));
     }
     if (prim_flags | parent_flags) & flag::HANDLE_TOUCH != 0 && world.rlva_can_touch_at(prim_region, local_id, Some(s.point)) {
-        actions.push(TipAction::Touch(local_id));
+        actions.push(TipAction::Touch(ObjKey {
+            region: prim_region,
+            local_id,
+        }));
     }
     let prims = crate::build::family(world, root).len();
     let position = crate::scene::Scene::object_transform(world, root, Instant::now(), 0).map(|xf| xf.0);

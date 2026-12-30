@@ -3,9 +3,9 @@
 //! viewfinder. Its three display levels (DISP), the AF point that hunts,
 //! turns green and beeps, the distance scale with the zone kept sharp, the
 //! exposure bar, the histogram, the level, the dock for the mouse, the
-//! quick menu, the help, a drawer with every setting of the photo panel,
+//! quick menu (`quick_menu`), the help, a drawer with every setting of the photo panel,
 //! the isolation panel (`isolate`) and the camera presets (`presets`). The logic is `snapshot::viewfinder`, the frames and the keys
-//! `app::viewfinder`; TASKS.md (photo window, part 6) tells what it does.
+//! `app::viewfinder`; the AV plan (photo window, part 6) tells what it does.
 
 use super::snapshot::{self as panel, Action, Destination, SnapshotUi, View};
 use super::widgets;
@@ -16,11 +16,20 @@ use crate::theme::Palette;
 use egui::{Align2, Color32, FontId, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 mod controls;
+mod dock;
 mod isolate;
 mod light;
 mod looks;
+pub mod placed_lights;
 mod presets;
+mod quick_menu;
+pub(super) mod side_panel;
+pub(super) use controls::segmented;
+pub(crate) use controls::top_room;
 pub use controls::{CamMode, Pad, roll_text};
+pub use dock::DockTool;
+pub(crate) use dock::{DOCK_SIDE, dock_face, dock_frame, windows_room};
+use dock::{SHUTTER_SIDE, columns_on, dock_left, histogram_place};
 pub use isolate::{Isolate, IsolateRow};
 pub use presets::{Preset, PresetForm, anchor_icon};
 #[cfg(test)]
@@ -48,8 +57,10 @@ pub struct Viewfinder {
     pub isolate: bool,
     /// The filter panel (`looks`).
     pub looks: bool,
-    /// The light panel (`light`): the photo's sky, water and sun.
+    /// The light panel (`light`): the photo's sky, water and sun, or its
+    /// studio lights (`studio`), a page each.
     pub light: bool,
+    pub studio: bool,
     /// The camera presets panel (`presets`) and its saving form.
     pub presets: bool,
     pub preset_form: PresetForm,
@@ -72,6 +83,11 @@ pub struct Viewfinder {
     /// The point a click alone focused on, the first of a group Shift +
     /// click starts from there.
     pub last_point: Option<glam::Vec3>,
+    /// The corner of the main region the points of `subjects` and
+    /// `last_point` are in the metres of (`follow_origin`), and the one the
+    /// depth asked (`pick`) will come back in.
+    pub points_origin: Option<(u32, u32)>,
+    pub pick_origin: Option<(u32, u32)>,
     /// The zone the group keeps sharp (None for one subject).
     pub zone: Option<vf::Zone>,
     /// The depth under the AF point asked of the renderer.
@@ -92,8 +108,26 @@ pub struct Viewfinder {
     histogram: Vec<f32>,
     /// A line at the top: (text, is an error, until).
     pub message: Option<(String, bool, f64)>,
+    /// Until when the line said last (`say`) keeps the top over a work in
+    /// progress (`busy`).
+    said_until: f64,
+    /// For how many seconds that line is shown, again when it comes back
+    /// from under a refusal (`unsay`).
+    said_for: f64,
+    /// The line says a work in progress (`busy`).
+    progress: bool,
+    /// The refusal on the line (`say_refusal`), and what comes back once it
+    /// ends: the line it covered, or an outcome that came meanwhile
+    /// (`say_outcome`), with the seconds it is shown for. Out of date once
+    /// the line says something else.
+    covered: Option<(String, Option<(String, bool, f64)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
+    /// The dock's columns this frame (`columns_on`).
+    columns: usize,
+    /// The dock's right-click menu is open (`dock`): the dock's left and the
+    /// pointer's height where it was asked.
+    pub dock_menu: Option<Pos2>,
     /// AE-L: the automatic exposure held.
     pub ae_lock: bool,
     /// The self-timer runs: when the photo goes (egui's clock).
@@ -161,6 +195,9 @@ pub struct Frame<'a> {
     /// The last photo's picture, for its card.
     pub review: Option<&'a egui::TextureHandle>,
     pub first_person: bool,
+    /// Mouselook, at the eyes or over the shoulder: the camera pad looks
+    /// around, and cannot slide.
+    pub mouselook: bool,
     /// Preferences allow the first person view (EnableMouselook).
     pub first_person_allowed: bool,
     pub free_camera: bool,
@@ -178,8 +215,18 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
+    /// The dock's Inventory and Edit buttons.
+    pub inventory: DockTool,
+    pub edit: DockTool,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
+    /// What the light panel's studio lights are placed with; None where
+    /// there are none (the Avatar Studio, which has its own).
+    pub placed: Option<placed_lights::PlacedView>,
+    /// The texture the studio spot shown there projects.
+    pub placed_texture: Option<placed_lights::ShownTexture>,
+    /// The interface's pictures, by texture.
+    pub images: &'a std::collections::HashMap<uuid::Uuid, egui::TextureHandle>,
 }
 
 /// The keys the help and the hints name.
@@ -216,6 +263,12 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
+    /// The inventory opened over the picture, or closed (#2349).
+    Inventory,
+    /// The Build tools opened over the picture, or closed.
+    Edit,
+    /// The settings of the lights and of their shadows.
+    LightSettings,
     /// The reel's stack or quick view.
     Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
@@ -530,10 +583,157 @@ fn on_off(on: bool, yes: &'static str, no: &'static str) -> &'static str {
     if on { yes } else { no }
 }
 
+/// How long a line said stays at the top, in seconds.
+const SAID_FOR: f64 = 2.6;
+
 impl Viewfinder {
+    /// The main region is at `origin` now: the points in focus stay where
+    /// they are in the world, in its metres. True when it changed (a border
+    /// crossed, a teleport).
+    pub fn follow_origin(&mut self, origin: (u32, u32)) -> bool {
+        let Some(from) = self.points_origin.replace(origin).filter(|from| *from != origin) else {
+            return false;
+        };
+        let shift = vf::origin_shift(from, origin);
+        for s in &mut self.subjects {
+            if let vf::Subject::Point(p) = s {
+                *p += shift;
+            }
+        }
+        if let Some(p) = &mut self.last_point {
+            *p += shift;
+        }
+        true
+    }
+
     /// The line at the top for a few seconds.
     pub fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
-        self.message = Some((text.into(), error, now + 2.6));
+        self.say_for(text.into(), error, now, SAID_FOR);
+    }
+
+    /// The same for `seconds`.
+    fn say_for(&mut self, text: String, error: bool, now: f64, seconds: f64) {
+        let until = now + seconds;
+        self.message = Some((text, error, until));
+        self.said_until = until;
+        self.said_for = seconds;
+        self.progress = false;
+    }
+
+    /// A notice shown for a time of its own, which a work in progress
+    /// replaces at once (unlike `say`). Like an outcome (`say_outcome`), it
+    /// does not put away a refusal still on the line: it comes after it, in
+    /// place of what the refusal covered, as it would replace that line
+    /// without the refusal.
+    pub fn note(&mut self, text: impl Into<String>, now: f64, seconds: f64) {
+        let text = text.into();
+        match self.under_refusal() {
+            Some(line) => *line = Some((text, false, SAID_FOR)),
+            None => {
+                self.message = Some((text, false, now + seconds));
+                self.said_for = SAID_FOR;
+                self.progress = false;
+            }
+        }
+    }
+
+    /// A refusal on the line, held while what it tells of lasts (`hold`).
+    /// The line it covers, if its time is not over, is set aside and comes
+    /// back with it (`unsay`); a refusal over another keeps what the first
+    /// one covered (as `Snapshots::say_refusal`).
+    pub fn say_refusal(&mut self, text: &str, now: f64) {
+        let shown = !self.progress && self.message.as_ref().is_some_and(|(_, _, until)| now < *until);
+        let seconds = self.said_for;
+        let line = match self.under_refusal() {
+            Some(line) => line.take(),
+            // (a work in progress is written again by itself)
+            None if shown => self.message.take().map(|(text, error, _)| (text, error, seconds)),
+            None => None,
+        };
+        self.say(text, false, now);
+        self.covered = Some((text.to_owned(), line));
+    }
+
+    /// An outcome that does not put away a refusal still on the line: it
+    /// comes once the refusal ends.
+    pub fn say_outcome(&mut self, text: &str, error: bool, now: f64) {
+        self.say_outcome_for(text, error, now, SAID_FOR);
+    }
+
+    /// The same for `seconds`, counted from the refusal's end under one.
+    fn say_outcome_for(&mut self, text: &str, error: bool, now: f64, seconds: f64) {
+        match self.under_refusal() {
+            Some(line) => *line = Some((text.to_owned(), error, seconds)),
+            None => self.say_for(text.to_owned(), error, now, seconds),
+        }
+    }
+
+    /// What the photo just taken lacks, for `seconds`: read before the
+    /// progress of its saving comes (unlike `note`). A refusal still on the
+    /// line stays, as with `say_outcome`.
+    pub fn say_lacking(&mut self, text: &str, now: f64, seconds: f64) {
+        self.say_outcome_for(text, false, now, seconds);
+    }
+
+    /// What waits under the refusal the line says, if it says one.
+    fn under_refusal(&mut self) -> Option<&mut Option<(String, bool, f64)>> {
+        let said = self.message.as_ref().map(|(text, _, _)| text);
+        self.covered
+            .as_mut()
+            .filter(|(refusal, _)| said == Some(refusal))
+            .map(|(_, line)| line)
+    }
+
+    /// A work in progress (saving, uploading…) on the line at the top, written
+    /// again each frame: it waits while a line said (`say`) is still shown, so
+    /// a refusal or an error said during an upload is read before the
+    /// progress comes back.
+    pub fn busy(&mut self, text: &str, now: f64) {
+        if now >= self.said_until {
+            self.message = Some((text.to_owned(), false, now + 0.3));
+            self.progress = true;
+        }
+    }
+
+    /// The line `text` stays while what it tells of lasts (a file dialog
+    /// still open), called each frame inside the interface's pass with its
+    /// own `now`, before `show`: only while the line still says it, a line
+    /// said since is not replaced.
+    pub fn hold(&mut self, text: &str, now: f64) {
+        if let Some((said, _, until)) = &mut self.message
+            && said == text
+        {
+            *until = until.max(now + 0.3);
+            self.said_until = self.said_until.max(*until);
+        }
+    }
+
+    /// The line at the top at `now`, if its time is not over; one whose
+    /// time is over goes.
+    fn line(&mut self, now: f64) -> Option<&(String, bool, f64)> {
+        if self.message.as_ref().is_some_and(|(_, _, until)| now >= *until) {
+            self.message = None;
+        }
+        self.message.as_ref()
+    }
+
+    /// The line `text` goes now, if the line still says it (`hold` ended):
+    /// the refusal that still holds (`next`) takes its place, if any, or
+    /// what they covered comes back, with its whole time to be read.
+    pub fn unsay(&mut self, text: &str, next: Option<&str>, now: f64) {
+        if self.message.as_ref().is_none_or(|(said, _, _)| said != text) {
+            return;
+        }
+        if let Some(next) = next {
+            self.say_refusal(next, now);
+            return;
+        }
+        let line = self.under_refusal().and_then(Option::take);
+        self.message = None;
+        self.said_until = now;
+        if let Some((text, error, seconds)) = line {
+            self.say_for(text, error, now, seconds);
+        }
     }
 
     /// The whole viewfinder for this frame; `fov` is the camera's vertical
@@ -561,6 +761,7 @@ impl Viewfinder {
         let before = s.clone();
         let light_before = panel.light;
         let screen = ctx.content_rect();
+        self.columns = columns_on(screen, &s.viewfinder, f.inventory, f.edit);
         let display = s.viewfinder.display;
         let full = display == Display::Full;
         let shows = display != Display::Hidden;
@@ -596,14 +797,12 @@ impl Viewfinder {
         // (the last photo's card takes its place while it shows)
         let card = f.now < self.review_until && f.review.is_some();
         if shows && !self.hinted && !self.menu && !self.help && !card {
-            hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, ctl && !pad);
+            // (the pad's button named only while the dock has it)
+            let pad_hint = ctl && !pad && dock::pad_shown(&s.viewfinder);
+            hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, pad_hint);
         }
-        if let Some((text, error, until)) = &self.message {
-            if f.now < *until {
-                message(ctx, p, screen, text, *error);
-            } else {
-                self.message = None;
-            }
+        if let Some((text, error, _)) = self.line(f.now) {
+            message(ctx, p, screen, text, *error);
         }
         let manual = s.dof.focus == PhotoFocus::Manual;
         let active = matches!(self.af.phase, Phase::Hunt | Phase::Fail) || (self.af.recent(f.now) && shows);
@@ -614,14 +813,24 @@ impl Viewfinder {
         }
         if shows {
             self.bottom_bar(ctx, p, &back, screen, s, panel, fov, f, ctl, &mut out);
-            self.dock(ctx, p, screen, s, panel, f, &mut out);
-        } else if ghost_disp(ctx, p, screen) {
-            s.viewfinder.display = display.next();
+            let tools = dock::Tools {
+                posing: f.posing,
+                isolating: f.isolation.mode != crate::snapshot::isolate::Mode::Off,
+                inventory: f.inventory,
+                edit: f.edit,
+                menu_key: f.keys.menu,
+            };
+            self.dock(ctx, p, screen, s, panel, &tools, &mut out);
+        } else {
+            self.dock_menu = None;
+            if ghost_disp(ctx, p, screen) {
+                s.viewfinder.display = display.next();
+            }
         }
         // just hidden: say how it comes back, a little longer than a
         // setting's message
         if !shows && self.shown_display != Some(display) {
-            self.message = Some((aurora_i18n::tr!("photo-vf-hidden-how").to_owned(), false, f.now + 4.5));
+            self.note(aurora_i18n::tr!("photo-vf-hidden-how"), f.now, 4.5);
         }
         self.shown_display = Some(display);
         if pad {
@@ -665,7 +874,15 @@ impl Viewfinder {
         self.fly_to_tray(ctx, p, f);
         self.countdown(ctx, p, screen, f.now);
         if self.menu {
-            self.quick_menu(ctx, p, screen, s, panel, f, &mut out);
+            let given = quick_menu::Given {
+                window: f.window,
+                first_person: f.first_person,
+                first_person_allowed: f.first_person_allowed,
+                camera_held: view.free_refused,
+                sky_held: view.env.locked,
+            };
+            let right = dock_left(screen, self.columns);
+            quick_menu::show(ctx, p, screen, right, s, panel, &given, f.keys.menu, &mut out);
         }
         if self.help {
             self.help_panel(ctx, p, screen, f);
@@ -679,7 +896,7 @@ impl Viewfinder {
             self.look_preview(ctx, p, frame, s, panel);
         }
         if self.light {
-            self.light_panel(ctx, p, screen, panel, view, &mut out);
+            self.light_panel(ctx, p, screen, panel, view, f, &mut out);
         }
         if self.isolate {
             self.isolate_picking(ctx, p, frame, f, &mut out);
@@ -946,7 +1163,10 @@ impl Viewfinder {
         if panel.light.clouds_paused {
             line(&mut y, "cloud-filled", aurora_i18n::tr!("photo-vf-clouds-frozen"), p.ink);
         }
-        if !panel.light.attached_lights {
+        // (the world's lights: the worn ones among them)
+        if f.placed.as_ref().is_some_and(|v| v.world_out) {
+            line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-world-lights-off"), p.amber);
+        } else if !panel.light.attached_lights {
             line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-lights-off"), p.amber);
         }
 
@@ -1040,7 +1260,7 @@ impl Viewfinder {
         }
 
         // the histogram
-        let h = Rect::from_min_size(Pos2::new(screen.right() - GAP - 150.0, screen.top() + 52.0), Vec2::new(150.0, 62.0));
+        let h = histogram_place(screen, self.columns);
         back.rect_filled(h, ctx.global_style().visuals.window_corner_radius, p.navy.gamma_multiply(0.45));
         back.rect_stroke(
             h,
@@ -1480,7 +1700,7 @@ impl Viewfinder {
                     let resp = dial(
                         ui,
                         Dial::Aperture,
-                        &format!("f/{}", aurora_i18n::number(f64::from(n), if n < 10.0 { 1 } else { 0 })),
+                        &format!("f/{}", aurora_i18n::number(f64::from(n), vf::aperture_decimals(n))),
                         !s.dof.enabled || dial_greyed(panel.pano, Dial::Aperture),
                         if panel.pano {
                             hint
@@ -1629,154 +1849,6 @@ impl Viewfinder {
         self.turn_dial(ui, resp, dial, 1.0, s, panel, fov, f, out);
     }
 
-    /// The dock on the right: everything the mouse needs.
-    fn dock(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        screen: Rect,
-        s: &mut Settings,
-        panel: &mut SnapshotUi,
-        f: &Frame,
-        out: &mut Vec<Out>,
-    ) {
-        egui::Area::new(Id::unique("vf_dock"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::RIGHT_CENTER)
-            .fixed_pos(Pos2::new(screen.right() - 20.0, screen.center().y))
-            .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("layout-grid-filled"),
-                        &aurora_i18n::tr!("photo-vf-menu-tip", key = f.keys.menu),
-                        self.menu,
-                    ) {
-                        self.menu = !self.menu;
-                        self.help = false;
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("adjustments-horizontal-filled"),
-                        aurora_i18n::tr!("photo-vf-drawer-tip"),
-                        self.drawer,
-                    ) {
-                        self.drawer = !self.drawer;
-                        self.looks &= !self.drawer;
-                        self.presets &= !self.drawer;
-                        self.light &= !self.drawer;
-                        if self.drawer && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    if dock_button(ui, p, Face::Text("DISP"), aurora_i18n::tr!("photo-vf-disp-tip"), false) {
-                        s.viewfinder.display = s.viewfinder.display.next();
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("device-gamepad-filled"),
-                        aurora_i18n::tr!("photo-vf-pad-toggle-tip"),
-                        s.viewfinder.pad,
-                    ) {
-                        s.viewfinder.pad = !s.viewfinder.pad;
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("snowflake"),
-                        aurora_i18n::tr!("photo-freeze-world-tip"),
-                        panel.freeze_world,
-                    ) {
-                        panel.freeze_world = !panel.freeze_world;
-                    }
-                    // the photo's light, next to the shutter
-                    if dock_button(ui, p, Face::Icon("sun-filled"), aurora_i18n::tr!("photo-vf-light-tip"), self.light) {
-                        self.light = !self.light;
-                        self.drawer &= !self.light;
-                        self.looks &= !self.light;
-                        self.presets &= !self.light;
-                        if self.light && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    // six above the shutter, six under it (the panels of
-                    // the shot together; the session's photos are bottom
-                    // left, `reel_tray`)
-                    ui.add_space(6.0);
-                    self.shutter_button(ui, p, out);
-                    ui.add_space(6.0);
-                    let isolating = self.isolate || f.isolation.mode != crate::snapshot::isolate::Mode::Off;
-                    if dock_button(ui, p, Face::Icon("user-scan"), aurora_i18n::tr!("photo-isolate-tip"), isolating) {
-                        self.isolate = !self.isolate;
-                        self.drawer &= !self.isolate;
-                        self.looks &= !self.isolate;
-                        self.presets &= !self.isolate;
-                        self.light &= !self.isolate;
-                        if !self.isolate {
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("color-filter"),
-                        aurora_i18n::tr!("photo-looks-tip"),
-                        self.looks || !s.looks.is_empty(),
-                    ) {
-                        self.looks = !self.looks;
-                        self.drawer &= !self.looks;
-                        self.presets &= !self.looks;
-                        self.light &= !self.looks;
-                        // opens on the tab of the chosen look
-                        if self.looks
-                            && let Some(layer) = s.looks.get(panel.looks.selected)
-                        {
-                            panel.looks.tab = crate::snapshot::looks::tab_of(&layer.id);
-                        }
-                        if self.looks && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("bookmark-filled"),
-                        aurora_i18n::tr!("camera-presets-tip"),
-                        self.presets,
-                    ) {
-                        self.presets = !self.presets;
-                        self.drawer &= !self.presets;
-                        self.looks &= !self.presets;
-                        self.light &= !self.presets;
-                        if self.presets && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    // the toolbar's Poser, the interface being hidden: pose
-                    // the avatar without leaving the shot
-                    if dock_button(ui, p, Face::Icon("wand"), aurora_i18n::tr!("photo-vf-poser-tip"), f.posing) {
-                        out.push(Out::Poser);
-                    }
-                    if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
-                        self.help = !self.help;
-                        self.menu = false;
-                    }
-                    if dock_button(ui, p, Face::Icon("x"), aurora_i18n::tr!("photo-vf-exit-tip"), false) {
-                        out.push(Out::Exit);
-                    }
-                });
-            });
-    }
-
     /// The session's photos (`ui::photo_reel::tray`), floating: dragged by
     /// their tile anywhere on the screen, kept there between sessions
     /// (bottom left at first, `bottom` points up); the photo just taken
@@ -1874,10 +1946,14 @@ impl Viewfinder {
     }
 
     /// The round shutter: pressed, the focus; released on it, the photo;
-    /// let go elsewhere, nothing.
+    /// let go elsewhere, nothing. The left button only: the right one opens
+    /// the dock's menu.
     fn shutter_button(&mut self, ui: &mut egui::Ui, p: &Palette, out: &mut Vec<Out>) {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(66.0), Sense::click_and_drag());
-        let down = resp.is_pointer_button_down_on();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SHUTTER_SIDE), Sense::click_and_drag());
+        // (held, it is the button alone that lets go: egui forgets what is
+        // pressed at any button's release, a right click's included)
+        let primary = ui.input(|i| i.pointer.primary_down());
+        let down = primary && (self.mouse_down || resp.is_pointer_button_down_on());
         if down && !self.mouse_down {
             self.mouse_down = true;
             out.push(Out::HalfPress);
@@ -1898,64 +1974,6 @@ impl Viewfinder {
         ui.painter().circle_filled(c, if self.pressed { 25.0 * 0.86 } else { 25.0 }, fill);
         keep_keys(&resp);
         resp.on_hover_text(aurora_i18n::tr!("photo-vf-shutter-tip"));
-    }
-
-    /// The quick menu: a tile per setting, a click for the next value.
-    #[allow(clippy::too_many_arguments)]
-    fn quick_menu(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        screen: Rect,
-        s: &mut Settings,
-        panel: &mut SnapshotUi,
-        f: &Frame,
-        out: &mut Vec<Out>,
-    ) {
-        let cols = 9.0;
-        let width = (screen.width() - 2.0 * GAP - 120.0).min(1300.0);
-        egui::Area::new(Id::unique("vf_menu"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(Pos2::new(screen.center().x, screen.bottom() - 128.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
-                    ui.set_width(width - 28.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-vf-menu"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(aurora_i18n::tr!("photo-vf-menu-hint", key = f.keys.menu))
-                                    .size(12.0)
-                                    .color(p.muted),
-                            );
-                        });
-                    });
-                    ui.add_space(6.0);
-                    let tile_w = (width - 28.0 - 8.0 * (cols - 1.0)) / cols;
-                    let tiles = tiles(s, panel, f);
-                    egui::Grid::new("vf_tiles")
-                        .num_columns(cols as usize)
-                        .spacing(Vec2::splat(8.0))
-                        .show(ui, |ui| {
-                            for (i, (label, value, step)) in tiles.into_iter().enumerate() {
-                                if tile(ui, p, Vec2::new(tile_w, 68.0), label, &value)
-                                    && let Some(o) = step(s, panel)
-                                {
-                                    out.push(o);
-                                }
-                                if (i + 1) % cols as usize == 0 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                });
-            });
     }
 
     /// The keys and the mouse, in a panel in the middle.
@@ -2030,7 +2048,7 @@ impl Viewfinder {
                                 ),
                                 (
                                     aurora_i18n::tr!("photo-vf-help-alt-shift-wheel").to_owned(),
-                                    aurora_i18n::tr!("photo-vf-help-alt-shift-wheel-text"),
+                                    aurora_i18n::tr!("photo-vf-help-aperture-text"),
                                 ),
                                 (
                                     aurora_i18n::tr!("photo-vf-help-alt-ctrl-wheel").to_owned(),
@@ -2059,17 +2077,21 @@ impl Viewfinder {
                                 v.push((k.to_owned(), aurora_i18n::tr!("photo-vf-help-first-person-text")));
                             }
                             v.push((
+                                aurora_i18n::tr!("photo-vf-help-dock").to_owned(),
+                                aurora_i18n::tr!("photo-vf-help-dock-text"),
+                            ));
+                            v.push((
                                 aurora_i18n::tr!("photo-vf-help-h").to_owned(),
                                 aurora_i18n::tr!("photo-vf-help-h-text"),
                             ));
                             v.push((
                                 aurora_i18n::tr!("photo-vf-help-escape").to_owned(),
-                                aurora_i18n::tr!("photo-vf-help-escape-text"),
+                                aurora_i18n::tr!("photo-vf-help-escape-order"),
                             ));
                             v
                         }),
                     ];
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("vf_help_scroll")
                         .max_height((screen.height() - 112.0).max(80.0))
                         .show(ui, |ui| {
@@ -2114,33 +2136,14 @@ impl Viewfinder {
         view: &View,
         out: &mut Vec<Out>,
     ) {
-        egui::Area::new(Id::unique("vf_drawer"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(Pos2::new(screen.right() - 84.0, screen.top() + 128.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
-                    ui.set_width(316.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-vf-drawer"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true) {
-                                self.drawer = false;
-                            }
-                        });
-                    });
-                    let mut actions = Vec::new();
-                    // above the bottom bar, the shutter and the gallery under it
-                    let room = (screen.height() - 128.0 - 120.0 - 170.0).max(160.0);
-                    panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
-                    out.extend(actions.into_iter().map(Out::Panel));
-                });
-            });
+        side_panel::shell(ctx, p, "vf_drawer", screen, dock_left(screen, self.columns), &mut |ui| {
+            if side_panel::title(ui, p, aurora_i18n::tr!("photo-vf-drawer")) {
+                self.drawer = false;
+            }
+            let mut actions = Vec::new();
+            panel.drawer(ui, p, s, fov, default_fov, view, screen, &mut actions);
+            out.extend(actions.into_iter().map(Out::Panel));
+        });
     }
 }
 
@@ -2195,9 +2198,10 @@ fn hint(ctx: &egui::Context, p: &Palette, screen: Rect, bottom: f32, pad_hint: b
         });
 }
 
-/// A line at the top (an error in its colour). One line, never wrapped: the
-/// area keeps the size of the last message, and a longer one wrapped into
-/// it would stand as a column of syllables.
+/// A line at the top (an error in its colour), on more rows only when the
+/// window is too narrow for it. It is laid out here, not by its label: the
+/// area keeps the size of the last message, and a longer one wrapped into it
+/// would stand as a column of syllables.
 fn message(ctx: &egui::Context, p: &Palette, screen: Rect, text: &str, error: bool) {
     egui::Area::new(Id::unique("vf_message"))
         .order(Order::Foreground)
@@ -2208,7 +2212,9 @@ fn message(ctx: &egui::Context, p: &Palette, screen: Rect, text: &str, error: bo
         .show(ctx, |ui| {
             widgets::overlay(ui, p, egui::Margin::symmetric(16, 8), |ui| {
                 let color = if error { p.danger } else { p.ink };
-                ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(color)).extend());
+                let font = egui::FontId::proportional(13.0);
+                let galley = ui.painter().layout(text.to_owned(), font, color, screen.width() - 64.0);
+                ui.add(egui::Label::new(galley));
             });
         });
 }
@@ -2261,7 +2267,7 @@ fn review(ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, bottom: f32
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(Pos2::new(screen.center().x, screen.bottom() - bottom))
         .show(ctx, |ui| {
-            // the dock's face and edge (`dock_button`)
+            // the dock's face and edge (`dock::dock_face`)
             let card = dock_frame(p, ui.visuals(), 5).show(ui, |ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 100.0), Sense::hover());
                 // the photo covering the card's picture
@@ -2281,366 +2287,32 @@ fn review(ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, bottom: f32
     (picture, clicked)
 }
 
-/// The face of a dock button.
-enum Face<'a> {
-    Icon(&'a str),
-    Text(&'a str),
-}
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use glam::Vec3;
 
-/// The side of a dock button.
-pub(crate) const DOCK_SIDE: f32 = 44.0;
-
-/// The face of the dock's buttons, shared by everything of photo mode that
-/// sits over the world like them (the reel's tray, its quick view): the
-/// night's blue let through, lighter under the pointer or when on, a thin
-/// edge, teal when on. `alpha` fades it.
-pub(crate) fn dock_face(painter: &egui::Painter, p: &Palette, rect: Rect, lit: bool, on: bool, alpha: f32) {
-    let radius = painter.ctx().global_style().visuals.window_corner_radius;
-    let fill = if lit || on {
-        p.panel.gamma_multiply(0.85)
-    } else {
-        p.navy.gamma_multiply(0.55)
-    };
-    painter.rect_filled(rect, radius, fill.gamma_multiply(alpha));
-    let edge = if on {
-        p.teal.gamma_multiply(0.7)
-    } else {
-        p.ink.gamma_multiply(0.16)
-    };
-    painter.rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(alpha)), StrokeKind::Inside);
-}
-
-/// The dock's face as a frame, for a panel of photo mode that holds
-/// widgets (the card, the quick view's bars).
-pub(crate) fn dock_frame(p: &Palette, visuals: &egui::Visuals, margin: i8) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.navy.gamma_multiply(0.55))
-        .stroke(Stroke::new(1.0, p.ink.gamma_multiply(0.16)))
-        .corner_radius(visuals.window_corner_radius)
-        .inner_margin(egui::Margin::same(margin))
-}
-
-/// A 44-point button of the dock; true when clicked.
-fn dock_button(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(DOCK_SIDE), Sense::click());
-    dock_face(ui.painter(), p, rect, resp.hovered(), on, 1.0);
-    match face {
-        Face::Icon(name) => icon(ui.painter(), name, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), p.ink),
-        Face::Text(text) => {
-            let size = if text.chars().count() == 1 { 16.0 } else { 11.0 };
-            ui.painter()
-                .text(rect.center(), Align2::CENTER_CENTER, text, bold(ui.ctx(), size), p.ink);
-        }
+    #[test]
+    fn the_points_in_focus_stay_in_place_when_the_region_changes() {
+        let who = uuid::Uuid::from_u128(7);
+        let p = Vec3::new(250.0, 100.0, 25.0);
+        let mut v = Viewfinder {
+            subjects: vec![vf::Subject::Avatar(who), vf::Subject::Point(p)],
+            last_point: Some(p),
+            ..Default::default()
+        };
+        // the first region known: nothing to move
+        assert!(!v.follow_origin((256_000, 256_000)));
+        assert_eq!(v.last_point, Some(p));
+        // into the region to the east, then back
+        assert!(v.follow_origin((256_256, 256_000)));
+        let east = p - Vec3::X * 256.0;
+        assert_eq!(v.last_point, Some(east));
+        assert_eq!(v.subjects, [vf::Subject::Avatar(who), vf::Subject::Point(east)]);
+        assert!(!v.follow_origin((256_256, 256_000)), "the same one again");
+        assert!(v.follow_origin((256_000, 256_000)));
+        assert_eq!(v.last_point, Some(p));
     }
-    keep_keys(&resp);
-    resp.on_hover_text(tip).clicked()
-}
-
-/// A tile of the quick menu; true when clicked.
-fn tile(ui: &mut egui::Ui, p: &Palette, size: Vec2, label: &str, value: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let radius = ui.visuals().window_corner_radius;
-    ui.painter().rect_filled(rect, radius, p.panel.gamma_multiply(0.85));
-    let edge = if resp.hovered() {
-        p.teal.gamma_multiply(0.6)
-    } else {
-        p.ink.gamma_multiply(0.08)
-    };
-    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
-    let left = rect.left() + 12.0;
-    ui.painter().text(
-        Pos2::new(left, rect.center().y - 4.0),
-        Align2::LEFT_BOTTOM,
-        label,
-        regular(11.0),
-        p.muted,
-    );
-    let galley = ui
-        .painter()
-        .layout(value.to_owned(), bold(ui.ctx(), 14.0), p.ink, rect.width() - 24.0);
-    let mut job_rect = Rect::from_min_size(Pos2::new(left, rect.center().y), galley.size());
-    job_rect.max.x = job_rect.max.x.min(rect.right() - 12.0);
-    ui.painter().with_clip_rect(rect.shrink(2.0)).galley(job_rect.min, galley, p.ink);
-    keep_keys(&resp);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
-
-type Step = Box<dyn FnOnce(&mut Settings, &mut SnapshotUi) -> Option<Out>>;
-
-/// The quick menu's tiles: (label, value, what a click does).
-fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, String, Step)> {
-    let yes_no = |on: bool| on_off(on, aurora_i18n::tr!("photo-vf-on"), aurora_i18n::tr!("photo-vf-off")).to_owned();
-    let mut v: Vec<(&'static str, String, Step)> = Vec::new();
-    let window = f.window;
-    v.push((
-        aurora_i18n::tr!("photo-section-format"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-format-360").to_owned()
-        } else {
-            aspect_label(s.aspect).to_owned()
-        },
-        Box::new(move |s, panel| {
-            if panel.pano {
-                // (as the window's chips: the next click leaves the 360° format)
-                panel.set_pano(false);
-                return Some(Out::Panel(Action::Changed));
-            }
-            let i = Aspect::ALL.iter().position(|a| *a == s.aspect).unwrap_or(0);
-            s.set_aspect(Aspect::ALL[(i + 1) % Aspect::ALL.len()], window);
-            None
-        }),
-    ));
-    // the size: the disk's resolution, or the destination's own sizes
-    let size_value = match panel.destination {
-        _ if panel.pano => {
-            let (w, h) = panel.pano_output(s);
-            format!("{w} × {h}")
-        }
-        Destination::Disk => match s.resolution {
-            Resolution::Window => aurora_i18n::tr!("photo-resolution-window").to_owned(),
-            Resolution::Custom => aurora_i18n::tr!("photo-resolution-custom").to_owned(),
-            r => r.short().unwrap_or("").to_owned(),
-        },
-        Destination::Inventory => s
-            .inventory_size
-            .side()
-            .map_or_else(|| aurora_i18n::tr!("photo-resolution-window").to_owned(), |v| v.to_string()),
-        Destination::Profile | Destination::Email => {
-            let (w, h) = f.photo;
-            format!("{w} × {h}")
-        }
-    };
-    v.push((
-        aurora_i18n::tr!("photo-section-resolution"),
-        size_value,
-        Box::new(|s, panel| {
-            next_size(s, panel.destination, panel.pano);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-section-destination"),
-        destination_label(panel.destination).to_owned(),
-        Box::new(|_, panel| {
-            panel.destination = next_destination(panel.destination, panel.pano);
-            Some(Out::Panel(Action::Changed))
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-file-format"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-360-format").to_owned()
-        } else {
-            s.format.label().to_owned()
-        },
-        Box::new(|s, panel| {
-            if !panel.pano {
-                let i = FileFormat::ALL.iter().position(|x| *x == s.format).unwrap_or(0);
-                s.format = FileFormat::ALL[(i + 1) % FileFormat::ALL.len()];
-            }
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-quality"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-vf-off").to_owned()
-        } else {
-            yes_no(s.quality)
-        },
-        Box::new(|s, panel| {
-            // (not in a 360° picture)
-            if !panel.pano {
-                s.quality = !s.quality;
-            }
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-huds"),
-        on_off(s.huds, aurora_i18n::tr!("photo-vf-visible"), aurora_i18n::tr!("photo-vf-hidden")).to_owned(),
-        Box::new(|s, _| {
-            s.huds = !s.huds;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-section-dof"),
-        yes_no(s.dof.enabled),
-        Box::new(|s, _| {
-            s.dof.enabled = !s.dof.enabled;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-time"),
-        time_label(panel.light.env.time).replace(
-            aurora_i18n::tr!("photo-vf-sky-current"),
-            aurora_i18n::tr!("photo-light-time-current"),
-        ),
-        Box::new(|_, panel| {
-            panel.light.env.set_time(next_time(panel.light.env.time));
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-clouds"),
-        on_off(
-            panel.light.clouds_paused,
-            aurora_i18n::tr!("photo-vf-clouds-still"),
-            aurora_i18n::tr!("photo-vf-clouds-moving"),
-        )
-        .to_owned(),
-        Box::new(|_, panel| {
-            panel.light.clouds_paused = !panel.light.clouds_paused;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-light-attached"),
-        on_off(
-            panel.light.attached_lights,
-            aurora_i18n::tr!("photo-vf-lights-on"),
-            aurora_i18n::tr!("photo-vf-lights-out"),
-        )
-        .to_owned(),
-        Box::new(|_, panel| {
-            panel.light.attached_lights = !panel.light.attached_lights;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-guide"),
-        guide_label(s.guide).to_owned(),
-        Box::new(|s, _| {
-            s.guide = next_guide(s.guide);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-peaking"),
-        peaking_label(s.viewfinder.peaking).to_owned(),
-        Box::new(|s, _| {
-            let i = Peaking::ALL.iter().position(|k| *k == s.viewfinder.peaking).unwrap_or(0);
-            s.viewfinder.peaking = Peaking::ALL[(i + 1) % Peaking::ALL.len()];
-            None
-        }),
-    ));
-    let sounds = Sounds::of(s.viewfinder.beep, s.sound);
-    v.push((
-        aurora_i18n::tr!("photo-vf-sounds"),
-        sounds_label(sounds).to_owned(),
-        Box::new(move |s, _| {
-            let i = Sounds::ALL.iter().position(|k| *k == sounds).unwrap_or(0);
-            let (beep, shutter) = Sounds::ALL[(i + 1) % Sounds::ALL.len()].split();
-            s.viewfinder.beep = beep;
-            s.sound = shutter;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-free-camera"),
-        yes_no(panel.free.on),
-        Box::new(|_, panel| {
-            panel.free.on = !panel.free.on;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-at-camera"),
-        yes_no(s.look_at_camera),
-        Box::new(|s, _| {
-            s.look_at_camera = !s.look_at_camera;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-others"),
-        yes_no(s.look_at_camera_others),
-        Box::new(|s, _| {
-            s.look_at_camera_others = !s.look_at_camera_others;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-intensity"),
-        format!("{} %", s.look_intensity),
-        Box::new(|s, _| {
-            s.look_intensity = crate::snapshot::next_look_intensity(s.look_intensity);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-turn-to-camera"),
-        aurora_i18n::tr!("photo-turn-now").to_owned(),
-        Box::new(|_, _| Some(Out::Panel(Action::TurnToCamera))),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-freeze"),
-        yes_no(panel.freeze),
-        Box::new(|_, panel| {
-            panel.freeze = !panel.freeze;
-            Some(Out::Panel(Action::Freeze(panel.freeze)))
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-freeze-world"),
-        yes_no(panel.freeze_world),
-        Box::new(|_, panel| {
-            panel.freeze_world = !panel.freeze_world;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-hints"),
-        on_off(
-            s.viewfinder.hints,
-            aurora_i18n::tr!("photo-vf-shown"),
-            aurora_i18n::tr!("photo-vf-hidden-one"),
-        )
-        .to_owned(),
-        Box::new(|s, _| {
-            s.viewfinder.hints = !s.viewfinder.hints;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-keep-framing"),
-        yes_no(s.viewfinder.keep_framing),
-        Box::new(|s, _| {
-            s.viewfinder.keep_framing = !s.viewfinder.keep_framing;
-            None
-        }),
-    ));
-    let timer = s.viewfinder.timer;
-    v.push((
-        aurora_i18n::tr!("photo-vf-timer"),
-        if timer == 0 {
-            aurora_i18n::tr!("photo-vf-timer-off").to_owned()
-        } else {
-            format!("{timer} s")
-        },
-        Box::new(move |s, _| {
-            let i = vf::TIMERS.iter().position(|t| *t == timer).unwrap_or(0);
-            s.viewfinder.timer = vf::TIMERS[(i + 1) % vf::TIMERS.len()];
-            None
-        }),
-    ));
-    let first = f.first_person;
-    if !f.first_person_allowed && !first {
-        return v;
-    }
-    v.push((
-        aurora_i18n::tr!("photo-vf-view"),
-        on_off(
-            first,
-            aurora_i18n::tr!("photo-vf-first-person"),
-            aurora_i18n::tr!("photo-vf-third-person"),
-        )
-        .to_owned(),
-        Box::new(move |_, _| Some(Out::FirstPerson(!first))),
-    ));
-    v
 }
 
 #[cfg(test)]

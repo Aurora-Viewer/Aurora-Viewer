@@ -12,8 +12,10 @@
 //! ray tracer's, the sun's shadows; renderer.rs `paths_of`), the others the
 //! frames: they are compiled out once no frame has used them for a while
 //! ([`PathUse`]). A start compiles the paths its settings draw with and no
-//! others ([`ShaderPaths::at_start`]): every path cost a first start four
-//! times the work, half of it the sea's, for sets no frame drew with. A path a frame or the settings need again is
+//! others ([`ShaderPaths::at_start`]; with those of an open photo window,
+//! for a renderer made again under it, renderer.rs `start_paths`): every
+//! path cost a first start four times the work, half of it the sea's, for
+//! sets no frame drew with. A path a frame or the settings need again is
 //! compiled back at once, on the pipeline worker (renderer.rs
 //! `apply_settings`). Until it is there, its feature is not
 //! drawn, as a soft shadow waits for its pipelines: each path is ANDed into
@@ -56,12 +58,14 @@ impl ShaderPaths {
     /// The soft shadows' mask and the projectors' filter (renderer.rs
     /// `soft_path`).
     pub(crate) const SOFT: Self = Self(1 << 8);
-    pub(crate) const ALL: Self = Self((1 << 9) - 1);
+    /// The shadow filter of a light with a size (softbox_shadow.wgsl).
+    pub(crate) const SOFTBOX: Self = Self(1 << 9);
+    pub(crate) const ALL: Self = Self((1 << 10) - 1);
     /// The paths only the settings decide, never the frames' use.
     pub(crate) const SETTINGS: Self = Self(Self::SOFT.0 | Self::SHADOW.0 | Self::TRACED.0);
 
     /// Each path, its constant in common.wgsl and its name in the log.
-    const PATHS: [(Self, &'static str, &'static str); 9] = [
+    const PATHS: [(Self, &'static str, &'static str); 10] = [
         (Self::SOFT, "SOFT_PATH", "soft"),
         (Self::SHADOW, "SHADOW_PATH", "shadow"),
         (Self::SCREEN, "SCREEN_PATH", "screen"),
@@ -71,6 +75,7 @@ impl ShaderPaths {
         (Self::WATER_FX, "WATER_FX_PATH", "water_fx"),
         (Self::WEATHER, "WEATHER_PATH", "weather"),
         (Self::DEBUG, "DEBUG_PATH", "debug"),
+        (Self::SOFTBOX, "SOFTBOX_PATH", "softbox"),
     ];
 
     pub(crate) fn contains(self, other: Self) -> bool {
@@ -107,6 +112,24 @@ impl ShaderPaths {
     /// `self` with `path` when `on`.
     pub(crate) fn with(self, path: Self, on: bool) -> Self {
         if on { self | path } else { self }
+    }
+
+    /// `self`, the paths the frames and the settings need, with those kept
+    /// ready while the photo window is open (`RenderSettings::photo_paths`):
+    /// the mirror's, which the photo quality turns on and which a photo would
+    /// otherwise wait for as one comes into the view (#6979).
+    pub(crate) fn kept_for_photo(self, open: bool) -> Self {
+        self.with(Self::MIRROR, open)
+    }
+
+    /// Whether a photo drawn now, with the pipelines of `self`, would differ
+    /// from one drawn with the set still compiling: that set is for other
+    /// targets (`other_targets`), or `self` lacks a path of `needed` (the
+    /// frames' and the settings'). A set that only leaves paths out, or adds
+    /// one kept ready ([`Self::kept_for_photo`]) that no frame uses, draws
+    /// the same picture: each path is ANDed into its feature's own test.
+    pub(crate) fn photo_waits(self, other_targets: bool, needed: Self) -> bool {
+        other_targets || !self.contains(needed)
     }
 
     /// `src` (the common shader, object.wgsl, or a module made of them) as
@@ -237,7 +260,7 @@ fn hold_from_env() -> Option<Duration> {
 /// noted: they are held from the start only, and kept with the others
 /// (`keep_all`).
 pub(crate) struct PathUse {
-    last: [Option<Instant>; 9],
+    last: [Option<Instant>; 10],
     hold: Duration,
 }
 
@@ -255,7 +278,7 @@ impl PathUse {
     }
 
     fn started_with(start: ShaderPaths, now: Instant, hold: Duration) -> Self {
-        let mut used = Self { last: [None; 9], hold };
+        let mut used = Self { last: [None; 10], hold };
         used.note(start, now);
         used
     }
@@ -385,6 +408,13 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_waits_for_the_softbox_shadows() {
+        let drawn = ShaderPaths::SHADOW | ShaderPaths::PROBE;
+        assert!(drawn.photo_waits(false, drawn | ShaderPaths::SOFTBOX));
+        assert!(!(drawn | ShaderPaths::SOFTBOX).photo_waits(false, drawn | ShaderPaths::SOFTBOX));
+    }
+
+    #[test]
     fn a_path_stays_for_the_hold_after_its_last_use() {
         let t0 = Instant::now();
         let hold = Duration::from_secs(10);
@@ -439,5 +469,31 @@ mod tests {
         let t0 = Instant::now();
         let used = PathUse::with_hold(t0, Duration::MAX);
         assert_eq!(used.wanted(t0 + Duration::from_secs(3600)), ShaderPaths::ALL);
+    }
+
+    /// The sets of a photo at High (#6979): a mirror came into the view of
+    /// the open window, or left it 15 seconds ago.
+    #[test]
+    fn a_photo_waits_only_for_a_set_that_changes_it() {
+        let drawn = ShaderPaths::PROBE | ShaderPaths::SHADOW | ShaderPaths::SCREEN;
+        let mirror = drawn | ShaderPaths::MIRROR;
+        assert!(!mirror.photo_waits(false, drawn), "a set without the mirror's path alone compiles");
+        assert!(
+            !drawn.photo_waits(false, drawn),
+            "the mirror's path compiles ahead, no mirror in the view"
+        );
+        assert!(drawn.photo_waits(false, mirror), "a mirror in the view, not drawn yet");
+        assert!(drawn.photo_waits(false, drawn | ShaderPaths::SOFT), "a path the settings turn on");
+        assert!(mirror.photo_waits(true, drawn), "other samples, or another G-buffer");
+    }
+
+    #[test]
+    fn the_open_photo_window_keeps_the_mirror_path() {
+        let start = Instant::now();
+        let used = PathUse::started_with(ShaderPaths::PROBE | ShaderPaths::MIRROR, start, HOLD);
+        let later = used.wanted(start + HOLD);
+        assert_eq!(later, ShaderPaths::NONE, "no mirror for the whole hold");
+        assert_eq!(later.kept_for_photo(true), ShaderPaths::MIRROR);
+        assert_eq!(later.kept_for_photo(false), ShaderPaths::NONE, "gone with the window");
     }
 }

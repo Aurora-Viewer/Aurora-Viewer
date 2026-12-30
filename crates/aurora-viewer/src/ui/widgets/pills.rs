@@ -312,7 +312,7 @@ pub fn dot_pill(
 ///   the edge shows the next ones, and a choice made elsewhere is in view.
 pub fn chip_row(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui) -> Option<(egui::Id, Rect)>) {
     let either_axis = std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
-    let mut area = egui::ScrollArea::horizontal()
+    let mut area = crate::ui::scroll_area::ScrollArea::horizontal()
         .id_salt(salt)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     // the place worked out at the end of the last frame, once the row was laid out
@@ -359,6 +359,37 @@ pub fn search_box(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str,
 /// `search_box` with an in-field clear button while filled.
 pub fn clearable_search_box(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str, width: f32) -> egui::Response {
     icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch, None)
+}
+
+/// `clearable_search_box` with a toggle at its right end, on a place of its
+/// own beside the clear button's: `on`, what the caller shows while nothing is
+/// typed. It is lit while on, and dimmed under a text, which leaves it nothing
+/// to show. A click flips it and leaves the keyboard to the field. It is a Tab
+/// stop, the clear button is not (`clear_filter`): Enter or Space on it flips
+/// it and it keeps the keyboard.
+pub fn clearable_search_box_with_toggle(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    (icon, tip): (&str, &str),
+    on: &mut bool,
+) -> egui::Response {
+    let response = icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ToggledSearch, None);
+    let place = Rect::from_center_size(
+        egui::pos2(response.rect.right() + TOGGLE_ROOM - 7.0, response.rect.center().y),
+        Vec2::splat(20.0),
+    );
+    let mut end = ui.new_child(egui::UiBuilder::new().scope_id(response.id.with("toggle")).max_rect(place));
+    let free = text.is_empty();
+    if super::sized_icon_button(&mut end, p, icon, tip, free, *on && free, 20.0) {
+        *on = !*on;
+        if ui.input(|i| i.pointer.any_click()) {
+            response.request_focus();
+        }
+    }
+    response
 }
 
 /// `clearable_search_box` with an id of its own, where the row around the
@@ -550,7 +581,12 @@ pub fn search_list_item(ui: &mut egui::Ui, selected: bool, text: impl Into<egui:
 }
 
 /// A virtual row must be brought into the viewport before it can be drawn.
-pub fn search_scroll_to_row(ui: &egui::Ui, scroll: egui::ScrollArea, row: Option<usize>, height: f32) -> egui::ScrollArea {
+pub fn search_scroll_to_row(
+    ui: &egui::Ui,
+    scroll: crate::ui::scroll_area::ScrollArea,
+    row: Option<usize>,
+    height: f32,
+) -> crate::ui::scroll_area::ScrollArea {
     if search_cleared(ui)
         && let Some(row) = row
     {
@@ -562,7 +598,12 @@ pub fn search_scroll_to_row(ui: &egui::Ui, scroll: egui::ScrollArea, row: Option
     }
 }
 
-pub fn search_scroll_to_column(ui: &egui::Ui, scroll: egui::ScrollArea, column: Option<usize>, width: f32) -> egui::ScrollArea {
+pub fn search_scroll_to_column(
+    ui: &egui::Ui,
+    scroll: crate::ui::scroll_area::ScrollArea,
+    column: Option<usize>,
+    width: f32,
+) -> crate::ui::scroll_area::ScrollArea {
     if search_cleared(ui)
         && let Some(column) = column
     {
@@ -597,6 +638,9 @@ enum Field {
     Search,
     /// A search with the clear action while filled.
     ClearableSearch,
+    /// The same, with room at its right end for a toggle
+    /// (`clearable_search_box_with_toggle`).
+    ToggledSearch,
 }
 
 /// `id`: the text field's id when the caller keeps one for it, else egui's
@@ -612,7 +656,7 @@ fn icon_field_inner(
     kind: Field,
     id: Option<egui::Id>,
 ) -> egui::Response {
-    let clear = kind == Field::ClearableSearch;
+    let clear = matches!(kind, Field::ClearableSearch | Field::ToggledSearch);
     let was_filled = !text.is_empty();
     let response = field_frame(ui, p)
         .show(ui, |ui| {
@@ -620,6 +664,9 @@ fn icon_field_inner(
             // left to right even in a row laid out from the right
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
+                if kind == Field::ToggledSearch {
+                    ui.set_max_width(ui.max_rect().width() - TOGGLE_ROOM);
+                }
                 super::glyph(ui, icon, p.muted, 13.0);
                 let mut centre = super::field_text_margin(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()));
                 if clear && !text.is_empty() {
@@ -649,6 +696,8 @@ fn icon_field_inner(
 }
 
 const CLEAR_WIDTH: i8 = 20;
+/// Room of the toggle of `clearable_search_box_with_toggle` beside the text.
+const TOGGLE_ROOM: f32 = 20.0;
 
 fn clear_filter(ui: &mut egui::Ui, p: &Palette, text: &mut String, response: &mut egui::Response) {
     if text.is_empty() {
@@ -860,14 +909,14 @@ mod search_tests {
                 };
                 match if hierarchy { 4 } else { kind } {
                     0 => {
-                        egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                             for &i in &rows {
                                 row(ui, i);
                             }
                         });
                     }
                     1 => {
-                        search_scroll_to_row(ui, egui::ScrollArea::vertical(), index, 24.0)
+                        search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), index, 24.0)
                             .max_height(120.0)
                             .show_rows(ui, 24.0, rows.len(), |ui, range| {
                                 for &i in &rows[range] {
@@ -876,7 +925,7 @@ mod search_tests {
                             });
                     }
                     2 => {
-                        search_scroll_to_row(ui, egui::ScrollArea::vertical(), index.map(|i| i / 2), 24.0)
+                        search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), index.map(|i| i / 2), 24.0)
                             .max_height(120.0)
                             .show_rows(ui, 24.0, rows.len().div_ceil(2), |ui, range| {
                                 for index in range {
@@ -890,7 +939,7 @@ mod search_tests {
                     }
                     4 => {
                         let open = search_cleared(ui).then_some(true);
-                        egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                             if unfiltered {
                                 super::super::collapsing_forced(ui, &p, "parent", "Parent", false, open, |ui| {
                                     super::super::collapsing_forced(ui, &p, "child", "Child", false, open, |ui| {
@@ -908,7 +957,7 @@ mod search_tests {
                     }
                     _ => {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        search_scroll_to_column(ui, egui::ScrollArea::horizontal(), index, 48.0).show(ui, |ui| {
+                        search_scroll_to_column(ui, crate::ui::scroll_area::ScrollArea::horizontal(), index, 48.0).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for &i in &rows {
                                     row(ui, i);

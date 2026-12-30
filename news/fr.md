@@ -26,6 +26,20 @@ Une ligne vide commence un nouveau paragraphe.
 
 # Actualités d'Aurora Viewer
 
+## 2026-12-20 — Aurora 0.9.15 : une mer vivante, de la neige fraîche et l'horizon au loin
+Plus de 500 changements depuis la 0.9.14, surtout pour rendre Aurora plus stable et plus rapide : plus de 360 correctifs, moins de plantages et de pertes de la carte graphique. Avec les effets d'eau améliorés, la mer suit le vent. La neige se pose en poudreuse et garde vos traces, les aurores boréales sont redessinées, et le Terrain lointain prolonge le paysage jusqu'à l'horizon. Les objets apparaissent en fondu, et la carte du monde est un globe. Vos réglages sont gardés.
+[En savoir plus](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.15)
+
+## 2026-12-20 — Plus rapide, et plus stable sur AMD, Intel et Mac
+L'herbe et les feuillages coûtent jusqu'à 75 % de moins à la carte graphique, les faces transparentes jusqu'à un tiers de moins, et les textures se décodent environ 2,5 fois plus vite avec pnj2k, le codec écrit par Rye pour le viewer Alchemy. Le premier lancement prend 9 à 16 secondes sur un PC rapide, au lieu de 48 au plus. Les puces graphiques intégrées gagnent environ 20 % d'images par seconde, et les Mac ont MetalFX. Génération d'images FSR ou MetalFX en option expérimentale. Fenêtre noire ? Lancez Aurora avec --safe.
+
+## 2026-12-20 — Nouvelle mini-carte, À propos du terrain et fenêtre d'import
+La mini-carte dessine les bâtiments selon leur emprise au sol, les amis en or, et des flèches pour qui est au-dessus ou en dessous. À propos du terrain tient en trois pages, une seule fenêtre importe meshes, textures, matériaux, sons et animations, et les véhicules ont des instruments pour naviguer, voler et conduire. Les objets peuvent parler dans des bulles, et un son derrière un mur arrive par la porte ouverte. Sous Windows, le DLSS Compiler/Updater compile votre propre viewer avec NVIDIA DLSS.
+[Guide DLSS](https://github.com/Aurora-Viewer/Aurora-Viewer/blob/main/docs/DLSS.md)
+
+## 2026-12-20 — Merci
+Merci à anakima, baddawge, Bruica, circuskid, ClifHofmann, dash-sl, Diviniity, DJQuadRocks, emmelinedevere, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, kiss-spicoli, KuraiKitsune, LunarSerenade, Marakiinfinity, Memekiller, MilkIsPrettyGood, novamcdowell, Nowalski, nybyl, Odessa-Draekavik, p1u3o, pingledingle-tech, portghost-dev, PumpkinSpicePanda, RheaMercury, SmurfCat1234, taylb, trisskelia-sl, Varelion. Et à Rye (viewer Alchemy) pour pnj2k, et à Veyrn Ashrynthal pour les secteurs de la carte.
+
 ## 2026-11-29 — Aurora 0.9.14 : votre interface, un nouvel explorateur d'inventaire et un nouvel Inspecter
 Composez l'interface à votre façon : des boutons sur quatre barres, des blocs, des tiroirs et des interfaces enregistrées, avec annulation. L'inventaire élargi se manie comme un gestionnaire de fichiers : onglets, vue partagée, annulation. Inspecter et la Recherche d'objets sont refaits, avec une vue 3D. Les versions avant la 0.9.14 doivent se mettre à jour, sous 48 heures. Le cache est vidé une fois au premier lancement ; vos réglages sont gardés.
 [En savoir plus](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.14)

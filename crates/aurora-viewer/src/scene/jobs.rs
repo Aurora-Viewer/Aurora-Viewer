@@ -6,6 +6,9 @@
 //   newview/app_settings/shaders/class1/deferred/materialV.glsl
 //     Copyright (C) 2007-2015, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -14,14 +17,20 @@
 
 //! Background work (rayon) and its results.
 
+mod vertices;
+use aurora_mesh::build::{Bounds as MeshBounds, Shared as MeshSetup};
+use vertices::mesh_vertices;
+pub(crate) use vertices::vertex_mode_name;
+
 use super::GeomKey;
 use super::animesh::JointBounds;
 use super::picking::PickFace;
 use aurora_render::{SkinVertex, StagedMesh, StagingPool, Vertex};
 use crossbeam_channel::{Receiver, Sender};
 use glam::Vec3;
-use std::sync::Arc;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,11 +48,7 @@ pub struct SculptMap {
     pub pixels: Vec<u8>,
 }
 
-pub struct FaceGeom {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u16>,
-    pub skin: Option<Vec<SkinVertex>>,
-}
+pub use aurora_mesh::build::Geometry as FaceGeom;
 
 pub type FaceData = Option<FaceGeom>;
 
@@ -57,11 +62,25 @@ pub enum FaceUpload {
     Memory(FaceGeom),
 }
 
+impl FaceUpload {
+    pub(super) fn counts(&self) -> (u32, u32) {
+        match self {
+            Self::Staged(s) => (s.vertex_count, s.index_count),
+            Self::Memory(g) => (g.vertices.len() as u32, g.indices.len() as u32),
+        }
+    }
+}
+
 /// A built geometry with everything the main thread would otherwise
 /// compute when it arrives: the picking copy of its triangles, the bounds
 /// of its skinned vertices per joint, and its vertex data staged for the
 /// GPU when the renderer's staging memory has room.
 pub struct PreparedGeom {
+    /// Mesh build that owns this result, including while it waits for
+    /// staging or upload. Zero for geometry outside the mesh streamer.
+    pub mesh_build: u64,
+    /// A cached high variant delivered instead of the original during first placement.
+    pub first_high: u8,
     pub faces: Vec<Option<FaceUpload>>,
     pub min: Vec3,
     pub max: Vec3,
@@ -85,13 +104,14 @@ fn skin_joint_bounds(faces: &[FaceData]) -> Vec<JointBounds> {
                     if w != 0 {
                         let (lo, hi) = &mut boxes[joint as usize];
                         // Vec3 takes the second operand on ties and unordered
-                        // comparisons. SSE does too, other SIMD min/max can differ.
+                        // comparisons: what is not a number leaves the box as
+                        // it was. SSE does too, other SIMD min/max can differ.
                         if cfg!(target_feature = "sse2") {
-                            *lo = lo.min(p);
-                            *hi = hi.max(p);
+                            *lo = p.min(*lo);
+                            *hi = p.max(*hi);
                         } else {
-                            *lo = Vec4::select(lo.cmplt(p), *lo, p);
-                            *hi = Vec4::select(hi.cmpgt(p), *hi, p);
+                            *lo = Vec4::select(p.cmplt(*lo), p, *lo);
+                            *hi = Vec4::select(p.cmpgt(*hi), p, *hi);
                         }
                     }
                 }
@@ -142,16 +162,11 @@ fn pack_skin_pairs(skin: &mut [SkinVertex]) {
 /// Number vertices in order of first use. Never change which corner gets
 /// which attributes, the order of the triangles (including blended ones),
 /// or the split vertices along a seam. The body uses vertex-indexed morph
-/// tables, so only uploaded mesh assets are eligible.
-fn localize_skin_vertices(face: &mut FaceGeom) {
-    let FaceGeom {
-        vertices,
-        indices,
-        skin: Some(skin),
-    } = face
-    else {
-        return;
-    };
+/// tables, so only uploaded mesh assets are eligible. Return the original
+/// indices for picking when the GPU needs its own numbering.
+fn localize_skin_vertices(face: &mut FaceGeom) -> Option<Vec<u16>> {
+    let FaceGeom { vertices, indices, skin } = face;
+    let skin = skin.as_mut()?;
     let n = vertices.len();
     // On small faces both streams are cheap to fetch even when scattered.
     // At 6,144 vertices they already occupy 216 KiB between them.
@@ -160,12 +175,15 @@ fn localize_skin_vertices(face: &mut FaceGeom) {
         || !scattered_indices(indices)
         || indices.iter().copied().max().is_some_and(|i| usize::from(i) >= n)
     {
-        return;
+        return None;
     }
     // 65535 is a valid vertex, including in the output.
     let mut remap = vec![u32::MAX; n];
     let mut ordered = Vec::with_capacity(n);
     let mut weights = Vec::with_capacity(n);
+    // Two different index streams are needed here. Copy sequentially and
+    // renumber in place, keeping the scatter loop off freshly allocated pages.
+    let original = indices.clone();
     for index in indices {
         let i = usize::from(*index);
         if remap[i] == u32::MAX {
@@ -185,6 +203,7 @@ fn localize_skin_vertices(face: &mut FaceGeom) {
     }
     *vertices = ordered;
     *skin = weights;
+    Some(original)
 }
 
 impl PreparedGeom {
@@ -208,51 +227,85 @@ impl PreparedGeom {
         Self::prepare(faces, min, max, true, pool, true)
     }
 
-    fn prepare(faces: Vec<FaceData>, min: Vec3, max: Vec3, pick: bool, pool: Option<&StagingPool>, mesh: bool) -> Self {
-        let pick_faces = if pick {
-            faces
-                .iter()
-                .map(|f| {
-                    f.as_ref().map(|f| {
-                        PickFace::new(
-                            f.vertices.iter().map(|v| v.pos).collect(),
-                            f.vertices.iter().map(|v| v.uv).collect(),
-                            f.indices.clone(),
-                        )
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+    fn prepare(mut faces: Vec<FaceData>, min: Vec3, max: Vec3, pick: bool, pool: Option<&StagingPool>, mesh: bool) -> Self {
         let joint_bounds = skin_joint_bounds(&faces);
+        let mut pick_faces = Vec::with_capacity(if pick { faces.len() } else { 0 });
+        for face in &mut faces {
+            let Some(f) = face else {
+                if pick {
+                    pick_faces.push(None);
+                }
+                continue;
+            };
+            // Picking and joint bounds use the input numbering. Only
+            // the GPU copy uses the new numbering.
+            let pick_vertices = pick.then(|| {
+                (
+                    f.vertices.iter().map(|v| v.pos).collect(),
+                    f.vertices.iter().map(|v| v.uv).collect(),
+                )
+            });
+            let own_normals = pick && f.skin.is_none() && aurora_render::own_normals(&f.vertices, &f.indices);
+            let mut original = None;
+            if mesh && let Some(skin) = &mut f.skin {
+                pack_skin_pairs(skin);
+                if legacy_triangle_order() {
+                    original = localize_skin_vertices(f);
+                }
+            }
+            if let Some((positions, uvs)) = pick_vertices {
+                // In the usual case the picker can take the index vector
+                // after the GPU copy. Only a renumbered face has two lists.
+                pick_faces.push(Some(PickFace {
+                    own_normals,
+                    ..PickFace::new(positions, uvs, original.unwrap_or_default())
+                }));
+            }
+        }
+        // Upload all material faces together when they fit. This does
+        // not combine their draw calls or change any material slots.
+        let asked = std::time::Instant::now();
+        let mut together = pool
+            .filter(|_| mesh && !mesh_pool_closing())
+            .and_then(|pool| StagedMesh::together(pool, &faces));
+        if let Some(batch) = &together {
+            super::texture_trace::mesh_staged(asked, batch.iter().any(Option::is_some));
+        }
         let faces = faces
             .into_iter()
-            .map(|f| {
+            .enumerate()
+            .map(|(i, f)| {
                 let mut f = f?;
-                // Picking, diagnostics and joint reductions keep their
-                // original inputs. Only the GPU copy uses the new numbering.
-                if mesh && let Some(skin) = &mut f.skin {
-                    pack_skin_pairs(skin);
-                    if legacy_triangle_order() {
-                        localize_skin_vertices(&mut f);
-                    }
-                }
-                Some(
+                let staged = if let Some(batch) = &mut together {
+                    batch[i].take()
+                } else {
                     // After the final save no frames can return staging
                     // chunks. Avoid a separate timeout per remaining face.
-                    // Keep the normal backpressure until finish_for_exit.
-                    match pool
+                    let asked = std::time::Instant::now();
+                    let one = pool
                         .filter(|_| !mesh_pool_closing())
-                        .and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices))
-                    {
-                        Some(staged) => FaceUpload::Staged(staged),
-                        None => FaceUpload::Memory(f),
-                    },
-                )
+                        .and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices));
+                    super::texture_trace::mesh_staged(asked, one.is_some());
+                    one
+                };
+                if let Some(Some(face)) = pick_faces.get_mut(i)
+                    && face.indices.is_empty()
+                {
+                    face.indices = if staged.is_some() {
+                        std::mem::take(&mut f.indices)
+                    } else {
+                        f.indices.clone()
+                    };
+                }
+                Some(match staged {
+                    Some(staged) => FaceUpload::Staged(staged),
+                    None => FaceUpload::Memory(f),
+                })
             })
             .collect();
         PreparedGeom {
+            mesh_build: 0,
+            first_high: 0,
             faces,
             min,
             max,
@@ -281,22 +334,33 @@ pub enum JobResult {
     },
     GeometryFailed {
         key: GeomKey,
+        build: u64,
     },
     /// The generated variant of a mesh level was tried and the level kept
     /// as uploaded (`meshes::build_mesh_lod`): the other geometry of the
     /// level holds these faces already, nothing is uploaded a second time.
     GeometrySame {
         key: GeomKey,
+        build: u64,
+    },
+    /// An optional follow-up did not start. Release its reservation
+    /// and queue it again only if the geometry is still pending.
+    GeometryDeferred {
+        key: GeomKey,
+        build: u64,
     },
     /// A lighter version of a mesh's high level was tried from the disk
     /// cache alone while the scene loads, and none is kept there
     /// (`meshes::MeshEntry::tries_kept`): nothing was made.
     GeometryNotKept {
         key: GeomKey,
+        build: u64,
     },
     Texture {
         id: Uuid,
         discard: u8,
+        /// Bytes of the file it was made from (`texture_early::Picture`).
+        from: usize,
         /// Levels kept in memory (all of them unless `staged`).
         mips: Vec<(u32, u32, Vec<u8>)>,
         /// The chain written into the renderer's staging memory by the job.
@@ -305,10 +369,21 @@ pub enum JobResult {
         /// The image has an alpha channel (2 or 4 components), whatever its values.
         alpha_channel: bool,
         pick_mask: Option<super::textures::PickMask>,
-        sculpt: Option<Arc<SculptMap>>,
+        /// The pixels that a shape takes, and whether they are those of the
+        /// whole file (`textures::handed`).
+        sculpt: Option<(Arc<SculptMap>, bool)>,
+    },
+    /// What a worker made of a texture of `epoch` (`Entry::epoch`): its
+    /// `Texture` or its `TextureFailed`.
+    TextureMade {
+        id: Uuid,
+        epoch: u32,
+        made: Box<JobResult>,
     },
     TextureFailed {
         id: Uuid,
+        /// A failed retry records the source before the frame gets the result.
+        rejection: Option<super::textures::RejectedSource>,
     },
     /// A derived normal, fully prepared and staged on the worker. Its slot
     /// stays stable across progressive updates; epoch rejects old source jobs.
@@ -321,28 +396,30 @@ pub enum JobResult {
         staged: Option<aurora_render::StagedTexture>,
         mips: Vec<(u32, u32, Vec<u8>)>,
     },
+    /// The record of a texture in the disk cache gives nothing
+    /// (`texture_pack.rs`): it is made from its file.
+    TextureLost {
+        id: Uuid,
+        why: super::texture_pack::Missed,
+    },
     /// The JPEG 2000 data of a texture read from the disk cache (none: not
     /// there).
     TextureCache {
         id: Uuid,
         data: Option<Vec<u8>>,
         complete: bool,
-        /// The transcoded cache says BC7 would harm this texture.
-        keep_rgba: bool,
     },
-    /// A texture read back from the transcoded disk cache
-    /// (`texture_cache.rs`), staged as a decode job would have: `texture`
-    /// is its `Texture` result, `info` the JPEG 2000 image it comes from and
-    /// `finest` the finest discard level the file holds.
-    TextureTranscoded {
-        id: Uuid,
-        info: aurora_assets::J2kInfo,
-        finest: u8,
-        texture: Box<JobResult>,
-    },
+    /// A provisional picture is made of a download on its way
+    /// (texture_arrival.rs); a worker took one that is whole, or gives it
+    /// back to the frame.
+    TextureGrows(Box<super::textures::Grows>),
+    TextureArrived(Box<super::textures::Arrived>),
+    TextureReply(Box<aurora_net::FetchResult>),
     /// A mesh's disk cache file, parsed (None: not there, or damaged).
     MeshCache {
         id: Uuid,
+        /// `MeshStreamer::grid` when it was asked for.
+        grid: u32,
         arrival: Option<Box<super::meshes::MeshArrival>>,
     },
     /// Bytes of a mesh downloaded, parsed.
@@ -352,25 +429,64 @@ pub enum JobResult {
     },
     Material {
         id: Uuid,
+        /// `MaterialStreamer::grid` when it was asked for.
+        grid: u32,
         material: Option<aurora_assets::PbrMaterial>,
     },
     /// Work whose result was delivered through another channel.
     Done,
 }
 
-/// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
-/// below normal priority, and off the cores kept for the frame
-/// (sys_probe/cores.rs).
-fn background_pool_thread() {
+/// Start of a thread that works beside the frame, for later (saves, writes, housekeeping): below
+/// normal priority, and off the cores kept for the frame (sys_probe/cores.rs).
+pub(crate) fn background_pool_thread() {
     below_normal_priority();
     crate::sys_probe::cores::register_background_thread();
 }
 
-/// Background jobs give way to the frame: while decodes keep every core
-/// busy (arrival in a region), the main thread, the workers that help it
-/// (frame_par.rs) and the encoder threads would otherwise wait for a core
-/// behind them (frames of 2.4 ms stretched to 5–8 ms in AURORA_DEMO_STREAM).
-/// Idle cores still go to the jobs, so loading is not slower.
+/// The most workers that are at normal priority: PCs of up to twelve logical processors.
+const FEW: usize = 10;
+
+/// Start of a worker of the pool, which makes what the scene waits for (textures, meshes, poses).
+/// Where there are only a few `workers`, on Windows, they are at normal priority, level with the
+/// other programs and one step behind the frame's threads (frame_priority.rs). One step below
+/// normal, as they all were before those were raised, two of them only had what the whole PC left:
+/// on two cores that other programs kept busy each waited for a processor nearly half of the time,
+/// its texture half made. On four logical processors, two of them taken by other programs, half of
+/// the demo's arrival is there after 4.5 s instead of 7.5, all of it after 8.8 instead of 11.7, and
+/// the frames are as short (2026-12-25).
+///
+/// What a frame waits for must not be at normal priority then: it would wait for a processor behind
+/// them. The sea's maps were (water_fft.rs, `OceanThreads`): one frame in ten took 27 ms or more.
+///
+/// Many of them stay below normal: they would fill the PC, and the threads of the card's driver,
+/// which are at normal priority, would wait for a processor behind them (one time in a hundred
+/// 14 ms late beside 22 workers on a busy PC, instead of 0.5; beside 6 or 10, 0.5 as before).
+/// What has to be on time among our own threads is one step above (the voice, `main.rs`): a
+/// thread at normal priority that wakes up by itself every 10 ms is then 7 ms late.
+fn worker_thread(workers: usize) {
+    if !beside_the_others(workers) {
+        below_normal_priority();
+    }
+    crate::sys_probe::cores::register_background_thread();
+}
+
+/// Never where the frame's threads are at normal priority themselves
+/// (`AURORA_FRAME_PRIORITY=normal`, Linux). `AURORA_JOBS_PRIORITY=normal` or `below` to compare.
+fn beside_the_others(workers: usize) -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
+        let asked = std::env::var("AURORA_JOBS_PRIORITY").ok()?;
+        match asked.trim() {
+            "normal" => Some(true),
+            "below" => Some(false),
+            _ => None,
+        }
+    });
+    cfg!(windows) && aurora_render::frame_priority::raised() && ASKED.unwrap_or(workers <= FEW)
+}
+
+/// What nobody waits for gives way to the frame, to the workers and to the other programs.
+/// Idle cores still go to it.
 pub(crate) fn below_normal_priority() {
     #[cfg(windows)]
     {
@@ -386,8 +502,8 @@ pub(crate) fn below_normal_priority() {
     // the cores by weight rather than by strict priority as Windows does
     // (a step of nice is ~1.25× less weight). +10 over the nice the thread
     // was created with leaves it about a tenth of a frame thread's weight
-    // (110 / 1024), near Windows' "frame first" without starving the
-    // decodes (the AURORA_DEMO_STREAM arrival loads in the same time).
+    // (110 / 1024): "frame first", without starving the decodes (the
+    // AURORA_DEMO_STREAM arrival loads in the same time).
     // Lowering needs no privilege, unlike the frame's raise, which Linux
     // leaves out (frame_priority.rs). With the default autogroups the nice
     // value only weighs threads of the same session: the jobs give way to
@@ -404,6 +520,24 @@ pub(crate) fn below_normal_priority() {
 }
 
 impl JobResult {
+    pub(super) fn mesh_geometry(
+        key: GeomKey,
+        build: u64,
+        first_high: u8,
+        (faces, min, max): (Vec<FaceData>, Vec3, Vec3),
+        pool: Option<&StagingPool>,
+    ) -> Self {
+        let mut geom = PreparedGeom::mesh(faces, min, max, pool);
+        geom.mesh_build = build;
+        geom.first_high = first_high;
+        JobResult::Geometry {
+            key,
+            geom,
+            area: 1.0,
+            grid_area: 0.0,
+        }
+    }
+
     /// A geometry built by a job, prepared for the GPU on the job's thread.
     pub fn geometry(
         key: GeomKey,
@@ -412,7 +546,6 @@ impl JobResult {
         pool: Option<&StagingPool>,
     ) -> Self {
         let geom = match key {
-            GeomKey::Mesh { .. } => PreparedGeom::mesh(faces, min, max, pool),
             GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => PreparedGeom::new(faces, min, max, false, pool),
             _ => PreparedGeom::new(faces, min, max, true, pool),
         };
@@ -427,9 +560,8 @@ impl JobResult {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: `execute` runs its work on the calling thread. The pool's
-    /// threads run below normal priority, and on a loaded CI runner a UI
-    /// test could wait more than 5 s for its preview job.
+    /// Tests: `execute` runs its work on the calling thread: on a loaded CI
+    /// runner a UI test could wait more than 5 s for its preview job.
     static EXECUTE_INLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -460,18 +592,49 @@ pub struct Jobs {
     /// (the parallel loops of frame_par.rs): a frame never waits behind a
     /// JPEG 2000 decode or a disk read.
     pool: Arc<rayon::ThreadPool>,
+    /// One texture decode can progress while mesh builds occupy a small
+    /// pool. Shared by all clones, created only on the first busy arrival.
+    texture_worker: Arc<OnceLock<Option<TextureWorker>>>,
+    /// One large level can spend seconds in MikkTSpace. Keep a small,
+    /// bounded queue separate from the workers that decode ordinary meshes.
+    large_mesh_worker: Arc<OnceLock<Option<LargeMeshWorker>>>,
     /// Free slots for queued and running picking hierarchies. Shared by
     /// support and hover rays, including every clone of this pool.
     pub(super) pick_slots: Arc<AtomicUsize>,
+    /// Admission pause for picking hierarchies (the select-traces
+    /// benchmark's saturated round, picking.rs `hold_pick_slots`): while
+    /// set, no pick asks for a build, however many slots completed jobs
+    /// hand back. Slot accounting itself is untouched.
+    pub(super) pick_paused: Arc<AtomicBool>,
+    /// With just one worker a batch of disk writes would still stop every
+    /// decode. In that case alone give kept batches their own thread.
+    save_pool: Arc<rayon::ThreadPool>,
+    /// Raw mesh read/merge/write jobs never queue behind decodes or count
+    /// as decode demand. Only the scene submits them, including at exit.
+    raw: RawWriter,
+    /// Generated levels have a separate compression and write queue.
+    /// All clones share the same limit.
+    mesh_writer: Arc<OnceLock<Option<rayon::ThreadPool>>>,
+    mesh_queued: Arc<std::sync::atomic::AtomicU64>,
+    /// Dedicated writes must drain at shutdown without using a decode slot.
+    mesh_writes: Arc<AtomicUsize>,
     /// What the main thread hands over to be freed (`discard`).
     trash: Sender<Box<dyn Send>>,
-    /// Every job queued or running, any kind, a batch's dispatcher included:
-    /// waited for at quit (`finish_for_exit`). Apart from `in_flight`, which
-    /// the texture decoder reads and which a job gives back before its result
-    /// is sent. The decoder's own tasks, lent to the pool's other threads
-    /// (aurora-assets j2k.rs), are not counted: they hold decode buffers, no
-    /// GPU object.
+    /// All jobs, a batch's dispatcher included, and the workers at the common
+    /// work of the textures ([`Self::call_workers`], [`Beside::work_before`]),
+    /// which may hold staging memory: waited for at quit
+    /// (`finish_with_mesh_saves`). The writes of `raw` and `mesh_writer` have
+    /// counts of their own, waited for too. Apart from `in_flight`, which a job
+    /// gives back before its result is sent.
     busy: Arc<AtomicUsize>,
+    /// Those of `busy` that are not for the workers of `pool`
+    /// (`texture_worker`, `large_mesh_worker`, `save_pool`).
+    aside: Arc<AtomicUsize>,
+    /// Those that call a worker of `pool` to the common work and that none
+    /// has begun ([`Self::call_workers`]).
+    calls: Arc<AtomicUsize>,
+    /// The work that the workers share with the jobs, once there is one.
+    common: Arc<OnceLock<Weak<dyn CommonWork>>>,
     /// Set at quit: a result job not started yet goes without running,
     /// unless it was queued through `kept`.
     closing: Arc<AtomicBool>,
@@ -484,7 +647,369 @@ pub struct Jobs {
     frames_over: Arc<AtomicBool>,
 }
 
-/// A job counted in `Jobs::busy`, from its queuing until its work and
+/// The threads that write downloaded files to the disk cache, apart from the
+/// workers of the pool. A new file may take a tenth of a second, however
+/// small it is: an antivirus reads it first.
+#[derive(Clone)]
+pub(super) struct RawWriter {
+    threads: Arc<OnceLock<Option<rayon::ThreadPool>>>,
+    /// How many there are, once a first file needs them.
+    count: usize,
+    /// Bytes of the files that wait.
+    reserved: Arc<std::sync::atomic::AtomicU64>,
+    /// Those files: written before the viewer ends.
+    writes: Arc<AtomicUsize>,
+    /// Those of them that are meshes.
+    meshes: Arc<AtomicUsize>,
+}
+
+impl RawWriter {
+    const LIMIT: u64 = 48 << 20;
+
+    fn new(workers: usize) -> RawWriter {
+        RawWriter {
+            threads: Arc::default(),
+            count: workers.div_ceil(4).min(4),
+            reserved: Arc::default(),
+            writes: Arc::default(),
+            meshes: Arc::default(),
+        }
+    }
+
+    /// None: the system could not start them.
+    fn threads(&self) -> Option<&rayon::ThreadPool> {
+        let start = || {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(self.count)
+                .thread_name(|i| format!("aurora-mesh-writer-{i}"))
+                .start_handler(|_| background_pool_thread())
+                .panic_handler(job_stopped)
+                .build()
+                .map_err(|e| log::warn!("mesh cache writer: {e}; allowing one save at a time"))
+                .ok()
+        };
+        self.threads.get_or_init(start).as_ref()
+    }
+
+    fn file(&self, pool: &rayon::ThreadPool, charge: crate::cache::Reservation, save: impl FnOnce() + Send + 'static) {
+        pool.spawn_fifo(counted(Busy::new(&self.writes), move || {
+            let _charge = charge;
+            save();
+        }));
+    }
+
+    /// Writes the bytes of a downloaded asset later. The worker that calls
+    /// it has given what it made of them first (but for a material, which
+    /// comes just after): the animations of a crowd once held every worker
+    /// of an arrival while they were written, and nobody moved meanwhile.
+    /// Only when too many bytes wait, on a disk that does not follow, does
+    /// the worker write them itself.
+    pub(super) fn keep(&self, path: std::path::PathBuf, bytes: Vec<u8>) {
+        let charge = crate::cache::Reservation::claim(&self.reserved, bytes.capacity().saturating_add(4096), Self::LIMIT);
+        let save = move || {
+            // (the asset is downloaded again at the next visit)
+            if let Err(e) = crate::cache::write(&path, &bytes) {
+                log::debug!("asset not kept on disk: {e}");
+            }
+        };
+        match self.threads().zip(charge) {
+            Some((threads, charge)) => self.file(threads, charge, save),
+            None => save(),
+        }
+    }
+}
+
+/// What the workers of the pool have to do.
+#[derive(Clone)]
+struct Load {
+    busy: Arc<AtomicUsize>,
+    aside: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
+    texture_worker: Arc<OnceLock<Option<TextureWorker>>>,
+    workers: usize,
+}
+
+impl Load {
+    /// Jobs that have a worker of the pool or wait for one.
+    fn jobs(&self) -> usize {
+        self.busy.load(Ordering::Relaxed).saturating_sub(self.aside.load(Ordering::Relaxed))
+    }
+
+    /// Jobs wait for a worker. The calls to the common work that nobody has
+    /// answered yet are not such jobs: it does not give way to itself.
+    fn others_wait(&self) -> bool {
+        self.jobs().saturating_sub(self.calls.load(Ordering::Relaxed)) > self.workers
+    }
+
+    /// The part of the workers that the common work has while others wait:
+    /// half of them, none of a pool of one, and the one that is lent.
+    fn part(&self) -> usize {
+        let half = if self.workers > 1 { self.workers.div_ceil(2) } else { 0 };
+        half + self.lent()
+    }
+
+    /// Workers with nothing to do.
+    fn idle(&self) -> usize {
+        self.workers.saturating_sub(self.jobs())
+    }
+
+    /// One when the texture worker, which is not of the pool, is at work.
+    fn lent(&self) -> usize {
+        let worker = self.texture_worker.get().and_then(Option::as_ref);
+        usize::from(worker.is_some_and(|worker| worker.taken.load(Ordering::Relaxed)))
+    }
+}
+
+/// What a worker called by [`Jobs::call_workers`] needs of the pool.
+pub(super) struct Crew {
+    closing: Arc<AtomicBool>,
+    load: Load,
+    /// This is the thread of [`Jobs::texture_worker`], which no other job
+    /// waits for.
+    lent: bool,
+    /// The thread is in the middle of another job, which waits for it.
+    inside: bool,
+}
+
+impl Crew {
+    /// The quit has begun: nobody takes the results any more.
+    pub(super) fn closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
+    /// Jobs wait for a worker, or this very one is waited for.
+    pub(super) fn others_wait(&self) -> bool {
+        self.inside || self.load.others_wait()
+    }
+
+    /// How many may stay at the common work while others wait: half of the
+    /// pool, and none when that is its only worker, which gives its place
+    /// and is called again. The texture worker stays, and nobody leaves
+    /// because of it.
+    pub(super) fn share(&self) -> usize {
+        match () {
+            () if self.lent => usize::MAX,
+            () if self.inside => 0,
+            () => self.load.part(),
+        }
+    }
+
+    /// Workers with nothing to do.
+    pub(super) fn idle(&self) -> usize {
+        self.load.idle()
+    }
+}
+
+/// A work that the workers of the pool share with the jobs (the decodes that
+/// wait, decode_queue.rs). They come when they are called and leave when
+/// others wait ([`Crew`]). A call waits for its turn among the jobs, so each
+/// worker also looks there before its next job, and goes first when the
+/// common work has less than its part of them.
+pub(super) trait CommonWork: Send + Sync {
+    /// Something waits there with fewer than `part` workers at it: this one
+    /// is counted in.
+    fn take_in(&self, part: usize) -> bool;
+    /// What a worker that was counted in does.
+    fn help(self: Arc<Self>, crew: &Crew);
+}
+
+/// What a worker of the pool needs to go to the common work by itself.
+#[derive(Clone)]
+struct Beside {
+    common: Arc<OnceLock<Weak<dyn CommonWork>>>,
+    load: Load,
+    in_flight: Arc<AtomicUsize>,
+    closing: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// Set on the workers of the pool, and on no other thread.
+    static BESIDE: RefCell<Option<Beside>> = const { RefCell::new(None) };
+    /// Jobs that this thread is at: more than one when a job waits for a
+    /// parallel loop of its own (rayon's `join`) and the thread runs others
+    /// meanwhile, inside it.
+    static AT_JOBS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// This thread is at a job until this is dropped.
+struct AtAJob;
+
+impl AtAJob {
+    fn new() -> Self {
+        AT_JOBS.set(AT_JOBS.get() + 1);
+        Self
+    }
+}
+
+impl Drop for AtAJob {
+    fn drop(&mut self) {
+        AT_JOBS.set(AT_JOBS.get() - 1);
+    }
+}
+
+impl Beside {
+    /// The common work, when this worker, which is about to begin a job, goes
+    /// there first.
+    fn first() -> Option<(Beside, Arc<dyn CommonWork>)> {
+        if AT_JOBS.get() > 0 {
+            return None;
+        }
+        BESIDE.with_borrow(|beside| {
+            let beside = beside.as_ref()?;
+            let common = beside.common.get()?.upgrade()?;
+            let goes = !beside.closing.load(Ordering::Relaxed) && common.take_in(beside.load.part());
+            goes.then(|| (beside.clone(), common))
+        })
+    }
+
+    /// `job`: the one that this worker gives back to the pool meanwhile.
+    /// Counted in before that: once the quit has seen no job left, none
+    /// comes.
+    fn work_before(self, common: Arc<dyn CommonWork>, job: impl FnOnce() + Send + 'static) {
+        let _counted = (Busy::new(&self.load.busy), Busy::new(&self.in_flight), AtAJob::new());
+        rayon::spawn(job);
+        let crew = Crew {
+            closing: self.closing,
+            load: self.load,
+            lent: false,
+            inside: false,
+        };
+        common.help(&crew);
+    }
+}
+
+struct TextureWorker {
+    pool: rayon::ThreadPool,
+    taken: Arc<AtomicBool>,
+}
+
+const LARGE_MESH_LIMIT: usize = 4;
+const LARGE_MESH_BYTES: usize = 8 << 20;
+const LARGE_MESH_THREAD: &str = "aurora-large-mesh";
+
+fn isolate_large_meshes() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AURORA_ISOLATE_LARGE_MESHES").as_deref() != Ok("0"))
+}
+
+pub(super) fn on_large_mesh_worker() -> bool {
+    std::thread::current().name() == Some(LARGE_MESH_THREAD)
+}
+
+/// Opening the resource monitor also starts timers, without enabling logs.
+pub(super) fn mesh_profile_log() -> bool {
+    static LOG: OnceLock<bool> = OnceLock::new();
+    *LOG.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some())
+}
+
+struct LargeMeshWorker {
+    pool: rayon::ThreadPool,
+    active: Arc<AtomicUsize>,
+}
+
+/// Count the running level too. A dropped or panicking job releases its slot.
+struct LargeMeshSlot(Arc<AtomicUsize>);
+
+impl Drop for LargeMeshSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl LargeMeshWorker {
+    fn new(jobs: &Jobs) -> Option<Self> {
+        let state = MeshPool {
+            in_flight: jobs.in_flight.clone(),
+            closing: jobs.closing.clone(),
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| LARGE_MESH_THREAD.into())
+            .start_handler(move |_| {
+                worker_thread(1);
+                MESH_POOL.set(Some(state.clone()));
+            })
+            .panic_handler(job_stopped)
+            .build()
+            .inspect_err(|e| log::warn!("large mesh worker: {e}, using the shared pool"))
+            .ok()?;
+        Some(Self {
+            pool,
+            active: Arc::default(),
+        })
+    }
+
+    fn claim(&self) -> Option<LargeMeshSlot> {
+        self.active
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |n| (n < LARGE_MESH_LIMIT).then_some(n + 1))
+            .ok()?;
+        Some(LargeMeshSlot(self.active.clone()))
+    }
+}
+
+/// Check the decoded level, including generated LODs. A compressed byte
+/// count says little about the number of corners at a seam. Count actual
+/// vector capacities so the four admitted levels hold at most 32 MiB of
+/// decoded buffers between them. Never scan vertices or probe the cache here.
+fn large_mesh_candidate(faces: &Vec<aurora_assets::MeshFace>) -> Option<usize> {
+    let corners = faces
+        .iter()
+        .filter(|f| {
+            let n = f.positions.len();
+            (1..=65536).contains(&n) && f.normals.len() == n && f.uvs.len() == n
+        })
+        .map(|f| f.indices.len())
+        .max()?;
+    if corners < 65536 {
+        return None;
+    }
+    fn bytes<T>(v: &Vec<T>) -> usize {
+        v.capacity() * size_of::<T>()
+    }
+    let mut total = faces.capacity() * size_of::<aurora_assets::MeshFace>();
+    for f in faces {
+        total += bytes(&f.positions) + bytes(&f.normals) + bytes(&f.uvs) + bytes(&f.indices) + bytes(&f.joints) + bytes(&f.weights);
+        if total > LARGE_MESH_BYTES {
+            return None;
+        }
+    }
+    Some(corners)
+}
+
+impl TextureWorker {
+    fn new() -> Option<Self> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "aurora-texture".into())
+            .start_handler(|_| worker_thread(1))
+            .panic_handler(job_stopped)
+            .build()
+            .inspect_err(|e| log::warn!("texture worker: {e}; using the shared pool"))
+            .ok()?;
+        Some(Self {
+            pool,
+            taken: Arc::default(),
+        })
+    }
+
+    fn claim(&self) -> Option<TextureSlot> {
+        self.taken
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        Some(TextureSlot(self.taken.clone()))
+    }
+}
+
+/// Returned before the result can admit another decode, including on panic.
+struct TextureSlot(Arc<AtomicBool>);
+
+impl Drop for TextureSlot {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// A job counted for shutdown, from its queuing until its work and
 /// everything the work held are gone.
 struct Busy(Arc<AtomicUsize>);
 
@@ -523,10 +1048,24 @@ impl Kept<'_> {
 /// `work` as a pool job counted in `busy`. Calling `work` consumes it: its
 /// captures, a staging pool's last reference among them, and a result it
 /// could not send are dropped before the count is given back.
-fn counted(busy: Busy, work: impl FnOnce() + Send + 'static) -> impl FnOnce() + Send + 'static {
+///
+/// The common work may need the worker more ([`CommonWork`]): the job then
+/// goes back to the pool, before those that nobody has taken, and the next
+/// worker to come free has it.
+fn counted(busy: impl Send + 'static, work: impl FnOnce() + Send + 'static) -> impl FnOnce() + Send + 'static {
+    let name = std::any::type_name_of_val(&work);
     move || {
-        work();
-        drop(busy);
+        let job = move || {
+            let _at_it = AtAJob::new();
+            let began = std::time::Instant::now();
+            work();
+            super::texture_trace::job(name, began);
+            drop(busy);
+        };
+        match Beside::first() {
+            None => job(),
+            Some((beside, common)) => beside.work_before(common, job),
+        }
     }
 }
 
@@ -571,29 +1110,55 @@ fn start_trash_thread() -> Sender<Box<dyn Send>> {
 
 impl Jobs {
     pub fn new() -> (Jobs, Receiver<JobResult>) {
-        let (tx, rx) = crossbeam_channel::unbounded();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Self::with_parallelism(threads)
+    }
+
+    /// Exercise the small-machine handoff independently of the test host.
+    #[cfg(test)]
+    pub(super) fn single_worker() -> (Jobs, Receiver<JobResult>) {
+        Self::with_parallelism(2)
+    }
+
+    /// As when the thread of the texture worker cannot start.
+    #[cfg(test)]
+    pub(super) fn without_texture_worker(&self) {
+        assert!(self.texture_worker.set(None).is_ok(), "it was there");
+    }
+
+    pub(super) fn with_parallelism(threads: usize) -> (Jobs, Receiver<JobResult>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let in_flight = Arc::new(AtomicUsize::new(0));
-        // (`aurora-j2k`, under AURORA_J2K=aurora-j2k, shares a large texture
-        // with this pool's idle threads: each thread tells it where the pool
-        // counts its jobs)
         let closing = Arc::new(AtomicBool::new(false));
         let mesh_pool = MeshPool {
             in_flight: in_flight.clone(),
             closing: closing.clone(),
         };
         let fallback = mesh_pool.clone();
-        // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
-        // frame as this one does
-        aurora_assets::j2k::set_pool_thread_start(background_pool_thread);
+        let (busy, aside, calls) = <(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+        let (texture_worker, common) = (Arc::default(), Arc::default());
+        let beside = |workers| Beside {
+            common: Arc::clone(&common),
+            load: Load {
+                busy: busy.clone(),
+                aside: aside.clone(),
+                calls: calls.clone(),
+                texture_worker: Arc::clone(&texture_worker),
+                workers,
+            },
+            in_flight: in_flight.clone(),
+            closing: closing.clone(),
+        };
+        let workers = threads.saturating_sub(2).max(1);
+        let (of_the_pool, of_the_only_one) = (beside(workers), beside(1));
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads.saturating_sub(2).max(1))
+            .num_threads(workers)
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
-                background_pool_thread();
-                aurora_assets::j2k::pool_thread(mesh_pool.in_flight.clone());
+                worker_thread(workers);
                 MESH_POOL.set(Some(mesh_pool.clone()));
+                BESIDE.set(Some(of_the_pool.clone()));
             })
             .panic_handler(job_stopped)
             .build()
@@ -604,12 +1169,27 @@ impl Jobs {
                 Arc::new(
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(1)
-                        .start_handler(move |_| MESH_POOL.set(Some(fallback.clone())))
+                        .start_handler(move |_| {
+                            MESH_POOL.set(Some(fallback.clone()));
+                            BESIDE.set(Some(of_the_only_one.clone()));
+                        })
                         .panic_handler(job_stopped)
                         .build()
                         .expect("one-thread pool"),
                 )
             });
+        let save_pool = if pool.current_num_threads() == 1 {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .thread_name(|_| "aurora-saves".into())
+                .start_handler(|_| background_pool_thread())
+                .panic_handler(job_stopped)
+                .build()
+                .map(Arc::new)
+                .unwrap_or_else(|_| pool.clone())
+        } else {
+            pool.clone()
+        };
         (
             Jobs {
                 tx,
@@ -617,14 +1197,39 @@ impl Jobs {
                 // Leave at least half the workers available for assets on
                 // a burst of new faces. Even a one-worker pool can progress.
                 pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
+                pick_paused: Arc::new(AtomicBool::new(false)),
                 pool,
+                texture_worker,
+                large_mesh_worker: Arc::default(),
+                save_pool,
+                raw: RawWriter::new(workers),
+                mesh_writer: Arc::default(),
+                mesh_queued: Arc::default(),
+                mesh_writes: Arc::default(),
                 trash: start_trash_thread(),
-                busy: Arc::new(AtomicUsize::new(0)),
+                busy,
+                aside,
+                calls,
+                common,
                 closing,
                 frames_over: Arc::new(AtomicBool::new(false)),
             },
             rx,
         )
+    }
+
+    /// Deliver an intermediate result. A closed receiver ends the entire sequence.
+    pub(super) fn publish_mesh(&self, part: JobResult) -> bool {
+        self.tx.send(part).is_ok()
+    }
+
+    /// Deliver the first result before continuing the same job. A geometry failure
+    /// after this point must retire its own build, never send a second part.
+    pub(super) fn continue_mesh(&self, part: JobResult, key: GeomKey, build: u64, finish: impl FnOnce() -> JobResult) -> JobResult {
+        if !self.publish_mesh(part) {
+            return JobResult::Done;
+        }
+        caught(finish).unwrap_or(JobResult::GeometryFailed { key, build })
     }
 
     /// A job whose result comes back through the results. A panic in it
@@ -640,6 +1245,268 @@ impl Jobs {
         self.spawn_job(f, failed, false);
     }
 
+    /// Transfer the whole level before starting its tangents. No cache slot,
+    /// staging buffer or helper is held by the submitting worker. Saturation
+    /// keeps the work on its original thread, without any retry or wait.
+    pub(super) fn finish_mesh(
+        &self,
+        key: GeomKey,
+        build: u64,
+        faces: Vec<aurora_assets::MeshFace>,
+        start: Option<std::time::Instant>,
+        finish: impl FnOnce(Vec<aurora_assets::MeshFace>) -> JobResult + Send + 'static,
+    ) -> JobResult {
+        if self.workers() <= 4
+            && isolate_large_meshes()
+            && let Some(corners) = large_mesh_candidate(&faces)
+            && let Some(worker) = self.large_mesh_worker.get_or_init(|| LargeMeshWorker::new(self))
+            && let Some(slot) = worker.claim()
+        {
+            let queued = start.map(|_| std::time::Instant::now());
+            self.spawn_on(
+                &worker.pool,
+                move || {
+                    let _slot = slot;
+                    // The mesh timer already covers decoding. Exclude only the
+                    // queue wait before the second half of this job began.
+                    let wait = queued.map(|t| t.elapsed());
+                    let built = finish(faces);
+                    if let (Some(start), Some(wait)) = (start, wait) {
+                        crate::deep_profile::mesh_built(Some(start + wait));
+                        static COUNT: AtomicUsize = AtomicUsize::new(0);
+                        let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                        if (n <= 8 || n.is_power_of_two()) && mesh_profile_log() {
+                            log::info!(
+                                "large mesh: count={n} corners={corners} wait_ms={:.1} worker_ms={:.1}",
+                                wait.as_secs_f64() * 1000.,
+                                (start + wait).elapsed().as_secs_f64() * 1000.
+                            );
+                        }
+                    }
+                    built
+                },
+                move || JobResult::GeometryFailed { key, build },
+                false,
+            );
+            // Only the second job reports a geometry result.
+            JobResult::Done
+        } else {
+            finish(faces)
+        }
+    }
+
+    /// A slot in the streamer's decode budget counts a queued job too.
+    /// A burst of meshes can occupy every such slot for seconds before
+    /// any texture starts. On up to four workers, lend one busy pool a
+    /// single background worker, never a queue of its own. Batch reads
+    /// and the remaining decodes keep their ordinary parallelism.
+    pub(super) fn spawn_texture_or(
+        &self,
+        f: impl FnOnce() -> JobResult + Send + 'static,
+        failed: impl FnOnce() -> JobResult + Send + 'static,
+    ) {
+        if let Some((worker, slot)) = self.texture_slot() {
+            self.spawn_on(
+                &worker.pool,
+                move || {
+                    let _slot = slot;
+                    f()
+                },
+                failed,
+                false,
+            );
+        } else {
+            self.spawn_or(f, failed);
+        }
+    }
+
+    /// The texture worker, when it is free to come.
+    fn texture_slot(&self) -> Option<(&TextureWorker, TextureSlot)> {
+        if !self.texture_worker_is_free() {
+            return None;
+        }
+        let worker = self.texture_worker.get_or_init(TextureWorker::new).as_ref()?;
+        worker.claim().map(|slot| (worker, slot))
+    }
+
+    /// Every worker of a small pool is busy, and the texture worker is not.
+    pub(super) fn texture_worker_is_free(&self) -> bool {
+        let workers = self.workers();
+        let taken = |worker: &Option<TextureWorker>| worker.as_ref().is_none_or(|w| w.taken.load(Ordering::Relaxed));
+        workers <= 4
+            && self.busy.load(Ordering::Relaxed) >= workers
+            && !self.closing.load(Ordering::Relaxed)
+            && !self.texture_worker.get().is_some_and(taken)
+    }
+
+    pub(super) fn workers(&self) -> usize {
+        self.pool.current_num_threads()
+    }
+
+    /// Counts the jobs given to `pool`: each is counted while what this
+    /// returns for it is held.
+    fn counter(&self, pool: &rayon::ThreadPool) -> impl Fn() -> (Option<Busy>, Busy) + Send + use<> {
+        let aside = (!std::ptr::eq(pool, &*self.pool)).then(|| self.aside.clone());
+        let busy = self.busy.clone();
+        move || (aside.as_ref().map(Busy::new), Busy::new(&busy))
+    }
+
+    fn load(&self) -> Load {
+        Load {
+            busy: self.busy.clone(),
+            aside: self.aside.clone(),
+            calls: self.calls.clone(),
+            texture_worker: self.texture_worker.clone(),
+            workers: self.workers(),
+        }
+    }
+
+    /// Workers that a common work ([`Self::call_workers`]) would have at once.
+    pub(super) fn idle(&self) -> usize {
+        self.load().idle()
+    }
+
+    /// How many workers a common work may have at once: half of the pool
+    /// while other jobs wait, and the texture worker besides once it is at
+    /// it.
+    pub(super) fn crew(&self, workers: usize) -> usize {
+        let load = self.load();
+        let pool = if load.others_wait() { workers.div_ceil(2) } else { workers };
+        pool + load.lent()
+    }
+
+    /// The workers go to `work` by themselves from now on, before the jobs
+    /// that wait, while it has less than its part of them.
+    pub(super) fn share_with(&self, work: Weak<dyn CommonWork>) {
+        if self.common.set(work).is_err() {
+            log::warn!("the workers of the pool share one common work already");
+        }
+    }
+
+    /// Calls `n` workers to a common work (the decodes that wait,
+    /// decode_queue.rs): each runs `work`, which hands over what it finishes
+    /// by itself. The first of them is the texture worker when the others of
+    /// a small pool are busy, as for [`Self::spawn_texture_or`].
+    pub(super) fn call_workers(&self, n: usize, work: impl Fn(&Crew) + Clone + Send + 'static) {
+        // (once the quit waits: the network goes on a little longer, and its
+        // replies call too)
+        if self.closing.load(Ordering::Relaxed) {
+            return;
+        }
+        for _ in 0..n {
+            // (counted until it is over, or stopped by a panic)
+            let (work, in_flight) = (work.clone(), Busy::new(&self.in_flight));
+            let (pool, slot) = match self.texture_slot() {
+                Some((worker, slot)) => (&worker.pool, Some(slot)),
+                None => (&*self.pool, None),
+            };
+            let mut crew = Crew {
+                closing: self.closing.clone(),
+                load: self.load(),
+                lent: slot.is_some(),
+                inside: false,
+            };
+            let waits = slot.is_none().then(|| Busy::new(&self.calls));
+            pool.spawn(counted(self.counter(pool)(), move || {
+                drop(waits);
+                let (_slot, _in_flight) = (slot, in_flight);
+                crew.inside = AT_JOBS.get() > 1;
+                if !crew.closing() {
+                    work(&crew);
+                }
+            }));
+        }
+    }
+
+    /// Count work already queued too, including tasks without a result.
+    pub(super) fn spare_workers(&self) -> usize {
+        if self.frames_over.load(Ordering::Relaxed) {
+            return 0;
+        }
+        self.workers().saturating_sub(self.busy.load(Ordering::Acquire))
+    }
+
+    /// Optional work also yields to jobs without a result (including
+    /// picking), which `pending` does not count.
+    pub(super) fn idle_workers(&self) -> usize {
+        if self.busy.load(Ordering::Acquire) == 0 && !self.frames_over.load(Ordering::Relaxed) {
+            self.workers()
+        } else {
+            0
+        }
+    }
+
+    /// Generated levels never acquire the raw asset's merge lock. Count
+    /// the FIFO for shutdown and reserve space even for an empty marker.
+    pub(super) fn save_mesh(&self, capacity: usize, save: impl FnOnce() + Send + 'static) {
+        const LIMIT: u64 = 48 << 20;
+        if self.closing.load(Ordering::Relaxed) {
+            return;
+        }
+        let writer = self.mesh_writer.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .thread_name(|_| "aurora-mesh-writer".into())
+                .start_handler(|_| background_pool_thread())
+                .panic_handler(job_stopped)
+                .build()
+                .ok()
+        });
+        if let Some(writer) = writer
+            && let Some(charge) = crate::cache::Reservation::claim(&self.mesh_queued, capacity.saturating_add(4096), LIMIT)
+        {
+            writer.spawn_fifo(counted(Busy::new(&self.mesh_writes), move || {
+                let _charge = charge;
+                save();
+            }));
+        } else {
+            // Keep the existing back pressure on a slow disk or if the
+            // writer could not start. Never block the frame for a slot.
+            self.kept().spawn(move || {
+                save();
+                JobResult::Done
+            });
+        }
+    }
+
+    /// On a full queue the streamer keeps just the asset id and retries
+    /// with its latest blocks. Build the snapshot only after reservation.
+    pub(super) fn try_raw_write<F>(&self, capacity: usize, prepare: impl FnOnce() -> F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let raw = &self.raw;
+        // A short queue lets subsequent blocks join a waiting asset. (The
+        // small files that `keep` brings, hundreds with a crowd, have the
+        // limit in bytes alone.)
+        if raw.meshes.load(Ordering::Relaxed) >= 64 {
+            return false;
+        }
+        let writer = raw.threads();
+        // An oversized asset can run alone. If the OS could not start a
+        // writer, also allow only one job on the existing pool, ever.
+        let size = if writer.is_some() {
+            capacity.saturating_add(4096).min(RawWriter::LIMIT as usize)
+        } else {
+            RawWriter::LIMIT as usize
+        };
+        let Some(charge) = crate::cache::Reservation::claim(&raw.reserved, size, RawWriter::LIMIT) else {
+            return false;
+        };
+        let (save, mesh) = (prepare(), Busy::new(&raw.meshes));
+        raw.file(writer.unwrap_or(&self.pool), charge, move || {
+            let _mesh = mesh;
+            save();
+        });
+        true
+    }
+
+    /// Writes for the next visit what a job of the pool has just downloaded
+    /// ([`RawWriter::keep`]).
+    pub(super) fn raw_writer(&self) -> RawWriter {
+        self.raw.clone()
+    }
+
     /// The result jobs that write to the disk cache, or remove from it: run
     /// even once the quit has begun, and waited for like the others (a
     /// "Refresh textures" whose removal went unrun would find the stale file
@@ -650,6 +1517,16 @@ impl Jobs {
 
     /// `kept`: the job runs even once the quit has begun.
     fn spawn_job(&self, f: impl FnOnce() -> JobResult + Send + 'static, failed: impl FnOnce() -> JobResult + Send + 'static, kept: bool) {
+        self.spawn_on(&self.pool, f, failed, kept);
+    }
+
+    fn spawn_on(
+        &self,
+        pool: &rayon::ThreadPool,
+        f: impl FnOnce() -> JobResult + Send + 'static,
+        failed: impl FnOnce() -> JobResult + Send + 'static,
+        kept: bool,
+    ) {
         // (after the quit's wait: dropped here, on the closing thread)
         if self.closing.load(Ordering::Relaxed) {
             return;
@@ -657,7 +1534,7 @@ impl Jobs {
         let (tx, closing) = (self.tx.clone(), self.closing.clone());
         let n = self.in_flight.clone();
         n.fetch_add(1, Ordering::Relaxed);
-        self.pool.spawn(counted(Busy::new(&self.busy), move || {
+        pool.spawn(counted(self.counter(pool)(), move || {
             if !kept && closing.load(Ordering::Relaxed) {
                 n.fetch_sub(1, Ordering::Relaxed);
                 return;
@@ -668,8 +1545,8 @@ impl Jobs {
         }));
     }
 
-    /// UI file imports share the low-priority worker pool without feeding
-    /// their results into the scene's geometry/texture result channel.
+    /// UI file imports share the workers' pool without feeding their results
+    /// into the scene's geometry/texture result channel.
     pub fn execute(&self, work: impl FnOnce() + Send + 'static) {
         #[cfg(test)]
         if EXECUTE_INLINE.get() {
@@ -689,9 +1566,9 @@ impl Jobs {
     /// image staged again for drawing): once the quit has drawn its last
     /// frame ([`Self::no_more_frames`]), it does not start, and what it
     /// captured is freed before the quit's wait counts it done. A LiveMesh
-    /// restage could otherwise hold the close 100 ms for each image it
-    /// cannot stage (`StagingPool::stage`), waiting for staging memory no
-    /// frame will give back.
+    /// restage could otherwise hold the close for a second, one image after
+    /// the other waiting for staging memory no frame will give back
+    /// (`StagingPool::stage`).
     pub fn run_skipped_at_quit(&self, f: impl FnOnce() + Send + 'static) {
         // (no frame to come: dropped here, on the caller's thread)
         if self.frames_over.load(Ordering::Relaxed) {
@@ -709,7 +1586,8 @@ impl Jobs {
     /// the logout reply), and at the start of the shutdown, before its
     /// saves: no frame is expected again, so the `run_skipped_at_quit`
     /// jobs not started yet go without running. The result jobs still run
-    /// until the quit's wait (`finish_for_exit`): the saves may need them.
+    /// until the quit's wait (`finish_with_mesh_saves`): the saves may need
+    /// them.
     pub fn no_more_frames(&self) {
         self.frames_over.store(true, Ordering::Relaxed);
     }
@@ -733,7 +1611,7 @@ impl Jobs {
         if items.is_empty() || self.closing.load(Ordering::Relaxed) {
             return;
         }
-        let (tx, closing, busy) = (self.tx.clone(), self.closing.clone(), self.busy.clone());
+        let (tx, closing) = (self.tx.clone(), self.closing.clone());
         let n = self.in_flight.clone();
         n.fetch_add(items.len(), Ordering::Relaxed);
         let f = Arc::new(f);
@@ -741,11 +1619,13 @@ impl Jobs {
         // dropped its own `f`, which can hold the staging memory; each item
         // is counted before it is queued, so the count never falls to zero
         // in between)
-        self.pool.spawn(counted(Busy::new(&self.busy), move || {
+        let pool = if kept { &self.save_pool } else { &self.pool };
+        let count = self.counter(pool);
+        pool.spawn(counted(count(), move || {
             for item in items {
                 let (f, tx, n, closing) = (f.clone(), tx.clone(), n.clone(), closing.clone());
                 // (on a pool thread: queued in this pool)
-                rayon::spawn_fifo(counted(Busy::new(&busy), move || {
+                rayon::spawn_fifo(counted(count(), move || {
                     if !kept && closing.load(Ordering::Relaxed) {
                         n.fetch_sub(1, Ordering::Relaxed);
                         return;
@@ -777,6 +1657,11 @@ impl Jobs {
         self.in_flight.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
+        self.finish_with_mesh_saves(longest, || 0)
+    }
+
     /// At quit, before the process ends: the result jobs not started yet go
     /// without running (their results would come to no one), and the jobs
     /// running are waited for, at most `longest`. A job still running when
@@ -785,36 +1670,45 @@ impl Jobs {
     /// memory, and dropping it destroyed the device's command pools on the
     /// job's thread (`vkDestroyCommandPool`) while the main thread was in the
     /// driver's own exit handler (libGLX_nvidia). False when time ran out.
-    pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
+    pub fn finish_with_mesh_saves(&self, longest: std::time::Duration, mut submit: impl FnMut() -> usize) -> bool {
+        let started = std::time::Instant::now();
         self.no_more_frames();
         // Release, for the quit's test: it lets the workers go once it sees
         // `closing` (Acquire), and they then see `frames_over` too. The
         // workers read both Relaxed: one that misses them still runs its
         // job, which the wait below counts.
         self.closing.store(true, Ordering::Release);
-        let busy = self.busy.load(Ordering::Acquire);
+        // A decode can enqueue a write before releasing its own count.
+        // Observe the producers first, then any writes they left behind.
+        // The frame loop no longer feeds the bounded writer. Drain the
+        // remaining asset ids within the same shutdown deadline.
+        let mut outstanding = || {
+            let waiting = submit();
+            waiting + self.busy.load(Ordering::Acquire) + self.mesh_writes.load(Ordering::Acquire) + self.raw.writes.load(Ordering::Acquire)
+        };
+        let mut busy = outstanding();
         if busy == 0 {
             return true;
         }
         log::info!("waiting for {busy} background job(s) before closing");
-        let started = std::time::Instant::now();
-        while self.busy.load(Ordering::Acquire) > 0 {
+        while busy > 0 {
             if started.elapsed() >= longest {
                 log::warn!(
                     "{} background job(s) still running after {} s: left to the process",
-                    self.busy.load(Ordering::Relaxed),
+                    busy,
                     longest.as_secs()
                 );
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
+            busy = outstanding();
         }
         log::info!("background jobs done in {} ms", started.elapsed().as_millis());
         true
     }
 
     /// Holds `held` until `hold` after the quit's wait for the jobs has
-    /// begun (`finish_for_exit`), counted like a job, for the demo's
+    /// begun (`finish_with_mesh_saves`), counted like a job, for the demo's
     /// `AURORA_DEMO_JOB_HOLD`. It waits on a thread of its own, not on the
     /// pool's: with three CPUs or fewer the pool has one worker, which the
     /// hold would keep from the scene's jobs until the quit.
@@ -865,10 +1759,14 @@ impl<T: Send + 'static> Trash<T> {
 
 /// Classify texture alpha: fully opaque, binary (mask) or smooth (blend).
 pub fn classify_alpha(rgba: &[u8]) -> AlphaKind {
+    classify_texture_alpha(rgba, true).0
+}
+
+#[cfg(test)]
+fn reference_texture_alpha(rgba: &[u8]) -> (AlphaKind, bool) {
     let mut transparent = 0usize;
     let mut partial = 0usize;
     let mut i = 3;
-    let mut n = 0usize;
     while i < rgba.len() {
         let a = rgba[i];
         if a < 250 {
@@ -877,15 +1775,57 @@ pub fn classify_alpha(rgba: &[u8]) -> AlphaKind {
                 partial += 1;
             }
         }
-        n += 1;
         i += 4;
     }
-    if transparent == 0 || n == 0 {
+    let alpha = if transparent == 0 {
         AlphaKind::Opaque
-    } else if partial * 20 < transparent.max(1) && partial * 50 < n {
+    } else if partial * 20 < transparent && partial * 50 < rgba.len() / 4 {
         AlphaKind::Mask
     } else {
         AlphaKind::Blend
+    };
+    let keep = alpha != AlphaKind::Opaque || rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
+    (alpha, keep)
+}
+
+/// Return the render class and whether BC7 must encode alpha. An alpha of
+/// 250..=254 is classed opaque, but a Mask material with cutoff 255 still
+/// discards it (#2276). Firestorm's LLVolumeGeometryManager::registerFace
+/// (indra/newview/llvovolume.cpp) divides the material cutoff by 255.
+/// The RGB encoder cannot preserve that distinction. Track it in the same pass.
+pub(super) fn classify_texture_alpha(rgba: &[u8], alpha_channel: bool) -> (AlphaKind, bool) {
+    if !alpha_channel {
+        return (AlphaKind::Opaque, false);
+    }
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut transparent = 0usize;
+    let mut partial = 0usize;
+    let mut alpha_and = 255u32;
+    let blend_at = pixels.len().div_ceil(50);
+    // Keep counters in 32-bit lanes and only check for early exit between blocks.
+    for block in pixels.chunks(4096) {
+        let mut block_transparent = 0u32;
+        let mut block_partial = 0u32;
+        for pixel in block {
+            // Load whole RGBA words so the compiler can vectorize across pixels.
+            let a = u32::from_le_bytes(*pixel) >> 24;
+            block_transparent += u32::from(a < 250);
+            block_partial += u32::from((13..243).contains(&a));
+            alpha_and &= a;
+        }
+        transparent += block_transparent as usize;
+        partial += block_partial as usize;
+        // Once at least 2% of the whole image is partial, it cannot be a mask.
+        if partial >= blend_at {
+            return (AlphaKind::Blend, true);
+        }
+    }
+    if transparent == 0 {
+        (AlphaKind::Opaque, alpha_and != 255)
+    } else if partial * 20 < transparent {
+        (AlphaKind::Mask, true)
+    } else {
+        (AlphaKind::Blend, true)
     }
 }
 
@@ -963,8 +1903,8 @@ pub fn foliage_level(mips: &[(u32, u32, Vec<u8>)]) -> Option<(Vec<u8>, u32, u32)
     aurora_render::bc7::decode_level(data, w, h).map(|px| (px, w, h))
 }
 
-/// Expand 1-4 component pixels to RGBA8.
-pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
+#[cfg(test)]
+fn reference_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
     let c = components.max(1) as usize;
     let mut out = Vec::with_capacity(pixels * 4);
     for p in 0..pixels {
@@ -979,6 +1919,37 @@ pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
         out.extend_from_slice(&px);
     }
     out
+}
+
+/// Expand 1-4 component pixels to RGBA8.
+pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
+    // Match the format once, then write whole RGBA pixels. Flattening
+    // the arrays reuses the allocation. A missing pixel stays grey.
+    const MISSING: [u8; 4] = [128, 128, 128, 255];
+    let mut out: Vec<[u8; 4]> = match components {
+        0 | 1 => data.iter().take(pixels).map(|&l| [l, l, l, 255]).collect(),
+        2 => data.as_chunks::<2>().0.iter().take(pixels).map(|&[l, a]| [l, l, l, a]).collect(),
+        3 => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .take(pixels)
+            .map(|&[r, g, b]| [r, g, b, 255])
+            .collect(),
+        4 => data.as_chunks::<4>().0.iter().take(pixels).copied().collect(),
+        // Keep the first four channels even for a short final pixel.
+        n => data
+            .chunks(usize::from(n))
+            .take(pixels)
+            .map(|p| p.first_chunk::<4>().copied().unwrap_or(MISSING))
+            .collect(),
+    };
+    if out.len() < pixels {
+        // A truncated last pixel should not double a large allocation.
+        out.reserve_exact(pixels - out.len());
+        out.resize(pixels, MISSING);
+    }
+    out.into_flattened()
 }
 
 /// Convert prim/sculpt volume faces into GPU vertex data.
@@ -1022,12 +1993,35 @@ pub fn volume_to_faces(mesh: &aurora_prim::VolumeMesh) -> (Vec<FaceData>, Vec3, 
     (faces, min, max)
 }
 
-/// Mesh faces draw their triangles in the Legacy Viewer's order
-/// (`aurora_assets::legacy_triangle_order`); `AURORA_MESH_ORDER=asset` keeps
-/// the order of the asset, as before (#935). Read once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MeshOrder {
+    Adaptive,
+    Baseline,
+    Asset,
+}
+
+fn mesh_order() -> MeshOrder {
+    static ORDER: OnceLock<MeshOrder> = OnceLock::new();
+    *ORDER.get_or_init(|| match std::env::var("AURORA_MESH_ORDER").unwrap_or_default().trim() {
+        "asset" => MeshOrder::Asset,
+        "baseline" => MeshOrder::Baseline,
+        _ => MeshOrder::Adaptive,
+    })
+}
+
+pub(crate) fn mesh_order_name() -> &'static str {
+    match mesh_order() {
+        MeshOrder::Adaptive => "adaptive",
+        MeshOrder::Baseline => "baseline",
+        MeshOrder::Asset => "asset",
+    }
+}
+
+/// Both ordering algorithms preserve the Second Life viewer's triangle order
+/// (the adaptive one can leave a face in the order of its asset).
+/// Only the asset-order comparison bypasses sorting and skin localization.
 pub fn legacy_triangle_order() -> bool {
-    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LEGACY.get_or_init(|| std::env::var("AURORA_MESH_ORDER").map_or(true, |v| v.trim() != "asset"))
+    mesh_order() != MeshOrder::Asset
 }
 
 /// Convert decoded mesh faces, optionally applying a transform (bind shape)
@@ -1037,117 +2031,164 @@ pub fn mesh_to_faces(
     xform: Option<glam::Mat4>,
     joint_map: Option<&[u8]>,
 ) -> (Vec<FaceData>, Vec3, Vec3) {
-    let mut min = Vec3::splat(f32::MAX);
-    let mut max = Vec3::splat(f32::MIN);
-    let normal_m = xform.map(|m| glam::Mat3::from_mat4(m).inverse().transpose());
-    let out = faces
-        .iter()
-        .map(|f| {
-            let verts = mesh_vertices(f, xform, normal_m, &mut min, &mut max)?;
-            Some(finish_face(f, verts, xform, joint_map))
-        })
-        .collect();
-    if min.x > max.x {
-        min = Vec3::splat(-0.5);
-        max = Vec3::splat(0.5);
-    }
-    (out, min, max)
+    serial_faces(faces, xform, joint_map, None)
 }
 
-fn mesh_vertices(
-    f: &aurora_assets::MeshFace,
+pub(super) fn serial_faces(
+    faces: &[aurora_assets::MeshFace],
     xform: Option<glam::Mat4>,
-    normal_m: Option<glam::Mat3>,
-    min: &mut Vec3,
-    max: &mut Vec3,
-) -> Option<Vec<Vertex>> {
-    if f.positions.is_empty() || f.indices.len() < 3 || f.positions.len() > 65536 {
-        return None;
+    joint_map: Option<&[u8]>,
+    cache: Option<&Arc<super::tangent_cache::Store>>,
+) -> (Vec<FaceData>, Vec3, Vec3) {
+    let level = cache.and_then(|store| store.level(faces, xform));
+    let mut serial = SerialFaces::new(xform, joint_map, level.as_ref());
+    serial.faces.reserve_exact(faces.len());
+    for face in faces {
+        serial.push(face);
     }
-    let verts: Vec<Vertex> = f
-        .positions
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let mut v = Vec3::from_array(*p);
-            let mut n = f.normals.get(i).map(|n| Vec3::from_array(*n)).unwrap_or(Vec3::Z);
-            if let (Some(m), Some(nm)) = (xform, normal_m) {
-                v = m.transform_point3(v);
-                n = nm * n;
-            }
-            let n = n.normalize_or(Vec3::Z);
-            *min = min.min(v);
-            *max = max.max(v);
-            let uv = f.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-            Vertex::new(v.to_array(), n.to_array(), uv)
-        })
-        .collect();
-
-    Some(verts)
+    let built = serial.finish();
+    if let Some(level) = level {
+        level.keep();
+    }
+    built
 }
 
-fn finish_face(f: &aurora_assets::MeshFace, mut verts: Vec<Vertex>, xform: Option<glam::Mat4>, joint_map: Option<&[u8]>) -> FaceGeom {
-    let mut indices = f.indices.clone();
-    // (the vertex each one comes from, when the tangents split some)
-    let mut sources: Option<Vec<u16>> = None;
-    let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.0; 3]));
-    if let Some(corners) = super::tangents::mesh_corner_tangents(&f.positions, &f.normals, &f.uvs, &f.indices, scale) {
-        match super::tangents::weld(&verts, &f.indices, &corners, xform) {
-            Some(welded) => {
-                verts = welded.vertices;
-                indices = welded.indices;
-                sources = Some(welded.sources);
-            }
-            None => super::tangents::pack_volume_tangents(&mut verts, &f.indices),
+// Only sequential faces can share the input vertex vector. Once welded,
+// every output has its own final vertices. A face drawn without splitting
+// takes the input vector instead.
+thread_local! {
+    static BASE_VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) struct SerialFaces<'a> {
+    setup: MeshSetup,
+    /// What the cache keeps of the level that these faces are.
+    level: Option<&'a super::tangent_cache::Level>,
+    bounds: MeshBounds,
+    base: Vec<Vertex>,
+    faces: Vec<FaceData>,
+}
+
+impl<'a> SerialFaces<'a> {
+    pub(super) fn new(xform: Option<glam::Mat4>, joints: Option<&[u8]>, level: Option<&'a super::tangent_cache::Level>) -> Self {
+        Self {
+            setup: MeshSetup::new(xform, joints),
+            level,
+            bounds: MeshBounds::default(),
+            base: BASE_VERTICES.take(),
+            faces: Vec::new(),
         }
     }
-    if legacy_triangle_order() {
-        aurora_assets::legacy_triangle_order(&mut indices, verts.len());
-    }
-    let skin: Option<Vec<SkinVertex>> = match joint_map {
-        Some(map) if !map.is_empty() && f.joints.len() == f.positions.len() && f.weights.len() == f.positions.len() => Some(
-            f.joints
-                .iter()
-                .zip(f.weights.iter())
-                .map(|(j, w)| {
-                    let mut sv = SkinVertex::default();
-                    for k in 0..4 {
-                        // LLSkinningUtil::getPerVertexSkinMatrix:
-                        // clamp in the mesh's palette before remapping.
-                        sv.joints[k] = map[(j[k] as usize).min(map.len() - 1)];
-                        sv.weights[k] = aurora_render::pack_skin_weight(w[k]);
-                    }
-                    sv
-                })
-                .collect(),
-        ),
-        // All the faces of a rigged mesh share the SKINNED flag. A face
-        // with no Weights field must never read a recycled vertex stream.
-        // Match unpack_weights' default for a missing vertex.
-        Some(map) if !map.is_empty() => Some(vec![
-            SkinVertex {
-                joints: [map[0]; 4],
-                weights: [u16::MAX, 0, 0, 0],
-            };
-            f.positions.len()
-        ]),
-        _ => None,
-    };
-    let skin = match (skin, &sources) {
-        (Some(skin), Some(sources)) => Some(sources.iter().map(|&s| skin[s as usize]).collect()),
-        (skin, _) => skin,
-    };
 
-    FaceGeom {
-        vertices: verts,
-        indices,
-        skin,
+    pub(super) fn push(&mut self, f: &aurora_assets::MeshFace) {
+        let ready = mesh_vertices(f, &self.setup, &mut self.bounds, &mut self.base);
+        let kept = self.level.map(|level| (level, self.faces.len()));
+        let face = ready.then(|| finish_face(f, &mut self.base, &self.setup, kept));
+        self.faces.push(face);
     }
+
+    pub(super) fn finish(self) -> (Vec<FaceData>, Vec3, Vec3) {
+        if self.base.capacity() <= 8192 {
+            BASE_VERTICES.set(self.base);
+        }
+        let MeshBounds { min, max } = self.bounds;
+        if min.x > max.x {
+            return (self.faces, Vec3::splat(-0.5), Vec3::splat(0.5));
+        }
+        (self.faces, min, max)
+    }
+}
+
+pub(crate) fn order_mesh(indices: &mut [u16], count: usize) {
+    let order = mesh_order();
+    if order == MeshOrder::Asset || indices.len() < 6 || !indices.len().is_multiple_of(3) {
+        return;
+    }
+    let start = crate::deep_profile::timer();
+    let p22 = if order == MeshOrder::Adaptive {
+        aurora_assets::adaptive_triangle_order(indices, count)
+    } else {
+        aurora_assets::legacy_triangle_order(indices, count);
+        false
+    };
+    crate::deep_profile::mesh_ordered(start, p22, indices.len() / 3);
+}
+
+/// How the tangent cache can reproduce the order of the drawn triangles.
+pub(super) enum CacheOrder {
+    Same,
+    Sources(Vec<u32>),
+    /// The legacy sorter gives no source numbers. Keep the welded indices
+    /// for the seams and repeat the sort when reading.
+    SortOnRead(Vec<u16>),
+}
+
+/// Exchanging duplicate triples can leave the bytes unchanged. Triangle
+/// `drawn[i]` came from position `sources[i]`. Compare it with the triangle
+/// now in that position to detect a change without keeping a second copy.
+fn same_triangle_order(drawn: &[u16], sources: &[u32]) -> bool {
+    let triangles = drawn.as_chunks::<3>().0;
+    sources
+        .iter()
+        .enumerate()
+        .all(|(i, &from)| i == from as usize || triangles[i] == triangles[from as usize])
+}
+
+pub(super) fn order_mesh_for_cache(indices: &mut [u16], count: usize) -> CacheOrder {
+    match mesh_order() {
+        MeshOrder::Asset => CacheOrder::Same,
+        MeshOrder::Adaptive => {
+            let start = crate::deep_profile::timer();
+            let ordered = aurora_assets::mesh::adaptive_triangle_order_with_sources(indices, count);
+            crate::deep_profile::mesh_ordered(start, ordered.is_some(), indices.len() / 3);
+            match ordered {
+                Some(ids) if !same_triangle_order(indices, &ids) => CacheOrder::Sources(ids),
+                _ => CacheOrder::Same,
+            }
+        }
+        MeshOrder::Baseline => {
+            let original = indices.to_vec();
+            order_mesh(indices, count);
+            if indices[..] == original[..] {
+                CacheOrder::Same
+            } else {
+                CacheOrder::SortOnRead(original)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn face_skin(f: &aurora_assets::MeshFace, sources: Option<&[u16]>, joint_map: Option<&[u8]>) -> Option<Vec<SkinVertex>> {
+    MeshSetup::new(None, joint_map).skin(f, sources)
+}
+
+fn finish_face(
+    f: &aurora_assets::MeshFace,
+    base: &mut Vec<Vertex>,
+    setup: &MeshSetup,
+    kept: Option<(&super::tangent_cache::Level, usize)>,
+) -> FaceGeom {
+    let xform = setup.matrix();
+    let welded = match kept {
+        Some((level, slot)) => level.weld(slot, f, base, xform),
+        None => super::tangents::generate(f, base, xform).map(super::tangent_cache::ordered),
+    };
+    let (vertices, indices, sources) = if let Some(welded) = welded {
+        (welded.vertices, welded.indices, Some(welded.sources))
+    } else {
+        let mut indices = f.indices.clone();
+        order_mesh(&mut indices, base.len());
+        (std::mem::take(base), indices, None)
+    };
+    let skin = setup.skin(f, sources.as_deref());
+    FaceGeom { vertices, indices, skin }
 }
 
 #[derive(Clone, Default)]
 struct MeshPool {
-    /// Estimate of worker demand, excluding helpers already lent to a decoder.
+    /// Estimate of worker demand, the workers at the common work of the
+    /// textures included.
     in_flight: Arc<AtomicUsize>,
     closing: Arc<AtomicBool>,
 }
@@ -1160,15 +2201,36 @@ fn mesh_pool_closing() -> bool {
     MESH_POOL.with_borrow(|p| p.as_ref().is_some_and(|p| p.closing.load(Ordering::Relaxed)))
 }
 
+pub(super) fn idle_mesh_workers() -> usize {
+    let Some(jobs) = MESH_POOL.with_borrow(|p| {
+        p.as_ref()
+            .filter(|p| !p.closing.load(Ordering::Relaxed))
+            .map(|p| p.in_flight.load(Ordering::Relaxed))
+    }) else {
+        return 0;
+    };
+    rayon::current_num_threads().saturating_sub(jobs.max(1))
+}
+
+/// Count jobs without a result (e.g. picking) too. A lone reduction can
+/// borrow even the second worker of a small pool. Otherwise divide the
+/// slack, leaving some room for arrivals. Helpers check between batches.
+pub(super) fn idle_lighten_workers() -> usize {
+    BESIDE.with_borrow(|slot| {
+        let Some(pool) = slot.as_ref().filter(|p| !p.closing.load(Ordering::Relaxed)) else {
+            return 0;
+        };
+        let demand = pool.load.jobs().max(pool.in_flight.load(Ordering::Relaxed)).max(1);
+        let free = pool.load.workers.saturating_sub(demand);
+        if demand == 1 { free } else { free.saturating_sub(1) / demand }
+    })
+}
+
 fn mesh_helpers(faces: &[aurora_assets::MeshFace]) -> usize {
     if faces.len() < 2 {
         return 0;
     }
-    let Some(jobs) = MESH_POOL.with_borrow(|p| p.as_ref().map(|p| p.in_flight.load(Ordering::Relaxed))) else {
-        return 0;
-    };
-    let idle = rayon::current_num_threads().saturating_sub(jobs.max(1));
-    mesh_helper_limit(faces, idle)
+    mesh_helper_limit(faces, idle_mesh_workers())
 }
 
 /// Bound the extra MikkTSpace scratch space per mesh, even when the
@@ -1204,24 +2266,26 @@ fn mesh_helper_limit(faces: &[aurora_assets::MeshFace], idle: usize) -> usize {
 pub(super) fn mesh_job_faces(
     faces: Vec<aurora_assets::MeshFace>,
     xform: Option<glam::Mat4>,
-    joint_map: Option<Vec<u8>>,
+    joint_map: Option<&[u8]>,
+    cache: Option<Arc<super::tangent_cache::Store>>,
 ) -> (Vec<FaceData>, Vec3, Vec3) {
-    let helpers = if xform.is_some() { mesh_helpers(&faces) } else { 0 };
+    // Independent material faces can use spare workers with or without a bind transform.
+    let helpers = mesh_helpers(&faces);
     if helpers == 0 {
-        return mesh_to_faces(&faces, xform, joint_map.as_deref());
+        return serial_faces(&faces, xform, joint_map, cache.as_ref());
     }
 
-    let mut min = Vec3::splat(f32::MAX);
-    let mut max = Vec3::splat(f32::MIN);
-    let normal_m = xform.map(|m| glam::Mat3::from_mat4(m).inverse().transpose());
+    let level = cache.and_then(|store| store.level(&faces, xform)).map(Arc::new);
+    let setup = MeshSetup::new(xform, joint_map);
+    let mut bounds = MeshBounds::default();
     let mut out: Vec<FaceData> = (0..faces.len()).map(|_| None).collect();
     // Reduce positions in the original order, including ties and NaNs.
     let mut work: Vec<_> = faces
         .into_iter()
         .enumerate()
         .filter_map(|(i, f)| {
-            let verts = mesh_vertices(&f, xform, normal_m, &mut min, &mut max)?;
-            Some((i, f, verts))
+            let mut verts = Vec::new();
+            mesh_vertices(&f, &setup, &mut bounds, &mut verts).then_some((i, f, verts))
         })
         .collect();
     // Start the large faces first. The output order is still by face slot.
@@ -1229,12 +2293,16 @@ pub(super) fn mesh_job_faces(
     let (submit, tasks) = crossbeam_channel::bounded(work.len());
     let (send, results) = crossbeam_channel::bounded(work.len());
     for (i, f, v) in work {
-        submit.send((i, f, v, send.clone())).expect("mesh queue open");
+        submit.send((i, f, v, level.clone(), send.clone())).expect("mesh queue open");
     }
     drop((submit, send));
     let run = move || {
-        for (i, f, v, reply) in &tasks {
-            let face = std::panic::catch_unwind(|| finish_face(&f, v, xform, joint_map.as_deref()));
+        let prepared = &setup;
+        for (i, f, mut v, level, reply) in &tasks {
+            // (what a face that fails leaves in `level` is not kept)
+            let face = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                finish_face(&f, &mut v, prepared, level.as_deref().map(|level| (level, i)))
+            }));
             let _ = reply.send((i, face));
         }
     };
@@ -1254,6 +2322,11 @@ pub(super) fn mesh_job_faces(
     if let Some(panic) = failure {
         std::panic::resume_unwind(panic);
     }
+    // Each task let go of the level before its answer: this one is the last.
+    if let Some(level) = level.and_then(Arc::into_inner) {
+        level.keep();
+    }
+    let MeshBounds { mut min, mut max } = bounds;
     if min.x > max.x {
         min = Vec3::splat(-0.5);
         max = Vec3::splat(0.5);
@@ -1264,6 +2337,98 @@ pub(super) fn mesh_job_faces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exchanges_of_identical_triangles_can_leave_draw_order_unchanged() {
+        let drawn = [0, 1, 2, 1, 2, 0, 0, 1, 2];
+        assert!(same_triangle_order(&drawn, &[]));
+        assert!(same_triangle_order(&drawn, &[0, 1, 2]));
+        assert!(same_triangle_order(&drawn, &[2, 1, 0]));
+        assert!(!same_triangle_order(&drawn, &[1, 0, 2]));
+        assert!(!same_triangle_order(&drawn, &[2, 0, 1]));
+    }
+
+    /// The priority of the thread that calls this.
+    #[cfg(windows)]
+    fn priority() -> i32 {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        // SAFETY: the calling thread's pseudo-handle is always valid for it.
+        unsafe { GetThreadPriority(GetCurrentThread()) }
+    }
+
+    /// What the scene waits for is made level with the other programs where a few workers make it,
+    /// behind them where there are many; what nobody waits for is always behind.
+    #[test]
+    #[cfg(windows)]
+    fn a_few_workers_are_level_with_the_other_programs() {
+        use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+        let of_a_job = |processors| {
+            let (jobs, _results) = Jobs::with_parallelism(processors);
+            let (tell, told) = std::sync::mpsc::channel();
+            jobs.run(move || tell.send(priority()).expect("the test waits"));
+            told.recv().expect("a job runs")
+        };
+        for few in [2, 4, FEW + 2] {
+            assert_eq!(of_a_job(few), THREAD_PRIORITY_NORMAL, "{few} processors");
+        }
+        for many in [FEW + 3, 24] {
+            assert_eq!(of_a_job(many), THREAD_PRIORITY_BELOW_NORMAL, "{many} processors");
+        }
+        let texture = TextureWorker::new().expect("a thread");
+        assert_eq!(texture.pool.install(priority), THREAD_PRIORITY_NORMAL);
+        let (jobs, _results) = Jobs::with_parallelism(4);
+        let large = LargeMeshWorker::new(&jobs).expect("a thread");
+        assert_eq!(large.pool.install(priority), THREAD_PRIORITY_NORMAL);
+        let aside = std::thread::spawn(|| {
+            background_pool_thread();
+            priority()
+        });
+        assert_eq!(aside.join().expect("no panic"), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+
+    #[test]
+    fn streamed_faces_reuse_only_scratch_and_keep_the_draw_and_skin_order() {
+        let triangle = aurora_assets::MeshFace {
+            positions: vec![[-0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 1.0]],
+            indices: vec![0, 1, 2, 2, 1, 3],
+            joints: vec![[1, 2, 3, 0]; 4],
+            weights: vec![[0.5, 0.25, 0.25, 0.0]; 4],
+            normalized_scale: Some([1.0, 0.5, 1.5]),
+        };
+        let plain = aurora_assets::MeshFace {
+            normals: vec![],
+            uvs: vec![],
+            joints: vec![],
+            weights: vec![],
+            ..triangle.clone()
+        };
+        let faces = [triangle.clone(), Default::default(), plain, triangle];
+        let xf = Some(glam::Mat4::from_scale(Vec3::new(1.0, 2.0, -0.5)));
+        let joints = [7, 3, 6];
+        let mut stream = SerialFaces::new(xf, Some(&joints), None);
+        for f in &faces {
+            stream.push(f);
+        }
+        let (out, lo, hi) = stream.finish();
+        assert_eq!((lo, hi), (Vec3::ZERO, Vec3::new(1.0, 2.0, 0.0)));
+        assert_eq!(out.len(), faces.len());
+        assert!(out[1].is_none());
+        for i in [0, 2, 3] {
+            let a = out[i].as_ref().unwrap();
+            let (one, _, _) = mesh_to_faces(&faces[i..=i], xf, Some(&joints));
+            let b = one[0].as_ref().unwrap();
+            assert_eq!(a.indices, b.indices);
+            let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
+            assert!(a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex)));
+            let weights = |s: &SkinVertex| (s.joints, s.weights);
+            assert_eq!(a.skin.is_some(), b.skin.is_some());
+            assert!(a.skin.iter().flatten().map(weights).eq(b.skin.iter().flatten().map(weights)));
+        }
+        assert!(out[0].as_ref().unwrap().vertices.len() > 4);
+        assert!(out[2].as_ref().unwrap().vertices.iter().all(|v| v.uv == [0.0, 0.0]));
+    }
 
     #[test]
     fn packing_skin_pairs_keeps_the_order_of_every_nonzero_weight() {
@@ -1282,6 +2447,41 @@ mod tests {
                 assert_eq!(&s.weights[2..], &[0, 0]);
             }
         }
+    }
+
+    #[test]
+    fn deferred_upload_and_pick_keep_their_indices_and_face_slots() {
+        let face = FaceGeom {
+            vertices: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+                .into_iter()
+                .map(|[x, y]| Vertex::new([x, y, 0.0], [0.0, 0.0, 1.0], [y, x]))
+                .collect(),
+            indices: vec![2, 0, 1],
+            skin: None,
+        };
+        let prepared = PreparedGeom::mesh(vec![None, Some(face), None], Vec3::ZERO, Vec3::ONE, None);
+        let [None, Some(pick), None] = prepared.pick_faces.as_slice() else {
+            panic!("pick slots changed")
+        };
+        let [None, Some(FaceUpload::Memory(gpu)), None] = prepared.faces.as_slice() else {
+            panic!("upload slots changed")
+        };
+        assert_eq!(gpu.indices, [2, 0, 1]);
+        assert_eq!(pick.indices, gpu.indices);
+        assert!(pick.own_normals, "a flat face");
+        for &i in &pick.indices {
+            let i = usize::from(i);
+            assert_eq!(pick.positions[i], gpu.vertices[i].pos);
+            assert_eq!(pick.uvs[i], gpu.vertices[i].uv);
+        }
+        // The two-sided collision trace must also hit from below.
+        let accel = pick.accel.get_or_build(&pick.positions, &pick.indices);
+        let origin = Vec3::new(0.25, 0.5, -1.0);
+        let (hit, tri) = accel
+            .nearest_hit(&pick.positions, &pick.indices, origin, Vec3::Z, true, f32::INFINITY)
+            .unwrap();
+        assert_eq!(tri, [2, 0, 1]);
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.25, 0.25));
     }
 
     #[test]
@@ -1304,7 +2504,8 @@ mod tests {
             indices: order.clone(),
         };
         let prepared = PreparedGeom::mesh(vec![Some(face)], Vec3::ZERO, Vec3::ONE, None);
-        assert_eq!(prepared.pick_faces[0].as_ref().unwrap().indices, order);
+        let pick = prepared.pick_faces[0].as_ref().unwrap();
+        assert_eq!(pick.indices, order);
         let Some(FaceUpload::Memory(gpu)) = &prepared.faces[0] else {
             panic!("no face")
         };
@@ -1319,6 +2520,8 @@ mod tests {
         for (&old, &new) in order.iter().zip(&gpu.indices) {
             let v = gpu.vertices[usize::from(new)];
             let s = gpu.skin.as_ref().unwrap()[usize::from(new)];
+            assert_eq!(pick.positions[usize::from(old)].map(f32::to_bits), v.pos.map(f32::to_bits));
+            assert_eq!(pick.uvs[usize::from(old)], v.uv);
             assert_eq!(v.pos.map(f32::to_bits), vertex(old).pos.map(f32::to_bits));
             assert_eq!(v.normal, vertex(old).normal);
             assert_eq!(v.uv, vertex(old).uv);
@@ -1341,10 +2544,10 @@ mod tests {
         };
         face.indices.push(6144);
         let before = face.indices.clone();
-        localize_skin_vertices(&mut face);
+        assert!(localize_skin_vertices(&mut face).is_none());
         assert_eq!(face.indices, before);
         face.indices.pop();
-        localize_skin_vertices(&mut face);
+        assert_eq!(localize_skin_vertices(&mut face).unwrap(), &before[..before.len() - 1]);
         assert_eq!(face.indices, [0, 1, 2].repeat(3000));
         assert_eq!(face.vertices.len(), 6144);
         assert_eq!(face.vertices[0].pos, [6000.0; 3]);
@@ -1375,6 +2578,7 @@ mod tests {
             let JobResult::Geometry { geom, .. } = JobResult::geometry(key, data, (1.0, 0.0), None) else {
                 panic!("body upload missing")
             };
+            assert!(geom.pick_faces.is_empty());
             let Some(FaceUpload::Memory(gpu)) = &geom.faces[0] else {
                 panic!("body face missing")
             };
@@ -1391,7 +2595,7 @@ mod tests {
     }
 
     #[test]
-    fn joint_boxes_keep_vertex_order_on_ties_and_nan() {
+    fn joint_boxes_keep_vertex_order_on_ties_and_leave_nan_out() {
         let positions = [
             [-0.0, 0.0, f32::NAN],
             [0.0, -0.0, f32::INFINITY],
@@ -1411,12 +2615,13 @@ mod tests {
                 ]),
             };
             let bounds = skin_joint_bounds(&[Some(face)]);
-            let p = Vec3::from_array(positions[0]);
+            let none = (Vec3::INFINITY, Vec3::NEG_INFINITY);
             let (lo, hi) = positions[..n]
                 .iter()
                 .copied()
                 .map(Vec3::from_array)
-                .fold((p, p), |(lo, hi), p| (lo.min(p), hi.max(p)));
+                .fold(none, |(lo, hi), p| (p.min(lo), p.max(hi)));
+            assert!(!lo.is_nan() && !hi.is_nan());
             let bits = |v: Vec3| v.to_array().map(f32::to_bits);
             assert_eq!(bounds.len(), 1);
             assert_eq!(bounds[0].joint, 255);
@@ -1490,6 +2695,28 @@ mod tests {
     }
 
     #[test]
+    fn lighten_helpers_share_idle_capacity_and_yield_to_other_jobs() {
+        assert_eq!(idle_lighten_workers(), 0);
+        for (threads, shared) in [(4, 0), (6, 0), (10, 2)] {
+            let (jobs, _rx) = Jobs::with_parallelism(threads);
+            let owner = Busy::new(&jobs.busy);
+            let free = jobs.workers() - 1;
+            assert_eq!(jobs.pool.install(idle_lighten_workers), free);
+            let other = Busy::new(&jobs.busy);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), shared);
+            assert_eq!(jobs.pool.install(idle_mesh_workers), free);
+            drop(other);
+            jobs.in_flight.store(2, Ordering::Relaxed);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), shared);
+            jobs.in_flight.store(0, Ordering::Relaxed);
+            drop(owner);
+            assert_eq!(jobs.pool.install(idle_lighten_workers), free);
+            assert!(jobs.finish_for_exit(std::time::Duration::from_secs(5)));
+            assert_eq!(jobs.pool.install(idle_lighten_workers), 0);
+        }
+    }
+
+    #[test]
     fn mesh_staging_keeps_backpressure_through_the_last_save() {
         let (jobs, _rx) = Jobs::new();
         assert!(!jobs.pool.install(mesh_pool_closing));
@@ -1527,37 +2754,65 @@ mod tests {
         let faces = vec![panel, aurora_assets::MeshFace::default(), mirrored];
         let xform = Some(glam::Mat4::from_scale(Vec3::new(0.75, -1.5, 1.0)));
         let map = vec![1, 9, 7];
-        let (a, lo, hi) = mesh_to_faces(&faces, xform, Some(&map));
-        assert_eq!(mesh_helpers(&faces), 0);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
-            .start_handler(|_| MESH_POOL.set(Some(MeshPool::default())))
-            .build()
-            .unwrap();
-        let (b, min, max) = pool.install(|| {
-            assert_eq!(mesh_helpers(&faces), 1);
-            mesh_job_faces(faces, xform, Some(map))
-        });
-        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
-        assert_eq!((bits(lo), bits(hi)), (bits(min), bits(max)));
-        assert_eq!(a.len(), b.len());
-        for (a, b) in a.iter().zip(&b) {
-            assert_eq!(a.is_some(), b.is_some());
-            if let (Some(a), Some(b)) = (a, b) {
-                assert_eq!(a.indices, b.indices);
-                let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
-                assert!(a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex)));
-                let weights = |s: &SkinVertex| (s.joints, s.weights);
-                assert!(
-                    a.skin
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .map(weights)
-                        .eq(b.skin.as_ref().unwrap().iter().map(weights))
-                );
+        for (xform, map) in [(xform, Some(map)), (None, None)] {
+            let (a, lo, hi) = mesh_to_faces(&faces, xform, map.as_deref());
+            assert_eq!(mesh_helpers(&faces), 0);
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .start_handler(|_| MESH_POOL.set(Some(MeshPool::default())))
+                .build()
+                .unwrap();
+            let (b, min, max) = pool.install(|| {
+                assert_eq!(mesh_helpers(&faces), 1);
+                let store = Arc::new(super::super::tangent_cache::Store::memory());
+                mesh_job_faces(faces.clone(), xform, map.as_deref(), Some(store.clone()));
+                let replay = mesh_job_faces(faces.clone(), xform, map.as_deref(), Some(store.clone()));
+                assert_eq!(store.stats(), (2, 2, 0));
+                replay
+            });
+            let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+            assert_eq!((bits(lo), bits(hi)), (bits(min), bits(max)));
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(&b) {
+                assert_eq!(a.is_some(), b.is_some());
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert_eq!(a.indices, b.indices);
+                    let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
+                    assert!(a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex)));
+                    let weights = |s: &SkinVertex| (s.joints, s.weights);
+                    assert_eq!(a.skin.is_some(), b.skin.is_some());
+                    assert!(a.skin.iter().flatten().map(weights).eq(b.skin.iter().flatten().map(weights)));
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_split_skin_preserves_sources_and_clamps_the_palette() {
+        let mut f = aurora_assets::MeshFace {
+            positions: vec![[0.; 3]; 4],
+            joints: vec![[0, 1, 2, 3], [7, 254, 255, 1], [9, 0, 2, 3], [1, 2, 3, 4]],
+            weights: vec![[1., 0., 0., 0.], [0.2, 0.3, 0.4, 0.1], [0.5, 0.5, 0., 0.], [0., 0., 0.5, 0.5]],
+            ..Default::default()
+        };
+        let sources = [1, 3, 1, 0, 3, 1];
+        let map: Vec<_> = (0..300).map(|i| (31 + i * 19) as u8).collect();
+        for n in [1, 3, 10, 255, 256, 300] {
+            let joints = &map[..n];
+            let out = face_skin(&f, Some(&sources), Some(joints)).unwrap();
+            assert_eq!(out.len(), sources.len());
+            for (p, &source) in out.iter().zip(&sources) {
+                let i = source as usize;
+                assert_eq!(p.joints, f.joints[i].map(|j| joints[(j as usize).min(n - 1)]));
+                assert_eq!(p.weights, f.weights[i].map(aurora_render::pack_skin_weight));
+            }
+        }
+        f.weights.pop();
+        let fallback = face_skin(&f, Some(&sources), Some(&map)).unwrap();
+        assert_eq!(fallback.len(), sources.len());
+        assert!(fallback.iter().all(|p| p.joints == [map[0]; 4] && p.weights == [u16::MAX, 0, 0, 0]));
+        assert!(face_skin(&f, Some(&sources), Some(&[])).is_none());
+        assert!(face_skin(&f, None, None).is_none());
     }
 
     #[test]
@@ -1663,6 +2918,60 @@ mod tests {
     }
 
     #[test]
+    fn alpha_class_thresholds_are_strict_across_blocks() {
+        let classify = |total, transparent, partial| {
+            let mut px = [0, 0, 0, 255u8].repeat(total);
+            for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().rev().take(transparent).enumerate() {
+                p[3] = if i < partial { 13 } else { 12 };
+            }
+            classify_alpha(&px)
+        };
+        // At least 2% of all pixels, or at least 5% of the transparent ones.
+        assert_eq!(classify(50, 21, 1), AlphaKind::Blend);
+        assert_eq!(classify(51, 21, 1), AlphaKind::Mask);
+        assert_eq!(classify(51, 20, 1), AlphaKind::Blend);
+        assert_eq!(classify(8193, 8193, 163), AlphaKind::Mask);
+        assert_eq!(classify(8193, 8193, 164), AlphaKind::Blend);
+        for (a, class) in [(242, AlphaKind::Blend), (243, AlphaKind::Mask), (249, AlphaKind::Mask)] {
+            assert_eq!(classify_alpha(&[0, 0, 0, a]), class);
+        }
+        let mut px = [0, 0, 0, 255u8].repeat(4097);
+        *px.last_mut().unwrap() = 254;
+        assert_eq!(classify_texture_alpha(&px, true), (AlphaKind::Opaque, true));
+    }
+
+    #[test]
+    fn channel_expansion_and_alpha_match_the_scalar_reference() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        for channels in 0..=6 {
+            for len in 0..=bytes.len() {
+                let src = &bytes[..len];
+                assert_eq!(to_rgba(channels, src, 31), reference_rgba(channels, src, 31));
+            }
+        }
+        for alpha in 0..=255 {
+            let mut px = [0, 0, 0, 255u8].repeat(4097);
+            px[3] = alpha;
+            assert_eq!(classify_texture_alpha(&px, true), reference_texture_alpha(&px));
+            assert_eq!(classify_texture_alpha(&px[..7], true), reference_texture_alpha(&px[..7]));
+        }
+    }
+
+    #[test]
+    fn rgb_expansion_handles_short_and_extra_pixels() {
+        let data = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert!(to_rgba(3, &data, 0).is_empty());
+        assert_eq!(to_rgba(3, &data, 2), [1, 2, 3, 255, 4, 5, 6, 255]);
+        for len in 3..6 {
+            assert_eq!(to_rgba(3, &data[..len], 2), [1, 2, 3, 255, 128, 128, 128, 255]);
+        }
+        assert_eq!(to_rgba(0, &data, 1), [1, 1, 1, 255]);
+        assert_eq!(to_rgba(2, &data[..3], 2), [1, 1, 1, 2, 128, 128, 128, 255]);
+        assert_eq!(to_rgba(4, &data[..7], 2), [1, 2, 3, 4, 128, 128, 128, 255]);
+        assert_eq!(to_rgba(5, &data, 2), [1, 2, 3, 4, 6, 7, 8, 9]);
+    }
+
+    #[test]
     fn rgba_expand() {
         assert_eq!(to_rgba(1, &[10, 20], 2), vec![10, 10, 10, 255, 20, 20, 20, 255]);
         assert_eq!(to_rgba(3, &[1, 2, 3], 1), vec![1, 2, 3, 255]);
@@ -1706,6 +3015,562 @@ mod tests {
         assert_eq!(elsewhere.load(Ordering::Relaxed), 0, "jobs ran outside the background pool");
     }
 
+    #[test]
+    fn optional_jobs_yield_even_to_work_without_a_result_and_to_quit() {
+        let (jobs, _) = Jobs::with_parallelism(4);
+        assert_eq!(jobs.idle_workers(), 2);
+        let busy = Busy::new(&jobs.busy);
+        assert_eq!(jobs.pending(), 0);
+        assert_eq!(jobs.idle_workers(), 0);
+        drop(busy);
+        assert_eq!(jobs.idle_workers(), 2);
+        jobs.no_more_frames();
+        assert_eq!(jobs.idle_workers(), 0);
+    }
+
+    #[test]
+    fn large_mesh_admission_counts_only_complete_faces_and_bounds_allocations() {
+        let mut faces = vec![aurora_assets::MeshFace {
+            positions: vec![[0.; 3]; 3],
+            normals: vec![[0.; 3]; 3],
+            uvs: vec![[0.; 2]; 3],
+            indices: vec![0; 65535],
+            ..Default::default()
+        }];
+        assert_eq!(large_mesh_candidate(&faces), None);
+        faces[0].indices.extend([0, 1, 2]);
+        assert_eq!(large_mesh_candidate(&faces), Some(65538));
+        faces[0].uvs.clear();
+        assert_eq!(large_mesh_candidate(&faces), None);
+        faces[0].uvs.resize(3, [0.; 2]);
+        // Even a second face with empty streams can retain a large allocation.
+        faces.push(aurora_assets::MeshFace {
+            indices: Vec::with_capacity(LARGE_MESH_BYTES / size_of::<u16>()),
+            ..Default::default()
+        });
+        assert_eq!(large_mesh_candidate(&faces), None);
+    }
+
+    #[test]
+    fn large_mesh_does_not_hold_the_only_shared_worker_or_overfill_the_queue() {
+        if !isolate_large_meshes() {
+            return;
+        }
+        let (jobs, results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(30);
+        let key = GeomKey::Mesh {
+            id: Uuid::nil(),
+            lod: 3,
+            alt: 0,
+        };
+        let level = || {
+            vec![aurora_assets::MeshFace {
+                positions: vec![[0.; 3]; 3],
+                normals: vec![[0.; 3]; 3],
+                uvs: vec![[0.; 2]; 3],
+                indices: vec![0; 65538],
+                ..Default::default()
+            }]
+        };
+        let (started, ready) = crossbeam_channel::bounded(1);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        let pool = jobs.clone();
+        jobs.spawn(move || {
+            pool.finish_mesh(key, 1, level(), None, move |faces| {
+                assert!(on_large_mesh_worker());
+                assert_eq!(faces[0].indices.len(), 65538);
+                started.send(()).unwrap();
+                blocked.recv_timeout(wait).unwrap();
+                JobResult::GeometrySame { key, build: 1 }
+            })
+        });
+        ready.recv_timeout(wait).unwrap();
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        // The slow continuation is still blocked. A short job can finish.
+        jobs.spawn(|| JobResult::Done);
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        assert_eq!(jobs.pending(), 1);
+        let worker = jobs.large_mesh_worker.get().unwrap().as_ref().unwrap();
+        let slots: Vec<_> = (1..LARGE_MESH_LIMIT).map(|_| worker.claim().unwrap()).collect();
+        assert!(worker.claim().is_none());
+        let inline = jobs.finish_mesh(key, 2, level(), None, move |_| JobResult::GeometrySame { key, build: 2 });
+        assert!(matches!(inline, JobResult::GeometrySame { .. }));
+        drop(slots);
+        release.send(()).unwrap();
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::GeometrySame { key: got, build: 1 }) if got == key));
+        assert_eq!(jobs.pending(), 0);
+        assert_eq!(worker.active.load(Ordering::Acquire), 0);
+        assert!(jobs.finish_for_exit(wait));
+    }
+
+    #[test]
+    fn queued_mesh_writes_leave_the_decode_pool_free_and_finish_at_exit() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(30);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        let (post, receive) = crossbeam_channel::unbounded();
+        let start = post.clone();
+        jobs.save_mesh(1024, move || {
+            start.send(1).unwrap();
+            let _ = blocked.recv();
+        });
+        assert_eq!(receive.recv_timeout(wait), Ok(1));
+        let next = post.clone();
+        jobs.clone().save_mesh(2048, move || next.send(2).unwrap());
+        assert_eq!(jobs.pending(), 0);
+        assert_eq!(jobs.idle_workers(), jobs.workers());
+        assert_eq!(jobs.spare_workers(), jobs.workers());
+        assert!(jobs.mesh_queued.load(Ordering::Relaxed) >= 3072);
+        jobs.spawn(|| JobResult::Done);
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        // A job over the byte limit can still use the existing pool.
+        jobs.save_mesh(usize::MAX, move || post.send(3).unwrap());
+        assert_eq!(receive.recv_timeout(wait), Ok(3));
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO));
+        release.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!(receive.recv_timeout(wait), Ok(2));
+        assert_eq!(jobs.mesh_queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn raw_cache_allows_only_one_save_if_the_writer_cannot_start() {
+        let (jobs, _) = Jobs::with_parallelism(4);
+        assert!(jobs.raw.threads.set(None).is_ok());
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        assert!(jobs.try_raw_write(1, || move || {
+            let _ = blocked.recv();
+        }));
+        assert!(!jobs.try_raw_write(1, || || {}));
+        release.send(()).unwrap();
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(30)));
+        assert_eq!(jobs.raw.reserved.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn raw_cache_backpressure_never_uses_the_only_decoder() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(30);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        let (post, started) = crossbeam_channel::bounded(1);
+        // Even a single oversized asset must make progress, alone.
+        assert!(jobs.try_raw_write(usize::MAX, || move || {
+            post.send(std::thread::current().name().unwrap().to_owned()).unwrap();
+            let _ = blocked.recv();
+        }));
+        assert!(started.recv_timeout(wait).unwrap().starts_with("aurora-mesh-writer-"));
+        assert_eq!(jobs.raw.reserved.load(Ordering::Relaxed), 48 << 20);
+        for _ in 0..1056 {
+            assert!(!jobs.clone().try_raw_write(1, || -> fn() { panic!("prepared on overflow") }));
+        }
+        assert_eq!(jobs.pending(), 0);
+        assert_eq!(jobs.busy.load(Ordering::Relaxed), 0);
+        jobs.spawn_texture_or(|| JobResult::Done, || unreachable!());
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        assert!(jobs.texture_worker.get().is_none());
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO));
+        release.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!(jobs.raw.reserved.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_downloaded_asset_is_written_apart_from_the_workers_that_made_it() {
+        let folder = std::env::temp_dir().join(format!("aurora-raw-writer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (jobs, results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(60);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        let (post, started) = crossbeam_channel::bounded(1);
+        // (the one thread of a pool of this size)
+        assert!(jobs.try_raw_write(1, || move || {
+            post.send(()).unwrap();
+            let _ = blocked.recv();
+        }));
+        started.recv_timeout(wait).unwrap();
+        let files = ["a", "b"].map(|name| folder.join(name));
+        for (n, path) in files.iter().enumerate() {
+            let (writer, path) = (jobs.raw_writer(), path.clone());
+            jobs.kept().spawn(move || {
+                writer.keep(path, vec![n as u8; 100]);
+                JobResult::Done
+            });
+            // (the only worker is free again though the disk is busy)
+            assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        }
+        assert!(files.iter().all(|path| !path.exists()));
+        // Too much waits: the one that brings more writes it.
+        let large = folder.join("large");
+        jobs.raw_writer().keep(large.clone(), vec![7; RawWriter::LIMIT as usize]);
+        assert_eq!(crate::cache::read(&large).unwrap().len(), RawWriter::LIMIT as usize);
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO), "the quit waits for the files");
+        release.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        for (n, path) in files.iter().enumerate() {
+            assert_eq!(crate::cache::read(path).unwrap(), vec![n as u8; 100]);
+        }
+        assert_eq!(jobs.raw.reserved.load(Ordering::Acquire), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_small_files_that_wait_leave_the_meshes_their_places() {
+        let folder = std::env::temp_dir().join(format!("aurora-raw-writer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        // (the one thread of a pool of this size)
+        assert!(jobs.try_raw_write(1, || move || {
+            let _ = blocked.recv();
+        }));
+        for n in 0..70 {
+            jobs.raw_writer().keep(folder.join(n.to_string()), vec![n; 10]);
+        }
+        assert!((1..64).all(|_| jobs.try_raw_write(1, || || {})));
+        assert!(!jobs.try_raw_write(1, || -> fn() { panic!("prepared on overflow") }), "64 meshes");
+        release.send(()).unwrap();
+        // (70 files, one after the other)
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(120)));
+        assert_eq!(jobs.raw.meshes.load(Ordering::Acquire), 0);
+        assert!((0..70u8).all(|n| crate::cache::read(folder.join(n.to_string())).is_ok_and(|bytes| bytes == [n; 10])));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_texture_decode_progresses_while_the_only_shared_worker_is_busy() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(30);
+        // When the pool is free there is no extra thread.
+        jobs.spawn_texture_or(|| JobResult::Done, || unreachable!());
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        assert!(jobs.texture_worker.get().is_none());
+        let (started, ready) = crossbeam_channel::bounded(1);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        jobs.spawn(move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv();
+            JobResult::Done
+        });
+        ready.recv_timeout(wait).expect("shared pool occupied");
+
+        // A failed job frees the dedicated slot before its result arrives.
+        let id = Uuid::from_u128(42);
+        jobs.spawn_texture_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
+        jobs.clone().spawn_texture_or(|| JobResult::Done, || unreachable!());
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        assert_eq!(jobs.pending(), 1);
+        release.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!(jobs.pending(), 0);
+    }
+
+    #[test]
+    fn a_worker_is_lent_to_a_common_work_when_the_small_pool_is_busy() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(60);
+        // a free pool: one of its own, and half of it is no more than that
+        let (told, heard) = crossbeam_channel::unbounded();
+        let tell = {
+            let told = told.clone();
+            move |crew: &Crew| {
+                let name = std::thread::current().name().unwrap_or_default().to_owned();
+                told.send((name, crew.others_wait(), crew.share(), crew.idle())).unwrap();
+            }
+        };
+        assert_eq!((jobs.crew(1), jobs.texture_worker_is_free()), (1, false));
+        jobs.call_workers(1, tell.clone());
+        let (name, others, share, idle) = heard.recv_timeout(wait).unwrap();
+        assert!(name.starts_with("aurora-jobs-"), "{name}");
+        assert_eq!((others, share, idle), (false, 0, 0));
+        assert!(jobs.texture_worker.get().is_none());
+        while jobs.pending() > 0 || jobs.busy.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+        // a busy one: the thread of its own, that keeps nobody waiting
+        let (release, blocked) = crossbeam_channel::bounded::<()>(0);
+        let (started, ready) = crossbeam_channel::bounded(1);
+        jobs.execute(move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv();
+        });
+        ready.recv_timeout(wait).unwrap();
+        assert!(jobs.texture_worker_is_free());
+        let of_the_pool = Crew {
+            closing: jobs.closing.clone(),
+            load: jobs.load(),
+            lent: false,
+            inside: false,
+        };
+        assert_eq!(of_the_pool.share(), 0, "its only worker leaves");
+        let slot = jobs.texture_slot().map(|(_, slot)| slot).unwrap();
+        assert_eq!(of_the_pool.share(), 1, "but not because of the one that is lent");
+        drop(slot);
+        let (go, wait_for_it) = crossbeam_channel::bounded::<()>(0);
+        let (began, begun) = crossbeam_channel::bounded(2);
+        jobs.call_workers(2, move |crew| {
+            began.send(()).unwrap();
+            let _ = wait_for_it.recv();
+            tell(crew);
+        });
+        begun.recv_timeout(wait).expect("the one lent has it");
+        assert_eq!(jobs.crew(1), 2, "half of the pool, and the one lent");
+        assert!(!jobs.texture_worker_is_free());
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO), "the quit counts it");
+        drop(go);
+        let (name, others, share, idle) = heard.recv_timeout(wait).unwrap();
+        assert_eq!(name, "aurora-texture");
+        // (the second call waits for the pool: it is not one of the others)
+        assert_eq!((others, share, idle), (false, usize::MAX, 0));
+        drop(release);
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!((jobs.pending(), jobs.aside.load(Ordering::Acquire)), (0, 0));
+        // larger pools have enough of their own
+        let (jobs, _results) = Jobs::with_parallelism(8);
+        assert_eq!((jobs.crew(6), jobs.texture_slot().is_none()), (6, true));
+    }
+
+    /// A common work that takes every worker it may have while it `waits`,
+    /// and holds them until its gate opens.
+    struct Hungry {
+        waits: AtomicBool,
+        crew: AtomicUsize,
+        came: Sender<(bool, usize)>,
+        gate: Receiver<()>,
+    }
+
+    impl CommonWork for Hungry {
+        fn take_in(&self, part: usize) -> bool {
+            let one_more = |n| (n < part).then_some(n + 1);
+            self.waits.load(Ordering::Relaxed) && self.crew.try_update(Ordering::Relaxed, Ordering::Relaxed, one_more).is_ok()
+        }
+
+        fn help(self: Arc<Self>, crew: &Crew) {
+            self.came.send((crew.others_wait(), crew.share())).unwrap();
+            let _ = self.gate.recv();
+            self.crew.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Six workers and their common work, with what tells who came to it and
+    /// what opens its gate.
+    fn hungry() -> (Jobs, Arc<Hungry>, Receiver<(bool, usize)>, Sender<()>) {
+        let (jobs, _results) = Jobs::with_parallelism(8);
+        let (came, heard) = crossbeam_channel::unbounded();
+        let (open, gate) = crossbeam_channel::bounded(0);
+        let work = Arc::new(Hungry {
+            waits: AtomicBool::new(true),
+            crew: AtomicUsize::new(0),
+            came,
+            gate,
+        });
+        let common: Weak<Hungry> = Arc::downgrade(&work);
+        jobs.share_with(common);
+        (jobs, work, heard, open)
+    }
+
+    #[test]
+    fn half_of_the_workers_go_to_the_common_work_before_the_jobs_that_were_there_first() {
+        let (jobs, work, came, open) = hungry();
+        work.waits.store(false, Ordering::Relaxed);
+        let wait = std::time::Duration::from_secs(60);
+        let (free, busy) = crossbeam_channel::bounded::<()>(0);
+        for _ in 0..6 {
+            let busy = busy.clone();
+            jobs.run(move || {
+                let _ = busy.recv();
+            });
+        }
+        // each of these keeps its worker
+        let (end, held) = crossbeam_channel::bounded::<()>(0);
+        let (began, begun) = crossbeam_channel::unbounded();
+        for n in 0..100 {
+            let (began, held) = (began.clone(), held.clone());
+            jobs.run(move || {
+                began.send(n).unwrap();
+                let _ = held.recv();
+            });
+        }
+        work.waits.store(true, Ordering::Relaxed);
+        drop(free);
+        for _ in 0..3 {
+            assert_eq!(came.recv_timeout(wait), Ok((true, 3)), "a part of six, and others wait");
+        }
+        let mut first: Vec<usize> = (0..3).map(|_| begun.recv_timeout(wait).unwrap()).collect();
+        assert!(came.is_empty() && begun.is_empty(), "nobody else is free");
+        // nothing waits there any more: the jobs that they put back come next
+        work.waits.store(false, Ordering::Relaxed);
+        drop(open);
+        first.extend((0..3).map(|_| begun.recv_timeout(wait).unwrap()));
+        first.sort_unstable();
+        assert_eq!(first, [0, 1, 2, 3, 4, 5]);
+        drop(end);
+        assert!(jobs.finish_for_exit(wait));
+        let mut all: Vec<usize> = first.into_iter().chain(begun.try_iter()).collect();
+        all.sort_unstable();
+        assert_eq!(all, (0..100).collect::<Vec<_>>(), "each job once");
+        assert_eq!((jobs.pending(), work.crew.load(Ordering::Relaxed)), (0, 0));
+    }
+
+    #[test]
+    fn a_worker_in_the_middle_of_a_job_never_goes_to_the_common_work() {
+        let (jobs, work, came, _open) = hungry();
+        work.waits.store(false, Ordering::Relaxed);
+        let wait = std::time::Duration::from_secs(60);
+        let (end, held) = crossbeam_channel::bounded::<()>(0);
+        let (began, begun) = crossbeam_channel::unbounded();
+        for _ in 0..5 {
+            let (began, held) = (began.clone(), held.clone());
+            jobs.run(move || {
+                began.send(()).unwrap();
+                let _ = held.recv();
+            });
+        }
+        (0..5).for_each(|_| begun.recv_timeout(wait).unwrap());
+        // the sixth waits for a part of its own job, and runs others meanwhile
+        let (told, heard) = crossbeam_channel::unbounded();
+        let inside = jobs.clone();
+        jobs.run(move || {
+            work.waits.store(true, Ordering::Relaxed);
+            let tell = told.clone();
+            inside.run(move || tell.send((false, 0)).unwrap());
+            inside.call_workers(1, move |crew| told.send((crew.others_wait(), crew.share())).unwrap());
+            while rayon::yield_now() == Some(rayon::Yield::Executed) {}
+            work.waits.store(false, Ordering::Relaxed);
+        });
+        // that job at once, and a call that gives its place back
+        let mut both: Vec<(bool, usize)> = (0..2).map(|_| heard.recv_timeout(wait).unwrap()).collect();
+        both.sort_unstable();
+        assert_eq!(both, [(false, 0), (true, 0)]);
+        drop(end);
+        assert!(jobs.finish_for_exit(wait));
+        assert!(came.is_empty());
+    }
+
+    #[test]
+    fn calls_that_wait_are_not_jobs_that_wait() {
+        let (jobs, _results) = Jobs::with_parallelism(8);
+        let wait = std::time::Duration::from_secs(60);
+        let (end, held) = crossbeam_channel::bounded::<()>(0);
+        let hold = |n| {
+            let held = held.clone();
+            jobs.call_workers(n, move |_| {
+                let _ = held.recv();
+            });
+        };
+        hold(9);
+        // six hold the workers, or will: the three others are calls as well
+        assert_eq!((jobs.crew(6), jobs.idle()), (6, 0));
+        jobs.run(|| ());
+        while jobs.calls.load(Ordering::Relaxed) > 3 {
+            std::thread::yield_now();
+        }
+        assert_eq!(jobs.crew(6), 3, "that one waits");
+        drop(end);
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!(jobs.calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_common_work_that_panics_is_no_longer_counted() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(60);
+        let (began, begun) = crossbeam_channel::bounded(1);
+        jobs.call_workers(1, move |_| {
+            began.send(()).unwrap();
+            panic!("a bug of the workshop");
+        });
+        begun.recv_timeout(wait).expect("a worker has it");
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!((jobs.pending(), jobs.busy.load(Ordering::Acquire)), (0, 0));
+    }
+
+    /// A worker of the pool that is at something else until the sender goes.
+    fn holds_the_only_worker(jobs: &Jobs) -> Sender<()> {
+        let (release, blocked) = crossbeam_channel::bounded::<()>(0);
+        jobs.run(move || {
+            let _ = blocked.recv();
+        });
+        release
+    }
+
+    #[test]
+    fn nobody_is_called_after_the_quits_wait() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(60)));
+        // (a call would wait for that one)
+        let _busy = holds_the_only_worker(&jobs);
+        jobs.call_workers(1, |_| ());
+        assert_eq!(jobs.pending(), 0);
+    }
+
+    #[test]
+    fn a_worker_called_before_the_quit_does_not_begin_after_it() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        jobs.without_texture_worker();
+        let busy = holds_the_only_worker(&jobs);
+        let (told, heard) = crossbeam_channel::unbounded::<()>();
+        jobs.call_workers(1, move |_| told.send(()).unwrap());
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO), "the quit waits for both");
+        drop(busy);
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(60)));
+        assert!(heard.recv().is_err(), "it began");
+    }
+
+    #[test]
+    fn only_one_decode_can_leave_the_shared_pool_and_quit_counts_it() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(30);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        jobs.run(move || {
+            let _ = blocked.recv();
+        });
+        let (started, ready) = crossbeam_channel::bounded(1);
+        let (finish, held) = crossbeam_channel::bounded(1);
+        jobs.spawn_texture_or(
+            move || {
+                started.send(()).unwrap();
+                let _ = held.recv();
+                JobResult::Done
+            },
+            || unreachable!(),
+        );
+        ready.recv_timeout(wait).expect("texture worker occupied");
+        let id = Uuid::from_u128(7);
+        jobs.clone()
+            .spawn_texture_or(move || JobResult::TextureFailed { id, rejection: None }, || unreachable!());
+        assert_eq!(jobs.pending(), 2);
+        release.send(()).unwrap();
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
+        assert_eq!(jobs.pending(), 1);
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO));
+        finish.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        assert_eq!(jobs.pending(), 0);
+    }
+
+    #[test]
+    fn one_decode_worker_can_make_progress_while_a_kept_save_waits() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        assert_eq!(jobs.workers(), 1);
+        let wait = std::time::Duration::from_secs(10);
+        let (started, ready) = crossbeam_channel::bounded(1);
+        let (resume, paused) = crossbeam_channel::bounded(1);
+        jobs.kept().spawn_many(vec![()], move |()| {
+            started.send(()).unwrap();
+            let _ = paused.recv();
+            JobResult::Done
+        });
+        ready.recv_timeout(wait).unwrap();
+        let id = Uuid::from_u128(42);
+        jobs.spawn(move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
+        resume.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+    }
+
     /// A job that panics leaves the viewer running: its result is its
     /// failure (or `Done`), `in_flight` is given back, and the pool goes on
     /// with the next jobs.
@@ -1714,8 +3579,8 @@ mod tests {
         let (jobs, results) = Jobs::new();
         let id = Uuid::from_u128(7);
         let wait = std::time::Duration::from_secs(30);
-        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id });
-        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got }) if got == id));
+        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
         jobs.spawn(|| panic!("decoder bug"));
         assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
         // in a batch: the item that panics comes back as `Done`, the others
@@ -1726,6 +3591,7 @@ mod tests {
             }
             JobResult::TextureFailed {
                 id: Uuid::from_u128(i.into()),
+                rejection: None,
             }
         });
         let (mut done, mut others) = (0, 0);
@@ -1807,12 +3673,13 @@ mod tests {
             JobResult::Texture {
                 id: Uuid::from_u128(9),
                 discard: 0,
+                from: usize::MAX,
                 mips: vec![],
                 staged: None,
                 alpha: AlphaKind::Opaque,
                 alpha_channel: false,
                 pick_mask: None,
-                sculpt: Some(sculpt),
+                sculpt: Some((sculpt, true)),
             }
         });
         started.recv_timeout(wait).expect("job started");
@@ -2031,8 +3898,7 @@ mod tests {
         jobs.hold_past_quit(hold, held);
         // counted on this thread, before any job runs
         assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
-        // (the workers run below normal priority; a loaded runner can keep
-        // one waiting for seconds)
+        // (a loaded runner can keep one of the workers waiting for seconds)
         let wait = std::time::Duration::from_secs(30);
         // One job per worker, meeting at a barrier: they all get past it
         // only if every worker is free at the same time.

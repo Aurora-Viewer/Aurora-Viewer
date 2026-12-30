@@ -7,9 +7,9 @@
 # that the tests of check.ps1 cannot see (what a test already enforces is left
 # to the test), plus the workflow security checks a public repository needs.
 #
-# The main ruleset requires every review thread to be resolved: the author's
-# agent answers each finding in its thread (scripts/review-threads.ps1) and
-# talks with CodeRabbit until it resolves the thread itself.
+# Advisory: nothing waits on its review or its threads before a merge. The
+# author's agent answers each finding in its thread (scripts/review-threads.ps1)
+# before its own review, and never resolves the thread itself.
 
 language: en-US
 tone_instructions: >-
@@ -24,8 +24,11 @@ chat:
   # It answers in its threads without being mentioned: the agents' replies
   # are a conversation with it.
   auto_reply: true
-  # Outside contributors cannot drive it from comments (commands, learnings).
-  allow_non_org_members: false
+  # Outside contributors talk to it on their own PRs too: they answer its
+  # findings and run its commands. What they teach it is read by the
+  # reviewer (AGENTS.md section 11); a PR cannot loosen its own review,
+  # since a fork's PR is reviewed with the configuration of main.
+  allow_non_org_members: true
 
 reviews:
   profile: chill
@@ -213,13 +216,6 @@ reviews:
         expanded inside `run:` without going through an environment
         variable, and permissions wider than the job needs.
 
-    - path: "TASKS.md"
-      instructions: |
-        Only check that the lines this PR adds or changes use the markers
-        (✅ done, 🟡 done but not verified on the grid, 🔧 in progress, ⬜ to
-        do), name their issue or say "no issue", and do not rewrite other
-        tasks' lines. A line may name its PR only once the PR exists.
-
   pre_merge_checks:
     title:
       mode: warning
@@ -284,6 +280,10 @@ reviews:
 knowledge_base:
   learnings:
     scope: local
+    # A learning taught in chat (by anyone, outside contributors included)
+    # waits a week in the Learnings dashboard's Pending approvals, where a
+    # CodeRabbit admin approves or rejects it; unrejected, it applies then.
+    approval_delay: 7
   code_guidelines:
     enabled: true
     filePatterns:

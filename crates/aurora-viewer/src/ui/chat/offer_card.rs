@@ -3,6 +3,7 @@
 //   newview/fschathistory.cpp, newview/llimprocessing.cpp
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @shownames offer giver)
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -259,6 +260,7 @@ mod tests {
                     compact_notices: false,
                     usernames: true,
                     menu: None,
+                    plain: None,
                     bubbles: Some(false),
                     previews: None,
                     moderators: None,
@@ -351,7 +353,9 @@ mod tests {
                 aurora_i18n::tr!("ui-chat-offer-rejected")
             };
             assert!(texts.iter().any(|t| t.source.contains(answer)), "{bubbles}");
-            assert!(!texts.iter().any(|t| t.source == label), "{bubbles}");
+            // (German has one word for "Keep" and "Kept")
+            let named = texts.iter().filter(|t| t.source == label).count();
+            assert_eq!(named, usize::from(answer == label), "{bubbles}");
         }
     }
 

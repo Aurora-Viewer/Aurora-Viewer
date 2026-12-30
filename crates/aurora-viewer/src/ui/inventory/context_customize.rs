@@ -175,6 +175,8 @@ pub(crate) struct State {
     submenus: Vec<egui::LayerId>,
     /// Offline capture fixture: the first pointer frame of a held drag.
     demo_drag: Option<u64>,
+    /// Offline capture fixture: the entry whose sub-menu opens by itself.
+    pub(super) demo_open: Option<&'static str>,
     pub(crate) notecard: Option<super::context_notecards::Mode>,
     queries: std::collections::BTreeMap<String, String>,
     #[cfg(test)]
@@ -279,6 +281,22 @@ pub(crate) fn show(
     available: &[Entry],
     profile: &mut Profile,
     state: &mut State,
+) -> Option<usize> {
+    show_with(ui, p, item, scope, available, profile, state, &mut |_, _| {})
+}
+
+/// [`show`] with the content of the [`Kind::Panel`] entries: `panel` draws
+/// the one of this index in its open sub-menu.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_with(
+    ui: &mut Ui,
+    p: &Palette,
+    item: Uuid,
+    scope: &str,
+    available: &[Entry],
+    profile: &mut Profile,
+    state: &mut State,
+    panel: &mut dyn FnMut(&mut Ui, usize),
 ) -> Option<usize> {
     state.viewport = ui.ctx().viewport_id();
     if lost_window_focus(ui.ctx(), state.viewport) {
@@ -396,6 +414,7 @@ pub(crate) fn show(
         resolved: &resolved,
         profile,
         state,
+        panel,
         chosen: None,
         context_handled: fresh || !handle_right || right_dismissed,
         query: String::new(),
@@ -403,7 +422,7 @@ pub(crate) fn show(
     ui.set_min_width(WIDTH);
     let height = (ui.ctx().content_rect().height() - 32.0).max(100.0);
     ui.set_max_height(height);
-    let body = egui::ScrollArea::vertical()
+    let body = crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(height)
         .show(ui, |ui| view.zone(ui, TEXT, 0));
     view.state.regions.push(ui.min_rect().expand(4.0));
@@ -467,6 +486,7 @@ struct View<'a> {
     resolved: &'a Resolved,
     profile: &'a mut Profile,
     state: &'a mut State,
+    panel: &'a mut dyn FnMut(&mut Ui, usize),
     chosen: Option<usize>,
     context_handled: bool,
     query: String,
@@ -646,6 +666,7 @@ impl View<'_> {
                     } else {
                         let down = match entry.kind {
                             Kind::Group { direction, .. } => Some(direction == Direction::Vertical),
+                            Kind::Panel(_) => Some(false),
                             _ => None,
                         };
                         // the entry's shortcut, from the inventory's one table
@@ -787,6 +808,26 @@ impl View<'_> {
                     self.row_drop(ui, response, entry, zone, None);
                 }
             }
+            Kind::Panel(index) => {
+                // Arranging the menu moves the entry; only a locked menu opens it.
+                if self.profile.locked && entry.enabled && !hidden_zone(self.resolved, zone) {
+                    if self.state.demo_open == Some(entry.id.as_str()) {
+                        let id = egui::containers::menu::SubMenu::id_from_widget_id(response.id);
+                        egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+                    }
+                    // It holds a switch and disabled controls: a click inside
+                    // leaves it open, a choice closes the whole menu.
+                    menu::editable_submenu(ui, self.p, response, false, icon, true, |ui| {
+                        self.state.submenus.push(ui.layer_id());
+                        menu::distinct_surface(ui);
+                        (self.panel)(ui, index);
+                        self.state.regions.push(ui.min_rect().expand(4.0));
+                    });
+                }
+                if !icon {
+                    self.row_drop(ui, response, entry, zone, None);
+                }
+            }
             Kind::Group { direction, open } => {
                 let query = self.query.clone();
                 if !query.is_empty() && label_matches(&entry.label, &query) {
@@ -811,7 +852,7 @@ impl View<'_> {
                                 self.state.submenus.push(ui.layer_id());
                                 menu::distinct_surface(ui);
                                 ui.set_min_width(WIDTH);
-                                egui::ScrollArea::vertical()
+                                crate::ui::scroll_area::ScrollArea::vertical()
                                     .max_height((ui.ctx().content_rect().height() - 40.0).min(550.0))
                                     .show(ui, |ui| self.zone(ui, &child, depth + 1));
                                 self.state.regions.push(ui.min_rect().expand(4.0));
@@ -923,7 +964,7 @@ impl View<'_> {
             }
             let height = (ui.ctx().content_rect().height() - 220.0).max(80.0);
             let hidden = widgets::surface(ui, self.p, |ui| {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(HIDDEN)
                     .max_height(height)
                     .show(ui, |ui| self.zone(ui, HIDDEN, 0))

@@ -3,6 +3,7 @@
 //   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
 //     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, group pinning)
 //   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -73,10 +74,22 @@ fn buttons(st: &mut GroupProfileUi, world: &World) -> Vec<String> {
     frames(st, world, false).2
 }
 
-fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
+/// `texts` in a window of this size, for a test whose words are too long
+/// for the default one in some languages.
+fn texts_sized(st: &mut GroupProfileUi, world: &World, classic: bool, size: egui::Vec2) -> (Vec<String>, Vec<GroupAction>) {
     let ctx = egui::Context::default();
+    widgets::place_floater(&ctx, &win(st).win_id, Pos2::new(20.0, 20.0), size);
+    let (texts, actions, _) = frames_in(&ctx, st, world, classic);
+    (texts, actions)
+}
+
+fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
+    frames_in(&egui::Context::default(), st, world, classic)
+}
+
+fn frames_in(ctx: &egui::Context, st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
     ctx.enable_accesskit();
-    crate::theme::Theme::default().apply(&ctx, 1.0);
+    crate::theme::Theme::default().apply(ctx, 1.0);
     let p = crate::theme::Theme::default().palette();
     let images = HashMap::new();
     let pics = HashMap::new();
@@ -140,7 +153,7 @@ fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>
 /// A text of the window, or a card title (in capitals).
 fn has(texts: &[String], key: &'static str) -> bool {
     let want = aurora_i18n::text(key);
-    texts.iter().any(|t| *t == want || *t == want.to_uppercase())
+    texts.iter().any(|t| *t == want || *t == aurora_i18n::upper(want))
 }
 
 /// The window opened last.
@@ -160,7 +173,8 @@ const MEMBER: u64 = powers::NOTICES_RECEIVE | powers::SESSION_JOIN;
 fn a_member_gets_chat_leave_and_their_settings() {
     let mut world = world(true, MEMBER);
     let mut st = opened(&mut world);
-    let (texts, actions) = texts(&mut st, &world, false);
+    // wide enough for the header's buttons with their names
+    let (texts, actions) = texts_sized(&mut st, &world, false, egui::Vec2::new(1340.0, 1200.0));
     assert!(texts.iter().any(|t| t == "Aurora Builders"));
     for key in [
         "common-chat",
@@ -263,6 +277,41 @@ fn the_classic_window_keeps_the_general_pane_and_adds_the_members() {
     assert!(!has(&texts, "ui-group-profile-me"), "the cards are the Aurora look's");
 }
 
+/// LLPanelGroupGeneral's "My Group Settings" in the classic window: a
+/// member's four settings in Firestorm's order, none for a guest; the title
+/// worn is no longer repeated read only above them.
+#[test]
+fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
+    let mut world = world(true, MEMBER);
+    world.search.groups.get_mut(&DEMO_GROUP1).unwrap().member_title = "Group builder".into();
+    let mut st = opened(&mut world);
+    let (texts, _) = texts(&mut st, &world, true);
+    let at = |key: &'static str| {
+        let want = aurora_i18n::text(key);
+        texts
+            .iter()
+            .position(|t| *t == want || *t == aurora_i18n::upper(want))
+            .unwrap_or_else(|| panic!("{key} in {texts:?}"))
+    };
+    let order = [
+        "ui-group-profile-my-settings",
+        "ui-group-profile-show-in-profile",
+        "people-groups-receive-notices",
+        "ui-group-profile-receive-chat",
+        "ui-group-profile-title-shown",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{order:?} in {texts:?}");
+    assert!(!has(&texts, "ui-group-profile-active"), "Firestorm's General has no active switch");
+    assert!(!has(&texts, "search-group-my-title"));
+
+    let mut guest = self::world(false, 0);
+    let mut st = opened(&mut guest);
+    let (texts, _) = self::texts(&mut st, &guest, true);
+    assert!(!has(&texts, "ui-group-profile-my-settings"));
+    assert!(!has(&texts, "ui-group-profile-show-in-profile"));
+}
+
 #[test]
 fn classic_general_flows_past_its_old_height_without_clipping_fields() {
     let mut world = world(true, MEMBER);
@@ -328,11 +377,14 @@ fn classic_general_flows_past_its_old_height_without_clipping_fields() {
                     .unwrap_or_else(|| panic!("missing {label} at {width}/{scale}"))
             };
             assert!(!rect(aurora_i18n::tr!("search-group-founder")).intersects(rect("Orion Resident")));
-            assert!(!rect(aurora_i18n::tr!("search-group-my-title")).intersects(rect("Group builder")));
             let fee = rect(aurora_i18n::tr!("search-group-fee"));
             let refresh = rect(aurora_i18n::tr!("search-refresh"));
+            // "My Group Settings" between General's buttons and the sections
+            let listed = rect(aurora_i18n::tr!("ui-group-profile-show-in-profile"));
+            let title = rect(aurora_i18n::tr!("ui-group-profile-title-shown"));
             let members = rect(aurora_i18n::tr!("ui-group-profile-members-and-roles"));
-            assert!(fee.bottom() < refresh.top() && refresh.bottom() < members.top());
+            assert!(fee.bottom() < refresh.top() && refresh.bottom() < listed.top());
+            assert!(listed.bottom() < title.top() && title.bottom() < members.top());
         }
     }
 }
@@ -424,16 +476,18 @@ fn the_classic_window_manages_members_and_administers_with_the_abilities() {
     // #3522: the classic window had no way to edit roles or settings; eject
     // and assign manage the members but are no administration abilities
     let manager = MEMBER | powers::MEMBER_EJECT | powers::ROLE_ASSIGN_MEMBER;
+    // tall enough for every section: one under the fold is not painted
+    let tall = egui::Vec2::new(430.0, 1200.0);
     for (abilities, manages, administers) in [(MEMBER, false, false), (manager, true, false), (u64::MAX, true, true)] {
         let mut world = world(true, abilities);
         // the sections folded: Administration with its abilities
         let mut st = opened(&mut world);
-        let (shown, _) = texts(&mut st, &world, true);
+        let (shown, _) = texts_sized(&mut st, &world, true, tall);
         assert_eq!(has(&shown, "ui-group-admin-tab"), administers, "{abilities:x}: {shown:?}");
         // the members opened: managed with the abilities
         let mut st = opened(&mut world);
         st.show_member(crate::demo::DEMO_LOUP);
-        let (shown, _) = texts(&mut st, &world, true);
+        let (shown, _) = texts_sized(&mut st, &world, true, tall);
         assert_eq!(has(&shown, "ui-group-admin-eject"), manages, "{abilities:x}: {shown:?}");
         // the Legacy panel's columns in the narrow window
         assert!(!manages || !has(&shown, "ui-group-profile-col-title"), "{shown:?}");
@@ -442,7 +496,7 @@ fn the_classic_window_manages_members_and_administers_with_the_abilities() {
         }
         let mut st = opened(&mut world);
         st.show_admin(false);
-        let (shown, _) = texts(&mut st, &world, true);
+        let (shown, _) = texts_sized(&mut st, &world, true, tall);
         {
             for key in [
                 "ui-group-admin-roles",
@@ -1348,6 +1402,7 @@ fn post_links_ability_follows_the_region() {
         export_supported: false,
         group_chat_post_links: enabled,
         game_control: false,
+        max_agent_attachments: None,
     };
     world.apply(features(true));
     assert!(view::View::of(&world, DEMO_GROUP1).post_links);
@@ -1393,6 +1448,91 @@ fn a_notice_draft_and_an_identity_edit_stay_with_their_group() {
     assert!(window_of(&mut st, DEMO_GROUP2).admin.identity.is_none());
     let draft = window_of(&mut st, DEMO_GROUP1).notices.compose.as_ref().map(|d| d.subject.clone());
     assert_eq!(draft.as_deref(), Some("Tonight"));
+}
+
+/// Another officer's change, met while the identity page is open: it shows,
+/// and Save does not undo it; what the user edited stays.
+#[test]
+fn an_open_identity_page_follows_another_officers_change() {
+    use aurora_net::groups::GroupInfo;
+    let was = GroupInfo {
+        charter: "Welcome".into(),
+        membership_fee: 10,
+        open_enrollment: true,
+        ..Default::default()
+    };
+    let now = GroupInfo {
+        charter: "Welcome back".into(),
+        membership_fee: 0,
+        ..was.clone()
+    };
+    // nothing edited: nothing to save
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.follow(&now);
+    assert!(draft.info == now);
+    // the fee and the enrollment edited: only the charter follows
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.info.membership_fee = 25;
+    draft.info.open_enrollment = false;
+    draft.follow(&now);
+    let shown = |draft: &administration::IdentityDraft| {
+        let info = &draft.info;
+        (info.charter.clone(), info.membership_fee, info.open_enrollment)
+    };
+    assert_eq!(shown(&draft), ("Welcome back".into(), 25, false));
+    // and stays through the next frames
+    draft.follow(&now);
+    assert_eq!(shown(&draft), ("Welcome back".into(), 25, false));
+    // the other officer chooses the same fee, then another one: still ours
+    for (membership_fee, charter) in [(25, "Hello"), (10, "Hello again")] {
+        draft.follow(&GroupInfo {
+            membership_fee,
+            charter: charter.into(),
+            ..now.clone()
+        });
+        assert_eq!(shown(&draft), (charter.into(), 25, false));
+    }
+}
+
+/// Cancel stays there for a field kept from following the saved identity,
+/// also while both are the same; the insignia picker's Cancel puts back what
+/// the user had chosen before it, else the saved insignia of now.
+#[test]
+fn an_identity_edit_can_always_be_cancelled() {
+    use aurora_net::groups::GroupInfo;
+    let was = GroupInfo {
+        membership_fee: 10,
+        insignia: Uuid::from_u128(1),
+        ..Default::default()
+    };
+    let now = GroupInfo {
+        membership_fee: 25,
+        insignia: Uuid::from_u128(2),
+        ..was.clone()
+    };
+    let mut draft = administration::IdentityDraft::new(&was);
+    assert!(!draft.edited());
+    draft.info.membership_fee = 25;
+    draft.info.insignia = now.insignia;
+    draft.follow(&now);
+    assert!(draft.info == now && draft.edited());
+    // nothing chosen before the picker: the saved one, followed again
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.picking();
+    draft.info.insignia = Uuid::from_u128(3);
+    draft.follow(&now);
+    draft.picking_cancelled();
+    assert!(draft.info == now && !draft.edited());
+    draft.follow(&was);
+    assert!(draft.info == was);
+    // one chosen before it: that one, still the user's
+    draft.info.insignia = Uuid::from_u128(4);
+    draft.picking();
+    draft.info.insignia = Uuid::from_u128(5);
+    draft.follow(&now);
+    draft.picking_cancelled();
+    assert_eq!(draft.info.insignia, Uuid::from_u128(4));
+    assert!(draft.edited());
 }
 
 #[test]
