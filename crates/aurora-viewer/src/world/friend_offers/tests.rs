@@ -654,6 +654,54 @@ fn an_offer_declined_before_the_file_reads_does_not_come_back() {
     }
 }
 
+/// A restored offer declined before the server's copy arrives stays
+/// declined; a new offer of the same resident still shows.
+#[test]
+fn a_late_copy_of_a_declined_kept_offer_stays_declined() {
+    let mut w = world();
+    let sent = now() - 3600;
+    w.friend_offers.carried = vec![Kept {
+        received: sent,
+        ..kept(0x10, sent)
+    }];
+    w.record_notification_history();
+    let card = cards(&w)[0];
+    w.answer_teleport_invite(card, false);
+    offer(&mut w, 0x10);
+    offline_offer(&mut w, 0x10, sent);
+    assert_eq!(cards(&w).len(), 1);
+    assert!(w.kept_friend_offers().is_empty());
+    offer(&mut w, 0x20);
+    assert_eq!(cards(&w).len(), 2);
+}
+
+/// A copy without a transaction shown while the file could not be read is
+/// answered with the kept offer's transaction once it reads.
+#[test]
+fn a_copy_shown_before_the_file_reads_takes_the_kept_transaction() {
+    let mut w = world();
+    let sent = now() - 3600;
+    let path = w.root.join("account").join(file_name("agni"));
+    std::fs::create_dir_all(&path).expect("folder");
+    let loaded = load(&path);
+    w.carry_friend_offers(&path, loaded);
+    offline_offer(&mut w, 0, sent);
+    std::fs::remove_dir(&path).expect("remove");
+    save(
+        &path,
+        vec![Kept {
+            received: sent,
+            ..kept(0x10, sent)
+        }],
+    );
+    crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
+    assert!(w.friend_offers_file_read(&path));
+    assert_eq!(cards(&w).len(), 1);
+    let card = cards(&w)[0];
+    let out = w.answer_teleport_invite(card, true);
+    assert!(accepts(&out, 0x10), "{out:?}");
+}
+
 /// A damaged file that cannot be set aside is not taken for no file.
 #[test]
 fn a_damaged_file_that_cannot_be_set_aside_is_an_error() {

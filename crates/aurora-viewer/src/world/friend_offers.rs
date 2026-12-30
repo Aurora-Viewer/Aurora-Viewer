@@ -289,10 +289,42 @@ impl World {
         };
         // not the ones delivered again meanwhile: their card waits, or was
         // answered
+        for k in &kept {
+            self.complete_friend_card(k);
+        }
         let kept: Vec<Kept> = kept.into_iter().filter(|k| !self.friend_offer_has_card(k)).collect();
         self.friend_offers.carried.extend(kept);
         self.friend_offers.unread = None;
         true
+    }
+
+    /// A card still waiting that a copy without a transaction made while the
+    /// file could not be read takes what the kept offer `k` knows, so that it
+    /// is answered, and kept, as `k` would have been.
+    fn complete_friend_card(&mut self, k: &Kept) {
+        if k.tx.is_nil() {
+            return;
+        }
+        let latest = latest_copy(k.sent, k.received);
+        let card = self.teleport_invites.list.iter_mut().find(|v| {
+            v.from == k.from
+                && v.answer == Answer::Pending
+                && matches!(&v.kind, InviteKind::Friendship { tx, stamp, .. }
+                    if tx.is_nil() && made_at(stamp.sent, stamp.received) <= latest)
+        });
+        let Some(v) = card else {
+            return;
+        };
+        let entry = v.notification;
+        if let InviteKind::Friendship { tx, offline, stamp } = &mut v.kind {
+            (*tx, *offline) = (k.tx, k.received == 0);
+            (stamp.sent, stamp.received, stamp.carried) = (k.sent, k.received, true);
+        }
+        if let Some(n) = self.notifications.list.iter_mut().find(|n| n.id == entry)
+            && let Data::Friend { tx, offline, .. } = &mut n.data
+        {
+            (*tx, *offline) = (k.tx, k.received == 0);
+        }
     }
 
     /// The offer `k` already has its card in this session, answered or not:
@@ -568,12 +600,13 @@ impl World {
     }
 
     /// `im` offers friendship while the offer kept from the last session
-    /// still waits from the same resident: the same offer delivered again
-    /// (the server's offline copy, or its transaction), shown once. A new
+    /// has its card, waiting or answered, from the same resident: the same
+    /// offer delivered again (the server's offline copy, or its transaction),
+    /// shown once. A new
     /// offer made since, online or while we were offline, is another one,
     /// and shows.
     fn friend_offer_shown_already(&self, im: &InstantMessage) -> bool {
-        self.pending_friend_offers().any(|v| {
+        self.teleport_invites.list.iter().any(|v| {
             v.from == im.from_agent_id
                 && matches!(&v.kind, InviteKind::Friendship { tx, stamp, .. }
                     if stamp.carried && same_offer(*tx, stamp.sent, stamp.received, im))
