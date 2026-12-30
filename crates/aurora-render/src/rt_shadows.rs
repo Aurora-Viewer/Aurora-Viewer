@@ -7736,22 +7736,8 @@ fn sun_more_named(value: Option<&str>) -> Option<u32> {
     value?.trim().parse::<u32>().ok().map(|more| more.min(SUN_MORE_MOST))
 }
 
-const DENOISE_F32_ALIASES: &str = "alias h1 = f32;\nalias h2 = vec2<f32>;\nalias h3 = vec3<f32>;\nalias h4 = vec4<f32>;";
-const DENOISE_F16_ALIASES: &str = "alias h1 = f16;\nalias h2 = vec2<f16>;\nalias h3 = vec3<f16>;\nalias h4 = vec4<f16>;";
-
-/// Returns `rt_denoise.wgsl` with native `f16` intermediates when `f16` is
-/// true (`wgpu::Features::SHADER_F16`) and portable `f32` otherwise.
 fn denoise_source(f16: bool) -> std::borrow::Cow<'static, str> {
-    let raw = include_str!("shaders/rt_denoise.wgsl");
-    if !f16 {
-        return std::borrow::Cow::Borrowed(raw);
-    }
-    let normalized = raw.replace("\r\n", "\n");
-    debug_assert!(normalized.contains(DENOISE_F32_ALIASES), "rt_denoise.wgsl missing f16 alias block");
-    std::borrow::Cow::Owned(format!(
-        "enable f16;\n{}",
-        normalized.replacen(DENOISE_F32_ALIASES, DENOISE_F16_ALIASES, 1)
-    ))
+    crate::renderer::f16_shader_source(include_str!("shaders/rt_denoise.wgsl"), f16)
 }
 
 impl Denoise {
