@@ -22937,24 +22937,7 @@ impl App {
                 if let Some(after) = self.balance_gains.repaint_after(still, now) {
                     self.egui_ctx.request_repaint_after(after);
                 }
-                // the rate the frames are held to, for the frame rate's colour
-                // here, on the Performance card and in the Resource monitor.
-                // Vsync as the window presents, like the frame limiter:
-                // DLSS frame generation can present without it while the
-                // setting is on (`presents_in_vsync`), and with a headset on
-                // the mode is the desktop mirror's, unpaced where the
-                // surface offers it (`vr_mirror::Mirror`); the saved cap is
-                // no target while the headset paces the frames (`frame_cap`)
-                self.perf.fps_target = ui::bars::fps_target(
-                    self.settings.fps_cap && !renderer.vr_engaged(),
-                    self.settings.fps_limit,
-                    presents_in_vsync(renderer.present_mode(), renderer.vsync()),
-                    // a screen with no reported rate gives no vsync target
-                    self.screen_rate.reported_hz().unwrap_or(0.0),
-                    // Low Power Mode or the computer's heat, while it
-                    // lowers the rate (app/power_saving.rs)
-                    self.options_ui.power_limit.map(|held| held.fps),
-                );
+                self.perf.fps_target = self.fps_target(renderer);
                 let status = ui::bars::StatusInfo {
                     location_hidden: self.world.rlva.has("showloc"),
                     show_bug_report: if self.demo {
