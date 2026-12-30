@@ -217,6 +217,9 @@ struct ScriptInfo {
     /// The container the script lives in: its object's name, or its
     /// inventory folder's, for the editor breadcrumb's first step.
     container: String,
+    /// That inventory folder (nil for an object script): the folder
+    /// crumb opens it.
+    folder: Uuid,
     handle: u64,
     owner: Uuid,
     asset: Uuid,
@@ -916,6 +919,7 @@ impl App {
             Some(ScriptInfo {
                 name: it.name.clone(),
                 container: inv.folders.get(&it.parent).map_or_else(String::new, |f| f.info.name.clone()),
+                folder: it.parent,
                 handle: self.world.main_region.unwrap_or_default(),
                 owner: it.owner,
                 asset: it.asset_id,
@@ -946,6 +950,7 @@ impl App {
             Some(ScriptInfo {
                 name: it.name.clone(),
                 container: self.build.props.get(&target.object).map_or_else(String::new, |p| p.name.clone()),
+                folder: Uuid::nil(),
                 handle: object.key.region,
                 owner: it.owner_id,
                 asset: it.asset_id,
@@ -985,12 +990,14 @@ impl App {
         }
         let Some(info) = self.script_info(target) else { return };
         let container = info.container.clone();
+        let folder = info.folder;
         let request = self
             .script_editors
             .open(target, info.name, info.can_read, info.can_edit, info.flags);
         if let Some(editor) = self.script_editors.documents.iter_mut().find(|e| e.target == target) {
             editor.inventory_owner = owner;
             editor.container = container;
+            editor.container_folder = folder;
         }
         if let Some(request) = request {
             // an SLua script, or one that may become one: its keywords are
@@ -1038,8 +1045,10 @@ impl App {
                 if let Some(info) = info {
                     e.name = info.name;
                     // The breadcrumb's container follows a rename of
-                    // the object or folder while the script is open.
+                    // the object or folder while the script is open,
+                    // and a move to another folder with it.
                     e.container = info.container;
+                    e.container_folder = info.folder;
                 }
             }
         }
@@ -1071,6 +1080,14 @@ impl App {
                     self.build.tab = 4;
                     self.build.request_contents(&self.world, idx, true);
                     self.flush_build();
+                }
+            }
+            Action::OpenFolder(folder) => {
+                // The breadcrumb folder crumb's click: show the
+                // folder in the inventory, selected and expanded.
+                if self.world.inventory.folders.contains_key(&folder) {
+                    self.inventory_ui.show_folder(&self.world.inventory, folder);
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                 }
             }
             Action::Rename { target, name } => {

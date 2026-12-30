@@ -1808,7 +1808,9 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let crumbs_len = crumbs.len();
     for (at, (crumb, width, text, color, line, hover)) in crumbs.into_iter().enumerate() {
         let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(width, PATH_ROW_H));
-        let clickable = line.is_some() || matches!(crumb, Crumb::Chip) || (matches!(crumb, Crumb::Container) && !e.target.object.is_nil());
+        let clickable = line.is_some()
+            || matches!(crumb, Crumb::Chip)
+            || (matches!(crumb, Crumb::Container) && (!e.target.object.is_nil() || !e.container_folder.is_nil()));
         let resp = ui.interact(
             rect,
             id.with(("path_step", at, line.unwrap_or(usize::MAX))),
@@ -1893,7 +1895,10 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                 }
             }
             Crumb::Container => {
-                if resp.clicked() && !e.target.object.is_nil() {
+                // An object script's crumb selects the object; an
+                // inventory script's opens its folder (the editors'
+                // frame loop picks by `container_folder`).
+                if resp.clicked() {
                     e.tools.container_pick = true;
                 }
             }
@@ -7283,25 +7288,30 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_container_crumb_marks_the_object_for_selection() {
+    fn clicking_the_container_crumb_marks_the_object_or_its_folder() {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
         let p = theme.palette();
         let _icons = crate::ui::icons::Icons::load(&ctx, None);
         let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n";
-        for object in [uuid::Uuid::from_u128(9), uuid::Uuid::nil()] {
+        // (object, inventory folder, pick expected): an object
+        // script's crumb selects the object, an inventory script's
+        // opens its folder, and neither is clickable without either.
+        let cases = [
+            (uuid::Uuid::from_u128(9), uuid::Uuid::nil(), true),
+            (uuid::Uuid::nil(), uuid::Uuid::from_u128(10), true),
+            (uuid::Uuid::nil(), uuid::Uuid::nil(), false),
+        ];
+        for (at, (object, folder, want_pick)) in cases.into_iter().enumerate() {
             let mut e = path_editor("Door script", source, aurora_net::scripts::CompileTarget::Mono);
             e.target.object = object;
             e.container = "Front Door".into();
+            e.container_folder = folder;
             let mut settings = ScriptSettings::default();
             let mut prefs = Panels::default();
             let mut console = ConsolePanelState::default();
-            let id = Id::unique(if object.is_nil() {
-                "path_container_inv"
-            } else {
-                "path_container_obj"
-            });
+            let id = Id::unique(format!("path_container_{at}"));
             let size = Vec2::new(800.0, 600.0);
             let (mut warmup, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
             warmup.textures_delta.clear();
@@ -7318,9 +7328,8 @@ mod tests {
             let (container_pos, _) = path_text(&output.shapes, "Front Door", row).expect("the container shows");
             click_step(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, container_pos, &mut console);
             assert_eq!(
-                e.tools.container_pick,
-                !object.is_nil(),
-                "the container crumb marks its object only for an object script"
+                e.tools.container_pick, want_pick,
+                "the container crumb picks its object or folder, and nothing without either"
             );
         }
     }

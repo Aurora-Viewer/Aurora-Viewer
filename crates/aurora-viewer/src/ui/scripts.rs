@@ -88,6 +88,9 @@ pub enum Action {
     /// Select this object in the world and open it in the Edit tool
     /// (the breadcrumb container crumb's click).
     SelectObject(Uuid),
+    /// Open this inventory folder in the inventory, selected and
+    /// expanded (the breadcrumb folder crumb's click).
+    OpenFolder(Uuid),
     Reset(ScriptTarget),
     QueryRunning(ScriptTarget),
 }
@@ -123,6 +126,10 @@ pub struct Editor {
     /// inventory folder's), set when it opens there; empty when
     /// unknown, and the breadcrumb then starts at the script itself.
     pub(crate) container: String,
+    /// The inventory folder `container` names (nil for an object
+    /// script, whose container crumb selects the object instead):
+    /// clicking the folder crumb opens this folder in the inventory.
+    pub(crate) container_folder: Uuid,
     pub source: String,
     highlighter: syntax::Highlighter,
     colors: colors::State,
@@ -2265,6 +2272,7 @@ impl Editors {
             inventory_owner: None,
             name,
             container: String::new(),
+            container_folder: Uuid::nil(),
             source: String::new(),
             highlighter: syntax::Highlighter::default(),
             colors: colors::State::new(format!("script_color_picker_{}_{}", target.object, target.item)),
@@ -3013,8 +3021,12 @@ impl Editors {
                     Some(view::TabPick::SplitRight(picked)) => self.load_into_right_pane(wi, picked),
                     None => {}
                 }
-                if std::mem::take(&mut self.documents[index].tools.container_pick) && !target.object.is_nil() {
-                    actions.push(Action::SelectObject(target.object));
+                if std::mem::take(&mut self.documents[index].tools.container_pick) {
+                    if !target.object.is_nil() {
+                        actions.push(Action::SelectObject(target.object));
+                    } else if !self.documents[index].container_folder.is_nil() {
+                        actions.push(Action::OpenFolder(self.documents[index].container_folder));
+                    }
                 }
                 self.apply_console_pick(ctx, console_pick);
                 if !open {
@@ -3200,8 +3212,12 @@ impl Editors {
                         console_pick = console;
                     });
                 }
-                if std::mem::take(&mut self.documents[index].tools.container_pick) && !target.object.is_nil() {
-                    actions.push(Action::SelectObject(target.object));
+                if std::mem::take(&mut self.documents[index].tools.container_pick) {
+                    if !target.object.is_nil() {
+                        actions.push(Action::SelectObject(target.object));
+                    } else if !self.documents[index].container_folder.is_nil() {
+                        actions.push(Action::OpenFolder(self.documents[index].container_folder));
+                    }
                 }
                 self.apply_console_pick(ctx, console_pick);
                 if let Some(name) = super::widgets::take_title_rename(ctx, &key) {
