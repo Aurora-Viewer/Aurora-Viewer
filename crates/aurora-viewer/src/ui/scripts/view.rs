@@ -46,6 +46,12 @@ pub(super) struct EditorTiming {
     lex: std::time::Duration,
     job: std::time::Duration,
     fonts: std::time::Duration,
+    /// Job-building sub-phases.
+    custom: std::time::Duration,
+    pills: std::time::Duration,
+    folding: std::time::Duration,
+    tabstops: std::time::Duration,
+    bracket: std::time::Duration,
     layout_calls: u32,
     frames: u32,
     edits: u32,
@@ -4445,6 +4451,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     e.tools.timing.lex += t0.elapsed();
                                                 }
                                                 let job_t0 = editor_timing_on().then(std::time::Instant::now);
+                                                let custom_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 e.tools.index.poll(&mut e.tools.doc_cache, &mut e.tools.doc_gen, &mut e.tools.hover_decl);
                                                 let mut job = e.highlighter.custom_tokens(
                                                     source_text,
@@ -4457,8 +4464,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     lua,
                                                     &shared,
                                                 );
+                                                if let Some(t0) = custom_t0 {
+                                                    e.tools.timing.custom += t0.elapsed();
+                                                }
                                                 // panel_script_ed.xml enables wrapping; only the visual rows change.
                                                 job.wrap.max_width = if settings.word_wrap { wrap } else { f32::INFINITY };
+                                                let pills_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 if settings.param_pills && e.loaded && !e.tools.processed {
                                                     let small = super::arg_pills::pill_font(&font);
                                                     let marks: Vec<(usize, f32)> = {
@@ -4507,9 +4518,21 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     };
                                                     super::arg_pills::reserve_room(&mut job, &marks);
                                                 }
+                                                if let Some(t0) = pills_t0 {
+                                                    e.tools.timing.pills += t0.elapsed();
+                                                }
+                                                let folding_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 e.folding.sync(source_text, if lua { None } else { Some(&shared) });
                                                 e.folding.layout(&mut job);
+                                                if let Some(t0) = folding_t0 {
+                                                    e.tools.timing.folding += t0.elapsed();
+                                                }
+                                                let tabstops_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 split_tab_stops(&mut job, source_text, settings.tab_width(), &mut e.tools.tab_stops);
+                                                if let Some(t0) = tabstops_t0 {
+                                                    e.tools.timing.tabstops += t0.elapsed();
+                                                }
+                                                let bracket_t0 = editor_timing_on().then(std::time::Instant::now);
                                                 let bracket = if aids_on && settings.highlight_bracket {
                                                     let caret = editing::cursor(ui.ctx(), id).primary.index.0;
                                                     let (tokens, fresh) = document_bg_cached(
@@ -4534,6 +4557,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 } else {
                                                     None
                                                 };
+                                                if let Some(t0) = bracket_t0 {
+                                                    e.tools.timing.bracket += t0.elapsed();
+                                                }
                                                 if let Some(t0) = job_t0 {
                                                     e.tools.timing.job += t0.elapsed();
                                                 }
@@ -5040,7 +5066,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 let t = std::mem::take(&mut e.tools.timing);
                                                 let per = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / f64::from(t.frames);
                                                 log::info!(
-                                                    "editor timing at frame {}: {} frames, {} layouts, {} edits: layout {:.3} ms, post-edit {:.3} ms, paint {:.3} ms per frame (lex {:.3} ms, job {:.3} ms, fonts {:.3} ms)",
+                                                    "editor timing at frame {}: {} frames, {} layouts, {} edits: layout {:.3} ms, post-edit {:.3} ms, paint {:.3} ms per frame (lex {:.3} ms, job {:.3} ms, fonts {:.3} ms; custom {:.3}, pills {:.3}, folding {:.3}, tabstops {:.3}, bracket {:.3})",
                                                     ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
                                                     t.frames,
                                                     t.layout_calls,
@@ -5050,7 +5076,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     per(t.paint),
                                                     per(t.lex),
                                                     per(t.job),
-                                                    per(t.fonts)
+                                                    per(t.fonts),
+                                                    per(t.custom),
+                                                    per(t.pills),
+                                                    per(t.folding),
+                                                    per(t.tabstops),
+                                                    per(t.bracket)
                                                 );
                                             }
                                         }
