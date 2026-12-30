@@ -117,9 +117,11 @@ pub fn start() {
     });
 }
 
-/// The provider for the viewer's context, once the system lookup is ready.
-/// Adds it only once; the addition makes egui reload its fonts, which clears
-/// the squares cached before it was there.
+/// Adds the provider to the viewer's context once the system lookup is ready;
+/// false while it is not. The caller stops at the first true and keeps that
+/// itself: a mark in egui's memory went with it when a layout was restored or
+/// reset, and each time added one more provider. The addition makes egui
+/// reload its fonts, which clears the squares cached before it was there.
 pub fn install(ctx: &egui::Context) -> bool {
     let Some(backend) = BACKEND.get() else {
         return false;
@@ -127,12 +129,7 @@ pub fn install(ctx: &egui::Context) -> bool {
     if !backend.enabled || backend.inner.is_none() {
         return true;
     }
-    let id = egui::Id::unique("aurora-system-font-provider");
-    if ctx.data(|data| data.get_temp::<bool>(id).unwrap_or(false)) {
-        return true;
-    }
     ctx.add_font_provider(Arc::new(SystemFontProvider));
-    ctx.data_mut(|data| data.insert_temp(id, true));
     log::info!("system fallback on demand: provider installed");
     true
 }
@@ -370,7 +367,8 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::ptr;
 
@@ -517,8 +515,9 @@ mod platform {
                 let path = if has_file {
                     // SAFETY: `file` is not null, ends with a zero, and is copied
                     // before `matched`, which owns it, is destroyed.
-                    let text = unsafe { CStr::from_ptr(file as *const c_char) }.to_str().ok()?;
-                    Some(PathBuf::from(text))
+                    let name = unsafe { CStr::from_ptr(file as *const c_char) };
+                    // the bytes as they are: a file name on Linux need not be UTF-8
+                    Some(PathBuf::from(OsStr::from_bytes(name.to_bytes())))
                 } else {
                     None
                 };
