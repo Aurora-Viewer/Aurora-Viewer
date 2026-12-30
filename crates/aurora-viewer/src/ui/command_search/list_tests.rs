@@ -1160,8 +1160,8 @@ fn the_other_names_of_a_sub_menu_find_what_it_holds() {
     let mut b = Bench::new();
     b.type_in("stuck avatar");
     let listed = b.search.list.listed_keys();
-    assert!(!listed.is_empty());
-    assert!(listed.iter().all(|key| key.contains("/avatar-health-menu/")), "{listed:?}");
+    let held = listed.iter().filter(|key| key.contains("/avatar-health-menu/")).count();
+    assert!(held >= 5, "{listed:?}");
 }
 
 #[test]

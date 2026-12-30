@@ -35,8 +35,10 @@ pub(crate) enum Tier {
     Letters,
 }
 
-/// How well an entry fits: its tier, then (letters only) how scattered the
-/// letters are. Smaller is better.
+/// How well an entry fits: its tier, then how scattered the letters are
+/// (`Tier::Letters`), or whether its own name lacks the words
+/// (`Tier::OtherEquals`: "people" is Nearby people before Contacts). Smaller
+/// is better.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) struct Fit {
     pub tier: Tier,
@@ -173,7 +175,11 @@ impl Query {
             matched: WORK.get().matched + 1,
             ..WORK.get()
         });
-        self.tier(text).map(|tier| Fit { tier, scattered: 0 })
+        let own = || self.words.iter().all(|w| starts_word(&text.name, w));
+        self.tier(text).map(|tier| Fit {
+            tier,
+            scattered: u16::from(tier == Tier::OtherEquals && !own()),
+        })
     }
 
     /// The best way `text` is found: the order of [`Tier`] alone says which
@@ -442,6 +448,18 @@ mod tests {
         assert_eq!(found_as("gam"), Some("gamepad"));
         assert_eq!(found_as("controller"), None);
         assert_eq!(found_as(""), None);
+    }
+
+    /// Two entries have the word as another name: the one that has it in its
+    /// own name too is the closer one.
+    #[test]
+    fn a_word_of_the_name_and_another_name_is_the_best_other_name() {
+        let named = |name: &str| Text::new(name, "", "").also(vec!["people".to_owned()]);
+        let query = Query::new("people");
+        let (nearby, contacts) = (query.fit(&named("Nearby people")), query.fit(&named("Contacts")));
+        assert_eq!(nearby.map(|fit| fit.tier), Some(Tier::OtherEquals));
+        assert_eq!(contacts.map(|fit| fit.tier), Some(Tier::OtherEquals));
+        assert!(nearby < contacts);
     }
 
     #[test]
