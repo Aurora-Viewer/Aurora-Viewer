@@ -2985,7 +2985,6 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     // occlusion leaves alone
     gloss_sky *= specular_occlusion(frag, r, 1.0 - spec.a, 1.0);
     // Light balance's reflection gain, on the reflected surroundings
-    gloss_sky *= frame.sky_horizon.w;
     env_sky *= frame.sky_horizon.w;
     if (spec.a > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
@@ -2994,7 +2993,11 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
         // face lit above 1 loses light there
         var fresnel = clamp(1.0 - dot(v, n), 0.3, 1.0);
         fresnel = fresnel * fresnel * spec.a;
-        let glossenv = gloss_sky * 0.5 * spec.rgb * fresnel * (vec3<f32>(1.0) - col);
+        var glossenv = gloss_sky * 0.5 * spec.rgb * fresnel * (vec3<f32>(1.0) - col);
+        // the reflection gain brightens the reflection; it may lessen that
+        // loss of light but never make it larger
+        let gain = frame.sky_horizon.w;
+        glossenv = select(glossenv * min(gain, 1.0), glossenv * gain, glossenv > vec3<f32>(0.0));
         col = max(col + glossenv * 0.5, vec3<f32>(0.0));
     }
     // emissive mask, between the highlights and the environment

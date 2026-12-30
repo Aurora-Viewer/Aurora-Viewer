@@ -734,6 +734,10 @@ fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize, clo
     u.sky_zenith = no_light(u.sky_zenith);
     u.sky_horizon = no_light(u.sky_horizon);
     u.ground_color = no_light(u.ground_color);
+    // the view applies the ambient and reflection gains to what it reads
+    // from this map: captured with them, they would count twice
+    u.ground_color[3] = 1.0;
+    u.sky_horizon[3] = 1.0;
     u.sky_cloud_color[3] = 0.0;
     for light in &mut u.lights[..lights] {
         for channel in &mut light.color_falloff[..3] {
@@ -18513,6 +18517,8 @@ impl Backend {
             let (radiance_bits, irradiance_bits) = crate::probes::capture_lighting::bits(c.sky_only, irr_capture);
             u.misc = [0.0, 0.0, 0.0, 2.0];
             u.clip_plane = [0.0; 4];
+            // the view applies the reflection gain when it shows the capture
+            u.sky_horizon[3] = 1.0;
             u.light_sets.mode[2] |= radiance_bits | crate::probes::capture_lighting::DOME;
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
@@ -27171,8 +27177,9 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         let mut u: Box<FrameU> = bytemuck::zeroed_box();
         u.sky_ambient = [0.5, 0.5, 0.5, 0.7];
         u.sky_zenith = [0.4, 0.4, 0.4, 1.0];
-        u.sky_horizon = [0.3, 0.3, 0.3, 1.0];
-        u.ground_color = [0.2, 0.2, 0.2, 1.0];
+        // (w: the reflection and ambient gains)
+        u.sky_horizon = [0.3, 0.3, 0.3, 3.0];
+        u.ground_color = [0.2, 0.2, 0.2, 2.0];
         u.sky_blue_horizon = [0.2, 0.4, 0.8, 0.9];
         u.sky_cloud_color = [1.0, 1.0, 1.0, 0.5];
         u.sun_color = [3.0, 3.0, 3.0, 1.0];
