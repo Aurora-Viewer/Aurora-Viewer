@@ -337,7 +337,7 @@ fn sized_buttons_and_a_scroll_edge_have_a_real_visible_indicator() {
 #[test]
 #[ignore = "writes local focus captures to .scratch/keyboard-focus-captures"]
 fn capture_controls_offscreen() {
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let folder = crate::test_paths::package_dir()
         .join("../..")
         .join(".scratch/keyboard-focus-captures");
     std::fs::create_dir_all(&folder).expect("capture directory");

@@ -3776,7 +3776,7 @@ fn for_mode(dir: PathBuf) -> PathBuf {
 fn unit_test_root() -> Option<PathBuf> {
     #[cfg(test)]
     {
-        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/unit-test-user-data"))
+        Some(crate::test_paths::package_dir().join("../../target/unit-test-user-data"))
     }
     #[cfg(not(test))]
     {

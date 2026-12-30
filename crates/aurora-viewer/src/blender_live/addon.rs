@@ -334,7 +334,7 @@ mod tests {
             zip.by_name(path).expect(path).read_to_end(&mut contents).expect("notice");
             assert_eq!(contents.as_slice(), notice.as_slice(), "{path}");
         }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = crate::test_paths::package_dir().join("../..");
         for script in ["blender/package.py", "maya/package.py"] {
             let source = std::fs::read_to_string(root.join(script)).expect("package.py");
             assert!(source.contains("\"NOTICE.md\""), "NOTICE.md missing from {script}");
@@ -345,7 +345,7 @@ mod tests {
     fn blender_live_maya_package_lists_every_plugin_module() {
         // A module added to the plug-in must reach the viewer's ZIP and
         // package.py, or the installed plug-in fails to import it.
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maya/aurora_live_maya");
+        let folder = crate::test_paths::package_dir().join("../../maya/aurora_live_maya");
         let package = std::fs::read_to_string(folder.join("../package.py")).expect("package.py");
         for entry in std::fs::read_dir(&folder).expect("plug-in folder") {
             let name = entry.expect("entry").file_name().to_string_lossy().into_owned();

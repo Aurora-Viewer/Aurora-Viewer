@@ -157,7 +157,7 @@ mod tests {
     /// short ones after it, up to the next `;`.
     #[test]
     fn the_ported_code_credits_name_files_that_exist() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let crates = crate::test_paths::package_dir().join("..");
         let table = NOTICE
             .split("## Authors of the ported code")
             .nth(1)
@@ -195,7 +195,7 @@ mod tests {
         // split, so that this file does not match itself
         let signs = [concat!("ind", "ra/"), concat!("originally ", "LGPL")];
         let notice = concat!("// Original copyright ", "notices of the code");
-        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")];
+        let mut folders = vec![crate::test_paths::package_dir().join("..")];
         let (mut checked, mut bare) = (0, Vec::new());
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).expect("the crates folder is readable") {

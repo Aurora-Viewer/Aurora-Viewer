@@ -200,8 +200,6 @@ impl Skeleton {
 mod tests {
     use super::*;
 
-    const SKELETON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../aurora-viewer/assets/character/avatar_skeleton.xml");
-
     #[test]
     fn small_skeleton() {
         let xml = br#"<linden_skeleton num_bones="2" num_collision_volumes="1" version="2.0">
@@ -253,8 +251,9 @@ mod tests {
 
     #[test]
     fn parse_real_skeleton() {
-        let Ok(data) = std::fs::read(SKELETON) else {
-            eprintln!("skipping: {SKELETON} not found");
+        let path = crate::test_paths::package_dir().join("../aurora-viewer/assets/character/avatar_skeleton.xml");
+        let Ok(data) = std::fs::read(&path) else {
+            eprintln!("skipping: {} not found", path.display());
             return;
         };
         let sk = Skeleton::parse(&data).unwrap();

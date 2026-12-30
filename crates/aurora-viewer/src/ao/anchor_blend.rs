@@ -245,7 +245,7 @@ mod tests {
         use aurora_assets::{Animation, JointMotion, Skeleton, anim::PosKey};
         use glam::{Mat4, Vec3};
         use std::{collections::HashMap, sync::Arc};
-        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let xml = std::fs::read(crate::test_paths::package_dir().join("assets/character/avatar_skeleton.xml")).expect("skeleton");
         let rig = Rig::new(&Skeleton::parse(&xml).expect("parse skeleton"));
         let clip = |priority, z, ease_in, ease_out, looping| {
             let a = Animation {

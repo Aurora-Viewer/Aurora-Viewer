@@ -1505,7 +1505,7 @@ mod tests {
     /// clippy refuses.
     #[test]
     fn every_window_with_a_page_gives_it_to_the_app_for_its_volume() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = crate::test_paths::package_dir().join("src");
         let mut files = Vec::new();
         crate::ui::theme_guard::sources(&src, &mut files);
         let mut windows = 0;

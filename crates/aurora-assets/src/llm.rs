@@ -326,15 +326,12 @@ pub fn parse_llm(data: &[u8]) -> Result<LlmMesh, AssetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
-    const CHARACTER_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../aurora-viewer/assets/character");
 
     #[test]
     fn parse_all_character_meshes() {
-        let dir = Path::new(CHARACTER_DIR);
+        let dir = &crate::test_paths::package_dir().join("../aurora-viewer/assets/character");
         let Ok(entries) = std::fs::read_dir(dir) else {
-            eprintln!("skipping: {CHARACTER_DIR} not found");
+            eprintln!("skipping: {} not found", dir.display());
             return;
         };
         let mut count = 0;

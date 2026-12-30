@@ -681,7 +681,7 @@ fn fs(@builtin(primitive_index) triangle: u32) -> @location(0) vec4<f32> {
 /// Every file of `src/shaders` is part of a checked module.
 #[test]
 fn every_wgsl_file_is_in_a_checked_module() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+    let root = crate::test_paths::package_dir().join("src/shaders");
     let mut files = BTreeSet::new();
     let mut folders = vec![root.clone()];
     while let Some(folder) = folders.pop() {

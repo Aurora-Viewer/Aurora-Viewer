@@ -3457,7 +3457,7 @@ mod tests {
     /// so it wins an equal-priority tie with an AO motion started after it.
     #[test]
     fn the_previewed_clip_leads_a_motion_started_after_it() {
-        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let xml = std::fs::read(crate::test_paths::package_dir().join("assets/character/avatar_skeleton.xml")).expect("skeleton");
         let rig = Rig::new(&Skeleton::parse(&xml).expect("parse"));
         let (clip, ao) = (bend(&rig, 0.5, 0.0), bend(&rig, -0.5, 0.0));
         let (imported, base) = (Uuid::from_u128(0x1), Uuid::from_u128(0x2));
@@ -3476,7 +3476,7 @@ mod tests {
     /// included): rigged meshes' inverse bind matrices are built for them.
     #[test]
     fn rest_pose_matches_sl_joint_matrices() {
-        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let xml = std::fs::read(crate::test_paths::package_dir().join("assets/character/avatar_skeleton.xml")).expect("skeleton");
         let sk = Skeleton::parse(&xml).expect("parse");
         let rig = Rig::new(&sk);
         let mut out = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
@@ -3522,7 +3522,7 @@ mod tests {
     /// once it arrives (LLMotionController, LLJointStateBlender).
     #[test]
     fn motions_ease_and_hold_the_pose() {
-        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let xml = std::fs::read(crate::test_paths::package_dir().join("assets/character/avatar_skeleton.xml")).expect("skeleton");
         let rig = Rig::new(&Skeleton::parse(&xml).expect("parse"));
         let elbow = rig.names["mElbowLeft"];
         let (stand, walk) = (Uuid::from_u128(1), Uuid::from_u128(2));
@@ -3562,7 +3562,7 @@ mod tests {
     }
 
     fn rig() -> Rig {
-        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let xml = std::fs::read(crate::test_paths::package_dir().join("assets/character/avatar_skeleton.xml")).expect("skeleton");
         Rig::new(&Skeleton::parse(&xml).expect("parse"))
     }
 

@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn grounding_leg_matrices_match_the_full_palette_with_different_hip_parents() {
-        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let xml = std::fs::read(crate::test_paths::package_dir().join("assets/character/avatar_skeleton.xml")).expect("skeleton");
         let mut rig = Rig::new(&Skeleton::parse(&xml).expect("parse"));
         let left = rig.names["mHipLeft"];
         let right = rig.names["mHipRight"];

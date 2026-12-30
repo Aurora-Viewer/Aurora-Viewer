@@ -4710,7 +4710,7 @@ mod tests {
     /// option then turns the other on.
     #[test]
     fn the_flags_of_the_light_mode_word_share_no_bit() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+        let dir = crate::test_paths::package_dir().join("src/shaders");
         let sources: Vec<String> = std::fs::read_dir(&dir)
             .expect("the shaders' folder")
             .filter_map(|entry| Some(entry.ok()?.path()))

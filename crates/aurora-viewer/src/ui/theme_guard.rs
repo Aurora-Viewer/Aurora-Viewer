@@ -427,7 +427,7 @@ fn scan(file: &str, source: &str) -> Report {
 
 #[test]
 fn windows_take_their_appearance_from_the_theme() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = crate::test_paths::package_dir().join("src");
     let mut files = Vec::new();
     for root in ROOTS {
         let path = src.join(root);

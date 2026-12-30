@@ -687,7 +687,7 @@ struct GpuBenchLock(PathBuf);
 
 impl GpuBenchLock {
     fn take() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.gpu-bench.lock");
+        let path = crate::test_paths::package_dir().join("../../../.gpu-bench.lock");
         for _ in 0..40 {
             if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 use std::io::Write;

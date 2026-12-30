@@ -47,6 +47,9 @@ pub mod mesh_physics;
 mod resize;
 pub mod sealed;
 pub mod skeleton;
+#[cfg(test)]
+#[path = "../../test_paths.rs"]
+mod test_paths;
 pub mod wearable;
 
 pub use anim::{

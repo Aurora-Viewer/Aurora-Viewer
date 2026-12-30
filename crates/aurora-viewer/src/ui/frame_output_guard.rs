@@ -376,7 +376,8 @@ fn sources(path: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn no_frame_output_is_dropped_with_its_textures() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the crates folder");
+    let package = crate::test_paths::package_dir();
+    let crates = package.parent().expect("the crates folder");
     let mut files = Vec::new();
     sources(crates, &mut files);
     let (mut calls, mut refused, mut stale) = (0, Vec::new(), Vec::new());

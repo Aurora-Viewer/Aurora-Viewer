@@ -2282,7 +2282,7 @@ mod tests {
     #[ignore = "writes src/oit_stochastic_tile.bin"]
     fn write_the_tile_file() {
         let bytes: Vec<u8> = void_and_cluster().into_iter().flat_map(u16::to_le_bytes).collect();
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/oit_stochastic_tile.bin");
+        let path = crate::test_paths::package_dir().join("src/oit_stochastic_tile.bin");
         std::fs::write(path, bytes).expect("write the tile file");
     }
 

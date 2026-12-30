@@ -12017,7 +12017,7 @@ mod tests {
     fn skeletons_are_checked_again_only_when_their_objects_change() {
         let (mut world, [avatar, hat, child]) = posed_attachment();
         let lib = world.avatar_lib.clone();
-        let cache = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let cache = crate::test_paths::package_dir()
             .join("../../target/skeleton-tests")
             .join(Uuid::new_v4().to_string());
         let mut scene = Scene::new(cache, lib);
