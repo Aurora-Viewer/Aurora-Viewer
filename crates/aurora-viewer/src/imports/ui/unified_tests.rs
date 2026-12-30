@@ -2248,11 +2248,6 @@ fn a_balance_too_low_is_said_beside_the_price() {
     f.imports.entries.remove(0);
     let texture = f.imports.entries[0].id;
     f.imports.active = Some(texture);
-    let price = |f: &mut Fixture, cost: i32| {
-        for large in [false, true] {
-            f.imports.cost_overrides.insert((Kind::Texture, large), cost);
-        }
-    };
     // (the sentence shown, Upload all enabled)
     let look = |f: &mut Fixture, balance: Option<i32>| {
         f.world.balance = balance;
@@ -2263,7 +2258,7 @@ fn a_balance_too_low_is_said_beside_the_price() {
             .expect("the upload button");
         (has_text(&output, short), enabled)
     };
-    price(&mut f, 40);
+    f.imports.test_price = Some(40);
     assert_eq!(look(&mut f, Some(39)), (true, false), "one L$ short");
     assert_eq!(look(&mut f, Some(40)), (false, true), "just enough");
     assert_eq!(look(&mut f, None), (false, false), "not known yet");
@@ -2277,7 +2272,7 @@ fn a_balance_too_low_is_said_beside_the_price() {
     assert_eq!(look(&mut f, Some(39)), (false, false), "another message");
     assert!(has_text(&f.settle(), error));
     f.imports.message.clear();
-    price(&mut f, 0);
+    f.imports.test_price = Some(0);
     assert_eq!(look(&mut f, Some(0)), (false, true), "free");
 }
 
@@ -2403,9 +2398,7 @@ fn footer_message_in_a_short_row(language: &str, letters: f32, cost: i32, sign: 
     f.imports.entries.remove(0);
     f.imports.active = Some(f.imports.entries[0].id);
     f.imports.message = error.into();
-    for large in [false, true] {
-        f.imports.cost_overrides.insert((Kind::Texture, large), cost);
-    }
+    f.imports.test_price = Some(cost);
     f.settle();
     widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
     f.settle();

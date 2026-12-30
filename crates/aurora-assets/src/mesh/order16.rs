@@ -105,9 +105,14 @@ pub(super) fn sorted(input: &[u16], count: usize) -> Option<(Vec<u16>, Vec<u32>)
     if !fits(input) {
         return None;
     }
-    let mut ids = Vec::new();
     let mut sorted = input.to_vec();
-    sort(&mut sorted, count, Some(&mut ids)).then_some((sorted, ids))
+    let ids = reorder_with_sources(&mut sorted, count)?;
+    Some((sorted, ids))
+}
+
+pub(super) fn reorder_with_sources(input: &mut [u16], count: usize) -> Option<Vec<u32>> {
+    let mut ids = Vec::new();
+    sort(input, count, Some(&mut ids)).then_some(ids)
 }
 
 // Avoid preparing a whole table for isolated pairs and ribbons. The same
@@ -116,7 +121,7 @@ fn sort(input: &mut [u16], count: usize, mut sources: Option<&mut Vec<u32>>) -> 
     if !fits(input) {
         return false;
     }
-    if (input.len() <= count * 2 && isolated_pairs(input, count)) || (input.len() / 3 + 2 <= count && strips(input, count)) {
+    if (input.len().div_ceil(2) <= count && isolated_pairs(input, count)) || (input.len() / 3 + 2 <= count && strips(input, count)) {
         return true;
     }
     if let Some(ids) = &mut sources {
@@ -127,7 +132,9 @@ fn sort(input: &mut [u16], count: usize, mut sources: Option<&mut Vec<u32>>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::{adaptive_triangle_order, legacy_triangle_order, try_triangle_order_with_sources};
+    use super::super::{
+        adaptive_triangle_order, adaptive_triangle_order_with_sources, legacy_triangle_order, try_triangle_order_with_sources,
+    };
     use super::*;
 
     fn reference(input: &[u16], count: usize) -> Vec<u16> {
@@ -138,6 +145,10 @@ mod tests {
     fn check_sources(input: &[u16], count: usize, expected: &[u16], selected: bool) {
         let result = try_triangle_order_with_sources(input, count);
         assert_eq!(result.is_some(), selected);
+        let mut in_place = input.to_vec();
+        let sources = adaptive_triangle_order_with_sources(&mut in_place, count);
+        assert_eq!(sources.as_ref(), result.as_ref().map(|(_, ids)| ids));
+        assert_eq!(in_place, if selected { expected } else { input });
         let Some((ordered, ids)) = result else { return };
         assert_eq!(ordered, expected);
         if ids.is_empty() {
@@ -240,6 +251,8 @@ mod tests {
         assert!(!adaptive_triangle_order(&mut fan, 65536));
         assert_eq!(fan, asset);
         assert!(try_triangle_order_with_sources(&fan, 65536).is_none());
+        assert!(adaptive_triangle_order_with_sources(&mut fan, 65536).is_none());
+        assert_eq!(fan, asset);
         // (the same triangles, few enough of them)
         fan.truncate(3 * 1000);
         assert!(adaptive_triangle_order(&mut fan, 65536));
@@ -312,10 +325,15 @@ mod tests {
             assert_eq!(indices, original);
             assert!(!adaptive_triangle_order(&mut indices, n));
             assert_eq!(indices, original);
+            assert!(adaptive_triangle_order_with_sources(&mut indices, n).is_none());
+            assert_eq!(indices, original);
         }
         // (more vertices than corners: those no triangle uses change nothing)
         assert!(check(vec![0, 1, 2, 2, 1, 3], 64));
         assert!(check(vec![0, 1, 2, 2, 1, 65535], 65536));
+        let mut pair = [0, 1, 2, 2, 1, 3];
+        assert_eq!(adaptive_triangle_order_with_sources(&mut pair, usize::MAX), Some(Vec::new()));
+        assert_eq!(pair, [0, 1, 2, 2, 1, 3]);
     }
 
     #[test]

@@ -384,18 +384,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!("outfit HD picture: upload failed: {e}");
-                if up.batch && matches!(e, upload::Error::PriceChanged(_)) {
-                    // the price the batch confirmed no longer holds: the
-                    // batch's others are not sent at it either
-                    let hd = &mut self.inventory_images.hd;
-                    let before = hd.queue.len();
-                    hd.queue.retain(|j| !j.batch);
-                    let dropped = before - hd.queue.len();
-                    hd.batch.failed += dropped;
-                    log::warn!("outfit HD picture: the price changed, {dropped} more of the batch not sent");
-                }
                 let text = match e {
-                    upload::Error::PriceChanged(Some(cost)) => aurora_i18n::tr!("app-outfit-hd-price-changed", cost = cost).to_owned(),
                     upload::Error::Unknown | upload::Error::Uncertain(_) | upload::Error::Verification => {
                         aurora_i18n::tr!("app-outfit-hd-unknown").to_owned()
                     }

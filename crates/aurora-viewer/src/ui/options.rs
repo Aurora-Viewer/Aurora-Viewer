@@ -533,6 +533,8 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// What the search under way says of each row (`Cx::hit`).
+    answers: cx::Answers,
     /// The next page of the round that counts one page at a time
     /// (`Counting::Next`), an index of `Page::ALL`.
     count_next: usize,
@@ -1431,6 +1433,7 @@ fn preset_choice(
     s: &mut Settings,
     rt: aurora_render::RayTracingSupport,
     close_risk: Option<std::time::Instant>,
+    room: f32,
 ) -> bool {
     use crate::graphics_presets::Preset;
     let current = Preset::matching(s);
@@ -1440,9 +1443,14 @@ fn preset_choice(
     let traced = deluxe_rt_blocked(rt);
     let disabled: Vec<Option<&str>> = Preset::ALL.iter().map(|l| traced.filter(|_| *l == Preset::Deluxe)).collect();
     let mut selected = current.and_then(|c| Preset::ALL.iter().position(|l| *l == c)).unwrap_or(usize::MAX);
-    let changed = super::widgets::segmented_with_disabled(ui, p, &mut selected, &options, &disabled);
-    if current.is_none() && !changed {
-        ui.label(RichText::new(preset_label(s)).size(12.0).color(p.violet_pale));
+    let custom = current.is_none().then(|| {
+        ui.painter()
+            .layout_no_wrap(preset_label(s).to_owned(), egui::FontId::proportional(12.0), p.violet_pale)
+    });
+    let beside = custom.as_ref().map_or(0.0, |label| label.size().x + ui.spacing().item_spacing.x);
+    let changed = super::widgets::segmented_in_room(ui, p, &mut selected, &options, &disabled, room - beside);
+    if let Some(label) = custom.filter(|_| !changed) {
+        ui.label(label);
     }
     let warning = egui::Id::unique("options_deluxe_rt_warning");
     let resets = egui::Id::unique("options_gpu_resets_warning");
@@ -1832,9 +1840,10 @@ fn run_page(cx: &mut Cx, page: Page, tab: Option<usize>) {
 }
 
 /// What Preferences says of each setting, in the interface's language: its
-/// path (`camera.fov`, with no space), the row's label and its hint. For the
-/// Debug Settings window, whose list is the settings themselves.
-pub fn describe_settings() -> Vec<(String, String, String)> {
+/// path (`camera.fov`, with no space), the row's label, its hint and the
+/// label's other names (lower case). For the Debug Settings window, whose
+/// list is the settings themselves.
+pub fn describe_settings() -> Vec<(String, String, String, Vec<String>)> {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut s = Settings::default();
@@ -1849,7 +1858,7 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
         }
         out = std::mem::take(&mut cx.described)
             .into_iter()
-            .map(|(path, label, hint)| (path.replace(' ', ""), label, hint))
+            .map(|(path, label, hint, keywords)| (path.replace(' ', ""), label, hint, keywords))
             .collect();
     });
     out
@@ -2197,7 +2206,8 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
-    let counts = std::mem::take(&mut cx.counts);
+    let mut counts = std::mem::take(&mut cx.counts);
+    counts.forgive_typos();
     st.counts = counts;
     if held.is_some() {
         st.pending_setting = held;
