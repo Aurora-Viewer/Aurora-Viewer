@@ -363,7 +363,18 @@ const ROW_HEIGHT: f32 = 26.0;
 
 /// The rows, the chosen one lit and scrolled into view when the arrows
 /// `moved` it; the row clicked, if any.
-pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, moved: bool, status: Option<&str>) -> Option<usize> {
+pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
+    rows_with_status(ui, p, list, chosen, moved, None)
+}
+
+fn rows_with_status(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    list: &[Suggestion],
+    chosen: usize,
+    moved: bool,
+    status: Option<&str>,
+) -> Option<usize> {
     let mut clicked = None;
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("location_suggestions")
@@ -430,7 +441,11 @@ pub fn list_area(
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.set_min_width(field.width().max(240.0));
                 ui.set_max_width(field.width().max(240.0));
-                rows(ui, p, list, chosen, moved, status)
+                if status.is_some() {
+                    rows_with_status(ui, p, list, chosen, moved, status)
+                } else {
+                    rows(ui, p, list, chosen, moved)
+                }
             })
             .inner
         })
