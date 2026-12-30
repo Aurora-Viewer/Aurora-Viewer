@@ -2574,8 +2574,8 @@ when unfocused") is ignored during a screenshot.
   The Quick Find button (`command_search`), right after Search on the
   default bar and in the built-in interfaces, opens the palette without a
   keyboard; a click on it while the palette is open only closes it, and so
-  does a key given to that button. A bar arranged in an earlier version gets
-  it once at login, after Search on the bar that has it, else at the end of
+  does a key given to that button. The button is lit while the palette is
+  open. A bar arranged in an earlier version gets it once at login, after Search on the bar that has it, else at the end of
   the bottom bar: not when the bottom bar is empty or the button already
   stands somewhere, and never again once removed.
   Preferences' search finds its settings and its shortcut by its former name
@@ -8953,6 +8953,8 @@ name in folders of those names.
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Customize interface" window at frame 300;
 `aurora-menu-bottom`, `aurora-menu-left` and `aurora-menu-right` put the Aurora
 menu's button in that bar (see `AURORA_DEMO_MENU_SEARCH`);
+`search=<words>` opens it with those words in its search (`search=parcel borders`
+finds Property lines by its other names, `search=proprty lines` by a typo);
 `split-controls` shows the independent status, balance, clock, FPS and three
 audio controls in the composed top row. `split-controls-side` and
 `split-controls-bottom` move those controls to the sides and bottom;
@@ -9337,6 +9339,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_ANTI_SPAM=1\|off\|global\|text\|burst` | Synthetic offer, script prompt and sound floods with Protections controls; `burst` many sources at once, one grouped notice |
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
+| `AURORA_DEMO_RLVA=burst` | 700 folder locks at once on a large wardrobe, then their release, over and over: the picture never stops |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
 | `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |
@@ -9609,6 +9612,14 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   740 and delivers the matching inventory transaction; by frame 810 the log
   must report `path=~Demo/Cuffs`. The native offer and shared-gift preference
   use the same EN/FR controls as real offers. No grid is contacted.
+  `burst` puts a wardrobe of 500 outfits (4,000 links) under #RLV with 30
+  worn objects, then from frame 900, every 300 frames, a synthetic object
+  locks every folder (700 commands, one per message) or releases them all.
+  The picture must not stop: watch the clouds or turn the camera, and read
+  the time of each burst in the log (`RLVa burst demo: locking 700 commands
+  in … ms`). Similar bursts without a window, with forced wears and queries:
+  `cargo test --workspace rlva_burst_timing -- --ignored --nocapture
+  --test-threads=1`.
   `experience` attaches a synthetic General-rated experience controller,
   applies fly/jump locks and identifies it through attachment resources at
   frame 740. By frame 810 the log reports `blocked=true, fly=false, jump=false`.
@@ -21848,7 +21859,7 @@ themselves: none of them is a test setting to choose by hand.
 | `AURORA_GATE_NEXT=<path>` | The compiler wrapper the build gate hands over to (sccache), written by the scripts in `.cargo/config.toml` |
 | `AURORA_COMPILED_VERSION`, `AURORA_LOGIN_VERSION`, `AURORA_BUILD_COMMIT`, `AURORA_UPDATE_TEST_BUILD` | Compile-time values written by `aurora-version`'s build script |
 | `AURORA_BUILD_PROFILE` | Compile-time build profile written by `aurora-viewer`'s build script |
-| `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SANDBOX_FILES_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE` | Set by a unit test on the test process it starts to run itself alone |
+| `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SANDBOX_FILES_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE`, `AURORA_TEST_SEARCH_CATALOGUE_ALONE` | Set by a unit test on the test process it starts to run itself alone |
 | `AURORA_TEXTURE_PACK_TEST` | Set by a unit test of the texture pack on the processes it starts, the other viewers of the same folder |
 
 ### Details
