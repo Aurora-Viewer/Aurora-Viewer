@@ -1,5 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (default build preferences of new objects)
 //   newview/llglsandbox.cpp, llprimitive/llprimitive.cpp,
 //   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/lltoolselect.cpp, newview/lltoolselect.h,
@@ -37,6 +41,24 @@ fn object(world: &World, local_id: u32) -> usize {
 
 fn selected(tool: &BuildTool) -> Vec<u32> {
     tool.selection.iter().map(|key| key.local_id).collect()
+}
+
+#[test]
+fn multi_mesh_materials_selects_both_roots_with_owned_only() {
+    let spec = "multi-mesh-materials ,138,126";
+    assert!(demo::uses_multi_mesh_materials(spec));
+    assert!(!demo::uses_multi_mesh_materials("multi-mesh-materials-extra,138,126"));
+    let (mut world, mut tool, mut settings) = fixture();
+    settings.select_owned_only = true;
+    for event in crate::demo::multi_mesh_materials_events() {
+        world.apply(event);
+    }
+    let steps = demo::steps(spec, demo::start_frame() + 5, &tool, &world, &settings);
+    let [demo::Step::SelectMany(roots)] = steps.as_slice() else {
+        panic!("expected the multi-mesh selection step");
+    };
+    tool.select_many(&mut world, &settings, roots);
+    assert_eq!(selected(&tool), [99620, 99622]);
 }
 
 #[test]
@@ -1848,7 +1870,11 @@ fn select_many_takes_each_linkset_once_in_one_message_and_leaves_attachments_out
         .0;
     tool.click_select(&mut world, &settings, Some(other), false);
     tool.out.clear();
-    tool.select_many(&mut world, &settings, &[child, other, root, attachment]);
+    assert!(tool.select_many(&mut world, &settings, &[child, other, root, attachment]));
+    // what the Delete question is about: no object that is left out
+    assert_eq!(selected_together(&world, &settings, &[child, attachment, other]), [child, other]);
+    assert_eq!(selected_together(&world, &settings, &[attachment, child]), [attachment]);
+    assert!(selected_together(&world, &settings, &[]).is_empty());
     let keys = |idxs: &[usize]| idxs.iter().map(|&i| world.objects.get(i).unwrap().key).collect::<Vec<_>>();
     assert_eq!(
         tool.selection,
@@ -1867,6 +1893,58 @@ fn select_many_takes_each_linkset_once_in_one_message_and_leaves_attachments_out
     let mut sent = selects[0].clone();
     sent.sort_unstable();
     assert_eq!(sent, [950, 951, 99614]);
+}
+
+/// "Edit linked" on: a row is still its whole linkset (selectObjectAndFamily).
+#[test]
+fn select_many_takes_whole_linksets_with_edit_linked_on() {
+    let (mut world, mut tool, mut settings) = seated_fixture(false);
+    settings.edit_linked = true;
+    let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+    let child = world.objects.index_of_uuid(&Uuid::from_u128(951)).unwrap();
+    assert!(tool.select_many(&mut world, &settings, &[child]));
+    assert!(!tool.selection_linked);
+    assert_eq!(tool.selection, [world.objects.get(root).unwrap().key]);
+}
+
+/// Area Search's Edit, Delete and Return go through it: the rows chosen, or
+/// nothing at all.
+#[test]
+fn select_many_takes_nothing_while_replace_holds_the_selection() {
+    let (mut world, mut tool, settings) = fixture();
+    let (edited, row) = (object(&world, 99610), object(&world, 99614));
+    let key = |world: &World, idx| world.objects.get(idx).unwrap().key;
+    tool.click_select(&mut world, &settings, Some(edited), false);
+    let target = world.objects.get(edited).unwrap().full_id;
+    tool.replacement.draft = Some(super::replace::Draft {
+        target,
+        number: 1,
+        source: None,
+        picking: false,
+    });
+    assert!(!tool.select_many(&mut world, &settings, &[row]));
+    assert_eq!(tool.selection, [key(&world, edited)], "still the object being replaced");
+    tool.cancel_replacement(&world);
+    // faces picked on the row earlier do not narrow what follows
+    tool.faces.insert(key(&world, row), vec![2]);
+    assert!(tool.select_many(&mut world, &settings, &[row]));
+    assert_eq!(tool.selection, [key(&world, row)]);
+    assert!(tool.faces.is_empty());
+    // none that can be taken: what was selected stays
+    world.rlva_configure(true);
+    assert!(world.rlva.receive(&aurora_net::ChatMessage {
+        from_name: "Controller".to_owned(),
+        source_id: Uuid::from_u128(1),
+        owner_id: world.agent_id,
+        source_type: aurora_net::ChatSourceType::Object,
+        chat_type: aurora_net::ChatType::OwnerSay,
+        region: None,
+        position: glam::Vec3::ZERO,
+        message: "@edit=n".to_owned(),
+    }));
+    assert!(!tool.select_many(&mut world, &settings, &[edited]));
+    assert!(!tool.select_many(&mut world, &settings, &[]));
+    assert_eq!(tool.selection, [key(&world, row)]);
 }
 
 #[test]
@@ -1945,7 +2023,7 @@ fn select_only_my_objects_filters_clicks_lists_and_wheel_but_not_the_menu() {
     assert_eq!(selected(&tool), [mine_id]);
     click(&mut tool, &mut world, &mut settings, theirs, true);
     assert_eq!(selected(&tool), [mine_id], "Shift does not add it either");
-    tool.select_many(&mut world, &settings, &[theirs, mine]);
+    assert!(tool.select_many(&mut world, &settings, &[theirs, mine]));
     assert_eq!(selected(&tool), [mine_id], "Area Search keeps only our own");
     tool.deselect_all(&world);
     tool.cycle_under_cursor(&mut world, &settings, &[theirs, mine], -1);
@@ -2077,6 +2155,8 @@ fn group_owned_objects_leave_only_the_rectangle_and_the_menu_round_trips() {
     let old: BuildSettings = serde_json::from_str("{}").unwrap();
     assert!(!old.select_locked_only && !old.select_copyable_only && old.select_group_owned);
     assert!(old.occlude_selection && !old.show_light_radius);
+    // SelectInvisibleObjects: on by default in the three reference viewers (#6696)
+    assert!(old.select_invisible && BuildSettings::default().select_invisible);
 }
 
 #[test]
@@ -2112,11 +2192,12 @@ fn selection_filters_persist_and_use_the_current_settings_defaults() {
         existing
     );
     assert_eq!(
-        Layout::default().in_panel(Panel::Settings)[..7],
+        Layout::default().in_panel(Panel::Settings)[..8],
         [
             Item::OwnedOnly,
             Item::MovableOnly,
             Item::Surrounding,
+            Item::SelectInvisible,
             Item::ShowDetailedSelection,
             Item::OccludeSelection,
             Item::LandGroup,
@@ -2408,7 +2489,7 @@ fn a_rectangle_uses_ctrl_at_the_drag_threshold_to_keep_the_existing_selection() 
     };
     let plain = Mods::default();
     for (press, threshold) in [(plain, ctrl), (ctrl, plain)] {
-        tool.select_many(&mut world, &settings, &prims);
+        assert!(tool.select_many(&mut world, &settings, &prims));
         assert_eq!(selected(&tool), [99891, 99892, 99893]);
         tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), press);
         tool.update(&mut world, &settings, None, (rect.max.x, rect.max.y), false, threshold);
@@ -2431,7 +2512,7 @@ fn a_fast_ctrl_rectangle_uses_the_button_up_position() {
         ..Mods::default()
     };
     for partial_frame in [false, true] {
-        tool.select_many(&mut world, &settings, &prims);
+        assert!(tool.select_many(&mut world, &settings, &prims));
         tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), ctrl);
         if partial_frame {
             // The last frame drew only a strip above the middle prim.
@@ -2446,7 +2527,7 @@ fn a_fast_ctrl_rectangle_uses_the_button_up_position() {
 fn losing_capture_during_a_ctrl_rectangle_keeps_the_selection() {
     let (mut world, mut tool, mut settings) = fixture();
     let [left, middle, right] = three_prims_in_a_row(&mut world, &mut tool);
-    tool.select_many(&mut world, &settings, &[left, right]);
+    assert!(tool.select_many(&mut world, &settings, &[left, right]));
     tool.out.clear();
     let rect = screen_footprint(&tool, &world, left)
         .unwrap()
@@ -2726,6 +2807,36 @@ fn select_by_surrounding_is_saved_and_on_when_a_profile_lacks_it() {
     text["options"].as_object_mut().unwrap().remove("surrounding");
     let profile = layout::Profile::read(&text.to_string()).unwrap();
     assert!(profile.options.surrounding, "a notecard from before the option keeps the default");
+}
+
+/// #6696: a layout profile carries Select invisible objects, like the
+/// selection style; a notecard from before the option leaves it as it is.
+#[test]
+fn select_invisible_travels_with_a_layout_profile() {
+    let (mut world, mut tool, _) = fixture();
+    let saved = BuildSettings {
+        select_invisible: false,
+        ..BuildSettings::default()
+    };
+    let mut text = serde_json::to_value(layout::Profile::capture(&tool, &saved)).unwrap();
+    assert_eq!(text["options"]["selectInvisible"], false);
+    let mut settings = BuildSettings {
+        select_invisible: true,
+        ..BuildSettings::default()
+    };
+    layout::Profile::read(&text.to_string())
+        .unwrap()
+        .apply(&mut tool, &mut world, &mut settings);
+    assert!(!settings.select_invisible);
+    text["options"].as_object_mut().unwrap().remove("selectInvisible");
+    let mut settings = BuildSettings {
+        select_invisible: true,
+        ..BuildSettings::default()
+    };
+    layout::Profile::read(&text.to_string())
+        .unwrap()
+        .apply(&mut tool, &mut world, &mut settings);
+    assert!(settings.select_invisible, "an older notecard keeps the current choice");
 }
 
 #[test]
@@ -3361,8 +3472,6 @@ fn a_selected_object_stays_selected_when_it_crosses_into_another_region() {
     tool.faces.insert(old, vec![2]);
     tool.grid_objects = vec![old];
     tool.point_pick = Some((old, glam::DVec3::new(0.1, 0.2, 0.3)));
-    tool.physics.insert(old.local_id, aurora_net::build::PhysicsParams::default());
-    tool.physics_materials_known.insert(old.local_id);
     tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
 
     let new = cross_east(&mut world, cycle_update(99614), 7614);
@@ -3372,9 +3481,58 @@ fn a_selected_object_stays_selected_when_it_crosses_into_another_region() {
     assert!(!tool.faces.contains_key(&old));
     assert_eq!(tool.grid_objects, [new]);
     assert_eq!(tool.point_pick.map(|(k, _)| k), Some(new));
-    assert!(tool.physics.contains_key(&new.local_id) && !tool.physics.contains_key(&old.local_id));
-    assert!(tool.physics_materials_known.contains(&new.local_id));
     assert!(world.take_rekeyed().is_empty(), "taken by the build tool");
+}
+
+/// Two prims of the same local id in two regions keep their own physics
+/// values, and a prim takes its own over a border.
+#[test]
+fn physics_values_are_kept_by_object_not_by_local_id() {
+    let (mut world, mut tool, _) = fixture();
+    let idx = object(&world, 99614);
+    let (id, key) = world.objects.get(idx).map(|o| (o.full_id, o.key)).unwrap();
+    let params = |density| aurora_net::build::PhysicsParams {
+        density,
+        ..Default::default()
+    };
+    tool.on_physics_properties(&world, key.region, vec![(key.local_id, params(1200.0))]);
+    // the same local id in another region, whose prim is not known
+    tool.on_physics_properties(&world, key.region + (512u64 << 32), vec![(key.local_id, params(5.0))]);
+    assert_eq!(tool.physics.len(), 1);
+    assert_eq!(tool.physics[&id].density, 1200.0);
+    let new = cross_east(&mut world, cycle_update(99614), 7614);
+    tool.on_physics_properties(&world, new.region, vec![(new.local_id, params(900.0))]);
+    assert_eq!(tool.physics.len(), 1);
+    assert_eq!(tool.physics[&id].density, 900.0);
+    // a large answer trims the properties held: the physics of an object
+    // still there stay, selected or not
+    let gone = Uuid::from_u128(7);
+    tool.physics.insert(gone, params(1.0));
+    tool.physics_materials_known.insert(gone);
+    let props = (0..4200u128)
+        .map(|n| ObjectProps {
+            object_id: Uuid::from_u128(10_000 + n),
+            ..Default::default()
+        })
+        .collect();
+    tool.selection.clear();
+    tool.on_properties(&world, props, []);
+    assert!(tool.physics.contains_key(&id) && tool.physics_materials_known.contains(&id));
+    assert!(!tool.physics.contains_key(&gone) && !tool.physics_materials_known.contains(&gone));
+}
+
+/// Area Search's Edit takes the whole object, not the face picked in it
+/// before.
+#[test]
+fn select_many_forgets_the_faces_picked_before() {
+    let (mut world, mut tool, settings) = fixture();
+    let idx = object(&world, 99614);
+    let key = world.objects.get(idx).unwrap().key;
+    let other = ObjKey { region: 1, local_id: 1 };
+    tool.faces = HashMap::from([(key, vec![2]), (other, vec![3])]);
+    assert!(tool.select_many(&mut world, &settings, &[idx]));
+    assert_eq!(tool.selection, [key]);
+    assert_eq!(tool.faces, HashMap::from([(other, vec![3])]));
 }
 
 #[test]
@@ -3389,16 +3547,6 @@ fn rekeys_are_followed_in_order_and_leave_other_keys_alone() {
     let mut faces = HashMap::from([(key(1, 10), vec![1u8]), (key(4, 4), vec![3])]);
     rekey_map(&mut faces, &pairs);
     assert_eq!(faces, HashMap::from([(key(3, 7), vec![1u8]), (key(4, 4), vec![3])]));
-    // the physics values (by local id) follow the whole chain: two crossings
-    // in one frame move 10's entry to 7, not to 50 nor nowhere
-    let selected = HashSet::from([key(3, 7)]);
-    assert_eq!(local_id_moves(&pairs, &selected), [(10, 7)]);
-    assert!(
-        local_id_moves(&pairs, &HashSet::from([key(2, 50)])).is_empty(),
-        "not the selected key any more"
-    );
-    // a crossing that keeps its local id moves nothing
-    assert!(local_id_moves(&[(key(1, 10), key(2, 10))], &HashSet::from([key(2, 10)])).is_empty());
 }
 
 #[test]
@@ -3678,4 +3826,74 @@ fn a_create_beside_a_given_up_preview_takes_no_look_of_its_own() {
     tool.note_placed(Vec3::splat(2.0), point + Vec3::X);
     let last = tool.new_asked.back().unwrap();
     assert!(!last.no_defaults && last.pose.is_some(), "another size: its look and place");
+}
+
+/// Inspect open beside a Pay, Buy or Open window of the same object: the row
+/// highlighted in Inspect keeps the root's colour, the others the children's,
+/// in each outline style.
+#[test]
+fn a_window_outline_leaves_the_prims_inspect_marks_as_they_are() {
+    let (world, mut tool, mut settings) = fixture();
+    let (root, child, other) = (object(&world, 99610), object(&world, 99612), object(&world, 99614));
+    settings.show_highlight = true;
+    for (supported, detailed) in [(true, true), (true, false), (false, true), (false, false)] {
+        tool.wireframe_supported = supported;
+        settings.show_detailed_selection = detailed;
+        let mut highlights = tool.prepare_highlights(&world, &settings, false);
+        let window = vec![(root, true), (child, false), (other, false)];
+        tool.add_outlines(&mut highlights, &settings, [(root, false), (child, true)], || window);
+        assert_eq!(highlights.wire.get(&root), Some(&false));
+        assert_eq!(highlights.wire.get(&child), Some(&true));
+        assert!(!highlights.contours.contains_key(&root) && !highlights.contours.contains_key(&child));
+        let drawn = if supported && detailed {
+            &highlights.wire
+        } else {
+            &highlights.contours
+        };
+        assert_eq!(drawn.get(&other), Some(&false), "the window's other prims are outlined");
+    }
+}
+
+/// A Pay, Buy or Open window outlines its object in the selection's style,
+/// with "Show highlight" on, unless something is selected: its prims are not
+/// even gathered then.
+#[test]
+fn a_window_outline_follows_the_selection_options_and_yields_to_a_selection() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let (paid, other) = (object(&world, 99612), object(&world, 99614));
+    let drawn = |tool: &BuildTool, world: &World, settings: &BuildSettings| {
+        let mut highlights = tool.prepare_highlights(world, settings, false);
+        let mut gathered = false;
+        tool.add_window_outline(&mut highlights, settings, || {
+            gathered = true;
+            vec![(paid, true)]
+        });
+        assert_eq!(gathered, settings.show_highlight && tool.selection.is_empty());
+        highlights
+    };
+    settings.show_highlight = true;
+    settings.occlude_selection = false;
+    for (supported, detailed) in [(true, true), (true, false), (false, true), (false, false)] {
+        tool.wireframe_supported = supported;
+        settings.show_detailed_selection = detailed;
+        let highlights = drawn(&tool, &world, &settings);
+        let wire = supported && detailed;
+        assert_eq!(highlights.wire.get(&paid), wire.then_some(&true));
+        assert_eq!(highlights.contours.get(&paid), (!wire).then_some(&true));
+        assert!(!highlights.through_walls, "never seen through walls");
+    }
+
+    settings.show_highlight = false;
+    let highlights = drawn(&tool, &world, &settings);
+    assert!(highlights.wire.is_empty() && highlights.contours.is_empty());
+    settings.show_highlight = true;
+
+    tool.click_select(&mut world, &settings, Some(other), false);
+    assert!(!tool.selection.is_empty());
+    let highlights = drawn(&tool, &world, &settings);
+    assert!(highlights.contours.contains_key(&other));
+    assert!(!highlights.contours.contains_key(&paid) && !highlights.wire.contains_key(&paid));
+    tool.click_select(&mut world, &settings, None, false);
+    assert!(tool.selection.is_empty());
+    assert!(drawn(&tool, &world, &settings).contours.contains_key(&paid));
 }

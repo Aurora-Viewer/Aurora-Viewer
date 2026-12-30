@@ -213,7 +213,8 @@ impl Catalog {
                 original.label = entry.label.clone();
                 original.enabled = entry.enabled;
                 original.kind = match &entry.kind {
-                    layout::Kind::Lock => return None,
+                    // (no scene menu has a panel)
+                    layout::Kind::Lock | layout::Kind::Panel(_) => return None,
                     layout::Kind::Group { .. } => entries::Kind::Submenu(self.radial(resolved, &layout::children(&entry.id), depth + 1)),
                     layout::Kind::IconBar => {
                         original.icon = "grip-vertical";
@@ -346,6 +347,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::ToggleOwnerParticleFilter(..) => "ToggleOwnerParticleFilter",
         CtxAction::SetOwnerSoundBlock { .. } => "SetOwnerSoundBlock",
         CtxAction::InviteToGroup(..) => "InviteToGroup",
+        CtxAction::Share(..) => "Share",
         CtxAction::GiveCallingCard(..) => "GiveCallingCard",
         CtxAction::CreateLandmark => "CreateLandmark",
         CtxAction::SetHomeHere => "SetHomeHere",
@@ -395,8 +397,10 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::ShowPlace(..) => "ShowPlace",
         CtxAction::OpenUrl(..) => "OpenUrl",
         CtxAction::OpenUrlExternal(..) => "OpenUrlExternal",
+        CtxAction::OpenNamedLink { .. } => "OpenNamedLink",
         CtxAction::OpenNewWindowUrl { .. } => "OpenNewWindowUrl",
         CtxAction::AppLink(..) => "AppLink",
+        CtxAction::PageChat { .. } => "PageChat",
         CtxAction::TeleportToPlace(..) => "TeleportToPlace",
         CtxAction::TeleportToPlaceConfirmed(..) => "TeleportToPlaceConfirmed",
         CtxAction::GrantRights { .. } => "GrantRights",

@@ -227,19 +227,39 @@ fn rows<'a>(
     rows
 }
 
-fn cells(row: Rect) -> Vec<(Column, Rect)> {
+const TYPE_WIDTH: f32 = 172.0;
+
+/// The width the Type column wants, more where the kinds have longer words.
+fn type_width(ui: &egui::Ui) -> f32 {
+    [0, 1, 2, 4]
+        .into_iter()
+        .map(|flag| {
+            let galley = ui.painter().layout_no_wrap(
+                kind_label(Kind::Sound(flag)).to_owned(),
+                egui::FontId::proportional(12.5),
+                egui::Color32::PLACEHOLDER,
+            );
+            galley.size().x.ceil() + 13.0
+        })
+        .fold(TYPE_WIDTH, f32::max)
+}
+
+fn cells(row: Rect, type_width: f32) -> Vec<(Column, Rect)> {
     let total: f32 = Column::ALL.iter().map(|c| c.weight()).sum();
     // Keep all 36 characters legible even in a narrow, previously saved window.
     let uuid_width = 288.0f32.min(row.width());
-    let type_width = 172.0f32.min(row.width() - uuid_width);
-    let unit = (row.width() - uuid_width - type_width) / total;
+    let least = TYPE_WIDTH.min(row.width() - uuid_width);
+    let unit = (row.width() - uuid_width - least) / total;
+    // what longer kinds need comes from the names, the date keeps its width
+    let more = (type_width - least).clamp(0.0, unit * Column::Name.weight() / 2.0);
     let mut x = row.left();
     Column::ALL
         .into_iter()
         .map(|c| {
             let w = match c {
                 Column::Uuid => uuid_width,
-                Column::Type => type_width,
+                Column::Type => least + more,
+                Column::Name => unit * c.weight() - more,
                 _ => unit * c.weight(),
             };
             let cell = Rect::from_min_max(egui::pos2(x, row.top()), egui::pos2(x + w, row.bottom()));
@@ -254,7 +274,7 @@ impl BlacklistUi {
         let width = widgets::header_width(ui, ui.scope_id().with("blacklist_rows"));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.field);
-        for (column, cell) in cells(rect.with_max_x(rect.left() + width)) {
+        for (column, cell) in cells(rect.with_max_x(rect.left() + width), type_width(ui)) {
             let resp = ui.interact(cell, ui.scope_id().with(("blacklist_header", column as u8)), Sense::click());
             let sorted = self.sort.filter(|(c, _)| *c == column);
             let color = if sorted.is_some() || resp.hovered() { p.ink } else { p.muted };
@@ -342,6 +362,7 @@ impl BlacklistUi {
                                 ui.label(RichText::new(aurora_i18n::tr!("blacklist-empty")).size(12.0).color(p.muted));
                             }
                             let radius = ui.visuals().window_corner_radius;
+                            let type_width = type_width(ui);
                             for (id, entry) in &shown {
                                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
                                 widgets::reveal_search_selection(
@@ -361,7 +382,7 @@ impl BlacklistUi {
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
                                 }
-                                for (column, cell) in cells(rect) {
+                                for (column, cell) in cells(rect, type_width) {
                                     if column == Column::Permanent {
                                         if entry.permanent
                                             && let Some(texture) = crate::ui::icons::global("check")

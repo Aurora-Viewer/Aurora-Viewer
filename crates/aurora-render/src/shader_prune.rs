@@ -897,17 +897,32 @@ pub(crate) fn staged(
     (module.functions.len(), words)
 }
 
-/// The names of the functions one entry point keeps as a backend gets it for
-/// a pipeline that sets `constants` (naga's own preparation).
+/// The names of the functions and of the global variables one entry point keeps
+/// as a backend gets it for a pipeline that sets `constants` (naga's own
+/// preparation).
 #[cfg(test)]
-pub(crate) fn functions_of(module: &naga::Module, stage: naga::ShaderStage, entry: &str, constants: &[(&str, f64)]) -> Vec<String> {
+pub(crate) fn kept_of(
+    module: &naga::Module,
+    stage: naga::ShaderStage,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> (Vec<String>, Vec<String>) {
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(module)
         .unwrap_or_else(|e| panic!("the module is not valid: {e:?}"));
     let constants = constants.iter().map(|(name, value)| (name.to_string(), *value)).collect();
     let (module, _) = naga::back::pipeline_constants::process_overrides(module, &info, Some((stage, entry)), &constants)
         .unwrap_or_else(|e| panic!("{entry}: {e}"));
-    module.functions.iter().filter_map(|(_, f)| f.name.clone()).collect()
+    (
+        module.functions.iter().filter_map(|(_, f)| f.name.clone()).collect(),
+        module.global_variables.iter().filter_map(|(_, v)| v.name.clone()).collect(),
+    )
+}
+
+/// The functions alone of [`kept_of`].
+#[cfg(test)]
+pub(crate) fn functions_of(module: &naga::Module, stage: naga::ShaderStage, entry: &str, constants: &[(&str, f64)]) -> Vec<String> {
+    kept_of(module, stage, entry, constants).0
 }
 
 #[cfg(test)]
@@ -1532,13 +1547,9 @@ mod tests {
         }
     }
 
-    /// The waves' test stays a function of its own on Metal, called and not
-    /// copied into each fragment that takes fog: Apple's compiler crashed
-    /// (XPC_ERROR_CONNECTION_INTERRUPTED) on some of those fragments with
-    /// the waves' code in them, and the ones it took drew slower. naga
-    /// writes a function whose name ends in `_noinline` so, in our fork.
-    #[test]
-    fn the_waves_test_is_never_inlined_on_metal() {
+    /// The scene's module in Metal's language, for its fragment `entry`, with
+    /// the pipeline's `constants`.
+    fn on_metal(entry: &str, constants: &[(&str, f64)]) -> String {
         use naga::back::msl;
         let module = parsed(&crate::renderer::scene_shader_source(
             wgpu::Features::empty(),
@@ -1547,7 +1558,7 @@ mod tests {
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("the scene's module is valid");
-        let entry = module.entry_points.iter().find(|e| e.name == "fs_opaque").expect("fs_opaque");
+        let entry = module.entry_points.iter().find(|e| e.name == entry).expect("the entry point");
         let options = msl::Options {
             lang_version: (3, 0),
             fake_missing_bindings: true,
@@ -1557,10 +1568,39 @@ mod tests {
             entry_point: Some((entry.stage, entry.name.clone())),
             ..Default::default()
         };
+        let constants = constants.iter().map(|(name, value)| ((*name).to_owned(), *value)).collect();
         let (module, info) =
-            naga::back::pipeline_constants::process_overrides(&module, &info, None, &Default::default()).expect("the constants' defaults");
-        let (text, _) = msl::write_string(&module, &info, &options, &pipeline).expect("Metal's shader");
+            naga::back::pipeline_constants::process_overrides(&module, &info, None, &constants).expect("the pipeline's constants");
+        msl::write_string(&module, &info, &options, &pipeline).expect("Metal's shader").0
+    }
+
+    /// The waves' test stays a function of its own on Metal, called and not
+    /// copied into each fragment that takes fog: Apple's compiler crashed
+    /// (XPC_ERROR_CONNECTION_INTERRUPTED) on some of those fragments with
+    /// the waves' code in them, and the ones it took drew slower. naga
+    /// writes a function whose name ends in `_noinline` so, in our fork.
+    #[test]
+    fn the_waves_test_is_never_inlined_on_metal() {
+        let text = on_metal("fs_opaque", &[]);
         assert!(text.contains("__attribute__((noinline)) bool water_fx_under_waves_noinline("));
+    }
+
+    /// The probes' irradiance capture fogs a face twice, its colour and the
+    /// sky's part of it: the second time by a call. With the fog's code
+    /// copied in again, Apple's compiler did not make the terrain's pipeline
+    /// ("Internal compiler error" on an M4), and each frame that drew the
+    /// capture was lost.
+    #[test]
+    fn the_irradiance_captures_second_fog_is_never_inlined_on_metal() {
+        for entry in ["fs_terrain", "fs_terrain_pbr", "fs_reflect"] {
+            let text = on_metal(entry, &[("CAPTURE_SKY_ALPHA", 1.0)]);
+            assert!(
+                text.contains("__attribute__((noinline)) metal::float3 capture_fog_noinline("),
+                "`{entry}`: the second fog is not a call"
+            );
+            // its definition, and the one call of `capture_sky_through`
+            assert_eq!(text.matches("capture_fog_noinline(").count(), 2, "`{entry}`");
+        }
     }
 
     /// The wind's waves (`water_fx_wave`, some 1,900 lines once inlined) are

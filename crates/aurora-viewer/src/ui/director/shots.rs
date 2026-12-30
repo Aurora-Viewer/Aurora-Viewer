@@ -9,7 +9,7 @@ use crate::camera::track;
 use crate::director::Director;
 use crate::director::shots::{self, ARC_DEGREES, Ease, KeyShot, Kind, Made, Refused, Shot};
 use crate::theme::Palette;
-use crate::ui::widgets::{self, ActionKind};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _};
 use egui::{Id, RichText, Vec2};
 use std::ops::RangeInclusive;
 
@@ -132,10 +132,9 @@ pub(super) fn shots_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, li
     row(ui, p, aurora_i18n::tr!("director-shot"), |ui| {
         egui::ComboBox::from_id_salt("director_shot_kind")
             .selected_text(kind_label(choice.kind))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for kind in Kind::ALL {
-                    ui.selectable_value(&mut choice.kind, kind, kind_label(kind))
-                        .on_hover_text(kind_tip(kind));
+                    widgets::choice_value(ui, &mut choice.kind, kind, kind_label(kind)).on_hover_text(kind_tip(kind));
                 }
             })
             .response

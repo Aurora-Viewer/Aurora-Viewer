@@ -246,7 +246,7 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
         );
         commands.push(encoder.finish());
         queue.submit(commands);
-        queue.present(target);
+        crate::present_apart::show(queue, target);
         true
     }
 }
