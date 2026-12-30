@@ -2309,6 +2309,20 @@ fn menu_toolbar_buttons_follow_the_app_state_without_the_top_bar() {
     assert!(lit(&bench, &output, "quickjump"), "Quickjump lights while on");
 }
 
+/// The Quick Find button is lit while the palette is open.
+#[test]
+fn the_quick_find_button_is_lit_while_it_is_open() {
+    let mut bench = Bench::default();
+    bench.settings.buttons = Some(vec![button("search"), button("command_search")]);
+    bench.frame(vec![]);
+    for open in [false, true, false] {
+        bench.state.command_search_active = open;
+        let output = bench.frame(vec![]);
+        assert_eq!(lit(&bench, &output, "command_search"), open);
+        assert!(!lit(&bench, &output, "search"), "its neighbour stays dark");
+    }
+}
+
 /// enable_standup_self (indra/newview/llviewermenu.cpp): the Stand up
 /// button does nothing while standing, and stands while seated.
 #[test]

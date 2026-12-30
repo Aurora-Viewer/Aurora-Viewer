@@ -2564,8 +2564,8 @@ when unfocused") is ignored during a screenshot.
   The Quick Find button (`command_search`), right after Search on the
   default bar and in the built-in interfaces, opens the palette without a
   keyboard; a click on it while the palette is open only closes it, and so
-  does a key given to that button. A bar arranged in an earlier version gets
-  it once at login, after Search on the bar that has it, else at the end of
+  does a key given to that button. The button is lit while the palette is
+  open. A bar arranged in an earlier version gets it once at login, after Search on the bar that has it, else at the end of
   the bottom bar: not when the bottom bar is empty or the button already
   stands somewhere, and never again once removed.
   Preferences' search finds its settings and its shortcut by its former name
