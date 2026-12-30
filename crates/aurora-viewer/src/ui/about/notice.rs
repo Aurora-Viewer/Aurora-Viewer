@@ -552,8 +552,9 @@ mod tests {
     ///   or on one indented by less than four spaces, or made of [`WORDS`].
     #[test]
     fn everyone_a_files_notices_name_has_a_row_with_that_file() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let credited = credited_files(NOTICE);
+        let crates = crate::test_paths::package_dir().join("..");
+        let notice = std::fs::read_to_string(crates.join("../NOTICE.md")).expect("NOTICE.md at the repository root");
+        let credited = credited_files(&notice);
         let mut folders = vec![crates.clone()];
         let (mut names, mut missing, mut unknown) = (0, Vec::new(), Vec::new());
         while let Some(folder) = folders.pop() {
