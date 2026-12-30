@@ -1321,13 +1321,7 @@ impl App {
                     self.camera
                         .set_script_focus(camera, focus, object, &mut self.world.agent, &self.settings.camera);
                 }
-                _ => {
-                    // Set the lens once, not every frame: only the min/max
-                    // rules constrain subsequent user zoom (Firestorm).
-                    if self.world.rlva.camera_force(actor, &c) && c.behaviour == "setcam_fov" {
-                        self.camera.clear_transient_mouselook_lens();
-                    }
-                }
+                _ => self.camera.apply_rlva_camera_force(&mut self.world.rlva, actor, &c),
             }
         }
     }

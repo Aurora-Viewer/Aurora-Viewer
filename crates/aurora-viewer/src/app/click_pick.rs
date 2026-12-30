@@ -284,10 +284,11 @@ impl ClickWait {
     /// A free-pointer drag must never become a third-person orbit. Invalidate
     /// both stages of a press, even if the mode changes back before the GPU
     /// answers. Keep releases (scripts, media, build), UI barriers and bindings.
-    fn switch_mode(&mut self, mode: PointerMode) -> bool {
+    fn switch_mode(&mut self, mode: PointerMode, right_drag: &mut bool, gesture: &mut RightGesture) -> bool {
         if self.mode == mode {
             return false;
         }
+        gesture.cancel(right_drag);
         self.mode = mode;
         if let Some(p) = &mut self.pending
             && matches!(p.click, Click::Press | Click::World | Click::Menu)
@@ -403,19 +404,17 @@ impl App {
         } else {
             PointerMode::Gun
         };
-        if !self.clicks.switch_mode(mode) {
+        if !self.clicks.switch_mode(mode, &mut self.right_drag, &mut self.right_gesture) {
             return;
         }
-        self.cancel_camera_gesture();
+        self.cancel_mouse_drag_and_walk();
         if mode == PointerMode::Free {
             self.release_cursor(false);
             self.confine_window_drag_cursor(false);
         }
     }
 
-    fn cancel_camera_gesture(&mut self) {
-        self.right_drag = false;
-        self.right_gesture = RightGesture::default();
+    fn cancel_mouse_drag_and_walk(&mut self) {
         self.world_mouse_walk_pending = false;
         self.free_mouselook_walk_pending = false;
         self.own_plate_click = None;
@@ -991,7 +990,8 @@ impl App {
     /// window lost the focus, the viewer leaves, a teleport starts.
     pub(super) fn drop_clicks(&mut self) {
         if self.free_mouselook_pointer() || self.clicks.mode == PointerMode::Free {
-            self.cancel_camera_gesture();
+            self.right_gesture.cancel(&mut self.right_drag);
+            self.cancel_mouse_drag_and_walk();
         }
         if let Some(p) = self.clicks.pending.take()
             && let Some(g) = self.gfx.as_mut()
@@ -1480,9 +1480,34 @@ mod tests {
     }
 
     #[test]
+    fn free_pointer_active_right_drag_cannot_orbit_on_the_next_motion_after_exit() {
+        let mut clicks = ClickWait {
+            mode: PointerMode::Free,
+            ..Default::default()
+        };
+        let mut down = true;
+        let mut gesture = RightGesture::default();
+        assert!(gesture.motion(32.0, 0.0, 1.0));
+        assert!(!clicks.switch_mode(PointerMode::Free, &mut down, &mut gesture));
+        assert!(down && gesture.orbit);
+        assert!(clicks.switch_mode(PointerMode::ThirdPerson, &mut down, &mut gesture));
+        assert!(!down && !gesture.orbit);
+        assert!(!gesture.orbit_motion(down, 32.0, 0.0, 1.0), "no cursor hold from the old press");
+        down = true;
+        assert!(!gesture.orbit_motion(down, 1.0, 0.0, 1.0), "a new press starts below threshold");
+        assert!(gesture.orbit_motion(down, 32.0, 0.0, 1.0), "a fresh orbit is still possible");
+    }
+
+    #[test]
     fn changing_pointer_mode_cancels_picks_and_queued_drags_but_keeps_releases() {
         use PointerMode::{Free, Gun, ThirdPerson};
-        for (from, to) in [(Free, ThirdPerson), (ThirdPerson, Free), (ThirdPerson, Gun), (Free, Gun), (Gun, Free)] {
+        for (from, to) in [
+            (Free, ThirdPerson),
+            (ThirdPerson, Free),
+            (ThirdPerson, Gun),
+            (Free, Gun),
+            (Gun, Free),
+        ] {
             let mut w = ClickWait {
                 mode: from,
                 pending: Some(pending_pick()),
@@ -1499,10 +1524,12 @@ mod tests {
             w.hold(ui_turn());
             w.hold(press());
             w.hold(release());
-            assert!(!w.switch_mode(from));
+            let mut down = false;
+            let mut gesture = RightGesture::default();
+            assert!(!w.switch_mode(from, &mut down, &mut gesture));
             assert!(!w.pending.as_ref().expect("pending pick").cancelled);
-            assert!(w.switch_mode(to));
-            assert!(w.switch_mode(from));
+            assert!(w.switch_mode(to, &mut down, &mut gesture));
+            assert!(w.switch_mode(from, &mut down, &mut gesture));
             assert!(w.pending.take().expect("pending pick").cancelled);
             w.hold(press());
             assert_eq!(w.next_held(7), Some((right(false), None)));

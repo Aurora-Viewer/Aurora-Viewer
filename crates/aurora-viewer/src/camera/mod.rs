@@ -1234,6 +1234,14 @@ impl Camera {
         self.gamepad_ml_zoom.reset();
     }
 
+    /// Apply the command and retire the previous lens together. A repeated
+    /// force is still a new command; a refusal must not disturb the view.
+    pub fn apply_rlva_camera_force(&mut self, rlva: &mut crate::world::rlva::Rlva, actor: Uuid, command: &crate::world::rlva::Command) {
+        if rlva.camera_force(actor, command) && command.behaviour == "setcam_fov" {
+            self.clear_transient_mouselook_lens();
+        }
+    }
+
     /// A new RLVa camera FOV command takes ownership from a transient lens.
     pub fn clear_transient_mouselook_lens(&mut self) {
         self.ml_zoom.reset();
@@ -1243,7 +1251,8 @@ impl Camera {
 
     pub fn gamepad_mouselook_zoom(&mut self, pressure: f32, dt: f32, s: &CameraSettings, aspect: f32) {
         if self.mouselook() && !self.mouselook_zoom_held() {
-            let initial = self.gamepad_ml_zoom.angle().or(self.free_lens).unwrap_or(s.fov);
+            // The pad runs before the frame clears a disabled Controls lens.
+            let initial = self.base_fov(s, None);
             self.gamepad_ml_zoom.adjust(s.fov, initial, pressure, dt, aspect);
         }
     }
@@ -1299,16 +1308,30 @@ impl Camera {
         self.free_lens_fraction_with_limits(s, aspect, None)
     }
 
-    pub fn free_lens_fraction_with_limits(&self, s: &CameraSettings, aspect: f32, limits: Option<(f32, f32)>) -> f32 {
-        let (min, max) = lens_bounds(aspect, limits);
-        let angle = self
-            .ml_zoom
+    fn controls_angle(&self, normal: f32, (min, max): (f32, f32)) -> f32 {
+        self.ml_zoom
             .angle()
             .or_else(|| self.gamepad_ml_zoom.angle())
             .or(self.free_lens)
-            .unwrap_or(s.fov)
+            .unwrap_or(normal)
             .max(min)
-            .min(max);
+            .min(max)
+    }
+
+    /// A saved lens shortcut takes over from Controls at the displayed
+    /// angle. This changes only the lens, never the pointer mode.
+    pub fn take_controls_angle(&mut self, s: &mut CameraSettings, normal: f32, aspect: f32, limits: Option<(f32, f32)>) -> f32 {
+        let shown = self.controls_angle(normal, lens_bounds(aspect, limits));
+        // Preserve a wheel edit if the user enabled the free pointer mid-hold.
+        self.release_mouselook_zoom(s);
+        self.gamepad_ml_zoom.reset();
+        self.clear_free_lens();
+        shown
+    }
+
+    pub fn free_lens_fraction_with_limits(&self, s: &CameraSettings, aspect: f32, limits: Option<(f32, f32)>) -> f32 {
+        let (min, max) = lens_bounds(aspect, limits);
+        let angle = self.controls_angle(s.fov, (min, max));
         if max <= min {
             return 0.0;
         }
@@ -1347,14 +1370,7 @@ impl Camera {
         let (min, max) = lens_bounds(aspect, limits);
         // the angle on screen, in the order base_fov reads it, before the
         // gamepad lens is cleared: a narrowing step must narrow what is seen
-        let shown = self
-            .ml_zoom
-            .angle()
-            .or_else(|| self.gamepad_ml_zoom.angle())
-            .or(self.free_lens)
-            .unwrap_or(normal)
-            .max(min)
-            .min(max);
+        let shown = self.controls_angle(normal, (min, max));
         self.gamepad_ml_zoom.reset();
         self.free_lens = Some((shown + delta).max(min).min(max));
     }
@@ -10632,9 +10648,15 @@ mod tests {
         cam.nudge_free_lens_with_limits(0.01, s.fov, f.aspect, limits);
         assert!((cam.base_fov(&s, None) - 0.61).abs() < 1e-5);
 
-        let force = crate::world::rlva::Command::parse("setcam_fov:0.8=force").expect("force command");
-        assert!(w.rlva.camera_force(Uuid::from_u128(1), &force));
-        cam.clear_transient_mouselook_lens();
+        let invalid = crate::world::rlva::Command::parse("setcam_fov:nan=force").expect("invalid angle");
+        cam.apply_rlva_camera_force(&mut w.rlva, Uuid::from_u128(1), &invalid);
+        assert!((cam.base_fov(&s, None) - 0.61).abs() < 1e-5);
+        rlva_command(&mut w, "@setcam_fov:0.8=force");
+        w.rlva_pending();
+        let (actor, force) = w.rlva.viewer.pop().expect("force queued for the viewer");
+        cam.apply_rlva_camera_force(&mut w.rlva, actor, &force);
+        cam.update(&mut w, &s, &f);
+        assert!((cam.fov_y - 0.8).abs() < 1e-5, "the force replaces the Controls lens");
         let effective = w.rlva.camera_settings(&s, f.aspect);
         assert!((cam.free_lens_fraction_with_limits(&effective, f.aspect, limits) - 0.5).abs() < 1e-5);
         cam.nudge_free_lens_with_limits(-0.01, effective.fov, f.aspect, limits);
@@ -10643,6 +10665,52 @@ mod tests {
         assert!((cam.fov_y - 0.79).abs() < 1e-5);
         cam.set_free_lens_fraction_with_limits(0.25, f.aspect, limits);
         assert!((cam.free_lens_fraction_with_limits(&s, f.aspect, limits) - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn free_pointer_shortcuts_take_over_the_visible_lens_without_leaving_mouselook() {
+        let mut s = CameraSettings {
+            mouselook_free_cursor: true,
+            ..Default::default()
+        };
+        let mut cam = Camera::default();
+        cam.change_to_mouselook(&mut AgentState::default(), &s, false);
+        let aspect = 16.0 / 9.0;
+        for (factor, expected) in [(Some(1.0 / 1.2), 0.5), (Some(1.2), 0.72), (None, DEFAULT_FOV)] {
+            cam.free_lens = Some(0.6);
+            let normal = s.fov;
+            let current = cam.take_controls_angle(&mut s, normal, aspect, None);
+            s.fov = zoom_lens(current, factor, aspect, None);
+            assert!((cam.base_fov(&s, None) - expected).abs() < 1e-5);
+            assert!(cam.mouselook() && s.mouselook_free_cursor);
+            cam.nudge_free_lens(-0.01, s.fov, aspect);
+            assert!((cam.base_fov(&s, None) - (expected - 0.01)).abs() < 1e-5);
+        }
+        cam.free_lens = Some(0.3);
+        let limits = Some((0.6, 1.0));
+        let current = cam.take_controls_angle(&mut s, 1.0, aspect, limits);
+        assert!((zoom_lens(current, Some(1.2), aspect, limits) - 0.72).abs() < 1e-5);
+    }
+
+    #[test]
+    fn free_pointer_disabled_before_the_first_gamepad_step_ignores_the_old_controls_lens() {
+        let mut s = CameraSettings {
+            mouselook_free_cursor: true,
+            fov: 1.0,
+            ..Default::default()
+        };
+        let mut cam = Camera::default();
+        cam.change_to_mouselook(&mut AgentState::default(), &s, false);
+        cam.free_lens = Some(0.5);
+        s.mouselook_free_cursor = false;
+        cam.gamepad_mouselook_zoom(1.0, 0.1, &s, 1.0);
+        cam.clear_free_lens();
+        assert!((cam.gamepad_ml_zoom.angle().expect("pad lens") - s.fov).abs() < 1e-5);
+        cam.reset_gamepad_mouselook_zoom();
+        s.mouselook_free_cursor = true;
+        cam.free_lens = Some(0.5);
+        cam.gamepad_mouselook_zoom(1.0, 0.1, &s, 1.0);
+        assert!((cam.gamepad_ml_zoom.angle().expect("pad lens") - 0.5).abs() < 1e-5);
     }
 
     #[test]

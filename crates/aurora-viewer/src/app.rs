@@ -585,6 +585,15 @@ impl RightGesture {
         !self.orbit && !self.walked
     }
 
+    fn cancel(&mut self, down: &mut bool) {
+        *down = false;
+        *self = Self::default();
+    }
+
+    fn orbit_motion(&mut self, down: bool, dx: f32, dy: f32, pixels_per_point: f32) -> bool {
+        down && self.motion(dx, dy, pixels_per_point)
+    }
+
     fn motion(&mut self, dx: f32, dy: f32, pixels_per_point: f32) -> bool {
         if !self.orbit {
             self.offset.0 += dx / pixels_per_point;
@@ -2121,6 +2130,11 @@ fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::Titl
 /// The settings of this launch's test variables, at start: through
 /// `Settings::for_this_launch`, so that none of them reaches the user's file.
 fn test_variables_at_start(settings: &mut Settings) {
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1") && std::env::var("AURORA_DEMO_CAMERA").as_deref() == Ok("ml-free") {
+        settings.camera.enable_mouselook = true;
+        settings.camera.mouselook_free_cursor = true;
+        settings.camera.show_interface_in_mouselook = true;
+    }
     if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
         && std::env::var("AURORA_DEMO_INVENTORY")
             .is_ok_and(|mode| matches!(mode.as_str(), "delete-confirm" | "delete-tab") || mode.starts_with("aurora-delete-confirm"))
@@ -6417,10 +6431,10 @@ impl App {
                 };
                 self.camera.drag(mode, dx, dy, width, s, &mut self.world.agent);
             }
-        } else if self.right_drag {
-            if !self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point()) {
-                return; // maybe a click: do not move the camera yet
-            }
+        } else if self
+            .right_gesture
+            .orbit_motion(self.right_drag, dx, dy, self.egui_ctx.pixels_per_point())
+        {
             if self.right_drag_steers() {
                 self.begin_right_steer();
                 return;
@@ -6549,6 +6563,7 @@ impl App {
                     }
                 }
                 Step::ToggleMouselook => self.toggle_mouselook(),
+                Step::ResetView => self.reset_camera_view(),
                 Step::FocusChat => self.chat_ui.toggle_nearby_chat(&self.egui_ctx, &mut self.panels.chat),
                 Step::GroundSit => {
                     if !self.world.agent.is_sitting() {
@@ -6753,6 +6768,7 @@ impl App {
         let was = self.camera.mouselook();
         self.camera.handle_reset_view(&mut self.world.agent, &self.settings.camera);
         if was && !self.camera.mouselook() {
+            self.sync_pointer_mode();
             self.set_mouselook_grab(false);
         }
     }
@@ -7127,8 +7143,15 @@ impl App {
                     _ => None,
                 };
                 let shown = self.world.rlva.camera_settings(&self.settings.camera, aspect).fov;
-                let current = self.camera.flycam.as_ref().map_or(shown, |flight| flight.fov);
-                self.settings.camera.fov = crate::camera::zoom_lens(current, factor, aspect, self.world.rlva.camera_fov_limits(aspect));
+                let limits = self.world.rlva.camera_fov_limits(aspect);
+                let current = if let Some(flight) = &self.camera.flycam {
+                    flight.fov
+                } else if self.free_mouselook_zoom() {
+                    self.camera.take_controls_angle(&mut self.settings.camera, shown, aspect, limits)
+                } else {
+                    shown
+                };
+                self.settings.camera.fov = crate::camera::zoom_lens(current, factor, aspect, limits);
                 self.world.rlva.user_chose_fov();
                 if let Some(flight) = &mut self.camera.flycam {
                     flight.set_fov(self.settings.camera.fov);
@@ -10970,11 +10993,8 @@ impl App {
             if !self.alt {
                 let aspect = self.view_aspect();
                 let settings = self.world.rlva.camera_settings(&self.settings.camera, aspect);
-                self.camera.press_mouselook_zoom_with_limits(
-                    &settings,
-                    aspect,
-                    self.world.rlva.camera_fov_limits(aspect),
-                );
+                self.camera
+                    .press_mouselook_zoom_with_limits(&settings, aspect, self.world.rlva.camera_fov_limits(aspect));
                 return true;
             }
             return !self.settings.camera.mouselook_alt_right_menu;
@@ -11015,7 +11035,10 @@ impl App {
             return;
         }
         let aspect = self.view_aspect();
-        if self.camera.scroll_mouselook_zoom_with_limits(clicks, aspect, self.world.rlva.camera_fov_limits(aspect)) {
+        if self
+            .camera
+            .scroll_mouselook_zoom_with_limits(clicks, aspect, self.world.rlva.camera_fov_limits(aspect))
+        {
             return;
         }
         let was = self.camera.mouselook();
@@ -14147,7 +14170,11 @@ impl App {
             let camera_settings = self.settings.camera.while_posing(self.ik_editor.posing());
             let frame = crate::camera::FrameInput {
                 dt,
-                aspect: if self.free_mouselook_zoom() { window_aspect } else { self.camera_aspect() },
+                aspect: if self.free_mouselook_zoom() {
+                    window_aspect
+                } else {
+                    self.camera_aspect()
+                },
                 now: world_now(),
                 steering: self.mouse_mode == MouseMode::Steer,
                 build_mode: self.build.open && !self.photo_full_frame(),
