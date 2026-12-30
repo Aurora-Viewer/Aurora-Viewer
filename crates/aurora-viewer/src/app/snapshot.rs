@@ -3594,7 +3594,7 @@ LUT_3D_SIZE {n}
             let edit = self.snapshots.edit.keeps_full_frame(editing);
             // (a menu or a dialog over the picture, the region restart's for
             // one, is drawn after this: the press closes it alone)
-            let menu = egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some();
+            let menu = crate::ui::menu::menu_or_dialog_open(ctx);
             if !inventory && !edit && !menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }

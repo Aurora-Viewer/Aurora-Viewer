@@ -359,15 +359,23 @@ fn alert_top(screen: Rect, top_room: f32) -> f32 {
 
 /// Over the photo mode, the windows (the poser's, the inventory's…) are
 /// raised to the alert's layer, where the last one clicked would cover it for
-/// the rest of the count: it stays above them, as everywhere else. Not above
-/// its own landmark menu, nor above a dialog, which would no longer be the
-/// top one and take no click (as `App::poser_consent_ui`).
+/// the rest of the count: it comes back above the one that does, as it is
+/// above the windows everywhere else. Only then, never at every frame, and
+/// never while a menu or a dialog is open: raised at the frame one opens, it
+/// would stay above it.
 pub fn keep_over_windows(ctx: &egui::Context, st: &RestartUi) {
-    if let Some(layer) = st.layer
-        && !st.menu_open
-        && ctx.memory(|m| m.top_modal_layer()).is_none()
-    {
-        ctx.move_to_top(layer);
+    let Some(alert) = st.layer.filter(|_| !menu::menu_or_dialog_open(ctx)) else {
+        return;
+    };
+    let covered = ctx.memory(|m| {
+        m.area_rect(alert.id).is_some_and(|rect| {
+            m.layer_ids().skip_while(|l| *l != alert).skip(1).any(|l| {
+                l.order == alert.order && m.areas().visible_last_frame(&l) && m.area_rect(l.id).is_some_and(|r| r.intersects(rect))
+            })
+        })
+    });
+    if covered {
+        ctx.move_to_top(alert);
     }
 }
 
@@ -384,9 +392,6 @@ pub fn show(ctx: &egui::Context, p: &Palette, st: &mut RestartUi, v: &View<'_>) 
         st.expanded_in_dnd = false;
     }
     let pill = a.live() && (a.minimized || (v.pill_only && !st.expanded_in_dnd));
-    if pill {
-        st.menu_open = false;
-    }
     let screen = ctx.content_rect();
     let width = WIDTH.min(screen.width() - 16.0);
     let top = alert_top(screen, v.top_room);
@@ -1187,45 +1192,98 @@ mod tests {
         assert_eq!(top(480.0, 164.0), 164.0);
     }
 
+    /// The photo mode's frames: the alert, then what is drawn after it.
+    /// Returns the visible layers, from the back.
+    fn photo_frame(ctx: &egui::Context, st: &mut RestartUi, after: impl Fn(&egui::Context)) -> Vec<egui::LayerId> {
+        let theme = crate::theme::Theme::default();
+        theme.apply(ctx, 1.0);
+        let (p, a, destinations) = (theme.palette(), alert(300), Destinations::default());
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+            ..Default::default()
+        };
+        crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+            let view = View {
+                alert: &a,
+                manager: false,
+                pill_only: true,
+                top_room: 164.0,
+                still: true,
+                frozen: false,
+                destinations: &destinations,
+            };
+            show(ui.ctx(), &p, st, &view);
+            keep_over_windows(ui.ctx(), st);
+            after(ui.ctx());
+        }));
+        ctx.memory(|m| m.layer_ids().filter(|l| m.areas().visible_last_frame(l)).collect())
+    }
+
     #[test]
     fn a_window_clicked_over_the_photo_mode_does_not_cover_the_alert() {
         let ctx = egui::Context::default();
-        let theme = crate::theme::Theme::default();
-        theme.apply(&ctx, 1.0);
-        let p = theme.palette();
-        let a = alert(300);
-        let destinations = Destinations::default();
-        let window = egui::LayerId::new(egui::Order::Foreground, Id::unique("a window raised over the photo mode"));
-        let frame = |st: &mut RestartUi, clicked: bool| {
-            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
-                let view = View {
-                    alert: &a,
-                    manager: false,
-                    pill_only: true,
-                    top_room: 164.0,
-                    still: true,
-                    frozen: false,
-                    destinations: &destinations,
-                };
-                show(ui.ctx(), &p, st, &view);
-                egui::Area::new(window.id).order(window.order).show(ui.ctx(), |ui| ui.label("-"));
-                if clicked {
-                    ui.ctx().move_to_top(window);
-                } else {
-                    keep_over_windows(ui.ctx(), st);
-                }
-            }));
-            ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground))
-        };
         let mut st = RestartUi::default();
-        assert_eq!(frame(&mut st, true), Some(window));
-        assert_eq!(frame(&mut st, false), st.layer, "back above the window");
-        // its own landmark menu stays above it
-        ctx.move_to_top(window);
-        st.menu_open = true;
-        keep_over_windows(&ctx, &st);
-        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {}));
-        assert_eq!(ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)), Some(window));
+        let window = egui::LayerId::new(egui::Order::Foreground, Id::unique("a window raised over the photo mode"));
+        let mut frame = |clicked: bool| {
+            let layers = photo_frame(&ctx, &mut st, |ctx| {
+                egui::Area::new(window.id)
+                    .order(window.order)
+                    .fixed_pos(Pos2::ZERO)
+                    .show(ctx, |ui| ui.allocate_space(Vec2::new(1500.0, 800.0)));
+                if clicked {
+                    ctx.move_to_top(window);
+                }
+            });
+            (layers.last().copied(), st.layer)
+        };
+        frame(false);
+        assert_eq!(frame(true).0, Some(window), "the click brings the window to the front");
+        let (top, alert) = frame(false);
+        assert_eq!(top, alert, "the alert comes back above it");
+    }
+
+    /// Opened again too: a layer that comes back starts where it was, under
+    /// an alert raised at that same frame.
+    #[test]
+    fn a_dialog_or_a_menu_opened_over_the_photo_mode_stays_above_the_alert() {
+        #[derive(Clone, Copy, Debug)]
+        enum What {
+            Dialog,
+            Menu,
+        }
+        for what in [What::Dialog, What::Menu] {
+            let ctx = egui::Context::default();
+            let mut st = RestartUi::default();
+            let id = Id::unique("a dialog or a menu");
+            let layer = egui::LayerId::new(egui::Order::Foreground, id);
+            let mut frame = |open: bool| {
+                let layers = photo_frame(&ctx, &mut st, |ctx| match what {
+                    What::Dialog if open => {
+                        egui::Modal::new(id).show(ctx, |ui| ui.allocate_space(Vec2::splat(700.0)));
+                    }
+                    What::Menu if open => {
+                        egui::Popup::open_id(ctx, id);
+                        egui::Popup::new(id, ctx.clone(), Pos2::ZERO, egui::LayerId::background())
+                            .open_memory(None)
+                            .show(|ui| ui.allocate_space(Vec2::new(1500.0, 800.0)));
+                    }
+                    What::Dialog => {}
+                    What::Menu => egui::Popup::close_all(ctx),
+                });
+                let place = |wanted: Option<egui::LayerId>| layers.iter().position(|l| Some(*l) == wanted);
+                (place(Some(layer)), place(st.layer))
+            };
+            for time in ["first", "second"] {
+                for _ in 0..3 {
+                    frame(false);
+                }
+                for n in 0..4 {
+                    let (above, alert) = frame(true);
+                    assert!(above.is_some() && alert.is_some(), "{what:?}, {time} time, frame {n}: both drawn");
+                    assert!(above > alert, "{what:?}, {time} time, frame {n}");
+                }
+            }
+        }
     }
 
     /// Never more than one breath a second: far under three flashes.

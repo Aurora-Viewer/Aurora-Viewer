@@ -1164,11 +1164,15 @@ fn a_message_shown_again_as_the_photo_mode_ends_starts_no_card() {
         mention: false,
     };
     h.world.notify_message(&message, false);
+    // (as a message received is; the harness's line counts none)
+    let jane = h.world.social.ims.iter_mut().find(|s| s.other == JANE);
+    jane.expect("the conversation").unread = 1;
     let cards = |h: &Harness| {
         let mut center = CenterUi::default();
         update(&h.world.notifications, &mut center, Moment::default(), 30.0);
         center.peek.len()
     };
+    h.world.acknowledge_read_messages();
     assert_eq!(cards(&h), 1, "news while the window is hidden");
     h.frame(Vec::new());
     h.world.acknowledge_read_messages();
