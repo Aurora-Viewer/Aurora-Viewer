@@ -1,5 +1,7 @@
 use super::{App, Screen};
 use crate::keybinds::{Input, Mods};
+use crate::settings::Settings;
+use crate::world::rlva::Rlva;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -22,8 +24,21 @@ pub(super) fn escape_stops_the_cat(escape: bool, playing: bool, palette_open: bo
 /// of the palette's. Asked again when its asset and region have arrived: a
 /// restriction may have come since. The inventory's own entry goes by
 /// `@showworldmap` alone, as `ui::context::can_show_on_map` does.
-pub(super) fn may_show_on_map(rlva: &crate::world::rlva::Rlva, from_search: bool) -> bool {
+pub(super) fn may_show_on_map(rlva: &Rlva, from_search: bool) -> bool {
     !rlva.has("showworldmap") && !(from_search && rlva.has("showloc"))
+}
+
+/// Settings changed by the controls the palette draws, as `draw_options` has
+/// its window change them: the view angle there is the user's own, under the
+/// lens the Director or the photo mode holds too, and what RLVa locks of the
+/// camera stays.
+pub(super) fn edit_as_preferences<R>(settings: &mut Settings, rlva: &mut Rlva, edit: impl FnOnce(&mut Settings) -> R) -> R {
+    let lens = settings.lend_own_fov();
+    let camera = settings.camera.clone();
+    let done = edit(settings);
+    rlva.preserve_camera_settings(&mut settings.camera, &camera);
+    settings.take_back_lens(lens);
+    done
 }
 
 impl App {
@@ -35,11 +50,12 @@ impl App {
             }
             Action::Setting(row) => {
                 self.options_ui.open_row(&row);
-                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+                // (to the front too: it may be open behind another window)
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
             }
             Action::Preferences(page, tab) => {
                 self.options_ui.open(page, tab);
-                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
             }
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
                 self.places_ui.confirm_search_landmark(asset, name);
@@ -214,7 +230,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{dismisses, escape_stops_the_cat, may_show_on_map};
+    use super::{dismisses, edit_as_preferences, escape_stops_the_cat, may_show_on_map};
+    use crate::settings::Settings;
     use winit::keyboard::{Key, KeyCode, NamedKey};
 
     #[test]
@@ -243,5 +260,32 @@ mod tests {
         world.rlva_console_input("@showworldmap=n");
         assert!(!may_show_on_map(&world.rlva, true));
         assert!(!may_show_on_map(&world.rlva, false));
+    }
+
+    /// The viewing angle changed in the palette while the Director or the
+    /// photo mode holds a lens: the lens stays, the user's own angle is the
+    /// new one and is what is saved and gone back to.
+    #[test]
+    fn a_viewing_angle_set_under_a_lens_is_the_users_own() {
+        let mut rlva = crate::world::rlva::Rlva::default();
+        for (director, photo) in [(Some(1.0), None), (None, Some(1.0)), (Some(1.0), Some(0.3))] {
+            let mut settings = Settings {
+                director_fov_before: director,
+                photo_fov_before: photo,
+                ..Settings::default()
+            };
+            settings.camera.fov = 0.3;
+            let shown = edit_as_preferences(&mut settings, &mut rlva, |settings| {
+                std::mem::replace(&mut settings.camera.fov, 1.25)
+            });
+            assert_eq!(shown, 1.0, "the user's own angle is shown");
+            assert_eq!(settings.camera.fov, 0.3, "the lens stays");
+            assert_eq!(*settings.own_fov(), 1.25);
+            assert_eq!(settings.to_saved().camera.fov, 1.25);
+        }
+        // no lens: the angle itself
+        let mut settings = Settings::default();
+        edit_as_preferences(&mut settings, &mut rlva, |settings| settings.camera.fov = 1.25);
+        assert_eq!(settings.camera.fov, 1.25);
     }
 }

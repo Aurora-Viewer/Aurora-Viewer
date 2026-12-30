@@ -17,6 +17,15 @@ const HALF_LIFE: f64 = 14.0 * 24.0 * 3600.0;
 /// A longer id is not one of ours.
 const LONGEST_KEY: usize = 256;
 
+/// The files the disk refused to write or to delete: tried again without
+/// another use, and once more at exit. What was asked to be forgotten goes.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-command-search-usage", "command search usage");
+
+/// The viewer closing: what is still owed is tried once more.
+pub(crate) fn save_before_exit() {
+    OWED.finish();
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Used {
     key: String,
@@ -57,6 +66,14 @@ impl Usage {
 
     fn load_from(path: PathBuf) -> Self {
         use crate::atomic_file::Published;
+        // (forgotten, or saved, and the disk not told yet)
+        let owed = OWED.owed(&path);
+        if owed.is_some() || OWED.removal_owed(&path) {
+            return Self {
+                entries: owed.map(|bytes| parse(&bytes)).unwrap_or_default(),
+                path: Some(path),
+            };
+        }
         match crate::atomic_file::read_published(&path) {
             Published::Bytes(bytes) => Self {
                 entries: parse(&bytes),
@@ -135,17 +152,11 @@ impl Usage {
         let to = path.clone();
         crate::saves::replace(path, move || {
             let done = match bytes {
-                Some(bytes) => to
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| crate::atomic_file::write(&to, &bytes)),
-                None => match std::fs::remove_file(&to) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    done => done,
-                },
+                Some(bytes) => OWED.write(&to, bytes),
+                None => OWED.remove(&to),
             };
             if let Err(e) = done {
-                log::warn!("command search usage not saved: {e}");
+                log::warn!("command search usage not saved, tried again later: {e}");
             }
         });
     }
@@ -215,6 +226,33 @@ mod tests {
         // (a folder in its place: there, and not to be read)
         std::fs::create_dir_all(folder.join(FILE)).unwrap();
         assert_eq!(Usage::load_from(folder.join(FILE)).path, None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A disk that refuses the deletion: what was asked to be forgotten is
+    /// not read back, and goes as soon as the disk lets it.
+    #[test]
+    fn what_is_forgotten_goes_even_when_the_disk_refuses_at_first() {
+        let folder = std::env::temp_dir().join(format!("aurora-usage-{}", uuid::Uuid::new_v4()));
+        let path = folder.join(FILE);
+        let mut usage = Usage::load_from(path.clone());
+        usage.record("map", 0.0);
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert_eq!(Usage::load_from(path.clone()).entries, usage.entries);
+        // (a folder in the file's place: it cannot be removed as a file)
+        let aside = folder.join("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        usage.clear();
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert!(OWED.removal_owed(&path), "kept to be tried again");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+        let again = Usage::load_from(path.clone());
+        assert!(again.entries.is_empty() && again.path.is_some(), "forgotten all the same");
+        OWED.retry_now();
+        assert!(!path.exists(), "gone");
+        assert!(!OWED.removal_owed(&path));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

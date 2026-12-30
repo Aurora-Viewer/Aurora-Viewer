@@ -9211,6 +9211,7 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::snapshot::kept_lights::save_before_exit();
         crate::autoreplace::save_before_exit();
+        crate::ui::command_search::usage::save_before_exit();
         crate::tolerant::save_before_exit();
         // once everything is saved: an encoder may need a while, and a quit
         // over a stalled graphics card ends the process after 10 s
@@ -23199,21 +23200,19 @@ impl App {
                         generation: self.world.inventory.generation,
                         menus: self.settings.command_search_menus,
                     };
-                    let (camera, time_of_day) = (self.settings.camera.clone(), self.settings.time_of_day);
+                    let time_of_day = self.settings.time_of_day;
                     // (`draw_options` comes later in the frame)
                     self.options_ui.rlva_camera_preset_locked = self.world.rlva.camera_preset_locked(uuid::Uuid::nil());
                     self.options_ui.rlva_sendim_locked = self.world.rlva.has("sendim");
-                    let preferences = ui::command_search::Preferences {
-                        settings: &mut self.settings,
-                        state: &mut self.options_ui,
-                    };
-                    let (bar, action) = self
-                        .command_search
-                        .show_with(&ctx, &p, &mut self.panels, &status, sources, Some(preferences));
                     // the palette draws controls of Preferences: what
                     // `draw_options` does around its window for the settings
                     // another place holds too
-                    self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &camera);
+                    let (bar, action) = command_search::edit_as_preferences(&mut self.settings, &mut self.world.rlva, |settings| {
+                        let state = &mut self.options_ui;
+                        let preferences = ui::command_search::Preferences { settings, state };
+                        self.command_search
+                            .show_with(&ctx, &p, &mut self.panels, &status, sources, Some(preferences))
+                    });
                     if self.settings.time_of_day != time_of_day {
                         self.panels.time_of_day = self.settings.time_of_day;
                     }

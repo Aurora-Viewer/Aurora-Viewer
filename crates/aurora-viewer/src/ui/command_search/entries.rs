@@ -182,9 +182,13 @@ pub(super) struct Saved {
     places: (usize, usize),
 }
 
-/// Which of them may be listed, and what may be done with them.
+/// Which of them may be listed, what may be done with them, and the words
+/// they are written with.
 #[derive(Clone, Copy, Default, PartialEq, Hash)]
 struct Rules {
+    /// The interface's catalogue (`aurora_i18n::changes`): where an entry
+    /// lives is written in its language.
+    words: u64,
     places: bool,
     teleport: bool,
     map: bool,
@@ -205,6 +209,7 @@ impl Saved {
     /// Follows the inventory; true when the entries changed.
     pub(super) fn refresh(&mut self, ctx: &egui::Context, status: &StatusInfo<'_>, sources: &Sources<'_>) -> bool {
         let rules = Rules {
+            words: aurora_i18n::changes(),
             places: !status.location_hidden,
             teleport: sources.can_teleport,
             map: sources.can_show_map,
@@ -212,7 +217,8 @@ impl Saved {
         };
         let mut changed = false;
         if rules != self.rules {
-            // a restriction came: nothing it hides stays until the new list
+            // a restriction came: nothing it hides stays until the new list,
+            // nor a word of the language just left
             self.rules = rules;
             self.entries = Arc::default();
             self.mark = None;
@@ -399,5 +405,45 @@ pub(super) fn run(
             commands::scope(&mut child, Some(id), |ui| bars::main_menus(ui, p, panels, status, bar, true));
         }
         Run::Act(act) => *action = Some(act),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What was listed in one language is not shown in the next: where a
+    /// landmark lives is written with the entry.
+    #[test]
+    fn the_saved_entries_are_written_again_in_a_new_language() {
+        let places = [SavedPlace {
+            name: "Harbour".to_owned(),
+            asset: uuid::Uuid::from_u128(1),
+            favorite: false,
+            folders: String::new(),
+        }];
+        let sources = Sources {
+            places: &places,
+            can_teleport: true,
+            ..Default::default()
+        };
+        let status = crate::ui::bars::islands::tests::status(false, false);
+        let ctx = egui::Context::default();
+        let mut saved = Saved::default();
+        assert!(saved.refresh(&ctx, &status, &sources));
+        let head = tr!("common-landmarks");
+        assert_eq!(saved.entries[0].place, head);
+        // (the tests share one language: the count of its changes is put
+        // back instead, over an entry of another one)
+        let mut other = saved.entries.to_vec();
+        other[0].place = "Landmarks of another language".to_owned();
+        saved.entries = other.into();
+        saved.rules.words = saved.rules.words.wrapping_sub(1);
+        // a list on its way was started in the language just left
+        let (_send, list) = mpsc::channel();
+        saved.pending = Some((0, list));
+        assert!(saved.refresh(&ctx, &status, &sources));
+        assert_eq!(saved.entries[0].place, head);
+        assert!(saved.pending.is_none());
     }
 }
