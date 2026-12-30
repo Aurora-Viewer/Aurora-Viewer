@@ -6363,7 +6363,25 @@ impl World {
         });
     }
 
-    fn on_im(&mut self, mut im: InstantMessage) {
+    fn on_im(&mut self, im: InstantMessage) {
+        let peer = im.from_agent_id;
+        // before the rest, so that no filter of ours keeps them from stopping
+        let posing_stopped = self.posing_stopped_by_im(&im);
+        self.on_im_received(im);
+        // after their message, in its conversation
+        if let Some(answer) = posing_stopped {
+            self.send_own_im(peer, answer);
+        }
+    }
+
+    /// An IM of ours the viewer writes: shown in its conversation as any we
+    /// send, then sent, in that order (`own_im` notes the history's context).
+    fn send_own_im(&mut self, to: Uuid, text: String) {
+        self.own_im(to, &text);
+        self.groups.out.push(aurora_net::NetCommand::SendIm { to, message: text });
+    }
+
+    fn on_im_received(&mut self, mut im: InstantMessage) {
         // a message to the whole region, before the rules of conversations
         // (region_messages.rs)
         if region_messages::is_region_message(&im) {
@@ -6372,8 +6390,6 @@ impl World {
             }
             return;
         }
-        // first, so that no filter of ours keeps them from stopping
-        let posing_stopped = self.posing_stopped_by_im(&im);
         if self.im_blocked(&im) {
             return;
         }
@@ -6481,9 +6497,6 @@ impl World {
                 self.log_conversation(im.from_agent_id, true);
             }
             if rlva_filter != rlva::communication::Received::Masked {
-                if let Some(answer) = posing_stopped {
-                    self.auto_reply_line(im.from_agent_id, &answer);
-                }
                 self.send_autoresponse(&im, autoresponse);
             }
             return;

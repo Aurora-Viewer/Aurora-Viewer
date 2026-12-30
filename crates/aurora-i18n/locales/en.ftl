@@ -15126,6 +15126,7 @@ poser-consent-dialog-no = No
 poser-consent-dialog-accepted = Thank you! To stop at any time, press Stop, type /{ $channel } stop in nearby chat, or send me an IM that says only stop, from any distance. It also ends when either of us leaves the region.
 poser-consent-dialog-stop = Stop
 poser-consent-dialog-stopped = Posing stopped: I can no longer pose your avatar.
+poser-consent-stopped-by-im = Posing stopped: I can no longer pose your avatar. If the Stop dialog is still open, you can close it.
 poser-consent-ask = Ask
 poser-consent-pending = Waiting · Cancel
 poser-consent-ready = Accepted · Pose

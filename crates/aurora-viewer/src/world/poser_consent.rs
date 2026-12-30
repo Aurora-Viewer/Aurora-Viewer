@@ -132,21 +132,25 @@ impl World {
     /// filters, friends-only mode or RLVa's `@recvim` can hide it: none of
     /// them may keep someone from stopping. An object's or a group's message,
     /// and one kept while we were offline, stop nothing. The message itself
-    /// goes on to its conversation. Returns the answer sent, for that
-    /// conversation; the automatic response's dialog, so that no viewer
-    /// answers it.
+    /// goes on to its conversation. Returns the answer to send after it, an
+    /// ordinary IM: Firestorm shows an automatic response as "(busy
+    /// response)" and Aurora shows its sender as do not disturb, and we are
+    /// not busy. No script nor viewer can close the Stop dialog on their
+    /// screen, so the answer says they can: our bridge ignores it from now on.
     pub(super) fn posing_stopped_by_im(&mut self, im: &InstantMessage) -> Option<String> {
         let peer = im.from_agent_id;
-        if im.dialog != 0 || im.offline || im.from_group || !says_stop(&im.message) || !self.poser_consent.stop(peer) {
+        if im.dialog != 0
+            || im.offline
+            || im.from_group
+            || super::region_messages::is_region_message(im)
+            || !says_stop(&im.message)
+            || !self.poser_consent.stop(peer)
+        {
             return None;
         }
         // RLVa @sendim: we may not write to them; the consent ended anyway
-        if !self.rlva_allows_im("sendim", peer) {
-            return None;
-        }
-        let answer = aurora_i18n::tr!("poser-consent-dialog-stopped").to_owned();
-        self.auto_im(peer, im.session_id, &answer);
-        Some(answer)
+        self.rlva_allows_im("sendim", peer)
+            .then(|| aurora_i18n::tr!("poser-consent-stopped-by-im").to_owned())
     }
 }
 impl State {

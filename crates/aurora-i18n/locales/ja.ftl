@@ -14907,6 +14907,7 @@ poser-consent-dialog-no = いいえ
 poser-consent-dialog-accepted = ありがとうございます！「停止」を押すか、近くのチャットで/{ $channel } stopと入力するか、私にIMで「stop」とだけ送れば（距離は問いません）、いつでも停止できます。どちらかがリージョンを離れたときにも終了します。
 poser-consent-dialog-stop = 停止
 poser-consent-dialog-stopped = ポーズを停止しました。あなたのアバターにポーズをとらせることはもうできません。
+poser-consent-stopped-by-im = ポーズを停止しました。あなたのアバターにポーズをとらせることはもうできません。「停止」ボタンのダイアログがまだ開いていれば、閉じてかまいません。
 poser-consent-ask = 依頼する
 poser-consent-pending = 待機中・キャンセル
 poser-consent-ready = 受け入れ済み・ポーズ

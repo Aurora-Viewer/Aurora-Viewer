@@ -15140,6 +15140,7 @@ poser-consent-dialog-no = Non
 poser-consent-dialog-accepted = Merci ! Pour arrêter à tout moment, appuyez sur Arrêter, tapez /{ $channel } stop dans le chat local ou envoyez-moi un IM qui dit seulement stop, à n’importe quelle distance. L’accord prend aussi fin dès que l’un de nous quitte la région.
 poser-consent-dialog-stop = Arrêter
 poser-consent-dialog-stopped = Pose arrêtée : je ne peux plus poser votre avatar.
+poser-consent-stopped-by-im = Pose arrêtée : je ne peux plus poser votre avatar. Si la boîte de dialogue Arrêter est encore ouverte, vous pouvez la fermer.
 poser-consent-ask = Demander
 poser-consent-pending = En attente · Annuler
 poser-consent-ready = Accord reçu · Poser
