@@ -408,7 +408,7 @@ pub(crate) fn request_from_window(
 }
 
 pub(super) fn request(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    let ids: Vec<_> = st.selection.iter().copied().collect();
+    let ids = keyboard::shown_selection(st);
     confirm_or_run(inv, st, prefs, facts, actions, ids);
 }
 
@@ -1363,6 +1363,12 @@ impl DeleteRequest {
             .chain(&st.selection)
             .any(|entry| rules::ancestors(inv, *entry).any(|ancestor| ids.contains(&ancestor)));
         Self::with_selection(inv, selection, change)
+    }
+
+    /// A Delete asked for in a window of its own (a material's or a
+    /// texture's), which leaves an unrelated selection of the Inventory alone.
+    pub(crate) fn from_elsewhere(inv: &Inventory, st: &InventoryUi, id: Uuid, change: Mutation) -> Self {
+        Self::with_origin(inv, st, &[id], change, true)
     }
 
     /// A Delete whose selection was saved earlier (Detach and Delete saves it

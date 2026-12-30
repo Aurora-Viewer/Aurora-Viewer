@@ -22,6 +22,8 @@
 
 use crate::cef_profile::Profile;
 use crate::message::PluginMessage;
+#[cfg(target_os = "linux")]
+use crate::sandbox;
 use crate::shm::SharedMemory;
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
@@ -39,10 +41,10 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 const LOCKUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// GOODBYE_SECONDS of the child is 12 s: give it a little more.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(14);
-/// Bytes read from the plugin per `idle` at most. The CEF and LibVLC
-/// plugins send small LLSD messages (the pixels go through shared memory),
-/// a few KB per frame; 256 KiB parses in a few milliseconds and still lets
-/// about 15 MB/s through at 60 fps.
+/// Bytes read from the plugin per `idle` at most. The CEF plugin sends small
+/// LLSD messages (the pixels go through shared memory), a few KB per frame;
+/// 256 KiB parses in a few milliseconds and still lets about 15 MB/s through
+/// at 60 fps.
 const INPUT_BUDGET: usize = 256 * 1024;
 /// Size of one socket read.
 const READ_CHUNK: usize = 16 * 1024;
@@ -132,7 +134,7 @@ const ON_DEVICE_MODEL_CLASS: &str = "--optimization-guide-performance-class=8";
 /// class stated, Chromium has nothing to measure and does not start it
 /// (`PerformanceClassifier`, Chromium 152).
 ///
-/// Windows only: there SLPlugin reads the port at the start of its command
+/// Windows only: there the launcher reads the port at the start of its command
 /// line (it quits if anything else comes first) and leaves the rest, which CEF
 /// reads from the process. On Linux and macOS Dullahan hands CEF an empty
 /// command line, so the switch would go nowhere.
@@ -143,6 +145,89 @@ fn launcher_args(port: u16, plugin_file: &Path, windows: bool) -> Vec<String> {
     }
     args
 }
+
+/// Windows: the program that runs `media_plugin_cef.dll`. Chromium's sandbox
+/// needs one program for the browser and for its page processes: CEF's
+/// `bootstrap.exe`, which loads the DLL it shares its name with. SLPlugin.exe
+/// would run the pages without the sandbox.
+const WEB_PAGE_LAUNCHER: &str = "media_plugin_cef.exe";
+
+/// Windows: [`WEB_PAGE_LAUNCHER`] in `plugin_dir`, or why no web page may
+/// show. The sandbox takes the page processes' rights away, not those of the
+/// browser and of its network service: with an administrator's, a flaw there
+/// would open the whole computer.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn web_page_launcher(plugin_dir: &Path, elevated: bool) -> Result<PathBuf, PageStop> {
+    let launcher = plugin_dir.join(WEB_PAGE_LAUNCHER);
+    if elevated {
+        Err(PageStop::Administrator)
+    } else if launcher.is_file() {
+        Ok(launcher)
+    } else {
+        Err(PageStop::OtherPlugins)
+    }
+}
+
+/// Whether this viewer runs with an administrator's rights. When Windows does
+/// not say, it counts as if it did.
+#[cfg(windows)]
+fn elevated() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the current process' pseudo handle and a valid output pointer.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return true;
+    }
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut returned = 0;
+    // SAFETY: a live token and an exactly sized TOKEN_ELEVATION output.
+    let asked = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    } != 0;
+    // SAFETY: the token was opened above and is closed once.
+    unsafe { CloseHandle(token) };
+    !asked || elevation.TokenIsElevated != 0
+}
+
+/// Why the viewer itself does not start a web page's browser, or ended it
+/// (Linux: `sandbox.rs`; Windows: `web_page_launcher`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageStop {
+    /// The browser cannot have its sandbox here.
+    NoSandbox,
+    /// The viewer runs with an administrator's rights (Windows).
+    Administrator,
+    /// The plugins, of a folder chosen by the user, have no browser with a
+    /// sandbox (Windows).
+    OtherPlugins,
+    /// The browser ended, or was not started by the system, before it could
+    /// take a page (its files do not belong together, or are not all there).
+    NotStarted,
+    /// The page took too much memory.
+    Memory,
+}
+
+impl std::fmt::Display for PageStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PageStop::NoSandbox => "the browser cannot start its sandbox",
+            PageStop::Administrator => "the viewer runs as administrator",
+            PageStop::OtherPlugins => "no media_plugin_cef.exe beside the plugin",
+            PageStop::NotStarted => "the browser did not start",
+            PageStop::Memory => "the page used too much memory",
+        })
+    }
+}
+
+impl std::error::Error for PageStop {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcState {
@@ -183,6 +268,10 @@ pub struct PluginProcess {
     /// The folder of the process's browser profile (web pages only),
     /// removed once the process has ended (`cef_profile.rs`).
     profile: Option<Profile>,
+    /// The sandbox and the memory of the browser (web pages only).
+    #[cfg(target_os = "linux")]
+    watch: Option<sandbox::Watch>,
+    stopped: Option<PageStop>,
 }
 
 impl PluginProcess {
@@ -193,7 +282,23 @@ impl PluginProcess {
 
     /// Bind the listening socket and launch `launcher` (SLPlugin) with
     /// `launcher_args`, in `plugin_dir`, with `env` added to its environment.
+    ///
+    /// Linux: a web page's browser starts only where it can have its sandbox
+    /// ([`PageStop::NoSandbox`] otherwise), and leads a process group of its
+    /// own, so that all its processes are found and ended together.
+    /// Windows: it has a launcher of its own ([`WEB_PAGE_LAUNCHER`]).
     pub fn launch(launcher: &Path, plugin_dir: &Path, plugin_file: &Path, env: &[(String, String)]) -> std::io::Result<PluginProcess> {
+        #[cfg(target_os = "linux")]
+        if is_web_page_plugin(plugin_file) && !launcher.parent().is_some_and(sandbox::ready) {
+            return Err(std::io::Error::new(ErrorKind::PermissionDenied, PageStop::NoSandbox));
+        }
+        #[cfg(windows)]
+        let own_launcher = is_web_page_plugin(plugin_file)
+            .then(|| web_page_launcher(plugin_dir, elevated()))
+            .transpose()
+            .map_err(|stop| std::io::Error::new(ErrorKind::PermissionDenied, stop))?;
+        #[cfg(windows)]
+        let launcher = own_launcher.as_deref().unwrap_or(launcher);
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -216,7 +321,23 @@ impl PluginProcess {
                 cmd.env("LD_LIBRARY_PATH", joined);
             }
         }
-        let child = cmd.spawn()?;
+        #[cfg(target_os = "linux")]
+        if is_web_page_plugin(plugin_file) {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let child = aurora_child::spawn(&mut cmd).map_err(|e| {
+            if !is_web_page_plugin(plugin_file) {
+                return e;
+            }
+            log::warn!("media: {} did not start: {e}", launcher.display());
+            std::io::Error::new(e.kind(), PageStop::NotStarted)
+        })?;
+        #[cfg(target_os = "linux")]
+        let watch = is_web_page_plugin(plugin_file).then(|| {
+            sandbox::limit_memory(child.id());
+            sandbox::Watch::start(child.id())
+        });
         let web_page = is_web_page_plugin(plugin_file).then(|| WebPageRunning::start(Instant::now()));
         log::info!(
             "media: launched {} (port {port}) for {}",
@@ -245,6 +366,9 @@ impl PluginProcess {
             cpu_usage: 0.0,
             web_page,
             profile: None,
+            #[cfg(target_os = "linux")]
+            watch,
+            stopped: None,
         })
     }
 
@@ -264,6 +388,37 @@ impl PluginProcess {
 
     pub fn is_done(&self) -> bool {
         matches!(self.state, ProcState::Done | ProcState::Error(_))
+    }
+
+    /// Whether a page may be asked of the browser: on Linux, once its
+    /// sandbox was seen at work (`sandbox.rs`).
+    pub(crate) fn page_allowed(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &self.watch {
+            return watch.seen() == sandbox::Seen::Sandboxed;
+        }
+        true
+    }
+
+    /// The browser says that its sandbox did not let a page process start.
+    pub(crate) fn no_page_process(&mut self) {
+        self.stopped = Some(PageStop::NoSandbox);
+        self.fail(PageStop::NoSandbox.to_string());
+    }
+
+    /// Why the viewer itself ended the browser, if it did.
+    pub(crate) fn stopped(&self) -> Option<PageStop> {
+        self.stopped
+    }
+
+    /// Whether the browser had no sandbox because the plugins switched it
+    /// off, on a system that would allow it (Linux, `sandbox.rs`).
+    pub(crate) fn plugins_too_old(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &self.watch {
+            return watch.seen() == sandbox::Seen::SwitchedOff;
+        }
+        false
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -286,6 +441,10 @@ impl PluginProcess {
             // Killing returns at once; waiting for the end does not when the
             // process is stuck in a driver (160 s in #3464), so the wait runs
             // on a thread of its own, as on a normal close.
+            #[cfg(target_os = "linux")]
+            if web_page.is_some() {
+                sandbox::kill_group(c.id());
+            }
             let _ = c.kill();
             end_in_background(c, None, Duration::ZERO, web_page, profile);
         }
@@ -376,6 +535,17 @@ impl PluginProcess {
     }
 
     pub fn idle(&mut self) {
+        #[cfg(target_os = "linux")]
+        if !matches!(self.state, ProcState::Done | ProcState::Error(_))
+            && let Some(stop) = self.watch.as_ref().and_then(|w| match w.seen() {
+                sandbox::Seen::Open | sandbox::Seen::SwitchedOff => Some(PageStop::NoSandbox),
+                sandbox::Seen::Greedy => Some(PageStop::Memory),
+                sandbox::Seen::Starting | sandbox::Seen::Sandboxed => None,
+            })
+        {
+            self.stopped = Some(stop);
+            return self.fail(stop.to_string());
+        }
         match self.state {
             ProcState::Done | ProcState::Error(_) => return,
             ProcState::Exiting => {
@@ -640,6 +810,8 @@ fn end_in_background(
     profile: Option<Profile>,
 ) -> Option<std::thread::JoinHandle<()>> {
     let mut child = Reap(child);
+    #[cfg(target_os = "linux")]
+    let leads_group = web_page.is_some();
     let spawned = std::thread::Builder::new().name("media plugin exit".into()).spawn(move || {
         // both dropped once the process has ended
         let mut profile = profile;
@@ -657,6 +829,10 @@ fn end_in_background(
             std::thread::sleep(Duration::from_millis(100));
         }
         drop(stream);
+        #[cfg(target_os = "linux")]
+        if leads_group {
+            sandbox::kill_group(child.0.id());
+        }
         let _ = child.0.kill();
         #[cfg(test)]
         held_exit(child.0.id());
@@ -735,9 +911,9 @@ pub struct PluginPaths {
 }
 
 impl PluginPaths {
-    /// Path of a plugin library (`media_plugin_cef`, `media_plugin_libvlc`,
-    /// `media_plugin_gstreamer`): `<name>.dll` on Windows, `<name>.dylib` on
-    /// macOS (LLDir_Mac::getLLPluginFilename), `lib<name>.so` elsewhere.
+    /// Path of a plugin library (`media_plugin_cef`): `<name>.dll` on
+    /// Windows, `<name>.dylib` on macOS (LLDir_Mac::getLLPluginFilename),
+    /// `lib<name>.so` elsewhere.
     pub fn plugin_file(&self, basename: &str) -> PathBuf {
         let file = if cfg!(windows) {
             format!("{basename}.dll")
@@ -780,8 +956,8 @@ impl PluginPaths {
 
     /// macOS: SLPlugin.app laid out as in the Legacy Viewer's application
     /// (indra/llfilesystem/lldir_mac.cpp: the launcher in its Contents/MacOS,
-    /// the plugins, CEF's framework and helpers and LibVLC in its
-    /// Contents/Frameworks, the folder SLPlugin runs in). Found in
+    /// the plugins, CEF's framework and helpers in its Contents/Frameworks,
+    /// the folder SLPlugin runs in). Found in
     /// `llplugin/` (Aurora's pack), in the folder itself, or in the
     /// Contents/Resources of an application chosen as the folder (an
     /// installed Legacy Viewer's .app).
@@ -853,6 +1029,9 @@ mod tests {
             cpu_usage: 0.0,
             web_page: None,
             profile: None,
+            #[cfg(target_os = "linux")]
+            watch: None,
+            stopped: None,
         };
         (process, plugin)
     }
@@ -989,10 +1168,32 @@ mod tests {
             args("media_plugin_cef.dll", true),
             ["50123", "--optimization-guide-performance-class=8"]
         );
-        assert_eq!(args("media_plugin_libvlc.dll", true), ["50123"]);
+        assert_eq!(args("media_plugin_example.dll", true), ["50123"]);
         for file in ["media_plugin_cef.dll", "libmedia_plugin_cef.so", "media_plugin_cef.dylib"] {
             assert_eq!(args(file, false), ["50123"], "{file}");
         }
+    }
+
+    #[test]
+    fn a_web_page_on_windows_needs_its_own_launcher_and_ordinary_rights() {
+        let dir = std::env::temp_dir().join(format!("aurora-web-page-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture");
+        // the plugins of the Second Life viewer or Firestorm: SLPlugin.exe alone
+        std::fs::write(dir.join("SLPlugin.exe"), b"").expect("fixture");
+        assert_eq!(web_page_launcher(&dir, false), Err(PageStop::OtherPlugins));
+        std::fs::write(dir.join(WEB_PAGE_LAUNCHER), b"").expect("fixture");
+        assert_eq!(web_page_launcher(&dir, false), Ok(dir.join(WEB_PAGE_LAUNCHER)));
+        assert_eq!(web_page_launcher(&dir, true), Err(PageStop::Administrator));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_page_process_the_sandbox_refused_ends_the_browser_with_its_reason() {
+        let (mut process, _plugin) = running(Instant::now() + LOCKUP_TIMEOUT);
+        process.no_page_process();
+        assert!(process.error().is_some());
+        assert_eq!(process.stopped(), Some(PageStop::NoSandbox));
     }
 
     #[test]
@@ -1001,8 +1202,8 @@ mod tests {
             assert!(is_web_page_plugin(Path::new(web)), "{web}");
         }
         for other in [
-            "libmedia_plugin_gstreamer.so",
-            "media_plugin_libvlc.dll",
+            "libmedia_plugin_example.so",
+            "media_plugin_example.dll",
             "media_plugin_cef_extra.dll",
         ] {
             assert!(!is_web_page_plugin(Path::new(other)), "{other}");

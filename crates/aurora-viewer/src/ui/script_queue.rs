@@ -54,6 +54,9 @@ pub fn show(ctx: &egui::Context, p: &Palette, queue: &ScriptQueue) -> bool {
             });
         });
     });
+    if close {
+        widgets::closed_by_user(ctx, "script_queue");
+    }
     open && !close
 }
 

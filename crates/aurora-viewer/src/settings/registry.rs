@@ -243,6 +243,14 @@ fn patch(document: &mut Value, key: &str, value: Value) -> Result<(), String> {
 /// settings file would be: otherwise nothing changes and the reason comes
 /// back. The setting's bounds apply (`Settings::sanitized`), as for a file.
 pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), String> {
+    // (the view angle is the user's own, under a held lens too)
+    let lens = settings.lend_own_fov();
+    let done = set_own(settings, key, value);
+    settings.take_back_lens(lens);
+    done
+}
+
+fn set_own(settings: &mut Settings, key: &str, value: Value) -> Result<(), String> {
     if hidden(key) || shows_an_id(&value) {
         return Err(format!("{key} cannot be changed here"));
     }
@@ -250,25 +258,41 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     patch(&mut doc, key, value)?;
     let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
     next.keep_session(settings);
+    // the user's, also where it is the step's own or a tuned value
+    super::autotune::Hold::chosen_values(&mut next, key == "draw_distance", key == "max_avatars");
+    let hold = next.test_hold.take();
+    let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
+    // the user's own even when a test variable had set this very value
+    if let (Some(hold), Some(entered)) = (&hold, entered) {
+        hold.chosen(key, &entered, settings);
+    }
+    settings.test_hold = hold;
     Ok(())
 }
 
 impl Settings {
     /// What the file does not hold and a change of one setting must not lose.
-    fn keep_session(&mut self, current: &Settings) {
+    pub(super) fn keep_session(&mut self, current: &Settings) {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
         self.autoresponse_account = current.autoresponse_account.clone();
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
+        // (without it, the photo's lens would become the user's)
+        self.photo_fov_before = current.photo_fov_before;
+        self.director_fov_before = current.director_fov_before;
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
         // user's and be saved)
         self.autotune_hold = current.autotune_hold;
+        // (nor the test variables')
+        self.test_hold = current.test_hold.clone();
         self.newer_file = current.newer_file.clone();
         self.new_profile = current.new_profile;
+        // (a file that could not be read is still never written over)
+        self.save_blocked = current.save_blocked;
         self.camera_limits_restored = current.camera_limits_restored;
         self.mfa_hash = current.mfa_hash.clone();
         self.mfa_hash_for = current.mfa_hash_for.clone();
@@ -523,6 +547,94 @@ mod tests {
         assert_eq!((s.draw_distance, s.max_avatars), (64.0, 6), "still tuned");
         let saved = s.to_saved();
         assert_eq!((saved.draw_distance, saved.max_avatars), (256.0, 16), "the file keeps the user's");
+    }
+
+    /// Without the user's view angle, the photo's lens would become theirs
+    /// once the photo mode closes, and be saved.
+    #[test]
+    fn the_view_angle_the_photo_mode_holds_survives_a_change() {
+        let mut s = Settings {
+            photo_fov_before: Some(1.0),
+            ..Settings::default()
+        };
+        s.camera.fov = 0.6;
+        set(&mut s, "show_huds", json!(false)).expect("set");
+        assert_eq!(s.photo_fov_before, Some(1.0));
+        assert_eq!(s.camera.fov, 0.6, "still the photo's");
+        assert_eq!(s.to_saved().camera.fov, 1.0, "the file keeps the user's");
+    }
+
+    #[test]
+    fn the_view_angle_the_director_holds_survives_a_change() {
+        let mut s = Settings {
+            director_fov_before: Some(1.0),
+            ..Settings::default()
+        };
+        s.camera.fov = 0.6;
+        set(&mut s, "show_huds", json!(false)).expect("set");
+        assert_eq!(s.director_fov_before, Some(1.0));
+        assert_eq!(s.camera.fov, 0.6, "still the photo's");
+        assert_eq!(s.to_saved().camera.fov, 1.0, "the file keeps the user's");
+    }
+
+    /// The own view angle changed under the Director's lens (RLVa's last
+    /// limit lifted) is the one saved and gone back to, also with the photo
+    /// mode, whichever of the two opened first.
+    #[test]
+    fn an_own_view_angle_changed_under_the_director_is_kept() {
+        let (own, new, lens, photo) = (1.0, 1.2, 0.3, 0.5);
+        // (the photo mode's note, the angle the Director opened over)
+        for (photo_before, opened) in [(None, own), (Some(own), photo), (Some(lens), own)] {
+            let mut s = Settings {
+                photo_fov_before: photo_before,
+                director_fov_before: Some(own),
+                ..Settings::default()
+            };
+            s.camera.fov = lens;
+            *s.own_fov() = new;
+            assert_eq!(s.camera.fov, lens, "the lens stays");
+            assert_eq!(s.to_saved().camera.fov, new);
+            let back = s.end_director_fov(opened);
+            assert_eq!(back, if photo_before.is_some() { opened } else { new });
+            s.camera.fov = back;
+            assert_eq!(s.to_saved().camera.fov, new);
+        }
+    }
+
+    /// The same angle changed in the Debug Settings or in Preferences:
+    /// listed, saved and gone back to, the lens left as it is.
+    #[test]
+    fn a_view_angle_set_under_a_lens_is_the_users_own() {
+        for (director, photo) in [(Some(1.0), None), (None, Some(1.0)), (Some(1.0), Some(0.3))] {
+            let mut s = Settings {
+                photo_fov_before: photo,
+                director_fov_before: director,
+                ..Settings::default()
+            };
+            s.camera.fov = 0.3;
+            set(&mut s, "camera.fov", json!(1.25)).expect("set");
+            assert_eq!(s.camera.fov, 0.3, "the lens stays");
+            assert_eq!(entry_of(&s, "camera.fov").value, json!(1.25));
+            assert_eq!(s.to_saved().camera.fov, 1.25);
+            assert!(set(&mut s, "camera.fov", json!("wide")).is_err());
+            assert_eq!((s.camera.fov, *s.own_fov()), (0.3, 1.25), "a refused value changes neither");
+            // Preferences: the settings are edited with the angle lent
+            let lens = s.lend_own_fov();
+            assert_eq!((s.camera.fov, s.to_saved().camera.fov), (1.25, 1.25));
+            s.camera.fov = 1.5;
+            s.take_back_lens(lens);
+            assert_eq!((s.camera.fov, s.to_saved().camera.fov), (0.3, 1.5));
+            assert_eq!(
+                (s.director_fov_before.is_some(), s.photo_fov_before.is_some()),
+                (director.is_some(), photo.is_some())
+            );
+            if director.is_some() && photo.is_none() {
+                assert_eq!(s.end_director_fov(1.0), 1.5);
+            }
+        }
+        let mut s = Settings::default();
+        set(&mut s, "camera.fov", json!(1.25)).expect("set");
+        assert_eq!((s.camera.fov, *s.own_fov()), (1.25, 1.25));
     }
 
     #[test]

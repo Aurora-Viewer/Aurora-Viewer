@@ -24,6 +24,9 @@ const ARRIVE_FRAME: u64 = 300;
 pub struct Mask255Demo {
     alpha: u8,
     armed: bool,
+    /// Takes out what an earlier run kept, which may wait for the decodes that
+    /// end: the objects wait for it.
+    cleared: Option<std::thread::JoinHandle<()>>,
     sent: bool,
 }
 
@@ -33,6 +36,7 @@ impl Mask255Demo {
         Some(Mask255Demo {
             alpha: parse(&value),
             armed: false,
+            cleared: None,
             sent: false,
         })
     }
@@ -44,6 +48,12 @@ impl Mask255Demo {
             write_texture(self.alpha, cache_dir);
         }
         if !self.sent && frame >= ARRIVE_FRAME {
+            let cleared = self
+                .cleared
+                .get_or_insert_with(|| std::thread::spawn(|| crate::cache::forget_texture(&TEXTURE)));
+            if !cleared.is_finished() {
+                return;
+            }
             self.sent = true;
             world.apply(panels(world.agent.position));
             log::info!("demo mask 255: alpha {} on both panels, the right one masked", self.alpha);
@@ -57,8 +67,8 @@ fn parse(value: &str) -> u8 {
     value.trim().parse().ok().filter(|a| (250..=255).contains(a)).unwrap_or(250)
 }
 
-/// The texture's `.j2c` in the disk cache, without its `.bc7` of a previous
-/// run: that one would be read instead of the decode to test.
+/// The texture's `.j2c` in the disk cache. (What a previous run made of it goes
+/// before the panels arrive: that would be read instead of the decode to test.)
 fn write_texture(alpha: u8, cache_dir: &Path) {
     // (waves of colour: encoded without alpha they come out with about half
     // their texels at 255, like a real picture; a flat colour or a plain
@@ -87,8 +97,7 @@ fn write_texture(alpha: u8, cache_dir: &Path) {
         }
     };
     let tex = cache_dir.join("tex");
-    let _ = std::fs::remove_file(tex.join(format!("{TEXTURE}.bc7")));
-    if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| std::fs::write(tex.join(format!("{TEXTURE}.j2c")), &file)) {
+    if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| crate::cache::write_plain(tex.join(format!("{TEXTURE}.j2c")), &file)) {
         log::warn!("demo mask 255: file not written ({e})");
     }
 }

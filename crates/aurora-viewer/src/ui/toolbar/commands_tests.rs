@@ -47,8 +47,8 @@ fn open_block_settings(bench: &mut Bench, bar: Bar, command: &str) {
     }
     assert!(!ToolbarUi::dragging(&bench.ctx), "the right click must not start a drag");
     // its section's heading, in capitals
-    let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
-    assert!(bench.text.iter().any(|(text, _)| text.to_uppercase() == heading));
+    let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-block-settings"));
+    assert!(bench.text.iter().any(|(text, _)| aurora_i18n::upper(text) == heading));
 }
 
 /// The grip of the block of `command` in `bar`, which shows with the
@@ -518,7 +518,10 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                     ] {
                         let label = aurora_i18n::text(key);
                         assert!(
-                            !bench.text.iter().any(|(text, _)| text == label || *text == label.to_uppercase()),
+                            !bench
+                                .text
+                                .iter()
+                                .any(|(text, _)| text == label || *text == aurora_i18n::upper(label)),
                             "{command}, classic={classic}: {key} hidden while locked"
                         );
                     }
@@ -529,7 +532,7 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                 // every right click has the same sections (human request,
                 // 2026-11-26): a button's "Edit button…", no display choice
                 // nor icon row of its own
-                let heading = aurora_i18n::tr!("toolbar-button-settings").to_uppercase();
+                let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-button-settings"));
                 let button_heading = menu_point(&bench, &heading);
                 for key in ["toolbar-button-text", "toolbar-icon-change"] {
                     assert!(
@@ -561,7 +564,7 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                     .filter(|key| bench.text.iter().any(|(text, _)| text == aurora_i18n::text(key)))
                     .map(|key| menu_point(&bench, aurora_i18n::text(key)))
                     .collect();
-                    let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
+                    let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-block-settings"));
                     if bench.text.iter().any(|(text, _)| *text == heading) {
                         let block = menu_point(&bench, &heading);
                         assert!(kinds.len() >= 2, "its type and another: {command}, classic={classic}");
@@ -897,8 +900,8 @@ fn block_settings_remove_only_the_selected_block_and_respect_locks() {
                         .center();
                     right_click_at(&mut bench, point);
                     menu_point(&bench, aurora_i18n::tr!("toolbar-interface-lock"));
-                    let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
-                    assert!(!bench.text.iter().any(|(text, _)| text.to_uppercase() == heading));
+                    let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-block-settings"));
+                    assert!(!bench.text.iter().any(|(text, _)| aurora_i18n::upper(text) == heading));
                     assert!(!bench.text.iter().any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove")));
                     assert_eq!(bench.settings, before);
                     continue;
@@ -3618,15 +3621,17 @@ fn compact_drawer_settings_stay_above_the_panel_and_edit_name_and_inherited_disp
     bench.frame(vec![egui::Event::Text("Tools".into())]);
     assert_eq!(bench.settings.left[0].tooltip, "Tools");
     let mode_label = super::mode_rows()[1].2;
-    scroll_window_to(&mut bench, mode_label);
-    let contents = menu_point(&bench, aurora_i18n::tr!("toolbar-drawer-default-mode"));
+    scroll_window_to(&mut bench, aurora_i18n::tr!("toolbar-drawer-default-mode"));
+    // the last choice of that name above the next heading: the block's own
+    // button has one of the same name in Japanese
+    let next = scroll_window_to(&mut bench, aurora_i18n::tr!("toolbar-block-fixed-options"));
     let choice = bench
         .text
         .iter()
-        .find(|(text, rect)| text == mode_label && rect.center().y > contents.y)
-        .expect("icon-only radio")
-        .1
-        .center();
+        .filter(|(text, rect)| text == mode_label && rect.center().y < next.y)
+        .map(|(_, rect)| rect.center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("icon-only radio");
     bench.pointer(choice, Some(true));
     bench.pointer(choice, Some(false));
     assert_eq!(bench.settings.drawers[&id].mode, ButtonMode::IconsOnly);
@@ -4504,8 +4509,9 @@ fn native_aurora_menu_drags_append_beyond_existing_top_buttons() {
                 .read_response(bars::tool_button_id("location_bar"))
                 .expect("existing top button")
                 .rect;
+            // right of the open menu, as wide as its longest entry
             let target = if classic {
-                bar.center()
+                bar.lerp_inside(Vec2::new(0.75, 0.5))
             } else {
                 egui::pos2(bar.right() + 24.0, bar.center().y)
             };
@@ -5121,10 +5127,11 @@ fn a_fixed_blocks_edit_entry_opens_its_settings_window() {
     assert!(bench.state.block_editor.is_none());
 }
 
-/// A floating block's right click has "Edit block…" and no Delete: its
-/// window keeps it (human request, 2026-11-26).
+/// Outside "Customize interface", a floating block's right click offers its
+/// type, but neither "Edit block…" nor "Remove block" (human request,
+/// 2026-11-29); its editor opens while customizing.
 #[test]
-fn a_floating_blocks_right_click_edits_it_and_does_not_delete_it() {
+fn a_floating_blocks_right_click_has_no_edit_nor_removal_outside_customizing() {
     let mut bench = Bench {
         native_top: true,
         screen: Vec2::new(1920.0, 1080.0),
@@ -5166,6 +5173,73 @@ fn a_floating_blocks_right_click_edits_it_and_does_not_delete_it() {
             .iter()
             .any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-edit-title"))
     );
+}
+
+/// A floating block made from the catalogue starts empty, so emptying it
+/// cannot remove it: while customizing, its right click removes it (issue
+/// #6886). Dropped on a bar, it has a button there, which goes with it;
+/// dropped on the screen, it has none, and only its glass can be clicked.
+#[test]
+fn a_floating_block_never_filled_is_removed_from_its_right_click() {
+    for on_bar in [true, false] {
+        let mut bench = Bench {
+            native_top: true,
+            screen: Vec2::new(1920.0, 1080.0),
+            ..Default::default()
+        };
+        bench.settings.compose_top();
+        // beside the editor's window, which stands in the middle
+        let spot = egui::pos2(80.0, 200.0);
+        bench.state.pending = Some(if on_bar {
+            Edit::Insert(Bar::Top, tests::button(drawers::FLOATING), 0)
+        } else {
+            Edit::FloatingNew(spot)
+        });
+        assert!(bench.state.commit(&Layout::default(), &mut bench.settings));
+        let id = bench
+            .settings
+            .drawers
+            .iter()
+            .find(|(_, drawer)| drawer.floating.is_some() && drawer.buttons.is_empty())
+            .map(|(id, _)| id.clone())
+            .expect("a new empty floating block");
+        assert_eq!(bench.settings.location(&id, &Layout::default()), on_bar.then_some(Bar::Top));
+        bench.state.open = true;
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let point = if on_bar {
+            bench
+                .ctx
+                .read_response(bars::tool_button_id(&id))
+                .expect("its button in the bar")
+                .rect
+                .center()
+        } else {
+            let glass = bench
+                .ctx
+                .memory(|memory| memory.area_rect(Id::unique(floating::window_id(&id))))
+                .expect("floating block drawn");
+            assert_eq!(glass.min, spot, "where it was dropped");
+            egui::pos2(glass.left() + 3.0, glass.center().y)
+        };
+        right_click_at(&mut bench, point);
+        // the floating block's own row comes first, its bar block's after
+        let remove = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove"))
+            .expect("the floating block's Remove block")
+            .1
+            .center();
+        bench.pointer(remove, Some(true));
+        bench.pointer(remove, Some(false));
+        assert!(!bench.settings.drawers.contains_key(&id), "the block goes: on_bar={on_bar}");
+        assert!(
+            bench.settings.location(&id, &Layout::default()).is_none(),
+            "its button goes with it: on_bar={on_bar}"
+        );
+    }
 }
 
 /// "Hide the button while floating" leaves a floating block's button out of
@@ -5589,12 +5663,12 @@ fn an_interfaces_shortcut_applies_it_from_its_right_click_even_closed() {
 fn a_right_click_shows_the_button_its_block_and_the_parent_block_edited_or_not() {
     let headings = |bench: &Bench| {
         ["toolbar-button-settings", "toolbar-block-settings", "toolbar-parent-block-settings"].map(|key| {
-            let heading = aurora_i18n::text(key).to_uppercase();
+            let heading = aurora_i18n::upper(aurora_i18n::text(key));
             bench
                 .text
                 .iter()
                 .rev()
-                .find(|(text, _)| text.to_uppercase() == heading)
+                .find(|(text, _)| aurora_i18n::upper(text) == heading)
                 .map(|(_, rect)| rect.center().y)
         })
     };

@@ -218,7 +218,7 @@ impl App {
             && !self.camera.mouselook()
             && !self.cursor_hold.held()
             && self.hud_drag.is_none()
-            && !ctx.is_pointer_over_egui()
+            && !self.interface_under_cursor()
             && !ctx.egui_wants_pointer_input();
         let ppp = ctx.pixels_per_point().max(0.1);
         free.then(|| egui::pos2(self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp))

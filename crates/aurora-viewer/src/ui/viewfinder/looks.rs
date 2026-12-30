@@ -3,13 +3,12 @@
 //! the photo's frame, which leaves the scene as it is on its left
 //! (`snapshot::looks`).
 
-use super::{Out, Viewfinder, bold, keep_keys, shadow_text, widgets};
+use super::{Out, Viewfinder, bold, dock_left, keep_keys, shadow_text, side_panel, widgets};
 use crate::snapshot::Settings;
 use crate::theme::Palette;
 use crate::ui::snapshot::SnapshotUi;
 use egui::{Align2, Id, Order, Pos2, Rect, Sense, Stroke, Vec2};
 
-const WIDTH: f32 = 360.0;
 /// The cards' room at the least before they scroll: two closed cards.
 const HEAD_ROOM: f32 = 88.0;
 /// The editor's height at most; the room its title row and margins take
@@ -33,8 +32,9 @@ impl Viewfinder {
         // it grows and shrinks from its bottom only (centred, it moved at
         // both ends with every change of height)
         let id = Id::unique("vf_looks");
-        let width = WIDTH + 24.0;
-        let default = Pos2::new(screen.right() - 84.0 - width, (screen.top() + 60.0).max(screen.center().y - 440.0));
+        let width = side_panel::OUTER;
+        // (the first time, where the other panels open)
+        let default = Pos2::new(dock_left(screen, self.columns) - width, screen.top() + side_panel::TOP);
         // kept on the screen by its width and its title, whatever its height
         let grip = Vec2::new(width, TITLE_ROOM);
         let pos = match self.looks_drag {
@@ -50,20 +50,11 @@ impl Viewfinder {
             .current_pos(pos)
             .show(ctx, |ui| {
                 widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
-                    ui.set_width(WIDTH);
+                    ui.set_width(side_panel::WIDTH);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-looks"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true) {
-                                self.looks = false;
-                            }
-                        });
-                    });
+                    if side_panel::title(ui, p, aurora_i18n::tr!("photo-looks")) {
+                        self.looks = false;
+                    }
                     // the catalogue about two fifths of the room
                     let list_height = (height * 0.42).clamp(150.0, 380.0);
                     let mut actions = Vec::new();

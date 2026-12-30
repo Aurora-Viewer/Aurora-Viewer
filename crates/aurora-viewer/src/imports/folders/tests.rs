@@ -109,7 +109,10 @@ fn import_folder_type_or_flat_layouts_keep_distinct_files_and_paths_are_checked(
     let (imports, world, _) = fixture();
     assert_eq!(
         layout_path(&imports.entries[0], Layout::Type),
-        vec![folder_name("Project"), folder_name(aurora_i18n::tr!("import-folders-textures"))]
+        vec![
+            folder_name("Project"),
+            folder_name(crate::text_validation::default_name("import-folders-textures"))
+        ]
     );
     assert_eq!(layout_path(&imports.entries[0], Layout::Flat), vec!["Project"]);
     for invalid in ["/top", "top/", "a//b", "../b", "a/./b", "a|b", "a\\b", " a", "a\0b"] {
@@ -158,7 +161,7 @@ fn type_grouping_creates_each_imported_root_above_its_types_and_keeps_loose_file
         &world,
         &inventory,
     );
-    let kind = folder_name(aurora_i18n::tr!("import-folders-textures"));
+    let kind = folder_name(crate::text_validation::default_name("import-folders-textures"));
     assert_eq!(
         imports.entries[0].upload_path.as_ref().unwrap(),
         &vec!["Project".to_owned(), kind.clone()]
@@ -284,6 +287,7 @@ fn import_folder_upload_queue_keeps_the_material_and_its_dependencies_in_the_con
                 asset: None,
                 empty_alpha: false,
                 from_group: false,
+                stored: None,
             }),
             None,
             None,
@@ -405,6 +409,7 @@ fn batch_routing_preserves_folder_edits_and_sends_material_dependencies_to_the_c
                 asset: None,
                 empty_alpha: false,
                 from_group: false,
+                stored: None,
             }),
             None,
             None,
