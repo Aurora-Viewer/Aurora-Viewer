@@ -1,3 +1,6 @@
+//! The palette the user sees as "Quick Find"; the code and the settings call
+//! it Command Search.
+
 use super::bars::{self, BarAction, StatusInfo};
 use super::menu::long_list::{Entry, LongList, Version};
 use super::options::Page;

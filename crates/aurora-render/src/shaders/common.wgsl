@@ -375,7 +375,8 @@ const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
 // No water or snow marked in any of this frame's joint palettes.
-const FOLD_AVATAR_DRY: bool = false;
+const FOLD_AVATAR_NO_WATER: bool = false;
+const FOLD_AVATAR_NO_SNOW: bool = false;
 // The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
 // eye is over the water, and no rain falls on it. Off, the uniforms are read.
 const FOLD_WATER_ABOVE: bool = false;
@@ -3519,8 +3520,16 @@ var<private> shaded_in_water: bool = false;
 // the fog's) is the sky's too. After the shading, before `capture_alpha`.
 fn capture_sky_through(world_pos: vec3<f32>) {
     if (CAPTURE_SKY_ALPHA) {
-        capture_sky = apply_fog_known(capture_sky * water_scene_light(world_pos), world_pos, shaded_in_water);
+        capture_sky = capture_fog_noinline(capture_sky, world_pos, shaded_in_water);
     }
+}
+
+// (`_noinline`: our naga keeps it a call on Metal. The face's own shading has
+// the fog's code already, and with a second copy of it Apple's shader compiler
+// gave up on the terrain, "Internal compiler error" on an M4: every frame that
+// drew the capture with the pipeline it had not made was lost whole.)
+fn capture_fog_noinline(sky: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    return apply_fog_known(sky * water_scene_light(world_pos), world_pos, in_water);
 }
 
 fn capture_alpha(alpha: f32) -> f32 {
@@ -3555,6 +3564,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         col += (kd + spec) * frame.sun_color.rgb * sun_glass * nl * shadow;
     }
     // local lights
+    lamps_taken = vec3<f32>(0.0);
     var local = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
@@ -3575,12 +3585,12 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
                 let f = f_schlick(f0, vh);
                 let spec = d_ggx(nh, a) * v_smith(nv, lnl, a) * f;
                 let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-                local += (kd + spec) * lt.color_falloff.rgb * lnl * atten;
+                local += lamp_given((kd + spec * lamp_glint(lt.color_falloff.rgb)) * lt.color_falloff.rgb * lnl * atten);
             }
         }
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        local += pbr_local_light(projector_at(i, world_pos, n, frag), n, v, f0, a, nv, diffuse_color);
+        local += lamp_given(pbr_local_light(projector_at(i, world_pos, n, frag), n, v, f0, a, nv, diffuse_color));
     }
     col += local;
     shade_pbr_local = local;
@@ -3657,7 +3667,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let bounced = screen_indirect(frag) * traced_bounced();
     col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);
     if (legacy) {
-        return col;
+        let left = lamps_leave(col);
+        capture_sky *= left;
+        return col * left;
     }
     let m = mirror_tap(world_pos, r, 1.0 - clamp(env_roughness_in, 0.0, 1.0));
     if (m.a > 0.0) {
@@ -3665,7 +3677,10 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl = mix(occl, 1.0, m.a);
     }
     col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;
-    return col;
+    // (the sky's part with the rest: the captures take it from the colour)
+    let left = lamps_leave(col);
+    capture_sky *= left;
+    return col * left;
 }
 
 // Normal mapping without precomputed tangents (Mikkelsen 2010 / SchÃ¼ler).
@@ -4317,6 +4332,48 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     return at;
 }
 
+// How much of a highlight a light of `color` gives: all of it, or none for one
+// that takes light away (a studio light below zero, its colour below zero), or
+// a polished surface would show a dark one. A light through a picture has a
+// colour for each of its own: any of them says it.
+fn lamp_glint(color: vec3<f32>) -> f32 {
+    return select(1.0, 0.0, min(color.r, min(color.g, color.b)) < 0.0);
+}
+
+// What the lights below zero take, of the lights summed last (`lamp_given`).
+var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
+
+// What one local light adds to the others'. One below zero adds nothing: what
+// it takes is counted apart, for `darkened`. Taken here, the same from each
+// colour, it left the edge of a shade green on a skin, for the light on a
+// surface is seldom grey.
+fn lamp_given(light: vec3<f32>) -> vec3<f32> {
+    let taken = min(light, vec3<f32>(0.0));
+    lamps_taken -= taken;
+    return light - taken;
+}
+
+// How much of the light `lit` of a surface the lights below zero leave: all but
+// their share of all there is, the same of each colour to keep its hue, and
+// none at the least.
+fn lamps_leave(lit: vec3<f32>) -> f32 {
+    let luminance = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let taken = dot(lamps_taken, luminance);
+    if (!(taken > 0.0)) {
+        return 1.0;
+    }
+    return max(1.0 - taken / max(dot(lit, luminance), 1e-6), 0.0);
+}
+
+// The light `lit` of a surface, its own `glow` in it, without what the lights
+// below zero take (`lamps_leave`). The glow stays, all that shows of it (a
+// mirrored environment may hide more of it than `glow` says).
+fn darkened(lit: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+    let kept = min(glow, lit);
+    let left = lamps_leave(lit - kept);
+    return select(kept + (lit - kept) * left, lit, left == 1.0);
+}
+
 // One local light on a PBR surface (shade_pbr).
 fn pbr_local_light(at: LightAt, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, a: f32, nv: f32, diffuse_color: vec3<f32>) -> vec3<f32> {
     let lnl = max(dot(n, at.l), 0.0);
@@ -4329,7 +4386,7 @@ fn pbr_local_light(at: LightAt, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, a: f3
     let f = f_schlick(f0, vh);
     let spec = d_ggx(nh, a) * v_smith(nv, lnl, a) * f;
     let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-    return (kd + spec) * lnl * (at.color * at.atten + projector_ambiance(at, lnl, 0.0));
+    return (kd + spec * lamp_glint(at.color)) * lnl * (at.color * at.atten + projector_ambiance(at, lnl, 0.0));
 }
 
 // One local light on a classic surface (multiPointLightF, spotLightF); our
@@ -4363,7 +4420,7 @@ fn ll_pbr_light(at: LightAt, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, ra: f32,
     let spec = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
     let diff = (vec3<f32>(1.0) - f) * diffuse_color / PI;
     let intensity = at.atten * at.color + projector_ambiance(at, lnl, 0.0);
-    return intensity * clamp(lnl * (diff + spec), vec3<f32>(0.0), vec3<f32>(10.0));
+    return intensity * clamp(lnl * (diff + spec * lamp_glint(at.color)), vec3<f32>(0.0), vec3<f32>(10.0));
 }
 
 // getProjectedLightAmbiance: light a projector adds whatever the angle,
@@ -4564,6 +4621,7 @@ fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2
 // with its highlights, in one walk (object.wgsl `legacy_local`), but on a Mac
 // (lib.rs `one_lamp_walk`).
 fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    lamps_taken = vec3<f32>(0.0);
     var local = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
@@ -4576,20 +4634,22 @@ fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: v
         if (dist < radius) {
             let nl = dot(n, to_l / max(dist, 1e-4));
             if (nl > 0.0) {
-                local += lt.color_falloff.rgb / 3.25 * nl * ll_light_atten(dist / radius, lt.color_falloff.w) * base;
+                local += lamp_given(lt.color_falloff.rgb / 3.25 * nl * ll_light_atten(dist / radius, lt.color_falloff.w) * base);
             }
         }
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        local += ll_diffuse_light(projector_at(i, world_pos, n, frag), n, base);
+        local += lamp_given(ll_diffuse_light(projector_at(i, world_pos, n, frag), n, base));
     }
+    lamps_taken *= ll_local_scale();
     return local * ll_local_scale();
 }
 
 // Diffuse lighting of a classic surface without specular or emissive (the
 // terrain): sun and sky with the final scale, plus the local lights.
 fn ll_classic_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
-    return ll_classic_sun_ambient(base, n, shadow, frag, a) * ll_final_scale() + ll_local_diffuse(base, n, world_pos, frag);
+    let local = ll_local_diffuse(base, n, world_pos, frag);
+    return darkened(ll_classic_sun_ambient(base, n, shadow, frag, a) * ll_final_scale() + local, vec3<f32>(0.0));
 }
 
 // calcDiffuseSpecular (deferredUtil.glsl): base x (1 - F0) x (1 - metallic).
@@ -4658,6 +4718,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = ll_pbr_diffuse_color(base, metallic);
     let nv = max(dot(n, v), 1e-4);
+    lamps_taken = vec3<f32>(0.0);
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
@@ -4676,13 +4737,14 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
                 let spec = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
                 let diff = (vec3<f32>(1.0) - f) * diffuse_color / PI;
                 let intensity = ll_light_atten(dist / radius, lt.color_falloff.w) * lt.color_falloff.rgb;
-                col += intensity * clamp(lnl * (diff + spec), vec3<f32>(0.0), vec3<f32>(10.0));
+                col += lamp_given(intensity * clamp(lnl * (diff + spec * lamp_glint(lt.color_falloff.rgb)), vec3<f32>(0.0), vec3<f32>(10.0)));
             }
         }
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        col += ll_pbr_light(projector_at(i, world_pos, n, frag), n, v, f0, ra, nv, diffuse_color);
+        col += lamp_given(ll_pbr_light(projector_at(i, world_pos, n, frag), n, v, f0, ra, nv, diffuse_color));
     }
+    lamps_taken *= ll_local_scale();
     return col * ll_local_scale();
 }
 

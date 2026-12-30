@@ -99,6 +99,22 @@ impl<T> Retired<T> {
                 break;
             }
         }
+        if self.held == 0 {
+            if crate::renderer::profile() && self.peak >= 16 {
+                log::info!("rt levels: drained, peak {} bottom levels awaiting release", self.peak);
+            }
+            self.peak = 0;
+        }
+    }
+
+    /// All that the GPU is through with, at once and whatever time it takes:
+    /// a full video memory needs their room for the targets asked for next,
+    /// not over the frames to come (`Backend::let_targets_go`, #7166). After
+    /// a wait for the GPU, which is what tells it is through.
+    pub(crate) fn collect_all(&mut self) {
+        if self.held != 0 {
+            self.release(|| true);
+        }
     }
 }
 
@@ -123,12 +139,6 @@ impl Retired<wgpu::Blas> {
         }
         let start = Instant::now();
         self.release(|| start.elapsed() < RELEASE_TIME);
-        if self.held == 0 {
-            if crate::renderer::profile() && self.peak >= 16 {
-                log::info!("rt levels: drained, peak {} bottom levels awaiting release", self.peak);
-            }
-            self.peak = 0;
-        }
     }
 
     /// Only at final teardown when no more frames can collect. Never put a
@@ -214,5 +224,25 @@ mod tests {
         last.store(true, Ordering::Release);
         retired.release(|| true);
         assert_eq!(retired.held, 0);
+    }
+
+    /// A full card gets back at once what thousands of frames' budgets would
+    /// give it, and never what the GPU may still read.
+    #[test]
+    fn a_full_card_gets_all_the_gpu_is_through_with_at_once() {
+        let mut retired = Retired::default();
+        let level = Arc::new(());
+        let first = retired.enqueue(vec![level.clone(); 5000]).unwrap();
+        let second = retired.enqueue(vec![level.clone(); 5000]).unwrap();
+        let last = retired.enqueue(vec![level.clone()]).unwrap();
+        retired.collect_all();
+        assert_eq!(Arc::strong_count(&level), 10_002);
+        first.store(true, Ordering::Release);
+        second.store(true, Ordering::Release);
+        retired.collect_all();
+        assert_eq!((retired.held, Arc::strong_count(&level)), (1, 2));
+        last.store(true, Ordering::Release);
+        retired.collect_all();
+        assert_eq!((retired.held, retired.peak, Arc::strong_count(&level)), (0, 0, 1));
     }
 }

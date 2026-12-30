@@ -6,6 +6,10 @@
 //   newview/app_settings/commands.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Chanayane (the two avatar alignment commands)
+//     with changes by Ansariel Hiller, Whirly Fizzle, Cinder Roxley, Drake
+//     Arconis (region tracker, with Cinder Roxley), Zi Ree, Angeldark Raymaker,
+//     Beq Janus and Liny Odell (the other commands Firestorm adds)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

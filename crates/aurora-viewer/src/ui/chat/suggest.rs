@@ -11,8 +11,9 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//     with changes by Satomi Ahn (original code, name completion) and Cinder
-//     Roxley (FS:CR, predictive name completion)
+//     with changes by Satomi Ahn (original code, name completion), Cinder
+//     Roxley (FS:CR, predictive name completion) and Trish (mention picker
+//     of the nearby chat bar)
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later

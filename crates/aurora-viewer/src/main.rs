@@ -135,6 +135,7 @@ mod proxy;
 mod raw_mouse;
 mod recorder;
 mod report_abuse;
+mod room_setting;
 mod save_retry;
 mod saves;
 mod scene;
