@@ -59,6 +59,9 @@ pub(super) struct Cache {
     line_starts: Vec<usize>,
     blocks: Vec<Block>,
     functions: Vec<LuaFunction>,
+    /// The lexing the masks were built from, so a refresh can tell
+    /// whether the suffix tokenization still matches the cache's.
+    lexed: Vec<super::syntax::Lexed>,
 }
 
 /// FNV-1a over the text bytes: deterministic across calls, unlike the
@@ -102,6 +105,28 @@ fn stamp_of(source: &str) -> u64 {
     hash ^ (bytes.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
+/// Fill the code/string masks for `source` from its lexing.
+fn fill_masks(source: &str, lexed: &[super::syntax::Lexed], code: &mut [bool], strings: &mut [bool]) {
+    let mut at = 0usize;
+    for token in lexed {
+        let text = &source[token.bytes.clone()];
+        let token_code = match token.kind {
+            super::syntax::Lex::Word | super::syntax::Lex::Punct => true,
+            // A number is an atom of digits; a string is an atom of
+            // quotes. Only the number's characters are code.
+            super::syntax::Lex::Atom => text.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.'),
+            super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive => false,
+        };
+        let token_string = token.kind == super::syntax::Lex::Atom && text.starts_with('"');
+        let count = text.chars().count();
+        for (slot, string_slot) in code.iter_mut().skip(at).take(count).zip(strings.iter_mut().skip(at).take(count)) {
+            *slot = token_code;
+            *string_slot = token_string;
+        }
+        at += count;
+    }
+}
+
 impl Cache {
     #[cfg(test)]
     pub(super) fn build(source: &str, processed: bool, lua: bool) -> Self {
@@ -115,24 +140,7 @@ impl Cache {
         let chars: Vec<char> = source.chars().collect();
         let mut code = vec![false; chars.len()];
         let mut strings = vec![false; chars.len()];
-        let mut at = 0usize;
-        for token in lexed {
-            let text = &source[token.bytes.clone()];
-            let token_code = match token.kind {
-                super::syntax::Lex::Word | super::syntax::Lex::Punct => true,
-                // A number is an atom of digits; a string is an atom of
-                // quotes. Only the number's characters are code.
-                super::syntax::Lex::Atom => text.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.'),
-                super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive => false,
-            };
-            let token_string = token.kind == super::syntax::Lex::Atom && text.starts_with('"');
-            let count = text.chars().count();
-            for (slot, string_slot) in code.iter_mut().skip(at).take(count).zip(strings.iter_mut().skip(at).take(count)) {
-                *slot = token_code;
-                *string_slot = token_string;
-            }
-            at += count;
-        }
+        fill_masks(source, lexed, &mut code, &mut strings);
         let mut line_starts = vec![0usize];
         for (index, c) in chars.iter().enumerate() {
             if *c == '\n' {
@@ -150,6 +158,7 @@ impl Cache {
             line_starts,
             blocks: Vec::new(),
             functions: Vec::new(),
+            lexed: lexed.to_vec(),
         };
         if lua {
             cache.functions = lua_functions(&cache, lexed);
@@ -235,10 +244,31 @@ impl Cache {
                 break;
             }
         }
+        // The spliced suffix flags are only valid while the suffix
+        // tokenization is unchanged: inserting `/*` or a quote at
+        // the top reclassifies the whole suffix, and the old flags
+        // would keep treating its braces as code. A token boundary
+        // at the suffix start in both lexings, with matching token
+        // counts and first tokens, means the suffix lexed the same.
+        let old_suffix_start = old_text.len() - suffix;
+        let new_suffix_start = source.len() - suffix;
+        let hi_old = self.lexed.partition_point(|tok| tok.bytes.start < old_suffix_start);
+        let hi_new = lexed.partition_point(|tok| tok.bytes.start < new_suffix_start);
+        let straddles = |tokens: &[super::syntax::Lexed], hi: usize, boundary: usize| hi > 0 && tokens[hi - 1].bytes.end > boundary;
+        let trust_suffix = !straddles(&self.lexed, hi_old, old_suffix_start)
+            && !straddles(lexed, hi_new, new_suffix_start)
+            && self.lexed.len() - hi_old == lexed.len() - hi_new
+            && (hi_old >= self.lexed.len()
+                || (self.lexed[hi_old].kind == lexed[hi_new].kind
+                    && old_text[self.lexed[hi_old].bytes.clone()] == source[lexed[hi_new].bytes.clone()]));
         let middle_chars: Vec<char> = source[prefix..new_mid_end_byte].chars().collect();
         self.chars.splice(prefix_chars..old_mid_end_char, middle_chars);
         self.code.splice(prefix_chars..old_mid_end_char, mid_code);
         self.strings.splice(prefix_chars..old_mid_end_char, mid_strings);
+        if !trust_suffix {
+            fill_masks(source, lexed, &mut self.code, &mut self.strings);
+        }
+        self.lexed = lexed.to_vec();
         let char_delta = new_mid_len as isize - old_mid_len as isize;
         let mut starts: Vec<usize> = self.line_starts.iter().copied().filter(|&s| s <= prefix_chars).collect();
         for (i, c) in self.chars[prefix_chars..new_mid_end_char].iter().enumerate() {
@@ -683,6 +713,8 @@ mod tests {
             base.replace("\"hi\"", "\"hello\""),
             base.replacen('{', "{\n        integer extra = 1;", 1),
             base.replace("\n", "\n\n"),
+            format!("/*\n{base}"),
+            format!("\"{base}"),
         ];
         for edited in &edits {
             let mut cache = Cache::build(base, false, false);

@@ -439,8 +439,9 @@ fn title_in_reach(
     area: egui::Rect,
     asked: Option<egui::Pos2>,
     sized: Option<Vec2>,
+    placed: bool,
 ) -> Option<egui::Pos2> {
-    use super::layout::{TITLE_BAR_H, TITLE_GRIP, clear_of_islands, edges_for, islands, keep_title_in};
+    use super::layout::{TITLE_BAR_H, TITLE_GRIP, clear_of_islands, edges_for, grip_clamp, islands, keep_title_in};
     let state = egui::AreaState::load(ctx, id).filter(|s| s.size.is_some());
     // `sized`: the size it takes this frame (an edge dragged)
     let size = sized
@@ -448,6 +449,12 @@ fn title_in_reach(
         .unwrap_or(egui::vec2(TITLE_GRIP, TITLE_BAR_H));
     let pos = asked.or_else(|| state.as_ref().map(|s| s.left_top_pos()))?;
     let edges = edges_for(ctx, id);
+    if placed {
+        // A placed window (a torn-off tab let go here) lands at the
+        // cursor: only a grip of its title must stay in the room,
+        // not the whole window inside it.
+        return Some(grip_clamp(area, pos, size));
+    }
     let mut kept = keep_title_in(area, pos, size, edges);
     if !ctx.input(|i| i.pointer.any_down()) {
         kept = clear_of_islands(area, kept, size, edges, &islands(ctx));
@@ -1671,7 +1678,12 @@ impl<'a> Floater<'a> {
         // quick drag of the left or top edge pushed the whole window back
         // by what that size exceeded, its opposite edge moving for a frame
         // (the human's report of 2026-10-16).
-        w = if resized.is_some() || reset_size.is_some() {
+        let placed_pos = ctx
+            .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
+            .or(return_pos);
+        w = if resized.is_some() || reset_size.is_some() || placed_pos.is_some() {
+            // A placed window (a torn-off tab let go at the cursor)
+            // may stand partly past the edge, title grip showing.
             w.constrain(false)
         } else {
             // over the islands at the bottom from where it stood last frame
@@ -1684,9 +1696,6 @@ impl<'a> Floater<'a> {
                 None => super::layout::reach(room, size, edges),
             }))
         };
-        let placed_pos = ctx
-            .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
-            .or(return_pos);
         if let Some(pos) = placed_pos {
             asked = Some(pos);
             if self.cascade.is_some() {
@@ -1704,7 +1713,14 @@ impl<'a> Floater<'a> {
         // Whatever places the window, its title bar stays in reach: egui
         // lets a window larger than its limits slide out of them by what it
         // has in excess, title first.
-        if let Some(pos) = title_in_reach(ctx, window_id, room, asked, resized.map(|r| r.size()).or(reset_size)) {
+        if let Some(pos) = title_in_reach(
+            ctx,
+            window_id,
+            room,
+            asked,
+            resized.map(|r| r.size()).or(reset_size),
+            placed_pos.is_some(),
+        ) {
             w = w.current_pos(pos);
         }
         // `steady_size`: once shown, the body in the window's exact rect

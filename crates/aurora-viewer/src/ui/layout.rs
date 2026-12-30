@@ -578,6 +578,18 @@ pub(crate) fn reach_over_islands(area: Rect, rect: Rect, edges: Edges, islands: 
 
 /// `pos` of a window of `size`, moved within `reach`; a window larger than
 /// the room keeps its top left corner in it.
+/// `pos` of a window of `size` clamped only so a grip of its title
+/// bar stays in `area`: where a torn-off tab is let go, the window
+/// lands at the cursor even mostly past an edge (its title remains
+/// grabbable), instead of jumping fully inside the room.
+pub(crate) fn grip_clamp(area: Rect, pos: Pos2, size: Vec2) -> Pos2 {
+    let min_x = area.left() - (size.x - TITLE_GRIP).max(0.0);
+    let max_x = area.right() - TITLE_GRIP.min(size.x);
+    let min_y = area.top() - (size.y - TITLE_BAR_H).max(0.0);
+    let max_y = area.bottom() - TITLE_BAR_H.min(size.y);
+    Pos2::new(pos.x.clamp(min_x.min(max_x), max_x), pos.y.clamp(min_y.min(max_y), max_y))
+}
+
 pub(crate) fn keep_title_in(area: Rect, pos: Pos2, size: Vec2, edges: Edges) -> Pos2 {
     let limits = reach(area, size, edges);
     let right = (limits.right() - size.x).max(limits.left());
@@ -1889,6 +1901,17 @@ mod tests {
         // where it stops, letting it go leaves it there
         let pos = Pos2::new(100.0, 676.0 - EDGE_GRIP);
         assert_eq!(clear_of_islands(room, pos, size, NONE, &chat), pos);
+    }
+
+    #[test]
+    fn grip_clamp_keeps_only_a_title_grip_visible() {
+        let area = screen(1280.0, 720.0);
+        let size = Vec2::new(660.0, 520.0);
+        assert_eq!(grip_clamp(area, Pos2::new(100.0, 100.0), size), Pos2::new(100.0, 100.0));
+        assert_eq!(grip_clamp(area, Pos2::new(1200.0, 100.0), size).x, 1280.0 - TITLE_GRIP);
+        assert_eq!(grip_clamp(area, Pos2::new(-600.0, 100.0), size).x, -(size.x - TITLE_GRIP));
+        assert_eq!(grip_clamp(area, Pos2::new(100.0, 700.0), size).y, 720.0 - TITLE_BAR_H);
+        assert_eq!(grip_clamp(area, Pos2::new(100.0, -500.0), size).y, -(size.y - TITLE_BAR_H));
     }
 
     /// What shows of a title bar beside the islands crossing its height.
