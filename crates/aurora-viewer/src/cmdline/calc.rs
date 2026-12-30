@@ -53,6 +53,10 @@ trait Number:
     /// Functions of two arguments.
     fn function_of_two(name: &str, a: Self, b: Self) -> Option<Self>;
     fn power(self, by: Self) -> Self;
+    /// What an operation came to, `None` where this type stops there: `f32`
+    /// carries an infinity or a NaN on, as the C++ code does.
+    fn known(self) -> Option<Self>;
+    /// A factor that is no number: a domain error.
     fn is_error(self) -> bool;
 }
 
@@ -101,10 +105,6 @@ macro_rules! functions {
         fn power(self, by: Self) -> Self {
             self.powf(by)
         }
-
-        fn is_error(self) -> bool {
-            self.is_nan()
-        }
     };
 }
 
@@ -127,6 +127,14 @@ impl Number for f32 {
     }
 
     functions!(f32, |_: &str, _: f32| None);
+
+    fn known(self) -> Option<Self> {
+        Some(self)
+    }
+
+    fn is_error(self) -> bool {
+        self.is_nan()
+    }
 }
 
 impl Number for f64 {
@@ -147,6 +155,15 @@ impl Number for f64 {
     }
 
     functions!(f64, quarter_turn);
+
+    /// Nothing is computed from a division by zero: `1/(1/0)` is not 0.
+    fn known(self) -> Option<Self> {
+        self.is_finite().then_some(self)
+    }
+
+    fn is_error(self) -> bool {
+        !self.is_finite()
+    }
 }
 
 /// A whole number of quarter turns has an exact sine, cosine and tangent,
@@ -174,6 +191,7 @@ pub fn eval(expr: &str) -> Option<f32> {
 
 /// `expr` in the same grammar, in `f64`, and whether there was something to
 /// compute: an operation or a function, not only a number or a constant.
+/// `None` as well where a part of it has no finite value.
 pub fn eval_precise(expr: &str) -> Option<(f64, bool)> {
     evaluate(expr)
 }
@@ -319,9 +337,9 @@ impl Parser<'_> {
         let mut v: N = self.term()?;
         loop {
             if self.eat(b'+') {
-                v = v + self.term()?;
+                v = (v + self.term()?).known()?;
             } else if self.eat(b'-') {
-                v = v - self.term()?;
+                v = (v - self.term()?).known()?;
             } else {
                 return Some(v);
             }
@@ -334,11 +352,11 @@ impl Parser<'_> {
         let mut v: N = self.power()?;
         loop {
             if self.eat(b'*') {
-                v = v * self.power()?;
+                v = (v * self.power()?).known()?;
             } else if self.eat(b'/') {
-                v = v / self.power()?;
+                v = (v / self.power()?).known()?;
             } else if self.eat(b'%') {
-                v = v % self.power()?;
+                v = (v % self.power()?).known()?;
             } else {
                 return Some(v);
             }
@@ -350,7 +368,7 @@ impl Parser<'_> {
     fn power<N: Number>(&mut self) -> Option<N> {
         let mut v: N = self.unary()?;
         while self.eat(b'^') {
-            v = v.power(self.unary()?);
+            v = v.power(self.unary()?).known()?;
             self.computed = true;
         }
         Some(v)
@@ -507,6 +525,9 @@ mod tests {
             assert_eq!(eval(expr).map(f32::to_bits), Some(bits), "{expr}");
         }
         assert_eq!(calc("1234567*2").as_deref(), Some("2.46913e+06"));
+        // an infinity goes on, as in the C++ code
+        assert_eq!(calc("1/(1/0)").as_deref(), Some("0"));
+        assert_eq!(calc("min(0/0,5)").as_deref(), Some("5"));
     }
 
     #[test]
@@ -518,6 +539,18 @@ mod tests {
         assert_eq!(precise("sqrt(16)+max(1, 5)"), Some(9.0));
         assert_eq!(precise("2+"), None);
         assert_eq!(precise("sqrt(-1)"), None);
+        for undefined in [
+            "1/0",
+            "1/(1/0)",
+            "min(0/0,5)",
+            "max(1/0,5)",
+            "0*(1/0)",
+            "atan(1/0)",
+            "1e999*0",
+            "2%0",
+        ] {
+            assert_eq!(precise(undefined), None, "{undefined}");
+        }
         assert_eq!(precise("1/0"), Some(f64::INFINITY));
         // whole quarter turns are exact
         assert_eq!(precise("sin(180)"), Some(0.0));
