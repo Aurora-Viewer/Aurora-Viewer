@@ -1142,6 +1142,14 @@ mod hud_tests {
             "while Replace is active the click is refused"
         );
         assert_eq!(tool.selection, selected, "the refused click leaves the selection");
+        // Extending the same object toggles it back off, and the
+        // result reports that post-state.
+        tool.replacement.draft = None;
+        assert!(
+            !tool.click_select(&mut world, &BuildSettings::default(), Some(idx), true),
+            "extending the selected object deselects it"
+        );
+        assert!(tool.selection.is_empty(), "toggled off");
     }
 
     #[test]
@@ -2191,9 +2199,11 @@ impl BuildTool {
             return false;
         }
         let unit = idx.and_then(|i| Self::unit_of(world, i, s.edit_linked));
-        let took = unit.is_some();
+        let wanted = unit;
         self.click_select_unit(world, s, idx, unit, extend);
-        took
+        // The post-state, not just that a unit resolved: extending
+        // an already-selected unit toggles it back off.
+        wanted.is_some_and(|u| self.is_selected(&u))
     }
 
     fn click_select_unit(&mut self, world: &mut World, s: &BuildSettings, idx: Option<usize>, unit: Option<ObjKey>, extend: bool) {
