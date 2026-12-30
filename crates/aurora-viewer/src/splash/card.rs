@@ -192,41 +192,6 @@ pub fn hold() -> Option<Duration> {
         .map(|s| Duration::from_secs_f32(s.min(600.0)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::{Pos2, Rect};
-
-    fn named_nodes(update: &egui::accesskit::TreeUpdate) -> Vec<String> {
-        // egui's Role::Label puts the text in value, not label
-        update
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.label().or_else(|| n.description()).or_else(|| n.value()).map(str::to_owned))
-            .collect()
-    }
-
-    #[test]
-    fn draw_returns_accesskit_tree_when_enabled() {
-        let mut card = Card::new();
-        card.context().enable_accesskit();
-        let size = [SIZE.x as usize, SIZE.y as usize];
-        let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
-            ..Default::default()
-        };
-        // first frame may measure only; the second carries the labelled tree
-        let (_delay, _) = card.draw(raw.clone(), size);
-        let (_delay, platform) = card.draw(raw, size);
-        let update = platform.accesskit_update.expect("splash with AccessKit enabled must emit a tree");
-        let names = named_nodes(&update);
-        assert!(
-            names.iter().any(|n| n.contains("Aurora Viewer")),
-            "splash AccessKit tree must name the title, got {names:?}"
-        );
-    }
-}
-
 /// The login screen's accent card over the whole window
 /// (`ui/login.rs`, `glass_card`): the aurora's sky out of focus with two of
 /// its lights under the panel tint, the brand line along the top, the
@@ -264,4 +229,39 @@ fn background(p: &Palette, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::e
             transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, Rect};
+
+    fn named_nodes(update: &egui::accesskit::TreeUpdate) -> Vec<String> {
+        // egui's Role::Label puts the text in value, not label
+        update
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().or_else(|| n.description()).or_else(|| n.value()).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn draw_returns_accesskit_tree_when_enabled() {
+        let mut card = Card::new();
+        card.context().enable_accesskit();
+        let size = [SIZE.x as usize, SIZE.y as usize];
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+            ..Default::default()
+        };
+        // first frame may measure only; the second carries the labelled tree
+        let (_delay, _) = card.draw(raw.clone(), size);
+        let (_delay, platform) = card.draw(raw, size);
+        let update = platform.accesskit_update.expect("splash with AccessKit enabled must emit a tree");
+        let names = named_nodes(&update);
+        assert!(
+            names.iter().any(|n| n.contains("Aurora Viewer")),
+            "splash AccessKit tree must name the title, got {names:?}"
+        );
+    }
 }

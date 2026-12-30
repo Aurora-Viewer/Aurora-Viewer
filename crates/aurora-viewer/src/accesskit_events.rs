@@ -3,7 +3,8 @@
 //! egui already builds an accessibility tree each frame. The platform
 //! adapter (`egui_winit::State::init_accesskit`) sends
 //! [`accesskit_winit::Event`] values on the event loop; this module turns
-//! those into enable / disable / action requests on the egui context.
+//! those into enable / disable / action requests. Splash and crash call
+//! [`apply`] directly. The main window goes through [`crate::accesskit_tree`].
 
 use accesskit_winit::WindowEvent as AccessKitWindowEvent;
 use winit::window::WindowId;

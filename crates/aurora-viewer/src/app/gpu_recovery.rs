@@ -632,6 +632,9 @@ impl App {
         // AccessKit before the window is visible: its adapter panics once
         // the window is already on screen (macOS open_unseen included).
         egui_state.init_accesskit(event_loop, &window, self.event_proxy.clone());
+        // the new adapter has not been asked yet; the shared egui context can
+        // still hold the tree on from before the loss
+        self.accesskit_tree.after_gpu_recovery(&self.egui_ctx);
         #[cfg(target_os = "macos")]
         crate::window_show::open_unseen(&window, plan.active, plan.maximized);
         self.cursor_shown.forget();

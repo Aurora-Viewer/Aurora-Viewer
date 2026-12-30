@@ -166,7 +166,7 @@ objc2 = "0.6.5"
 # both helpers already in the tree through rfd (MIT / Apache-2.0 / Zlib).
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-quartz-core", "NSAnimation", "NSAnimationContext", "NSApplication", "NSColor", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSScreen", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-quartz-core", "NSAccessibility", "NSAnimation", "NSAnimationContext", "NSApplication", "NSColor", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 # The Window menu's titles (mac_window_menu.rs), Low Power Mode and the
 # thermal state with their notifications (power_state.rs); already in the
 # tree through objc2-app-kit

@@ -1711,6 +1711,8 @@ pub struct App {
     /// "Reload avatar": when each avatar was last reloaded.
     avatar_reloads: avatar_reload::Reloads,
     last_social_poll: Instant,
+    /// When the main window builds egui's AccessKit tree (`accesskit_tree.rs`).
+    accesskit_tree: crate::accesskit_tree::Tree,
     /// Last keyboard / mouse button input (automatic away, AFKTimeout), and
     /// whether the current away status was set by that timer.
     last_input: Instant,
@@ -3210,6 +3212,7 @@ impl App {
             avatar_health: Default::default(),
             avatar_reloads: Default::default(),
             last_social_poll: Instant::now(),
+            accesskit_tree: Default::default(),
             last_input: Instant::now(),
             auto_away: false,
             neighbours_refused: false,
@@ -12914,6 +12917,15 @@ impl App {
                 return;
             }
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        }
+        // AccessKit tree: Automatic polls for a live screen reader on Windows
+        // and macOS; Always / Never follow the setting (`accesskit_tree.rs`).
+        if self
+            .accesskit_tree
+            .poll(self.settings.screen_reader, &self.egui_ctx, Instant::now())
+            && let Some(g) = &self.gfx
+        {
+            g.window.request_redraw();
         }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
@@ -26253,10 +26265,19 @@ impl ApplicationHandler<AppEvent> for App {
             self.last_input = Instant::now();
         }
         let ctx = self.egui_ctx.clone();
+        let mode = self.settings.screen_reader;
         let Some(gfx) = self.gfx.as_mut() else {
             return;
         };
-        if crate::accesskit_events::apply(route, &ctx, &mut gfx.egui_state) {
+        let redraw = match route {
+            crate::accesskit_events::Route::Enable => self.accesskit_tree.on_requested(mode, &ctx),
+            crate::accesskit_events::Route::Action(request) => {
+                gfx.egui_state.on_accesskit_action_request(request);
+                true
+            }
+            crate::accesskit_events::Route::Disable => self.accesskit_tree.on_deactivated(mode, &ctx),
+        };
+        if redraw {
             gfx.window.request_redraw();
         }
     }

@@ -6,8 +6,41 @@ Linux. Aurora builds an AccessKit accessibility tree through egui and
 hands it to the system through `egui-winit`'s AccessKit adapter on the
 main window, the splash window and the crash window.
 
-Without a screen reader attached, AccessKit stays idle: the tree is only
-built and sent once a screen reader asks for it.
+## When the tree is built
+
+Preferences › Accessibility › Screen reader controls the main window:
+
+| Setting | Behaviour |
+|---|---|
+| **Automatic** (default) | Remember the first AccessKit activation request, then build the tree only while a screen reader is running |
+| **Always** | Keep the tree on |
+| **Never** | Do not build the tree |
+
+On Windows and macOS, other programs can ask for the tree and the
+platform may never say it left. Automatic therefore does not enable at
+the first request alone: about every two seconds the viewer checks
+whether a reader is present, enables while it is, and disables when it
+goes away.
+
+- **Windows:** `SystemParametersInfo` `SPI_GETSCREENREADER`, plus a check
+  for a running `Narrator.exe` process (Microsoft notes that Narrator
+  does not set that flag).
+- **macOS:** `NSWorkspace` `isVoiceOverEnabled`.
+- **Linux:** the platform already sends deactivate when the reader
+  leaves; Automatic follows those activate / deactivate events.
+
+The log records one line when the tree turns on (`AccessKit tree on`)
+and one when it turns off (`AccessKit tree off`).
+
+Splash and crash windows still enable as soon as they are asked: they
+are short-lived and use their own egui contexts.
+
+## Known limits
+
+- Windows popped out of the viewer (`outside.rs`) have no AccessKit
+  adapter: they share the main egui context but do not call
+  `init_accesskit`, so a screen reader does not get a dedicated tree for
+  those native windows.
 
 ## Checklist
 
@@ -56,8 +89,9 @@ been checked on a build that includes the AccessKit adapter. Use:
 ## Performance
 
 With `AURORA_PROFILE=1`, compare a busy window (inventory, chat) with and
-without a screen reader attached. Without one, the frame cost must stay
-unchanged: AccessKit must not build or send a tree until asked.
+without a screen reader attached. Without one, and with Automatic or
+Never, the frame cost must stay unchanged: AccessKit must not keep a
+tree built when no reader needs it.
 
 ## Follow-up
 
