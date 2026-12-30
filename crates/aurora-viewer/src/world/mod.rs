@@ -12766,6 +12766,7 @@ mod motion_tests {
                 export_supported: false,
                 group_chat_post_links: false,
                 game_control: false,
+                max_agent_attachments: None,
             };
             world.apply(features(url));
             assert_eq!(world.grid_named, named, "{url:?}");
