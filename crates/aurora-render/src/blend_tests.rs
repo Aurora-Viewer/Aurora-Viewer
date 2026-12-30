@@ -1128,8 +1128,10 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
         .find("label: Some(\"occlusion depth\")")
         .expect("the occlusion's depth pass")..];
     let compact = renderer.split_whitespace().collect::<String>().replace(",)", ")");
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);"));
+    assert!(compact.contains("draw_sided_list(pass,[pipes;2],rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
+    assert!(
+        compact.contains("draw_sided_list(pass,[pipes;2],rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);")
+    );
     let first_draw = pass.find("draw_receivers(&mut pass, pipeline);").expect("the blended depth draw");
     let setup = &pass[..first_draw];
     assert!(setup.contains("match (self.targets.solid_depth.is_some(), normals.is_some())"));

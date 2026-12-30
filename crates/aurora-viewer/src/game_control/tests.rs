@@ -463,3 +463,66 @@ fn only_a_stick_updates_the_run() {
     e.compute(&s, &frame(Instant::now(), Mode::Avatar, 0));
     assert!(actions::agent_actions(&e, &mut run).analog_movement);
 }
+
+/// What the controller does to the view in a second and the pitch flags the
+/// region gets, through the agent's own update.
+fn looked(e: &Engine) -> (f32, u32) {
+    let mut i = crate::agent::MoveInput::default();
+    actions::agent_actions(e, &mut RunLatch::default()).turn_view(&mut i, 1.0, 1.0);
+    let mut agent = crate::agent::AgentState::default();
+    agent.update(&i, true, 0.1, 3.0);
+    (
+        agent.pitch,
+        agent.control_flags(&i, true) & (control::PITCH_POS | control::PITCH_NEG),
+    )
+}
+
+/// LLAgent::propagate gives the stick's value to LLAgent::pitch, where a
+/// positive angle turns the view down: the right stick pushed up looks up,
+/// and the region hears PITCH_NEG.
+#[test]
+fn the_right_stick_pushed_up_looks_up() {
+    let mut s = Settings::default();
+    let mut e = Engine::default();
+    let t = Instant::now();
+    let mut look = |s: &Settings, mode: Mode, y: i16| {
+        with_pad(&mut e, s, [0, 0, 0, y, 0, 0], 0);
+        e.compute(s, &frame(t, mode, 0));
+        looked(&e)
+    };
+    for mode in [Mode::Avatar, Mode::Mouselook, Mode::Captive, Mode::Cursor] {
+        let (up, flags) = look(&s, mode, -32768);
+        assert!(up > 0.1, "{mode:?}: {up}");
+        assert_eq!(flags, control::PITCH_NEG, "{mode:?}: up");
+        let (down, flags) = look(&s, mode, 32767);
+        assert!(down < -0.1, "{mode:?}: {down}");
+        assert_eq!(flags, control::PITCH_POS, "{mode:?}: down");
+        let (half, _) = look(&s, mode, -16384);
+        assert!((0.4 * up..0.6 * up).contains(&half), "{mode:?}: half as fast, {half}");
+        assert_eq!(look(&s, mode, 0), (0.0, 0), "{mode:?}: at rest");
+    }
+    // "Invert" next to Look up/down turns it round
+    s.set_axis_invert(Mode::Mouselook, "Look up/down", true);
+    assert!(look(&s, Mode::Mouselook, -32768).0 < -0.1, "inverted: up looks down");
+}
+
+/// The buttons look where their names say, and against each other or the
+/// stick they cancel out.
+#[test]
+fn the_look_buttons_look_where_they_say() {
+    let mut s = Settings::default();
+    s.bind_exclusive(Mode::Mouselook, false, "Look up", "BUTTON_SOUTH");
+    s.bind_exclusive(Mode::Mouselook, false, "Look down", "BUTTON_EAST");
+    let mut e = Engine::default();
+    let t = Instant::now();
+    let mut look = |buttons: u32, y: i16| {
+        with_pad(&mut e, &s, [0, 0, 0, y, 0, 0], buttons);
+        e.compute(&s, &frame(t, Mode::Mouselook, 0));
+        looked(&e).0
+    };
+    assert!(look(1, 0) > 0.1, "Look up");
+    assert!(look(2, 0) < -0.1, "Look down");
+    assert_eq!(look(3, 0), 0.0, "both");
+    assert!(look(1, -32768) > 0.1, "Look up and the stick up");
+    assert_eq!(look(1, 32767), 0.0, "Look up against the stick down");
+}

@@ -59,16 +59,15 @@ fn main() {
     if let Some(f) = m.frame() {
         let (w, h) = (f.media_width as usize, f.media_height as usize);
         let tw = f.texture_width as usize;
-        let (red, blue) = if f.rgba { (0, 2) } else { (2, 0) };
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
             let src_row = if f.bottom_up { h - 1 - y } else { y };
             for x in 0..w {
                 let s = (src_row * tw + x) * 4;
                 let d = (y * w + x) * 4;
-                rgba[d] = f.data[s + red];
+                rgba[d] = f.data[s + 2];
                 rgba[d + 1] = f.data[s + 1];
-                rgba[d + 2] = f.data[s + blue];
+                rgba[d + 2] = f.data[s];
                 rgba[d + 3] = 255;
             }
         }

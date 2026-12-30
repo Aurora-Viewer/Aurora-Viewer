@@ -52,6 +52,11 @@ const FACE_OLD_LEVEL: u32 = 32u;
 @group(0) @binding(6) var<storage, read> blended: array<Draw>;
 @group(0) @binding(7) var<storage, read_write> picked: array<Draw>;
 
+// The main bins, then those of the faces with water or snow on them
+// (cull.wgsl BIN_WEATHER).
+const BINS: u32 = 8u;
+const BIN_WEATHER: u32 = 31u;
+
 fn misses(d: Draw) -> bool {
     if (d.record >= view.sizes.y || d.record >= arrayLength(&faces)) { return false; }
     let f = faces[d.record];
@@ -61,7 +66,9 @@ fn misses(d: Draw) -> bool {
         return false;
     }
     let o = objects[f.object];
-    let s = spheres[f.object];
+    // (its radius's sign says something else: cull.wgsl WEATHER_SIGN)
+    let kept = spheres[f.object];
+    let s = vec4<f32>(kept.xyz, abs(kept.w));
     // Same guarantee as shadow_occlusion.wgsl: a posed object's rest
     // sphere is not an envelope of this frame's joint transforms.
     let safe = OBJ_ACTIVE | OBJ_BOUNDED;
@@ -90,15 +97,16 @@ fn misses(d: Draw) -> bool {
 fn trim_pick(@builtin(global_invocation_id) id: vec3<u32>) {
     var d: Draw;
     var at: u32;
-    if (id.y < 4u) {
-        if (id.x >= view.sizes.w || id.x >= counts[id.y]) { return; }
-        d = bins[id.y * view.sizes.x + id.x];
+    if (id.y < BINS) {
+        let bin = select(id.y, BIN_WEATHER + id.y - 4u, id.y >= 4u);
+        if (id.x >= view.sizes.w || id.x >= counts[bin]) { return; }
+        d = bins[bin * view.sizes.x + id.x];
         at = id.y * view.sizes.w + id.x;
     } else {
         if (id.x >= view.alpha.y + view.alpha.w) { return; }
         let offset = select(view.alpha.x + id.x, view.alpha.z + (id.x - view.alpha.y), id.x >= view.alpha.y);
         d = blended[offset];
-        at = 4u * view.sizes.w + id.x;
+        at = BINS * view.sizes.w + id.x;
     }
     if (d.instances == 1u && d.count != 0u && misses(d)) {
         d.count = 0u;
