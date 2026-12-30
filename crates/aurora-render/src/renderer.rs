@@ -17371,6 +17371,14 @@ impl Backend {
         // cascades, contact or projector maps drawn for shaders that ignore
         // them), `ShaderPaths`
         params.shadows &= self.shader_paths.shadows();
+        // (the lamps whose traced shadow still fades stay where it can,
+        // lamp_casters.rs; a still has its lamps' shadows whole)
+        if params.lights_long && (snapshot.is_none() && params.photo_tile == Mat4::IDENTITY || params.film_job.is_some()) {
+            let planes = crate::gpu_cull::view_planes(params.proj * params.view);
+            if let Some(order) = self.lamp_casters.make_room(&params.lights, &planes) {
+                params.reorder_lights(&order);
+            }
+        }
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -18053,7 +18061,7 @@ impl Backend {
         stats.light_tiles = light_tiles_on;
         // more lights than the uniform's, or lamps made one of: all of them for the main view, once
         // the pipelines that read the list are there (its first ones until then)
-        let long_list = crate::light_list::used(f.lights.len(), f.lights_merged);
+        let long_list = crate::light_list::used(f.lights.len(), !f.lights_merged.is_empty());
         paths = paths.with(ShaderPaths::LIGHTS, long_list);
         // (`paths_used` sees the uniform's projectors alone)
         paths = paths.with(
@@ -18069,7 +18077,8 @@ impl Backend {
             };
             let maps = main.spot_lights.as_flattened().iter().enumerate();
             let maps = maps.filter_map(|(map, &light)| Some((usize::try_from(light).ok()?, map as u32)));
-            self.light_list.write(&self.queue, &camera, &f.lights, light_tiles_on, maps);
+            self.light_list
+                .write(&self.queue, &camera, &f.lights, &f.lights_merged, light_tiles_on, maps);
             if !light_tiles_on {
                 // (the fog reads the uniform's sets)
                 main.light_sets = light_tiles::LightSets::everywhere(f.lights.len());

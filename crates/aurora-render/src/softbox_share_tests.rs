@@ -76,6 +76,7 @@ fn next_listed(walk: ptr<function, LightWalk>) -> i32 {{ return -1; }}
 fn first_lights(walk: ptr<function, LightWalk>) {{}}
 fn walk_first(walk: LightWalk, i: i32) -> bool {{ return true; }}
 fn highlight_most(i: i32, color: vec3<f32>) -> f32 {{ return 1.0; }}
+fn strongest_of(i: i32) -> f32 {{ return 1.0; }}
 fn beam_counts(at: u32, beam: u32) -> u32 {{ return 0u; }}
 fn beam_at(i: i32, world_pos: vec3<f32>) -> u32 {{ return 0u; }}
 fn frame_light(i: i32) -> Light {{ return frame.lights[i]; }}

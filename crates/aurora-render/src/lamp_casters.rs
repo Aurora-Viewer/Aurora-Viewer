@@ -57,6 +57,10 @@ pub(crate) struct LampCasters {
     /// The frame's list may have more lamps than [`MOST`], now or soon
     /// (`FrameParams::lights_long`).
     longer: bool,
+    /// The place each of the first [`MOST`] had before [`LampCasters::make_room`].
+    places: [usize; MOST],
+    /// The lamps of a longer list that reached the view and had no share.
+    past: Vec<u32>,
     at: Option<Instant>,
 }
 
@@ -67,15 +71,24 @@ impl Default for LampCasters {
             before: HashMap::new(),
             casts: [0.0; MOST],
             longer: false,
+            places: std::array::from_fn(|i| i),
+            past: Vec::new(),
             at: None,
         }
     }
 }
 
+/// Whether a lamp's light reaches the view of `planes`.
+fn reaches(lamp: &PointLight, planes: &[Vec4; 6]) -> bool {
+    planes.iter().all(|p| p.truncate().dot(lamp.position) + p.w >= -lamp.radius)
+}
+
 /// How many of `lamps` cast in a list that may grow past [`MOST`], of whose
 /// shares they have `room`. A lamp past those has none, so one whose shadow
 /// comes or goes there would do it in one frame: before the shares are all
-/// taken, the last that keep a shadow ([`kept`]) are well before their end.
+/// taken, the last that keep a shadow ([`kept`]) are well before their end. The
+/// shares after them are for lamps that went past it faster than they fade
+/// ([`LampCasters::make_room`]).
 fn casting(lamps: usize, most: usize, room: usize) -> usize {
     if lamps > room - room / 16 {
         most.min(room - room / 4)
@@ -91,6 +104,50 @@ fn kept(most: usize) -> usize {
 }
 
 impl LampCasters {
+    /// Keep the lamps of a long list whose shadow is on its way out among the
+    /// first [`MOST`] until it is gone: many nearer ones in one frame, or a turn
+    /// of the camera, put them past those, where they have no share. The furthest
+    /// that cast nothing give them their place. Gives the new order of the list, the
+    /// place in `lamps` of each, if it is another; before [`LampCasters::update`].
+    pub fn make_room(&mut self, lamps: &[PointLight], planes: &[Vec4; 6]) -> Option<Vec<usize>> {
+        self.places = std::array::from_fn(|i| i);
+        let casting = self.held.values().filter(|h| h.cast > 0.0 && h.shown).count();
+        if casting == 0 || lamps.len() <= MOST || !fades() {
+            return None;
+        }
+        let cast = |i: &usize| {
+            let lamp = &lamps[*i];
+            let held = self.held.get(&lamp.source_id).filter(|h| h.shown && lamp.source_id != 0);
+            held.map_or(0.0, |h| h.cast)
+        };
+        if (0..MOST).filter(|i| cast(i) > 0.0).count() == casting {
+            return None;
+        }
+        let mut leaving: Vec<usize> = (MOST..lamps.len())
+            .filter(|i| cast(i) > 0.0 && reaches(&lamps[*i], planes))
+            .collect();
+        // (the photo mode's lights stay the first: common.wgsl
+        // LIGHT_PLACED_SHIFT, and those below zero are among them)
+        let free = |i: &usize| lamps[*i].source_id < 1 << 24 && cast(i) == 0.0;
+        let mut given: Vec<usize> = (0..MOST).rev().filter(free).take(leaving.len()).collect();
+        // (more of them than places, as photo lights came too: the deepest shadows)
+        leaving.sort_by(|a, b| cast(b).total_cmp(&cast(a)).then(a.cmp(b)));
+        leaving.truncate(given.len());
+        if leaving.is_empty() {
+            return None;
+        }
+        leaving.sort_unstable();
+        given.reverse();
+        let mut order: Vec<usize> = (0..MOST).filter(|i| !given.contains(i)).collect();
+        order.extend(&leaving);
+        order.extend(MOST..lamps.len());
+        for (&from, &to) in given.iter().zip(&leaving) {
+            order[to] = from;
+        }
+        self.places.copy_from_slice(&order[..MOST]);
+        Some(order)
+    }
+
     /// The shares of the frame's `lamps`, in their order (the lamps in view
     /// first, then the nearest), of which `most` cast; `planes` are the
     /// view's (`gpu_cull::view_planes`), `longer` whether there may be more
@@ -110,8 +167,8 @@ impl LampCasters {
         std::mem::swap(&mut self.held, &mut self.before);
         self.held.clear();
         self.casts = [0.0; MOST];
-        // (the lamps before this one, but those that take light away)
-        let mut before = 0;
+        // (those that take light away, before this one)
+        let mut takers = 0;
         let taking = lamps.iter().take(MOST).filter(|lamp| lamp.takes_light()).count();
         let most = if self.longer {
             casting(lamps.len() - taking, most, MOST - taking)
@@ -120,9 +177,13 @@ impl LampCasters {
         };
         for (i, lamp) in lamps.iter().take(MOST).enumerate() {
             let was = self.before.get(&lamp.source_id).copied().filter(|_| lamp.source_id != 0);
+            // (it was seen past the shares: its shadow comes by degrees)
+            let was = was.or_else(|| self.past.contains(&lamp.source_id).then_some(Held { cast: 0.0, shown: true }));
             let takes = lamp.takes_light();
+            // the lamps before this one, by their places in the frame's own list
+            let before = self.places[i] - takers;
             let casts = !takes && (before < most || before < kept(most) && was.is_some_and(|w| w.cast > 0.0));
-            before += usize::from(!takes);
+            takers += usize::from(takes);
             let goal = f32::from(u8::from(casts));
             let cast = match was {
                 // (at once: it was at zero on its way there, and gave nothing)
@@ -133,10 +194,15 @@ impl LampCasters {
             };
             self.casts[i] = cast;
             if lamp.source_id != 0 {
-                let shown = planes.iter().all(|p| p.truncate().dot(lamp.position) + p.w >= -lamp.radius);
+                let shown = reaches(lamp, planes);
                 self.held.insert(lamp.source_id, Held { cast, shown });
             }
         }
+        self.past.clear();
+        let past = lamps.iter().skip(MOST).filter(|l| l.source_id != 0 && reaches(l, planes));
+        self.past.extend(past.map(|l| l.source_id));
+        // (the next list is in its own order, if `make_room` does not say)
+        self.places = std::array::from_fn(|i| i);
     }
 
     /// The shares of a still: its first `most` lamps cast, whole. The view's
@@ -150,6 +216,8 @@ impl LampCasters {
     /// No lamp is traced.
     pub fn clear(&mut self) {
         self.held.clear();
+        self.past.clear();
+        self.places = std::array::from_fn(|i| i);
         self.casts = [0.0; MOST];
         self.at = None;
     }
@@ -318,6 +386,121 @@ mod tests {
         c.step(&list(&(1..=60).collect::<Vec<_>>()), MOST, &PLANES, 0.0);
         assert_eq!(c.listed(), 60);
         assert_eq!(c.casts[..60], [1.0; 60]);
+    }
+
+    /// Nor when many nearer lamps come at once, a group rezzed or the camera
+    /// turned to them, and when they go again: those on their way out keep a
+    /// share until they have faded, whatever the frame's list says.
+    #[test]
+    fn no_lamp_steps_as_many_nearer_ones_come_at_once() {
+        for (taking, most, jump) in [
+            (0, MOST, 5),
+            (0, MOST, 20),
+            (0, MOST, 64),
+            (0, MOST, 300),
+            (8, MOST, 5),
+            (8, MOST, 64),
+            (3, MOST, 100),
+            (0, 16, 64),
+            (8, 16, 200),
+        ] {
+            let mut c = LampCasters {
+                longer: true,
+                ..Default::default()
+            };
+            let mut last: HashMap<i32, f32> = HashMap::new();
+            let mut moved = 0;
+            for frame in 0..900 {
+                // (one more in each of five frames, or all in one; then gone)
+                let new = match frame {
+                    0..200 | 500.. => 0,
+                    _ if jump == 5 => (frame - 199).min(5),
+                    _ => jump,
+                };
+                let ids: Vec<i32> = (1..=taking).map(|id| -id).chain(1000 - new..1000 + 60).collect();
+                let mut lamps = mixed(&ids);
+                for studio in &mut lamps[..taking as usize] {
+                    studio.source_id += 1 << 24;
+                }
+                let order = c.make_room(&lamps, &PLANES);
+                let in_order = order.is_none();
+                moved += usize::from(!in_order);
+                let order = order.unwrap_or_else(|| (0..lamps.len()).collect());
+                assert!(
+                    order.iter().take(taking as usize).copied().eq(0..taking as usize),
+                    "the studio's stay first"
+                );
+                let listed: Vec<PointLight> = order.iter().map(|&i| lamps[i]).collect();
+                c.step(&listed, most, &PLANES, 0.016);
+                let mut now = HashMap::new();
+                for (i, &from) in order.iter().enumerate() {
+                    assert!(now.insert(ids[from], c.cast(i)).is_none(), "each lamp once");
+                }
+                assert_eq!(now.len(), ids.len());
+                for (id, cast) in now {
+                    let was = last.insert(id, cast);
+                    let step = was.map_or(0.0, |was| (cast - was).abs());
+                    assert!(
+                        step <= 0.0161,
+                        "{taking} taking, {most} cast, {jump} more, frame {frame}, lamp {id}: {was:?} to {cast}"
+                    );
+                }
+                last.retain(|id, _| ids.contains(id));
+                if frame == 499 || frame == 899 {
+                    // (all is as it would be without the way there)
+                    let mut settled = LampCasters {
+                        longer: true,
+                        ..Default::default()
+                    };
+                    settled.step(&lamps, most, &PLANES, 0.0);
+                    let first = most.min(40) + taking as usize;
+                    assert_eq!(c.casts[..first], settled.casts[..first], "{taking}, {most}, {jump}, frame {frame}");
+                    assert!(in_order, "no lamp is kept for good");
+                }
+            }
+            // (beside the eight, of whose rest fewer cast, five more push none out)
+            assert_eq!(moved > 0, jump > 5 || taking == 0, "{taking}, {most}, {jump}");
+        }
+    }
+
+    /// The slider lowered, or a graphics level chosen, while a lamp is kept: the
+    /// short list that follows has its shadows as if there had been no long one.
+    #[test]
+    fn a_short_list_after_a_kept_lamp_has_all_its_shadows() {
+        let mut c = LampCasters {
+            longer: true,
+            ..Default::default()
+        };
+        c.step(&list(&(100..160).collect::<Vec<_>>()), MOST, &PLANES, 0.0);
+        let long = list(&(40..160).collect::<Vec<_>>());
+        let order = c.make_room(&long, &PLANES).expect("lamps on their way out");
+        let kept: Vec<PointLight> = order.iter().map(|&i| long[i]).collect();
+        c.step(&kept, MOST, &PLANES, 0.016);
+        c.longer = false;
+        let short = list(&(40..104).collect::<Vec<_>>());
+        for _ in 0..100 {
+            c.step(&short, MOST, &PLANES, 0.016);
+        }
+        assert_eq!(c.casts, [1.0; MOST]);
+    }
+
+    /// A list within the shares, or one no lamp of which fades, stays as it is.
+    #[test]
+    fn a_list_keeps_its_order_unless_a_shadow_fades_past_the_shares() {
+        let mut c = LampCasters::default();
+        let short = list(&(1..=64).collect::<Vec<_>>());
+        c.step(&short, MOST, &PLANES, 0.0);
+        let turned: Vec<PointLight> = short.iter().rev().copied().collect();
+        assert_eq!(c.make_room(&turned, &PLANES), None);
+        c.longer = true;
+        let long = list(&(1..=200).collect::<Vec<_>>());
+        c.clear();
+        assert_eq!(c.make_room(&long, &PLANES), None, "nothing casts yet");
+        c.step(&long, MOST, &PLANES, 0.0);
+        assert_eq!(c.make_room(&long, &PLANES), None);
+        // out of the view, it has nothing to fade
+        let away: Vec<PointLight> = (201..=264).map(lamp).chain((1..=64).map(|id| lamp_at(id, -10.0))).collect();
+        assert_eq!(c.make_room(&away, &PLANES), None);
     }
 
     #[test]

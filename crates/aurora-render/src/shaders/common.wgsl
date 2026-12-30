@@ -800,6 +800,9 @@ struct LightList {
     // per word: a sphere (centre, radius) that holds all its lights reach
     within: array<vec4<f32>, 128>,
     words: array<LightWord, 128>,
+    // per light: the part of its colour that its strongest lamp gives
+    // (`strongest_of` in object.wgsl)
+    strongest: array<f32, LIGHT_LIST_MAX>,
     // the lights, then for each word one that stands for all its point
     // lights (light_list.rs `whole`), then the same for each group of 8
     lights: array<Light, LIGHT_LIST_ALL>,

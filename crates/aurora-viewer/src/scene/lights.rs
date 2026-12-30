@@ -236,6 +236,15 @@ impl Spot {
     }
 }
 
+/// The first of the lamps at a [`Spot`] (`merge`).
+struct First {
+    /// Its place among the lights kept.
+    at: usize,
+    /// The strongest channel of the strongest of them.
+    strongest: f32,
+    several: bool,
+}
+
 /// Make one light of those of one hue at one spot, their colours added up:
 /// lamps rezzed again and again in one place cost no more than one, and none of
 /// their light is lost to the limit of a fragment (`light_list`).
@@ -252,33 +261,63 @@ impl Spot {
 /// The first of the lamps names the light: its prim is the one its traced
 /// rays pass. The others shadow it as they shadowed one another.
 ///
-/// Whether a light now stands for several: the frame then uses the long list
-/// even with 64 of them or fewer (`aurora_render::light_list::used`), or the
-/// highlight of the sum is held to that of one lamp.
-fn merge(lights: &mut Vec<Candidate>, spots: &mut HashMap<Spot, usize>) -> bool {
+/// Gives the lights that now stand for several, by their `idx`, and the part of
+/// their colour that the strongest of the lamps gives: the glare of a highlight
+/// takes its red once, not once a lamp (object.wgsl `strongest_of`). With any,
+/// the frame uses the long list even with 64 lights or fewer
+/// (`aurora_render::light_list::used`), or the highlight of the sum is held to
+/// that of one lamp.
+fn merge(lights: &mut Vec<Candidate>, spots: &mut HashMap<Spot, First>) -> Vec<(usize, f32)> {
     let mut kept = 0;
     for i in 0..lights.len() {
         let c = lights[i];
+        let strength = c.light.color.max_element();
         match Spot::of(&c.light).map(|spot| spots.entry(spot)) {
-            Some(Entry::Occupied(first)) => {
-                let into = &mut lights[*first.get()];
+            Some(Entry::Occupied(mut first)) => {
+                let first = first.get_mut();
+                first.strongest = first.strongest.max(strength);
+                first.several = true;
+                let into = &mut lights[first.at];
                 into.light.color += c.light.color;
                 into.in_view |= c.in_view;
                 into.dist = into.dist.min(c.dist);
                 continue;
             }
             Some(Entry::Vacant(first)) => {
-                first.insert(kept);
+                first.insert(First {
+                    at: kept,
+                    strongest: strength,
+                    several: false,
+                });
             }
             None => {}
         }
         lights[kept] = c;
         kept += 1;
     }
-    let merged = kept < lights.len();
     lights.truncate(kept);
-    spots.clear();
+    let merged = spots.drain().map(|(_, first)| first).filter(|first| first.several);
+    let mut merged: Vec<(usize, f32)> = merged
+        .map(|first| {
+            let c = &lights[first.at];
+            (c.idx, first.strongest / c.light.color.max_element().max(1e-6))
+        })
+        .collect();
+    merged.sort_unstable_by_key(|&(idx, _)| idx);
     merged
+}
+
+/// The `merged` lights that `lights` kept, by their place there.
+fn in_the_list(merged: &[(usize, f32)], lights: &[Candidate]) -> Vec<(u32, f32)> {
+    if merged.is_empty() {
+        return Vec::new();
+    }
+    let places = (0..).zip(lights);
+    let found = places.filter_map(|(at, c)| {
+        let one = merged.binary_search_by_key(&c.idx, |&(idx, _)| idx).ok()?;
+        Some((at, merged[one].1))
+    });
+    found.collect()
 }
 
 /// Whether the lamps at one spot become one light: only with more lights
@@ -321,7 +360,7 @@ fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLi
 pub struct Scratch {
     lights: Vec<Candidate>,
     /// The first light at each spot (`merge`).
-    spots: HashMap<Spot, usize>,
+    spots: HashMap<Spot, First>,
     order: Order,
     /// Objects whose projector is in the list.
     projecting: Vec<usize>,
@@ -550,14 +589,15 @@ impl Scene {
 
     /// The lights that reach the view, nearest first, then the other
     /// nearest ones (`select`), after the studio lights `placed`, those of
-    /// them that cast shadows, and whether any stands for several (`merge`).
+    /// them that cast shadows, and those that stand for several (`merge`,
+    /// `FrameParams::lights_merged`).
     pub fn local_lights(
         &mut self,
         world: &World,
         renderer: &mut Renderer,
         view: &LightView,
         placed: &[FrameLight],
-    ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS], bool) {
+    ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS], Vec<(u32, f32)>) {
         let eye = view.eye;
         let now = Instant::now();
         let Scratch {
@@ -575,8 +615,13 @@ impl Scene {
             objects.extend(self.light_objects.iter().copied());
         }
         self.light_candidates(world, view, now, &mut objects, &mut lights);
-        let merged = merges(view.max_lights, lights.len()) && merge(&mut lights, &mut spots);
+        let merged = if merges(view.max_lights, lights.len()) {
+            merge(&mut lights, &mut spots)
+        } else {
+            Vec::new()
+        };
         select_with_placed(&mut lights, view.max_lights, placed, groups(), &mut order);
+        let merged = in_the_list(&merged, &lights);
         // the gobos that a worker is making
         let mut making = Vec::new();
         for c in &mut lights {
@@ -1265,7 +1310,7 @@ mod tests {
             lamp(17, &|l| l.color = Vec3::ZERO),
         ];
         let mut spots = HashMap::new();
-        merge(&mut lights, &mut spots);
+        let merged = merge(&mut lights, &mut spots);
         let kept: Vec<usize> = lights.iter().map(|c| c.idx).collect();
         assert_eq!(kept, [3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 17]);
         assert!(lights[0].light.color.abs_diff_eq(Vec3::new(1.0, 2.0, 4.0) * 2.3, 1e-5));
@@ -1275,6 +1320,15 @@ mod tests {
         assert!(lights[9].light.color.abs_diff_eq(Vec3::X * 1.7, 1e-5));
         assert_eq!(lights[10].light.color, Vec3::new(1.0, 1.0, 0.0));
         assert!(spots.is_empty(), "the next frame starts anew");
+        // the strongest of each: one of the three lamps (1, 1 and 0.3), one of two
+        assert_eq!(merged.iter().map(|m| m.0).collect::<Vec<_>>(), [3, 13]);
+        for ((_, part), of) in merged.iter().zip([2.3, 1.7]) {
+            assert!((part * of - 1.0).abs() < 1e-5, "{part}");
+        }
+        lights.swap(0, 11);
+        let places: Vec<u32> = in_the_list(&merged, &lights).iter().map(|m| m.0).collect();
+        assert_eq!(places, [9, 11], "by their places in the list");
+        assert!(in_the_list(&merged, &lights[1..9]).is_empty(), "some are past its end");
     }
 
     /// The blocks of a list past the uniform's lights are small: a stack's
@@ -1361,7 +1415,7 @@ mod tests {
             for c in &mut lights {
                 c.light.color = Vec3::splat(3.25);
             }
-            let merged = merges(LIST, lights.len()) && merge(&mut lights, &mut HashMap::new());
+            let merged = merges(LIST, lights.len()) && !merge(&mut lights, &mut HashMap::new()).is_empty();
             let listed = aurora_render::light_list::used(lights.len(), merged);
             let most = |c: &Candidate| {
                 if listed {
@@ -1378,8 +1432,8 @@ mod tests {
         let mut lights: Vec<Candidate> = (0..65)
             .map(|i| candidate(&view, i, Vec3::X * (5.0 + (i / 64) as f32), 3.0))
             .collect();
-        assert!(merge(&mut lights, &mut HashMap::new()) && lights.len() == 2);
-        assert!(!merge(&mut lights, &mut HashMap::new()), "nothing left to merge");
+        assert!(!merge(&mut lights, &mut HashMap::new()).is_empty() && lights.len() == 2);
+        assert!(merge(&mut lights, &mut HashMap::new()).is_empty(), "nothing left to merge");
     }
 
     /// 64 lights or fewer are drawn as they always were, each apart.

@@ -171,12 +171,15 @@ impl ProjectorU {
     }
 }
 
+/// For each light, the part of its colour that its strongest lamp gives: 1 but
+/// for one that stands for several (`strongest_of` in object.wgsl).
+const STRONGEST_AT: u64 = std::mem::size_of::<Sets>() as u64;
 /// Where the lights start, and their projectors: plain arrays in the list's
 /// order. Each can be bound alone, without the sets, by a pass that reads a
 /// light by its place in the list (256: the largest alignment a device asks).
 /// The lights of the blocks follow those of the list in one array: a walk
 /// gives either by its place.
-const LIGHTS_AT: u64 = std::mem::size_of::<Sets>() as u64;
+const LIGHTS_AT: u64 = STRONGEST_AT + (MAX * std::mem::size_of::<f32>()) as u64;
 const WHOLES_AT: u64 = LIGHTS_AT + (MAX * std::mem::size_of::<LightU>()) as u64;
 const PROJECTORS_AT: u64 = WHOLES_AT + ((WORDS + GROUPS) * std::mem::size_of::<LightU>()) as u64;
 const _: () = assert!(LIGHTS_AT.is_multiple_of(256) && PROJECTORS_AT.is_multiple_of(256));
@@ -187,6 +190,7 @@ const BYTES: u64 = PROJECTORS_AT + (MAX * std::mem::size_of::<ProjectorU>()) as 
 pub(crate) struct LightList {
     pub buffer: wgpu::Buffer,
     sets: Box<Sets>,
+    strongest: Vec<f32>,
     lights: Vec<LightU>,
     /// For each block, the light that stands for it, then for each group.
     wholes: Vec<LightU>,
@@ -212,13 +216,15 @@ impl LightList {
                 mapped_at_creation: false,
             }),
             sets: bytemuck::zeroed_box(),
+            strongest: Vec::new(),
             lights: Vec::new(),
             wholes: Vec::new(),
             projectors: Vec::new(),
         }
     }
 
-    /// Write `lights` ([`MAX`] at most) for the frame. `tiles` off puts every
+    /// Write `lights` ([`MAX`] at most) for the frame, those of `merged` with
+    /// their strongest lamp (`FrameParams::lights_merged`). `tiles` off puts every
     /// light in every set (AURORA_LIGHT_TILES=0). `shadow_maps`: light and
     /// map of the projectors that have one.
     pub(crate) fn write(
@@ -226,6 +232,7 @@ impl LightList {
         queue: &wgpu::Queue,
         camera: &Camera,
         lights: &[PointLight],
+        merged: &[(u32, f32)],
         tiles: bool,
         shadow_maps: impl Iterator<Item = (usize, u32)>,
     ) {
@@ -233,6 +240,13 @@ impl LightList {
         let words = fill(&mut self.sets, camera, lights, tiles);
         self.lights.clear();
         self.lights.extend(lights.iter().map(LightU::new));
+        self.strongest.clear();
+        self.strongest.resize(lights.len(), 1.0);
+        for &(light, part) in merged {
+            if let Some(strongest) = self.strongest.get_mut(light as usize) {
+                *strongest = part;
+            }
+        }
         self.wholes.clear();
         for (block, word) in lights.chunks(32).zip(&mut self.sets.words) {
             let (light, from) = whole(block, BLOCK_SPREAD);
@@ -257,6 +271,7 @@ impl LightList {
         // (the blocks in use only, at the start of the sets)
         let used = std::mem::offset_of!(Sets, words) + words * std::mem::size_of::<Word>();
         queue.write_buffer(&self.buffer, 0, &bytemuck::bytes_of(&*self.sets)[..used]);
+        queue.write_buffer(&self.buffer, STRONGEST_AT, bytemuck::cast_slice(&self.strongest));
         queue.write_buffer(&self.buffer, LIGHTS_AT, bytemuck::cast_slice(&self.lights));
         queue.write_buffer(&self.buffer, WHOLES_AT, bytemuck::cast_slice(&self.wholes));
         if !self.projectors.is_empty() {
@@ -859,6 +874,76 @@ fn rule(v: vec4<f32>) -> f32 {
             return;
         };
         assert!((most[0] - 64.0).abs() < 1e-3 && (most[1] - 65.0).abs() < 1e-3, "{most:?}");
+    }
+
+    /// Lamps of one hue at one spot, drawn each apart or as one light, make a
+    /// see-through face as opaque and as bright: their glares are not a sum
+    /// (`add_light_glare`), so the one light has the part of its strongest lamp.
+    #[test]
+    fn one_light_for_several_glares_as_they_do_gpu() {
+        use crate::blend_tests::{evaluate, shader_function};
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        let mut source = "struct Frame { light_projectors: vec4<u32>, light_mode: vec4<u32> }
+struct List { strongest: array<f32, 2> }
+var<private> frame: Frame;
+var<private> light_list: List;
+var<private> listed: bool;
+var<private> legacy_glare: f32;
+const LIGHTS_PATH: bool = true;
+const LIGHT_PLACED_SHIFT: u32 = 16u;
+const LIGHT_PLACED_BITS: u32 = 0xffu;
+fn lights_listed() -> bool { return listed; }
+fn legacy_glare_on() -> bool { return true; }
+fn not_finite(x: f32) -> bool { return false; }
+fn shine(i: i32, color: vec3<f32>, lit: f32) -> vec3<f32> {
+    let sc = clamp(color * lit, vec3<f32>(0.0), vec3<f32>(highlight_most(i, color * 3.25)));
+    add_light_glare(sc, strongest_of(i));
+    return sc;
+}
+// v: the lamps after the strongest, their part of its colour, the part of the
+// light that the face throws back, the glare before; the hue is `hue`
+fn apart(v: vec4<f32>, hue: vec3<f32>, one: bool) -> vec2<f32> {
+    listed = one;
+    legacy_glare = v.w;
+    var sum = vec3<f32>(0.0);
+    if (one) {
+        light_list.strongest[1] = 1.0 / (1.0 + v.x * v.y);
+        sum = shine(1, hue * (1.0 + v.x * v.y), v.z);
+    } else {
+        sum = shine(1, hue, v.z);
+        for (var k = 0; k < i32(v.x); k++) { sum += shine(1, hue * v.y, v.z); }
+    }
+    return vec2<f32>(sum.x + sum.y + sum.z, legacy_glare_alpha(0.0));
+}
+fn rule(v: vec4<f32>) -> f32 {
+    var worst = 0.0;
+    for (var h = 0; h < 3; h++) {
+        let hue = array(vec3<f32>(1.0), vec3<f32>(1.0, 0.5, 0.1), vec3<f32>(0.2, 0.4, 1.0))[h];
+        let off = abs(apart(v, hue, true) - apart(v, hue, false));
+        worst = max(worst, max(off.x, off.y));
+    }
+    return worst;
+}
+"
+        .to_owned();
+        for name in ["highlight_most", "strongest_of", "add_light_glare", "legacy_glare_alpha"] {
+            source += &shader_function(&object, name, &[]);
+        }
+        let cases = [
+            // two lamps of 0.1: an alpha of 0.3, where one of 0.2 alone has 0.4
+            [1.0, 1.0, 0.1, 0.0],
+            [9.0, 1.0, 0.02, 0.0],
+            [3.0, 0.25, 0.1, 0.0],
+            [4.0, 1.0, 0.05, 0.12],
+            [64.0, 1.0, 0.004, 0.0],
+            [1.0, 1.0, 0.9, 0.0],
+        ];
+        let Some(results) = evaluate(&source, &cases) else {
+            return;
+        };
+        for (case, off) in cases.iter().zip(results) {
+            assert!(off < 1e-4, "{case:?}: {off}");
+        }
     }
 
     /// A projector counts whole where its beam covers the point, half where it
