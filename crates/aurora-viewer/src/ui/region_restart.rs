@@ -210,6 +210,8 @@ pub struct View<'a> {
     pub manager: bool,
     /// Do not disturb, mouselook, the photo's full frame: a pill only.
     pub pill_only: bool,
+    /// Over the photo mode (`alert_top`).
+    pub over_photo: bool,
     /// "Reduce animations".
     pub still: bool,
     /// The demo's frozen pulse, for screenshots (the mockup's still states).
@@ -347,6 +349,19 @@ fn tint(rect: Rect, lv: Color32, top: f32, bottom: f32) -> Shape {
     Shape::mesh(m)
 }
 
+/// Over the photo mode, the least room above the alert: the viewfinder's top
+/// bar, its text line (`viewfinder::message`, 64 down) and the self-timer
+/// (`Viewfinder::countdown`, from 96 to 154).
+const UNDER_PHOTO_TIMER: f32 = 164.0;
+
+/// Where the alert stands: in the top third, and over the photo mode never
+/// on the viewfinder's text line nor on its self-timer, where all but a high
+/// window would bring it.
+fn alert_top(screen: Rect, over_photo: bool) -> f32 {
+    let room = if over_photo { UNDER_PHOTO_TIMER } else { 0.0 };
+    screen.top() + (screen.height() * TOP).max(room)
+}
+
 /// The alert: the card, or its pill. Returns what was clicked.
 pub fn show(ctx: &egui::Context, p: &Palette, st: &mut RestartUi, v: &View<'_>) -> Vec<Action> {
     let mut out = Vec::new();
@@ -362,7 +377,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, st: &mut RestartUi, v: &View<'_>) 
     let pill = a.live() && (a.minimized || (v.pill_only && !st.expanded_in_dnd));
     let screen = ctx.content_rect();
     let width = WIDTH.min(screen.width() - 16.0);
-    let top = screen.top() + screen.height() * TOP;
+    let top = alert_top(screen, v.over_photo);
     // dropped in, trembling, fading out
     let (mut dy, mut alpha, mut dx) = (0.0, 1.0, 0.0);
     if !v.still {
@@ -1025,6 +1040,7 @@ pub fn legacy_box(
     a: &Restart,
     landmarks: &[Landmark],
     pick: &mut Option<Uuid>,
+    over_photo: bool,
     open: &mut bool,
 ) -> Vec<Action> {
     let mut out = Vec::new();
@@ -1032,6 +1048,7 @@ pub fn legacy_box(
     let pos = ctx.content_rect().center() - size / 2.0;
     widgets::Floater::new("region_restarting", aurora_i18n::tr!("region-restart-title"), pos, size)
         .fixed()
+        .raised(over_photo)
         .show(ctx, p, open, |ui| {
             // the panel under the title: 181 px high in Firestorm
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 181.0), Sense::hover());
@@ -1144,6 +1161,17 @@ mod tests {
         assert_eq!(color(&p, &alert(24)), p.danger);
         assert_eq!(color(&p, &alert(7)), p.danger);
         assert_eq!(color(&p, &alert(0)), p.muted);
+    }
+
+    #[test]
+    fn over_the_photo_mode_the_alert_stands_under_the_viewfinders_line_and_timer() {
+        let top = |height: f32, over_photo: bool| alert_top(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), over_photo);
+        // room enough: where it always stands
+        assert_eq!(top(1200.0, true), top(1200.0, false));
+        // its usual place would be on the self-timer, then on the text line
+        assert_eq!((top(900.0, false), top(900.0, true)), (153.0, 164.0));
+        assert!((top(480.0, false) - 81.6).abs() < 0.01);
+        assert_eq!(top(480.0, true), 164.0);
     }
 
     /// Never more than one breath a second: far under three flashes.
