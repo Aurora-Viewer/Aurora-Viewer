@@ -789,7 +789,7 @@ mod tests {
         (
             "shaders/common.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            3,
+            4,
             "`next_light`, as above",
         ),
         (
@@ -807,13 +807,13 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
-            1,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            1,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
@@ -830,21 +830,9 @@ mod tests {
         ),
         (
             "shaders/object.wgsl",
-            "for (; at > 0u && sorted[at - 1u] < word; at--)",
+            "for (var left = n; left > 0u; left--)",
             1,
-            "blend_short inserts one of at most six slots, decreasing at until the right place or zero",
-        ),
-        (
-            "shaders/object.wgsl",
-            "while (at < n)",
-            1,
-            "each group in blend_short consumes at least one of n slots, and n is at most six",
-        ),
-        (
-            "shaders/object.wgsl",
-            "loop",
-            1,
-            "each tied slot in blend_short increments at and the loop breaks at n, at most six",
+            "blend_cut_deep visits at most 42 slots, decreasing left to zero",
         ),
         (
             "shaders/fog.wgsl",
@@ -960,12 +948,6 @@ mod tests {
             "for (; sent < samples; sent++)",
             1,
             "a count upwards whose body only sets `sent` to 2 as it leaves",
-        ),
-        (
-            "shaders/contact_shadows.wgsl",
-            "for (var i = SAMPLE_COUNT - 1; i >= 0; i--)",
-            1,
-            "a signed count down to 0",
         ),
         (
             "shaders/frame_gen.wgsl",

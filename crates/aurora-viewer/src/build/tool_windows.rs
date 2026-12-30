@@ -4,6 +4,7 @@
 //   newview/lltoolmgr.cpp, newview/lltoolmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, build mode checks)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -34,6 +35,50 @@ impl BuildTool {
     /// The Create window's shape picker waits for a world click.
     pub fn capturing_shape(&self) -> bool {
         self.shape_capture && self.open && !self.ui.legacy() && self.tool_windows.contains(&Tool::Create)
+    }
+
+    /// Off the screen for the photo mode, which gives the windows back
+    /// (`reopen`, app/photo_edit.rs): the settings stay.
+    /// Nothing stays selected, held or asked: unseen, a picker or a question
+    /// would still take Escape. A replacement that waits for the simulator
+    /// goes on.
+    pub fn put_away(&mut self, world: &mut World) {
+        self.cancel_color_picker(world);
+        self.commit_color_edit();
+        self.dismiss_texture_picker();
+        self.cancel_replacement(world);
+        self.let_go(world);
+        self.shape_capture = false;
+        self.place.stop();
+        self.ui.link_error = None;
+        self.ui.object_delete = None;
+        self.ui.contents_delete = None;
+        self.ui.rename = None;
+        self.ui.notecards.open = None;
+        self.ui.layout.organizing = false;
+        self.ui.layout.drag = None;
+        self.open = false;
+        self.main_open = false;
+        self.tool_windows.clear();
+    }
+
+    /// Nothing selected nor held any more: a button let go in another view
+    /// ends no drag.
+    pub fn let_go(&mut self, world: &World) {
+        self.drop_press();
+        self.grab_up();
+        self.land.cancel();
+        self.manip.cancel();
+        self.deselect_all(world);
+        self.faces.clear();
+    }
+
+    /// Open again on these windows, `tool` in use.
+    pub fn reopen(&mut self, tool: Tool, main: bool, windows: Vec<Tool>) {
+        self.open = true;
+        self.activate(tool);
+        self.main_open = main;
+        self.tool_windows = windows;
     }
 
     pub fn tool_windows(&self) -> &[Tool] {

@@ -4,6 +4,7 @@
 //   llui/lltextbase.h, llui/lltexteditor.cpp
 //     Copyright (C) 2009-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, autoreplace in the chat bar)
 //   newview/llautoreplace.cpp, newview/llautoreplace.h
 //     Copyright (C) 2012, Linden Research, Inc.
 //     originally LGPL 2.1 or later

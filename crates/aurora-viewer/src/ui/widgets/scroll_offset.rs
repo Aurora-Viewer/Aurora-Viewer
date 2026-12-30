@@ -4,7 +4,8 @@
 //! next show through `ScrollArea::scroll_offset`, which is when a state stored
 //! after the show used to take effect.
 
-use egui::{AsIdSalt, Context, Id, IdSalt, ScrollArea, Ui, Vec2};
+use crate::ui::scroll_area::ScrollArea;
+use egui::{AsIdSalt, Context, Id, IdSalt, Ui, Vec2};
 
 fn pending_id(area: Id) -> Id {
     area.with("aurora_pending_scroll_offset")

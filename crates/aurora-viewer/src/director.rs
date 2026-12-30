@@ -22,6 +22,7 @@
 //! and played as before.
 
 pub mod group;
+pub mod lights;
 pub mod shots;
 
 use crate::camera::track::{self, Pose, Track};
@@ -276,6 +277,9 @@ pub struct Director {
     /// The other keyframes selected with it (Ctrl or Shift + click), moved,
     /// deleted and set with it (`director/group.rs`).
     pub group: Vec<usize>,
+    /// The change of the lights' row that is selected, in place of any
+    /// keyframe (`Director::light_change` says whether it still is).
+    pub light: Option<usize>,
     pub looping: bool,
     /// The HUDs go with the interface while the track plays.
     pub hide_huds: bool,
@@ -316,6 +320,7 @@ impl Default for Director {
             mode: Mode::Editing,
             selected: None,
             group: Vec::new(),
+            light: None,
             looping: false,
             hide_huds: true,
             show_path: true,
@@ -404,6 +409,7 @@ impl Director {
         self.track.clear();
         self.selected = None;
         self.group.clear();
+        self.light = None;
         self.time = 0.0;
         self.mode = Mode::Editing;
     }
@@ -546,6 +552,7 @@ impl Director {
         self.track = track;
         self.selected = None;
         self.group.clear();
+        self.light = None;
         self.time = 0.0;
         self.mode = Mode::Editing;
     }
@@ -560,11 +567,13 @@ impl Director {
 /// How many changes of the track can be undone.
 pub const HISTORY: usize = 100;
 
-/// The track as it was, with the keyframe then selected and the playhead.
+/// The track as it was, with the keyframe or the light change then selected and
+/// the playhead.
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
     track: Track,
     selected: Option<usize>,
+    light: Option<usize>,
     time: f32,
 }
 
@@ -573,6 +582,7 @@ impl Snapshot {
         Snapshot {
             track: d.track.clone(),
             selected: d.selected,
+            light: d.light,
             time: d.time,
         }
     }
@@ -581,6 +591,7 @@ impl Snapshot {
         d.track = self.track.clone();
         d.selected = self.selected.filter(|index| *index < d.track.len());
         d.group.clear();
+        d.light = self.light;
         d.time = self.time;
     }
 }
@@ -608,6 +619,14 @@ impl History {
         !self.redo.is_empty()
     }
 
+    /// The region positions are relative to changed (`Track::shift`): every
+    /// step moves with the track, which is not a change to undo.
+    pub fn shift(&mut self, delta: glam::Vec3) {
+        for step in self.settled.iter_mut().chain(&mut self.undo).chain(&mut self.redo) {
+            step.track.shift(delta);
+        }
+    }
+
     /// Each frame, after the interface; `at_rest`: no mouse button is held.
     pub fn observe(&mut self, d: &Director, at_rest: bool) {
         let Some(settled) = &mut self.settled else {
@@ -617,6 +636,7 @@ impl History {
         if settled.track == d.track {
             // the selection and the playhead follow without making a step
             settled.selected = d.selected;
+            settled.light = d.light;
             settled.time = d.time;
             return;
         }

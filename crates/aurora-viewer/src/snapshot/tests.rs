@@ -49,12 +49,157 @@ fn presets_give_their_long_side_with_the_proportions() {
 }
 
 #[test]
-fn sizes_stay_even_and_within_firestorms_limits() {
+fn sizes_stay_even_and_within_their_limits() {
     let (w, h) = photo_size(Aspect::R16x9, Resolution::Custom, [99_999, 7], (800, 600));
-    assert_eq!((w, h), (MAX_SIDE, MIN_SIDE));
+    assert_eq!((w, h), (CUSTOM_MAX_SIDE, MIN_SIDE));
     let (w, h) = photo_size(Aspect::Window, Resolution::Window, [0, 0], (1001, 667));
     assert_eq!((w % 2, h % 2), (0, 0));
     assert_eq!((w, h), (1000, 666));
+}
+
+#[test]
+fn the_presets_and_the_window_stop_at_8k_whatever_a_typed_size_reaches() {
+    assert_eq!(Resolution::K8.long_side(), Some(7680));
+    assert_eq!(photo_size(Aspect::R16x9, Resolution::K8, [0, 0], (1600, 900)), (7680, 4320));
+    assert_eq!(
+        photo_size(Aspect::Window, Resolution::Window, [0, 0], (10_000, 5_000)),
+        (7680, 5_000)
+    );
+}
+
+#[test]
+fn a_typed_size_goes_up_to_16k_widescreen_in_all() {
+    let win = (1600, 900);
+    let mut s = Settings {
+        resolution: Resolution::Custom,
+        keep_ratio: false,
+        ..Settings::default()
+    };
+    // either way round, exactly 16K widescreen
+    for size in [[15_360, 8_640], [8_640, 15_360]] {
+        s.set_custom(Some(size[0]), None, win);
+        s.set_custom(None, Some(size[1]), win);
+        assert_eq!(s.custom, size);
+        assert_eq!(s.size(win), (size[0], size[1]));
+    }
+    // over the total, the side not typed gives way, whichever it is
+    s.custom = [1_000, 12_000];
+    s.set_custom(Some(15_360), None, win);
+    assert_eq!(s.custom, [15_360, 8_640]);
+    s.set_custom(None, Some(12_000), win);
+    assert_eq!(s.custom, [11_058, 12_000]);
+    // the fields show the size the photo gets
+    assert_eq!(s.size(win), (11_058, 12_000));
+    // under it, both stay as typed
+    s.custom = [1_000, 9_000];
+    s.set_custom(Some(9_001), None, win);
+    assert_eq!(s.custom, [9_001, 9_000]);
+}
+
+#[test]
+fn a_typed_size_kept_in_proportion_stays_so_at_the_limits() {
+    let win = (1600, 900);
+    let mut s = Settings {
+        aspect: Aspect::R16x9,
+        resolution: Resolution::Custom,
+        ..Settings::default()
+    };
+    s.set_custom(Some(15_360), None, win);
+    assert_eq!(s.custom, [15_360, 8_640]);
+    s.set_custom(None, Some(8_640), win);
+    assert_eq!(s.custom, [15_360, 8_640]);
+    // a square stops at 11520, whichever side is typed
+    s.aspect = Aspect::R1x1;
+    s.set_custom(Some(15_360), None, win);
+    assert_eq!(s.custom, [11_520, 11_520]);
+    s.set_custom(None, Some(12_000), win);
+    assert_eq!(s.custom, [11_520, 11_520]);
+    // the other side would pass 15360: both are reduced, not that one alone
+    s.aspect = Aspect::R9x16;
+    s.set_custom(Some(15_360), None, win);
+    assert_eq!(s.custom, [8_640, 15_360]);
+    // new proportions for a size already at the limit
+    s.set_aspect(Aspect::R1x1, win);
+    assert_eq!(s.custom, [11_520, 11_520]);
+    for aspect in Aspect::ALL {
+        for typed in [32, 7_681, 11_521, 13_333, 15_360] {
+            let mut s = Settings { aspect, ..s.clone() };
+            s.set_custom(Some(typed), None, win);
+            let [w, h] = s.custom;
+            assert!(u64::from(w) * u64::from(h) <= CUSTOM_MAX_PIXELS, "{aspect:?} {typed}: {w} x {h}");
+            assert!(w.max(h) <= CUSTOM_MAX_SIDE, "{aspect:?} {typed}: {w} x {h}");
+            if typed > MIN_SIDE {
+                let ratio = aspect.ratio(win);
+                assert!((w as f32 / h as f32 - ratio).abs() < 0.001 * ratio, "{aspect:?} {typed}: {w} x {h}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_fields_show_the_size_of_the_photo_whatever_is_typed() {
+    for win in [(1367, 911), (3440, 1440), (1080, 1920), (5000, 100)] {
+        for keep_ratio in [true, false] {
+            let mut s = Settings {
+                aspect: Aspect::Window,
+                resolution: Resolution::Custom,
+                keep_ratio,
+                ..Settings::default()
+            };
+            for typed in (32..=15_360).step_by(7) {
+                for (w, h) in [(Some(typed), None), (None, Some(typed))] {
+                    s.set_custom(w, h, win);
+                    let [w, h] = s.custom;
+                    // (an odd side loses its last pixel, as it always did)
+                    assert_eq!(s.size(win), (w / 2 * 2, h / 2 * 2), "{win:?} {typed} {keep_ratio}");
+                    assert!(u64::from(w) * u64::from(h) <= CUSTOM_MAX_PIXELS, "{win:?} {typed}: {w} x {h}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_16k_photo_keeps_the_exact_order_of_its_transparent_surfaces() {
+    let drawn = |tiles: &[TilePass]| tiles.iter().map(|t| u64::from(t.draw.width) * u64::from(t.draw.height)).max();
+    // a card with the memory and the time for any photo in one pass, and the
+    // lists of a desktop one, about 54 Mpx at once
+    let all = |size, ordered, overlaid| plan_ordered(size, 32_768, u64::MAX, ordered, overlaid, TILE_GUARD);
+    let most = ordered_pixels(53_687_088, 2560 * 1440);
+    let tiles = all((15_360, 8_640), most, false);
+    assert!(tiles.len() > 1);
+    assert!(drawn(&tiles) <= Some(most));
+    // 8K stays in one pass
+    assert_eq!(all((7680, 4320), most, false).len(), 1);
+    // small bindings (128 MB), a window of 1920 x 1080 drawn at half its
+    // size: it has its lists, and no part goes past them for the window's
+    // own size
+    let most = ordered_pixels(1_677_720, 960 * 540);
+    for size in [(15_360, 8_640), (15_360, 128)] {
+        assert!(drawn(&all(size, most, false)) <= Some(1_677_720), "{size:?}");
+    }
+    // drawn at its full size it has none: the photo is not cut for them
+    assert_eq!(ordered_pixels(1_677_720, 1920 * 1080), u64::MAX);
+    assert_eq!(ordered_pixels(0, 1920 * 1080), u64::MAX);
+}
+
+#[test]
+fn a_photo_with_the_interface_is_not_cut_for_the_exact_order() {
+    let (size, ordered) = ((15_360, 8_640), 53_687_088);
+    // one pass draws it: whole, or its interface and HUDs would be left out
+    assert_eq!(plan_ordered(size, 32_768, u64::MAX, ordered, true, TILE_GUARD).len(), 1);
+    // in parts anyway, it has neither: its parts keep the order
+    let tiles = plan_ordered(size, 32_768, 100_000_000, ordered, true, TILE_GUARD);
+    assert!(tiles.len() > 1);
+    assert!(tiles.iter().all(|t| u64::from(t.draw.width) * u64::from(t.draw.height) <= ordered));
+}
+
+#[test]
+fn the_largest_typed_photo_is_read_back_by_the_photo_roll() {
+    // (what `reel::load` decodes its copies within: RGBA, the alpha of a
+    // cut-out photo kept)
+    let most = image::Limits::default().max_alloc.expect("a limit by default");
+    assert!(CUSTOM_MAX_PIXELS * 4 <= most);
 }
 
 #[test]
@@ -387,6 +532,20 @@ fn only_a_tiled_photo_with_occlusion_draws_its_context_first() {
     assert_eq!(ContextPass::plan((40, 20), 2, true), ContextPass::Pending((16, 16)));
 }
 
+/// A photo of many small tiles has a context larger than any of them: the
+/// video memory it needs counts it, until it is drawn.
+#[test]
+fn a_context_to_draw_counts_among_the_photos_parts() {
+    let size = (5120, 3840);
+    let tiles = plan(size, 1024, u64::MAX, 64);
+    let largest = tiles.iter().map(|t| u64::from(t.draw.width) * u64::from(t.draw.height)).max();
+    let context = ContextPass::plan(size, tiles.len(), true);
+    assert_eq!(context.pixels(), 1280 * 960);
+    assert!(largest.is_some_and(|tile| tile < context.pixels()));
+    assert_eq!(ContextPass::Drawn.pixels(), 0);
+    assert_eq!(ContextPass::plan(size, tiles.len(), false).pixels(), 0);
+}
+
 #[test]
 fn the_context_is_the_first_part_and_its_tiles_keep_its_instant() {
     let t0 = std::time::Instant::now();
@@ -584,7 +743,11 @@ fn loaded_settings_are_brought_back_into_range() {
         ..Default::default()
     };
     s.sanitize();
-    assert_eq!(s.custom, [MIN_SIDE, MAX_SIDE]);
+    assert_eq!(s.custom, [MIN_SIDE, CUSTOM_MAX_SIDE]);
+    // (both sides over: the total holds too)
+    s.custom = [100_000, 100_000];
+    s.sanitize();
+    assert_eq!(s.custom, [11_520, 11_520]);
     assert_eq!(s.jpeg_quality, 100);
     assert_eq!(s.base_name, "Snapshot");
 }
@@ -681,6 +844,13 @@ fn profile_posts_escape_their_caption_like_lluri() {
         Some("https://my.secondlife.com/")
     );
     assert_eq!(profile::grid_web_profile(&crate::settings::GridChoice::Custom, ""), None);
+    let custom = |url| profile::grid_web_profile(&crate::settings::GridChoice::Custom, url);
+    assert_eq!(
+        custom("https://grid.example/profiles/").as_deref(),
+        Some("https://grid.example/profiles/")
+    );
+    assert_eq!(custom("file://computer/folder/"), None);
+    assert_eq!(custom("//computer/folder/"), None);
 }
 
 #[test]
@@ -937,4 +1107,44 @@ fn a_photo_waits_while_the_drawing_is_paused_then_starts_over_once_the_textures_
         PausedPart::Wait
     );
     assert_eq!(w.next(at(700) + quality::DETAIL_WAIT, false, 5, 9), PausedPart::Draw);
+}
+
+#[test]
+fn a_refused_pass_splits_below_the_window() {
+    // a 4K window
+    let window = (3840, 2126);
+    let mut cost = GpuCost::default();
+    let before = cost.pass_pixels(window, PASS_GPU_MS);
+    assert!(before >= 3840 * 2126);
+    // a 2688 x 2304 part refused: a quarter of it, under the window's frame
+    assert!(cost.refused(2688 * 2304));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 2688 * 2304 / 4);
+    // down to the floor, then given up
+    assert!(cost.refused(2688 * 2304 / 4));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), MIN_REFUSED_PIXELS);
+    assert!(!cost.refused(MIN_REFUSED_PIXELS));
+    // a new photo is planned without it
+    cost.new_photo();
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), before);
+}
+
+#[test]
+fn a_blank_pass_still_stops_at_the_window() {
+    let window = (1920, 1080);
+    let mut cost = GpuCost::default();
+    assert!(!cost.failed(1920 * 1080, window));
+    assert!(cost.failed(3840 * 2160, window));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 1920 * 1080);
+}
+
+#[test]
+fn a_pass_without_a_frame_is_drawn_again_unless_it_holds_overlays() {
+    let black = [0, 0, 0, 255, 0, 0, 0, 255];
+    let drawn = [0, 0, 0, 255, 9, 0, 0, 255];
+    assert!(draw_again(None, false, false));
+    assert!(draw_again(None, true, false));
+    assert!(!draw_again(None, false, true));
+    assert!(draw_again(Some(&black), false, false));
+    assert!(!draw_again(Some(&black), true, false));
+    assert!(!draw_again(Some(&drawn), false, false));
 }

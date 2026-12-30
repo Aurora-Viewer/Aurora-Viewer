@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Megapahit sources (indra/):
 //   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
@@ -11,6 +11,8 @@
 //   newview/llviewercamera.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, zoom time and smoothing
+//     in camera presets)
 //   newview/app_settings/camera/Front.xml,
 //   newview/app_settings/camera/Rear.xml,
 //   newview/app_settings/camera/Side.xml, newview/app_settings/camera/TPP.xml,
@@ -20,6 +22,21 @@
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (FS:PP, camera and mouselook options),
+//     Ansariel Hiller (FS:Ansariel, mouselook options), Cinder Roxley (FS:CR,
+//     no camera reset on movement), Liny Odell (no camera reset on teleport),
+//     JogiTE Clip (patch provided, that option's checkbox), Zi Ree (FS:Zi,
+//     view reset turns the avatar; FIRE-360, camera kept on a click on
+//     oneself), Selo Jacobus (patch provided, mouselook
+//     instructions), nya (Exodus Viewer, mouselook combat),
+//     Chalice Yao (NaCl viewer, mouselook zoom) and paperwork (FIRE-6004,
+//     Phototools camera smoothing)
+//   [Megapahit] newview/app_settings/settings.xml,
+//     newview/skins/default/xui/en/panel_preferences_move.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+// Megapahit's changes to these sources: by HadetTheUndying (Megapahit viewer#23).
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -487,6 +504,18 @@ pub struct CameraSettings {
     pub show_avatar_in_mouselook: bool,
     /// Optional animated eye position; mouse aim never follows head rotation.
     pub mouselook_follow_eyes: bool,
+    /// Over-the-shoulder aim: mouselook's controls with the camera behind the
+    /// avatar's shoulder (`OTSEnabled`, Megapahit viewer). M and the
+    /// mouselook commands enter it instead of the first-person view.
+    pub over_the_shoulder: bool,
+    /// OTSCameraDistance: how far behind the avatar the camera sits (m).
+    pub ots_distance: f32,
+    /// OTSCameraSide: to the side of the avatar (m), negative to its right.
+    pub ots_side: f32,
+    /// OTSCameraHeight: above the avatar's centre (m).
+    pub ots_height: f32,
+    /// OTSFocusDistance: how far in front of the avatar the view converges (m).
+    pub ots_focus_distance: f32,
     /// Move the third-person avatar camera and focus with this animated joint.
     pub third_person_follow_joint: Option<CameraFollowJoint>,
     /// Strength of the selected joint's translation, in percent (100 = full).
@@ -572,10 +601,13 @@ impl Default for CameraSettings {
             smoothing: 1.0,
             dynamic_strength: 2.0,
             // both off, as DisableCameraConstraints and
-            // FSIgnoreSimulatorCameraConstraints in the Legacy Viewer: the
-            // camera keeps within the draw distance and in front of walls.
-            // They were on from 2026-10-16; version 33 of the settings turns
-            // them off once (`Settings::sanitized`)
+            // FSIgnoreSimulatorCameraConstraints in the Second Life viewer
+            // and Firestorm: the camera stays above ground and a little
+            // away from objects, and stops in front of walls. A camera
+            // aimed at its own focus can still leave the draw-distance
+            // sphere around the avatar (deliberate; they do not). They were
+            // on from 2026-10-16; version 33 of the settings turns them off
+            // once (`Settings::sanitized`).
             disable_constraints: false,
             ignore_sim_constraints: false,
             disable_wheel_zoom: false,
@@ -590,6 +622,11 @@ impl Default for CameraSettings {
             enable_mouselook: true,
             show_avatar_in_mouselook: false,
             mouselook_follow_eyes: false,
+            over_the_shoulder: false,
+            ots_distance: 3.0,
+            ots_side: -0.5,
+            ots_height: 0.5,
+            ots_focus_distance: 10.0,
             third_person_follow_joint: None,
             third_person_follow_intensity: 100,
             wheel_exits_mouselook: true,
@@ -626,6 +663,22 @@ pub struct CameraShot {
     pub looks: Option<super::presets::Looks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<super::presets::Light>,
+    /// The photo mode's studio lights, kept with the light, their positions
+    /// in the frame of what holds the camera (`presets::LightFrame`). None:
+    /// saved without the light, or with no studio light: applied, it leaves
+    /// those there are alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<Vec<crate::snapshot::placed_lights::PlacedLight>>,
+    /// "Only studio lights" as it was, kept with the studio lights. None:
+    /// saved without any, or before the switch: applied, it leaves the
+    /// switch alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_only: Option<bool>,
+    /// The angles of the studio lights are measured from the level of what
+    /// holds the camera, as their positions are. False in a preset of the
+    /// 0.9.16 betas of December 2026: from the level of the world.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed_beams: bool,
 }
 
 fn avatar_anchor() -> Option<super::presets::Anchor> {
@@ -644,12 +697,15 @@ impl CameraShot {
             lens: None,
             looks: None,
             light: None,
+            placed: None,
+            placed_only: None,
+            placed_beams: false,
         }
     }
 
     /// The preset keeps something to apply.
     pub fn has_any(&self) -> bool {
-        self.anchor.is_some() || self.lens.is_some() || self.looks.is_some() || self.light.is_some()
+        self.anchor.is_some() || self.lens.is_some() || self.looks.is_some() || self.light.is_some() || self.placed.is_some()
     }
 }
 
@@ -687,6 +743,13 @@ pub const FOV_RANGE: std::ops::RangeInclusive<f32> = 0.17..=2.97;
 /// same setting, and Aurora has one.
 pub const SMOOTHING_RANGE: std::ops::RangeInclusive<f32> = 0.0..=300.0;
 
+/// Ranges of the over-the-shoulder camera's sliders, as the Megapahit
+/// viewer's Preferences › Move & View › Over-The-Shoulder offers them.
+pub const OTS_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=10.0;
+pub const OTS_SIDE_RANGE: std::ops::RangeInclusive<f32> = -1.0..=1.0;
+pub const OTS_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+pub const OTS_FOCUS_RANGE: std::ops::RangeInclusive<f32> = 2.0..=30.0;
+
 impl CameraSettings {
     pub fn camera_offset(&self) -> Vec3 {
         Vec3::from(self.camera_offset)
@@ -705,6 +768,21 @@ impl CameraSettings {
             self.focus_offset = v.focus_offset;
             self.offset_scale = v.offset_scale;
         }
+    }
+
+    /// The Controls window's reset (#4725, #5221): the Rear view, as the
+    /// Rear button gives it (its offsets as the user saved them, else its
+    /// template: CameraOffsetRearView, FocusOffsetRearView,
+    /// CameraOffsetScale), and nothing else. Firestorm's button means to load
+    /// app_settings/camera/Rear.xml (switchToPreset("rear_view")) but never
+    /// does, the name not matching its "Rear View" preset (`App::
+    /// reset_camera_to_rear_view`); even loaded, that preset carries the
+    /// user's own CameraAngle and TrackFocusObject. So the Viewing angle,
+    /// the tracking, the camera's limits, its follows and the rest of
+    /// Preferences › Camera stay as chosen. The camera's zoom is
+    /// `Camera::reset_to_defaults`'s.
+    pub fn reset_view(&mut self, saved: &SavedViews) {
+        self.apply_view(CameraPreset::Rear, saved);
     }
 
     /// The camera where it is becomes `view` (LLFloaterSaveCameraPreset::
@@ -742,6 +820,11 @@ impl CameraSettings {
         self.smoothing = fix(self.smoothing, *SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end(), d.smoothing);
         self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
         self.mouselook_iff_range = fix(self.mouselook_iff_range, 0.0, 500.0, d.mouselook_iff_range);
+        let range = |v: f32, r: &std::ops::RangeInclusive<f32>, def: f32| fix(v, *r.start(), *r.end(), def);
+        self.ots_distance = range(self.ots_distance, &OTS_DISTANCE_RANGE, d.ots_distance);
+        self.ots_side = range(self.ots_side, &OTS_SIDE_RANGE, d.ots_side);
+        self.ots_height = range(self.ots_height, &OTS_HEIGHT_RANGE, d.ots_height);
+        self.ots_focus_distance = range(self.ots_focus_distance, &OTS_FOCUS_RANGE, d.ots_focus_distance);
         self
     }
 }
@@ -820,6 +903,80 @@ mod saved_view_tests {
         assert_eq!(CameraPreset::from_preset_name("Front"), None);
         assert_eq!(CameraPreset::from_preset_name("My front"), None);
         assert_eq!(CameraPreset::from_preset_name(CameraPreset::Custom.label()), None);
+    }
+}
+
+#[cfg(test)]
+mod reset_view_tests {
+    use super::*;
+
+    /// #4725, #5221: the Controls window's reset gives the Rear view back,
+    /// never the Viewing angle, the tracking, the camera's limits or its
+    /// follows (#4725 review).
+    #[test]
+    fn the_controls_reset_keeps_every_setting_outside_the_rear_view() {
+        let chosen = CameraSettings {
+            preset: CameraPreset::Front,
+            camera_offset: [2.0, 0.5, 1.0],
+            focus_offset: [-1.0, 0.0, 0.5],
+            offset_scale: 2.0,
+            fov: 30.0f32.to_radians(),
+            track_focus_object: false,
+            disable_constraints: true,
+            ignore_sim_constraints: true,
+            disable_wheel_zoom: true,
+            click_avatar_keeps_camera: true,
+            reset_on_movement: false,
+            reset_on_teleport: false,
+            smoothing: 40.0,
+            dynamic_strength: 0.0,
+            third_person_follow_joint: Some(CameraFollowJoint::Head),
+            third_person_follow_intensity: 60,
+            enable_mouselook: false,
+            ..Default::default()
+        };
+        let mut reset = chosen.clone();
+        reset.reset_view(&SavedViews::default());
+        let defaults = CameraSettings::default();
+        // the Rear view, as the Rear button gives it
+        assert_eq!(reset.preset, CameraPreset::Rear);
+        assert_eq!(reset.camera_offset, defaults.camera_offset);
+        assert_eq!(reset.focus_offset, defaults.focus_offset);
+        assert_eq!(reset.offset_scale, defaults.offset_scale);
+        // the Viewing angle and the tracking survive
+        assert_eq!(reset.fov, 30.0f32.to_radians());
+        assert_ne!(reset.fov, defaults.fov);
+        assert!(!reset.track_focus_object);
+        // everything else as the user chose it
+        let kept = CameraSettings {
+            preset: reset.preset,
+            camera_offset: reset.camera_offset,
+            focus_offset: reset.focus_offset,
+            offset_scale: reset.offset_scale,
+            ..chosen.clone()
+        };
+        assert_eq!(reset, kept);
+        assert!(reset.disable_constraints && reset.ignore_sim_constraints);
+        assert_eq!(reset.third_person_follow_joint, Some(CameraFollowJoint::Head));
+        // the same settings as the Rear button
+        let mut rear_button = chosen.clone();
+        rear_button.apply_view(CameraPreset::Rear, &SavedViews::default());
+        assert_eq!(reset, rear_button);
+    }
+
+    /// A Rear view the user saved is the one the reset gives back, as
+    /// switchToPreset loads the user's "Rear View" preset over the template.
+    #[test]
+    fn the_controls_reset_uses_the_saved_rear_view() {
+        let mut camera = CameraSettings::default();
+        let mut saved = SavedViews::default();
+        let (cam, focus) = ([-2.5, 0.4, 1.2], [0.5, 0.0, 1.1]);
+        assert!(camera.save_view(CameraPreset::Rear, cam, focus, &mut saved));
+        camera.apply_view(CameraPreset::Side, &saved);
+        camera.reset_view(&saved);
+        assert_eq!(camera.preset, CameraPreset::Rear);
+        assert_eq!(camera.camera_offset, cam);
+        assert_eq!(camera.focus_offset, focus);
     }
 }
 

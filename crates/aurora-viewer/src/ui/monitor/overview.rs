@@ -37,7 +37,7 @@ struct Tile {
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
     super::heading(ui, p, tr!("monitor-tab-overview"), tr!("monitor-overview-sub"), |_| {});
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-overview")
         .auto_shrink([false, false])
         .show(ui, |ui| body(ui, p, m, s));
@@ -122,7 +122,9 @@ fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
             Tab::Memory,
             false,
         );
-    } else if t.pressure > 0 {
+    } else if t.pressure > 1 {
+        // (at 1 hardly anything is lost on screen: a small card is there all
+        // the time)
         push(
             tr!(
                 "monitor-alert-texture-pressure",

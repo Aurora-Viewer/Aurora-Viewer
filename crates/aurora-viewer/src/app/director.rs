@@ -3,6 +3,7 @@
 //   newview/llviewercamera.cpp, newview/llviewercamera.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, camera FOV limits)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -13,6 +14,7 @@
 //! it takes for a keyframe, the camera it moves to one, the playback that
 //! hides the interface and the HUDs, the keys that end it, and its demo.
 
+mod lights;
 mod shots;
 
 use super::App;
@@ -20,6 +22,7 @@ use crate::camera::track::Pose;
 use crate::director::{self, Aim, Director, History, KeyAim, Mode, Target};
 use crate::keybinds::Mods;
 use crate::recorder::{self, Finishing, Recording, Sink, Tool};
+use crate::scene::texture_budget::Film;
 use crate::ui;
 use crate::ui::director::Action;
 use crate::ui::environment::EnvAction;
@@ -93,6 +96,9 @@ pub(super) struct DirectorState {
     /// Where what the view looks at now is this frame (`Director::current_aim`),
     /// smoothed; `None` when it looks at nothing or it is not in sight.
     aim: Option<Vec3>,
+    /// The corner of the region the track's positions are relative to
+    /// (`follow_region`).
+    origin: Option<(u32, u32)>,
     /// Where each target the lock and the keyframes look at is this frame,
     /// smoothed (`director::follow`), each on its own; the ones in sight.
     pub(super) aims: HashMap<Aim, Vec3>,
@@ -116,10 +122,11 @@ pub(super) struct DirectorState {
     finishing: Option<Finishing>,
     /// Record was pressed: start, or stop, with the next frame.
     record_request: bool,
-    /// A frame of the film was asked of the renderer, not back yet.
-    pub(super) record_pending: bool,
     /// The last film: its file, or why it could not be written.
     pub(super) film: Option<Result<PathBuf, String>>,
+    /// The last recording was stopped, the video memory short for too long
+    /// (`TextureStreamer::film_stops`): said beside its film.
+    pub(super) out_of_memory: bool,
     /// The offline render, the film frames read back, the sound, the
     /// title cards (app/director_render.rs).
     pub(super) films: super::director_render::Films,
@@ -133,9 +140,20 @@ pub(super) struct DirectorState {
     filed: Option<Result<String, String>>,
     /// The changes of the track, for Ctrl+Z and Ctrl+Y.
     history: History,
+    /// The light of the track open in the Studio lights window, and what the
+    /// window edited in the last frame (`App::placed_desk`).
+    pub(super) light_open: Option<u8>,
+    pub(super) desk: super::placed_lights::Desk,
+    /// The steps undone and done again so far, and as many as the interface's
+    /// own history has let pass (`stepped`).
+    steps: u32,
+    passed: u32,
     /// The Director has the keyboard (`ui::director::keys`): Delete, Ctrl+Z
     /// and Ctrl+Y are its own.
     keys: bool,
+    /// Undo and Redo are its own all the same, after a press in the Studio
+    /// lights window (`ui::director::undo_keys`).
+    undo_keys: bool,
     demo_done: bool,
     /// The demo's film waits for the ffmpeg found to answer.
     demo_record: bool,
@@ -146,7 +164,94 @@ pub(super) struct DirectorState {
     library: library::DirectorLibrary,
 }
 
+/// What a place measured from the corner `old` gains once it is measured
+/// from `new`.
+fn moved(old: (u32, u32), new: (u32, u32)) -> Vec3 {
+    Vec3::new(
+        (f64::from(old.0) - f64::from(new.0)) as f32,
+        (f64::from(old.1) - f64::from(new.1)) as f32,
+        0.0,
+    )
+}
+
 impl DirectorState {
+    /// Undo the track's last change, or do it again (`redo`).
+    fn step(&mut self, redo: bool) {
+        self.steps = self.steps.wrapping_add(1);
+        if redo {
+            self.history.redo(&mut self.d);
+        } else {
+            self.history.undo(&mut self.d);
+        }
+    }
+
+    /// What the Studio lights window edits: the light change selected, if the
+    /// track's lights are the ones it has (`on`). Not the same after a step: a
+    /// handle still held would put back at once what was undone.
+    pub(super) fn desk_of(&self, on: bool) -> super::placed_lights::Desk {
+        on.then(|| (self.d.light_change(), self.steps))
+    }
+
+    /// Whether a step was taken since the last call, once a frame: its key was
+    /// the Director's, even if the step took away what made it so (the lights
+    /// of the track, with their first change undone).
+    pub(super) fn stepped(&mut self) -> bool {
+        std::mem::replace(&mut self.passed, self.steps) != self.steps
+    }
+
+    /// Each frame in a world: the main region's corner is where positions
+    /// are measured from. When it changed, by a border crossing, a teleport
+    /// or another login, the track, its steps to undo and the montage move
+    /// the other way: the path stays where it was laid in the world, and
+    /// that is the place a save writes (`Track::to_file`). A drag of the
+    /// keyframes ends there (true: `ui::director_drag::end_drag`), as it
+    /// started from the places before.
+    #[must_use]
+    pub(super) fn follow_region(&mut self, origin: Option<(u32, u32)>) -> bool {
+        let Some(new) = origin else { return false };
+        let Some(old) = self.origin.replace(new).filter(|old| *old != new) else {
+            return false;
+        };
+        let delta = moved(old, new);
+        self.d.track.shift(delta);
+        self.history.shift(delta);
+        if let Some(player) = &mut self.library.player {
+            player.shift(delta);
+        }
+        for point in self.aim.iter_mut().chain(self.aims.values_mut()) {
+            *point += delta;
+        }
+        self.gizmo.cancel();
+        self.library.shift(delta);
+        true
+    }
+
+    /// A logout: the saved tracks and montages listed are the account's
+    /// that leaves. The track being edited stays: it may not be saved.
+    pub(super) fn session_ended(&mut self) {
+        self.tracks = None;
+        self.filing = None;
+        self.filed = None;
+        self.library.forget_lists();
+    }
+
+    /// A film is being made: a live recording, or the offline render. Until
+    /// it ends, a window behind another or minimised keeps its frame rate
+    /// (`frame_cap`), its drawing (app/busy_pause.rs) and its textures
+    /// (`texture_budget::Background::filmed`).
+    fn filming(&self) -> bool {
+        self.recording.is_some() || self.films.rendering()
+    }
+
+    /// The film being recorded ends now: its encoder failed, the track it
+    /// films is over, or the window or the session closed (`open`).
+    fn recording_over(&self, open: bool) -> bool {
+        let playing = matches!(self.d.mode, Mode::Playing { hold: None, .. });
+        self.recording
+            .as_ref()
+            .is_some_and(|(recording, with_track)| recording.failed() || (*with_track && !playing) || !open)
+    }
+
     /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
     /// the roll the window gives back when it closes is level too, or
     /// closing it would tilt the arrived view again.
@@ -176,7 +281,19 @@ impl App {
     /// world are drawn into that view (to be hidden behind what is nearer)
     /// and would be filmed with it.
     pub(super) fn director_filming(&self) -> bool {
-        self.director.recording.is_some() || self.director_rendering()
+        self.director.filming()
+    }
+
+    /// What is made of the view, for the memory's rules behind
+    /// (`texture_budget::Background::shown_as`).
+    pub(super) fn director_film(&self) -> Film {
+        if self.director.recording.is_some() {
+            Film::Live
+        } else if self.director_rendering() {
+            Film::Render
+        } else {
+            Film::None
+        }
     }
 
     /// The film being recorded keeps the transparency of the isolation's
@@ -418,6 +535,12 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
+        self.director_picture_poll();
+    }
+
+    /// The live film's picture finished: its sound is added, or it is the
+    /// film.
+    fn director_picture_poll(&mut self) {
         if let Some(done) = self.director.finishing.as_mut().and_then(Finishing::done) {
             self.director.finishing = None;
             match &done {
@@ -486,6 +609,7 @@ impl App {
             if with_track { "the track" } else { "the live view" }
         );
         self.director.film = None;
+        self.director.out_of_memory = false;
         // a film with sound owes every frame: its picture lasts its sound
         let film = if sound.is_some() {
             Recording::start_with(sink, size, recorder::Pace::uncapped(fps), out.clone())
@@ -493,6 +617,7 @@ impl App {
             Recording::start(sink, size, fps, out.clone())
         };
         self.director.recording = Some((film, with_track));
+        self.director.films.live_begins = true;
         if let Some((encoder, ffmpeg)) = sound {
             self.director_sound_begin(encoder, ffmpeg, &out, fps);
         }
@@ -511,9 +636,36 @@ impl App {
         }
     }
 
+    /// The viewer closes: the film or the render under way ends as with its
+    /// Stop button. Its files are finished on threads while the rest is
+    /// saved (`director_finish_before_exit`).
+    pub(super) fn director_end_films(&mut self) {
+        self.director_record_stop();
+        self.director_render_cancel();
+    }
+
+    /// What is finished on threads (the encoder, the sound put with the
+    /// picture, or deleted with it) gets up to `limit`. Without it the
+    /// process ended under them, and a film with sound stayed in two files.
+    pub(super) fn director_finish_before_exit(&mut self, limit: std::time::Duration) {
+        let start = Instant::now();
+        loop {
+            self.director_picture_poll();
+            self.director_files_poll();
+            if self.director.finishing.is_none() && !self.director_films_finishing() && !self.director_sound_discarding() {
+                return;
+            }
+            if start.elapsed() >= limit {
+                log::warn!("director: a film was still being finished at exit");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// Before the frame is drawn: Record pressed starts or stops the film;
     /// a film of the track ends with its playback (before the hold on the
-    /// last view), any film with the window; and when a frame of the film is
+    /// last view), any film with the window or the session; and when a frame of the film is
     /// due, this frame's view is asked of the renderer (unless something
     /// else captures it: that frame of the film is then the next one's).
     pub(super) fn director_record_frame(&mut self, renderer: &mut Renderer) {
@@ -529,23 +681,42 @@ impl App {
             // out before the recording began (its HUDs, its transparency)
             return;
         }
-        let Some((recording, with_track)) = &self.director.recording else {
-            return;
-        };
-        let playing = matches!(self.director.d.mode, Mode::Playing { hold: None, .. });
-        if recording.failed() || (*with_track && !playing) || !self.panels.director {
+        if self.director.recording_over(self.panels.director && self.in_world()) {
             self.director_record_stop();
             return;
         }
-        let free = !renderer.capture_scene
+        if self.director.recording.is_some() && self.scene.textures.film_stops() {
+            log::warn!("director: the video memory stays past the driver's budget behind, the recording ends");
+            self.director.out_of_memory = true;
+            self.director_record_stop();
+            // the interface is back, on the tab that says why
+            self.director.d.stop();
+            ui::director::set_tab(&self.egui_ctx, ui::director::Tab::Output);
+            return;
+        }
+        // (begun as the window comes back from the memory's pause: this frame
+        // is still the sky alone, the world is back within a reading of the
+        // memory)
+        if self.scene.drawing_paused {
+            return;
+        }
+        let Some((recording, _)) = &self.director.recording else {
+            return;
+        };
+        // (a photo's request out holds the film's back: asked now, it would
+        // be drawn later than its time, and a second one take its place)
+        let free = renderer.snapshot_request.is_none()
+            && renderer.film_request.is_none()
+            && !renderer.capture_scene
             && !renderer.capture_request
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none();
-        // (one frame of the film on its way at a time: read back later,
-        // the frame loop does not wait for it)
-        if free && !self.director.record_pending && recording.wants_frame(Instant::now()) {
+        // (a few frames of the film on their way at a time: read back later,
+        // the frame loop does not wait for them)
+        let (asked, now) = (&self.director.films.live_asked, Instant::now());
+        if free && asked.room() && recording.wants_frame_after(now, asked.last()) {
             let huds = !self.director_hides_huds();
-            self.director_film_ask(renderer, huds);
+            self.director_film_ask(renderer, huds, now);
         }
     }
 
@@ -597,9 +768,17 @@ impl App {
         }
         let open = self.panels.director && self.in_world();
         match (open, self.director.before) {
-            (true, None) => self.director.before = Some((self.settings.camera.fov, self.camera.roll)),
+            (true, None) => {
+                self.director.before = Some((self.settings.camera.fov, self.camera.roll));
+                // a save made while it is open, the exit's too, writes the
+                // user's own view angle: not the Director's lens, nor the
+                // photo mode's when that one is open
+                let own = self.settings.photo_fov_before.unwrap_or(self.settings.camera.fov);
+                self.settings.director_fov_before = Some(own);
+            }
             (false, Some((fov, roll))) => {
                 self.director.before = None;
+                let fov = self.settings.end_director_fov(fov);
                 self.camera.roll = roll;
                 if (self.settings.camera.fov - fov).abs() > 1e-6 {
                     self.settings.camera.fov = fov;
@@ -645,6 +824,7 @@ impl App {
         self.director.lost = found.len() < wanted.len();
         self.director.aim = self.director.d.current_aim().and_then(|aim| found.get(&aim).copied());
         let view = self.director.d.view(|aim| found.get(&aim).copied());
+        self.director.d.settle_light();
         self.director.aims = found;
         self.camera.set_track_view(view);
         if open {
@@ -716,47 +896,67 @@ impl App {
     /// (whose keys the viewer's handling also hears), that window being the
     /// Director's; otherwise the last click in the viewer's window on it,
     /// the timeline or a keyframe (`ui::director::keys`).
-    pub(super) fn director_has_keys(&self) -> bool {
-        self.director_keys_from(crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport))
-    }
-
-    /// `director_has_keys` for a key that came from `from`, the window
-    /// popped out it was pressed in (None: the viewer's own), which the
-    /// last frame's focus may not show yet.
+    /// `from`: the window popped out a key was pressed in (None: the viewer's own),
+    /// which the last frame's focus may not show yet.
     fn director_keys_from(&self, from: Option<egui::ViewportId>) -> bool {
         let owns = match from {
             Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::director::WINDOW)),
             None => self.director.keys,
         };
-        self.panels.director && owns && !self.director.d.playing() && !self.director_montage_on()
+        owns && self.director_takes_keys()
+    }
+
+    /// Its window is open, and nothing plays.
+    fn director_takes_keys(&self) -> bool {
+        self.panels.director && !self.director.d.playing() && !self.director_montage_on()
+    }
+
+    /// The Director has Undo and Redo: with the rest of the keyboard, or alone
+    /// while the Studio lights window edits the lights of its track, which is
+    /// where they are changed.
+    pub(super) fn director_has_undo(&self) -> bool {
+        let front = crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport);
+        self.director_keys_from(front) || self.director_undo_from(front)
+    }
+
+    /// The second half of that, for a key from `from` (`director_keys_from`).
+    fn director_undo_from(&self, from: Option<egui::ViewportId>) -> bool {
+        let owns = match from {
+            Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::viewfinder::placed_lights::WINDOW)),
+            None => self.director.undo_keys,
+        };
+        owns && self.panels.studio_lights && self.track_lights_on() && self.director_takes_keys()
     }
 
     /// A key while the Director has the keyboard (the last click was on its
     /// timeline, its window or a keyframe in the world) and no field is being
-    /// typed in: Delete removes the selected keyframe, Ctrl+Z undoes the
-    /// track's last change, Ctrl+Y or Ctrl+Shift+Z does it again. The letters
+    /// typed in: Delete removes the selected keyframe or light change, Ctrl+Z
+    /// undoes the track's last change, Ctrl+Y or Ctrl+Shift+Z does it again;
+    /// these two also while the Studio lights window edits a light change
+    /// (`director_has_undo`). The letters
     /// are the layout's (Z is not where a QWERTY keyboard has it everywhere).
     /// True when the key was the Director's. `from`: the window popped out
     /// it was pressed in, None for the viewer's own.
     pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods, from: Option<egui::ViewportId>) -> bool {
-        if !self.director_keys_from(from) {
+        let keys = self.director_keys_from(from);
+        if !keys && !self.director_undo_from(from) {
             return false;
         }
         let letter = |wanted: &str| matches!(logical, Key::Character(text) if text.eq_ignore_ascii_case(wanted));
         let undo = mods.ctrl && !mods.alt && !mods.shift && letter("z");
         let redo = mods.ctrl && !mods.alt && (letter("y") || (mods.shift && letter("z")));
-        let delete = code == KeyCode::Delete && !mods.ctrl && !mods.alt && !self.director.d.selection().is_empty();
+        let selected = !self.director.d.selection().is_empty() || self.director.d.light_change().is_some();
+        let delete = keys && code == KeyCode::Delete && !mods.ctrl && !mods.alt && selected;
         if !(undo || redo || delete) {
             return false;
         }
         if pressed {
-            if undo {
-                self.director.history.undo(&mut self.director.d);
-            } else if redo {
-                self.director.history.redo(&mut self.director.d);
+            if undo || redo {
+                self.director.step(redo);
             } else {
-                self.director.d.remove_selection();
+                self.director.d.remove_selected();
             }
+            ui::director::let_go(&self.egui_ctx);
         }
         // (the release is the Director's too: it must not reach a shortcut)
         true
@@ -783,6 +983,7 @@ impl App {
             recording: self.director.recording.is_some(),
             shots: self.director_shots_here(),
             frozen: self.snapshots.ui.freeze_world,
+            lights: self.placed_around(),
         }
     }
 
@@ -877,6 +1078,7 @@ impl App {
                     .film
                     .as_ref()
                     .map(|film| film.as_ref().map(PathBuf::as_path).map_err(String::as_str)),
+                out_of_memory: self.director.out_of_memory,
                 render,
             },
             ui::director::Tracks {
@@ -920,6 +1122,7 @@ impl App {
             self.photo_isolate_out(choice, ctx.pixels_per_point());
         }
         self.director.keys = open && ui::director::keys(ctx, self.director.keys, self.director.d.track.len());
+        self.director.undo_keys = open && ui::director::undo_keys(ctx, self.director.undo_keys);
         env
     }
 
@@ -948,7 +1151,7 @@ impl App {
             self.settings.save();
         }
         for action in out {
-            self.photo_lut_action(action, true);
+            self.photo_lut_action(action, super::snapshot::Asker::Director);
         }
     }
 
@@ -1000,6 +1203,8 @@ impl App {
                 Action::Free(on) => self.director.free = on,
                 Action::FreeSpeed(speed) => self.snapshots.ui.free.speed = speed,
                 Action::LockFocus => self.director_lock_focus(),
+                Action::LightChange => self.director_light_change(),
+                Action::ShowLights => self.director_show_lights(),
                 Action::Record => self.director.record_request = true,
                 Action::SaveTrack => self.director_save_track(),
                 Action::LoadTrack(index) => self.director_load_track(index),
@@ -1028,12 +1233,8 @@ impl App {
                         crate::snapshot::gallery::reveal(&recorder::default_folder(), Some(file));
                     }
                 }
-                Action::Undo => {
-                    self.director.history.undo(&mut self.director.d);
-                }
-                Action::Redo => {
-                    self.director.history.redo(&mut self.director.d);
-                }
+                Action::Undo => self.director.step(false),
+                Action::Redo => self.director.step(true),
                 Action::MoveKey(index, pose) => self.director_move_key(index, pose),
                 Action::FreezeWorld(on) => self.snapshots.ui.freeze_world = on,
             }
@@ -1186,6 +1387,7 @@ impl App {
             self.director.d.track.duration(),
             self.director.d.track.length()
         );
+        self.director_lights_demo();
         if mode == "montage" {
             self.director_demo_montage();
         }
@@ -1286,6 +1488,52 @@ impl App {
 mod tests {
     use super::*;
 
+    /// Two keyframes and a light, its first change just added.
+    fn lit() -> DirectorState {
+        use crate::camera::track::Pose;
+        use crate::snapshot::placed_lights::PlacedLight;
+
+        let mut state = DirectorState::default();
+        for x in [0.0, 6.0] {
+            state.d.add_key(Pose::from_view(Vec3::new(x, 0.0, 22.0), Vec3::Y, Vec3::Z, 1.0));
+        }
+        state.history.observe(&state.d, true);
+        state.d.time = 1.0;
+        state.d.add_light_change(&[PlacedLight::default()]).expect("room");
+        state.history.observe(&state.d, true);
+        state
+    }
+
+    /// The lights go with the first change undone, and with them what made the
+    /// key the Director's: the interface's own history, which hears the same
+    /// key in the frame that follows, leaves it alone.
+    #[test]
+    fn the_key_that_takes_the_lights_away_is_not_heard_twice() {
+        let mut state = lit();
+        assert!(!state.stepped());
+        state.step(false);
+        assert!(state.d.track.lights.is_empty());
+        assert!(state.stepped(), "the frame that has the same key");
+        assert!(!state.stepped(), "and the next is free");
+        state.step(true);
+        assert!(!state.d.track.lights.is_empty() && state.stepped());
+    }
+
+    /// A handle held while a step is undone would put back at once what was
+    /// undone, in the same light change.
+    #[test]
+    fn a_step_lets_go_of_the_light_held() {
+        let mut state = lit();
+        state.d.track.lights.set_fade(1, 3.0);
+        state.history.observe(&state.d, true);
+        let (change, desk) = (state.d.light_change(), state.desk_of(true));
+        assert_eq!((change, desk), (Some(1), state.desk_of(true)));
+        state.step(false);
+        assert_eq!(state.d.light_change(), change, "the same one");
+        assert_ne!(state.desk_of(true), desk);
+        assert_eq!(state.desk_of(false), None, "one's own lights are not the track's");
+    }
+
     #[test]
     fn a_levelled_arrival_levels_the_roll_given_back_on_close() {
         let mut state = DirectorState::default();
@@ -1294,5 +1542,126 @@ mod tests {
         state.before = Some((1.0, 0.4));
         state.level_roll_on_close();
         assert_eq!(state.before, Some((1.0, 0.0)));
+    }
+
+    /// The path stays in its place in the world through a teleport or a
+    /// border crossing, and so do its steps to undo.
+    #[test]
+    fn the_track_stays_in_the_region_it_was_laid_in() {
+        use crate::camera::track::Pose;
+
+        let key = |x: f32| Pose::from_view(Vec3::new(x, 0.0, 20.0), Vec3::X, Vec3::Z, 1.0);
+        let (here, there) = ((256_000, 256_000), (258_048, 255_744));
+        let mut state = DirectorState::default();
+        assert!(!state.follow_region(Some(here)));
+        for x in [0.0, 10.0] {
+            state.history.observe(&state.d, true);
+            state.d.add_key(key(x));
+        }
+        state.history.observe(&state.d, true);
+        let saved = state.d.track.to_file(here);
+        // no region between two sessions moves nothing
+        assert!(!state.follow_region(None));
+        assert!(state.follow_region(Some(there)));
+        assert_eq!(state.d.track.keys()[1].pose.position, Vec3::new(-2038.0, 256.0, 20.0));
+        assert_eq!(state.d.track.to_file(there), saved, "saved from there, the path is still here");
+        // the move is no step of its own, and the step before it is moved too
+        state.history.observe(&state.d, true);
+        assert!(state.history.undo(&mut state.d));
+        assert_eq!(state.d.track.len(), 1);
+        assert_eq!(state.d.track.keys()[0].pose.position, Vec3::new(-2048.0, 256.0, 20.0));
+        assert!(state.history.redo(&mut state.d));
+        assert!(state.follow_region(Some(here)));
+        assert_eq!(state.d.track.to_file(here), saved);
+    }
+
+    /// A montage ended in another region gives the edited track back where
+    /// it was laid.
+    #[test]
+    fn a_montage_follows_the_region_with_the_track_it_kept() {
+        use crate::camera::track::{Pose, Track};
+        use crate::director_montage::MontagePlayer;
+
+        let track = |x: f32| {
+            let mut track = Track::default();
+            for i in 0..2 {
+                track.append(Pose::from_view(Vec3::new(x + i as f32, 0.0, 20.0), Vec3::X, Vec3::Z, 1.0));
+            }
+            track
+        };
+        let mut state = DirectorState::default();
+        let _ = state.follow_region(Some((256_000, 256_000)));
+        state.d.track = track(100.0);
+        state.library.player = MontagePlayer::start(&mut state.d, vec![("A".into(), track(0.0)), ("B".into(), track(20.0))]);
+        let _ = state.follow_region(Some((256_256, 256_000)));
+        assert_eq!(state.d.track, track(-256.0));
+        let player = state.library.player.take().expect("a montage");
+        player.finish(&mut state.d);
+        assert_eq!(state.d.track, track(-156.0));
+    }
+
+    #[test]
+    fn a_logout_forgets_the_accounts_lists_but_keeps_the_track() {
+        let mut state = DirectorState {
+            tracks: Some(vec!["Beach".into()]),
+            ..Default::default()
+        };
+        state.library.ui.montages = vec!["Film".into()];
+        state.library.stale = false;
+        state.library.ui.busy = true;
+        state
+            .d
+            .add_key(crate::camera::track::Pose::from_view(Vec3::ZERO, Vec3::X, Vec3::Z, 1.0));
+        let answers = state.library.answers_to();
+        assert!(answers());
+        state.session_ended();
+        assert!(!answers(), "a file read for the account that left answers no one");
+        assert!(state.tracks.is_none() && state.library.ui.montages.is_empty());
+        assert!(state.library.stale, "listed again for the next account");
+        assert!(!state.library.ui.busy, "its answer will not come");
+        assert_eq!(state.d.track.len(), 1);
+    }
+
+    #[test]
+    fn a_live_film_keeps_full_speed_behind_until_it_stops_or_fails() {
+        let settings = |fps_cap| crate::settings::Settings {
+            fps_cap,
+            fps_limit: 60,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Default::default()
+        };
+        // behind another window or minimised, in the world, not timed
+        let rate =
+            |state: &DirectorState, fps_cap| super::super::frame_cap(&settings(fps_cap), false, false, true, 144.0, state.filming(), None);
+        let root = std::env::temp_dir().join(format!("aurora-live-behind-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let film = |sink| Some((Recording::start(sink, (2, 2), 30, root.join("film")), false));
+        let mut state = DirectorState::default();
+        assert_eq!(rate(&state, false), 15.0);
+        assert!(!state.recording_over(false), "no film to end");
+        state.recording = film(Sink::Raw(root.join("film")));
+        assert_eq!(rate(&state, false), 0.0, "no limit");
+        assert_eq!(rate(&state, true), 60.0, "the user's own limit holds");
+        assert!(!state.recording_over(true));
+        assert!(state.recording_over(false), "the window or the session closed");
+        // stopped
+        if let Some((recording, _)) = state.recording.take() {
+            recording.finish();
+        }
+        assert_eq!(rate(&state, false), 15.0);
+        // a film of the track ends with it
+        state.recording = film(Sink::Raw(root.join("track"))).map(|(r, _)| (r, true));
+        assert!(state.recording_over(true), "the track does not play");
+        // an encoder that is not there: over at the next frames, then stopped
+        state.recording = film(Sink::Ffmpeg(root.join("no-such-ffmpeg"), Vec::new()));
+        let deadline = Instant::now() + std::time::Duration::from_secs(20);
+        while !state.recording_over(true) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(state.recording_over(true));
+        state.recording = None;
+        assert_eq!(rate(&state, false), 15.0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

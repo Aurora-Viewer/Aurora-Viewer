@@ -40,6 +40,63 @@ fn age(frames: f32, settled: f32) -> vec3<f32> {
     return mix(vec3<f32>(1.0, 0.85, 0.0), vec3<f32>(0.0, 0.7, 0.1), t);
 }
 
+const RAYS: f32 = 3.0;
+
+// The sun's first ray of the pixel (rt_shadows.rs `RAYS_NOTED`). `part` 0,
+// what stopped it: blue an opaque face the traversal took, cyan a masked
+// face met from its back, and on a pixel turned from the sun yellow a face
+// met from its back, orange one met from its front, magenta a way out
+// behind a way in; green a strand. Pale blue where glass dims a ray
+// nothing stopped, faint white a tile that counts its glass (solid colours
+// there). 1, how far: red within 4 lifts of the pixel, yellow 16 m, green
+// 128 m, blue beyond. 2, a colour an object.
+fn rays(ray: u32, part: f32) -> vec4<f32> {
+    let stop = ray & 7u;
+    let turned = (ray & 8u) != 0u;
+    let counted = (ray & 512u) != 0u;
+    if (stop == 0u) {
+        if (part != 0.0) {
+            return vec4<f32>(0.0);
+        }
+        if ((ray & 1024u) != 0u) {
+            return vec4<f32>(0.5, 0.7, 1.0, select(COVER, 1.0, counted));
+        }
+        return vec4<f32>(1.0, 1.0, 1.0, select(0.0, 0.3, counted));
+    }
+    var colour = vec3<f32>(0.1, 0.3, 1.0);
+    // glass that dims: pale blue a pane clear of the surface, pale green one
+    // that casts a share by its distance, pink one near but turned from it,
+    // purple on a surface the ray goes into; brown a contact shadow alone.
+    // (1 and 2 then say how far along the ray the pane is, from 1 m, and
+    // whose it is.)
+    let glass = (ray & 1024u) != 0u;
+    if (part == 1.0) {
+        let reach = (ray >> 4u) & 3u;
+        colour = vec3<f32>(1.0, 0.0, 0.0);
+        if (reach == 1u) { colour = vec3<f32>(1.0, 0.85, 0.0); }
+        if (reach == 2u) { colour = vec3<f32>(0.0, 0.7, 0.1); }
+        if (reach == 3u) { colour = vec3<f32>(0.1, 0.3, 1.0); }
+    } else if (part == 2.0) {
+        let object = (ray >> 6u) & 7u;
+        colour = vec3<f32>(f32(object & 1u), f32((object >> 1u) & 1u), f32((object >> 2u) & 1u));
+        if (object == 0u) { colour = vec3<f32>(1.0, 0.5, 0.0); }
+        if (object == 7u) { colour = vec3<f32>(0.5, 0.0, 1.0); }
+    } else if (glass) {
+        colour = vec3<f32>(0.5, 0.7, 1.0);
+        if (stop == 2u) { colour = vec3<f32>(0.6, 1.0, 0.6); }
+        if (stop == 3u) { colour = vec3<f32>(1.0, 0.4, 0.7); }
+        if (stop == 4u) { colour = vec3<f32>(0.6, 0.2, 1.0); }
+    } else if (stop == 7u) {
+        colour = vec3<f32>(0.6, 0.35, 0.1);
+    } else {
+        if (stop == 1u) { colour = select(vec3<f32>(0.0, 0.9, 0.9), vec3<f32>(1.0, 0.85, 0.0), turned); }
+        if (stop == 2u) { colour = select(vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.0, 0.45, 0.0), turned); }
+        if (stop == 4u) { colour = vec3<f32>(1.0, 0.0, 1.0); }
+        if (stop == 5u) { colour = vec3<f32>(0.0, 0.7, 0.1); }
+    }
+    return vec4<f32>(colour, select(COVER, 1.0, counted && part == 0.0));
+}
+
 @fragment
 fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
     // `AURORA_RT_AB`'s marker (rt_shadows.rs `ab_marker`): a bar at the right
@@ -55,6 +112,9 @@ fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
     // (the sky: no note)
     if (note.x == 0u) {
         return vec4<f32>(0.0);
+    }
+    if (params.view.x == RAYS) {
+        return rays(note.z | (note.w << 8u), params.view.z);
     }
     var colour: vec3<f32>;
     if (params.view.x != SUN) {

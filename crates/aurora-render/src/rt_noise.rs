@@ -68,6 +68,18 @@ pub(crate) fn asked() -> bool {
     std::env::var("AURORA_RT_NOISE").is_ok_and(|v| v.trim() == "1")
 }
 
+/// The pass's shader. With `AURORA_RT_LIGHTS_DIAG=rays` the note's third
+/// word holds the ray view's note in place of the frame's ray count
+/// (rt_shadows.rs `LIGHTS_NOTE_RAYS`): `extra-rays` then counts nothing.
+fn source(rays: bool) -> String {
+    let source = include_str!("shaders/rt_noise.wgsl");
+    if rays {
+        source.replace("note.z > 1u,", "false,")
+    } else {
+        source.to_string()
+    }
+}
+
 /// The pass's constants (must match `Params` in rt_noise.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -153,7 +165,7 @@ impl NoiseMeter {
         });
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt noise"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_noise.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source(crate::rt_shadows::rays_noted()).into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rt noise"),
@@ -485,6 +497,15 @@ mod tests {
             text.contains("; lamps dots 2.00/0.00/0.50 blotches 0.00/0.00/0.00 (pixels 25.0/0.0/75.0%, mean 0.750)"),
             "{text}"
         );
+    }
+
+    /// `AURORA_RT_LIGHTS_DIAG=rays` writes its own note where the frame's
+    /// ray count stands: the meter must not read it as a count.
+    #[test]
+    fn the_ray_views_note_is_not_counted_as_extra_rays() {
+        assert_eq!(source(false).matches("note.z > 1u,").count(), 1);
+        assert_eq!(source(true).matches("note.z > 1u,").count(), 0);
+        assert_eq!(source(true).len(), source(false).len() - "note.z > 1u,".len() + "false,".len());
     }
 
     /// The shader's layout is this file's, and what it divides the least

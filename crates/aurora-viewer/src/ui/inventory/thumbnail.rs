@@ -332,7 +332,7 @@ impl ThumbnailUi {
                         } else {
                             HashSet::new()
                         };
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt("thumbnail_tree")
                             .max_height(255.0)
                             .min_scrolled_height(255.0)

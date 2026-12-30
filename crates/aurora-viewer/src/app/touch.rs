@@ -509,7 +509,7 @@ impl App {
                 match self.camera.free_mut() {
                     // the free camera looks around instead of orbiting
                     Some(free) => free.drag(by.x, by.y, s),
-                    None => self.camera_mouse_delta(by.x, by.y),
+                    None => self.camera_mouse_delta(by.x, by.y, false),
                 }
             }
             Gesture::DragEnd => self.touch_end_orbit(),

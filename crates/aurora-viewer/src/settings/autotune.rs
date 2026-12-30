@@ -42,7 +42,7 @@
 //! is held under the frame rate cap; without "Continuous" it stops on its
 //! own once the target is held.
 //!
-//! Differences, all stricter or safer than the Legacy Viewer (TASKS.md):
+//! Differences, all stricter or safer than the Legacy Viewer (the AV plan):
 //! - The avatar lever is the number of avatars drawn in full
 //!   (RenderAvatarMaxNonImpostors), not a render time per avatar
 //!   (RenderAvatarMaxART): Aurora's renderer does not time each avatar. As
@@ -244,15 +244,18 @@ impl Hold {
     }
 
     /// A value the user changed becomes theirs. Not while the photo quality
-    /// holds the live values, nor the draw distance while the steps hold it:
-    /// theirs are not the user's. (The steps leave the avatars in full alone:
-    /// a change of them during the steps is the user's.)
+    /// holds the live values, nor the draw distance the steps have set:
+    /// theirs are not the user's. (Another distance than the step's is the
+    /// user's, as in `draw_stepping::tick`, even one equal to a tuned value;
+    /// the steps leave the avatars in full alone: a change of them during the
+    /// steps is the user's.)
     pub fn sync(&mut self, s: &Settings) {
         if s.photo_held.is_some() {
             return;
         }
         let now = Tuned::read(s);
-        if s.draw_stepping.is_none() && now.draw_distance != self.applied.draw_distance {
+        let ours = s.draw_stepping.map_or(self.applied.draw_distance, |steps| steps.step);
+        if now.draw_distance != ours {
             self.user.draw_distance = now.draw_distance;
             self.applied.draw_distance = now.draw_distance;
         }
@@ -306,21 +309,51 @@ impl Hold {
 
     /// A graphics level or a saved profile the user chose was just written:
     /// its values are the user's, even one equal to a tuned value. Not
-    /// under the photo quality, which holds the user's values itself, nor the
-    /// draw distance under the steps (they end on the value set during them).
+    /// under the photo quality, which holds the user's values itself. The
+    /// draw distance steps end on the distance chosen: one equal to the
+    /// step's would not be told from it (`draw_stepping::tick`).
     pub fn chosen(s: &mut Settings) {
+        Self::chosen_values(s, true, true);
+    }
+
+    /// [`Hold::chosen`] for the `distance` or the `avatars` alone (Debug
+    /// Settings, the chat command). Under the photo quality the hold rests
+    /// already ([`Hold::rest`]).
+    pub(crate) fn chosen_values(s: &mut Settings, distance: bool, avatars: bool) {
+        if distance {
+            s.draw_stepping = None;
+        }
         if s.photo_held.is_some() {
             return;
         }
-        let stepping = s.draw_stepping.is_some();
         let now = Tuned::read(s);
         if let Some(h) = &mut s.autotune_hold {
-            if !stepping {
+            if distance {
                 h.user.draw_distance = now.draw_distance;
                 h.applied.draw_distance = now.draw_distance;
             }
-            h.user.max_avatars = now.max_avatars;
-            h.applied.max_avatars = now.max_avatars;
+            if avatars {
+                h.user.max_avatars = now.max_avatars;
+                h.applied.max_avatars = now.max_avatars;
+            }
+        }
+    }
+
+    /// The photo quality takes the live values over, and holds the user's
+    /// itself: none is a tuned one from here on, so that one the user sets
+    /// meanwhile, by whatever means, is theirs also where it equals the last
+    /// tuned value. Draw distance steps on their way to a tuned value go to
+    /// the user's: given back, it would be taken for a new one of the user's.
+    pub(crate) fn rest(s: &mut Settings) {
+        if let Some(mut h) = s.autotune_hold {
+            h.sync(s);
+            if let Some(steps) = &mut s.draw_stepping
+                && steps.user == h.applied.draw_distance
+            {
+                steps.user = h.user.draw_distance;
+            }
+            h.applied = h.user;
+            s.autotune_hold = Some(h);
         }
     }
 

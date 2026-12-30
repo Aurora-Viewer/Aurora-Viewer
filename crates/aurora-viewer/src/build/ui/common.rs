@@ -6,6 +6,7 @@
 //   newview/lltexturectrl.cpp, newview/lltexturectrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner steps)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -17,6 +18,7 @@
 //! state check boxes, combo boxes, texture and color swatches.
 
 use crate::theme::Palette;
+use crate::ui::widgets::ChoiceList as _;
 use egui::{RichText, Vec2};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -48,6 +50,21 @@ pub(super) fn set_wheel_on_hover(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(wheel_on_hover_id(), on));
 }
 
+fn field_target_id() -> egui::Id {
+    egui::Id::unique("build-spinner-field-target")
+}
+
+/// What the number fields of this pass edit (the selected parts and faces),
+/// as a hash; the build window writes it before it draws them.
+pub(super) fn set_field_target(ctx: &egui::Context, tool: &crate::build::BuildTool) {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    // (the faces are a map: its order says nothing)
+    let faces = tool.faces.iter().map(|f| hasher.hash_one(f)).fold(0u64, u64::wrapping_add);
+    let target = hasher.hash_one((&tool.selection, faces));
+    ctx.data_mut(|d| d.insert_temp(field_target_id(), target));
+}
+
 /// Which field takes the wheel, and whether the wheel leaves its number
 /// alone. On, the field under the pointer, as LLSpinCtrl::handleScrollWheel
 /// (indra/llui/llspinctrl.cpp), and a field being typed in keeps its text.
@@ -55,7 +72,8 @@ pub(super) fn set_wheel_on_hover(ctx: &egui::Context, on: bool) {
 /// other fields scrolls it and edits nothing. Once something is typed there
 /// the wheel leaves the draft alone too, until Enter or a click elsewhere.
 /// A context the build window never drew keeps the Legacy Viewer's rule.
-fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
+/// `edited`: the field's text was edited this pass.
+fn wheel_targets(ui: &egui::Ui, r: &egui::Response, edited: bool) -> (bool, bool) {
     let on_hover = ui.data(|d| d.get_temp::<bool>(wheel_on_hover_id())).unwrap_or(true);
     if on_hover {
         return (true, r.has_focus());
@@ -65,26 +83,50 @@ fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
         ui.data_mut(|d| d.remove::<bool>(typed_id));
         return (false, false);
     }
-    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false)
-        || ui.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Text(_)
-                        | egui::Event::Paste(_)
-                        | egui::Event::Cut
-                        | egui::Event::Key {
-                            key: egui::Key::Backspace | egui::Key::Delete,
-                            pressed: true,
-                            ..
-                        }
-                )
-            })
-        });
+    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false) || edited;
     if typed {
         ui.data_mut(|d| d.insert_temp(typed_id, true));
     }
     (true, typed)
+}
+
+/// Whether this pass brings a key that edits a field's text: typed text, an
+/// input method's text (being composed or committed) or its deletion, a
+/// paste, a cut, Backspace or Delete.
+fn edits_text(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Text(_)
+                    | egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::DeleteSurrounding { .. })
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Key {
+                        key: egui::Key::Backspace | egui::Key::Delete,
+                        pressed: true,
+                        ..
+                    }
+            ) || matches!(e, egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !text.is_empty())
+        })
+    })
+}
+
+/// How many times a text field said this pass that its text changed. One
+/// more once a number field is drawn: its text changed, by a key that
+/// [`edits_text`] cannot tell as well, Ctrl+Z or Ctrl+Y, which do nothing in
+/// a field with nothing to undo. An undo that only moves the caret is
+/// reported too, without a previous text: it is not counted.
+fn text_changes(ui: &egui::Ui) -> usize {
+    ui.ctx().output(|o| {
+        o.events
+            .iter()
+            .filter(|e| {
+                matches!(e, egui::output::OutputEvent::ValueChanged(info)
+                    if info.role == egui::Role::TextInput && info.prev_text_value.is_some())
+            })
+            .count()
+    })
 }
 
 /// How a build field's keyboard entry stands this pass.
@@ -157,6 +199,18 @@ struct SpinnerDrag {
     changed: bool,
 }
 
+/// The value a number field being typed in shows underneath its text.
+#[derive(Clone, Copy)]
+struct SpinnerTyping {
+    widget: egui::Id,
+    value: f32,
+    /// What was being edited ([`set_field_target`]): a value typed for one
+    /// selection is never sent to the next.
+    target: u64,
+    /// The last pass that drew the field being typed in.
+    pass: u64,
+}
+
 /// Reads a Build number field like LLLineEditor::evaluateFloat
 /// (indra/llui/lllineeditor.cpp): a plain number first, in the interface's
 /// decimal separator, else the text as an LLCalc expression (`1.5+0.25`,
@@ -196,6 +250,14 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
 
 /// A label of fixed width then the content (Firestorm's two-column rows).
 pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut out = None;
+    row_dyn(ui, p, name, width, &mut crate::ui::widgets::dyn_body(body, &mut out));
+    out.expect("row_dyn draws the content")
+}
+
+/// `row` for every field: one copy, not one per content
+/// (`widgets::dyn_body`).
+fn row_dyn(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
     let row_h = 20.0 * font_scale(ui);
     ui.horizontal(|ui| {
         if super::legacy::active(ui) {
@@ -215,9 +277,8 @@ pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl
                 label(ui, p, name)
             });
         }
-        body(ui)
-    })
-    .inner
+        body(ui);
+    });
 }
 
 /// LLSpinCtrl: a number to drag or type. `tentative` shows it as mixed
@@ -305,6 +366,38 @@ fn spinner(
             draft
         })
         .filter(|draft| ui.is_enabled() && (ui.ctx().is_being_dragged(draft.widget) || ui.ctx().drag_stopped_id() == Some(draft.widget)));
+    // LLSpinCtrl::setValue (indra/llui/llspinctrl.cpp) leaves the text of a
+    // field being typed in alone when its value changes underneath
+    // (`if (!mEditor->hasFocus()) updateEditor()`). DragValue drops a typed
+    // text as soon as the value it was typed over changes, and the keys
+    // typed next land in the new value's text: an object update arriving
+    // mid-entry (the simulator's report of the field just committed) mixed
+    // digits into the number being typed (#6641). Keep the value the entry
+    // started over until it ends, the pass that finds the focus gone
+    // included: DragValue commits the text there (a press elsewhere in the
+    // window surrenders the focus before the fields are drawn), and only
+    // over the value it was typed over.
+    let typing_id = ui.next_auto_id().with("build_spinner_typing");
+    let held = ui.data(|data| data.get_temp::<SpinnerTyping>(typing_id));
+    let target = ui.data(|data| data.get_temp::<u64>(field_target_id())).unwrap_or_default();
+    // An entry started over another selection lets the keyboard go before
+    // DragValue is drawn: it keeps the text typed for as long as the value
+    // underneath is the same, so over an equal value of the next selection
+    // the old digits would stay, and take the keys typed after them.
+    if let Some(entry) = held
+        && entry.target != target
+    {
+        ui.memory_mut(|m| m.surrender_focus(entry.widget));
+    }
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let typing = held.filter(|typing| {
+        ui.is_enabled() && typing.target == target && (typing.pass + 1 == pass || ui.ctx().memory(|m| m.has_focus(typing.widget)))
+    });
+    // the object's own value, which a typed entry is committed against
+    let incoming = *v;
+    if let Some(typing) = typing {
+        *v = typing.value;
+    }
     if let Some(draft) = draft {
         *v = draft.value;
     }
@@ -337,6 +430,7 @@ fn spinner(
         dv = dv.custom_formatter(|_, _| "—".into());
     }
     let height = if super::legacy::active(ui) { 20.0 } else { 26.0 } * font_scale(ui);
+    let changes = text_changes(ui);
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let r = ui.add_sized([(width - 13.0).max(16.0), height], dv);
@@ -345,27 +439,63 @@ fn spinner(
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
+    let edited = edits_text(ui) || text_changes(ui) > changes;
+    // the value underneath the entry, once DragValue and the steps below
+    // have written theirs (written at the end of this function)
+    // Only once something is typed: a field merely focused (clicked or
+    // tabbed through) shows the newer value, as LLSpinCtrl::onEditorLostFocus
+    // reverts a clean editor to it, so leaving it sends nothing old.
+    let keep_typing = |ui: &egui::Ui, value: f32| {
+        // read before `data_mut`: `has_focus` takes the memory lock it holds
+        if r.has_focus() && (typing.is_some() || edited) {
+            let widget = r.id;
+            ui.data_mut(|data| {
+                data.insert_temp(
+                    typing_id,
+                    SpinnerTyping {
+                        widget,
+                        value,
+                        target,
+                        pass,
+                    },
+                )
+            });
+        } else if held.is_some() {
+            ui.data_mut(|data| data.remove::<SpinnerTyping>(typing_id));
+        }
+    };
     // A typed draft and a drag keep the number they already own. The wheel
     // over the row is still eaten, so the panel does not jump underneath.
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
     // onDownBtn, which step from the typed text and commit it; here the
     // wheel leaves a field being typed in alone, as a spin arrow pressed
-    // while typing does (TASKS.md). With the window's "wheel on hover" off
+    // while typing does (the AV plan). With the window's "wheel on hover" off
     // (the default) only the field clicked into takes the wheel, and steps
     // while nothing is typed there yet (`wheel_targets`).
-    let (take, typed_keeps) = wheel_targets(ui, &r);
+    let (take, typed_keeps) = wheel_targets(ui, &r, edited);
     let protect = typed_keeps || r.dragged() || r.drag_stopped() || draft.is_some();
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     // A spin click or a drag is not a typed entry; otherwise an abandoned
     // or already ended entry writes nothing, even if DragValue parsed its
-    // text again.
+    // text again. Nor does a field left with nothing typed in it: DragValue
+    // parses its shown text, rounded to the field's decimals, and would send
+    // that over the object's exact value, where LLSpinCtrl::onEditorLostFocus
+    // (indra/llui/llspinctrl.cpp) commits only a dirty editor.
+    // (the entry kept, not `typing`: focus may have left before this pass,
+    // a press in the world surrendering it)
+    let clean = held.is_none() && !edited;
+    // An entry started over another selection ends with it: DragValue still
+    // commits its text when the focus leaves in the pass that shows the next
+    // selection and the two values are equal.
+    let abandoned = held.is_some_and(|entry| entry.target != target);
     if step == 0
         && wheel.scaled == 0.0
         && !r.dragged()
         && !r.drag_stopped()
-        && matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat)
+        && (matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat) || ((clean || abandoned) && r.lost_focus()))
     {
-        *v = before;
+        keep_typing(ui, before);
+        *v = incoming;
         return Edit::default();
     }
     let stepped = step != 0 || wheel.scaled != 0.0;
@@ -402,6 +532,13 @@ fn spinner(
             e.commit = true;
         }
     }
+    // An entry typed over the value it started on (33.5 over 33.5) while an
+    // object update moved the object (to 31.5) still goes to the object:
+    // `before` is the held value, so compare with the object's own.
+    if typing.is_some() && written.get() && !r.dragged() && *v != incoming {
+        e.changed = true;
+        e.commit = true;
+    }
     if r.drag_stopped() {
         e.changed |= draft.is_some_and(|d| d.changed);
         e.commit = true;
@@ -416,6 +553,13 @@ fn spinner(
         e.commit = true;
         e.typed_over_mixed = true;
     }
+    keep_typing(ui, *v);
+    // The held value is for the text alone. A field that sends nothing gives
+    // back the object's own: the axes of a vector are sent together, and a
+    // step on Y would put the old X back.
+    if typing.is_some() && !e.changed && !r.dragged() {
+        *v = incoming;
+    }
     e
 }
 
@@ -423,6 +567,7 @@ fn spinner(
 pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i32>, width: f32) -> Edit {
     let before = *v;
     let height = if super::legacy::active(ui) { 20.0 } else { 26.0 };
+    let changes = text_changes(ui);
     // The drag stays at speed 0.25. Modifiers scale arrows and the wheel
     // only; a fractional scale rounds away, so Ctrl and Shift do not step.
     let scale = crate::ui::widgets::spin_key_scale(ui.input(|i| i.modifiers)).round() as i32;
@@ -440,7 +585,7 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
-    let (take, typed_keeps) = wheel_targets(ui, &r);
+    let (take, typed_keeps) = wheel_targets(ui, &r, edits_text(ui) || text_changes(ui) > changes);
     let protect = typed_keeps || r.dragged() || r.drag_stopped();
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     let delta = scale.saturating_mul(step) + wheel.integer;
@@ -485,9 +630,9 @@ pub fn combo<T: PartialEq + Copy>(
         egui::ComboBox::from_id_salt(id)
             .width(width)
             .selected_text(RichText::new(shown).size(12.0))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (l, v) in items {
-                    if ui.selectable_label(current == Some(*v), RichText::new(*l).size(12.0)).clicked() {
+                    if crate::ui::widgets::choice_label(ui, current == Some(*v), RichText::new(*l).size(12.0)).clicked() {
                         chosen = Some(*v);
                     }
                 }
@@ -662,6 +807,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_list_of_the_build_tools_opens_on_its_current_choice() {
+        use crate::ui::widgets::choice_tests::{assert_opens_on, opened};
+        let names: Vec<String> = (0..20).map(|i| format!("kind {i}")).collect();
+        let items: Vec<(&str, usize)> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let texts = opened("kind 17", |ui| {
+            combo(ui, "kinds", Some(17), &items, 120.0, true);
+        });
+        assert_opens_on(&texts, "kind 17", "kind 0");
+    }
+
+    #[test]
     fn megaprim_spinner_displays_existing_size_but_clamps_typed_edits() {
         for (typed, expected) in [("32", 32.0), ("128", 64.0), ("0", 0.01)] {
             let ctx = egui::Context::default();
@@ -827,7 +983,7 @@ mod tests {
             };
             let mut current = value.get();
             let mut output = ctx.run_ui(input(time, events), |ui| {
-                let scrolled = egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                let scrolled = crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.add_space(30.0);
                     shown.gap = ui.min_rect().min + egui::vec2(12.0, 8.0);
                     shown.field = ui.cursor().min + egui::vec2(20.0, 10.0);
@@ -1274,7 +1430,7 @@ mod tests {
             let mut offset = 0.0;
             let mut current = value.get();
             let mut output = ctx.run_ui(input(time, events), |ui| {
-                let scrolled = egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                let scrolled = crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.add_space(30.0);
                     field = ui.cursor().min + egui::vec2(20.0, 10.0);
                     edit = spin(ui, &mut current, 1.0, 0.0..=100.0, 2, 90.0, false);

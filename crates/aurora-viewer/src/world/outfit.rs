@@ -657,7 +657,7 @@ impl OutfitRestore {
                 }
             }
             // the Legacy Viewer creates the standard wearables
-            // (createStandardWearables); not done yet, see TASKS.md
+            // (createStandardWearables); not done yet, see the AV plan
             None => log::warn!("outfit: first login, the initial outfit {name:?} is in neither My Outfits nor the Library"),
         }
     }
@@ -712,9 +712,7 @@ impl OutfitRestore {
     }
 
     fn refetch_cof(&self, inv: &mut Inventory) {
-        if let Some(f) = inv.folders.get_mut(&self.cof) {
-            f.state = FetchState::Unknown;
-        }
+        inv.mark_unread([self.cof]);
         inv.request(self.cof);
     }
 
@@ -959,6 +957,7 @@ mod tests {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),
@@ -1038,6 +1037,20 @@ mod tests {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// The login reads the Current Outfit folder again even while folder
+    /// requests wait. The generation says so: an open right-click menu
+    /// keeps what it read until it changes.
+    #[test]
+    fn reading_the_outfit_again_changes_the_generation_while_requests_are_held() {
+        let mut inv = unfetched_cof();
+        fetch_cof(&mut inv, &[200]);
+        inv.hold_requests();
+        let before = inv.generation;
+        OutfitRestore::default().update(inputs(&mut inv, &[]), Instant::now());
+        assert_eq!(inv.folders[&Uuid::from_u128(11)].state, FetchState::Unknown);
+        assert_ne!(inv.generation, before);
     }
 
     #[test]

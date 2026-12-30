@@ -244,6 +244,156 @@ fn viewer_made_calling_cards_take_their_resident_from_the_description() {
 }
 
 #[test]
+fn keyed_calling_cards_take_their_residents_user_name_locally() {
+    let mut inv = fixture();
+    let me = id(2);
+    let jane = Uuid::from_u128(0x7A4E);
+    let card = |n: u128, name: &str, desc: &str| InvItem {
+        id: id(n),
+        parent: id(8000),
+        name: name.into(),
+        asset_type: 2,
+        desc: desc.into(),
+        creator: me,
+        owner: me,
+        ..Default::default()
+    };
+    // A card with no name, and one without a key, which keeps its name.
+    inv.add_items(vec![card(9110, "", &jane.to_string()), card(9111, "Old friend", "no key")]);
+    assert_eq!(inv.items[&id(9110)].name, "");
+    // The name is not known yet: the card waits, nothing is renamed.
+    let asked = std::cell::RefCell::new(Vec::new());
+    assert!(!inv.name_calling_cards(|id| {
+        asked.borrow_mut().push(id);
+        None
+    }));
+    assert!(asked.into_inner().contains(&jane));
+    assert_eq!(inv.items[&id(9110)].name, "");
+    // LLAvatarName::getUserName: "Jane Doe" (a "janedoe Resident" reads "janedoe").
+    let generation = inv.generation;
+    let revision = inv.items.revision();
+    assert!(inv.name_calling_cards(|id| (id == jane).then(|| "Jane Doe".to_owned())));
+    assert_eq!(inv.items[&id(9110)].name, "Jane Doe");
+    assert_eq!(inv.items[&id(9111)].name, "Old friend");
+    assert!(inv.generation > generation && inv.items.revision() > revision);
+    // sorted again by its new name, before "Old friend"
+    let rows = &inv.folders[&id(8000)].items;
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9110) < pos(9111), "{rows:?}");
+    // Her card is not asked for again until it is read again.
+    inv.name_calling_cards(|id| {
+        assert_ne!(id, jane, "no lookup left");
+        None
+    });
+    // The server resends the card without its name: it takes the known name
+    // at once, and the record is not seen as changed.
+    let version = inv.folders[&id(8000)].info.version;
+    inv.server_updated(Vec::new(), vec![card(9110, "", &jane.to_string())]);
+    assert_eq!(inv.items[&id(9110)].name, "Jane Doe");
+    assert_eq!(inv.folders[&id(8000)].info.version, version);
+    // A card the resident's name already titles is renamed too, as updateItem
+    // does for every keyed card.
+    inv.add_items(vec![card(9112, "Somebody", &jane.to_string())]);
+    assert_eq!(inv.items[&id(9112)].name, "Jane Doe");
+    // A newer name in the cache wins when the card is read again.
+    inv.server_updated(Vec::new(), vec![card(9110, "", &jane.to_string())]);
+    inv.name_calling_cards(|id| (id == jane).then(|| "Jane Smith".to_owned()));
+    assert_eq!(inv.items[&id(9110)].name, "Jane Smith");
+    // Names sort as the folder does, numbers by value (`natural_order`).
+    inv.add_items(vec![card(9113, "user2", "no key"), card(9114, "user10", "no key")]);
+    let bob = Uuid::from_u128(0xB0B);
+    inv.add_items(vec![card(9115, "", &bob.to_string())]);
+    inv.sort_children(id(8000));
+    inv.name_calling_cards(|id| (id == bob).then(|| "user3".to_owned()));
+    let rows = &inv.folders[&id(8000)].items;
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9113) < pos(9115) && pos(9115) < pos(9114), "{rows:?}");
+}
+
+#[test]
+fn the_demo_calling_card_keeps_its_key_in_the_prepared_views() {
+    // `seed_view` runs right after `seed` for the prepared inventory views
+    // (`AURORA_DEMO_INVENTORY=aurora-explorer`…) and rewrites the description
+    // of the personal folder's items: the calling card keeps its resident's
+    // key, so it still takes the name.
+    let mut inv = fixture();
+    demo::seed_view(&mut inv, id(2), false);
+    let wolf = crate::demo::DEMO_LOUP;
+    assert_eq!(inv.items[&id(8114)].desc, wolf.to_string());
+    assert!(inv.name_calling_cards(|id| (id == wolf).then(|| "Jane Doe".to_owned())));
+    assert_eq!(inv.items[&id(8114)].name, "Jane Doe");
+    // the other items still take the filter text
+    assert_ne!(inv.items[&id(8100)].desc, inv.items[&id(8114)].desc);
+}
+
+#[test]
+fn a_restored_card_renamed_from_a_known_name_takes_its_sorted_place() {
+    // The cache holds a card saved without a name, before "Middle". At the
+    // next login another card of the same resident has already given her
+    // name: the restored card takes it and moves to its sorted place, so a
+    // later insertion (`partition_point`) still finds a sorted folder.
+    let mut inv = fixture();
+    let jane = Uuid::from_u128(0x7A4E);
+    inv.add_items(vec![
+        InvItem {
+            id: id(9130),
+            parent: id(8000),
+            name: String::new(),
+            asset_type: 2,
+            desc: jane.to_string(),
+            ..Default::default()
+        },
+        InvItem {
+            id: id(9131),
+            parent: id(8000),
+            name: "Middle".into(),
+            asset_type: 7,
+            ..Default::default()
+        },
+    ]);
+    let path = std::env::temp_dir().join(format!("aurora-card-cache-{}.bin", Uuid::new_v4()));
+    inv.save_cache(&path);
+    let cached = read_cache(&path).expect("synthetic inventory snapshot");
+    std::fs::remove_file(path).expect("remove synthetic snapshot");
+    let mut login = fixture();
+    login.items.clear();
+    for folder in login.folders.values_mut() {
+        folder.items.clear();
+        folder.state = FetchState::Unknown;
+    }
+    login.card_names.insert(jane, "Zoe".into());
+    login.apply_cache(cached);
+    assert_eq!(login.items[&id(9130)].name, "Zoe");
+    let rows = login.folders[&id(8000)].items.clone();
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9131) < pos(9130), "{rows:?}");
+    let mut sorted = rows.clone();
+    sorted.sort_by_cached_key(|row| login.items.get(row).map(item_order_key).unwrap_or_default());
+    assert_eq!(rows, sorted, "the restored folder is in the folder order");
+}
+
+#[test]
+fn a_new_item_takes_the_folder_order_at_once() {
+    // `add_items_inner` places a new item by `item_order_key`, numbers by
+    // value, as the next full sort would.
+    let mut inv = fixture();
+    let item = |n: u128, name: &str| InvItem {
+        id: id(n),
+        parent: id(8000),
+        name: name.into(),
+        asset_type: 7,
+        ..Default::default()
+    };
+    inv.add_items(vec![item(9120, "user2"), item(9121, "user10")]);
+    inv.add_items(vec![item(9122, "user3")]);
+    let placed = inv.folders[&id(8000)].items.clone();
+    let pos = |n: u128| placed.iter().position(|row| *row == id(n));
+    assert!(pos(9120) < pos(9122) && pos(9122) < pos(9121), "{placed:?}");
+    inv.sort_children(id(8000));
+    assert_eq!(inv.folders[&id(8000)].items, placed);
+}
+
+#[test]
 fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal() {
     let mut inv = fixture();
     inv.items.insert(
@@ -292,6 +442,53 @@ fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal()
     folder.favorite_known = true;
     inv.server_updated(vec![folder], Vec::new());
     assert!(!is_favorite(&inv, id(8001)));
+}
+
+/// #5775: the BulkUpdateInventory record of a move carries no thumbnail; the
+/// item keeps its picture until a record that can say it is gone.
+#[test]
+fn a_moved_item_keeps_its_picture_until_an_authoritative_removal() {
+    let mut inv = fixture();
+    let picture = id(9500);
+    inv.items.insert(
+        id(9000),
+        InvItem {
+            id: id(9000),
+            parent: id(8000),
+            thumbnail: picture,
+            thumbnail_known: true,
+            ..Default::default()
+        },
+    );
+    inv.server_updated(
+        Vec::new(),
+        vec![InvItem {
+            id: id(9000),
+            parent: id(8001),
+            name: "Moved".into(),
+            ..Default::default()
+        }],
+    );
+    assert_eq!(inv.items[&id(9000)].parent, id(8001));
+    assert_eq!(inv.items[&id(9000)].thumbnail, picture, "a UDP record does not clear the picture");
+    // a fetch record without the thumbnail says nothing of it either
+    let legacy = aurora_net::inventory::parse_fetch_response(&aurora_llsd::llsd_map! {
+        "folders" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+            "folder_id" => id(8001), "version" => 20,
+            "items" => Llsd::Array(vec![aurora_llsd::llsd_map! { "item_id" => id(9000), "parent_id" => id(8001), "name" => "Moved" }]),
+            "categories" => Llsd::Array(Vec::new())
+        }])
+    });
+    inv.apply(legacy);
+    assert_eq!(inv.items[&id(9000)].thumbnail, picture);
+    // a complete AIS record without a thumbnail is an explicit removal
+    inv.add_items(vec![InvItem {
+        id: id(9000),
+        parent: id(8001),
+        thumbnail_known: true,
+        ..Default::default()
+    }]);
+    assert!(inv.items[&id(9000)].thumbnail.is_nil());
 }
 
 #[test]
@@ -999,6 +1196,40 @@ fn names_are_trimmed_bounded_and_cannot_inject_legacy_asset_headers() {
     for name in ["Café", "桜", "龙", "Name 桜龙"] {
         assert_eq!(clean_name(name).expect("received name"), name);
     }
+}
+
+/// LLInvFVBridge::isClipboardPasteableAsLink: a copied link (item or
+/// folder link) is not pasted as a link; its original still is (#6028).
+#[test]
+fn a_copied_link_is_not_pasted_as_another_link() {
+    let mut inv = fixture();
+    let original = id(8109);
+    let link = |n: u128, asset_type: i32, asset_id: Uuid| InvItem {
+        id: id(n),
+        parent: id(8001),
+        asset_type,
+        asset_id,
+        ..Default::default()
+    };
+    inv.add_items(vec![link(9800, 24, original), link(9801, 25, id(8001))]);
+    let none = HashSet::new();
+    assert!(paste_allowed(&inv, &[original], id(8000), false, true, &none, &none));
+    for copied in [id(9800), id(9801)] {
+        assert!(!paste_allowed(&inv, &[copied], id(8000), false, true, &none, &none), "{copied}");
+        // a link with its original: the whole paste is refused, as in Firestorm
+        assert!(
+            !paste_allowed(&inv, &[original, copied], id(8000), false, true, &none, &none),
+            "{copied}"
+        );
+        // pasted or dropped as a link, the plan refuses it too
+        assert!(paste(&inv, &[copied], id(8000), false, true, &none, &none).is_err(), "{copied}");
+    }
+    assert!(paste(&inv, &[original], id(8000), false, true, &none, &none).is_ok());
+    // a folder with a link inside it, both selected: the plan checks every
+    // id as `paste_allowed` does, not only the selection's roots
+    let folder_and_link = [id(8001), id(9800)];
+    assert!(!paste_allowed(&inv, &folder_and_link, id(8000), false, true, &none, &none));
+    assert!(paste(&inv, &folder_and_link, id(8000), false, true, &none, &none).is_err());
 }
 
 #[test]
@@ -1724,6 +1955,99 @@ fn task_script_rights_follow_allow_operation() {
     }
 }
 
+/// The photo mode's studio lights project any texture the agent may copy.
+#[test]
+fn a_studio_light_projects_a_texture_the_agent_may_copy() {
+    let (agent, other, group, library, asset) = (id(9971), id(9972), id(9973), id(9974), id(9975));
+    let mut inv = Inventory {
+        owner: agent,
+        ..Default::default()
+    };
+    assert_eq!(light_texture(&inv, id(9976)), None, "not in the inventory");
+    let mut given = |item: InvItem| {
+        let key = item.id;
+        inv.items.clear();
+        inv.items.insert(key, item);
+        light_texture(&inv, key)
+    };
+    let mine = InvItem {
+        id: id(9976),
+        owner: agent,
+        asset_id: asset,
+        owner_mask: FULL,
+        ..Default::default()
+    };
+    assert_eq!(given(mine.clone()), Some(asset), "full permissions");
+    for (missing, shown) in [(COPY, None), (MODIFY, Some(asset)), (TRANSFER, Some(asset))] {
+        let item = InvItem {
+            owner_mask: FULL & !missing,
+            everyone_mask: FULL,
+            ..mine.clone()
+        };
+        assert_eq!(given(item), shown, "without {missing:x}");
+    }
+    // group-owned, someone else's, the Library's: what they allow everyone,
+    // whatever their owner may do (LLViewerInventoryItem::getPermissionMask)
+    let shared = InvItem {
+        owner: group,
+        group_id: group,
+        group_owned: true,
+        group_mask: FULL,
+        ..mine.clone()
+    };
+    let theirs = InvItem {
+        owner: other,
+        ..mine.clone()
+    };
+    let lib = InvItem {
+        owner: library,
+        ..mine.clone()
+    };
+    for (whose, item) in [("the group's", shared), ("someone else's", theirs), ("the Library's", lib)] {
+        for (everyone, shown) in [(0, None), (MODIFY | TRANSFER, None), (COPY, Some(asset))] {
+            let item = InvItem {
+                everyone_mask: everyone,
+                ..item.clone()
+            };
+            assert_eq!(given(item), shown, "{whose}, {everyone:x} to everyone");
+        }
+    }
+    // a snapshot too, nothing else, and not one with no picture
+    let typed = |asset_type: i32| InvItem {
+        asset_type,
+        inv_type: asset_type,
+        ..mine.clone()
+    };
+    assert_eq!(given(typed(15)), Some(asset), "a snapshot");
+    assert_eq!(given(typed(7)), None, "a notecard");
+    let empty = InvItem {
+        asset_id: Uuid::nil(),
+        ..mine.clone()
+    };
+    assert_eq!(given(empty), None);
+    // a link gives its texture, by the rights of the texture
+    let link = InvItem {
+        id: id(9977),
+        owner: agent,
+        asset_id: mine.id,
+        asset_type: 24,
+        owner_mask: FULL,
+        ..Default::default()
+    };
+    for (owner_mask, shown) in [(COPY, Some(asset)), (FULL & !COPY, None)] {
+        inv.items.clear();
+        inv.items.insert(link.id, link.clone());
+        inv.items.insert(
+            mine.id,
+            InvItem {
+                owner_mask,
+                ..mine.clone()
+            },
+        );
+        assert_eq!(light_texture(&inv, link.id), shown, "linked, {owner_mask:x}");
+    }
+}
+
 #[test]
 fn an_experience_logo_is_a_full_permission_texture_or_none() {
     let (agent, other, group, library, asset) = (id(9981), id(9982), id(9983), id(9984), id(9985));
@@ -2404,4 +2728,381 @@ fn folders_set_back_to_unread_change_the_generation() {
     let after = inv.generation;
     inv.mark_unread([folder, Uuid::from_u128(601)]);
     assert_eq!(inv.generation, after, "nothing changed: no new generation");
+}
+
+/// Folders and items of a small inventory: the root 1 (a system folder 12
+/// in it), the ordinary folders 10 and, in it, 11, and the Library root 2.
+fn simulator_inventory() -> Inventory {
+    let folder = |n, parent, type_default| aurora_net::inventory::InvFolder {
+        id: id(n),
+        parent: id(parent),
+        type_default,
+        version: 5,
+        ..Default::default()
+    };
+    let mut inv = Inventory {
+        root: id(1),
+        lib_root: id(2),
+        ..Default::default()
+    };
+    let folders = [
+        folder(1, 0, 8),
+        folder(2, 0, 8),
+        folder(10, 1, -1),
+        folder(11, 10, -1),
+        folder(12, 1, 5),
+    ];
+    for info in folders {
+        let library = info.id == inv.lib_root;
+        inv.upsert_folder(info, library);
+    }
+    for (parent, child) in [(1, 10), (1, 12), (10, 11)] {
+        inv.folders.get_mut(&id(parent)).expect("parent").children.push(id(child));
+    }
+    for folder in inv.folders.values_mut() {
+        folder.state = FetchState::Fetched;
+    }
+    let item = |n, parent| InvItem {
+        id: id(n),
+        parent: id(parent),
+        ..Default::default()
+    };
+    inv.add_items(vec![item(20, 1), item(21, 11), item(22, 1), item(23, 2)]);
+    inv
+}
+
+/// What the simulator takes out leaves the model with its contents, and its
+/// parent's version follows; the roots, a system folder or one holding it,
+/// the Library's and entries never known change nothing.
+#[test]
+fn the_simulators_removals_never_take_a_system_folder_or_the_librarys() {
+    let mut inv = simulator_inventory();
+    let before = inv.generation;
+    inv.server_removed(&[id(1), id(2), id(12), Uuid::nil(), id(99)], &[Uuid::nil(), id(98), id(23)]);
+    assert_eq!(inv.generation, before);
+    assert_eq!((inv.folders.len(), inv.items.len()), (5, 4));
+    // a system folder deeper down holds the ordinary one above it
+    inv.folders.get_mut(&id(11)).expect("folder").info.type_default = 6;
+    inv.server_removed(&[id(10)], &[]);
+    assert!(inv.folders.contains_key(&id(10)) && inv.items.contains_key(&id(21)));
+    inv.folders.get_mut(&id(11)).expect("folder").info.type_default = -1;
+
+    inv.server_removed(&[id(10)], &[id(20)]);
+    assert!(!inv.folders.contains_key(&id(10)) && !inv.folders.contains_key(&id(11)));
+    let mut left: Vec<Uuid> = inv.items.keys().copied().collect();
+    left.sort();
+    assert_eq!(left, [id(22), id(23)]);
+    assert_eq!(inv.folders[&id(1)].info.version, 6, "an older read cannot bring them back");
+}
+
+/// A server move never leaves an item in no list: one not known has its
+/// folder read again, one sent to a folder not known waits for that folder.
+#[test]
+fn a_server_move_the_model_cannot_apply_reads_the_folder_again() {
+    let mut inv = simulator_inventory();
+    inv.server_moved(id(20), id(10), false, Some("Hat".into()));
+    assert_eq!((inv.items[&id(20)].parent, inv.items[&id(20)].name.as_str()), (id(10), "Hat"));
+    assert!(inv.folders[&id(10)].items.contains(&id(20)));
+    assert!(inv.queue.is_empty());
+    // the Library neither gives nor takes
+    inv.server_moved(id(23), id(10), false, None);
+    inv.server_moved(id(22), id(2), false, None);
+    assert_eq!((inv.items[&id(23)].parent, inv.items[&id(22)].parent), (id(2), id(1)));
+
+    inv.server_moved(id(22), id(99), false, None);
+    assert_eq!(inv.items[&id(22)].parent, id(1), "still in a list");
+    assert!(inv.queue.is_empty());
+    inv.server_moved(id(97), id(11), false, None);
+    assert_eq!(inv.queue, [(id(11), false)]);
+}
+
+/// What waits for a folder not known yet, an original, a link or a folder,
+/// survives a read of its old folder that no longer lists it, and goes there
+/// once that folder is known, unless it was moved elsewhere since.
+#[test]
+fn a_server_move_to_a_folder_not_known_waits_for_it() {
+    let new_folder = || aurora_net::inventory::InvFolder {
+        id: id(99),
+        parent: id(1),
+        type_default: -1,
+        ..Default::default()
+    };
+    for by_read in [false, true] {
+        let mut inv = simulator_inventory();
+        inv.add_items(vec![InvItem {
+            id: id(24),
+            parent: id(1),
+            asset_type: 24,
+            asset_id: id(21),
+            ..Default::default()
+        }]);
+        for (entry, folder) in [(20, false), (22, false), (24, false), (10, true)] {
+            inv.server_moved(id(entry), id(99), folder, (entry == 22).then(|| "Hat".into()));
+        }
+        let read = |folders| FolderContents {
+            folder_id: id(1),
+            owner_id: Uuid::nil(),
+            version: 9,
+            folders,
+            items: Vec::new(),
+        };
+        inv.apply(vec![read(vec![inv.folders[&id(12)].info.clone()])]);
+        for entry in [20, 22, 24] {
+            assert_eq!(inv.items[&id(entry)].parent, id(1));
+            assert!(inv.folders[&id(1)].items.contains(&id(entry)), "{entry} still listed");
+        }
+        assert!(inv.folders[&id(1)].children.contains(&id(10)));
+        // the user moves one of them meanwhile
+        let mut elsewhere = inv.items[&id(20)].clone();
+        elsewhere.parent = id(11);
+        inv.add_items(vec![elsewhere]);
+
+        if by_read {
+            inv.apply(vec![read(vec![new_folder(), inv.folders[&id(12)].info.clone()])]);
+        } else {
+            inv.server_updated(vec![new_folder()], Vec::new());
+        }
+        assert_eq!((inv.items[&id(22)].parent, inv.items[&id(22)].name.as_str()), (id(99), "Hat"));
+        assert_eq!((inv.items[&id(24)].parent, inv.folders[&id(10)].info.parent), (id(99), id(99)));
+        assert_eq!(inv.items[&id(20)].parent, id(11), "where the user put it");
+        assert!(!inv.folders[&id(1)].items.contains(&id(22)) && !inv.folders[&id(1)].children.contains(&id(10)));
+        assert!(inv.waiting_moves.is_empty());
+    }
+}
+
+/// Something not known here, moved twice before any read of its folders came:
+/// the read of the last one brings it, though the first move had it left out.
+#[test]
+fn an_unknown_item_moved_twice_is_listed_where_it_went_last() {
+    let mut inv = simulator_inventory();
+    inv.folders.get_mut(&id(1)).expect("folder").state = FetchState::Fetching;
+    for folder in [11, 12] {
+        inv.folders.get_mut(&id(folder)).expect("folder").state = FetchState::Fetched;
+    }
+    inv.server_moved(id(97), id(11), false, None);
+    inv.server_moved(id(97), id(12), false, None);
+    let read = || FolderContents {
+        folder_id: id(12),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders: Vec::new(),
+        items: vec![InvItem {
+            id: id(97),
+            parent: id(12),
+            ..Default::default()
+        }],
+    };
+    // a read that may be older than the move is asked again
+    if inv.apply(vec![read()]) == [id(12)] {
+        inv.apply(vec![read()]);
+    }
+    assert_eq!(inv.items.get(&id(97)).map(|item| item.parent), Some(id(12)));
+}
+
+/// What waits for a folder not known yet goes with it when the simulator
+/// removes that folder, unless the user moved it elsewhere since.
+#[test]
+fn what_waits_for_a_folder_goes_when_that_folder_is_removed() {
+    let mut inv = simulator_inventory();
+    for (entry, folder) in [(20, false), (22, false), (10, true)] {
+        inv.server_moved(id(entry), id(99), folder, None);
+    }
+    let mut elsewhere = inv.items[&id(20)].clone();
+    elsewhere.parent = id(12);
+    inv.add_items(vec![elsewhere]);
+
+    inv.server_removed(&[id(99)], &[]);
+
+    assert!(!inv.items.contains_key(&id(22)) && !inv.folders.contains_key(&id(10)));
+    assert_eq!(inv.items[&id(20)].parent, id(12), "where the user put it");
+    assert!(inv.waiting_moves.is_empty());
+}
+
+/// A read on its way when the simulator removes something not known yet, or
+/// a folder with what it holds, does not bring it back; what the simulator
+/// gives again does come.
+#[test]
+fn a_read_older_than_a_server_removal_does_not_bring_it_back() {
+    let mut inv = simulator_inventory();
+    for folder in [1, 10, 11] {
+        inv.folders.get_mut(&id(folder)).expect("folder").state = FetchState::Fetching;
+    }
+    let item = |n, parent| InvItem {
+        id: id(n),
+        parent: id(parent),
+        ..Default::default()
+    };
+    // 30 and 31 are not known here, nor is the folder 13
+    inv.server_removed(&[id(11), id(13)], &[id(30), id(31)]);
+    inv.server_updated(Vec::new(), vec![item(31, 12)]);
+    let read = |folder, folders, items| FolderContents {
+        folder_id: id(folder),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders,
+        items,
+    };
+    let gone = aurora_net::inventory::InvFolder {
+        id: id(13),
+        parent: id(1),
+        type_default: -1,
+        ..Default::default()
+    };
+    let system = inv.folders[&id(12)].info.clone();
+    inv.apply(vec![
+        read(1, vec![system, gone], vec![item(30, 1), item(22, 1)]),
+        read(11, Vec::new(), vec![item(21, 11), item(32, 11)]),
+    ]);
+    assert!(!inv.folders.contains_key(&id(11)) && !inv.folders.contains_key(&id(13)));
+    for left_out in [21, 30, 32] {
+        assert!(!inv.items.contains_key(&id(left_out)), "{left_out}");
+    }
+    assert!(inv.items.contains_key(&id(22)) && inv.items.contains_key(&id(31)));
+    // a later read is taken as it is
+    inv.apply(vec![read(1, Vec::new(), vec![item(22, 1), item(30, 1)])]);
+    assert!(inv.items.contains_key(&id(30)));
+}
+
+/// A recursive read answers for the folders under the one asked for as well:
+/// what the simulator removed from them meanwhile, or them, stays away.
+#[test]
+fn a_recursive_read_older_than_a_server_removal_does_not_bring_it_back() {
+    for (removed_folder, state) in [
+        (false, FetchState::Unknown),
+        (false, FetchState::Fetched),
+        (true, FetchState::Unknown),
+        (true, FetchState::Fetched),
+    ] {
+        let mut inv = simulator_inventory();
+        inv.folders.get_mut(&id(10)).expect("folder").state = FetchState::Fetching;
+        inv.folders.get_mut(&id(11)).expect("folder").state = state;
+        let nested = inv.folders[&id(11)].info.clone();
+        if removed_folder {
+            inv.server_removed(&[id(11)], &[]);
+        } else {
+            inv.server_removed(&[], &[id(30)]);
+        }
+        let item = |n| InvItem {
+            id: id(n),
+            parent: id(11),
+            ..Default::default()
+        };
+        let read = |folder, folders, items| FolderContents {
+            folder_id: id(folder),
+            owner_id: Uuid::nil(),
+            version: 9,
+            folders,
+            items,
+        };
+        inv.apply(vec![
+            read(10, vec![nested], Vec::new()),
+            read(11, Vec::new(), vec![item(21), item(30)]),
+        ]);
+        assert_eq!(inv.folders.contains_key(&id(11)), !removed_folder);
+        assert_eq!(inv.items.contains_key(&id(21)), !removed_folder);
+        assert!(!inv.items.contains_key(&id(30)));
+    }
+    // one not known, moved to such a folder: the older read is asked again
+    let mut inv = simulator_inventory();
+    inv.folders.get_mut(&id(10)).expect("folder").state = FetchState::Fetching;
+    inv.folders.get_mut(&id(11)).expect("folder").state = FetchState::Unknown;
+    inv.server_moved(id(97), id(11), false, None);
+    let old = FolderContents {
+        folder_id: id(11),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders: Vec::new(),
+        items: Vec::new(),
+    };
+    assert_eq!(inv.apply(vec![old]), [id(11)]);
+}
+
+/// An answer about one item, asked before the simulator removed it, does not
+/// bring it back; one asked since, or the simulator giving it again, does.
+#[test]
+fn an_item_read_older_than_a_server_removal_does_not_bring_it_back() {
+    let now = std::time::Instant::now();
+    let answer = |inv: &mut Inventory, at| {
+        let mut items = vec![InvItem {
+            id: id(20),
+            parent: id(1),
+            ..Default::default()
+        }];
+        inv.drop_removed(&mut items, at);
+        items.len()
+    };
+    let mut inv = simulator_inventory();
+    assert_eq!(answer(&mut inv, now), 1);
+    inv.server_removed(&[], &[id(20)]);
+    assert_eq!(answer(&mut inv, now), 0);
+    // asked again since
+    inv.claim_item_reads(&mut vec![id(20)], false, now);
+    assert_eq!(answer(&mut inv, now), 1);
+    // given again
+    inv.server_removed(&[], &[id(20)]);
+    inv.server_updated(
+        Vec::new(),
+        vec![InvItem {
+            id: id(20),
+            parent: id(11),
+            ..Default::default()
+        }],
+    );
+    assert_eq!(answer(&mut inv, now), 1);
+    // no read lasts that long
+    inv.server_removed(&[], &[id(20)]);
+    assert_eq!(answer(&mut inv, now + ITEM_READ_DEADLINE * 2), 1);
+    assert!(inv.removed_items.is_empty());
+}
+
+/// An item removed, then given again in another folder: the older read of its
+/// old folder still leaves it out, and that of its new one is asked again.
+#[test]
+fn an_item_given_again_stays_where_the_simulator_put_it() {
+    let mut inv = simulator_inventory();
+    for folder in [10, 11] {
+        inv.folders.get_mut(&id(folder)).expect("folder").state = FetchState::Fetching;
+    }
+    let item = |parent| InvItem {
+        id: id(30),
+        parent: id(parent),
+        ..Default::default()
+    };
+    inv.server_removed(&[], &[id(30)]);
+    inv.server_updated(Vec::new(), vec![item(11)]);
+    let read = |folder, items| FolderContents {
+        folder_id: id(folder),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders: Vec::new(),
+        items,
+    };
+    assert!(inv.apply(vec![read(10, vec![item(10)])]).is_empty());
+    assert_eq!(inv.items[&id(30)].parent, id(11));
+    assert_eq!(inv.apply(vec![read(11, Vec::new())]), [id(11)]);
+    assert_eq!(inv.items[&id(30)].parent, id(11));
+    // (a folder lists its items once it is read)
+    assert!(inv.apply(vec![read(11, vec![item(11)])]).is_empty());
+    assert!(inv.folders[&id(11)].items.contains(&id(30)));
+}
+
+/// A read on its way when the simulator moves or removes an item may be
+/// older than the change: it is read again instead of undoing it.
+#[test]
+fn a_read_older_than_a_server_change_is_asked_again() {
+    let mut inv = simulator_inventory();
+    let old = inv.items[&id(22)].clone();
+    inv.folders.get_mut(&id(1)).expect("root").state = FetchState::Fetching;
+    inv.server_moved(id(22), id(10), false, None);
+    let read = || FolderContents {
+        folder_id: id(1),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders: Vec::new(),
+        items: vec![old.clone()],
+    };
+    assert_eq!(inv.apply(vec![read()]), [id(1)]);
+    assert_eq!(inv.items[&id(22)].parent, id(10), "not moved back");
+    assert_eq!(inv.queue, [(id(1), false)]);
+    assert!(inv.apply(vec![read()]).is_empty(), "the new read counts");
 }

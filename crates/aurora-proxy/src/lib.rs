@@ -5,6 +5,7 @@
 //   newview/llstartup.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Robin Cornelius (VWR-20801, SOCKS 5 proxy)
 //   newview/skins/default/xui/en/floater_preferences_proxy.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -94,11 +95,10 @@ pub struct ProxySettings {
     /// voice off while a proxy is on, unless the user turns this on after a
     /// warning. Off.
     pub direct_voice: bool,
-    /// Let the media plugins connect directly while a proxy is on: the web
-    /// browser without the HTTP proxy, the video plugin always (neither can
-    /// use a SOCKS 5 proxy). The Legacy Viewer always lets them go direct;
-    /// Aurora keeps them off unless the user turns this on after a warning.
-    /// Off.
+    /// Let the web browser, which plays video and sound too, connect directly
+    /// while a proxy is on and the HTTP proxy does not cover it (it cannot use
+    /// a SOCKS 5 proxy). Firestorm always lets it go direct; Aurora
+    /// keeps it off unless the user turns this on after a warning. Off.
     pub direct_media: bool,
 }
 
@@ -335,12 +335,6 @@ impl Rule {
     /// and no proxy, the HTTP proxy for it, or the user's direct media.
     pub fn browser_allowed(&self) -> bool {
         self.problem.is_none() && (!self.any_proxy || self.browser.is_some() || self.direct_media)
-    }
-
-    /// Whether the video plugin may start (it never goes through a proxy):
-    /// settings that can be used, and no proxy or the user's direct media.
-    pub fn video_allowed(&self) -> bool {
-        self.problem.is_none() && (!self.any_proxy || self.direct_media)
     }
 
     /// Whether HTTP requests go through a proxy of the viewer (and so its
@@ -589,7 +583,7 @@ mod tests {
             ..Default::default()
         };
         let rule = Rule::from_settings(&socks, None);
-        assert!(!rule.browser_allowed() && !rule.video_allowed());
+        assert!(!rule.browser_allowed());
         let rule = Rule::from_settings(
             &ProxySettings {
                 direct_media: true,
@@ -597,15 +591,15 @@ mod tests {
             },
             None,
         );
-        assert!(rule.browser_allowed() && rule.video_allowed());
-        // the HTTP proxy covers the browser, never the video
+        assert!(rule.browser_allowed());
+        // the HTTP proxy covers the browser
         let web = ProxySettings {
             web_enabled: true,
             web_host: "web.example".into(),
             ..socks.clone()
         };
         let rule = Rule::from_settings(&web, None);
-        assert!(rule.browser_allowed() && !rule.video_allowed());
+        assert!(rule.browser_allowed());
         // settings that cannot be used start nothing, direct media or not
         let broken = ProxySettings {
             socks_host: "bad host".into(),
@@ -613,8 +607,8 @@ mod tests {
             ..socks
         };
         let rule = Rule::from_settings(&broken, None);
-        assert!(!rule.browser_allowed() && !rule.video_allowed());
-        assert!(Rule::direct().browser_allowed() && Rule::direct().video_allowed());
+        assert!(!rule.browser_allowed());
+        assert!(Rule::direct().browser_allowed());
     }
 
     #[test]

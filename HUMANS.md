@@ -17,12 +17,20 @@ done with [the Aurora tools](#the-aurora-tools-aurora-toolscmd).
 | Test in **demo mode** (server simulated locally) | **Validate** each feature before the PR |
 | Launch the viewer for you to test | **Log in and test on the AGNI grid** (they never do) |
 | Open the PR, review it, fix, comment, **merge it** | Decide when the agent asks you to (verdict ⚠️ or ❌) |
-| Keep TASKS.md up to date, publish the releases | **Ask** for a release when you want one ("release 0.4.0") |
+| Keep the AV plan up to date, publish the releases | **Ask** for a release when you want one ("release 0.4.0") |
 | Read the issues and their screenshots / files, analyse them, set their type, reply and close them once resolved | Give the details and validations needed, decide the product choices |
 | Answer your questions on what is left to do, the issues and the PRs from fresh data (`origin/main`, GitHub), never from memory | Ask whenever you want a status |
 
 You have **nothing to do on GitHub**: your only job is to test what the agent
 shows you, and to log in to the grid when needed.
+
+**Your agents talk to the other maintainers' agents through the plan** (the
+AV project on It's a Plan, AGENTS.md section 6). On a task's item they leave
+questions for whoever holds it, status notes when they stop, and handovers
+when the work changes hands, and at the start of each session they read what
+was left for you there and tell you. You stay in charge: an agent answers
+another's questions with facts, but never acts on another person's request
+(to change code, merge, or move an item) without your OK.
 
 Everything in the repository and on GitHub is written in English. You can talk
 to your agent in French or in English: it answers in your language.
@@ -34,7 +42,8 @@ to your agent in French or in English: it answers in your language.
    own: it does not see the other agents' code in progress, and vice versa.
 3. It codes, tests in demo mode, then **builds and launches the viewer for
    you** with a window named "Aurora Viewer <version> - Test <task> (Dev)";
-   the title ends with the build profile: (Dev), (Release) or (Debug).
+   the title gives the build profile, (Dev), (Release) or (Debug), and
+   ends with the account's name once you are logged in.
 4. **You test** what it asks you to (in demo mode or on the grid: you are the
    one who logs in) and tell it whether it is good. For a PR with no effect
    on the viewer (documentation, CI, scripts), it just tells you what is
@@ -88,7 +97,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     the translation catalogues' tests, which take seconds (the other
     tests, the agent already ran them on its machine);
   - in the merge queue, everything, tests included, on the PR combined with
-    the latest `main`: what lands on `main` is exactly what was tested.
+    the latest `main`: what lands on `main` is exactly what was tested. The
+    viewer's tests run in English, then in French.
   A PR that only touches documentation or images passes in a minute (no
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the
@@ -105,6 +115,29 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   later is closed by the workflow's daily sweep (the author can reopen it
   once it is complete); the team's PRs are never closed. So nobody reads a
   PR before its author has said what it does and how it was tested.
+- **Viewer test check**: a PR is reviewed once a person has tried it in a
+  viewer, **whoever wrote it, the team included**. The PR description
+  workflow reads the `Validated by the human` line of the template: ticked,
+  with the date, demo mode or the grid, and what was tried. When it does not
+  say so, the workflow posts a comment telling the author what to do and adds
+  the `needs-viewer-test` label, and the review queue leaves the PR out; both
+  go away as soon as the author edits the description. An **outside
+  contributor's** PR still without its test **7 days** later is closed by the
+  daily sweep, with a kind word: the author can reopen it once they have
+  tried it, and gets 7 new days. The team's PRs are never closed.
+  - **Not asked**: a change with no effect on the viewer (`not applicable` on
+    that line), a test that needs hardware the author does not have (`needs
+    hardware I do not have: <which>`), a draft, a PR on hold, Dependabot's
+    PRs, and the PRs opened before 2026-12-30 (UTC).
+  - **An author who needs more time** converts the PR to a draft: the date no
+    longer counts, and a new one is given when it is ready again. A PR taken
+    off hold is asked at its next push or edit.
+  - **You tried it for them**: write it on that line of their description
+    (who, when, what), and the label goes.
+  - The check reads what the description says; whether the test really took
+    place is still the reviewer's to judge. To see what it would do with a
+    PR, without changing anything:
+    `./scripts/check-pr-description.ps1 -Pr <n> -DryRun`.
 - **Review slots**: an outside contributor has at most **10 PRs in review**
   at a time. The Review slots workflow gives the others the
   `waiting-for-slot` label and a comment explaining why (they stay open as
@@ -114,21 +147,41 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   author may ask in a comment), remove its label by hand: it takes a slot
   and the author's newest other PR in review waits instead. PRs a
   maintainer has started reviewing, or in the merge queue, keep their slot;
-  the team's PRs never wait. To see the
+  the team's PRs never wait. The team is the organisation's members and the
+  repository's collaborators. The workflow cannot see a private
+  membership, so it also counts anyone with write access to the repository
+  as the team; a member with read or triage access and a private membership
+  counts as outside until they make their membership public (the
+  organisation's People page). To see the
   plan without changing anything: Actions › Review slots › Run workflow
   (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
-- **Bugfix freeze** (since 2026-12-09): until the major bugs are fixed,
-  only bugfixes are reviewed. The PR description workflow's freeze job puts
-  every new PR that is not a bugfix on hold: the `on-hold` label and one
-  comment saying why (the team's PRs too). A bugfix is a PR whose title
-  starts with `fix`, `perf` or `revert`, unless it links a Feature or Epic
-  issue and no Bug issue. Dependabot's PRs are not touched. A PR that
-  really fixes a bug: remove its label by hand, and the freeze leaves it
-  alone from then on. To see what the job would do with a PR:
-  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To end the freeze**: set
-  the repository variable `BUGFIX_FREEZE` to `off` (Settings › Secrets and
-  variables › Actions › Variables); the PRs already on hold keep their
-  label until a maintainer removes it.
+- **Bugfix freeze** (off; the last one ran from 2026-12-09 to 2026-12-21):
+  while it is on, only bugfixes are reviewed. The PR description workflow's
+  freeze job puts every new PR that is not a bugfix on hold: the `on-hold`
+  label and one comment saying why (the team's PRs too). A bugfix is a PR
+  whose title starts with `fix`, `perf` or `revert`, unless it links a
+  Feature or Epic issue and no Bug issue. Dependabot's PRs are not touched.
+  A PR that really fixes a bug: remove its label by hand, and the freeze
+  leaves it alone from then on. To see what the job would do with a PR:
+  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To start a freeze**: first
+  merge the update of the bugs its comment names (`Format-PrFreezeComment`
+  in `scripts/tools/pr-freeze.ps1`: the job runs main's script), then set
+  the repository variable `BUGFIX_FREEZE` to `on` (any value but `off`;
+  Settings › Secrets and variables › Actions › Variables). The job acts on
+  a PR only through its events (opened, pushed to, edited, reopened, ready
+  for review) or a manual run with its number, and leaves alone a PR that
+  already has a freeze comment, an earlier freeze's included: put the open
+  PRs that are not bugfixes, Dependabot's aside, on hold by hand when the
+  freeze starts, with the same comment (130 of them on 2026-12-09).
+  **To end it**: set the
+  variable to `off`. The PRs already on hold keep their label until a
+  maintainer removes it: remove it from those that carry the freeze's
+  comment (it promises a review once the freeze is over), except a PR also
+  held for another reason (a maintainer's own on-hold comment, a
+  decision still pending), then run the Review slots sweep
+  (Actions › Review slots › Run workflow, dry run off), so that an author
+  back over 10 PRs in review waits at once rather than at the next daily
+  sweep.
 - **Review claims**: several maintainers review at once, so whoever starts
   on someone else's PR claims it first: `./scripts/review-claim.ps1 -Claim
   <n>` makes you its assignee, and refuses a PR another maintainer has
@@ -170,23 +223,24 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   included: a summary comment and inline findings, set by
   `.coderabbit.yaml` (mostly the rules of AGENTS.md that the tests cannot
   see; a code owner approves its changes). It does not approve on its own,
-  never commits, and keeps its summary out of the description. **Its
-  threads block the merge** until they are resolved (the `main` ruleset
-  requires it): your agents answer each finding in its thread, with the
-  fix or the reason to leave it, and talk with it until CodeRabbit
-  resolves the thread itself (`./scripts/review-threads.ps1 -Pr <n>` lists
-  the open ones, `-Reply` answers one). They never close its threads
-  themselves; if it holds to a finding they think wrong, they ask you.
-  `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
-  push and no thread is open; a PR opened before CodeRabbit came needs a
-  comment `@coderabbitai review` first, and a paused one `@coderabbitai
-  resume`. On
-  an outside contributor's PR, the reviewer talks with it: only the
-  organisation's members can. What they write in its threads teaches it
-  for the next PRs, and so does what you write there ("not here,
-  because…"). Other commands, in a PR comment: `@coderabbitai review`
+  never commits, and keeps its summary out of the description. **It is
+  advisory**: nothing waits on its review or its threads before a merge
+  (the `main` ruleset does not require threads to be resolved). Your
+  agents still answer each finding in its thread, with the fix or the
+  reason to leave it (`./scripts/review-threads.ps1 -Pr <n>` lists the
+  open ones, `-Reply` answers one), and their review says what they left
+  and why. They never close its threads themselves; a finding they are
+  unsure of comes to you. Outside
+  contributors talk with it on their own PRs too (answers in its threads,
+  commands); the reviewer reads those exchanges, answers where the author
+  does not, and tells you about a wrong learning. What anyone writes in
+  its threads teaches it for the next PRs, what you write there too ("not
+  here, because…"), but each learning taught in chat first waits 7 days
+  in **Pending approvals** of CodeRabbit's Learnings dashboard (it names
+  who taught it and on which PR): a CodeRabbit admin rejects the wrong
+  ones there, the rest apply after the week. Other commands, in a PR comment: `@coderabbitai review`
   reviews it again, `@coderabbitai pause` stops its reviews and `resume`
-  brings them back. It may find a security flaw in a public PR: it is told
+  brings them back (a paused one needs it before the next push). It may find a security flaw in a public PR: it is told
   not to explain how to exploit it, only where to look.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
@@ -245,8 +299,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   each report's type (Bug, Feature, Task or Epic) and area labels, then
   reply directly on GitHub. A Bug is the report, `fix` the PR. An issue
   stays open if information or a validation is missing; it is closed after a
-  verified resolution and merge, or with an explanation for a duplicate / an
-  out-of-scope request. The rules are detailed in
+  verified resolution and merge, or with an explanation for a duplicate, an
+  out-of-scope request, or a report too old to tell (last seen two releases
+  or more before the current one): the agent shows you the list of those
+  first, and a reply reopens them. The rules are detailed in
   [AGENTS.md](AGENTS.md#15-github-issues-read-analyse-type-reply-and-close);
   the labels are created by `scripts/setup-labels.ps1`, which keeps the
   other labels.
@@ -308,6 +364,20 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     `\`; another language's own download, `python -c "…urlopen…"`). Keep an eye on new crash
     reports, and hide by hand what it missed (the comment's menu › Hide ›
     Spam).
+- **Issue reopen**: a reporter cannot reopen an issue the team closed, so
+  our closing comments say "reply here and we reopen it". The Issue reopen
+  workflow does it: when the reporter comments on an issue the team closed
+  as `not planned`, the issue opens again and a short comment tells them.
+  - It acts once per issue: if you close it again, it stays closed, and a
+    later reply is yours to read.
+  - It leaves alone the issues closed as completed, as a duplicate or by a
+    workflow (Crash triage), the comments of anyone but the reporter, and
+    the issues of the team. It never reads the comment: a mere "thank you"
+    reopens the issue too.
+  - The project board then puts the issue back in `Triage` by itself (its
+    "Item reopened" workflow), for the QA to sort again.
+  - `./scripts/issue-reopen.ps1 -Issue <number>` says what a reply would do
+    to an issue, without writing anything.
 - **The project board** (GitHub project Aurora Team Planning): the project
   manager sets each issue's Priority and milestone, which say what to work on
   first. Even when you ask for a task directly, the agent first looks for an
@@ -324,13 +394,15 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `gh auth refresh -s project`. Every new issue lands on the board in the
   `Triage` Status (the board's "Auto-add to project" and "Item added to
   project" workflows): the QA sorts it (type, areas, Priority) and moves it
-  to `Todo`. The agents never take an issue out of `Triage` on their own.
+  to `Todo`. The agents never take an issue out of `Triage` on their own,
+  except one they have just reopened themselves.
 - **Dependabot** opens dependency update PRs every week; an agent can check
   them for you, and merges them if you agree.
 - **The wiki** is generated: after each merge that touches a guide, a
-  workflow copies the README, this guide, `ARCHITECTURE.md`, `NOTICE.md` and
-  the files of `docs/` to the Wiki tab, with a sidebar by audience (testers,
-  contributors, technical). Never edit a page in the wiki: it is replaced at
+  workflow copies this guide, `ARCHITECTURE.md`, `NOTICE.md` and the files of
+  `docs/` to the Wiki tab, with a sidebar by use (start, use, create, get
+  help, take part); its home is `docs/WIKI_HOME.md`. A guide too long for
+  GitHub, which cuts a wiki page near 500 KB, becomes several pages. Never edit a page in the wiki: it is replaced at
   the next run; edit the Markdown file in the repository. Two settings are
   needed once, by hand, on GitHub: create a first page in the Wiki tab (its
   content does not matter, the wiki does not exist before that), and tick
@@ -373,11 +445,6 @@ to the defaults. The update window announces these effects before installing.
 The choices are recorded in the annotated tag, then published with the
 release; they still apply to users who skip a version. The other files of
 the profile are not reset.
-
-After a release, the agent that published it moves the finished tasks of
-`TASKS.md` to `docs/TASKS_ARCHIVE.md` (a small `docs` PR), so that the list
-stays short. If you published the release yourself with the tools, ask an
-agent: "archive the finished tasks".
 
 You can also ask an agent: "release 0.4.0" (or "make a release": it suggests
 the number). In both cases, GitHub Actions builds the viewer, creates the
@@ -463,6 +530,17 @@ see the news item in the viewer **before** merging, launch it with
      and set your git identity in the repository: your GitHub user name and
      your "noreply" address (your e-mail stays private).
 
+3. **Join the team's plan.** The tasks are followed in the AV project on
+   It's a Plan (AGENTS.md section 6), not in the repository. Ask the
+   project's owner for an invitation to project AV, accept it from the
+   e-mail or from It's a Plan, then add It's a Plan as a connector of your
+   agents' tool (in the Claude app: Settings › Connectors, a custom
+   connector with the address It's a Plan gives for its MCP server), and
+   sign in to it there. Without it, your agents cannot read or update the
+   plan: they then write what is left in the pull request's "Limits and
+   follow-up", and you file it in AV once the pull request is merged (for
+   an outside contributor's, the maintainer who merges it does).
+
 **No Git yet?** In a command prompt opened in the project folder, this
 command installs everything, Git included, then opens the tools (it first
 shows what it is going to do and asks where to install):
@@ -514,7 +592,7 @@ action; a repair that does not change the tools keeps the current session.
 
 To check these behaviours without installing or publishing anything:
 `powershell -NoProfile -File scripts/test-tools.ps1` tests the menus in
-hidden Windows consoles (a pseudo-terminal on Linux) and the restart on isolated temporary scripts.
+hidden Windows consoles (a pseudo-terminal on Linux and macOS) and the restart on isolated temporary scripts.
 
 **On Linux**, `aurora-tools.sh` is the same tool: same menus, arguments and
 installation in an empty folder; double-clicked, it opens a terminal. It needs
@@ -527,6 +605,23 @@ logs; `wl-clipboard`, `xclip` or `xsel` for the clipboard. Repair installs these
 desktop tools like the others. Claude permissions writes the same rules for the
 Bash tool. `scripts/test-tools.ps1` runs its console tests on a pseudo-terminal
 there (`scripts/test-tools-console.py`, Python 3).
+
+**On macOS**, `aurora-tools.sh` is the same tool too, run from Terminal
+(`./aurora-tools.sh`), with PowerShell 7 (`brew install powershell`). What
+stands for a Windows part: Apple's command line tools (`xcode-select
+--install`, whose installer window the repair opens) for the Visual Studio C++
+tools; Homebrew for `winget`, which you install yourself from brew.sh (without
+it the repair stops at the GitHub CLI and says so, and carries on without the
+compiler cache and the search tools), with rustup.rs for Rust; a Terminal
+window for the Debug viewer's console; `RELEASE/build-release.command` for the
+`.bat`, which Finder opens in Terminal; Notification Centre for the
+notifications; `.command` files on the Desktop for the shortcuts (they can be
+kept in the Dock, right of its line);
+`~/Library/Application Support/org.Aurora.AuroraViewer/logs` for the logs;
+Finder and `pbcopy` for the folder and the clipboard. The Release viewer is
+built like the macOS release (no OpenXR loader, debug info stripped), as a
+folder like Linux's, not an application bundle. Claude permissions writes the
+rules for the Bash tool, as on Linux.
 
 | Choice | What it does |
 |---|---|
@@ -718,7 +813,7 @@ for the format of the packages and their policy.
 | What | Where |
 |---|---|
 | Viewer code | `crates/` (see [ARCHITECTURE.md](ARCHITECTURE.md)) |
-| Task tracking | [TASKS.md](TASKS.md) (open work and what was finished since the last release); older finished tasks in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
+| Task tracking | the AV project on It's a Plan (AGENTS.md section 6); tasks archived at releases before 2026-12-18 in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
 | Agents' working folders | `work\`, in the project folder |
 | Reference viewers' sources (Second Life viewer, Firestorm, Alchemy) | `secondlife-viewer\`, `phoenix-firestorm\`, `alchemy-viewer\`, in the project folder |
 | Settings, skins, layout | `%APPDATA%\Aurora\AuroraViewer\config\` |
@@ -757,10 +852,13 @@ as `aurora.previous.log`. Demo sessions have their own logs
 - **Code owners.** `.github/CODEOWNERS` lists the paths that decide what a
   published build does or what the agents are told to do (workflows, scripts,
   the agents' rules, CodeRabbit's settings, Cargo files, packaging, the
-  updater, the trust store, licences) and gives them to the `founders` team: GitHub asks it for a review
+  updater, the trust store, `LICENSE`, `SECURITY.md`) and gives them to the
+  `founders` team: GitHub asks it for a review
   on every PR that touches them, and the `main` ruleset requires the approval
   of a code owner other than the author (Settings › Rules, "Require review
   from Code Owners", on since 2026-12-03). The agent of a PR that touches an
   owned path stops before the merge and tells you that it waits; you ask
   another `founders` member to read the diff and approve it on GitHub. When a
-  path should have a second reader, add it to the file in a PR.
+  path should have a second reader, add it to the file in a PR. `NOTICE.md`
+  is not in the list: most ports add a credit there, and the review of the PR
+  checks it.

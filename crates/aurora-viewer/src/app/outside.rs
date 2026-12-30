@@ -33,6 +33,13 @@ impl App {
         crate::outside::in_front(self.focused, self.outside.focused())
     }
 
+    /// `in_front`, for what the user or another viewer gets of it: a launch
+    /// left behind (window_show.rs) runs its test as if it had the focus, but
+    /// the user is in another program.
+    pub(super) fn seen_in_front(&self) -> bool {
+        crate::outside::in_front(self.focused && !crate::window_show::left_behind(), self.outside.focused())
+    }
+
     /// Before the interface's pass: what the render thread answered, the
     /// windows to open (the pass only draws in windows that exist) and to
     /// let go of, and the scenario's scripted pointer. Returns the release
@@ -396,7 +403,7 @@ impl App {
         };
         // (a menu open in the window reads the keyboard too: the text it is
         // handed then goes to no field)
-        let Some(text) = self.ctrl_alt_text_in(key, self.outside.reads_keys(id)) else {
+        let Some(text) = self.ctrl_alt_text_in(key, self.outside.reads_keys(id), false) else {
             return false;
         };
         // typing like any other: activity for auto-away
@@ -415,6 +422,25 @@ impl App {
         if self.outside_ctrl_alt_text(id, event) {
             return Went::Outside;
         }
+        // a held world key's repeat (Z walking on AZERTY, then Ctrl) is no
+        // press here either, before this window's egui reads it as its Undo
+        // (KeyBindings::held_repeat), unless a field of this window has it
+        if let WindowEvent::KeyboardInput { event: ke, .. } = event
+            && ke.state == ElementState::Pressed
+            && let PhysicalKey::Code(code) = ke.physical_key
+            && self.outside.viewport_of(id).is_some()
+        {
+            let input = Input::key(crate::keybinds::binding_code(code, &ke.logical_key));
+            if self
+                .settings
+                .keybinds
+                .held_repeat(ke.repeat, &input, &self.down, self.outside.reads_keys(id))
+            {
+                // still keyboard activity (a held camera key: no auto-away)
+                self.last_input = Instant::now();
+                return Went::Outside;
+            }
+        }
         let Some(asked) = self.outside.window_event(id, event) else {
             return Went::Own;
         };
@@ -428,11 +454,14 @@ impl App {
         match event {
             // the keyboard is where the focus is: a field of the viewer's
             // own window lets go of it, as when a window inside is clicked
-            WindowEvent::Focused(true) => self.egui_ctx.memory_mut(|m| {
-                if let Some(field) = m.focused() {
-                    m.surrender_focus(field);
-                }
-            }),
+            WindowEvent::Focused(true) => {
+                self.focused = own_focus_after(event, self.focused);
+                self.egui_ctx.memory_mut(|m| {
+                    if let Some(field) = m.focused() {
+                        m.surrender_focus(field);
+                    }
+                });
+            }
             // (the keys note it in the viewer's own handling)
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -485,6 +514,14 @@ fn opens_at(
     zoom: f32,
 ) -> Option<winit::dpi::PhysicalPosition<i32>> {
     was.or_else(|| origin.map(|(origin, scale)| on_screen(origin, scale, at, zoom)))
+}
+
+/// Whether the viewer's own window has the focus after `event`, which a
+/// window outside got: not when that one takes it, even where the system had
+/// nothing to say about the viewer's, which never had it (one that opened
+/// behind the others, window_show.rs).
+fn own_focus_after(event: &WindowEvent, own_focused: bool) -> bool {
+    own_focused && !matches!(event, WindowEvent::Focused(true))
 }
 
 /// An event a window outside hands on (`Asked::Viewer`). Its focus that
@@ -544,6 +581,16 @@ mod tests {
         assert_eq!(opens_at(Some(was), origin, inside, 1.0), Some(was));
         // the system places the windows itself and says nothing of it
         assert_eq!(opens_at(None, None, inside, 1.0), None);
+    }
+
+    #[test]
+    fn a_window_outside_that_takes_the_focus_takes_it_from_the_viewers_own() {
+        // (a test's window counts as focused from its start, the system
+        // never having said anything of its focus)
+        assert!(!own_focus_after(&WindowEvent::Focused(true), true));
+        // the focus it loses says nothing of where it goes
+        assert!(own_focus_after(&WindowEvent::Focused(false), true));
+        assert!(!own_focus_after(&WindowEvent::Focused(false), false));
     }
 
     #[test]

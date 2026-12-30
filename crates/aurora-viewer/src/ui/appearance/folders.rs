@@ -217,7 +217,7 @@ pub(super) fn move_menu(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mu
                 let parents: Vec<_> = ids.iter().filter_map(|id| inv.folders.get(id).map(|f| f.info.parent)).collect();
                 // Keep the popup within the viewport, leaving its New folder action
                 // outside the scrolling list even for wardrobes with many groups.
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("outfit_move_targets")
                     .max_height((ui.ctx().content_rect().height() * 0.6).min(440.0))
                     .show(ui, |ui| {

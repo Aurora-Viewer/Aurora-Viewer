@@ -3,9 +3,11 @@
 //   newview/llfloaterpreference.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FIRE-1723, settings backup and restore)
 //   newview/skins/default/xui/en/panel_preferences_backup.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Zi Ree (FIRE-1723, the files and folders backed up)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -101,6 +103,13 @@ const ACCOUNT_FILES: &[&str] = &[
     super::autoresponse_account::FILE,
 ];
 
+/// Whether an account's file of this name is a preference: one of
+/// [`ACCOUNT_FILES`], or one of those there are per grid, the studio lights
+/// kept on. A texture is an item of the inventory there, never an asset id.
+fn is_account_file(name: &str) -> bool {
+    ACCOUNT_FILES.contains(&name) || crate::snapshot::kept_lights::is_file(name)
+}
+
 /// The skin whose files are kept (`ui/skin.rs`), and those files; its icons
 /// are pictures and stay out.
 const SKIN: &str = "aurora";
@@ -148,6 +157,25 @@ impl Backup {
                 }
             }
         }
+        if let Some(shots) = value.as_mut().and_then(|v| v.get_mut("camera_shots")).and_then(Value::as_array_mut) {
+            shots.retain_mut(|shot| {
+                let Some(shot) = shot.as_object_mut() else {
+                    return true;
+                };
+                // a camera preset's own environment holds the asset ids of the
+                // settings applied, whatever their rights: they stay out of a
+                // file made to be moved or shared. Without its light, the
+                // preset leaves the light shown as it is; one that held
+                // nothing else is left out, or it would come back as a view
+                if shot.get("light").is_some_and(|light| light["environment"].is_string()) {
+                    shot.remove("light");
+                    return ["anchor", "lens", "looks", "placed"]
+                        .iter()
+                        .any(|part| shot.get(*part).is_some_and(|v| !v.is_null()));
+                }
+                true
+            });
+        }
         Backup {
             format: FORMAT.into(),
             version: VERSION,
@@ -175,9 +203,22 @@ impl Backup {
             let Some(id) = entry.file_name().to_str().and_then(|name| Uuid::parse_str(name).ok()) else {
                 continue;
             };
-            let files: BTreeMap<String, String> = ACCOUNT_FILES
-                .iter()
-                .filter_map(|name| Some(((*name).to_owned(), read_text(&entry.path().join(name))?)))
+            let Ok(names) = std::fs::read_dir(entry.path()) else {
+                continue;
+            };
+            let files: BTreeMap<String, String> = names
+                .flatten()
+                .filter_map(|file| file.file_name().into_string().ok())
+                .filter(|name| is_account_file(name))
+                .filter_map(|name| {
+                    let path = entry.path().join(&name);
+                    let text = if crate::snapshot::kept_lights::is_file(&name) {
+                        text_of(&path, crate::snapshot::kept_lights::read_for_backup(&path)?)
+                    } else {
+                        read_text(&path)
+                    };
+                    Some((name, text?))
+                })
                 .collect();
             if !files.is_empty() {
                 self.accounts.insert(id, files);
@@ -250,6 +291,20 @@ impl Backup {
         Some(restored)
     }
 
+    /// The backup's settings in the place of `current`; false, and nothing
+    /// changed, when they are not readable. This PC's own values stay held
+    /// for the test variables of this launch (test_hold.rs).
+    pub fn restore_settings(&self, current: &mut Settings) -> bool {
+        let mut read = false;
+        current.choose(|s| {
+            if let Some(restored) = self.settings(s) {
+                *s = restored;
+                read = true;
+            }
+        });
+        read
+    }
+
     pub fn layout(&self) -> Option<&str> {
         self.layout.as_deref()
     }
@@ -273,8 +328,13 @@ impl Backup {
         for (id, files) in self.accounts.iter().filter(|(id, _)| Some(**id) != skip) {
             let dir = config.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir)?;
-            for (name, text) in known(files, ACCOUNT_FILES) {
-                crate::atomic_file::write(&dir.join(name), text.as_bytes())?;
+            for (name, text) in files.iter().filter(|(name, _)| is_account_file(name)) {
+                let path = dir.join(name);
+                if crate::snapshot::kept_lights::is_file(name) {
+                    crate::snapshot::kept_lights::write_restored(&path, text.as_bytes())?;
+                } else {
+                    crate::atomic_file::write(&path, text.as_bytes())?;
+                }
             }
             written += 1;
         }
@@ -289,7 +349,11 @@ fn known<'a>(files: &'a BTreeMap<String, String>, names: &'a [&str]) -> impl Ite
 
 /// A text file; nothing when it is missing or not text.
 fn read_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    text_of(path, std::fs::read(path).ok()?)
+}
+
+/// The text of the file at `path`, read as `bytes`; nothing when it is none.
+fn text_of(path: &Path, bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes)
         .inspect_err(|_| log::warn!("settings backup: {} is not text, left out", path.display()))
         .ok()
@@ -301,6 +365,7 @@ impl Settings {
     fn keep_this_pc(&mut self, current: &Settings) {
         self.username = current.username.clone();
         self.remember_username = current.remember_username;
+        self.proxy = current.proxy.clone();
         self.last_login = current.last_login.clone();
         self.remember_password = current.remember_password;
         self.grid = current.grid.clone();
@@ -327,6 +392,7 @@ impl Settings {
         self.gifs.klipy_key = current.gifs.klipy_key.clone();
         self.gifs.customer_id = current.gifs.customer_id.clone();
         self.mfa_hash = current.mfa_hash.clone();
+        self.mfa_hash_for = current.mfa_hash_for.clone();
         self.debug = current.debug;
         // a newer build's own values are not the backup's to drop
         self.newer_file = current.newer_file.clone();
@@ -350,6 +416,54 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3239: the demo's scripted cache folder (AURORA_DEMO_CACHE_MOVE) is
+    /// never written, even once the settings were replaced by a backup
+    /// restored, Debug Settings or Reset everything, which carry the
+    /// current folder over without anything of the demo.
+    #[test]
+    fn a_scripted_demo_cache_folder_is_never_saved_after_a_restore() {
+        let hold = crate::cache_location::ScriptedHold::new("/tmp/demo-chosen", "/the/folder/of/the/file");
+        let current = Settings {
+            cache_location: hold.scripted.clone(),
+            ..Settings::default()
+        };
+        let backup = Backup::new(&Settings::default(), None);
+        let restored = backup.settings(&current).expect("backup settings");
+        assert_eq!(restored.cache_location, hold.scripted, "the restore keeps this PC's folder");
+        let dir = scratch();
+        let path = dir.join("settings.json");
+        restored.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(
+            Settings::load_from(&path).cache_location,
+            hold.stored,
+            "the file keeps its own folder"
+        );
+        // Reset everything keeps the scripted choice, so the file keeps its
+        // own folder, not the default one
+        let mut reset = restored.clone();
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, hold.scripted);
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.stored);
+        // a folder chosen by hand is saved, and reset to the default one
+        reset.cache_location = "/picked/by/hand".into();
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "/picked/by/hand");
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "");
+        // the scripted folder itself picked by hand is the user's choice:
+        // saved, and reset to the default one like any other
+        hold.picked(&hold.scripted, true);
+        reset.cache_location = hold.scripted.clone();
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.scripted);
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn scratch() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("aurora-settings-backup-{}", Uuid::new_v4()));
@@ -376,6 +490,9 @@ mod tests {
             chat_log_location: "D:\\logs".into(),
             ..Settings::default()
         };
+        s.proxy.socks_enabled = true;
+        s.proxy.socks_host = "proxy.of.this.pc.test".into();
+        s.proxy.web_host = "proxy.test".into();
         s.select_chat_log_account("agni", Uuid::from_u128(1));
         s.select_chat_log_account("agni", Uuid::from_u128(2));
         s.chat_log_location = "D:\\logs-second".into();
@@ -568,6 +685,66 @@ mod tests {
         let settings = serde_json::to_string(&Settings::default().to_saved()).unwrap();
         assert!(!settings.contains("parcel_environments"), "a settings key");
         let _ = std::fs::remove_dir_all(from);
+    }
+
+    /// The studio lights kept on are the account's, one file per grid: each
+    /// goes in the backup and back, and no other name is taken for one.
+    #[test]
+    fn the_studio_lights_kept_on_go_with_the_account() {
+        let (from, to) = (scratch(), scratch());
+        let id = Uuid::from_u128(1);
+        let folder = |root: &Path| root.join("accounts").join(id.to_string());
+        std::fs::create_dir_all(folder(&from)).unwrap();
+        let grids = ["agni", "custom_example_org"].map(crate::snapshot::kept_lights::file_name);
+        for name in &grids {
+            std::fs::write(folder(&from).join(name), format!("{{\"lights\":[],\"of\":\"{name}\"}}")).unwrap();
+        }
+        std::fs::write(folder(&from).join("studio_lights-agni.newer-backup.json"), "{}").unwrap();
+        let mut backup = Backup::new(&Settings::default(), None);
+        backup.read_files(&from);
+        assert_eq!(backup.accounts[&id].keys().collect::<Vec<_>>(), grids.iter().collect::<Vec<_>>());
+        let elsewhere = "studio_lights-../../../settings.json";
+        backup.accounts.get_mut(&id).unwrap().insert(elsewhere.into(), "{}".into());
+        assert_eq!(backup.write_accounts(&to, None).unwrap(), 1);
+        for name in &grids {
+            assert!(std::fs::read_to_string(folder(&to).join(name)).unwrap().contains(name));
+        }
+        assert!(!to.join("settings.json").exists());
+        assert_eq!(std::fs::read_dir(folder(&to)).unwrap().count(), grids.len());
+        for dir in [from, to] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_camera_presets_environment_stays_out_of_backups() {
+        let asset = Uuid::from_u128(0x5E7_A55E7);
+        let shot = |environment: Option<String>| crate::camera::CameraShot {
+            light: Some(crate::camera::presets::Light {
+                environment,
+                time_of_day: 2,
+            }),
+            ..crate::camera::CameraShot::at_avatar("Window seat".into(), [0.0; 3], [0.0; 3])
+        };
+        let settings = Settings {
+            camera_shots: vec![
+                shot(Some(format!("{{'sky_id':u{asset}}}"))),
+                shot(None),
+                // the light alone: nothing left of it
+                crate::camera::CameraShot {
+                    anchor: None,
+                    ..shot(Some(format!("{{'sky_id':u{asset}}}")))
+                },
+            ],
+            ..Default::default()
+        };
+        let backup = Backup::new(&settings, None);
+        let text = String::from_utf8(backup.to_bytes().unwrap()).unwrap();
+        assert!(!text.contains(&asset.to_string()), "an asset id written in the backup");
+        let back = backup.settings(&Settings::default()).expect("settings");
+        assert_eq!(back.camera_shots.len(), 2, "the presets themselves are kept");
+        assert_eq!(back.camera_shots[0].light, None);
+        assert_eq!(back.camera_shots[1].light, settings.camera_shots[1].light);
     }
 
     #[test]

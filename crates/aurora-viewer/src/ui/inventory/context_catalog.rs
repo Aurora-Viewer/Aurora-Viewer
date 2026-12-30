@@ -6,6 +6,7 @@
 //   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders)
 //   newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -48,7 +49,11 @@ pub(super) enum Command {
     Rename(Uuid),
     Image(Uuid),
     Protect(Vec<Uuid>),
-    FolderColor(Vec<Uuid>),
+    /// "Custom color…": the palette window on these folders, "Also color
+    /// subfolders" on in the sub-menu or not. Also what the sub-menu is made for.
+    FolderColor(Vec<Uuid>, bool),
+    /// A color of the folder color sub-menu, or its "Restore default".
+    ColorFolders(Vec<Uuid>, Option<[u8; 3]>),
     Reload(Uuid),
     /// "Show in a new window": the folder's tree alone.
     ShowWindow(Uuid),
@@ -97,6 +102,16 @@ impl Catalog {
             kind: Kind::Action(index),
             slot: None,
         });
+    }
+    /// An entry opening a sub-menu of its own content (`Kind::Panel`), drawn
+    /// for `command`.
+    fn panel(&mut self, id: &str, zone: &str, icon: &str, label: &str, enabled: bool, command: Command) {
+        self.add(id, zone, icon, label, enabled, command);
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+            && let Kind::Action(index) = entry.kind
+        {
+            entry.kind = Kind::Panel(index);
+        }
     }
     fn group(&mut self, id: &str, zone: &str, icon: &str, label: &str, enabled: bool, direction: Direction, open: bool) -> String {
         if self.editing && self.entries.iter().any(|e| e.id == id) {
@@ -362,7 +377,10 @@ pub(super) fn editing_entries(live: &[Entry], facts: &Facts) -> Vec<Entry> {
         if let Some(current) = live.iter().find(|current| current.id == entry.id) {
             entry.enabled = current.enabled;
             entry.checked = current.checked;
-            if matches!(entry.kind, Kind::Action(_)) && matches!(current.kind, Kind::Action(_)) {
+            if matches!(
+                (&entry.kind, &current.kind),
+                (Kind::Action(_), Kind::Action(_)) | (Kind::Panel(_), Kind::Panel(_))
+            ) {
                 entry.kind = current.kind.clone();
             }
         }
@@ -736,12 +754,23 @@ fn build_mode(
             }
         }
         if folder.is_some() || all {
-            let content = crate::world::appearance::wearable_contents(inv, id);
-            if !all && single && content.is_err() && !rules::library(inv, id) {
+            let (known, wearable, holds_worn) = {
+                let mut cache = st.context_folders.borrow_mut();
+                let content = cache.wearables(inv, id);
+                (
+                    content.is_some(),
+                    content.is_some_and(|targets| !targets.is_empty()),
+                    content.is_some_and(|targets| facts.worn.iter().any(|id| targets.contains(id))),
+                )
+            };
+            if !all && single && !known && !rules::library(inv, id) {
                 c.prepare_outfit = Some(id);
             }
-            let content = content.unwrap_or_default();
-            if !content.is_empty() || c.prepare_outfit.is_some() || all {
+            // Several folders selected: Remove from current outfit takes
+            // off each one, as LLFolderBridge::performAction runs
+            // "removefromoutfit" (takeOffOutfit) on every selected folder.
+            let several = several_folders(inv, &ids, st, facts);
+            if wearable || c.prepare_outfit.is_some() || several.is_some() || all {
                 let zone = c.group(
                     "attachments",
                     TEXT,
@@ -751,7 +780,7 @@ fn build_mode(
                     Direction::Vertical,
                     true,
                 );
-                let can_wear = single && !facts.appearance_busy && !content.is_empty() && !rules::library(inv, id);
+                let can_wear = single && !facts.appearance_busy && wearable && !rules::library(inv, id);
                 for (key, icon, label, mode) in [
                     (
                         "replace-outfit",
@@ -783,15 +812,25 @@ fn build_mode(
                         InvAction::Appearance(Wear::WearContents { folder: id, mode }),
                     );
                 }
-                c.invoke(
-                    "remove-outfit",
-                    &zone,
-                    "circle-x-filled",
-                    aurora_i18n::tr!("ui-inventory-context-remove-from-current-outfit"),
-                    // getCanRemoveFromCOF: and its remove lock this one.
-                    ready && can_wear && facts.rlva.folder_allows(id, false) && content.iter().any(|l| facts.worn.contains(&l.target)),
-                    InvAction::Appearance(Wear::RemoveOutfit(id)),
-                );
+                match several {
+                    Some((folders, can_remove)) => c.invoke(
+                        "remove-outfit",
+                        &zone,
+                        "circle-x-filled",
+                        aurora_i18n::tr!("ui-inventory-context-remove-from-current-outfit"),
+                        ready && can_remove,
+                        InvAction::Appearance(Wear::RemoveOutfits(folders)),
+                    ),
+                    None => c.invoke(
+                        "remove-outfit",
+                        &zone,
+                        "circle-x-filled",
+                        aurora_i18n::tr!("ui-inventory-context-remove-from-current-outfit"),
+                        // getCanRemoveFromCOF: and its remove lock this one.
+                        ready && can_wear && facts.rlva.folder_allows(id, false) && holds_worn,
+                        InvAction::Appearance(Wear::RemoveOutfit(id)),
+                    ),
+                }
             }
         }
         c.divider("metadata", TEXT);
@@ -867,13 +906,13 @@ fn build_mode(
         }
         if prefs.folder_colors_enabled && (all || folder.is_some()) {
             let folders = super::folder_colors::folders(inv, &ids);
-            c.add(
+            c.panel(
                 "folder-color",
                 TEXT,
                 "palette-filled",
-                aurora_i18n::tr!("inventory-folder-color"),
+                aurora_i18n::tr!("inventory-folder-color-title"),
                 !folders.is_empty(),
-                Command::FolderColor(folders),
+                Command::FolderColor(folders, false),
             );
         }
     }
@@ -1098,6 +1137,53 @@ fn build_mode(
     c
 }
 
+/// A selection of several folders that hold something to wear: the folders,
+/// and whether Remove from current outfit takes something off (#5943), as
+/// LLFolderBridge::performAction runs "removefromoutfit" (takeOffOutfit) on
+/// every selected folder. Firestorm's menu of several folders keeps only the
+/// entries every one of them has: each must hold wearables
+/// (buildContextMenuFolderOptions, checkFolderForContentsOfType), and none
+/// may be in the Library, the Trash or the Marketplace Listings, where it
+/// adds none. A visible difference from Firestorm: it greys the entry when
+/// one folder has nothing worn (getCanRemoveFromCOF of each bridge); it is
+/// offered here as soon as one of them has, as #5943 asks, since taking off
+/// a folder with nothing worn changes nothing. Every folder must be loaded
+/// (takeOffOutfit plans on complete folders) and allowed by its RLVa remove
+/// lock. The folders' contents come from `FolderCache`, walked once per
+/// change of the inventory, not at every frame of the open menu.
+fn several_folders(inv: &Inventory, ids: &[Uuid], st: &InventoryUi, facts: &Facts) -> Option<(Vec<Uuid>, bool)> {
+    let marketplace = crate::world::marketplace::root(inv);
+    if ids.len() < 2
+        || !ids.iter().all(|id| {
+            inv.folders.contains_key(id)
+                && !rules::library(inv, *id)
+                && !rules::in_type(inv, *id, 14)
+                && marketplace.is_none_or(|root| !rules::under(inv, *id, root) && *id != root)
+        })
+    {
+        return None;
+    }
+    let mut cache = st.context_folders.borrow_mut();
+    let outfits = cache.outfits(inv, ids);
+    // a folder not loaded yet may hold wearables: the entry shows, greyed
+    if outfits
+        .iter()
+        .any(|content| content.as_ref().is_ok_and(|targets| targets.is_empty()))
+    {
+        return None;
+    }
+    let loaded = outfits.iter().all(|content| content.is_ok());
+    let unlocked = ids.iter().all(|id| facts.rlva.folder_allows(*id, false));
+    // what takeOffOutfit can take off: neither a required body part nor the
+    // bridge (`appearance::plan`'s Remove)
+    let any_worn = outfits.iter().flatten().flatten().any(|target| {
+        facts.worn.contains(target)
+            && inv.items.get(target).is_some_and(|it| it.asset_type != 13)
+            && !crate::world::appearance::is_bridge(inv, *target)
+    });
+    Some((ids.to_vec(), loaded && unlocked && any_worn && !facts.appearance_busy))
+}
+
 fn navigation(c: &mut Catalog, inv: &Inventory, id: Uuid, single: bool) {
     c.add(
         "reload",
@@ -1123,6 +1209,40 @@ fn navigation(c: &mut Catalog, inv: &Inventory, id: Uuid, single: bool) {
         single,
         Command::OpenWindow(id),
     );
+}
+
+/// Asset types of what an avatar wears.
+const CLOTHING: i32 = 5;
+const OBJECT: i32 = 6;
+const BODY_PART: i32 = 13;
+
+/// What "Take off / Detach" takes off a worn selection of these asset
+/// types: the clothing and the objects, the body parts left out (they are
+/// only replaced), as the Worn list does (`appearance::items::remove_item`).
+/// None when something else is chosen, nothing can come off, or RLVa holds
+/// one of them.
+fn take_off_items(worn: &[(Uuid, i32)], can_remove: impl Fn(Uuid) -> bool) -> Option<Vec<Uuid>> {
+    if worn.iter().any(|(_, kind)| !matches!(*kind, CLOTHING | OBJECT | BODY_PART)) {
+        return None;
+    }
+
+    let items: Vec<Uuid> = worn.iter().filter(|(_, kind)| *kind != BODY_PART).map(|(id, _)| *id).collect();
+    if items.is_empty() || !items.iter().all(|id| can_remove(*id)) {
+        return None;
+    }
+
+    Some(items)
+}
+
+/// The entry's name: Detach for objects alone, both names for a mix (#6286).
+fn take_off_label(worn: &[(Uuid, i32)]) -> &'static str {
+    let has = |wanted: i32| worn.iter().any(|(_, kind)| *kind == wanted);
+
+    match (has(OBJECT), has(CLOTHING)) {
+        (true, true) => aurora_i18n::tr!("inventory-menu-editor-detach"),
+        (true, false) => aurora_i18n::tr!("ui-inventory-context-detach-from-yourself"),
+        _ => aurora_i18n::tr!("common-remove"),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1246,26 +1366,26 @@ fn item_attachments(
         }
     }
     if selected.iter().any(|id| facts.worn.contains(id)) || c.editing {
+        let worn: Vec<(Uuid, i32)> = selected
+            .iter()
+            .filter(|id| facts.worn.contains(id))
+            .filter_map(|id| inv.items.get(id).map(|it| (*id, it.asset_type)))
+            .collect();
+        // every entry chosen is worn, or nothing comes off
+        let whole = selected.len() == ids.len() && worn.len() == selected.len();
+        let items = whole.then(|| take_off_items(&worn, |id| facts.rlva.can_remove(id))).flatten();
+
         c.invoke(
             "detach",
             &zone,
             "circle-x-filled",
             if c.editing {
                 aurora_i18n::tr!("inventory-menu-editor-detach")
-            } else if kind == 6 {
-                aurora_i18n::tr!("ui-inventory-context-detach-from-yourself")
             } else {
-                aurora_i18n::tr!("common-remove")
+                take_off_label(&worn)
             },
-            ready
-                && !facts.appearance_busy
-                && selected.len() == ids.len()
-                && selected.iter().all(|id| {
-                    facts.worn.contains(id)
-                        && inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 5 | 6))
-                        && facts.rlva.can_remove(*id)
-                }),
-            InvAction::Appearance(Wear::RemoveItems(selected.to_vec())),
+            ready && !facts.appearance_busy && items.is_some(),
+            InvAction::Appearance(Wear::RemoveItems(items.unwrap_or_default())),
         );
     }
 }
@@ -1326,6 +1446,10 @@ pub(super) fn execute(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
+    // a command chosen from a menu is the user's choice of the selection
+    // it acts on: a copied folder still waiting is not selected over it
+    // (`PendingSelect`)
+    st.drop_copied();
     let mut submit = |plan: Result<Mutation, String>| match plan {
         Ok(m) => actions.push(InvAction::Edit(m)),
         Err(reason) => {
@@ -1411,7 +1535,11 @@ pub(super) fn execute(
                 }
             }
         }
-        Command::FolderColor(ids) => st.folder_color = Some(super::folder_colors::Picker::new(prefs, ids)),
+        Command::FolderColor(ids, subfolders) => {
+            let selected = super::folder_colors::folders(inv, &st.selection);
+            st.folder_color = Some(super::folder_colors::Picker::from_submenu(prefs, ids, subfolders, selected));
+        }
+        Command::ColorFolders(ids, color) => super::folder_colors::set(prefs, &ids, color),
         Command::Reload(id) => {
             st.message.clear();
             actions.push(InvAction::Preview(id, Some(clipboard::focus_id(st))));
@@ -1449,6 +1577,35 @@ pub(super) fn execute(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    /// #6286: clothing and objects chosen together come off together, and
+    /// a body part in the selection no longer greys the entry.
+    #[test]
+    fn a_mixed_worn_selection_takes_off_together() {
+        let [shirt, ring, skin, note] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let free = |_| true;
+
+        let mixed = [(shirt, CLOTHING), (ring, OBJECT)];
+        assert_eq!(take_off_items(&mixed, free), Some(vec![shirt, ring]));
+        assert_eq!(take_off_label(&mixed), aurora_i18n::tr!("inventory-menu-editor-detach"));
+
+        // a body part is only replaced: it stays on, the rest comes off
+        let with_skin = [(shirt, CLOTHING), (skin, BODY_PART), (ring, OBJECT)];
+        assert_eq!(take_off_items(&with_skin, free), Some(vec![shirt, ring]));
+        assert_eq!(take_off_items(&[(skin, BODY_PART)], free), None);
+
+        // anything else in the selection, or an RLVa lock, refuses it all
+        assert_eq!(take_off_items(&[(shirt, CLOTHING), (note, 7)], free), None);
+        assert_eq!(take_off_items(&mixed, |id| id != ring), None);
+        assert_eq!(take_off_items(&[], free), None);
+
+        let objects = [(ring, OBJECT)];
+        assert_eq!(
+            take_off_label(&objects),
+            aurora_i18n::tr!("ui-inventory-context-detach-from-yourself")
+        );
+        assert_eq!(take_off_label(&[(shirt, CLOTHING)]), aurora_i18n::tr!("common-remove"));
+    }
+
     pub(super) fn facts() -> Facts {
         Facts {
             agent: Uuid::nil(),
@@ -1467,6 +1624,188 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         inv
+    }
+    /// #5943: several folders selected, Remove from current outfit takes off
+    /// each of them as soon as one has something worn, greyed when none has.
+    #[test]
+    fn remove_from_outfit_takes_off_several_selected_folders() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut inv = inventory();
+        let [a, b] = [Uuid::from_u128(9_500), Uuid::from_u128(9_501)];
+        let [hat, ring] = [Uuid::from_u128(9_510), Uuid::from_u128(9_511)];
+        inv.created_folders(
+            [a, b]
+                .map(|id| InvFolder {
+                    id,
+                    parent: inv.root,
+                    name: "Worn bits".into(),
+                    type_default: -1,
+                    ..Default::default()
+                })
+                .into(),
+        );
+        inv.add_items(
+            [(hat, a), (ring, b)]
+                .map(|(id, parent)| InvItem {
+                    id,
+                    parent,
+                    name: "Object".into(),
+                    inv_type: 6,
+                    asset_type: 6,
+                    ..Default::default()
+                })
+                .into(),
+        );
+        let shape = Uuid::from_u128(9_512);
+        inv.add_items(vec![InvItem {
+            id: shape,
+            parent: a,
+            name: "Shape".into(),
+            inv_type: 18,
+            asset_type: 13,
+            ..Default::default()
+        }]);
+        let st = InventoryUi {
+            selection: [a, b].into(),
+            ..Default::default()
+        };
+        let prefs = InventoryPreferences::default();
+        let remove = |facts: &Facts| {
+            let c = build(&inv, a, &st, &prefs, facts);
+            let entry = c.entries.iter().find(|e| e.id == "remove-outfit").expect("offered for two folders");
+            let Kind::Action(index) = entry.kind else { panic!() };
+            let folders = match &c.commands[index] {
+                Some(Command::Invoke(InvAction::Appearance(Wear::RemoveOutfits(folders)))) => folders.clone(),
+                _ => panic!("takes off every selected folder"),
+            };
+            (entry.enabled, folders)
+        };
+        let mut facts = facts();
+        assert_eq!(remove(&facts), (false, vec![a, b]), "nothing worn");
+        // a worn shape is never taken off: still nothing to remove
+        facts.worn.insert(shape);
+        assert_eq!(remove(&facts), (false, vec![a, b]), "only a body part worn");
+        facts.worn.insert(ring);
+        assert_eq!(remove(&facts), (true, vec![a, b]), "one folder has something worn");
+        facts.appearance_busy = true;
+        assert!(!remove(&facts).0, "an outfit change is running");
+        // a folder with nothing to wear in the selection: not the entry of
+        // several folders, as Firestorm keeps only what every folder has
+        // (the clicked folder's own stays greyed, as before)
+        let empty = Uuid::from_u128(9_502);
+        inv.created_folders(vec![InvFolder {
+            id: empty,
+            parent: inv.root,
+            name: "Notes".into(),
+            type_default: -1,
+            ..Default::default()
+        }]);
+        inv.generation += 1;
+        let st = InventoryUi {
+            selection: [a, empty].into(),
+            ..Default::default()
+        };
+        facts.appearance_busy = false;
+        let c = build(&inv, a, &st, &prefs, &facts);
+        let several = c
+            .commands
+            .iter()
+            .any(|command| matches!(command, Some(Command::Invoke(InvAction::Appearance(Wear::RemoveOutfits(_))))));
+        assert!(!several, "a folder holds nothing to wear");
+        assert!(c.entries.iter().filter(|e| e.id == "remove-outfit").all(|e| !e.enabled));
+    }
+    /// The menu of a folder of thousands made its list of what can be worn
+    /// again at every frame it was open. It is kept between frames, and made
+    /// again as soon as something in the inventory changes; what is worn and
+    /// an outfit change under way are asked at every frame.
+    #[test]
+    fn a_folders_wearables_are_kept_between_frames_and_follow_the_inventory() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut inv = inventory();
+        let [folder, inner, other] = [9_520, 9_521, 9_522].map(Uuid::from_u128);
+        let [hat, ring] = [9_530, 9_531].map(Uuid::from_u128);
+        let named = |id, parent| InvFolder {
+            id,
+            parent,
+            name: "Closet".into(),
+            type_default: -1,
+            ..Default::default()
+        };
+        let object = |id, parent| InvItem {
+            id,
+            parent,
+            name: "Object".into(),
+            inv_type: 6,
+            asset_type: 6,
+            ..Default::default()
+        };
+        inv.created_folders(vec![named(folder, inv.root), named(inner, folder), named(other, inv.root)]);
+        let st = InventoryUi::default();
+        let prefs = InventoryPreferences::default();
+        // whether each entry shows, and is enabled; the folder still to load
+        let menu = |inv: &Inventory, id: Uuid, facts: &Facts| {
+            let c = build(inv, id, &st, &prefs, facts);
+            let entry = |key: &str| c.entries.iter().find(|e| e.id == key).map(|e| e.enabled);
+            (entry("append-outfit"), entry("remove-outfit"), c.prepare_outfit)
+        };
+        let mut facts = facts();
+        assert_eq!(menu(&inv, folder, &facts), (None, None, None), "nothing to wear");
+
+        // an object arrives in a subfolder while the menu is open
+        inv.add_items(vec![object(hat, inner)]);
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None));
+
+        // worn, taken off, and an outfit change: the inventory stays the same
+        let generation = inv.generation;
+        facts.worn.insert(hat);
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(true), None), "put on");
+        facts.appearance_busy = true;
+        assert_eq!(menu(&inv, folder, &facts), (Some(false), Some(false), None), "outfit changing");
+        facts.appearance_busy = false;
+        facts.worn.clear();
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None), "taken off");
+        assert_eq!(inv.generation, generation);
+
+        // another folder's menu holds its own
+        assert_eq!(menu(&inv, other, &facts), (None, None, None));
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None));
+
+        // moved out, and moved in
+        inv.add_items(vec![object(hat, other)]);
+        assert_eq!(menu(&inv, folder, &facts), (None, None, None), "moved away");
+        assert_eq!(menu(&inv, other, &facts), (Some(true), Some(false), None), "moved there");
+
+        // a subfolder to be read again: greyed until it has loaded
+        inv.add_items(vec![object(ring, inner)]);
+        assert_eq!(menu(&inv, folder, &facts).0, Some(true));
+        inv.mark_unread([inner]);
+        assert_eq!(
+            menu(&inv, folder, &facts),
+            (Some(false), Some(false), Some(folder)),
+            "still loading"
+        );
+        inv.apply(vec![aurora_net::inventory::FolderContents {
+            folder_id: inner,
+            owner_id: inv.owner,
+            version: 2,
+            folders: Vec::new(),
+            items: vec![object(ring, inner)],
+        }]);
+        assert_eq!(menu(&inv, folder, &facts), (Some(true), Some(false), None), "loaded");
+
+        // deleted
+        inv.remove(&[ring]);
+        assert_eq!(menu(&inv, folder, &facts), (None, None, None), "deleted");
+
+        // between two frames without a change, the folder is not walked
+        // again: a record written behind the inventory's back goes unseen
+        // until the inventory says that it changed
+        inv.add_items(vec![object(ring, inner)]);
+        assert_eq!(menu(&inv, folder, &facts).0, Some(true));
+        inv.items.get_mut(&ring).expect("ring").asset_type = 7;
+        assert_eq!(menu(&inv, folder, &facts).0, Some(true), "kept");
+        inv.generation += 1;
+        assert_eq!(menu(&inv, folder, &facts).0, None, "made again");
     }
     #[test]
     fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {

@@ -2,8 +2,12 @@
 // single-sample depth prepass: a WGSL port of Bend Studio's screen space
 // shadows (bend_sss_gpu.h, as shipped in Days Gone), run in the dispatches
 // that contact_shadows.rs lays out. The result is the shadow in `.r` (0 lit,
-// 1 in contact shadow) that the shading
-// combines with the sun's shadow map (`contact_shadow` in common.wgsl).
+// 1 in contact shadow), how far on its caster is in `.g` (1 at the end of
+// the march, for the filter), and in `.b` and `.a` how much the pixel may be
+// in the shade of a caster the ray passed further behind (`caster_guess`).
+// A surface turned from the light takes none (`TURNED`). The filter
+// (contact_shadows_filter.wgsl) softens it, and the shading combines it with
+// the sun's shadow map (`contact_light` in common.wgsl).
 // Every pixel of the screen is written each frame without emptying the
 // target first: a wavefront writes its sky pixels lit, and `clear_light`
 // the one pixel no wavefront writes, under the light's point.
@@ -36,8 +40,11 @@
 // going through the light's point when it is very far off screen
 // (`FAR_LIGHT`), the early-out of a whole wavefront through
 // workgroup memory (no wave intrinsics in WGSL), the shadow stored rather
-// than the light, no debug outputs, occluders taken as deep as the ray went
-// under them (up to `tuning.w`) rather than a shell (`depth_delta`), more
+// than the light, no debug outputs, casters guessed as deep as they are wide
+// along the ray (up to `tuning.w`) beyond the shell (`caster_guess`), a
+// march stretched for a pixel near the camera (`stretch_of`), a
+// longer fade of the last samples by where the ray went behind the caster
+// (`length_fade`), more
 // samples in a photo larger than the viewfinder (the four constants below
 // replaced in a pipeline of its own, `shader_source` in contact_shadows.rs:
 // the shadow keeps its length in the image), no shadow on a surface turned
@@ -53,16 +60,20 @@ struct Params {
     // xy: this dispatch's first wave, relative to the light (WaveOffset);
     // z: what the diagnosis `AURORA_RT_AB` takes out, 1 for the surfaces
     // turned from the light shadowed as they were (`turned`), 2 for the
-    // faces of a pixel's own rounding casting on it as they did (`beside`)
+    // faces of a pixel's own rounding casting on it as they did (`beside`),
+    // 4 for a caster told lit from the march's own samples (`march`)
     wave_offset: vec4<i32>,
     // x surface thickness, y bilinear threshold, z shadow contrast, w the
-    // occluders' depth in units of surface thickness per unit of reversed
-    // depth (0: Bend's shell of one unit)
+    // most a caster is deep, in units of surface thickness per unit of
+    // reversed depth (0: Bend's shell of one unit)
     tuning: vec4<f32>,
     // The lens: xy what a pixel is of the view's width and height a metre
     // away (2 over the image's size times the projection's scale), zw the
     // pixel the camera looks along (`plane_normal`)
     lens: vec4<f32>,
+    // x how deep a caster is taken to be for each pixel of its width along
+    // the ray, in units of surface thickness (`sample_shadow`)
+    caster: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -77,10 +88,16 @@ const WAVE_SIZE: i32 = 64;
 const SAMPLE_COUNT: i32 = 60;
 // The first samples: one of them alone can shadow the pixel.
 const HARD_SHADOW_SAMPLES: i32 = 4;
-// The last samples fade out, softening the end of the shadow.
-const FADE_OUT_SAMPLES: i32 = 8;
+// The last samples fade out, softening the end of the shadow (`length_fade`;
+// Bend's are 8).
+const FADE_OUT_SAMPLES: i32 = 12;
 // Depth reads per thread: SAMPLE_COUNT / WAVE_SIZE + 2.
 const READ_COUNT: i32 = 2;
+// How many times its samples the march is long at most, in pixels, for a
+// pixel near the camera (`stretch_of`), and the depth reads per thread that
+// takes: STRETCH_MOST * SAMPLE_COUNT / WAVE_SIZE + 2.
+const STRETCH_MOST: i32 = 5;
+const READ_MOST: i32 = 6;
 // A light's point further off screen than this many pixels (2^20) has its
 // wavefronts placed without Bend's lerp through that point; a nearer one
 // keeps Bend's arithmetic as it is. With the sun overhead and a level view
@@ -92,10 +109,34 @@ const FAR_LIGHT: f32 = 1048576.0;
 const FAR_DEPTH: f32 = 0.0;
 const NEAR_DEPTH: f32 = 1.0;
 
-var<workgroup> depth_data: array<f32, READ_COUNT * WAVE_SIZE>;
+// What the mask holds on a surface turned from the light: no shadow nor
+// guess, whose caster would be at the march's end. Must match the filter's
+// `is_turned`.
+const TURNED: vec4<f32> = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+
+var<workgroup> depth_data: array<f32, READ_MOST * WAVE_SIZE>;
+// Bit 0: a pixel of the wavefront is not sky. Bit 1: one of them is near and
+// marches in longer steps (`stretch_of`).
 // Several live invocations set this concurrently. Atomic writes avoid a
 // workgroup data race before the uniform load's barrier (zero at the start).
 var<workgroup> any_live: atomic<u32>;
+
+// The depths of the ray's sample at `pixel_xy`: that of its pixel (x), and
+// the one it casts from (y), the further of two reads, blended on the minor
+// axis of the ray unless they straddle an edge; the major axis stays on
+// pixel centres.
+fn read_depth(pixel_xy: vec2<f32>, x_axis_major: bool, z_sign: f32) -> vec2<f32> {
+    let read_xy = vec2<i32>(floor(pixel_xy));
+    let minor_axis = select(pixel_xy.x, pixel_xy.y, x_axis_major);
+    let bilinear = fract(minor_axis) - 0.5;
+    let bias = select(-1, 1, bilinear > 0.0);
+    let offset_xy = select(vec2<i32>(bias, 0), vec2<i32>(0, bias), x_axis_major);
+    let d0 = load_depth(read_xy);
+    let d1 = load_depth(read_xy + offset_xy);
+    // thresholds are fractions of what is left to the far plane
+    let use_point_filter = abs(d0 - d1) > abs(FAR_DEPTH - d0) * params.tuning.y;
+    return vec2<f32>(d0, select(d0 + abs(d0 - d1) * z_sign, d0, use_point_filter));
+}
 
 // A pixel lit, when it is on the target.
 fn store_lit(p: vec2<i32>) {
@@ -119,40 +160,184 @@ struct ShadowWindow {
     start: f32,
     scale: f32,
     z_sign: f32,
-    // the pixel's distance to the light point, and -1 or 1 per sample
-    // along the ray (sample_distance[0], direction)
-    distance: f32,
-    direction: f32,
-    // the deepest an occluder is taken to be, in units (1: Bend's shell)
+    // how deep a caster is taken to be, in units: `width` for each pixel of
+    // its width along the ray, from 1 (Bend's shell) to `depth`
+    width: f32,
     depth: f32,
+    // `depth` along the march, in pixels: how far on a caster as far from
+    // the pixel as that is
+    far: f32,
+    // how much longer the march is than its samples (`stretch_of`), and how
+    // much wider each gap between two of them is than the last (`Step`)
+    stretch: f32,
+    wider: f32,
 };
 
-// How far the sample `k` pixels along the ray is from shadowing the pixel:
-// 0.75 or less is full shadow (with the contrast of 4), 1 or more lit.
-// Bend takes |v - 1|, v being how far the sample's surface lies in front of
-// the ray, in units: only a shell from 0.25 to 1.75 units in front shadows.
-// A ray that goes under a hoof or a shoe and through its body, behind the
-// visible faces, was then stopped only where it grazed their edges: the
-// ground took the outline of the caster instead of its shadow (issue 988).
-// The window now reaches back to the pixel's own depth when the ray recedes
-// from the camera (a sun ahead), up to `depth`: a surface between the pixel
-// and the ray is a body the ray went under. One nearer than the pixel keeps
-// the shell, or each caster would darken the ground just behind it with a
-// copy of its silhouette.
-fn depth_delta(w: ShadowWindow, sample_depth: f32, k: i32) -> f32 {
-    let v = (sample_depth * w.scale - w.start) * -w.z_sign;
-    // the pixel's depth seen from the sample, in front of the ray by
-    // start × (distance / distance_k - 1)
-    let distance_k = max(w.distance + f32(k) * w.direction, 1.0);
-    let receding = w.start * f32(k) * w.direction * w.z_sign / distance_k;
-    return max(1.0 - v, v - clamp(receding, 1.0, w.depth));
+// How far the march goes at least, as a share of the greatest depth of a
+// caster: 15 cm.
+const REACH_LEAST: f32 = 1.25;
+
+// How many times longer than its samples, in pixels, the march is for a pixel
+// where the greatest depth of a caster is `far` pixels long: 1, more for a
+// pixel near the camera.
+//
+// The march was as long in pixels at any distance: 9 cm at 1.2 m, and 3 cm at
+// the 40 cm from which residents look at their own feet. The march then ended
+// inside the toe or the claw it had met. It found it as deep as the part it
+// had crossed, and the shadow came out in pieces, a dark spot for each claw
+// away from it (grid report of 2026-12-27). It goes on past the few
+// centimetres of a contact for what stands behind: under a low sun the shade
+// between two toes is the foot's.
+fn stretch_of(far: f32) -> f32 {
+    return clamp(REACH_LEAST * far / f32(SAMPLE_COUNT), 1.0, f32(STRETCH_MOST));
 }
 
-// `depth_delta` of sample `i` (0 the first), with the fade of the last
-// samples: under 1, the sample shadows the pixel.
-fn faded_delta(w: ShadowWindow, sample_depth: f32, i: i32) -> f32 {
-    let fade = f32(max(i + 1 - (SAMPLE_COUNT - FADE_OUT_SAMPLES), 0)) / f32(FADE_OUT_SAMPLES + 1) * 0.75;
-    return depth_delta(w, sample_depth, i + 1) + fade;
+// Where the march is: its sample is `at` pixels on from the first one, the
+// next one `gap` further. The gap grows from sample to sample where the march
+// is stretched: the first ones, which draw the contact, stay a pixel or so
+// apart, and the last one is where `stretch_of` says. Kept from one to the
+// next: worked out for each, it was a tenth of the pass.
+struct Step {
+    at: f32,
+    gap: f32,
+};
+
+const FIRST_STEP: Step = Step(0.0, 1.0);
+
+fn next_step(w: ShadowWindow, s: Step) -> Step {
+    return Step(s.at + s.gap, s.gap + w.wider);
+}
+
+// How far the surface of a sample lies in front of the ray, in units: under
+// 0 the ray passes in front of it.
+fn before_ray(w: ShadowWindow, sample_depth: f32) -> f32 {
+    return (sample_depth * w.scale - w.start) * -w.z_sign;
+}
+
+// A caster on the march's way: the samples in a row whose surface hides the
+// ray from the camera.
+struct Caster {
+    // how many so far: its width along the ray, in pixels
+    run: f32,
+    // where the ray went behind it, in pixels (0 the first sample)
+    entry: i32,
+    // how far behind its visible face the ray went, and how close to it once
+    // surely behind (a quarter of a unit, the shadow contrast), in units
+    most: f32,
+    least: f32,
+};
+
+// No caster on the way.
+const NO_ENTRY: i32 = 1 << 20;
+const NO_CASTER: Caster = Caster(0.0, 0, 0.0, 1e10);
+
+// The caster `c` with the sample at `s`, whose surface lies `v` units in front
+// of the ray (over 0).
+fn with_sample(c: Caster, v: f32, s: Step) -> Caster {
+    return Caster(
+        c.run + s.gap,
+        select(i32(s.at), c.entry, c.run > 0.0),
+        max(c.most, v),
+        min(c.least, max(v, 1.0 / params.tuning.z)),
+    );
+}
+
+// How surely the ray went behind the caster, by how far and for how long:
+// one of the first samples alone tells it, four in a row further on (Bend's
+// four groups of samples, averaged).
+fn caster_sure(c: Caster) -> f32 {
+    let long = select(saturate(c.run * 0.25), 1.0, c.entry < HARD_SHADOW_SAMPLES);
+    return saturate(c.most * params.tuning.z) * long;
+}
+
+// The shadow (0 to 1) a caster `depth` units deep lays on the pixel, by what
+// the march has crossed of it. As the ray crosses a caster its shadow only
+// grows: it is worked out once, where the ray comes out (or the march
+// ends). Worked out at each sample it was most of the time of the pass.
+//
+// The far end of the depth is a slope and not a step: from full shadow at
+// half the depth to none at its end. A step there is an outline of the
+// caster drawn on the ground. At a depth of 1 the slope is Bend's.
+fn caster_shadow(w: ShadowWindow, c: Caster, depth: f32) -> f32 {
+    let inside = (depth + 1.0 - c.least) / (1.0 / params.tuning.z + 0.5 * (depth - 1.0));
+    return caster_sure(c) * saturate(inside) * length_fade(f32(c.entry) / w.stretch);
+}
+
+// How deep the march takes a caster to be, in units: as deep as it is wide
+// along the ray.
+//
+// Bend takes a shell from 0.25 to 1.75 units behind the visible face (half a
+// percent of the distance to a unit: 8 mm at 1.5 m). What is seen of a
+// caster is its near side alone, and a ray that goes under a toe, a hoof or
+// a shoe is further behind that side than the shell as soon as it enters:
+// the ground took a band in the shape of the toes' outline, with a lit gap
+// between the toes and the band (issue 988, and the grid report of
+// 2026-12-27). One depth a pixel does not say how deep a thing is, but the
+// march sees how wide: a foot is about as deep as it is wide, a post or a
+// strap is not (the rule of the thick casters of pull request 3336, by
+// anne-skydancer). The closest the ray came is held against the width crossed
+// since: the ray that enters deep is told once the march has seen the caster
+// whole.
+fn caster_depth(w: ShadowWindow, c: Caster) -> f32 {
+    return clamp(c.run * w.width, 1.0, w.depth);
+}
+
+// How much of a contact the caster is (0 to 1), by how far on it is, from
+// `near` to `away` times the greatest depth of a caster (12 cm). What the
+// shadow map misses is the last few centimetres before a contact, which its
+// texels and its margins take away. A shadow from further off it has, soft,
+// and the march reaches a part of it only: darkened, that part stood out, an
+// oval on a hip cut out of the wide faint shadow of the arm beside it (the
+// same report, and the demo's avatar).
+fn contact(w: ShadowWindow, c: Caster, near: f32, away: f32) -> f32 {
+    return 1.0 - smoothstep(near, away, f32(c.entry + 1) / w.far);
+}
+
+// The shadow (0 to 1) the march is sure of, whatever the map says: the ray
+// went into the caster's shell, near the pixel (3 to 6 cm), or into its body,
+// nearer still (1.2 to 3 cm). Further off, a ray that misses a caster by less
+// than the shell, behind its edge, is told by the map alone.
+//
+// A shell is thinner the nearer the camera: 8 mm at 1.5 m, 2 mm at 40 cm,
+// where the ground between a claw or a tip of fur and its shadow stayed lit;
+// it is SHELL_LEAST deep at least. And a map that is lit right under a small
+// toe, which its texels miss, left holes in the shadow there: so near, a
+// caster is taken for as deep as it is wide without asking the map. A little
+// less than for the guess (SURE_DEPTH): nothing takes back what is too much.
+fn caster_contact(w: ShadowWindow, c: Caster) -> f32 {
+    let least = max(1.0, SHELL_LEAST * w.depth);
+    let shell = caster_shadow(w, c, least) * contact(w, c, 0.25, 0.5);
+    let body = caster_shadow(w, c, max(SURE_DEPTH * caster_depth(w, c), least)) * contact(w, c, 0.1, 0.25);
+    return max(shell, body);
+}
+
+// The least the shell is deep, as a share of the greatest depth of a caster:
+// 1.8 cm, full over half of it.
+const SHELL_LEAST: f32 = 0.15;
+// How much of its guessed depth a caster near the pixel surely has: about its
+// width (1.2 times: contact_shadows.rs `DEPTH_FOR_WIDTH`).
+const SURE_DEPTH: f32 = 0.75;
+
+// How much the pixel may be in the shade of a caster the march is not sure
+// of (0 to 1): x if the ray went through it, were it as deep as it is wide,
+// y if it went by further behind. The shadow map settles both (common.wgsl
+// `contact_light`): its texels are coarse, but it knows the ground under a
+// paw from the ground behind a thin panel. From twice `depth` on it is
+// another place, and the further along the march (and past 4 to 8 cm), the
+// less they say: no corner where the march ends.
+fn caster_guess(w: ShadowWindow, c: Caster) -> vec2<f32> {
+    let along = f32(c.entry + 1) / (f32(SAMPLE_COUNT) * w.stretch);
+    let beyond = caster_sure(c) * saturate(c.run * 0.25) * saturate(2.0 - c.least / w.depth) * (1.0 - along * along * along * along);
+    return vec2<f32>(caster_shadow(w, c, caster_depth(w, c)), beyond) * contact(w, c, 0.35, 0.7);
+}
+
+// What is left of the shadow of a caster met at sample `i`: all until the
+// last FADE_OUT_SAMPLES, then less and less, so that a shadow longer than the
+// march melts into the shadow map's, which carries it on, instead of ending
+// on a line.
+fn length_fade(i: f32) -> f32 {
+    let t = max(i + 1.0 - f32(SAMPLE_COUNT - FADE_OUT_SAMPLES), 0.0) / f32(FADE_OUT_SAMPLES + 1);
+    return 1.0 - t * t * (3.0 - 2.0 * t);
 }
 
 // How far off the pixel's plane a side's two neighbours may lie and still
@@ -178,15 +363,18 @@ fn own_slope(depth: f32, b1: f32, b2: f32, a1: f32, a2: f32) -> vec2<f32> {
     return vec2<f32>(slope, select(0.0, 1.0, own));
 }
 
-// Which side of the light the surface under a sample of the march is on:
-// 1 facing it, 2 turned from it, 0 unknown. `depth` is the sample's depth,
-// `d1` and `d2` those of the next two samples towards the light, `to_light`
-// how many samples on the light's point is (negative: behind the march).
-// `turned_from_light` without a read: the march's samples lie on a line to
-// the light's point, and the slope of the depth along that line is all
-// that test takes of a plane. Unknown where the three do not lie on one
-// plane (`OWN_PLANE`): an edge or a crease ahead, where the plane read
-// around the pixel decides (`own_plane`).
+// Which side of the light the surface under a sample of the march is on,
+// told from the march's own samples, as it was until 2026-12-13: 1 facing
+// it, 2 turned from it, 0 unknown. `depth` is the sample's depth, `d1` and
+// `d2` those of the next two samples towards the light, `to_light` how many
+// samples on the light's point is (negative: behind the march). Wrong
+// where the surface slopes across the march: the samples sit on pixel
+// centres, up to half a pixel off the march's line, so their slope is the
+// surface's along the image's major axis alone, and what is left of the
+// plane's depth at the light's point is the small difference of two large
+// terms. A facet of a far dome's wall, turned from the light, came out
+// lit, and cast a hatched band on the next one (`on_rounding`). Kept for
+// `AURORA_RT_AB`'s `march` alone, which takes the fix out.
 const SIDE_LIT: i32 = 1;
 const SIDE_TURNED: i32 = 2;
 
@@ -348,38 +536,33 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let z_sign = select(1.0, -1.0, NEAR_DEPTH > FAR_DEPTH);
     var sampling_depth: array<f32, READ_COUNT>;
     var shadowing_depth: array<f32, READ_COUNT>;
-    var depth_thickness_scale: array<f32, READ_COUNT>;
     var sample_distance: array<f32, READ_COUNT>;
     let write_xy = vec2<i32>(floor(pixel_xy));
     for (var i = 0; i < READ_COUNT; i++) {
-        // two reads per sample, blended on the minor axis of the ray unless
-        // they straddle an edge; the major axis stays on pixel centres
-        let read_xy = vec2<i32>(floor(pixel_xy));
-        let minor_axis = select(pixel_xy.x, pixel_xy.y, x_axis_major);
-        let bilinear = fract(minor_axis) - 0.5;
-        let bias = select(-1, 1, bilinear > 0.0);
-        let offset_xy = select(vec2<i32>(bias, 0), vec2<i32>(0, bias), x_axis_major);
-        let d0 = load_depth(read_xy);
-        let d1 = load_depth(read_xy + offset_xy);
-        // thresholds are fractions of what is left to the far plane
-        depth_thickness_scale[i] = abs(FAR_DEPTH - d0);
-        let use_point_filter = abs(d0 - d1) > depth_thickness_scale[i] * params.tuning.y;
+        let read = read_depth(pixel_xy, x_axis_major, z_sign);
         // the pixel starts at its own depth and casts from the further of
         // its two reads (BilinearSamplingOffsetMode off)
-        sampling_depth[i] = d0;
-        let shadow_depth = d0 + abs(d0 - d1) * z_sign;
-        shadowing_depth[i] = select(shadow_depth, d0, use_point_filter);
+        sampling_depth[i] = read.x;
+        shadowing_depth[i] = read.y;
         sample_distance[i] = pixel_distance + f32(WAVE_SIZE * i) * direction;
         pixel_xy += xy_delta * direction;
     }
+    let depth_thickness_scale = abs(FAR_DEPTH - sampling_depth[0]);
+    // the greatest depth of a caster along the image, in pixels (a surface
+    // thickness is as many pixels at any distance), and how much longer than
+    // its samples the march is (no guess: no limit and Bend's march)
+    let guessed = params.tuning.w > 0.0;
+    let far = select(1e10, params.tuning.w * sampling_depth[0] * params.tuning.x / params.lens.y, guessed);
+    let stretch = select(1.0, stretch_of(far), guessed);
 
     // ---- early out of a wavefront with nothing but sky (DepthBounds 0, 1),
     // its pixels lit
     let skip_pixel = sampling_depth[0] >= NEAR_DEPTH || sampling_depth[0] <= FAR_DEPTH;
     if (!skip_pixel) {
-        atomicOr(&any_live, 1u);
+        atomicOr(&any_live, select(1u, 3u, stretch > 1.0));
     }
-    if (workgroupUniformLoad(&any_live) == 0u) {
+    let live = workgroupUniformLoad(&any_live);
+    if (live == 0u) {
         store_lit(write_xy);
         return;
     }
@@ -393,6 +576,15 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         }
         depth_data[i * WAVE_SIZE + i32(tid)] = stored_depth;
     }
+    if ((live & 2u) != 0u) {
+        // a pixel of the wavefront looks further on than these
+        for (var i = READ_COUNT; i < READ_MOST; i++) {
+            let at = pixel_distance + f32(WAVE_SIZE * i) * direction;
+            let stored_depth = (read_depth(pixel_xy, x_axis_major, z_sign).y - params.light.z) / at;
+            depth_data[i * WAVE_SIZE + i32(tid)] = select(1e10, stored_depth, at > 0.0);
+            pixel_xy += xy_delta * direction;
+        }
+    }
     workgroupBarrier();
     if (skip_pixel) {
         store_lit(write_xy);
@@ -401,93 +593,95 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 
     let start_depth = (sampling_depth[0] - params.light.z) / sample_distance[0];
     let sample_index = i32(tid) + 1;
-    var shadow_value = vec4<f32>(1.0);
-    var hard_shadow = 1.0;
     // the shadowing window, in units of SurfaceThickness of the depth left
     // to the far plane (at least one pixel near the light point)
-    let depth_scale = min(sample_distance[0] + direction, 1.0 / params.tuning.x) * sample_distance[0] / depth_thickness_scale[0];
+    let depth_scale = min(sample_distance[0] + direction, 1.0 / params.tuning.x) * sample_distance[0] / depth_thickness_scale;
     let window = ShadowWindow(
         start_depth * depth_scale,
         depth_scale,
         z_sign,
-        sample_distance[0],
-        direction,
+        params.caster.x,
         max(1.0, params.tuning.w * sampling_depth[0]),
+        far,
+        stretch,
+        2.0 * (stretch - 1.0) / f32(SAMPLE_COUNT),
     );
-    // sample i lies i + 1 pixels along the ray
-    for (var i = 0; i < HARD_SHADOW_SAMPLES; i++) {
-        hard_shadow = min(hard_shadow, depth_delta(window, depth_data[sample_index + i], i + 1));
+    // the darkest of the casters on the way, and the first that shadows the
+    // pixel at all: its ray went behind it entry + 1 pixels on towards the
+    // light (every thread walks the whole ray: one that stopped early would
+    // hold up its neighbours)
+    var result = 0.0;
+    var guess = vec2<f32>(0.0);
+    var turned = false;
+    var entry = NO_ENTRY;
+    var caster = NO_CASTER;
+    var s = FIRST_STEP;
+    for (var i = 0; i < SAMPLE_COUNT; i++) {
+        let v = before_ray(window, depth_data[sample_index + i32(s.at)]);
+        if (v > 0.0) {
+            caster = with_sample(caster, v, s);
+        }
+        s = next_step(window, s);
+        if (caster.run > 0.0 && (v <= 0.0 || i == SAMPLE_COUNT - 1)) {
+            let g = caster_guess(window, caster);
+            result = max(result, caster_contact(window, caster));
+            guess = max(guess, g);
+            entry = select(entry, min(entry, caster.entry), max(g.x, g.y) > 0.0);
+            caster = NO_CASTER;
+        }
     }
-    // the bulk, in four groups averaged at the end
-    for (var i = HARD_SHADOW_SAMPLES; i < SAMPLE_COUNT - FADE_OUT_SAMPLES; i++) {
-        shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta(window, depth_data[sample_index + i], i + 1));
-    }
-    for (var i = SAMPLE_COUNT - FADE_OUT_SAMPLES; i < SAMPLE_COUNT; i++) {
-        let fade_out = f32(i + 1 - (SAMPLE_COUNT - FADE_OUT_SAMPLES)) / f32(FADE_OUT_SAMPLES + 1) * 0.75;
-        shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta(window, depth_data[sample_index + i], i + 1) + fade_out);
-    }
-    // a sample on the reference depth is full shadow; the contrast widens it
-    let contrast = params.tuning.z;
-    shadow_value = saturate(shadow_value * contrast + (1.0 - contrast));
-    hard_shadow = saturate(hard_shadow * contrast + (1.0 - contrast));
-    var result = min(hard_shadow, dot(shadow_value, vec4<f32>(0.25)));
-    if (result < 1.0 && (params.wave_offset.z & 1) == 0) {
+    if (entry < NO_ENTRY && (params.wave_offset.z & 1) == 0) {
         let plane = own_plane(write_xy, sampling_depth[0]);
         if (plane.z > 0.5) {
             if (turned_from_light(write_xy, sampling_depth[0], plane)) {
-                result = 1.0;
+                result = 0.0;
+                guess = vec2<f32>(0.0);
+                turned = true;
             } else if ((params.wave_offset.z & 2) == 0) {
                 let n = normalize(plane_normal(write_xy, sampling_depth[0], plane));
                 if (abs(dot(n, light_way())) <= ROUNDING_SIN) {
-                    // the first sample that shadows it, i + 1 pixels on
-                    // towards the light: where its ray first goes behind
-                    // a surface (every thread walks the whole ray: one
-                    // that stopped early would hold up its neighbours)
-                    var first = SAMPLE_COUNT;
-                    for (var i = SAMPLE_COUNT - 1; i >= 0; i--) {
-                        if (faded_delta(window, depth_data[sample_index + i], i) < 1.0) {
-                            first = i;
-                        }
+                    // a face the light reaches casts whatever its place:
+                    // told by the plane read round the sample
+                    // (`on_rounding`), not from the march's own samples
+                    // (`march_side`, the diagnosis's `march`)
+                    var side = 0;
+                    if ((params.wave_offset.z & 4) != 0) {
+                        let ahead = sample_distance[0] + f32(entry + 1) * direction;
+                        side = march_side(
+                            depth_data[sample_index + entry] * ahead + params.light.z,
+                            depth_data[sample_index + entry + 1] * (ahead + direction) + params.light.z,
+                            depth_data[sample_index + entry + 2] * (ahead + 2.0 * direction) + params.light.z,
+                            ahead * direction,
+                        );
                     }
-                    // a face the light reaches casts whatever its place
-                    // (`on_rounding`): most do, told without a read
-                    let ahead = window.distance + f32(first + 1) * direction;
-                    let caster = march_side(
-                        depth_data[sample_index + first] * ahead + params.light.z,
-                        depth_data[sample_index + first + 1] * (ahead + direction) + params.light.z,
-                        depth_data[sample_index + first + 2] * (ahead + 2.0 * direction) + params.light.z,
-                        ahead * direction,
-                    );
                     let step = xy_delta * (direction / f32(WAVE_SIZE));
-                    if (first < SAMPLE_COUNT && caster != SIDE_LIT && on_rounding(first_xy + step * f32(first + 1), n)) {
+                    if (side != SIDE_LIT && on_rounding(first_xy + step * f32(entry + 1), n)) {
                         // the march again, without the faces of the pixel's
-                        // own rounding. Samples that shadow one after the
-                        // other are one face, or faces that follow each
+                        // own rounding. Samples that hide the ray one after
+                        // the other are one face, or faces that follow each
                         // other round: the first is read for them all
-                        hard_shadow = 1.0;
-                        shadow_value = vec4<f32>(1.0);
-                        var run = false;
-                        var own = false;
-                        for (var i = first; i < SAMPLE_COUNT; i++) {
-                            var delta = faded_delta(window, depth_data[sample_index + i], i);
-                            if (delta < 1.0) {
-                                if (!run) {
-                                    own = i == first || on_rounding(first_xy + step * f32(i + 1), n);
-                                    run = true;
-                                }
-                                delta = select(delta, 1.0, own);
-                            } else {
-                                run = false;
+                        let skipped = entry;
+                        result = 0.0;
+                        guess = vec2<f32>(0.0);
+                        entry = NO_ENTRY;
+                        s = FIRST_STEP;
+                        for (var i = 0; i < SAMPLE_COUNT; i++) {
+                            let v = before_ray(window, depth_data[sample_index + i32(s.at)]);
+                            if (v > 0.0) {
+                                caster = with_sample(caster, v, s);
                             }
-                            if (i < HARD_SHADOW_SAMPLES) {
-                                hard_shadow = min(hard_shadow, delta);
-                            } else {
-                                shadow_value[i & 3] = min(shadow_value[i & 3], delta);
+                            s = next_step(window, s);
+                            if (caster.run > 0.0 && (v <= 0.0 || i == SAMPLE_COUNT - 1)) {
+                                let g = caster_guess(window, caster);
+                                let own = caster.entry == skipped || (max(g.x, g.y) > 0.0 && on_rounding(first_xy + step * f32(caster.entry + 1), n));
+                                if (!own) {
+                                    result = max(result, caster_contact(window, caster));
+                                    guess = max(guess, g);
+                                    entry = select(entry, min(entry, caster.entry), max(g.x, g.y) > 0.0);
+                                }
+                                caster = NO_CASTER;
                             }
                         }
-                        shadow_value = saturate(shadow_value * contrast + (1.0 - contrast));
-                        hard_shadow = saturate(hard_shadow * contrast + (1.0 - contrast));
-                        result = min(hard_shadow, dot(shadow_value, vec4<f32>(0.25)));
                     }
                 }
             }
@@ -495,7 +689,10 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     }
     let size = vec2<i32>(textureDimensions(out_tex));
     if (all(write_xy >= vec2<i32>(0)) && all(write_xy < size)) {
-        textureStore(out_tex, write_xy, vec4<f32>(1.0 - result, 0.0, 0.0, 0.0));
+        // how far on the caster is, for the filter's softness (in pixels,
+        // whose edges are at their widest well before its end)
+        let gap = select(0.0, min(f32(entry + 1) / f32(SAMPLE_COUNT), 0.98), entry < NO_ENTRY);
+        textureStore(out_tex, write_xy, select(vec4<f32>(result, gap, guess), TURNED, turned));
     }
 }
 

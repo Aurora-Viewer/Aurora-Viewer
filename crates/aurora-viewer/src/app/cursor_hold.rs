@@ -445,9 +445,7 @@ impl App {
         let Some(g) = &self.gfx else {
             return;
         };
-        let _ = g
-            .window
-            .set_cursor_position(winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)));
+        let _ = crate::window_show::move_cursor(&g.window, winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)));
         self.cursor_pos = (x, y);
     }
 }

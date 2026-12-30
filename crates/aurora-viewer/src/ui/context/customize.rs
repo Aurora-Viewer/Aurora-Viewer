@@ -213,7 +213,8 @@ impl Catalog {
                 original.label = entry.label.clone();
                 original.enabled = entry.enabled;
                 original.kind = match &entry.kind {
-                    layout::Kind::Lock => return None,
+                    // (no scene menu has a panel)
+                    layout::Kind::Lock | layout::Kind::Panel(_) => return None,
                     layout::Kind::Group { .. } => entries::Kind::Submenu(self.radial(resolved, &layout::children(&entry.id), depth + 1)),
                     layout::Kind::IconBar => {
                         original.icon = "grip-vertical";
@@ -286,6 +287,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::FindInInventory(..) => "FindInInventory",
         CtxAction::SaveAs(_, crate::build::export::Format::Collada) => "SaveCollada",
         CtxAction::SaveAs(_, crate::build::export::Format::Obj) => "SaveObj",
+        CtxAction::SaveAs(_, crate::build::export::Format::Gltf) => "SaveGltf",
         CtxAction::Pathfinding { characters: false, .. } => "RegionObjects",
         CtxAction::Pathfinding { characters: true, .. } => "PathfindingCharacters",
         CtxAction::ResetMeshLod(..) => "ResetMeshLod",
@@ -394,10 +396,14 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::ShowPlace(..) => "ShowPlace",
         CtxAction::OpenUrl(..) => "OpenUrl",
         CtxAction::OpenUrlExternal(..) => "OpenUrlExternal",
+        CtxAction::OpenNamedLink { .. } => "OpenNamedLink",
+        CtxAction::OpenNewWindowUrl { .. } => "OpenNewWindowUrl",
         CtxAction::AppLink(..) => "AppLink",
+        CtxAction::PageChat { .. } => "PageChat",
         CtxAction::TeleportToPlace(..) => "TeleportToPlace",
         CtxAction::TeleportToPlaceConfirmed(..) => "TeleportToPlaceConfirmed",
         CtxAction::GrantRights { .. } => "GrantRights",
+        CtxAction::SetInvisible(..) => "SetInvisible",
         CtxAction::AddFriend(..) => "AddFriend",
         CtxAction::RemoveFriend(..) => "RemoveFriend",
         CtxAction::RemoveFriends(..) => "RemoveFriends",
@@ -412,6 +418,8 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::PinGroup(..) => "PinGroup",
         CtxAction::LeaveGroup(..) => "LeaveGroup",
         CtxAction::GroupChatBlocked(..) => "GroupChatBlocked",
+        CtxAction::GroupInProfile(..) => "GroupInProfile",
+        CtxAction::GroupNotices(..) => "GroupNotices",
         CtxAction::ContactSet(..) => "ContactSet",
         CtxAction::NewContactSet(..) => "NewContactSet",
         CtxAction::MarkAvatars(..) => "MarkAvatars",
