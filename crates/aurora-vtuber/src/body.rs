@@ -66,6 +66,10 @@ impl Body {
     }
 }
 
+/// The model's image points, presence and world points; its silhouette and
+/// heat map, a third of its time, are not used.
+pub(crate) const OUTPUTS: [usize; 3] = [0, 1, 4];
+
 pub struct Tracker {
     faces: face::Detector,
     model: Model,
@@ -76,7 +80,7 @@ impl Tracker {
     pub fn load() -> TractResult<Self> {
         Ok(Self {
             faces: face::Detector::load()?,
-            model: Model::load(files::POSE_LANDMARKS, &[1, 256, 256, 3])?,
+            model: Model::load_outputs(files::POSE_LANDMARKS, &[1, 256, 256, 3], Some(&OUTPUTS))?,
             roi: None,
         })
     }
@@ -107,7 +111,7 @@ impl Tracker {
     fn landmarks(&self, frame: &Frame, roi: Roi) -> TractResult<Option<Body>> {
         let out = self.model.run(roi.crop(frame, 256, 0.0, 1.0))?;
         let presence = out[1].first().copied().unwrap_or(0.0);
-        if presence < 0.5 || out[0].len() < 39 * 5 || out[4].len() < 39 * 3 {
+        if presence < 0.5 || out[0].len() < 39 * 5 || out[2].len() < 39 * 3 {
             return Ok(None);
         }
         let image: Vec<Vec3> = out[0]
@@ -119,7 +123,7 @@ impl Tracker {
         let mut points = [Point::default(); 33];
         for (i, p) in points.iter_mut().enumerate() {
             let raw = &out[0][i * 5..i * 5 + 5];
-            let w = &out[4][i * 3..i * 3 + 3];
+            let w = &out[2][i * 3..i * 3 + 3];
             *p = Point {
                 image: image[i],
                 world: roi.unrotate(Vec3::new(w[0], w[1], w[2])),

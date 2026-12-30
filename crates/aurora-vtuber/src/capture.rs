@@ -49,6 +49,24 @@ pub fn bgrx_to_frame(width: u32, height: u32, stride: i32, data: &[u8]) -> Optio
     Frame::new(width, height, rgb)
 }
 
+/// How far a camera's format is from the best one: 60 pictures a second,
+/// then 30, at 480 to 1080 lines; at the same rate the nearest to 1280×720,
+/// enough for the trackers and light to convert. H.264 last, as its decoder
+/// holds pictures back.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn format_cost(width: u32, height: u32, fps: u32, h264: bool) -> u32 {
+    let slow = match fps {
+        50.. => 0,
+        29..50 => 1,
+        24..29 => 2,
+        15..24 => 3,
+        _ => 4,
+    };
+    let out_of_range = u32::from(!(480..=1080).contains(&height)) * 5;
+    let away = height.abs_diff(720).min(4000) * 4 + width.abs_diff(1280).min(4000);
+    (out_of_range + slow) * 1_000_000 + away * 2 + u32::from(h264)
+}
+
 #[cfg(windows)]
 pub use self::windows_capture::{Reader, devices};
 
@@ -75,7 +93,7 @@ impl Reader {
 
 #[cfg(windows)]
 mod windows_capture {
-    use super::{Device, Source, bgrx_to_frame};
+    use super::{Device, Source, bgrx_to_frame, format_cost};
     use crate::frame::Frame;
     use std::time::Duration;
     use windows::{
@@ -168,6 +186,7 @@ mod windows_capture {
                 attributes
                     .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
                     .map_err(|e| e.to_string())?;
+                let mut formats = Vec::new();
                 let reader = match source {
                     Source::Camera(id) => {
                         let link = if id.is_empty() {
@@ -184,24 +203,25 @@ mod windows_capture {
                             .map_err(|e| e.to_string())?;
                         let media = MFCreateDeviceSource(&device).map_err(|e| format!("the webcam would not open: {e}"))?;
                         let reader = MFCreateSourceReaderFromMediaSource(&media, &attributes).map_err(|e| e.to_string())?;
-                        choose_camera_format(&reader);
+                        formats = camera_formats(&reader);
                         reader
                     }
                     Source::File(path) => MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes)
                         .map_err(|e| format!("{}: {e}", path.display()))?,
                 };
-                let wanted = MFCreateMediaType().map_err(|e| e.to_string())?;
-                wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| e.to_string())?;
-                wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(|e| e.to_string())?;
-                reader
-                    .SetCurrentMediaType(FIRST_VIDEO, None, &wanted)
-                    .map_err(|e| format!("no RGB from this source: {e}"))?;
+                ask_for_rgb(&reader, &formats).map_err(|e| format!("no RGB from this source: {e}"))?;
                 let current = reader.GetCurrentMediaType(FIRST_VIDEO).map_err(|e| e.to_string())?;
                 let size = current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|e| e.to_string())?;
                 let (width, height) = ((size >> 32) as u32, size as u32);
                 // RGB32 without a stride is stored top row first
                 let stride = current.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(width as i32 * 4, |s| s as i32);
-                log::info!("vtuber: capture {width}×{height}, stride {stride}");
+                // what the source itself sends
+                let native = reader
+                    .GetNativeMediaType(FIRST_VIDEO, MF_SOURCE_READER_CURRENT_TYPE_INDEX.0 as u32)
+                    .ok();
+                let fps = native.as_ref().and_then(size_and_rate).map_or(0, |(_, _, fps)| fps);
+                let kind = native.as_ref().map(subtype).unwrap_or_default();
+                log::info!("vtuber: capture {width}×{height} at {fps} fps ({kind}), stride {stride}");
                 Ok(Self {
                     reader,
                     width,
@@ -284,31 +304,67 @@ mod windows_capture {
         }
     }
 
-    /// The camera's native format closest to 1280×720 at its best rate:
-    /// enough for the trackers, light to convert.
-    fn choose_camera_format(reader: &IMFSourceReader) {
-        let mut best: Option<(u64, IMFMediaType)> = None;
+    /// A format's size and rate, 30 pictures a second when it names none.
+    fn size_and_rate(kind: &IMFMediaType) -> Option<(u32, u32, u32)> {
+        // SAFETY: attribute reads on a format the caller holds.
+        let (size, rate) = unsafe { (kind.GetUINT64(&MF_MT_FRAME_SIZE), kind.GetUINT64(&MF_MT_FRAME_RATE)) };
+        let size = size.ok()?;
+        let fps = rate.map_or(30.0, |r| (r >> 32) as f64 / (r & 0xffff_ffff).max(1) as f64);
+        Some(((size >> 32) as u32, size as u32, fps.round() as u32))
+    }
+
+    /// "MJPG", "YUY2"...: the four letters a video subtype starts with.
+    fn subtype(kind: &IMFMediaType) -> String {
+        // SAFETY: an attribute read on a format the caller holds.
+        let guid = unsafe { kind.GetGUID(&MF_MT_SUBTYPE) }.unwrap_or_default();
+        guid.data1
+            .to_le_bytes()
+            .iter()
+            .map(|&b| char::from(b))
+            .filter(char::is_ascii_graphic)
+            .collect()
+    }
+
+    /// The camera's native formats, the best first (`format_cost`).
+    fn camera_formats(reader: &IMFSourceReader) -> Vec<IMFMediaType> {
+        let mut formats = Vec::new();
         for i in 0.. {
             // SAFETY: reading the camera's own list of formats.
             let Ok(kind) = (unsafe { reader.GetNativeMediaType(FIRST_VIDEO, i) }) else {
                 break;
             };
-            // SAFETY: attribute reads on that format.
-            let (size, rate) = unsafe { (kind.GetUINT64(&MF_MT_FRAME_SIZE), kind.GetUINT64(&MF_MT_FRAME_RATE)) };
-            let Ok(size) = size else { continue };
-            let (w, h) = (size >> 32, size & 0xffff_ffff);
-            let fps = rate.map_or(30, |r| (r >> 32) / (r & 0xffff_ffff).max(1));
-            // nearest to 720 lines, then the higher rate
-            let cost = (h as i64 - 720).unsigned_abs() * 1000 + (w > 1920) as u64 * 100_000 + 120u64.saturating_sub(fps);
-            if best.as_ref().is_none_or(|(c, _)| cost < *c) {
-                best = Some((cost, kind));
+            if let Some((w, h, fps)) = size_and_rate(&kind) {
+                formats.push((format_cost(w, h, fps, subtype(&kind) == "H264"), kind));
             }
         }
-        if let Some((_, kind)) = best {
-            // SAFETY: setting back one of the camera's own formats.
-            if let Err(e) = unsafe { reader.SetCurrentMediaType(FIRST_VIDEO, None, &kind) } {
-                log::warn!("vtuber: the camera kept its own format: {e}");
+        formats.sort_by_key(|(cost, _)| *cost);
+        formats.into_iter().map(|(_, kind)| kind).collect()
+    }
+
+    /// RGB32 from the reader. For a camera, from the best format that
+    /// converts, its size and rate named: left out, the reader may go back
+    /// to a slower format of the camera.
+    fn ask_for_rgb(reader: &IMFSourceReader, formats: &[IMFMediaType]) -> windows::core::Result<()> {
+        // SAFETY: Media Foundation calls on interfaces the caller holds.
+        unsafe {
+            let wanted = MFCreateMediaType()?;
+            wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            for kind in formats {
+                let exact = MFCreateMediaType()?;
+                wanted.CopyAllItems(&exact)?;
+                for key in [&MF_MT_FRAME_SIZE, &MF_MT_FRAME_RATE] {
+                    if let Ok(value) = kind.GetUINT64(key) {
+                        exact.SetUINT64(key, value)?;
+                    }
+                }
+                if reader.SetCurrentMediaType(FIRST_VIDEO, None, kind).is_ok()
+                    && reader.SetCurrentMediaType(FIRST_VIDEO, None, &exact).is_ok()
+                {
+                    return Ok(());
+                }
             }
+            reader.SetCurrentMediaType(FIRST_VIDEO, None, &wanted)
         }
     }
 }
@@ -330,5 +386,33 @@ mod tests {
         padded[16..20].copy_from_slice(&[9, 8, 7, 0]);
         let frame = bgrx_to_frame(3, 2, 12, &padded).expect("padded frame");
         assert_eq!(&frame.rgb[9..12], &[7, 8, 9]);
+    }
+
+    #[test]
+    fn the_smoothest_camera_format_near_720_lines_is_chosen() {
+        let best = |formats: &[(u32, u32, u32, bool)]| {
+            *formats
+                .iter()
+                .min_by_key(|&&(w, h, fps, h264)| format_cost(w, h, fps, h264))
+                .expect("formats")
+        };
+        // a Logitech C920: raw pictures are slow above 640×480
+        let c920 = [
+            (640, 480, 30, false),
+            (960, 720, 15, false),
+            (1280, 720, 10, false),
+            (1920, 1080, 5, false),
+            (1280, 720, 30, true),
+            (960, 720, 30, false),
+            (1280, 720, 30, false),
+            (1920, 1080, 30, false),
+        ];
+        assert_eq!(best(&c920), (1280, 720, 30, false));
+        // 60 where the camera has it, at a size the trackers can use
+        let sixty = (1920, 1080, 60, false);
+        assert_eq!(best(&[(1280, 720, 30, false), sixty]), sixty);
+        let hd = (1280, 720, 30, false);
+        assert_eq!(best(&[(320, 240, 60, false), hd]), hd);
+        assert_eq!(best(&[(3840, 2160, 60, false), hd]), hd);
     }
 }

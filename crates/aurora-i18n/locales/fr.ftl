@@ -18432,6 +18432,7 @@ vtuber-recenter-tip = Tenez-vous droit, regardez la caméra le visage détendu, 
 vtuber-status-starting = Démarrage de la webcam et du suivi…
 vtuber-status-failed = Suivi arrêté : { $error }
 vtuber-status-running = Suivi · caméra { $camera } i/s · visage { $face } · corps { $body } · mains { $hands }
+vtuber-status-rates = Mises à jour par seconde : visage { $face } · corps { $body } · mains { $hands }
 vtuber-source = Suivi
 vtuber-source-mediapipe-tip = Intégré : votre webcam suit votre visage, vos mains, vos doigts et vos bras
 vtuber-source-vmc-tip = Un autre programme envoie le suivi par le protocole VMC : XR Animator, VSeeFace ou une application de suivi du visage sur téléphone

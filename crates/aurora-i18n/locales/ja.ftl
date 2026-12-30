@@ -18131,6 +18131,7 @@ vtuber-recenter-tip = 背筋を伸ばし、力を抜いた表情でカメラを�
 vtuber-status-starting = ウェブカメラとトラッキングを開始しています…
 vtuber-status-failed = トラッキングが停止しました：{ $error }
 vtuber-status-running = トラッキング中・カメラ{ $camera }ＦＰＳ・顔{ $face }・体{ $body }・手{ $hands }
+vtuber-status-rates = 毎秒の更新回数：顔{ $face }・体{ $body }・手{ $hands }
 vtuber-source = トラッキング
 vtuber-source-mediapipe-tip = 内蔵：ウェブカメラで顔、手、指、腕をトラッキングします。
 vtuber-source-vmc-tip = 別のプログラムがＶＭＣプロトコルでトラッキングを送ります：XR Animator、VSeeFace、またはスマートフォンの顔トラッキングアプリ。

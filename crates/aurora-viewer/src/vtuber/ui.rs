@@ -673,7 +673,7 @@ fn status(v: &Vtuber, tracked: Option<&Tracked>, ui: &mut egui::Ui, p: &Palette)
         note(ui, p, aurora_i18n::tr!("vtuber-intro"));
         return;
     };
-    let (text, color) = match status {
+    let (text, color) = match status.clone() {
         Status::Starting => (aurora_i18n::tr!("vtuber-status-starting").to_owned(), p.muted),
         Status::Failed(e) => (aurora_i18n::tr!("vtuber-status-failed", error = e), p.warn),
         Status::Running => {
@@ -692,7 +692,18 @@ fn status(v: &Vtuber, tracked: Option<&Tracked>, ui: &mut egui::Ui, p: &Palette)
             )
         }
     };
+    let running = status == Status::Running;
     ui.label(RichText::new(text).color(color));
+    if running && let Some(t) = tracked {
+        // what the avatar follows, which a busy processor holds below the
+        // camera's rate
+        let rate = |i: usize| format!("{:.0}", t.rates[i]);
+        note(
+            ui,
+            p,
+            aurora_i18n::tr!("vtuber-status-rates", face = rate(1), body = rate(2), hands = rate(3)),
+        );
+    }
 }
 
 /// The camera's picture, small, with the points the trackers found.

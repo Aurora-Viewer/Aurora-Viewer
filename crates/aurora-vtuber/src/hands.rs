@@ -13,7 +13,7 @@ use crate::{
 };
 use glam::{Vec2, Vec3};
 use std::f32::consts::FRAC_PI_2;
-use tract_onnx::prelude::TractResult;
+use tract_onnx::{prelude::TractResult, tract_hir::internal::format_err};
 
 const CROP_POINTS: [usize; 12] = [0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18];
 
@@ -82,18 +82,30 @@ impl Tracker {
                 angle: roi::rotation(wrist, knuckles, FRAC_PI_2),
             });
         }
-        if self.rois.len() < 2 && self.since_search >= 3 {
+        let mut search = self.rois.len() < 2 && self.since_search >= 3;
+        if search {
             self.since_search = 0;
-            for roi in self.search(frame)? {
-                let known = self.rois.iter().any(|r| r.center.distance(roi.center) < r.size.max(roi.size) * 0.3);
-                if !known && self.rois.len() < 2 {
-                    self.rois.push(roi);
-                }
-            }
         }
+        if search && self.rois.is_empty() {
+            search = false;
+            let found = self.search(frame)?;
+            self.add(found);
+        }
+        // each hand on a thread of its own, and beside a hand already
+        // followed the search for the other, which joins at the next picture
+        let rois = std::mem::take(&mut self.rois);
+        let (read, found) = std::thread::scope(|s| {
+            let this = &*self;
+            let second = rois.get(1).map(|&roi| s.spawn(move || this.landmarks(frame, roi)));
+            let search = search.then(|| s.spawn(move || this.search(frame)));
+            let first = rois.first().map(|&roi| this.landmarks(frame, roi));
+            let second = second.map(|t| t.join().unwrap_or_else(|_| Err(format_err!("the hand thread stopped"))));
+            let found = search.map(|t| t.join().unwrap_or_else(|_| Err(format_err!("the search thread stopped"))));
+            ([first, second], found)
+        });
         let mut hands: Vec<Hand> = Vec::new();
-        for roi in std::mem::take(&mut self.rois) {
-            if let Some(hand) = self.landmarks(frame, roi)? {
+        for (roi, hand) in rois.into_iter().zip(read.into_iter().flatten()) {
+            if let Some(hand) = hand? {
                 // two crops that drifted onto the same hand keep one
                 let twin = hands.iter().any(|h| h.wrist().distance(hand.wrist()) < roi.size * 0.15);
                 if !twin {
@@ -102,7 +114,20 @@ impl Tracker {
             }
         }
         self.rois = hands.iter().filter_map(|h| h.next).collect();
+        if let Some(found) = found {
+            self.add(found?);
+        }
         Ok(hands)
+    }
+
+    /// Crops of hands not followed yet, up to two in all.
+    fn add(&mut self, found: Vec<Roi>) {
+        for roi in found {
+            let known = self.rois.iter().any(|r| r.center.distance(roi.center) < r.size.max(roi.size) * 0.3);
+            if !known && self.rois.len() < 2 {
+                self.rois.push(roi);
+            }
+        }
     }
 
     fn search(&self, frame: &Frame) -> TractResult<Vec<Roi>> {

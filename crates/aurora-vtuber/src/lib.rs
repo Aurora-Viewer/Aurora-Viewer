@@ -18,6 +18,7 @@ pub mod anchors;
 pub mod body;
 pub mod capture;
 pub mod depth;
+mod depthwise;
 pub mod face;
 pub mod frame;
 pub mod hands;

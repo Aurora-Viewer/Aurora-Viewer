@@ -18418,6 +18418,7 @@ vtuber-recenter-tip = Sit straight, look at the camera with a relaxed face, then
 vtuber-status-starting = Starting the webcam and the trackers…
 vtuber-status-failed = Tracking stopped: { $error }
 vtuber-status-running = Tracking · camera { $camera } fps · face { $face } · body { $body } · hands { $hands }
+vtuber-status-rates = Updates per second: face { $face } · body { $body } · hands { $hands }
 vtuber-source = Tracking
 vtuber-source-mediapipe-tip = Built in: your webcam tracks your face, hands, fingers and arms
 vtuber-source-vmc-tip = Another program sends the tracking over the VMC protocol: XR Animator, VSeeFace, or a phone face tracker
