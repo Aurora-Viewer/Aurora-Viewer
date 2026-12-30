@@ -2736,7 +2736,6 @@ impl Renderer {
                     rt_far,
                     rt_shifted,
                     crate::rt_shadows::posed_ceiling(&self.device.limits()),
-                    !whole_poses && !capture_under_way && capture.is_none() && crate::rt_shadows::is_low_quality(self.settings.rt_tuning),
                     whole_poses,
                     &mut self.rt_poses,
                     &mut faces,

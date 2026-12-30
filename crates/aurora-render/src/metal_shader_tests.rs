@@ -366,7 +366,6 @@ fn modules() -> Vec<Module> {
         module("depth pick", &[], |_| crate::pick::SHADER.to_owned()),
         // Only the traced modules below need ray queries.
         plain!("rt_denoise.wgsl"),
-        plain!("rt_shadows_reproject.wgsl"),
         plain!("rt_shadows_upsample.wgsl"),
         plain!("rt_noise.wgsl"),
         plain!("rt_lights_debug.wgsl"),
