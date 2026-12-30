@@ -4607,7 +4607,13 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             if let Some(t0) = fonts_t0 {
                                                 e.tools.timing.fonts += t0.elapsed();
                                             }
-                                            e.tools.galley_cache = Some((key, galley.clone()));
+                                            // Sizing-pass galleys (aids off) are throwaway
+                                            // measurements: storing one would evict the
+                                            // real pass's entry and thrash the cache while
+                                            // a window is being moved or resized.
+                                            if aids_on {
+                                                e.tools.galley_cache = Some((key, galley.clone()));
+                                            }
                                             e.tools.bracket_now = bracket;
                                             if let Some(t0) = layout_t0 {
                                                 e.tools.timing.layout += t0.elapsed();
