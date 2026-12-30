@@ -43,7 +43,7 @@ use egui::{Color32, FontId, Id, LayerId, Popup, PopupAnchor, PopupCloseBehavior,
 /// Row height and paddings (LLMenuItemGL: 20 px rows with a check column;
 /// a bit taller here for the icons).
 const ROW_H: f32 = 22.0;
-const PAD: f32 = 8.0;
+pub(crate) const PAD: f32 = 8.0;
 const ICON: f32 = 15.0;
 const RIGHT: f32 = 22.0;
 const MIN_W: f32 = 180.0;
@@ -926,6 +926,19 @@ pub fn picture_row(
 ) -> egui::Response {
     let p = &p.window();
     row_lead(ui, p, Lead::Picture(picture, fallback), label, true, End::Keys(detail), selected)
+}
+
+/// An entry whose picture is drawn by `paint` in the icon's place (a
+/// material's ball), with a check at the right end while `checked`.
+pub fn painted_row(ui: &mut Ui, p: &Palette, label: &str, checked: bool, paint: &dyn Fn(&Ui, egui::Rect)) -> egui::Response {
+    let p = &p.window();
+    let resp = row_lead(ui, p, Lead::Picture(None, ""), label, true, End::Check(checked), false);
+    // (a row the search leaves out has no size)
+    if resp.rect.height() >= ICON && ui.is_rect_visible(resp.rect) {
+        let center = resp.rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0);
+        paint(ui, egui::Rect::from_center_size(center, Vec2::splat(ICON + 4.0)));
+    }
+    resp
 }
 
 /// A row of a list holding the place we are in (the arrows' teleport

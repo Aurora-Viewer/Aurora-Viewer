@@ -5143,6 +5143,10 @@ impl App {
                 self.resource_material_saved(request, result);
                 return;
             }
+            if self.texture_library.material_variant_pending(request) {
+                self.material_variant_saved(request, result);
+                return;
+            }
             if self.env_editor.saving == Some(request) {
                 self.env_editor_saved(result);
                 return;
@@ -5189,6 +5193,10 @@ impl App {
         if let NetEvent::InventoryItemCopied { request, result } = ev {
             if self.texture_library.material_save_pending(request) {
                 self.resource_material_copied(request, result);
+                return;
+            }
+            if self.texture_library.material_variant_pending(request) {
+                self.material_variant_copied(request, result);
                 return;
             }
             self.wear_copied(request, result);
@@ -5455,6 +5463,11 @@ impl App {
                         }
                     }
                     Err(reason) => {
+                        // (a change of the user's own says nothing of the
+                        // forced wears on their way)
+                        if !actor.is_nil() {
+                            self.world.rlva_force_failed();
+                        }
                         self.appearance_ui.attachments.clear();
                         self.inventory_ui.message.clone_from(&reason);
                         self.appearance_ui.message = reason;
@@ -5756,6 +5769,9 @@ impl App {
                 if !self.demo {
                     self.world.inventory.trash_origins = crate::world::inventory::trash_origins::TrashOrigins::load(
                         crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::trash_origins::FILE),
+                    );
+                    self.world.inventory.material_variants = crate::world::inventory::material_variants::MaterialVariants::load(
+                        crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::material_variants::FILE),
                     );
                 }
                 // the environments saved for parcels, on the grid of the
@@ -13403,6 +13419,7 @@ impl App {
         }
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.world.inventory.material_variants.poll();
         self.net_profile.events_left(self.net.events.len());
         // an unfinished host bake follows its avatar to another simulator even
         // when nothing rebuilds its faces (a rebake held back, an appearance
@@ -16299,6 +16316,7 @@ impl App {
                         || v.starts_with("delete-")
                         || v.starts_with("aurora-delete-")
                         || v.starts_with("aurora-menu-")
+                        || v.ends_with("folder-colors-menu")
                         || v.starts_with("bulk-")
                 }))
         {
@@ -23347,7 +23365,8 @@ impl App {
                 let synthetic_toolbar = demo_toolbar.is_some();
                 // a web page, a media face or the Director with the keyboard
                 // got the native keys: their history, not the interface's
-                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_keys();
+                let stepped = self.director.stepped();
+                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_undo() && !stepped;
                 let toolbar_settings = match demo_toolbar.as_mut() {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),
@@ -28706,7 +28725,9 @@ impl ApplicationHandler for App {
                         | "aurora-smart"
                         | "aurora-smart-wide"
                         | "folder-colors"
+                        | "folder-colors-menu"
                         | "aurora-folder-colors"
+                        | "aurora-folder-colors-menu"
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
                         | "aurora-folder-colors-subfolders"

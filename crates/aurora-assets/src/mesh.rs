@@ -275,6 +275,13 @@ pub fn adaptive_triangle_order(indices: &mut [u16], vertex_count: usize) -> bool
     order16::reorder(indices, vertex_count)
 }
 
+/// Order the face in place as in [`adaptive_triangle_order`] and return the input
+/// triangle number of each output triangle. An empty list means the order is
+/// unchanged. On refusal the input is unchanged and the result is `None`.
+pub fn adaptive_triangle_order_with_sources(indices: &mut [u16], vertex_count: usize) -> Option<Vec<u32>> {
+    order16::reorder_with_sources(indices, vertex_count)
+}
+
 /// Return the native draw order and the source triangle of each output
 /// triangle. A proven identity order can omit the source list. None when
 /// the face keeps its order, as in [`adaptive_triangle_order`].
