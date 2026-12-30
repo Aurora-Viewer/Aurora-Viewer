@@ -727,11 +727,11 @@ mod tests {
 
     #[test]
     fn the_first_lists_take_as_much_as_measured() {
-        // 80 bytes a pixel in the fronts and 28 in the targets; a 4K view of
+        // 84 bytes a pixel in the fronts and 28 in the targets; with 80, a 4K view of
         // the highest preset took 845 MB more with them than without
         let uhd = 3840 * 2124;
-        assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 31), uhd * 108 + 64);
-        assert_eq!(first_bytes(uhd, wgpu::Features::empty(), 1 << 31), uhd * 100 + 64);
+        assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 31), uhd * 112 + 80);
+        assert_eq!(first_bytes(uhd, wgpu::Features::empty(), 1 << 31), uhd * 104 + 80);
         // not made at all
         assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 27), 0);
     }
