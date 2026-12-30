@@ -4633,6 +4633,23 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 .interactive(interactive)
                                                 .show(ui)
                                         };
+                                        // A secondary press inside the selection keeps it
+                                        // (for the context menu's Cut/Copy): egui collapses
+                                        // the selection to the click point on any press,
+                                        // so remember it and put it back after the show
+                                        // when the press landed inside it.
+                                        let pre_selection = editing::cursor(ui.ctx(), id);
+                                        let secondary_press = ui.input(|i| {
+                                            i.events.iter().find_map(|event| match event {
+                                                egui::Event::PointerButton {
+                                                    pos,
+                                                    button: egui::PointerButton::Secondary,
+                                                    pressed: true,
+                                                    ..
+                                                } => Some(*pos),
+                                                _ => None,
+                                            })
+                                        });
                                         let output = if editable {
                                             indent::edit(ui, id, &mut e.source, settings.tab_width(), show)
                                         } else {
@@ -4644,6 +4661,16 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             show(ui, &mut text)
                                         };
                                         galley = Some(output.galley.clone());
+                                        if let Some(pos) = secondary_press
+                                            && !pre_selection.is_empty()
+                                        {
+                                            let clicked = output.galley.cursor_from_pos(pos - output.galley_pos);
+                                            let lo = pre_selection.primary.index.0.min(pre_selection.secondary.index.0);
+                                            let hi = pre_selection.primary.index.0.max(pre_selection.secondary.index.0);
+                                            if (lo..=hi).contains(&clicked.index.0) {
+                                                editing::select(ui.ctx(), id, lo..hi, true);
+                                            }
+                                        }
                                         let mut chosen = None;
                                         menu::context_menu(&output.response, p, |ui| edit_menu(ui, p, e, base_id, &mut chosen));
                                         if let Some(command) = chosen {

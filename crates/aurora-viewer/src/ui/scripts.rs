@@ -2696,7 +2696,9 @@ impl Editors {
         }
         if self.single_window {
             for wi in 0..self.windows.len() {
-                if self.windows[wi].selected.is_some_and(|t| raised.contains(&t)) {
+                if self.windows[wi].selected.is_some_and(|t| raised.contains(&t))
+                    || self.windows[wi].split.as_ref().is_some_and(|s| raised.contains(&s.right))
+                {
                     super::widgets::expand_floater(ctx, &self.windows[wi].id.clone());
                 }
                 self.advance_window_close(wi);
@@ -2940,6 +2942,34 @@ impl Editors {
                         );
                     }
                 }
+                // The right pane's document gets its dialogs too: a
+                // context-menu command crumb (Cut, Select all, ...)
+                // or a colour click there posts under its own id,
+                // which nobody consumed while only the selected
+                // document's dialogs ran.
+                if let Some(right_target) = self.windows[wi].split.as_ref().map(|s| s.right)
+                    && let Some(index) = self.documents.iter().position(|e| e.target == right_target && !e.closed)
+                {
+                    let key = format!("script_editor_{}_{}", right_target.object, right_target.item);
+                    let sid = egui::Id::unique((&key, "source_text"));
+                    let documents = &mut self.documents;
+                    let panels = &mut self.panels;
+                    let e = &mut documents[index];
+                    if !e.closed {
+                        view::dialogs(ctx, p, e, sid, settings, panels, &mut actions);
+                        if let Some(literal) = e.colors.clicked.take() {
+                            e.colors
+                                .open(&mut e.source, ctx, sid, egui::Id::unique(self.windows[wi].id.clone()), literal);
+                        }
+                        e.colors.show(
+                            ctx,
+                            p,
+                            color_prefs,
+                            &mut e.source,
+                            e.can_edit && e.loaded && e.saving.is_none() && !e.loading.is_none() && !e.tools.processed,
+                        );
+                    }
+                }
             }
             self.resolve_tab_drop(ctx);
             // Torn out and over no bar (over the desktop): the
@@ -3104,33 +3134,45 @@ impl Editors {
             // search follows; it stops following the moment its
             // tab is left, here as in the one-window days.
             for wi in 0..self.windows.len() {
-                let Some(index) = self.windows[wi]
-                    .selected
-                    .and_then(|t| self.documents.iter().position(|e| e.target == t && !e.closed))
-                else {
-                    continue;
-                };
-                let target = self.documents[index].target;
-                let key = format!("script_editor_{}_{}", target.object, target.item);
-                let id = egui::Id::unique((&key, "source_text"));
-                if search.owns(id) {
-                    bound = true;
-                    let win_id = self.windows[wi].id.clone();
-                    let minimized = ctx
-                        .data_mut(|d| d.get_persisted::<bool>(egui::Id::unique((&win_id, "minimized"))))
-                        .unwrap_or(false);
-                    if !minimized && let Some(parent) = ctx.memory(|m| m.area_rect(egui::Id::unique(&win_id))) {
-                        let e = &mut self.documents[index];
-                        view::search(
-                            ctx,
-                            p,
-                            e,
-                            id,
-                            search,
-                            (egui::Id::unique(&win_id), parent),
-                            settings.search_prefer_left,
-                        );
+                // The search belongs to its owner document, in
+                // either pane: a Find opened from the right pane
+                // must survive the draw loop below, not be closed
+                // for not following the left selection.
+                let mut candidates = Vec::new();
+                if let Some(t) = self.windows[wi].selected {
+                    candidates.push(t);
+                }
+                if let Some(split) = &self.windows[wi].split {
+                    candidates.push(split.right);
+                }
+                for target in candidates {
+                    let Some(index) = self.documents.iter().position(|e| e.target == target && !e.closed) else {
+                        continue;
+                    };
+                    let key = format!("script_editor_{}_{}", target.object, target.item);
+                    let id = egui::Id::unique((&key, "source_text"));
+                    if search.owns(id) {
+                        bound = true;
+                        let win_id = self.windows[wi].id.clone();
+                        let minimized = ctx
+                            .data_mut(|d| d.get_persisted::<bool>(egui::Id::unique((&win_id, "minimized"))))
+                            .unwrap_or(false);
+                        if !minimized && let Some(parent) = ctx.memory(|m| m.area_rect(egui::Id::unique(&win_id))) {
+                            let e = &mut self.documents[index];
+                            view::search(
+                                ctx,
+                                p,
+                                e,
+                                id,
+                                search,
+                                (egui::Id::unique(&win_id), parent),
+                                settings.search_prefer_left,
+                            );
+                        }
+                        break;
                     }
+                }
+                if bound {
                     break;
                 }
             }
@@ -6809,6 +6851,94 @@ print(\"bye\")"
             "Gamma is shown on the right"
         );
         assert_eq!(editors.windows[0].selected, Some(alpha), "the left pane is untouched");
+    }
+
+    #[test]
+    fn right_pane_context_menu_commands_reach_its_document() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(261);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(262),
+        };
+        open_loaded(&mut editors, alpha, "Alpha", "default { state_entry() { llSay(0, \"a\"); } }\n");
+        open_loaded(&mut editors, beta, "Beta", "default { state_entry() { llSay(0, \"b\"); } }\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Right-click Beta's source in the right pane, Select all.
+        let on_beta = doc(&editors, beta).tools.source_rect.expect("Beta's pane").min + Vec2::new(60.0, 24.0);
+        right_click_at(&ctx, &mut editors, &mut settings, on_beta);
+        let out = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        click_at(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            text_center(&out, aurora_i18n::tr!("script-edit-select-all")),
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let beta_len = doc(&editors, beta).source.chars().count();
+        let range = editing::cursor(&ctx, source_id(beta));
+        assert_eq!(
+            (
+                range.primary.index.0.min(range.secondary.index.0),
+                range.primary.index.0.max(range.secondary.index.0)
+            ),
+            (0, beta_len),
+            "Select all landed in the right pane's document"
+        );
+        // And Cut from the same menu empties Beta, not Alpha.
+        right_click_at(&ctx, &mut editors, &mut settings, on_beta);
+        let out = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        click_at(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            text_center(&out, aurora_i18n::tr!("script-edit-cut")),
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(
+            doc(&editors, beta).source.trim().is_empty(),
+            "Cut emptied the right pane's document"
+        );
+        assert!(
+            doc(&editors, alpha).source.contains("llSay(0, \"a\")"),
+            "the left pane is untouched"
+        );
+    }
+
+    #[test]
+    fn find_opened_from_the_right_pane_stays_open() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(271);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(272),
+        };
+        open_loaded(&mut editors, alpha, "Alpha", "default { state_entry() { llSay(0, \"a\"); } }\n");
+        open_loaded(&mut editors, beta, "Beta", "default { state_entry() { llSay(0, \"b\"); } }\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Find opened on the right pane's document (as Ctrl+F there
+        // does through focus::find): the draw loop must keep it.
+        let beta_source = doc(&editors, beta).source.clone();
+        editors.panels.search.begin(&ctx, source_id(beta), source_id(beta), &beta_source);
+        editors.panels.search.query = "llSay".into();
+        editors.panels.search.find(&ctx, source_id(beta), &beta_source);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.panels.search.open, "Find from the right pane stays open");
+        assert!(
+            editors.panels.search.owns(source_id(beta)),
+            "Find still owns the right pane's document"
+        );
     }
 
     #[test]
