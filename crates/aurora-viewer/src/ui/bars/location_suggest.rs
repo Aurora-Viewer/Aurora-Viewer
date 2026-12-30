@@ -47,6 +47,7 @@ pub enum Target {
         teleport: String,
         region: String,
         traffic: Option<u64>,
+        corrected: bool,
     },
     /// TeleportLocationRequest to a place of the teleport history
     /// (LLAgent::teleportViaLocation).
@@ -120,6 +121,39 @@ pub fn suggestions(landmarks: &[Named], history: &[TpEntry], typed: &str) -> Vec
     }
     // sortByName: a stable sort in dictionary order
     out.sort_by(|a, b| compare_dict(&a.label, &b.label));
+    out
+}
+
+/// Local-only suggestions for a misspelled query after the online search
+/// finishes without a result. Do not change the Legacy pickers or the text.
+fn similar_local_suggestions(landmarks: &[Named], history: &[TpEntry], typed: &str, existing: &[Suggestion]) -> Vec<Suggestion> {
+    let query = typed.trim().to_lowercase();
+    if query.chars().count() < crate::ui::search_words::TYPO_MIN {
+        return Vec::new();
+    }
+    let mut labels: std::collections::HashSet<_> = existing.iter().map(|s| s.label.to_lowercase()).collect();
+    let mut out = Vec::new();
+    let mut push = |label: String, target: Target| {
+        let lower = label.to_lowercase();
+        if crate::ui::search_words::every_word_near(&query, &lower, "") && labels.insert(lower) {
+            out.push(Suggestion { label, target });
+        }
+    };
+    for lm in landmarks {
+        push(lm.name.clone(), Target::Landmark(lm.asset));
+    }
+    for entry in history {
+        push(
+            entry.title(),
+            Target::Place {
+                region: entry.region.clone(),
+                handle: entry.handle,
+                position: entry.position,
+            },
+        );
+    }
+    out.sort_by(|a, b| compare_dict(&a.label, &b.label));
+    out.truncate(3);
     out
 }
 
@@ -215,9 +249,11 @@ pub const DEMO_FRAME: u64 = 320;
 /// `pick`'s, again for each new list.
 #[derive(Clone, Default)]
 pub struct Picker {
-    key: Option<(String, usize, u64, u64, bool)>,
+    key: Option<(String, usize, u64, u64, bool, bool)>,
     list: std::sync::Arc<[Suggestion]>,
     chosen: usize,
+    /// Approximate local matches require an explicit click or arrow choice.
+    fuzzy_start: usize,
     /// The row the arrows chose, for this text.
     explicit: Option<Target>,
 }
@@ -234,10 +270,10 @@ impl Picker {
     /// The list for `text` (empty when `enabled` is false: the location
     /// hidden, the SLURL the field opens with).
     pub fn refresh(&mut self, landmarks: &std::sync::Arc<[Named]>, history: &[TpEntry], text: &str, enabled: bool) {
-        self.refresh_with_places(landmarks, history, text, enabled, &[], false);
+        self.refresh_with_places(landmarks, history, text, enabled, &[], false, false, false);
     }
 
-    /// Aurora's online suggestion precedes matching inventory landmarks in
+    /// Aurora's online suggestions precede matching inventory landmarks in
     /// their existing Legacy dictionary order. Other pickers retain their
     /// existing landmark and teleport-history suggestions.
     pub fn refresh_with_places(
@@ -248,22 +284,26 @@ impl Picker {
         enabled: bool,
         remote: &[crate::world::search::web_places::Place],
         online: bool,
+        local_fallback: bool,
+        corrected: bool,
     ) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        corrected.hash(&mut h);
         for place in remote {
             place.id.hash(&mut h);
             place.name.hash(&mut h);
             place.teleport.hash(&mut h);
             place.traffic.hash(&mut h);
         }
-        let history = if online { &[][..] } else { history };
+        let history = if online && !local_fallback { &[][..] } else { history };
         let key = (
             if enabled { text.to_owned() } else { String::new() },
             std::sync::Arc::as_ptr(landmarks).cast::<u8>() as usize,
             history_print(history),
             h.finish(),
             online,
+            local_fallback,
         );
         if self.key.as_ref() == Some(&key) {
             return;
@@ -274,7 +314,7 @@ impl Picker {
         }
         let mut rows = Vec::new();
         if enabled && online {
-            for place in remote.iter().take(1) {
+            for place in remote.iter().take(3) {
                 if let Some(location) = crate::slurl::parse(&place.teleport) {
                     rows.push(Suggestion {
                         label: place.name.clone(),
@@ -282,12 +322,17 @@ impl Picker {
                             teleport: place.teleport.clone(),
                             region: location.region,
                             traffic: place.traffic,
+                            corrected,
                         },
                     });
                 }
             }
         }
         rows.extend(suggestions(landmarks, history, &key.0));
+        self.fuzzy_start = rows.len();
+        if enabled && online && local_fallback {
+            rows.extend(similar_local_suggestions(landmarks, history, &key.0, &rows));
+        }
         self.list = rows.into();
         self.chosen = self
             .explicit
@@ -340,7 +385,11 @@ impl Picker {
                 m.move_focus(egui::FocusDirection::None);
             });
         }
-        (enter.then(|| self.list[self.chosen.min(n - 1)].clone()), moved)
+        let chosen = self.chosen.min(n - 1);
+        let explicit = self.explicit.as_ref() == Some(&self.list[chosen].target);
+        let corrected = matches!(self.list[chosen].target, Target::Online { corrected: true, .. });
+        let take = enter && ((chosen < self.fuzzy_start && !corrected) || explicit);
+        (take.then(|| self.list[chosen].clone()), moved)
     }
 }
 
@@ -489,13 +538,38 @@ mod tests {
         let history = [place("Aurora History", "Demo", 7)];
         let view = crate::world::search::QuickPlacesView::demo();
         let mut picker = Picker::default();
-        picker.refresh_with_places(&lms, &history, "Aur", true, view.places_for("Aur"), true);
-        assert_eq!(labels(picker.list()), ["Aurora Demo Place 1", "Aurora Landmark"]);
+        picker.refresh_with_places(&lms, &history, "Aur", true, view.places_for("Aur"), true, false, false);
+        assert_eq!(
+            labels(picker.list()),
+            [
+                "Aurora Demo Place 1",
+                "Aurora Demo Place 2",
+                "Aurora Demo Place 3",
+                "Aurora Landmark"
+            ]
+        );
         assert!(matches!(picker.list()[0].target, Target::Online { traffic: Some(9000), .. }));
-        assert!(matches!(picker.list()[1].target, Target::Landmark(_)));
-        picker.refresh_with_places(&lms, &history, "other", true, view.places_for("other"), true);
+        assert!(matches!(picker.list()[3].target, Target::Landmark(_)));
+        picker.refresh_with_places(&lms, &history, "other", true, view.places_for("other"), true, false, false);
         assert!(picker.list().is_empty(), "old server results must not follow changed text");
     }
+    #[test]
+    fn empty_online_query_offers_local_typo_matches_without_changing_other_pickers() {
+        let lms: std::sync::Arc<[Named]> = named(&[("Exampleo", 9)]).into();
+        let history = [place("Demo Place", "Demo", 7)];
+        let mut picker = Picker::default();
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, false, false);
+        assert!(picker.list().is_empty(), "no fuzzy results while the online search is pending");
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, true, false);
+        assert_eq!(labels(picker.list()), ["Exampleo"]);
+        assert_eq!(picker.fuzzy_start, 0, "an approximate suggestion needs deliberate selection");
+        assert!(picker.explicit.is_none());
+        picker.refresh(&lms, &history, "Examplea", true);
+        assert!(picker.list().is_empty(), "Legacy matching is unchanged");
+        picker.refresh_with_places(&lms, &history, "Demo Plaec", true, &[], true, true, false);
+        assert!(picker.list().iter().any(|s| s.label.contains("Demo Place")));
+    }
+
     #[test]
     fn dictionary_order_follows_the_legacy_viewer() {
         let mut v = vec!["store 10", "Store 2", "beach", "Beach", "Abc", "abc 1", "Zoo"];

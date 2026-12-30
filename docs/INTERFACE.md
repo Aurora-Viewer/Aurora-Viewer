@@ -146,10 +146,14 @@ integrated navigation field. **Ctrl+L** opens integrated navigation; this shortc
 privacy restrictions still apply.
 
 In the integrated navigation field, enter at least three characters of a
-place name. On the main grid, the first relevance-ranked Places result
-appears above matching inventory landmarks; choose a result or enter a
-region or explicit SLURL. The separate SLurl address bar and other location
-pickers retain their existing landmark and teleport-history suggestions.
+place name. On the main grid, up to three Places results appear above
+matching inventory landmarks. The server's first result may be replaced by
+a name beginning with the query and with higher known traffic; a separate
+exact or close match remains visible. After empty responses, a unique
+one-edit version of the typed text found in a landmark or history name may
+be sent once to the Places service. No other words from local names are sent.
+Choose an approximate or corrected result explicitly, or enter a region or
+SLURL yourself. Other location pickers retain their original suggestions.
 
 Buttons, menu order, presentation and lock are shared by all accounts in the same
 local profile. Lock prevents moving or removing commands and changing individual

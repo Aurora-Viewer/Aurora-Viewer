@@ -2810,6 +2810,8 @@ fn location_field_scoped(
             *text != slurl,
             st.quick_places.places_for(text),
             true,
+            st.quick_places.local_fallback_for(text),
+            st.quick_places.corrected_for(text),
         );
     } else {
         picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
@@ -2854,6 +2856,8 @@ fn location_field_scoped(
             *text != slurl,
             st.quick_places.places_for(text),
             true,
+            st.quick_places.local_fallback_for(text),
+            st.quick_places.corrected_for(text),
         );
     } else {
         picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
@@ -2862,7 +2866,9 @@ fn location_field_scoped(
     let status = if online && *text != slurl {
         match st.quick_places.phase_for(text) {
             QuickPhase::Waiting => Some(aurora_i18n::tr!("search-searching")),
-            QuickPhase::Ready if st.quick_places.places_for(text).is_empty() => Some(aurora_i18n::tr!("search-no-results")),
+            QuickPhase::Ready if st.quick_places.places_for(text).is_empty() && picker.list().is_empty() => {
+                Some(aurora_i18n::tr!("search-no-results"))
+            }
             QuickPhase::Failed => Some(aurora_i18n::tr!("ui-bars-quick-places-unavailable")),
             _ => None,
         }

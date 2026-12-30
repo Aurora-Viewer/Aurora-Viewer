@@ -13829,10 +13829,16 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   first one lit for Enter; with `legacy`, typed in the location field, the
   list under it; `tplist,locations`, in that order, for history places to
   match), `quick-places` (the integrated location field opens with "Aur" at
-  frame 230, and a synthetic relevance-ranked Places result appears above
-  matching landmarks, without network requests; also try `legacy,quick-places`.
-  Check Enter, Escape, changing or clearing the query, SLURLs and coordinates,
-  and that the separate location pickers retain their local suggestions), `netgraph` (Firestorm's traffic indicator shown before the audio
+  frame 230, and three synthetic relevance-ranked Places results appear
+  above matching landmarks, without network requests; also try
+  `legacy,quick-places`. Check Enter, Escape, changing or clearing the query,
+  SLURLs and coordinates, one- and two-letter input, and that the separate
+  location pickers retain their local suggestions. Check that the normal
+  online result comes first unless a leading-name match has higher known
+  traffic, an exact name can come second, and duplicates never consume a slot.
+  Approximate local and corrected online results require deliberate selection.
+  Empty or interrupted queries retry once; after an empty response, at most
+  one unique whole-name one-edit correction is tried, never on a refusal), `netgraph` (Firestorm's traffic indicator shown before the audio
   controls), `sysperf` / `sysnet` (Performance opened from the island at
   frame 300, by its frame rate / its network: the full view 8 px under the
   island, its left and right edges on the island's, down to the work

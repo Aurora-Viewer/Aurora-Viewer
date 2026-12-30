@@ -476,8 +476,11 @@ simulator's physics.
   groups and classifieds come back together, with type chips, filters on
   one line and the details beside the results.
 - **Quick place search**: type a place name in the integrated navigation
-  field on the main grid to see the first relevance-ranked Places result,
-  above matching landmarks. Region names and explicit SLURLs still work.
+  field on the main grid to see up to three Places results above matching
+  landmarks: the server's first relevance-ranked place (or a leading-name
+  match with higher known traffic), an exact or close name match, then the
+  next distinct result. An empty search may suggest local names and try one
+  unique one-edit alternative. Manual navigation still works.
 - **Places with a preview**: favourites, landmarks and history in one list,
   with parcel snapshots, a star to add a favourite and, widened, folders and
   a preview of the selected place. Hold the back arrow of the top bar to

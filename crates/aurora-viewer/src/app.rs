@@ -12597,6 +12597,18 @@ impl App {
             access,
             now,
         );
+        // Check the private local names only once, after a completed empty
+        // response. The alternate sends only a one-edit version of the typed
+        // text, not an entire unrelated landmark/history label.
+        if self.world.search.quick_places_needs_correction() {
+            let landmarks = self.world.landmarks.named(&self.world.inventory);
+            let session = self.world.tp_history.session();
+            let names = landmarks
+                .iter()
+                .map(|lm| lm.name.clone())
+                .chain(session.items.iter().map(|entry| entry.title()));
+            self.world.search.try_quick_places_correction(names, now);
+        }
         if self.world.movement_complete
             && let Some(source) = self.demo_place.take()
         {
