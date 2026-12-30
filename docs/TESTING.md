@@ -17541,6 +17541,8 @@ What the inventory must show with these scenarios:
 | `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the scene's folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_DRY=off` or `alt` | The folded pipelines keep the code of the avatars' water and snow where no avatar has any, always or five seconds in ten: same image, to compare the cost |
+| `AURORA_WEATHER_APART=off`, `all` or `alt` | One avatar wet, in the water's reach or snowed on, and every face is drawn with the code for it, as before; every face drawn as if it were wet; or as before five seconds in ten: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -20623,6 +20625,31 @@ What the inventory must show with these scenarios:
   change on screen, when the rain starts or stops and when the camera goes
   under the water or comes out included: the generic pipeline draws until
   the set for it is made.
+- **`AURORA_PIPELINE_FOLD_DRY=off|alt`**: a folded set leaves out the code
+  of Enhanced water's wet avatars and that of the snow on them, each where
+  nothing drawn with the set has any. `off`: both kept. `alt`: as
+  `AURORA_PIPELINE_FOLD=alt`. Nothing may change on screen.
+- **`AURORA_WEATHER_APART=off|all|alt`**: the GPU culling says which objects
+  show water or snow (`gpu_cull.rs` `WeatherTables::weathered`: a worn piece
+  in the water's reach, one with wet left on it, all of an avatar snowed on)
+  and puts their opaque and masked faces in bins of their own
+  (`BIN_WEATHER`), drawn after the others by a folded set that knows water
+  and snow; the rest of the scene is drawn as if nobody were wet, and keeps
+  the shade-once pass (`AURORA_SHADE_ONCE`). The blended faces stay in
+  one list and in its order: those of an avatar marked with water or snow
+  (all it wears, not piece by piece) draw with that set, the others without
+  the code. `off`: as before, one avatar
+  marked and the whole scene has the code, without the shade-once pass.
+  `all`: every face goes to those bins, to compare the picture and to
+  measure their full cost. `alt`: `off`, then on, as
+  `AURORA_PIPELINE_FOLD=alt`. Nothing may change on screen, when an avatar
+  goes in the water, comes out and dries included.
+  `AURORA_DEMO_WATER=high:wet` shows it, and `high:wet-crowd` with
+  `AURORA_DEMO_CROWD=30,1,160000`, `AURORA_DEMO_CROWD_SKIN=mix`,
+  `AURORA_DEMO_ANIMESH=1` and `AURORA_DEMO_POS=106.5,90` what it saves;
+  `AURORA_WET_DEBUG=1` tints what the
+  shader takes as an avatar's surface in the water's bins alone, so a piece
+  left out of them that should be in shows untinted.
 - **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
   pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
   switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl
@@ -21399,12 +21426,15 @@ What the inventory must show with these scenarios:
     wherever it can, `alt` changes every `AURORA_ALT_SECONDS`.
   - The forward pass always lights the frames it does not fit (`Limits`):
     MSAA, a G-buffer, the sun's shadows without mesh normals, wet or snowy
-    avatars, a portal or deep snow in the prepass, a terrain drawn through a
+    avatars where their faces are not drawn apart (`AURORA_WEATHER_APART=off`,
+    the CPU's culling), a portal or deep snow in the prepass, a terrain drawn through a
     mask, a world drawn smaller than the window with sharper textures (FSR),
     `AURORA_TANGENTS=derivative`, photos.
   - `shade_once=` in the `perf summary` line is the share of the frames that
     took it, `solid_tris_k=` the thousands of triangles the choice follows
-    (opaque and masked faces in view, without those the occlusion hides).
+    (opaque and masked faces in view, without those the occlusion hides and
+    those with water or snow on them: with a whole crowd in the water the
+    pass has nothing left to win).
     Read `g_objects` and `g_depth` together.
   - The picture is the forward pass's but for rounding: about 0.15 % of the
     pixels differ, by one step in 255.
@@ -22752,7 +22782,7 @@ rendered Gerstner spectrum at all qualities and several depths.
 | `AURORA_DEMO_WATER_ANIMS=<folder>` | Read-only folder containing the twelve native water clips |
 | `AURORA_DEMO_WATER_SHADERS=1` | Load water shader sources for offline material iteration |
 | `AURORA_WET_DEBUG=1` | Wet avatars tinted by how their material takes water: red soaks it up, green sealed, blue see-through (hair, fur), white where beads sit (demo and grid) |
-| `AURORA_DEMO_WATER=high:wet` | Wet avatars: five bathers in different outfits soak in the lagoon, walk up the beach and dry (`:wet-close` frames the sealed suit, `:wet-line` the bathers chest deep in the water for the water line, `:wet-lamp` a lamp on the beach before them, for the look at night, `:no-wet` turns the look off, `:no-line` the water line where the water meets avatars and objects) |
+| `AURORA_DEMO_WATER=high:wet` | Wet avatars: five bathers in different outfits soak in the lagoon, walk up the beach and dry (`:wet-close` frames the sealed suit, `:wet-line` the bathers chest deep in the water for the water line, `:wet-lamp` a lamp on the beach before them, for the look at night, `:wet-crowd` leaves the camera to `AURORA_DEMO_POS` and `AURORA_DEMO_CAM`: what a dry `AURORA_DEMO_CROWD` costs with someone wet near it, `:wet-late` keeps everyone of the set in the air, dry, for 40 s: the frames of the first splash, `:no-wet` turns the look off, `:no-line` the water line where the water meets avatars and objects) |
 | `AURORA_DEMO_WATER=medium:sea` | Wind-driven sea over the demo lagoon, with a wind panel, sheltering structures, floating objects and an island (`:sea-low`, `:sea-boat`, `:sea-island`, `:sea-mirror`, `:sea-lake`, `:sea-floor`, `:sea-high`, `:sea-sweep`, `:sea-turn`, `:sea-panel`, `:sea-beach`, `:sea-crash`, `:sea-spray`, `:sea-roof`, `:sea-reef`, `:sea-kelp`, `:sea-lakeshore`) |
 | `AURORA_DEMO_SEA_WIND=<m/s>[,<from°>]` | Initial wind of the `:sea` modes (6 m/s from the west by default) |
 | `AURORA_WATER_SHORE_MAP=0` | The sea grid's shore map off: meshes in the water shelter as their boxes, to compare (demo and grid) |
