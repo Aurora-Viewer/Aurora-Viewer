@@ -15,8 +15,6 @@ struct Params {
     screen: vec4<f32>,
     mode: vec4<f32>,
     soft: vec4<f32>,
-    prev_clip_from_world: mat4x4<f32>,
-    checker: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;

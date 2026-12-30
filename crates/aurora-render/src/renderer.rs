@@ -2044,123 +2044,6 @@ fn covered_runs<'a>(
     })
 }
 
-/// Minimal vertex-only shader that clears an individual sub-tile of the
-/// shadow atlas to depth `1.0` so projector spots can refresh without clearing
-/// cached fallback CSM cascades (`LoadOp::Load`).
-const SHADOW_TILE_CLEAR_WGSL: &str = "\
-@vertex
-fn vs_shadow_tile_clear(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
-    let x = f32((vi << 1u) & 2u) * 2.0 - 1.0;
-    let y = f32(vi & 2u) * 2.0 - 1.0;
-    return vec4<f32>(x, y, 1.0, 1.0);
-}
-";
-
-/// Maximum frames between fallback CSM refreshes while RT sun shadows are active
-/// and fallback consumers (deep blended faces, water, etc.) are visible.
-const FALLBACK_CSM_REFRESH_FRAMES: u64 = 6;
-/// Camera translation threshold (m) forcing a fallback CSM refresh.
-const FALLBACK_CSM_MOVE_M: f32 = 1.0;
-/// Sun direction cosine threshold forcing a fallback CSM refresh (~0.8 deg).
-const FALLBACK_CSM_SUN_DOT: f32 = 0.9999;
-/// Camera forward cosine threshold forcing a fallback CSM refresh (~5 deg).
-const FALLBACK_CSM_TURN_DOT: f32 = 0.996;
-/// Stretched fallback CSM cadence at Low RT quality (where only deep blended
-/// layers or distant water read CSM cascades), avoiding periodic 4 ms spikes.
-const FALLBACK_CSM_LOW_REFRESH_FRAMES: u64 = 30;
-const FALLBACK_CSM_LOW_MOVE_M: f32 = 4.0;
-const FALLBACK_CSM_LOW_SUN_DOT: f32 = 0.999;
-const FALLBACK_CSM_LOW_TURN_DOT: f32 = 0.96;
-
-/// Cached fallback CSM cascade state held while hardware RT sun shadows are active.
-#[derive(Clone, Copy, Debug)]
-struct FallbackCsmCache {
-    cascades: [Mat4; CASCADES],
-    splits: [f32; CASCADES],
-    sun_dir: Vec3,
-    camera_pos: Vec3,
-    camera_forward: Vec3,
-    shadow_size: u32,
-    shadow_far: f32,
-    drawn_frame: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FallbackCsmAction {
-    /// Draw the 3 sun cascades and refresh the cache.
-    Draw,
-    /// Reuse cached cascade tiles and matrices without redrawing cascades 0..2.
-    ReuseCached,
-    /// No consumer reads cascades 0..2 this frame: skip sun cascades completely.
-    SkipUnused,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct FallbackCsmQuery {
-    rt_active: bool,
-    csm_cache: bool,
-    rt_low: bool,
-    rt_still: bool,
-    shelter: bool,
-    immediate_consumer: bool,
-    has_fallback_consumer: bool,
-    motion_cut: bool,
-    sun_dir: Vec3,
-    camera_pos: Vec3,
-    camera_forward: Vec3,
-    shadow_size: u32,
-    shadow_far: f32,
-    frame_index: u64,
-}
-
-/// Decides whether the 3 fallback CSM sun cascades need to be rasterized this
-/// frame when shadows are enabled.
-fn fallback_csm_action(query: &FallbackCsmQuery, cache: Option<&FallbackCsmCache>) -> FallbackCsmAction {
-    if !query.rt_active || !query.csm_cache || query.rt_still || query.shelter || query.immediate_consumer {
-        return FallbackCsmAction::Draw;
-    }
-    if !query.has_fallback_consumer {
-        return FallbackCsmAction::SkipUnused;
-    }
-    if query.motion_cut {
-        return FallbackCsmAction::Draw;
-    }
-    let Some(c) = cache else {
-        return FallbackCsmAction::Draw;
-    };
-    if c.shadow_size != query.shadow_size || (c.shadow_far - query.shadow_far).abs() > 1e-3 {
-        return FallbackCsmAction::Draw;
-    }
-    let (refresh_frames, move_m, sun_dot, turn_dot) = if query.rt_low {
-        (
-            FALLBACK_CSM_LOW_REFRESH_FRAMES,
-            FALLBACK_CSM_LOW_MOVE_M,
-            FALLBACK_CSM_LOW_SUN_DOT,
-            FALLBACK_CSM_LOW_TURN_DOT,
-        )
-    } else {
-        (
-            FALLBACK_CSM_REFRESH_FRAMES,
-            FALLBACK_CSM_MOVE_M,
-            FALLBACK_CSM_SUN_DOT,
-            FALLBACK_CSM_TURN_DOT,
-        )
-    };
-    if query.frame_index.wrapping_sub(c.drawn_frame) >= refresh_frames {
-        return FallbackCsmAction::Draw;
-    }
-    if c.sun_dir.dot(query.sun_dir) < sun_dot {
-        return FallbackCsmAction::Draw;
-    }
-    if c.camera_pos.distance_squared(query.camera_pos) > move_m * move_m {
-        return FallbackCsmAction::Draw;
-    }
-    if c.camera_forward.dot(query.camera_forward) < turn_dot {
-        return FallbackCsmAction::Draw;
-    }
-    FallbackCsmAction::ReuseCached
-}
-
 /// The three layers of drop rings, two RGBA32F texels per cell. The
 /// 1x1 stand-in selects the original procedural path in env.wgsl.
 struct RainRings {
@@ -2441,9 +2324,6 @@ struct Pipelines {
     shadow_terrain: wgpu::RenderPipeline,
     /// The same without the slope's bias: the sun's cascades.
     shadow_terrain_exact: wgpu::RenderPipeline,
-    /// Depth-only fullscreen triangle clearing one spot sub-tile to 1.0 when
-    /// cached fallback CSM cascades are preserved via `LoadOp::Load`.
-    shadow_tile_clear: wgpu::RenderPipeline,
     /// The rain's shelter map: `shadow` and `shadow_terrain` without the
     /// depth bias. It is a height map, not a shadow: the slope's bias set
     /// each slope's surface lower than it is, by twice its rise over a
@@ -4225,8 +4105,6 @@ pub(crate) struct Backend {
     /// when (kept in the atlas, which nothing else draws then; drawn again
     /// when it follows the camera, or after `SHELTER_REFRESH`).
     shelter_drawn: Option<(Mat4, Instant)>,
-    /// Cached fallback CSM cascades used while hardware RT sun shadows are active.
-    fallback_csm: Option<FallbackCsmCache>,
     /// Deep snow's base map as it was last drawn: the shelter map it read,
     /// its corner, and when (drawn again after `SHELTER_REFRESH`).
     snow_base_drawn: Option<(Option<(Mat4, Instant)>, [f32; 2], Instant)>,
@@ -7032,7 +6910,7 @@ const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
 /// or waiting.
-fn extra<T>(
+pub(super) fn extra<T>(
     oom: &mut crate::gpu_alloc::Refusals,
     device: &wgpu::Device,
     lost: bool,
@@ -9766,7 +9644,6 @@ impl Backend {
             shadow_count: 2,
             shelter_slot: 2,
             shelter_drawn: None,
-            fallback_csm: None,
             snow_base_drawn: None,
             shelter_centre: None,
             shadow_merge,
@@ -12172,41 +12049,6 @@ impl Backend {
                 ..exact_desc("shadow terrain exact", Some("fs_shadow_terrain"))
             },
         );
-        let shadow_tile_clear_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shadow tile clear"),
-            source: wgpu::ShaderSource::Wgsl(SHADOW_TILE_CLEAR_WGSL.into()),
-        });
-        let shadow_tile_clear_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("shadow tile clear"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
-        let shadow_tile_clear = batch.add(
-            &shadow_tile_clear_module,
-            &shadow_tile_clear_pl,
-            PipeDesc {
-                label: "shadow tile clear",
-                vs: "vs_shadow_tile_clear",
-                fs: None,
-                vb: Vb::None,
-                cull: None,
-                blend: None,
-                write_mask: wgpu::ColorWrites::empty(),
-                depth_write: true,
-                depth_compare: wgpu::CompareFunction::Always,
-                a2c: false,
-                samples: 1,
-                format: None,
-                gbuf: None,
-                albedo: false,
-                range: None,
-                depth_format: Some(SHADOW_FORMAT),
-                depth_bias: level,
-                constants: &[],
-                polygon_line: false,
-                unclipped_depth: false,
-            },
-        );
         let shelter = batch.add(
             &module,
             &shadow_pl,
@@ -12455,7 +12297,6 @@ impl Backend {
             shadow_depth_sided: shadow_depth_sided.resolve(&mut done),
             shadow_terrain: shadow_terrain.resolve(&mut done),
             shadow_terrain_exact: shadow_terrain_exact.resolve(&mut done),
-            shadow_tile_clear: shadow_tile_clear.resolve(&mut done),
             shelter: shelter.resolve(&mut done),
             shelter_terrain: shelter_terrain.resolve(&mut done),
             canopy: canopy.resolve(&mut done),
@@ -13736,7 +13577,6 @@ impl Backend {
             log::info!("shadow atlas: made after a refusal");
         }
         self.shadow_view = view;
-        self.fallback_csm = None;
         self.shadow_dims = (width, height);
         self.shadow_size = res;
         self.shadow_count = count;
@@ -15177,9 +15017,6 @@ impl Backend {
         // sizes and the targets do not change with it)
         let model_changed = (s.dlss_model, s.dlss_rr_model) != (self.settings.dlss_model, self.settings.dlss_rr_model);
         let rr_model_changed = s.dlss_rr_model != self.settings.dlss_rr_model;
-        if !s.rt_tuning.csm_cache {
-            self.fallback_csm = None;
-        }
         self.settings = s;
         self.previews.set_anti_aliasing(self.settings.aa);
         self.follow_ray_tracing();
@@ -18328,7 +18165,6 @@ impl Backend {
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
-            self.fallback_csm = None;
             let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             self.shadow_merge.atlas_changed(for_merge);
             if let Some(o) = &mut self.shadow_occlusion {
@@ -19942,70 +19778,21 @@ impl Backend {
         let shelter = self.rain_shelter(f);
         static SHADOW_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let cascades_asked = *SHADOW_VIEW.get_or_init(|| std::env::var_os("AURORA_DEBUG_SHADOWS").is_some());
-        // When hardware RT sun shadows are active, main-view solid/masked/terrain
-        // faces read the RT mask and never sample CSM cascades 0..2. Only planar
-        // mirrors, debug shadow views, volumetric fog, deep blended layers behind
-        // the front 2 RT translucent layers, water glints/caustics, and deep snow
-        // still read them. Reuse cached world-locked cascades across nearby frames
-        // or skip cascades completely when no consumer is present.
-        let (cascades, splits, draw_sun_cascades) = if !sun_shadows {
-            self.fallback_csm = None;
-            let (c, s) = self.cascade_matrices(f);
-            (c, s, false)
-        } else {
-            let sun_dir = f.sun_dir.normalize_or(Vec3::Z);
-            let camera_forward = crate::light_tiles::view_forward(f.view);
-            let shadow_far = f.far.min(f.shadow_distance).max(16.0);
-            let immediate_consumer = mirror.is_some() || cascades_asked || f.debug.shadows || self.fog_volume_now;
-            let has_fallback_consumer = !lists.blend.is_empty()
+        // A still receiver (water, hair, etc.) can still see a moving caster.
+        // Skip the sun tiles only when nothing will sample them this frame.
+        let draw_sun_cascades = sun_shadows
+            && (!self.rt_now
+                || rt_still
+                || shelter
+                || mirror.is_some()
+                || cascades_asked
+                || f.debug.shadows
+                || self.fog_volume_now
+                || !lists.blend.is_empty()
                 || !lists.blend_under_water.is_empty()
                 || (!lists.water.is_empty() && !f.hide_water)
-                || (f.rain_look.deep_snow && snow_about && !f.cutout);
-            let query = FallbackCsmQuery {
-                rt_active: self.rt_now,
-                csm_cache: self.settings.rt_tuning.csm_cache,
-                rt_low: crate::rt_shadows::is_low_quality(self.settings.rt_tuning),
-                rt_still,
-                shelter,
-                immediate_consumer,
-                has_fallback_consumer,
-                motion_cut: self.motion_cut,
-                sun_dir,
-                camera_pos: f.camera_pos,
-                camera_forward,
-                shadow_size: self.shadow_size,
-                shadow_far,
-                frame_index: self.frame_index,
-            };
-            match fallback_csm_action(&query, self.fallback_csm.as_ref()) {
-                FallbackCsmAction::Draw => {
-                    let (c, s) = self.cascade_matrices(f);
-                    if rt_still || !self.settings.rt_tuning.csm_cache {
-                        self.fallback_csm = None;
-                    } else {
-                        self.fallback_csm = Some(FallbackCsmCache {
-                            cascades: c,
-                            splits: s,
-                            sun_dir,
-                            camera_pos: f.camera_pos,
-                            camera_forward,
-                            shadow_size: self.shadow_size,
-                            shadow_far,
-                            drawn_frame: self.frame_index,
-                        });
-                    }
-                    (c, s, true)
-                }
-                FallbackCsmAction::ReuseCached => {
-                    let cached = self.fallback_csm.expect("ReuseCached requires cache");
-                    (cached.cascades, cached.splits, false)
-                }
-                FallbackCsmAction::SkipUnused => {
-                    let (c, s) = self.cascade_matrices(f);
-                    (c, s, false)
-                }
-            }
-        };
+                || (f.rain_look.deep_snow && snow_about && !f.cutout));
+        let (cascades, splits) = self.cascade_matrices(f);
         let sky_air = crate::rt_hit_light::sky_air(&f.sky);
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits, &sky_air);
         main.cam_up[3] = camera_water_level;
@@ -20257,7 +20044,7 @@ impl Backend {
         self.blend_ao_depth = blend_ao == BlendAo::New;
         // The RT mask replaces the contact mask. A solid texel of a blended
         // face can receive it even when screen-space contact shadows are off.
-        // At Low RT quality, skip the separate translucent-layer receiver &
+        // The translucent shadow switch controls the separate receiver and
         // direct-light trace passes (`TRACED_BLEND_DEPTH` / `rt_layer_direct`)
         // while keeping `ao_depth` & smooth normals matched for solid blended
         // faces (`rt_blend_receiver`).
@@ -21118,12 +20905,15 @@ impl Backend {
                 self.prepass_motion.as_ref().map(|(_, v)| v),
             )
             .is_some();
+        if let Some(t) = &mut self.targets.rt {
+            let half = self.rt_now && !rt_still && self.rt.as_ref().is_some_and(|rt| rt.wants_half_sun(t, self.settings.rt_tuning));
+            t.set_half_sun(half, &self.device, &mut self.oom, self.lost.get());
+        }
         if let (true, Some(rt), Some(t)) = (self.rt_now, &mut self.rt, &self.targets.rt) {
             rt.write(
                 &self.queue,
                 t,
                 fu.proj * fu.view,
-                unjittered_vp,
                 fu.camera_pos,
                 f.sun_dir,
                 traced_light_up(f.sun_dir),
@@ -22084,7 +21874,7 @@ impl Backend {
         let shelter_drawn_now = shelter && (f.shadows || shelter_only);
         // MARK_SHELTER_BEGIN / END written (once, in the Spots step)
         let mut shelter_marked = false;
-        // Projector spots still run even when RT sun shadows skip/reuse cascades 0..2.
+        // Projectors can still need their own tiles when the sun tiles are unused.
         let spots_only = shelter_only || (!draw_sun_cascades && f.shadows && any_spots);
         if draw_sun_cascades || spots_only {
             // What the atlas passes draw, in order: each cascade in its
@@ -22110,7 +21900,7 @@ impl Backend {
             ];
             let size = self.shadow_size;
             let half = size / 2;
-            // (shadows off, or fallback CSM cascades skipped/cached: spots only)
+            // Only the shelter or the projectors need the atlas.
             const SHELTER_ONLY: &[&[Step]] = &[&[Spots]];
             let passes = if spots_only {
                 SHELTER_ONLY
@@ -22119,7 +21909,6 @@ impl Backend {
             } else {
                 ONE_PASS
             };
-            let preserve_cached_cascades = !draw_sun_cascades && !shelter_only;
             let begin_pass = |encoder: &mut wgpu::CommandEncoder, label, load, ts| {
                 let mut pass = encoder
                     .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -22188,7 +21977,7 @@ impl Backend {
             }
             for (i, steps) in passes.iter().enumerate() {
                 let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
-                let load = if i == 0 && occluded.is_none() && !preserve_cached_cascades {
+                let load = if i == 0 && occluded.is_none() {
                     wgpu::LoadOp::Clear(1.0)
                 } else {
                     wgpu::LoadOp::Load
@@ -22238,24 +22027,6 @@ impl Backend {
                             }
                         }
                         Spots => {
-                            if preserve_cached_cascades {
-                                // Clear only active spot sub-tiles to 1.0 so cached cascade
-                                // tiles 0..2 stay intact, then re-bind scene groups.
-                                pass.set_pipeline(&self.pipelines.shadow_tile_clear);
-                                for (k, vp) in spot_vp.iter().enumerate() {
-                                    if vp.is_none() {
-                                        continue;
-                                    }
-                                    let (x, y) = crate::projector_shadows::map_origin(size, k);
-                                    pass.set_viewport(x as f32, y as f32, half as f32, half as f32, 0.0, 1.0);
-                                    pass.set_scissor_rect(x, y, half, half);
-                                    pass.draw(0..3, 0..1);
-                                }
-                                if gpu_on || rg.spot.iter().chain(&rg.spot_terrain).any(|r| r.1 > 0) {
-                                    pass.set_bind_group(1, &self.records_bind_group, &[]);
-                                    pass.set_bind_group(2, &scene.textures, &[]);
-                                }
-                            }
                             // projector shadow maps: the halves of the top
                             // row of the atlas's fourth tile, every caster
                             // with the alpha test
@@ -32481,138 +32252,5 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(!frame_is_slow(SLOW_FRAME_MS), "at the threshold, not past it");
         assert!(frame_is_slow(SLOW_FRAME_MS + 0.1));
         assert!(frame_is_slow(39.5 + 20.0), "the crash report's frame time plus margin");
-    }
-
-    #[test]
-    fn shadow_tile_clear_shader_validates_and_emits_msl() {
-        let module = naga::front::wgsl::parse_str(SHADOW_TILE_CLEAR_WGSL).expect("shadow tile clear parses");
-        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
-        let info = validator.validate(&module).expect("shadow tile clear validates");
-        let options = naga::back::msl::Options {
-            lang_version: (2, 4),
-            ..Default::default()
-        };
-        let pipeline = naga::back::msl::PipelineOptions {
-            entry_point: Some((naga::ShaderStage::Vertex, "vs_shadow_tile_clear".to_owned())),
-            ..Default::default()
-        };
-        let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline).expect("shadow tile clear MSL");
-        assert!(msl.contains("vs_shadow_tile_clear"));
-    }
-
-    #[test]
-    fn fallback_csm_refresh_predicate_covers_all_cases() {
-        let sun = Vec3::new(0.3, 0.4, 0.866).normalize();
-        let fwd = Vec3::Y;
-        let cache = FallbackCsmCache {
-            cascades: [Mat4::IDENTITY; CASCADES],
-            splits: [8.0, 30.0, 100.0],
-            sun_dir: sun,
-            camera_pos: Vec3::new(10.0, 20.0, 30.0),
-            camera_forward: fwd,
-            shadow_size: 2048,
-            shadow_far: 100.0,
-            drawn_frame: 100,
-        };
-        let base = FallbackCsmQuery {
-            rt_active: true,
-            csm_cache: true,
-            rt_low: false,
-            rt_still: false,
-            shelter: false,
-            immediate_consumer: false,
-            has_fallback_consumer: true,
-            motion_cut: false,
-            sun_dir: sun,
-            camera_pos: Vec3::new(10.0, 20.0, 30.0),
-            camera_forward: fwd,
-            shadow_size: 2048,
-            shadow_far: 100.0,
-            frame_index: 103,
-        };
-        // Stationary within frame budget and thresholds: reuse cached cascades.
-        assert_eq!(fallback_csm_action(&base, Some(&cache)), FallbackCsmAction::ReuseCached);
-        // No fallback consumer (no blended faces, water, snow, mirror, etc.): skip completely.
-        assert_eq!(
-            fallback_csm_action(
-                &FallbackCsmQuery {
-                    has_fallback_consumer: false,
-                    ..base
-                },
-                Some(&cache)
-            ),
-            FallbackCsmAction::SkipUnused
-        );
-        // Non-RT, still photo, shelter map, or immediate consumer (mirror/debug/fog): draw.
-        for q in [
-            FallbackCsmQuery { rt_active: false, ..base },
-            FallbackCsmQuery { csm_cache: false, ..base },
-            FallbackCsmQuery { rt_still: true, ..base },
-            FallbackCsmQuery { shelter: true, ..base },
-            FallbackCsmQuery {
-                immediate_consumer: true,
-                has_fallback_consumer: false,
-                ..base
-            },
-            FallbackCsmQuery { motion_cut: true, ..base },
-            FallbackCsmQuery { shadow_size: 4096, ..base },
-            FallbackCsmQuery { shadow_far: 128.0, ..base },
-            FallbackCsmQuery {
-                frame_index: cache.drawn_frame + FALLBACK_CSM_REFRESH_FRAMES,
-                ..base
-            },
-            FallbackCsmQuery {
-                camera_pos: cache.camera_pos + Vec3::new(FALLBACK_CSM_MOVE_M + 0.05, 0.0, 0.0),
-                ..base
-            },
-            FallbackCsmQuery {
-                sun_dir: (sun + Vec3::new(0.03, 0.0, 0.0)).normalize(),
-                ..base
-            },
-            FallbackCsmQuery {
-                camera_forward: (fwd + Vec3::new(0.15, 0.0, 0.0)).normalize(),
-                ..base
-            },
-        ] {
-            assert_eq!(fallback_csm_action(&q, Some(&cache)), FallbackCsmAction::Draw, "{q:?}");
-        }
-        // Empty cache with fallback consumers must draw.
-        assert_eq!(fallback_csm_action(&base, None), FallbackCsmAction::Draw);
-        // Small camera drift below 1 m within budget keeps cached cascades.
-        assert_eq!(
-            fallback_csm_action(
-                &FallbackCsmQuery {
-                    camera_pos: cache.camera_pos + Vec3::new(0.5, 0.0, 0.0),
-                    frame_index: cache.drawn_frame + FALLBACK_CSM_REFRESH_FRAMES - 1,
-                    ..base
-                },
-                Some(&cache)
-            ),
-            FallbackCsmAction::ReuseCached
-        );
-        // Low RT quality stretches fallback CSM cadence to avoid periodic spikes.
-        assert_eq!(
-            fallback_csm_action(
-                &FallbackCsmQuery {
-                    rt_low: true,
-                    camera_pos: cache.camera_pos + Vec3::new(2.5, 0.0, 0.0),
-                    frame_index: cache.drawn_frame + FALLBACK_CSM_LOW_REFRESH_FRAMES - 1,
-                    ..base
-                },
-                Some(&cache)
-            ),
-            FallbackCsmAction::ReuseCached
-        );
-        assert_eq!(
-            fallback_csm_action(
-                &FallbackCsmQuery {
-                    rt_low: true,
-                    frame_index: cache.drawn_frame + FALLBACK_CSM_LOW_REFRESH_FRAMES,
-                    ..base
-                },
-                Some(&cache)
-            ),
-            FallbackCsmAction::Draw
-        );
     }
 }

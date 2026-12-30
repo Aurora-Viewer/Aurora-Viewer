@@ -117,12 +117,6 @@ pub fn metalfx_wanted(setting: bool) -> bool {
 pub fn metalfx_reactive_supported() -> bool {
     metalfx::reactive_supported()
 }
-/// 2-frame checkerboard temporal reuse for half-res sharp RT sun shadows:
-/// the setting (`RtTuning::checkerboard`), unless `AURORA_RT_CHECKER=0|1`
-/// overrides it for this launch (rt_shadows.rs).
-pub fn rt_checker_wanted(setting: bool) -> bool {
-    rt_shadows::checker_wanted(setting)
-}
 /// MetalFX reads FSR's reactive mask: the setting
 /// (`RenderSettings::metalfx_reactive`), unless `AURORA_METALFX_REACTIVE`
 /// overrides it for this launch, where the system has it (metalfx.rs).

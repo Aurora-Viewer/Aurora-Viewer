@@ -352,7 +352,6 @@ fn ray_tracing(cx: &mut Cx) {
                 let low = cx.s.rt_quality == 0;
                 cx.s.rt_half_res_shadows = low;
                 cx.s.rt_translucent_shadows = !low;
-                cx.s.rt_skeleton_pacing = low;
             }
             // (Aurora's own: the Legacy Viewer's maps blur by a kernel,
             // RenderShadowBlurSize, a debug setting)
@@ -369,20 +368,6 @@ fn ray_tracing(cx: &mut Cx) {
                 tr!("ui-options-rt-half-res-shadows"),
                 tr!("ui-options-rt-half-res-shadows-help"),
                 &field!(rt_half_res_shadows),
-            );
-            cx.greyed(!sharp_sun_only || !cx.s.rt_half_res_shadows);
-            cx.keywords("RT raytracing checkerboard temporal").row(
-                tr!("ui-options-rt-checkerboard"),
-                tr!("ui-options-rt-checkerboard-help"),
-                &field!(rt_checkerboard),
-                |ui, s| {
-                    let mut shown = aurora_render::rt_checker_wanted(s.rt_checkerboard);
-                    let changed = toggle(ui, &p, &mut shown);
-                    if changed {
-                        s.rt_checkerboard = shown;
-                    }
-                    changed
-                },
             );
             cx.greyed(false);
             cx.toggle(
@@ -444,16 +429,6 @@ fn ray_tracing(cx: &mut Cx) {
                 tr!("ui-options-rt-translucent-shadows"),
                 tr!("ui-options-rt-translucent-lighting-help"),
                 &field!(rt_translucent_shadows),
-            );
-            cx.keywords("RT raytracing avatar skeleton BLAS pacing").toggle(
-                tr!("ui-options-rt-skeleton-pacing"),
-                tr!("ui-options-rt-avatar-shadow-budget-help"),
-                &field!(rt_skeleton_pacing),
-            );
-            cx.keywords("RT raytracing CSM fallback shadow cache").toggle(
-                tr!("ui-options-rt-csm-cache"),
-                tr!("ui-options-rt-fallback-refresh-help"),
-                &field!(rt_csm_cache),
             );
         });
     });

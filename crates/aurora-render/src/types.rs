@@ -1724,20 +1724,10 @@ pub struct RtTuning {
     /// colored glass transmission) and reconstruct full resolution with a
     /// depth/normal bilateral upsample. Saved photos stay full resolution.
     pub half_res_shadows: bool,
-    /// Use 2-frame checkerboard temporal reuse for half-resolution sharp sun
-    /// shadows (overridden by `AURORA_RT_CHECKER=0|1`).
-    pub checkerboard: bool,
     /// Run the separate translucent-layer ray-traced direct-light and 3-pass
     /// occlusion-depth passes. Turning this off collapses occlusion depth to a
     /// single pass plus blit while keeping solid/cutout blended receivers.
     pub translucent_shadows: bool,
-    /// Stagger already-built skeleton BLAS rebuilds across frames (up to 3
-    /// paced skeletons per frame for moderate pose drift, capped at 6% of
-    /// frame time). Unbuilt and fast-moving skeletons still build immediately.
-    pub skeleton_pacing: bool,
-    /// Cache the 3 fallback CSM cascades across nearby frames while hardware
-    /// ray-traced shadows are active (redrawn on sun/camera/scene changes).
-    pub csm_cache: bool,
 }
 
 impl Default for RtTuning {
@@ -1757,10 +1747,7 @@ impl Default for RtTuning {
             gi_probe_updates: crate::gi::BUDGET,
             gi_neighbours: 2,
             half_res_shadows: false,
-            checkerboard: true,
             translucent_shadows: true,
-            skeleton_pacing: false,
-            csm_cache: true,
         }
     }
 }

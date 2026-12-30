@@ -49,12 +49,6 @@ struct Params {
     // w: the frame's number for the tiles that count what their rays meet
     // (`glass_tile_counts`).
     soft: vec4<f32>,
-    // Previous frame's clip-from-world for 2-frame checkerboard temporal reuse
-    // (`cs_reproject_sharp_half`).
-    prev_clip_from_world: mat4x4<f32>,
-    // x: 1 when checkerboard half-res reuse is active, y: active parity (0/1),
-    // z: 1 when `normal_tex.zw` carries valid screen motion, w: unused.
-    checker: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -76,16 +70,6 @@ struct Params {
 // Optional depth-prepass smooth mesh normals + motion (xy octahedral smooth
 // normal, object.wgsl `depth_normal`), bound when `params.mode.x > 0.5`.
 @group(0) @binding(8) var normal_tex: texture_2d<f32>;
-// Previous and current half-res sharp-sun metadata:
-// `(depth, oct_x, oct_y, signed_age)` where `oct_xy` is the [0, 1] octahedral
-// smooth normal from `normal_tex` (avoiding `bitcast<f32>` subnormal flush)
-// and `signed_age = (age + 1.0) * select(-1.0, 1.0, shadow > 0.5)`.
-@group(0) @binding(9) var prev_meta_tex: texture_2d<f32>;
-@group(0) @binding(10) var meta_out: texture_storage_2d<rgba32float, write>;
-// Read-only indirect miss worklist written by `rt_shadows_reproject.wgsl`
-// (`cs_reproject_sharp_half`) for `cs_trace_sharp_misses`.
-@group(0) @binding(11) var<storage, read> miss_ctrl: array<u32, 4>;
-@group(0) @binding(12) var<storage, read> miss_list: array<u32>;
 const GLASS_SLOTS: u32 = 8u;
 
 // The mask also serves normal-mapped and blended surfaces. Use the prepass
@@ -246,13 +230,6 @@ fn cs_trace_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_tex, pixel, vec4<f32>(mask, shadow, 0.0, 0.0));
 }
 
-// Strips the composition offset (+2.0 on x) from `normal_tex.xy`, returning
-// the raw [0, 1] octahedral normal for `meta_out`.
-fn normal_tex_oct(pixel: vec2<i32>) -> vec2<f32> {
-    let raw = textureLoad(normal_tex, pixel, 0).xy;
-    return vec2<f32>(raw.x - select(0.0, 2.0, raw.x > 1.5), raw.y);
-}
-
 // Picks the representative pixel `(ox, oy)` and depth inside a 2x2 block:
 // prefers (0, 0) on solid surfaces and falls back to any non-sky pixel at
 // silhouettes. Returns `vec3(depth, f32(ox), f32(oy))` with depth <= 0 for sky.
@@ -286,10 +263,8 @@ fn pick_half_block(base: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
     return vec3<f32>(depth, f32(ox), f32(oy));
 }
 
-// Traces one half-res block `hp` for sharp Low RT sun shadows and writes both
-// `out_tex` and `meta_out` (`age = 0.0`, signed by shadow). Reloads `normal_tex`
-// after `sun_ray_sharp_solid` rather than keeping extra live registers across
-// ray traversal.
+// Trace every block every frame. Even where a receiver stands still,
+// the avatar casting its shadow can move.
 fn trace_sharp_half_at(hp: vec2<i32>, size: vec2<i32>) {
     let base = hp * 2;
     if (any(base >= size)) {
@@ -299,14 +274,12 @@ fn trace_sharp_half_at(hp: vec2<i32>, size: vec2<i32>) {
     let depth = picked.x;
     if (depth <= 0.0) {
         textureStore(out_tex, hp, vec4<f32>(0.0, 0.0, 0.0, 0.0));
-        textureStore(meta_out, hp, vec4<f32>(0.0, 0.0, 0.0, 0.0));
         return;
     }
     let ox = i32(picked.y + 0.5);
     let oy = i32(picked.z + 0.5);
     if (params.light.w < 0.5) {
         textureStore(out_tex, hp, vec4<f32>(0.0, picked.y, picked.z, 1.0));
-        textureStore(meta_out, hp, vec4<f32>(depth, 0.0, 0.0, -1.0));
         return;
     }
     let pixel = base + vec2<i32>(ox, oy);
@@ -321,39 +294,9 @@ fn trace_sharp_half_at(hp: vec2<i32>, size: vec2<i32>) {
     let origin = ray_origin(world, n, dist);
     let shadow = sun_ray_sharp_solid(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, curved);
     textureStore(out_tex, hp, vec4<f32>(shadow, picked.y, picked.z, 1.0));
-    if (params.checker.z > 0.5) {
-        let oct = normal_tex_oct(pixel);
-        textureStore(meta_out, hp, vec4<f32>(depth, oct.x, oct.y, select(-1.0, 1.0, shadow > 0.5)));
-    }
 }
 
-// Half-resolution sharp sun shadow trace (Low RT quality, sharp sun, no traced
-// lights): when `params.checker.x > 0.5`, dispatches only the active parity
-// columns (`half_w / 2` x `half_h`) so every 32-wide SIMD group is 100% dense;
-// otherwise traces the full half-res grid.
 @compute @workgroup_size(8, 8)
 fn cs_trace_sharp_half(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = vec2<i32>(params.screen.xy);
-    let checker_on = params.checker.x > 0.5;
-    let parity = i32(params.checker.y + 0.5);
-    let hp = select(
-        vec2<i32>(id.xy),
-        vec2<i32>(i32(id.x) * 2 + ((i32(id.y) + parity) & 1), i32(id.y)),
-        checker_on,
-    );
-    trace_sharp_half_at(hp, size);
-}
-
-// Indirect miss-only trace dispatched from `miss_ctrl` after
-// `cs_reproject_sharp_half` (`rt_shadows_reproject.wgsl`) compacts disoccluded
-// and moving inactive-parity pixels into `miss_list`.
-@compute @workgroup_size(64, 1, 1)
-fn cs_trace_sharp_misses(@builtin(global_invocation_id) id: vec3<u32>) {
-    let count = min(miss_ctrl[3], arrayLength(&miss_list));
-    if (id.x >= count) {
-        return;
-    }
-    let packed = miss_list[id.x];
-    let hp = vec2<i32>(i32(packed & 0xffffu), i32(packed >> 16u));
-    trace_sharp_half_at(hp, vec2<i32>(params.screen.xy));
+    trace_sharp_half_at(vec2<i32>(id.xy), vec2<i32>(params.screen.xy));
 }

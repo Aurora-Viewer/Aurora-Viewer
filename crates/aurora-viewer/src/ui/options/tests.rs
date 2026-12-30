@@ -2317,15 +2317,7 @@ fn the_ray_tracing_group_says_why_the_card_cannot_trace() {
 #[test]
 fn hardware_and_rt_optimization_toggles_are_switchable_and_reset_on_graphics_page() {
     let paths = collected();
-    for path in [
-        "rt_half_res_shadows",
-        "rt_checkerboard",
-        "rt_translucent_shadows",
-        "rt_skeleton_pacing",
-        "rt_csm_cache",
-        "shader_f16",
-        "hover_pick_throttle",
-    ] {
+    for path in ["rt_half_res_shadows", "rt_translucent_shadows", "shader_f16", "hover_pick_throttle"] {
         assert!(
             paths.contains(&(Page::Graphics, path.to_owned())),
             "{path} must be declared on Preferences > Graphics"
@@ -2333,16 +2325,13 @@ fn hardware_and_rt_optimization_toggles_are_switchable_and_reset_on_graphics_pag
     }
     let mut s = Settings {
         rt_half_res_shadows: true,
-        rt_checkerboard: false,
         rt_translucent_shadows: false,
-        rt_skeleton_pacing: true,
-        rt_csm_cache: false,
         shader_f16: false,
         hover_pick_throttle: false,
         ..Settings::default()
     };
-    assert_eq!(counts(&mut s, "").modified(Page::Graphics), 7);
-    assert!(counts(&mut s, "checkerboard").hits(Page::Graphics) >= 1);
+    assert_eq!(counts(&mut s, "").modified(Page::Graphics), 4);
+    assert!(counts(&mut s, "half-res").hits(Page::Graphics) >= 1);
     assert!(counts(&mut s, "f16").hits(Page::Graphics) >= 1);
     assert!(counts(&mut s, "hover pick").hits(Page::Graphics) >= 1);
     reset_page_settings(Page::Graphics, &mut s);
