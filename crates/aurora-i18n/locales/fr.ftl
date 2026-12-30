@@ -6834,6 +6834,7 @@ ui-chat-copy-message = Copier le message
 ui-chat-quote-message = Citer
 ui-chat-drop-to-give = Déposez ici pour donner à { $name }
 ui-chat-give-from-inventory = Donner un objet de l'inventaire…
+ui-chat-share-drag-here = Faites glisser ici les objets de votre inventaire que vous voulez donner.
 ui-chat-channel = Canal
 ui-chat-channel-tip = Canal de discussion (/n avant le texte)
 ui-chat-channel-reset = Revenir au canal 0

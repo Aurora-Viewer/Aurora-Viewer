@@ -6716,6 +6716,7 @@ ui-chat-copy-message = メッセージをコピー
 ui-chat-quote-message = 引用
 ui-chat-drop-to-give = ここにドロップして{ $name }に渡す
 ui-chat-give-from-inventory = インベントリのアイテムを渡す…
+ui-chat-share-drag-here = 渡したいアイテムをインベントリからここにドラッグしてください。
 ui-chat-channel = チャンネル
 ui-chat-channel-tip = チャットのチャンネル（テキストの前に /n）
 ui-chat-channel-reset = チャンネル0に戻す

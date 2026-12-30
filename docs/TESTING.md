@@ -9529,7 +9529,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_ACTIVE_GROUP=none` | Starts the demo session with no active group (active group nil) |
 | `AURORA_DEMO_GROUP_CREATE=form\|cost\|refused\|limit\|created[:classic]` | "Create a group" window and its simulated server |
 | `AURORA_DEMO_GROUP_REGION=1\|still` | Group titles window with region rules; one role of Aurora Builders has a blank title, listed as "<Blank title>"; `1` teleports to a region with its own title and back |
-| `AURORA_DEMO_SOCIAL_MENU=<step>` | A resident's "Invite to group", "Add to contact set", "Block particles" and calling card |
+| `AURORA_DEMO_SOCIAL_MENU=<step>` | A resident's "Invite to group", "Add to contact set", "Block particles", calling card and "Share" |
 | `AURORA_DEMO_LAND_MODERATION=menu\|none\|freeze\|eject\|eject-ban\|estate-menu\|estate-kick\|estate-home\|estate-ban` | "Freeze" and "Eject" of a resident on our land, and the estate's "Kick", "Teleport home" and "Ban" |
 | `AURORA_DEMO_GOD=1` | Admin status (Advanced › Request Admin Status) granted |
 | `AURORA_DEMO_PLACE=<place>` | "Places" on a place profile |
@@ -14667,9 +14667,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   rights. On the grid, as an estate manager on
   their estate: each of the three must act on the resident (sent home,
   kicked, banned and listed in Region / Estate › Access).
-- **`AURORA_DEMO_SOCIAL_MENU=menu|picker|invite|new-set|new-set-done|particles|card|card-offer`**:
+- **`AURORA_DEMO_SOCIAL_MENU=menu|picker|invite|new-set|new-set-done|particles|card|card-offer|share`**:
   a resident's "Invite to group", "Add to contact set", "Block
-  particles" and "Give calling card", on the wolf (unblocked for the scenario, owner of the
+  particles", "Give calling card" and "Share", on the wolf (unblocked for the scenario, owner of the
   plaza's fountain, and our abilities in "Aurora Builders" an officer's).
   Capture with `AURORA_FPS_LIMIT=60` (and `AURORA_DEMO_PIE=0` for the list
   menu). `menu`: the wolf's world menu at frame 600, from its name plate
@@ -14694,6 +14694,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   640). `card-offer`: the wolf offers us his calling card at frame 600,
   Accept / Decline (capture 640); the answer is logged as `demo social
   menu: calling card accepted|declined`.
+  `share`: "Share" at frame 600: the wolf's conversation opens, says
+  "To give items, drag them here from your inventory.", and the inventory
+  comes in front of it (capture 680).
 - **`AURORA_DEMO_PLACE=1|lagoon|nordheim|grove|flaw|unknown|landmark|history`**:
   "Places" on a place profile, as after a click on a place link.
   `1`: the home of Violet Wolf on Aurora Demo (the parcel of "About
