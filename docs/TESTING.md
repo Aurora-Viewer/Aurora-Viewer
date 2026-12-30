@@ -781,7 +781,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|bokeh\|bokeh-warm\|bokeh-colors\|bokeh-plain\|bokeh-most\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|bokeh\|bokeh-warm\|bokeh-colors\|bokeh-plain\|bokeh-most\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow\|:shade]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`, taking light away with `shade`; several words after each other |
 | `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>` | Where the demo saves the studio lights kept on, and reads them at the next start (in memory without it) |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
@@ -1228,6 +1228,16 @@ the worn lights are out, on the ground and in the reflections, and the
 viewfinder says "World lights off" (`none:only`: with no studio light, the sun,
 the moon and the sky alone). Compare with `:panel` at midnight, with
 `AURORA_DEMO_LIGHTS=<n>` for more lamps.
+`:shade` gives every light of the scenario a brightness of -100%: it takes light
+away where the same scenario without the word gives it. Compare the two, and
+`none`: the avatar's lit side and the ground are darker, a spot prints a dark
+round, `gobo:shade` the panes of the window in shade. Look for no dark speck on
+what shines (the plaza's floor, metal, wet ground), no blue nor yellow in the
+shade, the shadows of the other lamps left as they were with ray tracing on, and
+the behind of what stands in a spot's way lighter than what is around it. In the
+fog (`AURORA_FOG=1`, `AURORA_FOG_TIER=lights`) the beam is a dark one by day, and
+not there where the fog has no light. `:shade:panel` shows the slider's mark at
+0, the black tile and the colour's rows greyed out.
 With `AURORA_DEMO_AVATAR_STUDIO` (`1`, or `environment` for the light of the
 place) the same scenarios light the Avatar Studio, from frame 720, with no photo
 mode: capture after frame 900. `:panel` opens its window there, `:only` with the
@@ -11463,7 +11473,10 @@ Viewer's upload window.
   animesh the nearest avatar wears (with the same position, crowd and
   `AURORA_DEMO_ANIMESH=1`; its text also goes to the log after `demo dev
   toolbox J9:`: one worn animesh on point 6, 5 joint overrides from mesh
-  `d0d0a111-…0100`, the demo animation playing). Prefer J1 to J2 in automated runs:
+  `d0d0a111-…0100`, the demo animation playing). `<target>:J3` (for example
+  `0:J3`) first logs a warning naming a friend who is not in the region, so
+  its copy shows the friend as "Avatar 1" with their id hidden too. Prefer
+  J1 to J2 in automated runs:
   J2 copies to the clipboard of the PC. Capture after frame 1000 when names
   are asked (3 s).
 - **`AURORA_DEMO_CACHE_MOVE=<folder>`** (#3239): at frame 600 Preferences
