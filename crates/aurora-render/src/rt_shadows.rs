@@ -7251,7 +7251,7 @@ impl RtShadows {
                 },
             ],
         });
-        if round.first() && self.sun.soft[2] >= -0.5 {
+        if round.first() {
             self.glass.frame(encoder);
         }
         if let Some(mask) = half {
