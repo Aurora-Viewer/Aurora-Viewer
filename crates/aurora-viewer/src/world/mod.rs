@@ -4665,9 +4665,7 @@ impl World {
                 self.groups.out.push(aurora_net::NetCommand::RequestGroups);
                 None
             }
-            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
             NetEvent::Appearance(mut a) => {
-                #[cfg(debug_assertions)]
                 self.appearance_watch.debug_drop(&mut a);
                 let id = a.avatar_id;
                 self.listed_worn.insert(id, a.attachments.clone());

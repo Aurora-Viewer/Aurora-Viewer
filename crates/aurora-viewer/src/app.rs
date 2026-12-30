@@ -3650,12 +3650,10 @@ impl App {
                 NetCommand::AvatarTexturesRequest(id) => {
                     log::info!("demo avatartexturesrequest: {id}");
                     // the appearance AURORA_DEBUG_DROP_APPEARANCE kept back
-                    #[cfg(debug_assertions)]
                     if let Some(a) = self.world.appearance_watch.take_dropped(id) {
                         let _ = self.world.apply(NetEvent::Appearance(a));
                     }
                 }
-                #[cfg(debug_assertions)]
                 NetCommand::RequestServerAppearance { cof_version } => {
                     log::info!("demo UpdateAvatarAppearance: COF version {cof_version}");
                     let agent = self.world.agent_id;

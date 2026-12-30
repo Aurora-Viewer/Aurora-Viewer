@@ -95,7 +95,6 @@ pub struct AppearanceWatch {
     own: Own,
     last_ask: Option<Instant>,
     next_look: Option<Instant>,
-    #[cfg(debug_assertions)]
     dropped: HashMap<Uuid, (u32, Option<AvatarAppearance>)>,
 }
 
@@ -298,9 +297,8 @@ impl AppearanceWatch {
         steps.push(Step::RepairOwn);
     }
 
-    /// Debug builds: `AURORA_DEBUG_DROP_APPEARANCE=<n>` takes the parameters
+    /// `AURORA_DEBUG_DROP_APPEARANCE=<n>` takes the parameters
     /// out of the first n appearances of every avatar, to try the watch.
-    #[cfg(debug_assertions)]
     pub fn debug_drop(&mut self, a: &mut AvatarAppearance) {
         static DROPS: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
             std::env::var("AURORA_DEBUG_DROP_APPEARANCE")
@@ -321,7 +319,6 @@ impl AppearanceWatch {
     }
 
     /// The appearance the switch kept back, for the demo to answer an ask.
-    #[cfg(debug_assertions)]
     pub fn take_dropped(&mut self, id: &Uuid) -> Option<AvatarAppearance> {
         self.dropped.get_mut(id).and_then(|entry| entry.1.take())
     }
