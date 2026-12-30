@@ -611,6 +611,9 @@ pub struct OptionsUi {
     pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
+    /// It is put aside while the video memory is full
+    /// (`RenderStats::ray_tracing_aside`), set by the app at each frame.
+    pub ray_tracing_aside: bool,
     /// Until when one more GPU loss closes the viewer, after a recovery on
     /// the safe graphics (app/gpu_recovery.rs `close_risk_until`): raising
     /// the graphics level asks first (#6169).
@@ -910,6 +913,26 @@ impl OptionsUi {
     pub fn open_lights(&mut self) {
         self.open(Page::Graphics, 1);
         self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
+    /// Opens Preferences › Graphics on a setting that makes room in the video
+    /// memory (the notice that ray tracing is paused), under the name its row
+    /// has now.
+    pub fn open_room_setting(&mut self, setting: crate::room_setting::RoomSetting, s: &Settings) {
+        use crate::room_setting::RoomSetting as Room;
+        let setting = setting.shown(self.dlss_mode_shown(s));
+        let tab = match setting {
+            Room::TextureMemory => pages::graphics::QUALITY_TAB,
+            Room::DlssMode | Room::FsrMode => pages::graphics::IMAGE_TAB,
+            Room::RenderScale => pages::graphics::SMOOTHNESS_TAB,
+        };
+        self.open(Page::Graphics, tab);
+        self.reveal = Some((Page::Graphics, tab, setting.name()));
+    }
+
+    /// Whether the mode that sizes the world is named DLSS's in Preferences.
+    pub fn dlss_mode_shown(&self, s: &Settings) -> bool {
+        pages::graphics::dlss_mode_shown(self.dlss, s)
     }
 
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
@@ -1408,6 +1431,7 @@ fn preset_choice(
     s: &mut Settings,
     rt: aurora_render::RayTracingSupport,
     close_risk: Option<std::time::Instant>,
+    room: f32,
 ) -> bool {
     use crate::graphics_presets::Preset;
     let current = Preset::matching(s);
@@ -1417,9 +1441,14 @@ fn preset_choice(
     let traced = deluxe_rt_blocked(rt);
     let disabled: Vec<Option<&str>> = Preset::ALL.iter().map(|l| traced.filter(|_| *l == Preset::Deluxe)).collect();
     let mut selected = current.and_then(|c| Preset::ALL.iter().position(|l| *l == c)).unwrap_or(usize::MAX);
-    let changed = super::widgets::segmented_with_disabled(ui, p, &mut selected, &options, &disabled);
-    if current.is_none() && !changed {
-        ui.label(RichText::new(preset_label(s)).size(12.0).color(p.violet_pale));
+    let custom = current.is_none().then(|| {
+        ui.painter()
+            .layout_no_wrap(preset_label(s).to_owned(), egui::FontId::proportional(12.0), p.violet_pale)
+    });
+    let beside = custom.as_ref().map_or(0.0, |label| label.size().x + ui.spacing().item_spacing.x);
+    let changed = super::widgets::segmented_in_room(ui, p, &mut selected, &options, &disabled, room - beside);
+    if let Some(label) = custom.filter(|_| !changed) {
+        ui.label(label);
     }
     let warning = egui::Id::unique("options_deluxe_rt_warning");
     let resets = egui::Id::unique("options_gpu_resets_warning");

@@ -220,6 +220,9 @@ impl App {
     }
 
     pub(super) fn update_rlva(&mut self) {
+        // before the first forced wear is planned: the grid says where the
+        // attachment limit comes from (`World::attachment_limit`)
+        self.world.second_life = self.second_life();
         self.demo_rlva();
         if std::mem::take(&mut self.world.rlva.im.remember) {
             self.settings.rlva.im_queries_auto_share = true;

@@ -1247,7 +1247,12 @@ mod tests {
             .find(|(column, _)| data.settings.sort == column.sort_index())
             .unwrap_or(&SORTS[0]);
         let sort = aurora_i18n::text(key);
-        for (width, named) in [(LIST_W, true), (LIST_MIN - 10.0, false)] {
+        // too narrow in every language: no wider than the counts themselves
+        let mut counts = 0.0;
+        frames.run(Vec::new(), |ui| {
+            counts = count_texts(ui, &p, Some([16, 6, 2])).iter().map(|g| g.size().x).sum();
+        });
+        for (width, named) in [(LIST_W, true), (counts.min(LIST_MIN - 10.0), false)] {
             let mut height = 0.0;
             let texts = frames.run(Vec::new(), |ui| {
                 let room = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(width, 200.0));

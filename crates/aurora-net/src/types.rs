@@ -58,6 +58,11 @@
 //   newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llagentbenefits.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, the attachment limit of an
+//     OpenSim region)
 //   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
@@ -478,6 +483,9 @@ pub struct OpenSimExtras {
     /// "GridURL": the grid's Hypergrid address (`host:port`, any scheme
     /// stripped), LFSimFeatureHandler::hyperGridURL.
     pub grid_url: String,
+    /// The region gives a GridURL that is not blank, whatever `grid_url`
+    /// keeps of it: a scheme alone ("http://") leaves that one empty.
+    pub grid_url_given: bool,
     /// "search-server-url": the grid's web search page.
     pub search_url: String,
     /// "map-server-url": the grid's map tile server.
@@ -509,10 +517,21 @@ pub struct OpenSimExtras {
 /// Viewer's OS_MAX_PRIM_SCALE (indra/llmath/xform.h).
 const MAX_REGION_FIGURE: f32 = 65536.0;
 
+/// MaxAgentAttachments at the top of SimulatorFeatures (not in
+/// OpenSimExtras): None when absent or not a positive count, a negative one
+/// or one no count can be included, and the ordinary 38 is then an OpenSim
+/// region's limit.
+pub fn max_agent_attachments(v: &aurora_llsd::Llsd) -> Option<u32> {
+    // (as_i32 would wrap a text such as "4294967297" to 1)
+    let n = v["MaxAgentAttachments"].as_f64();
+    (1.0..=f64::from(i32::MAX)).contains(&n).then_some(n as u32)
+}
+
 impl OpenSimExtras {
     /// Read from SimulatorFeatures' "OpenSimExtras" map.
     pub fn from_llsd(extras: &aurora_llsd::Llsd) -> Self {
         let grid_url = extras["GridURL"].to_string_value();
+        let grid_url_given = !grid_url.trim().is_empty();
         // Only the scheme is stripped, the port and any path stay, as
         // LFSimFeatureHandler does.
         let grid_url = match grid_url.split_once("://") {
@@ -534,6 +553,7 @@ impl OpenSimExtras {
         };
         Self {
             grid_url: grid_url.trim().to_owned(),
+            grid_url_given,
             search_url: extras["search-server-url"].to_string_value().trim().to_owned(),
             map_url: extras["map-server-url"].to_string_value().trim().to_owned(),
             avatar_picker_url: extras
@@ -835,6 +855,10 @@ pub enum NetEvent {
         /// "GameControlEnabled": the region reads GameControlData
         /// (LLViewerRegion::gameControlEnabled).
         game_control: bool,
+        /// "MaxAgentAttachments": an OpenSim region's attachment limit
+        /// (LLAgentBenefits::getAttachmentLimit), None when it names none: 38.
+        /// Not read on Second Life, whose limit is the login's benefit.
+        max_agent_attachments: Option<u32>,
     },
     /// SimStats' LL_SIM_STAT_FPS of any region (process_sim_stats): the
     /// simulator's frame rate, which paces GameControlData
@@ -3071,5 +3095,24 @@ mod opensim_extras_tests {
         assert_eq!(OpenSimExtras::from_llsd(&huge).say_range, Some(MAX_REGION_FIGURE));
         // Second Life: no OpenSimExtras at all
         assert_eq!(OpenSimExtras::from_llsd(&Llsd::Undef), OpenSimExtras::default());
+    }
+
+    #[test]
+    fn max_agent_attachments_is_a_positive_count_or_absent() {
+        let given = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(80))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&given), Some(80));
+        assert_eq!(super::max_agent_attachments(&Llsd::new_map()), None);
+        let zero = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(0))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&zero), None);
+        let negative = Llsd::Map([("MaxAgentAttachments".to_owned(), Llsd::Integer(-1))].into_iter().collect());
+        assert_eq!(super::max_agent_attachments(&negative), None);
+        for (text, count) in [("50", Some(50)), ("4294967297", None), ("-4294967295", None), ("many", None)] {
+            let given = Llsd::Map(
+                [("MaxAgentAttachments".to_owned(), Llsd::String(text.to_owned()))]
+                    .into_iter()
+                    .collect(),
+            );
+            assert_eq!(super::max_agent_attachments(&given), count, "{text}");
+        }
     }
 }
