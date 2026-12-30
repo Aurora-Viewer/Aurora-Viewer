@@ -352,7 +352,7 @@ pub fn has_sender_picture(id: &Uuid) -> bool {
 /// writes them, with their display name and username, one of ours, and one
 /// of a resident whose name never comes. Only in the demo account's own
 /// folder: a transcript anywhere else (a folder picked in Preferences, a
-/// shared Legacy Viewer folder) is never written over.
+/// folder shared with Firestorm or the Second Life viewer) is never written over.
 pub fn seed_restore_senders(dir: &Path, agent: Uuid, own_name: &str) -> std::io::Result<()> {
     if !restore_senders() {
         return Ok(());
