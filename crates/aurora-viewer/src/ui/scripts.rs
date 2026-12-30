@@ -1162,13 +1162,10 @@ impl Editors {
                 }
             }
         }
-        if !torn_now {
-            // Never left the bar vertically: a reorder in place,
-            // wherever horizontally it was let go.
-            let at = insert_at(d.from_window, d.from_right);
-            self.move_tab(d.target, at);
-            return;
-        }
+        // Another window's bar answers before the reorder shortcut:
+        // two windows standing at the same height keep the pointer
+        // inside the origin bar's vertical range all the way across,
+        // and a drop on the other bar was misread as a reorder here.
         if let Some(wi) = self.windows.iter().rposition(|w| {
             w.split
                 .as_ref()
@@ -1187,6 +1184,13 @@ impl Editors {
         {
             let at = insert_at(wi, false);
             self.move_tab_to_window(d.target, wi, at);
+            return;
+        }
+        if !torn_now {
+            // Never left the bar vertically: a reorder in place,
+            // wherever horizontally it was let go.
+            let at = insert_at(d.from_window, d.from_right);
+            self.move_tab(d.target, at);
             return;
         }
         // Over its own window's source: the tab takes the pane it
@@ -2741,8 +2745,24 @@ impl Editors {
                         let to_left = left_rect.is_some_and(|r| r.contains(origin));
                         if to_right != to_left {
                             pressed_pane = Some(to_right);
-                            if let Some(split) = self.windows[wi].split.as_mut() {
+                            let mut flipped = false;
+                            if let Some(split) = self.windows[wi].split.as_mut()
+                                && split.right_active != to_right
+                            {
                                 split.right_active = to_right;
+                                flipped = true;
+                            }
+                            if flipped && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+                                // The keyboard follows a press that *started* in
+                                // the other pane: clicking its minimap or
+                                // scrollbar does not focus its text field, so
+                                // without this the focus tracking below flips
+                                // the pane straight back on release (the flicker
+                                // when using the other pane's minimap rail).
+                                // Later held frames do not steal focus: a divider
+                                // drag moves the pane edge under the stationary
+                                // press origin, which is not a press in that pane.
+                                self.windows[wi].focus_selected = true;
                             }
                         }
                     }
@@ -6978,6 +6998,124 @@ print(\"bye\")"
         assert!(
             !editors.windows[0].split.as_ref().expect("split").right_active,
             "the pressed pane is active in the same frame"
+        );
+    }
+
+    #[test]
+    fn dropping_a_tab_on_another_windows_left_pane_keeps_the_split() {
+        // (drop point on the split window, how its left list reads after)
+        for on_bar in [false, true] {
+            let ctx = egui::Context::default();
+            let mut editors = Editors::default();
+            let mut settings = settings::ScriptSettings::default();
+            let alpha = target(301);
+            let beta = ScriptTarget {
+                object: Uuid::from_u128(8),
+                item: Uuid::from_u128(302),
+            };
+            let gamma = ScriptTarget {
+                object: Uuid::from_u128(9),
+                item: Uuid::from_u128(303),
+            };
+            for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+                open_loaded(&mut editors, target, name, "default {}\n");
+            }
+            settle_settings(&ctx, &mut editors, &mut settings);
+            editors.select_tab(alpha);
+            editors.load_into_right_pane(0, beta);
+            editors.detach_tab(&ctx, gamma, None);
+            settle_settings(&ctx, &mut editors, &mut settings);
+            assert_eq!(editors.windows.len(), 2, "Gamma starts in its own single window");
+            let split_id = editors.windows[0].id.clone();
+            let single_id = editors.windows[1].id.clone();
+            super::super::widgets::place_floater(&ctx, &split_id, egui::pos2(80.0, 80.0), Vec2::new(660.0, 520.0));
+            super::super::widgets::place_floater(&ctx, &single_id, egui::pos2(820.0, 80.0), Vec2::new(660.0, 520.0));
+            settle_settings(&ctx, &mut editors, &mut settings);
+            let drop = if on_bar {
+                editors.windows[0].tabs_state.rects[&alpha].center()
+            } else {
+                doc(&editors, alpha).tools.source_rect.expect("Alpha's pane").center()
+            };
+            drag_tab_to(&ctx, &mut editors, &mut settings, gamma, drop);
+            settle_settings(&ctx, &mut editors, &mut settings);
+            assert_eq!(editors.windows.len(), 1, "Gamma's single window went away (on_bar={on_bar})");
+            let split = editors.windows[0].split.as_ref().expect("the split survived the drop");
+            assert_eq!(split.tabs, [beta], "the right pane kept its tab (on_bar={on_bar})");
+            assert!(
+                editors.windows[0].tabs.contains(&gamma),
+                "Gamma joined the left pane (on_bar={on_bar}): {:?}",
+                editors.windows[0].tabs
+            );
+            assert_eq!(
+                editors.windows[0].selected,
+                Some(gamma),
+                "Gamma is shown on the left (on_bar={on_bar})"
+            );
+        }
+    }
+
+    #[test]
+    fn clicking_the_inactive_panes_minimap_keeps_it_active() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(291);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(292),
+        };
+        open_loaded(&mut editors, alpha, "Alpha", "default { state_entry() { llSay(0, \"a\"); } }\n");
+        open_loaded(&mut editors, beta, "Beta", "default { state_entry() { llSay(0, \"b\"); } }\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(alpha);
+        editors.load_into_right_pane(0, beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(
+            editors.windows[0].split.as_ref().expect("split").right_active,
+            "the right pane starts active"
+        );
+        // Press on the left pane's minimap rail: the flip must stick
+        // after release, when focus tracking would otherwise pull
+        // the active pane back to the right (the flicker).
+        let rail = doc(&editors, alpha).tools.overview_rect.expect("the left minimap rail");
+        let point = rail.center();
+        frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            !editors.windows[0].split.as_ref().expect("split").right_active,
+            "the press flipped to the left pane"
+        );
+        frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(
+            !editors.windows[0].split.as_ref().expect("split").right_active,
+            "the left pane stayed active after the release"
+        );
+        assert!(
+            ctx.memory(|m| m.has_focus(source_id(alpha))),
+            "the keyboard followed the press into the left pane"
         );
     }
 
