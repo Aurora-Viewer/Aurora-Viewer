@@ -1,10 +1,12 @@
 //! The lighting's shortcuts (common.wgsl `light_skip`, `read_skip`) leave the
 //! image as it is: the production lighting functions, run on the GPU with
-//! and without what the shortcuts leave out.
+//! and without what the shortcuts leave out. Nor does one walk of the lamps
+//! for a legacy face's colour and highlights (object.wgsl `legacy_local`)
+//! in the place of one for each.
 use crate::blend_tests::{evaluate, frame_accessors, shader_function};
 
 /// The source of the shader struct `name`.
-fn shader_struct(shader: &str, name: &str) -> String {
+pub(crate) fn shader_struct(shader: &str, name: &str) -> String {
     let start = shader
         .find(&format!("struct {name} {{"))
         .unwrap_or_else(|| panic!("production struct {name}"));
@@ -13,11 +15,12 @@ fn shader_struct(shader: &str, name: &str) -> String {
 }
 
 /// What stands for the frame and its lookups around the production
-/// lighting functions: one point light, one projector with an ambiance,
-/// a probe's ambiance (and its reflection once `reflection_probe` is set),
-/// and counts of the screen and probe lookups, of the sky's reflections and
-/// of the reflected rays' occlusions made.
-fn surroundings(common: &str) -> String {
+/// lighting functions: one point light, one projector with an ambiance (the
+/// `lamps` lit, of the four of `frame.lights`), a probe's ambiance (and its
+/// reflection once `reflection_probe` is set), and counts of the screen and
+/// probe lookups, of the sky's reflections and of the reflected rays'
+/// occlusions made.
+pub(crate) fn surroundings(common: &str) -> String {
     let mut source = String::from(
         "struct Frame {
     sun_dir: vec4<f32>,
@@ -26,11 +29,27 @@ fn surroundings(common: &str) -> String {
     sky_horizon: vec4<f32>,
     sky_zenith: vec4<f32>,
     soft: vec4<f32>,
+    curvature: vec4<f32>,
     light_mode: vec4<u32>,
+    lights: array<Light, 4>,
+    projectors: array<ProjectorLight, 4>,
 }
-var<private> frame: Frame;
+var<private> frame: Frame = Frame(
+    vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<u32>(),
+    array<Light, 4>(
+        Light(vec4<f32>(1.0, 2.0, 3.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5)),
+        Light(vec4<f32>(-1.0, 0.5, 1.0, 10.0), vec4<f32>(1.0, 0.5, 2.0, 0.5)),
+        Light(), Light(),
+    ),
+    array<ProjectorLight, 4>(),
+);
+// the bits of the point lights lit, and of the projectors, and what the
+// traced shadows leave of the point lights
+var<private> lamps: vec2<u32> = vec2<u32>(1u, 2u);
+var<private> lamps_share: vec3<f32> = vec3<f32>(1.0);
 var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
+var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
 var<private> classic_mode: bool = true;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;
@@ -39,22 +58,34 @@ var<private> reflection_probe: bool = false;
 const PI: f32 = 3.14159265359;
 ",
     );
-    for name in ["Light", "LightWalk", "LightAt", "ProbeLookup", "ProbePair", "LLAtmos"] {
+    for name in [
+        "Light",
+        "ProjectorLight",
+        "LightWalk",
+        "LightAt",
+        "ProbeLookup",
+        "ProbePair",
+        "LLAtmos",
+    ] {
         source += &shader_struct(common, name);
     }
     source += "
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
-    return LightWalk(vec2<u32>(1u, 0u), vec2<u32>(2u, 0u));
+    return LightWalk(vec2<u32>(lamps.x, 0u), vec2<u32>(lamps.y, 0u));
 }
-fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+fn local_share(frag: vec2<f32>) -> vec3<f32> { return lamps_share; }
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
-    return Light(vec4<f32>(1.0, 2.0, 3.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5));
+    var lt = frame.lights[i];
+    lt.color_falloff = vec4<f32>(lt.color_falloff.rgb * share, lt.color_falloff.w);
+    return lt;
 }
 fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> LightAt {
+    let lt = frame.lights[i];
     var at: LightAt;
-    at.atten = 0.5;
-    at.l = normalize(vec3<f32>(-1.0, 0.5, 1.0));
-    at.color = vec3<f32>(1.0, 0.5, 2.0);
+    at.atten = lt.color_falloff.w;
+    at.l = normalize(lt.pos_radius.xyz - world_pos);
+    at.color = lt.color_falloff.rgb;
+    at.shadow = 0.7;
     at.projector = true;
     return at;
 }
@@ -73,13 +104,19 @@ fn probes_on() -> bool { return true; }
 fn probe_point(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> { return world_pos; }
 fn probe_max_lod() -> f32 { return 5.0; }
 fn probe_pass_ambiance() -> f32 { return 1.0; }
+fn traced_ambient() -> f32 { return 1.0; }
+fn traced_bounced() -> f32 { return 1.0; }
+fn traced_mode(bits: u32) -> bool { return true; }
+const TRACED_LARGER: u32 = 0x20000u;
+var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
 fn probe_pass_radiance() -> f32 { return 1.0; }
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
                       amblit: vec3<f32>) -> ProbePair {
     lookups += 1u;
     // an ambiance, and no reflection probe unless asked for: the sky's
     // reflection, which the sun's shadow dims
-    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe));
+    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe),
+                     vec3<f32>(0.1));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
 // a normal `angle` away from the sun's direction
@@ -96,6 +133,9 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
 }
 ";
     for name in [
+        "grey_of",
+        "larger_of",
+        "ambient_with_bounce",
         "projector_walk",
         "next_light",
         "ll_light_atten",
@@ -103,6 +143,10 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
         "v_smith",
         "f_schlick",
         "env_brdf",
+        "lamp_glint",
+        "lamp_given",
+        "lamps_leave",
+        "darkened",
         "pbr_local_light",
         "ll_diffuse_light",
         "srgb_to_linear",
@@ -309,12 +353,12 @@ fn the_shortcuts_make_no_value_that_is_not_finite_gpu() {
         + &shader_function(&common, "shade_pbr", &[])
         + &shader_function(&object, "not_finite", &[])
         + "
-fn bad(c: vec3<f32>) -> bool {
-    return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
-}
 // v: the normal's angle from the sun, the shadow read, the case (1 a sky
 // with a probe ambiance, 2 no sun direction, LIGHT_SKIP_OFF as the frame
-// holds it for the whole lighting), the grey
+// holds it for the whole lighting; from 4 on, what is read back: the whole
+// lighting's three components, the shortcuts' three, whether something not
+// finite was injected), the grey. Judged on the CPU: with both colours'
+// tests in it, NVIDIA's compiler took every value for a finite one
 fn rule(v: vec4<f32>) -> f32 {
     let which = u32(v.z);
     frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
@@ -358,12 +402,10 @@ fn rule(v: vec4<f32>) -> f32 {
         frame.light_mode = vec4<u32>(0u, 0u, 0u, which & (LIGHT_SKIP_OFF << 1u));
         after = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), max(shadow, 0.0), vec2<f32>(0.0), true);
     }
-    var out = 0u;
-    if (bad(before)) { out |= 1u; }
-    if (bad(after)) { out |= 2u; }
-    if (same(before, after)) { out |= 4u; }
-    if (not_finite(v.x) || not_finite(v.y) || not_finite(v.w)) { out |= 8u; }
-    return f32(out);
+    let read = (which >> 2u) & 7u;
+    if (read == 6u) { return f32(not_finite(v.x) || not_finite(v.y) || not_finite(v.w)); }
+    if (read >= 3u) { return after[read - 3u]; }
+    return before[read];
 }";
     const LIGHT_SKIP_OFF: f32 = 2048.0;
     assert!(common.contains("const LIGHT_SKIP_OFF: u32 = 0x800u;"), "the switch the cases carry");
@@ -377,27 +419,47 @@ fn rule(v: vec4<f32>) -> f32 {
             }
         }
     }
-    let Some(results) = evaluate(&source, &cases) else {
+    let reads: Vec<[f32; 4]> = cases
+        .iter()
+        .flat_map(|c| (0..7u8).map(|read| [c[0], c[1], c[2] + 4.0 * f32::from(read), c[3]]))
+        .collect();
+    let Some(results) = evaluate(&source, &reads) else {
         return;
     };
-    for (case, result) in cases.iter().zip(&results) {
-        let result = *result as u32;
-        let injected = !(case[0].is_finite() && case[1].is_finite() && case[3].is_finite());
+    for (case, read) in cases.iter().zip(results.as_chunks::<7>().0) {
+        let [before, after, injected] = [&read[..3], &read[3..6], &read[6..]];
         assert_eq!(
-            result & 8 != 0,
-            injected,
+            injected[0] != 0.0,
+            !(case[0].is_finite() && case[1].is_finite() && case[3].is_finite()),
             "what is injected reaches the shader and is seen there: {case:?}"
         );
-        if result & 1 == 0 {
-            assert_eq!(result & 2, 0, "the shortcuts make no value that is not finite: {case:?}");
-            assert_ne!(result & 4, 0, "nor change a finite one: {case:?}");
+        if before.iter().all(|c| c.is_finite()) {
+            assert!(
+                after.iter().all(|c| c.is_finite()),
+                "the shortcuts make no value that is not finite: {case:?}, {after:?}"
+            );
+            // (`same`, in `surroundings`)
+            let same = before
+                .iter()
+                .zip(after)
+                .all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(b.abs()) + 1e-6);
+            assert!(same, "nor change a finite one: {case:?}, {before:?}, {after:?}");
         }
     }
+    let finite = results
+        .as_chunks::<7>()
+        .0
+        .iter()
+        .filter(|r| r[..3].iter().all(|c| c.is_finite()))
+        .count();
+    assert!((1..cases.len()).contains(&finite), "both kinds are met: {finite}");
 }
 
 /// What makes a face `plain` in `shade_material`: without highlights nor
 /// environment, the legacy lighting returns before it reads the shadow, the
-/// lights or the probes, and the local highlights before the lights.
+/// lights or the probes, and the local highlights before the lights. (In one
+/// walk with the colour, `legacy_local`, they add nothing to such a face:
+/// `one_walk_of_the_lamps_lights_a_legacy_face_as_two_gpu`.)
 #[test]
 fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
     let object = crate::object_wgsl().replace("\r\n", "\n");
@@ -426,6 +488,170 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
     ));
     assert!(object.contains("if (pbr_lit) {"));
     assert!(object.contains("let legacy = !pbr_lit;"));
+}
+
+/// One walk of the lamps everywhere but on a Mac, whose compiler has not
+/// been tried with it, unless AURORA_LAMP_WALKS says otherwise; the source
+/// with two walks is the source with that one line changed.
+#[test]
+fn a_mac_keeps_the_two_walks_of_the_lamps() {
+    for (asked, mac, one) in [
+        (None, false, true),
+        (None, true, false),
+        (Some("1"), true, true),
+        (Some(" 2 "), false, false),
+        (Some("else"), false, true),
+        (Some("else"), true, false),
+    ] {
+        assert_eq!(crate::one_lamp_walk(asked, mac), one, "{asked:?}, on a Mac: {mac}");
+    }
+    let object = crate::object_wgsl();
+    let two = crate::two_lamp_walks(object);
+    assert_eq!(two.matches(crate::TWO_LAMP_WALKS).count(), 1);
+    assert!(!two.contains(crate::ONE_LAMP_WALK));
+    assert_eq!(two.replace(crate::TWO_LAMP_WALKS, crate::ONE_LAMP_WALK), object);
+}
+
+/// Under a classic sky a legacy face takes its colour and its highlights
+/// from one walk of the lamps (`legacy_local`): the light and the glare of
+/// the two walks, one for each (`ll_local_diffuse`, `legacy_local_spec`),
+/// whether the face shines, shows the projectors' images, does both or
+/// neither. Where what is injected is not a finite number, one walk makes
+/// no such value the two did not.
+#[test]
+fn one_walk_of_the_lamps_lights_a_legacy_face_as_two_gpu() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let mut source =
+        surroundings(&common) + &shader_function(&common, "ll_local_diffuse", &[]) + &shader_function(&common, "projector_image_at", &[]);
+    for name in [
+        "not_finite",
+        "ll_light_func",
+        "ll_spec",
+        "add_light_glare",
+        "add_local_highlight",
+        "add_projector_highlight",
+        "legacy_local_spec",
+        "legacy_local",
+    ] {
+        source += &shader_function(&object, name, &[]);
+    }
+    source += &shader_function(&object, "legacy_finite", &["LEGACY_NAN_OFF"]);
+    source += "
+fn frame_light_mode_z() -> u32 { return frame.light_mode.z; }
+var<private> legacy_glare: f32 = 0.0;
+var<private> legacy_nan: bool = false;
+var<private> images: u32 = 0u;
+fn projector_specular(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> {
+    images += 1u;
+    return vec4<f32>(tc, blur, 1.0);
+}
+fn bad(c: vec3<f32>) -> bool {
+    return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
+}
+// `same`, for the sharpest highlight: a cosine to the power 368, which one
+// step of rounding on the cosine moves by more than `same` allows
+fn close(a: vec3<f32>, b: vec3<f32>) -> bool {
+    return all(abs(a - b) <= 1e-4 * max(abs(a), abs(b)) + vec3<f32>(1e-6));
+}
+// v: the normal's angle from the first lamp, that lamp's distance over its
+// radius, the gloss plus 2 with an environment, the grey
+fn rule(v: vec4<f32>) -> f32 {
+    frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    let place = vec3<f32>(12.0, -7.0, 30.0);
+    // two point lights then two projectors, the first of which does not
+    // reach the point; of the point lights the traced shadows leave a part
+    lamps = vec2<u32>(3u, 12u);
+    lamps_share = vec3<f32>(0.9, 0.8, 0.7);
+    frame.lights[0] = Light(vec4<f32>(place + frame.sun_dir.xyz * v.y * 10.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5));
+    frame.lights[1] = Light(vec4<f32>(place + vec3<f32>(1.0, 2.0, 3.0), 10.0), vec4<f32>(0.6, 0.9, 1.2, 1.0));
+    frame.lights[2] = Light(vec4<f32>(place + vec3<f32>(1.0, 0.0, 1.0), 10.0), vec4<f32>(5.0, 5.0, 5.0, 0.0));
+    frame.lights[3] = Light(vec4<f32>(place + vec3<f32>(-1.0, 0.5, 1.0), 10.0), vec4<f32>(1.0, 0.5, 2.0, 0.5));
+    let scale = 0.005;
+    for (var i = 2; i < 4; i++) {
+        frame.projectors[i].dir = vec4<f32>(normalize(vec3<f32>(1.0, -0.5, -1.0)), 0.0);
+        frame.projectors[i].origin = vec4<f32>(place + vec3<f32>(-4.0, 2.0, 4.0), 1.0);
+        frame.projectors[i].params = vec4<f32>(0.5, 0.0, 0.0, 0.0);
+        frame.projectors[i].matrix = mat4x4<f32>(
+            vec4<f32>(scale, 0.0, 0.0, 0.0), vec4<f32>(0.0, scale, 0.0, 0.0),
+            vec4<f32>(0.0, 0.0, scale, 0.0), vec4<f32>(vec3<f32>(0.5) - scale * place, 1.0));
+    }
+    let n = normal_at(v.x);
+    let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+    let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
+    let env = select(0.0, 0.6, v.z >= 2.0);
+    let spec = vec4<f32>(0.9, 0.7, 0.5, v.z - select(0.0, 2.0, v.z >= 2.0));
+    let before = ll_local_diffuse(base, n, place, vec2<f32>(0.0))
+        + legacy_local_spec(spec, env, n, view, place, vec2<f32>(0.0)) * ll_local_scale();
+    let glare = legacy_glare;
+    let shown = images;
+    legacy_glare = 0.0;
+    images = 0u;
+    let after = legacy_local(base, spec, env, n, view, place, vec2<f32>(0.0));
+    var out = 0u;
+    if (close(before, after)) { out |= 1u; }
+    if (close(vec3<f32>(glare), vec3<f32>(legacy_glare))) { out |= 2u; }
+    if (shown == images) { out |= 4u; }
+    if (bad(before)) { out |= 8u; }
+    if (bad(after)) { out |= 16u; }
+    if (not_finite(glare)) { out |= 32u; }
+    if (not_finite(legacy_glare)) { out |= 64u; }
+    if (any(before > vec3<f32>(0.0))) { out |= 128u; }
+    if (glare > 0.0) { out |= 256u; }
+    if (shown > 0u) { out |= 512u; }
+    return f32(out);
+}";
+    assert_eq!(
+        object.matches(crate::ONE_LAMP_WALK).count(),
+        1,
+        "shade_material takes the lamps in one walk"
+    );
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let mut cases = Vec::new();
+    // (at pi the face is turned from the projector that reaches it, whose
+    // ambiance alone lights it)
+    let angles = [0.0, 0.6, 1.2, quarter - 1e-3, quarter, quarter + 1e-3, 2.6, 2.0 * quarter, f32::NAN];
+    for angle in angles {
+        for reach in [0.0, 1e-6, 0.3, 0.999, 1.0, 1.001, 4.0, f32::NAN, f32::INFINITY] {
+            for gloss in [0.0, 0.1, 1.0, 2.0, 2.1, 3.0] {
+                for grey in [0.0, 0.5, f32::NAN, f32::INFINITY] {
+                    cases.push([angle, reach, gloss, grey]);
+                }
+            }
+        }
+    }
+    let Some(results) = evaluate(&source, &cases) else {
+        return;
+    };
+    let (mut lit, mut glares, mut images) = (0, 0, 0);
+    for (case, result) in cases.iter().zip(&results) {
+        let result = *result as u32;
+        // (only a light made from finite inputs is compared, as in
+        // `a_face_works_its_reflection_out_only_where_it_shows_gpu`: #5793)
+        if case.iter().all(|v| v.is_finite()) {
+            assert_eq!(result & 120, 0, "what is made from finite inputs is finite, both ways: {case:?}");
+            assert_ne!(result & 1, 0, "one walk gives the light of two: {case:?}");
+            assert_ne!(result & 2, 0, "one walk gives the glare of two: {case:?}");
+            assert_ne!(result & 4, 0, "one walk reads the projectors' images of two: {case:?}");
+            if case[2] == 0.0 {
+                assert_eq!(result & 768, 0, "a face without shine takes its colour alone: {case:?}");
+            }
+            lit += u32::from(result & 128 != 0);
+            glares += u32::from(result & 256 != 0);
+            images += u32::from(result & 512 != 0);
+        } else {
+            for (two, one) in [(8, 16), (32, 64)] {
+                assert!(
+                    result & two != 0 || result & one == 0,
+                    "one walk makes no value that is not finite: {case:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        lit > 200 && glares > 100 && images > 100,
+        "lit and shining faces and projected images are among them: {lit}, {glares}, {images}"
+    );
 }
 
 /// `shade_pbr` works its reflection out only where it shows (`read_skip`):

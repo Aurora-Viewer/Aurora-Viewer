@@ -104,6 +104,20 @@ pub fn authority(input: &str) -> Option<String> {
     Some(url.origin().ascii_serialization().split_once("://")?.1.to_owned())
 }
 
+/// Whether two addresses name the same discovery service: the whole address
+/// but its scheme, so that a path or a port tells two grids on one host
+/// apart, and `https://` corrected to `http://` is still the same grid. The
+/// ports are those really used (`https://host:80` is `http://host`), except
+/// that two addresses without one differ by their scheme only.
+pub fn same_service(a: &str, b: &str) -> bool {
+    let url = |uri: &str| web_url(&service(uri).ok()?);
+    let (Some(a), Some(b)) = (url(a), url(b)) else {
+        return false;
+    };
+    let ports = a.port_or_known_default() == b.port_or_known_default() || (a.port().is_none() && b.port().is_none());
+    a.host_str() == b.host_str() && ports && a.path() == b.path()
+}
+
 fn protected(uri: &str) -> bool {
     web_url(uri)
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -187,6 +201,30 @@ impl Grid {
             if field.trim().is_empty() {
                 *field = mine;
             }
+        }
+        // An encrypted login the user set for this grid is not traded for the
+        // plain one it publishes (most grids publish only
+        // http://host:8002/). Firestorm always takes the published `login`
+        // (LLGridManager::gridInfoResponderCB, indra/newview/fsgridhandler.cpp):
+        // keeping the user's https is a deliberate difference, which saves
+        // their login from going out unencrypted. Only for the same grid
+        // (the grid window starts afresh for another one, `answered`), and
+        // on its own host: the host of the login it publishes or of its
+        // address. Never the mixed form
+        // `https://host:8002/` on the published plain login's own host and
+        // port, which never works: Retrieve repairs it.
+        let host = |uri: &str| web_url(uri).and_then(|url| url.host_str().map(str::to_owned));
+        let host_port = |uri: &str| web_url(uri).map(|url| (url.host_str().map(str::to_owned), url.port_or_known_default()));
+        let encrypted = |uri: &str| web_url(uri).is_some_and(|url| url.scheme() == "https");
+        let same_grid = same_service(&self.service, &retrieved.service);
+        let own_host = host(&self.login).is_some_and(|mine| {
+            [&retrieved.login, &retrieved.service]
+                .into_iter()
+                .any(|uri| host(uri).as_ref() == Some(&mine))
+        });
+        let mixed = host_port(&self.login).is_some() && host_port(&self.login) == host_port(&retrieved.login);
+        if same_grid && own_host && encrypted(&self.login) && !encrypted(&retrieved.login) && !mixed {
+            retrieved.login = self.login;
         }
         retrieved
     }
@@ -317,6 +355,14 @@ pub fn typed_second_life(settings: &Settings) -> Option<&'static str> {
 pub fn here(home: Option<&str>, extras: Option<&OpenSimExtras>) -> Option<String> {
     let home = home?;
     Some(extras.and_then(|e| authority(&e.grid_url)).unwrap_or_else(|| home.to_owned()))
+}
+
+/// Whether a region names the grid it is on: a GridURL `here` takes, not
+/// merely one that is not empty. What is kept under a grid's name asks this
+/// (`far_terrain::grid_sure`), so that an address `here` cannot read never
+/// passes for a name while the login grid's is used in its place.
+pub fn names_grid(extras: Option<&OpenSimExtras>) -> bool {
+    extras.is_some_and(|e| authority(&e.grid_url).is_some())
 }
 
 /// The grid the agent is on now, as a Hypergrid address (`host[:port]`), on
@@ -668,6 +714,40 @@ mod tests {
         assert_eq!(merged.nickname, "mine");
     }
 
+    #[test]
+    fn retrieve_keeps_an_encrypted_login_over_a_plain_one() {
+        let mut mine = Grid::manual("http://grid.example:8002").expect("grid");
+        mine.login = "https://grid.example/".into();
+        let retrieved = Grid::manual("http://grid.example:8002").expect("grid");
+        assert_eq!(retrieved.login, "http://grid.example:8002/");
+        assert_eq!(mine.clone().refreshed(retrieved).login, "https://grid.example/");
+        // a plain login the user had follows the grid, and so does an
+        // encrypted one the grid publishes
+        let mut plain = Grid::manual("http://grid.example:8002").expect("grid");
+        plain.login = "http://old.example:8002/".into();
+        let retrieved = Grid::manual("http://grid.example:8002").expect("grid");
+        assert_eq!(plain.refreshed(retrieved).login, "http://grid.example:8002/");
+        let mut secure = Grid::manual("http://grid.example:8002").expect("grid");
+        secure.login = "https://other.example/".into();
+        assert_eq!(mine.clone().refreshed(secure).login, "https://other.example/");
+        // another grid's answer brings its own login: a new grid's draft
+        // retrieved from one grid, then from another address typed over it
+        // (the grid window keeps the typed address in the draft)
+        let mut draft = mine.clone();
+        draft.service = "http://other.example:8002".into();
+        let other = Grid::manual("http://other.example:8002").expect("grid");
+        assert_eq!(draft.refreshed(other).login, "http://other.example:8002/");
+        // and a saved grid's answer for another address too
+        let other = Grid::manual("http://other.example:8002").expect("grid");
+        assert_eq!(mine.clone().refreshed(other).login, "http://other.example:8002/");
+        // the mixed form https://host:8002/ on the published login's host and
+        // port never works: Retrieve repairs it
+        let mut mixed = Grid::manual("http://grid.example:8002").expect("grid");
+        mixed.login = "https://grid.example:8002/".into();
+        let retrieved = Grid::manual("http://grid.example:8002").expect("grid");
+        assert_eq!(mixed.refreshed(retrieved).login, "http://grid.example:8002/");
+    }
+
     /// The login grid (with a gatekeeper) and a second saved grid, logged in
     /// to the first.
     fn two_grids() -> Settings {
@@ -761,6 +841,21 @@ mod tests {
             Some("other.example:8002")
         );
         assert_eq!(here(None, Some(&visiting("other.example:8002"))), None);
+        // an address that cannot be read falls back to the login grid, and
+        // is no name: nothing is kept under the login grid's for it
+        for (url, named) in [
+            ("http://other.example:8002/", true),
+            ("", false),
+            ("  ", false),
+            ("http://", false),
+            ("ftp://other.example/", false),
+        ] {
+            let extras = visiting(url);
+            assert_eq!(names_grid(Some(&extras)), named, "{url:?}");
+            let grid = here(Some("gate.example:8003"), Some(&extras));
+            assert_eq!(grid.as_deref() != Some("gate.example:8003"), named, "{url:?}");
+        }
+        assert!(!names_grid(None));
         // the login grid by its login, discovery or gatekeeper address
         assert!(same_grid(&settings, "login.example:8002", "gate.example:8003"));
         assert!(same_grid(&settings, "grid.example", "gate.example:8003"));

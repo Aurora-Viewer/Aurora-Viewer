@@ -107,6 +107,8 @@ struct Here {
     visit: Option<Arc<Visit>>,
     coming: Option<Receiver<Visit>>,
     written: Instant,
+    /// How far the visit was in the list that the file has.
+    saved: Arc<Mutex<Option<Duration>>>,
 }
 
 /// The textures that a teleport has loaded.
@@ -144,12 +146,17 @@ pub(super) struct Room {
     pub(super) bytes: u64,
 }
 
-/// Writes the list of a place, after a visit or during it.
-fn keep(visit: &Visit, file: &Path) {
-    if let Some(list) = visit.to_keep()
-        && let Err(e) = crate::cache::write(file, &list)
-    {
-        log::warn!("texture places: a list was not written: {e}");
+/// Writes the list of a place, after a visit or during it. Two workers may be at
+/// it at once: the list of a moment before does not replace the newer one.
+fn keep(visit: &Visit, file: &Path, saved: &Mutex<Option<Duration>>) {
+    let Some(list) = visit.to_keep() else { return };
+    let mut saved = saved.lock().unwrap_or_else(|e| e.into_inner());
+    if *saved > visit.looked() {
+        return;
+    }
+    match crate::cache::write(file, &list) {
+        Ok(()) => *saved = visit.looked(),
+        Err(e) => log::warn!("texture places: a list was not written: {e}"),
     }
 }
 
@@ -160,7 +167,10 @@ fn place(grid: &str, cache_dir: &Path, region: RegionHandle) -> Option<(Vec<u8>,
         let grid_number = grid.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
         });
-        let file = crate::cache::path(cache_dir, "objects", &Uuid::from_u64_pair(grid_number, region), "places");
+        // (in the store itself: its name has the grid in it, and no grid has
+        // an `objects` folder of its own)
+        let store = crate::cache::shared_store(cache_dir);
+        let file = crate::cache::path(store, "objects", &Uuid::from_u64_pair(grid_number, region), "places");
         ([grid.as_bytes(), &region.to_le_bytes()].concat(), file)
     })
 }
@@ -258,6 +268,7 @@ impl TextureStreamer {
             visit: None,
             coming: Some(coming),
             written: now,
+            saved: Arc::default(),
         });
     }
 
@@ -266,7 +277,7 @@ impl TextureStreamer {
         if let Some(here) = self.places.here.take()
             && let Some(visit) = here.visit
         {
-            jobs.run(move || keep(&visit, &here.file));
+            jobs.run(move || keep(&visit, &here.file, &here.saved));
         }
     }
 
@@ -304,8 +315,8 @@ impl TextureStreamer {
             && let Some(visit) = here.visit.clone()
         {
             here.written = now;
-            let file = here.file.clone();
-            jobs.run(move || keep(&visit, &file));
+            let (file, saved) = (here.file.clone(), here.saved.clone());
+            jobs.run(move || keep(&visit, &file, &saved));
         }
     }
 

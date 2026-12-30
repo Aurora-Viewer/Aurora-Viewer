@@ -22,7 +22,7 @@
 use super::*;
 use crate::{
     theme::Palette,
-    ui::widgets::{self, ActionKind, Floater, action_button, action_button_if, checkbox, flat_button},
+    ui::widgets::{self, ActionKind, ChoiceList as _, Floater, action_button, action_button_if, checkbox, flat_button},
 };
 use egui::{RichText, Vec2};
 
@@ -92,6 +92,13 @@ fn selection<T: PartialEq>(ui: &mut egui::Ui, current: &mut T, value: T, label: 
     } else {
         response
     }
+}
+
+/// `selection` in a drop-down list that opens with its current choice in view.
+fn list_selection<T: PartialEq>(ui: &mut egui::Ui, current: &mut T, value: T, label: impl Into<egui::WidgetText>) {
+    let on = *current == value;
+    let entry = selection(ui, current, value, label);
+    widgets::choice_entry(ui, &entry, on);
 }
 
 /// Collapsible section under its title: the shared header, with the id a
@@ -846,9 +853,9 @@ fn texture(
     ];
     egui::ComboBox::from_id_salt("import_texture_target")
         .selected_text(labels[(*target).min(9)])
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (index, label) in labels.into_iter().enumerate() {
-                selection(ui, target, index, label);
+                list_selection(ui, target, index, label);
             }
         });
     let (width, height) = import_texture::dimensions(image.width, image.height, *options);

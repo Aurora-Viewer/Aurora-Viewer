@@ -35,7 +35,7 @@ use super::options::{self, Shown};
 use super::settings::{self, Setting};
 use super::{Dialog, LandUi};
 use crate::ui::sheet::{editable, icon_at, lock_line};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use crate::world::World;
 use crate::world::land::{EnvState, PrimUsage, powers};
 use aurora_net::land::{AL_ALLOW_EXPERIENCE, AL_BLOCK_EXPERIENCE, OS_LEASED, RT_GROUP, RT_OTHER, RT_OWNER};
@@ -140,9 +140,9 @@ fn general(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
                 egui::ComboBox::from_id_salt("land_category_aurora")
                     .selected_text(current)
                     .width(if e.compact() { 200.0 } else { e.control_w - 8.0 })
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for (id, label) in options::categories() {
-                            if ui.selectable_label(id == parcel.category, label).clicked() && id != parcel.category {
+                            if widgets::choice_label(ui, id == parcel.category, label).clicked() && id != parcel.category {
                                 extra = Some(Box::new(move |u| u.category = id as u8));
                             }
                         }
@@ -1137,39 +1137,25 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
             ),
             |ui| {
                 // disallowed sizes show 0 (findAllowResize)
-                let (mut width, mut height) = if allow_resize {
+                let shown = if allow_resize {
                     (parcel.media.width, parcel.media.height)
                 } else {
                     (0, 0)
                 };
-                let before = (width, height);
-                let (mut rh, mut rw) = editable(ui, can_media && allow_resize, |ui| {
-                    let rh = ui.add(
-                        egui::DragValue::new(&mut height)
-                            .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024)
-                            // a scripted 2048 stays until it is edited, as the reference
-                            // viewers keep it (#5700): drawing it must not change it
-                            .clamp_existing_to_range(false),
-                    );
-                    ui.label(RichText::new("×").size(12.0).color(p.muted));
-                    let rw = ui.add(
-                        egui::DragValue::new(&mut width)
-                            .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024)
-                            // a scripted 2048 stays until it is edited, as the reference
-                            // viewers keep it (#5700): drawing it must not change it
-                            .clamp_existing_to_range(false),
-                    );
-                    (rh, rw)
+                let target = super::media::media_target(world);
+                let (mut width, mut height) = super::media::media_size_start(ui, target, shown);
+                let (rh, rw) = editable(ui, can_media && allow_resize, |ui| {
+                    super::media::media_size_fields(ui, target, |ui| {
+                        let rh = ui.add(super::media::media_size_field(&mut height));
+                        ui.label(RichText::new("×").size(12.0).color(p.muted));
+                        let rw = ui.add(super::media::media_size_field(&mut width));
+                        (rh, rw)
+                    })
                 });
-                widgets::keep_edit_in(&mut rw, &mut width, before.0, 0..=1024);
-                widgets::keep_edit_in(&mut rh, &mut height, before.1, 0..=1024);
-                let done = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
-                if done(&rw) || done(&rh) {
+                if let Some((w, h)) = super::media::media_size_end(ui, target, &rw, &rh, shown, (width, height)) {
                     world.land.update(|u| {
-                        u.media_width = width;
-                        u.media_height = height;
+                        u.media_width = w;
+                        u.media_height = h;
                     });
                 }
             },
@@ -1280,7 +1266,7 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         _ => None,
     };
     // canEdit: LLEnvironment::canAgentUpdateParcelEnvironment and the estate's permission
-    let can_edit = !e.lock && unavailable.is_none() && v.owns(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
+    let can_edit = !e.lock && unavailable.is_none() && v.can(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
     let can_enable = can_edit && summary.as_ref().is_some_and(|e| e.has_day);
     let loading = matches!(env, EnvState::Loading);
     let current = super::manage::environment_choice(&env);
@@ -1431,6 +1417,10 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     }
 }
 
+/// The sale, the deed and what cannot be undone. Not under `Env::lock`: it
+/// says that nothing needing a power on the parcel can be changed, and the
+/// estate's managers and the officers of the parcel's group have rights
+/// here without one (#7025).
 fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     let p = e.p;
     let v = e.v;
@@ -1438,8 +1428,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     let agent = v.agent;
     let is_public = parcel.owner_id.is_nil();
     let is_leased = parcel.status == OS_LEASED;
-    let region_owner = v.region.as_ref().is_some_and(|r| r.owner == agent);
-    let estate_manager = v.region.as_ref().is_some_and(|r| r.estate_manager);
+    let region_owner = v.region_owner();
     let owner = if is_public {
         aurora_i18n::tr!("status-none").to_owned()
     } else if parcel.is_group_owned {
@@ -1460,7 +1449,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     };
     heading_caption(ui, p, &caption);
     // deeding: our land with a group we are in; doing it needs GP_LAND_DEED
-    let enable_deed = !e.lock && parcel.owner_id == agent && !parcel.group_id.is_nil() && v.rights().in_group(&parcel.group_id);
+    let enable_deed = !e.preview && v.can_allow_deed() && !v.purchase_pending();
     let allow_deed = parcel.flags & pf::ALLOW_DEED_TO_GROUP != 0;
     group(ui, p, |rows| {
         rows.row(
@@ -1497,10 +1486,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
 
     // sale
     heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-sell"));
-    let region_xfer = !v.region_flag(rf::BLOCK_LAND_RESELL);
-    let estate_sellable = parcel.auction_id == 0 && estate_manager && v.region.as_ref().is_some_and(|r| parcel.owner_id == r.owner);
-    let owner_sellable = region_xfer && parcel.auction_id == 0 && v.can(powers::LAND_SET_SALE_INFO);
-    let can_be_sold = !e.lock && (owner_sellable || estate_sellable);
+    let can_be_sold = !e.preview && v.can_sell();
     let for_sale = parcel.flags & pf::FOR_SALE != 0;
     group(ui, p, |rows| {
         let mut says = Setting::Sale.words(parcel, &e.now);
@@ -1569,15 +1555,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
                     aurora_i18n::tr!("ui-land-m-reclaim-says"),
                 ),
                 |ui| {
-                    if button(
-                        ui,
-                        p,
-                        "",
-                        aurora_i18n::tr!("ui-land-general-reclaim-land"),
-                        !is_public && parcel.owner_id != agent,
-                    )
-                    .clicked()
-                    {
+                    if button(ui, p, "", aurora_i18n::tr!("ui-land-general-reclaim-land"), e.v.can_reclaim()).clicked() {
                         world
                             .land
                             .parcel_command(|handle, local_id| aurora_net::land::LandCommand::Reclaim { handle, local_id });
@@ -1590,17 +1568,9 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     // what cannot be undone: deed and abandon, the land's name typed first;
     // they act on the parcel the simulator has, so not over unsaved changes
     // (a staged group or "Allow deed" would offer a deed it refuses)
-    let real = e.was;
     let staged = !e.changed.is_empty();
-    let can_deed = !e.lock
-        && !staged
-        && real.flags & pf::ALLOW_DEED_TO_GROUP != 0
-        && !real.group_id.is_nil()
-        && v.rights().has_power(&real.group_id, powers::LAND_DEED)
-        && !real.is_group_owned;
-    let release = !e.lock
-        && !staged
-        && (v.owns(powers::LAND_RELEASE) || (estate_manager && v.region.as_ref().is_some_and(|r| real.owner_id != r.owner)));
+    let can_deed = !e.preview && !staged && v.can_deed(e.was);
+    let release = !e.preview && !staged && v.can_release();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(2.0);
@@ -1629,25 +1599,28 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         danger: true,
     };
     rows.row(e, line, |ui| {
-        let abandon = widgets::action_button_if(
-            ui,
-            p,
-            "",
-            aurora_i18n::tr!("common-abandon-land"),
-            widgets::ActionKind::SoftDanger,
-            vec2(0.0, 30.0),
-            release,
-        );
-        let abandon = if staged {
-            abandon.on_disabled_hover_text(aurora_i18n::tr!("ui-land-m-save-first"))
-        } else {
-            abandon
-        };
-        if abandon.clicked() {
-            s.dialog = Some(Dialog::Typed {
-                action: Confirm::Release,
-                typed: String::new(),
-            });
+        // "Reclaim land" above takes its place for the region's owner
+        if !region_owner {
+            let abandon = widgets::action_button_if(
+                ui,
+                p,
+                "",
+                aurora_i18n::tr!("common-abandon-land"),
+                widgets::ActionKind::SoftDanger,
+                vec2(0.0, 30.0),
+                release,
+            );
+            let abandon = if staged {
+                abandon.on_disabled_hover_text(aurora_i18n::tr!("ui-land-m-save-first"))
+            } else {
+                abandon
+            };
+            if abandon.clicked() {
+                s.dialog = Some(Dialog::Typed {
+                    action: Confirm::Release,
+                    typed: String::new(),
+                });
+            }
         }
         if widgets::action_button_if(
             ui,

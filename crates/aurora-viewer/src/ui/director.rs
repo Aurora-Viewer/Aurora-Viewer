@@ -8,6 +8,8 @@
 //! - The strip: back to the start, play, loop, "Keyframe", then the ruler
 //!   with the keyframes (click: select; drag: move in time; double click:
 //!   the camera goes there) and the playhead (held: the view follows it).
+//!   Under it, once there is a studio light, the lights' row
+//!   (`ui/director_lights.rs`).
 //! - In the world: the path, a dot each second (close dots: a slow camera),
 //!   a small camera at each keyframe showing where it looks and how wide,
 //!   and the Bézier handles of the selected one.
@@ -16,7 +18,7 @@
 use super::environment::{EnvAction, EnvironmentUi};
 use super::hud::Projector;
 use super::viewfinder::{Isolate, IsolateRow};
-use super::widgets::{self, ActionKind, Floater};
+use super::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use crate::camera::track::{self, Curve, Keyframe, Pose};
 use crate::director::{self, Aim, Director, Format, Joint, KeyAim, Mode, Target};
 use crate::recorder;
@@ -50,8 +52,8 @@ const STRIP_GAP: f32 = 8.0;
 const STRIP_MAX_W: f32 = 1100.0;
 const STRIP_BUTTON: Vec2 = Vec2::new(30.0, 30.0);
 const RULER_H: f32 = 40.0;
-const LANE_H: f32 = 16.0;
-const RULER_PAD: f32 = 12.0;
+pub(super) const LANE_H: f32 = 16.0;
+pub(super) const RULER_PAD: f32 = 12.0;
 const KEY_HALF: f32 = 6.0;
 const CLOCK_W: f32 = 112.0;
 /// The ruler shows this many seconds at least.
@@ -120,6 +122,10 @@ pub enum Action {
     MoveKey(usize, Pose),
     /// The photo mode's Freeze the world, on or off.
     FreezeWorld(bool),
+    /// A light change at the playhead, or the one there, open in the Studio
+    /// lights window; that window alone.
+    LightChange,
+    ShowLights,
 }
 
 /// The Photo window's looks and LUTs, in the Director's Filters tab: the
@@ -178,6 +184,8 @@ pub struct Live {
     pub shots: director::shots::Here,
     /// The photo mode's Freeze the world is on.
     pub frozen: bool,
+    /// The user's own studio lights around (`App::placed_on`).
+    pub lights: usize,
 }
 
 /// The recording as the window shows it (`recorder.rs`).
@@ -194,6 +202,8 @@ pub struct Record<'a> {
     pub recording: Option<f64>,
     /// The encoder is finishing the last film's file.
     pub finishing: bool,
+    /// The last recording stopped by itself, the video memory short.
+    pub out_of_memory: bool,
     /// The last film: its file, or why it could not be written.
     pub last: Option<Result<&'a std::path::Path, &'a str>>,
     pub render: super::director_output::RenderState,
@@ -220,7 +230,7 @@ pub struct Env<'a> {
 /// The Director's label row, shared with the other tool windows.
 pub(super) use super::widgets::form_row as row;
 
-fn text_button_size(ui: &egui::Ui) -> Vec2 {
+pub(super) fn text_button_size(ui: &egui::Ui) -> Vec2 {
     let font = widgets::control_font(ui, 12.5);
     let height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * ui.spacing().button_padding.y;
     Vec2::new(0.0, height.max(26.0))
@@ -289,7 +299,11 @@ pub fn window(
     }
     let screen = ctx.content_rect();
     let pos = egui::pos2(screen.right() - WIDTH - 24.0, screen.top() + 90.0);
-    let room = (super::layout::work_area(ctx).height() - WINDOW_MARGIN).max(WINDOW_MIN_BODY);
+    d.settle_light();
+    let lights = super::director_lights::shown(d, live);
+    // (the strip under it is taller with the lights' row)
+    let margin = WINDOW_MARGIN + strip_growth(lights);
+    let room = (super::layout::work_area(ctx).height() - margin).max(WINDOW_MIN_BODY);
     Floater::new(WINDOW, aurora_i18n::tr!("director-title"), pos, Vec2::new(WIDTH, 560.0))
         .auto_height()
         .show(ctx, p, open, |ui| {
@@ -329,6 +343,15 @@ pub fn window(
                                 d.spread(&before);
                             }
                         });
+                        if lights {
+                            let title = match d.light_change() {
+                                Some(index) => super::director_lights::name(index),
+                                None => aurora_i18n::tr!("director-light-change").to_owned(),
+                            };
+                            widgets::collapsing(ui, p, "director_light", title, true, |ui| {
+                                super::director_lights::section(ui, p, d, actions);
+                            });
+                        }
                         widgets::collapsing(ui, p, "director_path", aurora_i18n::tr!("director-path"), true, |ui| {
                             path_section(ui, p, d);
                         });
@@ -465,27 +488,39 @@ fn clear_asked_id() -> Id {
 }
 
 /// "Clear the track" asks first (the playback section's button and the
-/// timeline's): every keyframe goes, which the undo brings back.
-fn ask_clear(ctx: &egui::Context) {
+/// timeline's): every keyframe goes, and the track's lights, which the undo
+/// brings back.
+pub(super) fn ask_clear(ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(clear_asked_id(), true));
+}
+
+/// There is something to clear: keyframes, or lights without any.
+fn can_clear(d: &Director) -> bool {
+    !d.track.is_empty() || !d.track.lights.is_empty()
 }
 
 /// The question "Clear the track?", while it is asked: Clear empties it,
 /// Cancel, Escape or a click beside the question leaves it as it is.
-fn clear_prompt(ctx: &egui::Context, p: &Palette, d: &mut Director) {
+pub(super) fn clear_prompt(ctx: &egui::Context, p: &Palette, d: &mut Director) {
     if !ctx.data(|data| data.get_temp::<bool>(clear_asked_id())).unwrap_or(false) {
         return;
     }
-    if d.track.is_empty() || d.playing() {
+    if !can_clear(d) || d.playing() {
         ctx.data_mut(|data| data.remove_temp::<bool>(clear_asked_id()));
         return;
+    }
+    let mut text = aurora_i18n::tr!("director-clear-confirm-text", count = d.track.len()).to_string();
+    if d.track.is_empty() {
+        aurora_i18n::tr!("director-light-remove-all-tip").clone_into(&mut text);
+    } else if !d.track.lights.is_empty() {
+        text = format!("{text} {}", aurora_i18n::tr!("director-clear-lights"));
     }
     let mut answer = None;
     let modal = widgets::Modal::new(Id::unique("director_clear")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(RichText::new(aurora_i18n::tr!("director-clear-confirm")).size(17.0).color(p.ink));
         ui.add_space(8.0);
-        crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("director-clear-confirm-text", count = d.track.len()));
+        crate::ui::widgets::dialog_text(ui, &text);
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = text_button_size(ui);
@@ -694,9 +729,9 @@ fn picture_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, locked: boo
     row(ui, p, aurora_i18n::tr!("director-format"), |ui| {
         egui::ComboBox::from_id_salt("director_format")
             .selected_text(format_label(d.format))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for format in Format::ALL {
-                    ui.selectable_value(&mut d.format, format, format_label(format));
+                    widgets::choice_value(ui, &mut d.format, format, format_label(format));
                 }
             })
             .response
@@ -895,7 +930,10 @@ fn keyframe_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, actions: &
     row(ui, p, aurora_i18n::tr!("director-key-time"), |ui| {
         // the first keyframe is where the track starts: always 0
         let mut time = key.time;
+        // (typed, it counts once it is whole: its first digit alone may be
+        // before the keyframe before it, and would be put right at once)
         let field = egui::DragValue::new(&mut time)
+            .update_while_editing(false)
             .speed(0.05)
             .range(0.0..=track::MAX_TIME)
             .fixed_decimals(1)
@@ -1150,7 +1188,7 @@ fn playback_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director) {
         aurora_i18n::tr!("director-clear"),
         ActionKind::FlatDanger,
         text_button_size(ui),
-        !d.track.is_empty(),
+        can_clear(d),
     )
     .clicked()
     {
@@ -1172,6 +1210,23 @@ fn ruler_span(duration: f32) -> f32 {
     (duration + 2.0 * track::DEFAULT_GAP).max(MIN_SPAN)
 }
 
+/// The same for the track of `d`, and for the light changes left past its end,
+/// to be found again. Not for the end of a long fade: what is past the last
+/// keyframe does not play, and the film would have a corner of the ruler.
+fn full_span(d: &Director) -> f32 {
+    let last = d.track.lights.changes().last().map_or(0.0, |change| change.time as f32);
+    ruler_span(d.track.duration().max(last))
+}
+
+/// How much taller the strip is with the `lights`' row.
+fn strip_growth(lights: bool) -> f32 {
+    if lights {
+        super::director_lights::ROW_H + super::director_lights::GAP
+    } else {
+        0.0
+    }
+}
+
 fn paint_key(painter: &egui::Painter, center: Pos2, half: f32, color: Color32) {
     painter.add(egui::Shape::convex_polygon(
         vec![
@@ -1188,6 +1243,8 @@ fn paint_key(painter: &egui::Painter, center: Pos2, half: f32, color: Color32) {
 /// The strip above the bottom bar (`bottom_top` is the bar's top). Returns
 /// its own top: what else sits above the bar goes above it.
 pub fn timeline(ctx: &egui::Context, p: &Palette, d: &mut Director, bottom_top: f32, live: &Live, actions: &mut Vec<Action>) -> f32 {
+    d.settle_light();
+    let lights = super::director_lights::shown(d, live);
     let room = super::layout::work_area(ctx);
     let width = (room.width() - 2.0 * STRIP_GAP).clamp(320.0, STRIP_MAX_W);
     let id = Id::unique("director_timeline");
@@ -1202,18 +1259,21 @@ pub fn timeline(ctx: &egui::Context, p: &Palette, d: &mut Director, bottom_top: 
         .show(ctx, |ui| {
             widgets::overlay(ui, p, egui::Margin::symmetric(10, 8), |ui| {
                 ui.set_width(width - 20.0);
-                ui.horizontal(|ui| {
+                if lights {
+                    ui.spacing_mut().item_spacing.y = super::director_lights::GAP;
+                }
+                let camera = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     // the playback and "Keyframe" on a first row, the
                     // track's edits under them, where the ruler's height
                     // left room: the ruler keeps the strip's width
-                    ui.vertical(|ui| {
+                    let buttons = ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                         ui.horizontal(|ui| strip_buttons(ui, p, d, live, actions));
                         ui.horizontal(|ui| strip_edits(ui, p, d, live, actions));
                     });
                     let ruler_w = (ui.available_width() - CLOCK_W - 6.0).max(80.0);
-                    ruler(ui, p, d, ruler_w, live.restricted, actions);
+                    let lane = ruler(ui, p, d, ruler_w, live.restricted, strip_growth(lights), actions);
                     // the clock beside the playback, the zoom under it,
                     // both right-aligned like the two rows on the left
                     ui.vertical(|ui| {
@@ -1227,11 +1287,16 @@ pub fn timeline(ctx: &egui::Context, p: &Palette, d: &mut Director, bottom_top: 
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.add_space(CLOCK_W - super::director_ruler::BUTTONS_W);
-                                super::director_ruler::zoom_buttons(ui, p, ruler_span(d.track.duration()), d.time);
+                                super::director_ruler::zoom_buttons(ui, p, full_span(d), d.time);
                             },
                         );
                     });
+                    (lane, buttons.response.rect.right())
                 });
+                if lights {
+                    let (lane, left) = camera.inner;
+                    super::director_lights::row(ui, p, d, live, &lane, left, actions);
+                }
             });
         });
     area.response.rect.top()
@@ -1324,38 +1389,26 @@ fn wide_button_w(ui: &egui::Ui) -> f32 {
 }
 
 /// The track's edits, under the playback's buttons: delete the selected
-/// keyframe, clear the track (asked first), undo, redo.
+/// keyframes or light change, clear the track (asked first), undo, redo.
 fn strip_edits(ui: &mut egui::Ui, p: &Palette, d: &mut Director, live: &Live, actions: &mut Vec<Action>) {
-    let tip = aurora_i18n::tr!("director-delete-tip");
-    if widgets::action_button_if(
-        ui,
-        p,
-        "trash-filled",
-        "",
-        ActionKind::FlatDanger,
-        STRIP_BUTTON,
-        !d.selection().is_empty(),
-    )
-    .on_hover_text(tip)
-    .on_disabled_hover_text(tip)
-    .clicked()
+    let (tip, some) = match d.light_change() {
+        Some(index) if super::director_lights::removable(d, index) => (aurora_i18n::tr!("director-light-delete-tip"), true),
+        Some(_) => (aurora_i18n::tr!("director-light-start-last"), false),
+        None => (aurora_i18n::tr!("director-delete-tip"), !d.selection().is_empty()),
+    };
+    if widgets::action_button_if(ui, p, "trash-filled", "", ActionKind::FlatDanger, STRIP_BUTTON, some)
+        .on_hover_text(tip)
+        .on_disabled_hover_text(tip)
+        .clicked()
     {
-        d.remove_selection();
+        d.remove_selected();
     }
     // every keyframe at once, once asked (`clear_prompt`)
     let tip = aurora_i18n::tr!("director-clear-tip");
-    if widgets::action_button_if(
-        ui,
-        p,
-        "trash-x-filled",
-        "",
-        ActionKind::FlatDanger,
-        STRIP_BUTTON,
-        !d.track.is_empty(),
-    )
-    .on_hover_text(tip)
-    .on_disabled_hover_text(tip)
-    .clicked()
+    if widgets::action_button_if(ui, p, "trash-x-filled", "", ActionKind::FlatDanger, STRIP_BUTTON, can_clear(d))
+        .on_hover_text(tip)
+        .on_disabled_hover_text(tip)
+        .clicked()
     {
         ask_clear(ui.ctx());
     }
@@ -1415,35 +1468,53 @@ pub(crate) fn pick(d: &mut Director, index: usize, mods: egui::Modifiers) {
 /// menu or a tooltip changes nothing. Only the viewer's own window counts:
 /// while a window popped out into its own has the system's focus, nothing
 /// changes here, and the keyboard follows that focus instead
-/// (`App::director_has_keys`), so going back to the viewer without a click
+/// (`App::director_keys_from`), so going back to the viewer without a click
 /// finds it as the last click left it. `had`: what it was before this frame.
 pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
+    let own = [
+        Id::unique("director_timeline"),
+        Id::unique(WINDOW),
+        super::director_drag::handles_area_id(),
+    ];
+    let cameras = (0..keyframes).map(|index| Id::unique(("director_world_key", index)));
+    pressed_on(ctx, had, &mut own.into_iter().chain(cameras))
+}
+
+/// What the pointer holds in the viewer's window is let go, a mark of the strip
+/// or a slider: a key has just changed what it would go on with.
+pub fn let_go(ctx: &egui::Context) {
+    ctx.stop_dragging();
+}
+
+/// The same for Undo and Redo while the track's lights are edited: the last
+/// press was in the Studio lights window or on the handles of a light. Not for
+/// Delete: it would take a light change away after a slider was moved.
+pub fn undo_keys(ctx: &egui::Context, had: bool) -> bool {
+    let own = [
+        Id::unique(super::viewfinder::placed_lights::WINDOW),
+        Id::unique(super::viewfinder::placed_lights::HANDLES),
+    ];
+    pressed_on(ctx, had, &mut own.into_iter())
+}
+
+/// Whether the last press of a mouse button landed on one of the `areas`
+/// (`keys`).
+fn pressed_on(ctx: &egui::Context, had: bool, areas: &mut dyn Iterator<Item = Id>) -> bool {
     if crate::outside::front_window(ctx).is_some() {
         return had;
     }
     let Some(at) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
         return had;
     };
-    let ours = |id: Id| {
-        id == Id::unique("director_timeline")
-            || id == Id::unique(WINDOW)
-            || id == super::director_drag::handles_area_id()
-            || (0..keyframes).any(|index| id == Id::unique(("director_world_key", index)))
-    };
     let inside = |id: Id| ctx.memory(|m| m.area_rect(id)).is_some_and(|rect| rect.contains(at));
-    let under = || {
-        inside(Id::unique("director_timeline"))
-            || inside(Id::unique(WINDOW))
-            || inside(super::director_drag::handles_area_id())
-            || (0..keyframes).any(|index| inside(Id::unique(("director_world_key", index))))
-    };
+    let areas: Vec<Id> = areas.collect();
     // the layer on top where it landed
     match ctx.layer_id_at(at) {
-        Some(top) if ours(top.id) => true,
+        Some(top) if areas.contains(&top.id) => true,
         // the world, or a background area: the Director's own may not take
         // the pointer, so their rectangles decide
-        None => under(),
-        Some(top) if top.order == egui::Order::Background => under(),
+        None => areas.into_iter().any(inside),
+        Some(top) if top.order == egui::Order::Background => areas.into_iter().any(inside),
         // a menu or a tooltip above the windows, itself: a press beside an
         // open menu closes it and goes where it lands
         Some(top) if top.order == egui::Order::Tooltip || egui::Popup::is_id_open(ctx, top.id) => had,
@@ -1452,8 +1523,17 @@ pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
     }
 }
 
-/// The ruler: the seconds, the keyframes on their lane and the playhead.
-fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricted: bool, actions: &mut Vec<Action>) {
+/// The ruler: the seconds, the keyframes on their lane and the playhead. Where
+/// it lays them, for the lights' row that is `under` points high below it.
+fn ruler(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    d: &mut Director,
+    width: f32,
+    restricted: bool,
+    under: f32,
+    actions: &mut Vec<Action>,
+) -> super::director_lights::Lane {
     // the keyframes' thumbnails in a row above the ruler (director_ruler.rs)
     let thumbs = if d.track.is_empty() {
         0.0
@@ -1466,15 +1546,25 @@ fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricte
     // while a keyframe is dragged the ruler keeps the seconds it showed
     // when the drag began: a track that grows under the pointer would move
     // the very marks the pointer aims at
-    let held_span = ui.scope_id().with("director_ruler_span");
+    // (either row holds them; the lights' takes them back below, once this one
+    // has let go)
+    let held_span = super::director_lights::held_span_id();
     let held = ui.data(|data| data.get_temp::<f32>(held_span));
-    let full = held.unwrap_or_else(|| ruler_span(end));
+    let full = held.unwrap_or_else(|| full_span(d));
     let mut dragging = false;
     let left = rect.left() + RULER_PAD;
     let lane_w = (rect.width() - 2.0 * RULER_PAD).max(1.0);
     // the seconds shown: all of them, or those the zoom keeps
     let pressed = held.is_some() || background.is_pointer_button_down_on();
-    let view = super::director_ruler::view(ui, rect, left, lane_w, full, d.time, pressed);
+    let both = rect.with_max_y(rect.bottom() + under);
+    let view = super::director_ruler::view(ui, both, left, lane_w, full, d.time, pressed);
+    let laid = super::director_lights::Lane {
+        rect,
+        left,
+        width: lane_w,
+        view,
+        full,
+    };
     let span = view.span;
     // points a second
     let scale = view.scale(lane_w);
@@ -1546,7 +1636,7 @@ fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricte
         }
         let center = egui::pos2(x_of(key.time), lane.center().y);
         let hit = Rect::from_center_size(center, Vec2::new(KEY_HALF * 2.0 + 4.0, LANE_H + 6.0));
-        let response = ui.interact(hit, ui.scope_id().with(("director_key", index)), Sense::click_and_drag());
+        let response = ui.interact(hit, Id::unique(("director_ruler_key", index)), Sense::click_and_drag());
         if response.double_clicked() {
             actions.push(Action::GoTo(index));
         } else if response.clicked() {
@@ -1580,14 +1670,10 @@ fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricte
             }
         }
         let shown = d.selected == Some(index);
-        let color = if d.is_selected(index) {
-            p.violet_light
-        } else if response.hovered() {
-            p.on_accent
-        } else {
-            p.ink
-        };
-        paint_key(&painter, center, if shown { KEY_HALF + 1.5 } else { KEY_HALF }, color);
+        // (of several selected, the one the window shows is the larger)
+        let (_, larger) = super::director_ruler::mark(p, shown, response.hovered());
+        let (color, _) = super::director_ruler::mark(p, d.is_selected(index), response.hovered());
+        paint_key(&painter, center, KEY_HALF + larger, color);
         if !dragging {
             response.on_hover_text(format!(
                 "{}\n{}\n{}",
@@ -1599,14 +1685,14 @@ fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricte
     }
     ui.data_mut(|data| {
         if dragging {
-            data.insert_temp(held_span, span);
+            data.insert_temp(held_span, full);
         } else {
             data.remove::<f32>(held_span);
         }
     });
     let x = x_of(d.time);
     if !view.contains(d.time) {
-        return;
+        return laid;
     }
     painter.line_segment(
         [egui::pos2(x, rect.top() + 2.0), egui::pos2(x, rect.bottom())],
@@ -1621,6 +1707,7 @@ fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricte
         p.teal,
         Stroke::NONE,
     ));
+    laid
 }
 
 /// A world segment over everything.
@@ -1882,13 +1969,13 @@ pub fn playing(ctx: &egui::Context, p: &Palette, d: &Director, recording: Option
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const SCREEN: Vec2 = Vec2::new(1600.0, 900.0);
     const BOTTOM_TOP: f32 = 840.0;
 
-    fn live() -> Live {
+    pub(in crate::ui) fn live() -> Live {
         Live {
             fov: 1.0,
             roll: 0.0,
@@ -1905,6 +1992,7 @@ mod tests {
             recording: false,
             shots: Default::default(),
             frozen: false,
+            lights: 0,
         }
     }
 
@@ -2531,7 +2619,7 @@ mod tests {
     }
 
     /// A window popped out with the system's focus leaves the last click in
-    /// the viewer's window as it was (`App::director_has_keys` follows that
+    /// the viewer's window as it was (`App::director_keys_from` follows that
     /// focus). A press beside an open menu goes where it lands.
     #[test]
     fn a_window_outside_keeps_the_last_click_and_a_press_beside_a_menu_takes_the_keyboard() {

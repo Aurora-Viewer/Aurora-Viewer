@@ -250,7 +250,7 @@ certificate of the [SignPath Foundation](https://signpath.org), free for
 open source projects. A signed exe is what antivirus software (Norton,
 Defender) and SmartScreen trust; an unsigned one may be blocked or
 quarantined. The publisher Windows shows is "SignPath Foundation". The
-policy page is <https://aurora-viewer.org/code-signing/> (website
+policy page is <https://auroraviewer.com/code-signing/> (website
 repository, `code-signing/`).
 
 Two workflows sign, both through the composite action

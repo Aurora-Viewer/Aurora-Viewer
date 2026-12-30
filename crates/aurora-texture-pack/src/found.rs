@@ -5,6 +5,7 @@ use crate::index::{self, Entry};
 use crate::locks::Held;
 use crate::pack::Inner;
 use crate::pages::{PAGE, Pages};
+use crate::queue;
 use crate::seal::{Key, Place};
 use crate::segment::{Segment, Sheet, Source};
 use crate::silence::Missed;
@@ -183,6 +184,14 @@ impl Found {
     /// Whether it is on the disk, and not only in memory on its way there.
     pub fn is_written(&self) -> bool {
         self.sheet.segment().is_some()
+    }
+
+    /// It is over, for all viewers, with the older ones of its texture. One that
+    /// came since it was found stays, which [`crate::Pack::forget`] takes too.
+    /// Not in a frame.
+    pub fn forget(&self) {
+        let e = self.entry();
+        queue::forget(&self.pack, e.id(), Some(e.stamp()));
     }
 
     /// The bytes of `parts`, one after the other: in one call to the disk, which
