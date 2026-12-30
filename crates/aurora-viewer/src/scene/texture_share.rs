@@ -38,7 +38,7 @@ const FADES: f32 = 4.0;
 const GRACE: Duration = Duration::from_secs(3);
 
 /// Part of the target that the pages are to take, and the one that finer pictures do not pass.
-const GOAL: f64 = 0.95;
+pub const GOAL: f64 = 0.95;
 const CEILING: f64 = 0.975;
 /// The cut comes down once it can by this part of the room, and could for so long.
 const SLACK: f64 = 0.06;
@@ -47,8 +47,8 @@ const CALM: Duration = Duration::from_secs(4);
 const FILL: std::ops::RangeInclusive<f64> = 0.75..=0.97;
 /// Over its room, the card has the textures looked at again no more often than this.
 const EVERY: Duration = Duration::from_secs(1);
-/// After a page that the driver refused, the pages keep under nine tenths of what they held, for so long: twice as long each time that it
-/// happens again soon.
+/// After a page that the driver refused, the pages keep under nine tenths of what they held, until it has refused none for so long: twice as
+/// long each time that the memory is short again soon after.
 const REFUSED: Duration = Duration::from_secs(10);
 const REFUSED_MOST: Duration = Duration::from_secs(320);
 /// Textures held for the place where one goes are let go once they cost the ones on screen more than so many levels.
@@ -253,6 +253,28 @@ struct Refusal {
     most: u64,
 }
 
+impl Refusal {
+    /// The driver refuses a page `now`, when the textures have so many bytes of them.
+    ///
+    /// It is asked again once a second for each size that waits for a page (textures.rs `PageRequests`): what it refuses before the wait is
+    /// over is the same shortage. Each of these tries made the wait twice as long once, and a few seconds without memory left the textures
+    /// blurred for five minutes.
+    fn after(last: Option<Refusal>, now: Instant, pages: u64) -> Refusal {
+        let most = pages / 10 * 9;
+        let (lasts, most) = match last {
+            // (still over what the last one leaves them, the pages have not given that room back yet: nothing says that it is not enough)
+            Some(last) if now < last.until => (last.lasts, if pages > last.most { most.max(last.most) } else { most }),
+            Some(last) if now < last.until + last.lasts => ((last.lasts * 2).min(REFUSED_MOST), most),
+            _ => (REFUSED, most),
+        };
+        Refusal {
+            until: now + lasts,
+            lasts,
+            most,
+        }
+    }
+}
+
 /// The cut, and what it is found from.
 #[derive(Debug)]
 pub struct Share {
@@ -260,7 +282,8 @@ pub struct Share {
     room: Room,
     /// Part of the pages that the textures fill.
     fill: f64,
-    /// Bytes on their way to the card, and to lower.
+    /// Bytes of the textures in use with room for all of them, on their way to the card, and to lower.
+    all: u64,
     coming: u64,
     to_lower: u64,
     /// Textures may be held for a place.
@@ -283,6 +306,7 @@ impl Default for Share {
                 least: 1.0,
             },
             fill: 0.9,
+            all: 0,
             coming: 0,
             to_lower: 0,
             holds: true,
@@ -299,15 +323,7 @@ impl Share {
         let before = self.room;
         let refused = room.refused > before.refused;
         if refused {
-            let lasts = match self.refusal {
-                Some(last) if now < last.until + last.lasts => (last.lasts * 2).min(REFUSED_MOST),
-                _ => REFUSED,
-            };
-            self.refusal = Some(Refusal {
-                until: now + lasts,
-                lasts,
-                most: room.pages / 10 * 9,
-            });
+            self.refusal = Some(Refusal::after(self.refusal, now, room.pages));
         }
         if let Some(refusal) = self.refusal.filter(|_| self.refuses(now)) {
             room.target = room.target.min(refusal.most);
@@ -342,6 +358,11 @@ impl Share {
         (self.room.target as f64 * part * self.fill) as u64
     }
 
+    /// Bytes of pages that the textures in use come to with room for all of them. There is a cut from the target that this passes on.
+    pub fn wants(&self) -> u64 {
+        (self.all as f64 / self.fill) as u64
+    }
+
     /// Finds the cut again from every texture in use. (The others leave the card within a second while the memory is short.) True: those held
     /// for a place cost the screen too much, and are all to be let go now.
     pub fn settle(&mut self, now: Instant, looks: &[Look]) -> bool {
@@ -353,7 +374,7 @@ impl Share {
                 coming += look.chain(level).saturating_sub(look.held.map_or(0, |held| look.chain(held)));
             }
         }
-        (self.coming, self.looked) = (coming, Some(now));
+        (self.all, self.coming, self.looked) = (all, coming, Some(now));
         let budget = self.budget(GOAL);
         if self.cut == NONE && all <= budget {
             // (room for everything: on most cards, that is all there is to it)

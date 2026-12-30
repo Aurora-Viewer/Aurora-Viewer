@@ -59,7 +59,7 @@ fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return false;}}
-fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Material {{return m;}}
 fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32> {{return vec4<f32>(1.0);}}
@@ -498,6 +498,11 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    Some(evaluate_on_adapter(&adapter, source, inputs, texels))
+}
+
+/// The caller holds the GPU lock while selecting and using the adapter.
+pub(crate) fn evaluate_on_adapter(adapter: &wgpu::Adapter, source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 32]>) -> Vec<f32> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("rule GPU device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("production blended rule"),
@@ -506,7 +511,8 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                 "{source}
 @group(0) @binding(0) var<storage,read> inputs:array<vec4<f32>>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<f32>;
-@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3<u32>) {{
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>) {{
+    if (id.x>=arrayLength(&inputs)) {{ return; }}
     outputs[id.x]=rule(inputs[id.x]);
 }}"
             )
@@ -593,14 +599,14 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(inputs.len() as u32, 1, 1);
+        pass.dispatch_workgroups((inputs.len() as u32).div_ceil(64), 1, 1);
     }
     encoder.copy_buffer_to_buffer(&results, 0, &readback, 0, size);
     queue.submit([encoder.finish()]);
     readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("rule readback"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("rule completion");
     let bytes = readback.get_mapped_range(..).expect("rule results");
-    Some(bytemuck::pod_collect_to_vec(&bytes))
+    bytemuck::pod_collect_to_vec(&bytes)
 }
 
 #[test]
@@ -1122,8 +1128,10 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
         .find("label: Some(\"occlusion depth\")")
         .expect("the occlusion's depth pass")..];
     let compact = renderer.split_whitespace().collect::<String>().replace(",)", ")");
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);"));
+    assert!(compact.contains("draw_sided_list(pass,[pipes;2],rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
+    assert!(
+        compact.contains("draw_sided_list(pass,[pipes;2],rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);")
+    );
     let first_draw = pass.find("draw_receivers(&mut pass, pipeline);").expect("the blended depth draw");
     let setup = &pass[..first_draw];
     assert!(setup.contains("match (self.targets.solid_depth.is_some(), normals.is_some())"));
@@ -1597,7 +1605,7 @@ struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
-fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{
     lit+=1.0;
     return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));
@@ -1987,7 +1995,7 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     // then lies)
     for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
         assert!(
-            body(&object, stage).contains("out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);"),
+            body(&object, stage).contains("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);"),
             "{stage} feeds a pass that reads the face's normal"
         );
     }

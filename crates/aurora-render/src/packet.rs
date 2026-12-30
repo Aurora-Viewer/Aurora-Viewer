@@ -70,6 +70,66 @@ pub(crate) fn film_image_goes(window_is_back: bool, unused: Duration) -> bool {
     window_is_back || unused > FILM_IMAGE_KEPT
 }
 
+/// The image a live film's frames are drawn to while the window gives none,
+/// kept from one to the next, and when it is asked for again after the video
+/// memory refused it.
+pub(crate) struct FilmImage<T> {
+    image: Option<T>,
+    /// When a frame last wanted it, refused or not.
+    asked: Option<Instant>,
+    retry: crate::gpu_alloc::Backoff,
+}
+
+impl<T> Default for FilmImage<T> {
+    fn default() -> Self {
+        FilmImage {
+            image: None,
+            asked: None,
+            retry: Default::default(),
+        }
+    }
+}
+
+impl<T: Clone> FilmImage<T> {
+    /// The image for a film's frame: the last one if it still `fits` the
+    /// window, or the one `make` gives. `None` while the video memory refuses
+    /// it: that frame of the film is left out.
+    pub fn get(&mut self, now: Instant, fits: impl Fn(&T) -> bool, make: impl FnOnce() -> Result<T, String>) -> Option<T> {
+        self.asked = Some(now);
+        self.image = self.image.take().filter(fits);
+        if self.image.is_none() && self.retry.ready(now) {
+            match make() {
+                Ok(image) => {
+                    self.retry.succeeded();
+                    self.image = Some(image);
+                }
+                Err(e) => {
+                    log::warn!("film without a window: its image was refused, the film gets no picture for now: {e}");
+                    self.retry.failed(now);
+                }
+            }
+        }
+        self.image.clone()
+    }
+
+    /// A film begins: the wait after a refusal was the last film's, and may
+    /// have up to 30 s left. Its image stays, if it is still there.
+    pub fn begin(&mut self) {
+        self.retry.succeeded();
+    }
+
+    /// A frame that does not draw to it: the image goes once it is of no
+    /// use ([`film_image_goes`]), and the wait after a refusal with it.
+    pub fn rest(&mut self, now: Instant, window_is_back: bool) {
+        if self
+            .asked
+            .is_some_and(|asked| film_image_goes(window_is_back, now.saturating_duration_since(asked)))
+        {
+            *self = Self::default();
+        }
+    }
+}
+
 /// Which capture a frame carries: the scene alone wins over the whole
 /// frame (one answer resets both requests), none when the surface cannot be
 /// read back.
@@ -108,6 +168,25 @@ pub(crate) struct SurfaceState {
     pub minimised: bool,
 }
 
+/// What the avatars of a scene may show, from the marks in their palettes
+/// (types.rs `AVATAR_SNOW_MARK`): the code of each effect is left out of
+/// what draws a scene without it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct AvatarMarks {
+    /// Enhanced water: a water line, or a wet memory.
+    pub water: bool,
+    pub snow: bool,
+}
+
+impl AvatarMarks {
+    pub const DRY: Self = Self { water: false, snow: false };
+    pub const BOTH: Self = Self { water: true, snow: true };
+
+    pub fn any(self) -> bool {
+        self.water || self.snow
+    }
+}
+
 /// The scene's data on the GPU for one frame: handles (reference counted)
 /// taken when the frame is handed over.
 #[derive(Clone)]
@@ -115,8 +194,8 @@ pub(crate) struct SceneGpu {
     /// Draw records, joint palettes and skin bindings (one bind group).
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
-    /// No skeleton in these palettes has a wet or snowy surface.
-    pub dry_avatars: bool,
+    /// What some skeleton of these palettes is marked with.
+    pub avatar_marks: AvatarMarks,
     pub skin_binds: wgpu::Buffer,
     pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last
@@ -183,12 +262,22 @@ pub(crate) struct FramePacket {
     /// their own `capture`, `photo_job` and `film_job` are cleared, but they
     /// share the card with it.
     pub capture_under_way: bool,
+    /// Its `capture` is the first frame of a live film (`FilmRequest::first`).
+    pub film_begins: bool,
     /// The video memory free, in bytes, negative past the budget, and when
     /// it was read, with a capture or a photo under way (none without a
     /// reading): what a Ray
     /// Reconstruction refused for one is tried again by (dlss.rs
     /// `snapshot_begins`).
     pub memory_free: Option<(i64, std::time::Instant)>,
+    /// The same by the budget the driver reports now
+    /// (`VideoMemoryProbe::free_reported`), with ray tracing asked: put aside,
+    /// it comes back by it (rt_aside.rs).
+    pub memory_reported: Option<(i64, std::time::Instant)>,
+    /// The user made room for ray tracing (`Renderer::ray_tracing_sooner`).
+    pub rt_sooner: bool,
+    /// Ray tracing put aside stays so (`Renderer::ray_tracing_held`).
+    pub rt_held: bool,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,
@@ -275,6 +364,7 @@ mod tests {
             photo: (width, height),
             cube: None,
             id: 0,
+            preview: false,
         };
         assert!(draws_capture(Some(&Capture::Snapshot(spec(64, 32))), false));
         assert!(draws_capture(Some(&Capture::Film(1, Some(spec(64, 32)), None)), false));
@@ -303,6 +393,55 @@ mod tests {
         assert!(film_image_goes(false, Duration::from_millis(2001)));
         // the window is back
         assert!(film_image_goes(true, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_refused_film_image_is_asked_for_again_and_at_once_by_the_next_film() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let refused = || Err("full".to_owned());
+        let not_asked = || -> Result<u32, String> { panic!("asked for too soon") };
+        let mut film = FilmImage::default();
+        assert_eq!(film.get(at(0), |_| true, refused), None);
+        // the pictures go on being wanted: left out, the card not asked
+        assert_eq!(film.get(at(42), |_| true, not_asked), None);
+        film.rest(at(60), false);
+        assert_eq!(film.get(at(1_999), |_| true, not_asked), None);
+        // 2 s later it is asked for again; refused once more, 4 s later
+        assert_eq!(film.get(at(2_000), |_| true, refused), None);
+        assert_eq!(film.get(at(5_999), |_| true, not_asked), None);
+        assert_eq!(film.get(at(6_000), |_| true, || Ok(7)), Some(7));
+        // kept, until the window has another size
+        assert_eq!(film.get(at(6_042), |_| true, not_asked), Some(7));
+        assert_eq!(film.get(at(6_084), |_| false, || Ok(8)), Some(8));
+        // refused at a new size, then the film ends, or the window is back:
+        // the next film asks at once
+        for (rest, back) in [(8_200, false), (6_130, true)] {
+            assert_eq!(film.get(at(6_126), |_| false, refused), None);
+            film.rest(at(rest), back);
+            assert_eq!(film.get(at(rest + 1), |_| true, || Ok(9)), Some(9));
+        }
+    }
+
+    #[test]
+    fn a_film_begun_right_after_a_refused_one_does_not_wait_for_it() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let refused = || Err("full".to_owned());
+        let not_asked = || -> Result<u32, String> { panic!("asked for too soon") };
+        let mut film = FilmImage::default();
+        assert_eq!(film.get(at(0), |_| true, refused), None);
+        assert_eq!(film.get(at(2_000), |_| true, refused), None);
+        // the film ends, another begins half a second later, still minimised
+        film.rest(at(2_100), false);
+        film.begin();
+        // refused too: its own wait, from the first 2 s again
+        assert_eq!(film.get(at(2_600), |_| true, refused), None);
+        assert_eq!(film.get(at(4_599), |_| true, not_asked), None);
+        assert_eq!(film.get(at(4_600), |_| true, || Ok(7)), Some(7));
+        // the image itself is kept from one film to the next
+        film.begin();
+        assert_eq!(film.get(at(4_700), |_| true, not_asked), Some(7));
     }
 
     #[test]

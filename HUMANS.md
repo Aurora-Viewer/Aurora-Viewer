@@ -97,7 +97,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     the translation catalogues' tests, which take seconds (the other
     tests, the agent already ran them on its machine);
   - in the merge queue, everything, tests included, on the PR combined with
-    the latest `main`: what lands on `main` is exactly what was tested.
+    the latest `main`: what lands on `main` is exactly what was tested. The
+    viewer's tests run in English, then in French.
   A PR that only touches documentation or images passes in a minute (no
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the
@@ -114,6 +115,29 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   later is closed by the workflow's daily sweep (the author can reopen it
   once it is complete); the team's PRs are never closed. So nobody reads a
   PR before its author has said what it does and how it was tested.
+- **Viewer test check**: a PR is reviewed once a person has tried it in a
+  viewer, **whoever wrote it, the team included**. The PR description
+  workflow reads the `Validated by the human` line of the template: ticked,
+  with the date, demo mode or the grid, and what was tried. When it does not
+  say so, the workflow posts a comment telling the author what to do and adds
+  the `needs-viewer-test` label, and the review queue leaves the PR out; both
+  go away as soon as the author edits the description. An **outside
+  contributor's** PR still without its test **7 days** later is closed by the
+  daily sweep, with a kind word: the author can reopen it once they have
+  tried it, and gets 7 new days. The team's PRs are never closed.
+  - **Not asked**: a change with no effect on the viewer (`not applicable` on
+    that line), a test that needs hardware the author does not have (`needs
+    hardware I do not have: <which>`), a draft, a PR on hold, Dependabot's
+    PRs, and the PRs opened before 2026-12-30 (UTC).
+  - **An author who needs more time** converts the PR to a draft: the date no
+    longer counts, and a new one is given when it is ready again. A PR taken
+    off hold is asked at its next push or edit.
+  - **You tried it for them**: write it on that line of their description
+    (who, when, what), and the label goes.
+  - The check reads what the description says; whether the test really took
+    place is still the reviewer's to judge. To see what it would do with a
+    PR, without changing anything:
+    `./scripts/check-pr-description.ps1 -Pr <n> -DryRun`.
 - **Review slots**: an outside contributor has at most **10 PRs in review**
   at a time. The Review slots workflow gives the others the
   `waiting-for-slot` label and a comment explaining why (they stay open as
@@ -275,8 +299,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   each report's type (Bug, Feature, Task or Epic) and area labels, then
   reply directly on GitHub. A Bug is the report, `fix` the PR. An issue
   stays open if information or a validation is missing; it is closed after a
-  verified resolution and merge, or with an explanation for a duplicate / an
-  out-of-scope request. The rules are detailed in
+  verified resolution and merge, or with an explanation for a duplicate, an
+  out-of-scope request, or a report too old to tell (last seen two releases
+  or more before the current one): the agent shows you the list of those
+  first, and a reply reopens them. The rules are detailed in
   [AGENTS.md](AGENTS.md#15-github-issues-read-analyse-type-reply-and-close);
   the labels are created by `scripts/setup-labels.ps1`, which keeps the
   other labels.
@@ -338,6 +364,20 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     `\`; another language's own download, `python -c "…urlopen…"`). Keep an eye on new crash
     reports, and hide by hand what it missed (the comment's menu › Hide ›
     Spam).
+- **Issue reopen**: a reporter cannot reopen an issue the team closed, so
+  our closing comments say "reply here and we reopen it". The Issue reopen
+  workflow does it: when the reporter comments on an issue the team closed
+  as `not planned`, the issue opens again and a short comment tells them.
+  - It acts once per issue: if you close it again, it stays closed, and a
+    later reply is yours to read.
+  - It leaves alone the issues closed as completed, as a duplicate or by a
+    workflow (Crash triage), the comments of anyone but the reporter, and
+    the issues of the team. It never reads the comment: a mere "thank you"
+    reopens the issue too.
+  - The project board then puts the issue back in `Triage` by itself (its
+    "Item reopened" workflow), for the QA to sort again.
+  - `./scripts/issue-reopen.ps1 -Issue <number>` says what a reply would do
+    to an issue, without writing anything.
 - **The project board** (GitHub project Aurora Team Planning): the project
   manager sets each issue's Priority and milestone, which say what to work on
   first. Even when you ask for a task directly, the agent first looks for an
@@ -354,13 +394,15 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `gh auth refresh -s project`. Every new issue lands on the board in the
   `Triage` Status (the board's "Auto-add to project" and "Item added to
   project" workflows): the QA sorts it (type, areas, Priority) and moves it
-  to `Todo`. The agents never take an issue out of `Triage` on their own.
+  to `Todo`. The agents never take an issue out of `Triage` on their own,
+  except one they have just reopened themselves.
 - **Dependabot** opens dependency update PRs every week; an agent can check
   them for you, and merges them if you agree.
 - **The wiki** is generated: after each merge that touches a guide, a
-  workflow copies the README, this guide, `ARCHITECTURE.md`, `NOTICE.md` and
-  the files of `docs/` to the Wiki tab, with a sidebar by audience (testers,
-  contributors, technical). Never edit a page in the wiki: it is replaced at
+  workflow copies this guide, `ARCHITECTURE.md`, `NOTICE.md` and the files of
+  `docs/` to the Wiki tab, with a sidebar by use (start, use, create, get
+  help, take part); its home is `docs/WIKI_HOME.md`. A guide too long for
+  GitHub, which cuts a wiki page near 500 KB, becomes several pages. Never edit a page in the wiki: it is replaced at
   the next run; edit the Markdown file in the repository. Two settings are
   needed once, by hand, on GitHub: create a first page in the Wiki tab (its
   content does not matter, the wiki does not exist before that), and tick
@@ -810,10 +852,13 @@ as `aurora.previous.log`. Demo sessions have their own logs
 - **Code owners.** `.github/CODEOWNERS` lists the paths that decide what a
   published build does or what the agents are told to do (workflows, scripts,
   the agents' rules, CodeRabbit's settings, Cargo files, packaging, the
-  updater, the trust store, licences) and gives them to the `founders` team: GitHub asks it for a review
+  updater, the trust store, `LICENSE`, `SECURITY.md`) and gives them to the
+  `founders` team: GitHub asks it for a review
   on every PR that touches them, and the `main` ruleset requires the approval
   of a code owner other than the author (Settings › Rules, "Require review
   from Code Owners", on since 2026-12-03). The agent of a PR that touches an
   owned path stops before the merge and tells you that it waits; you ask
   another `founders` member to read the diff and approve it on GitHub. When a
-  path should have a second reader, add it to the file in a PR.
+  path should have a second reader, add it to the file in a PR. `NOTICE.md`
+  is not in the list: most ports add a credit there, and the review of the PR
+  checks it.

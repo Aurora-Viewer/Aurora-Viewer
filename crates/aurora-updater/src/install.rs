@@ -442,7 +442,7 @@ impl Workspace {
         let mut command = Command::new(self.root.join(HELPER));
         command.arg("--aurora-update-helper").arg(&self.root).current_dir(&self.root);
         hidden(&mut command);
-        let mut child = command.spawn().context("cannot start update helper")?;
+        let mut child = aurora_child::spawn(&mut command).context("cannot start update helper")?;
         let start = Instant::now();
         while !self.root.join("helper-ready").exists() {
             if child.try_wait()?.is_some() || start.elapsed() >= Duration::from_secs(15) {
@@ -776,7 +776,7 @@ pub fn run_helper(stage: &mut dyn FnMut(&str, HelperStage)) -> Result<bool> {
                 .current_dir(&plan.install);
             hidden(&mut command);
             fs::write(work.join(LAUNCHING), b"")?;
-            let mut child = command.spawn()?;
+            let mut child = aurora_child::spawn(&mut command)?;
             let result = await_frame(&mut child, &work, &plan.token, &plan.version, &mut || stage(HelperStage::Handed));
             if !matches!(result, Ok(true)) {
                 let _ = child.kill();
@@ -804,7 +804,7 @@ pub fn run_helper(stage: &mut dyn FnMut(&str, HelperStage)) -> Result<bool> {
                 .env_remove(ACK_ENV)
                 .current_dir(&plan.install);
             hidden(&mut command);
-            command.spawn()?;
+            aurora_child::spawn(&mut command)?;
         }
     }
     Ok(true)

@@ -1091,6 +1091,8 @@ mod tests {
             for scale in [1.0, 1.5] {
                 for source in [Some(JANE), None] {
                     let (mut kit, mut frames) = docking_fixture(style, scale);
+                    // as the theme: a long title takes no drag for its text
+                    frames.ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
                     if source.is_none() {
                         kit.st.popped.pop_out(None, false, false, false);
                         crate::ui::widgets::place_floater(&frames.ctx, &floater_id(None), egui::pos2(40.0, 450.0), DEFAULT_SIZE);

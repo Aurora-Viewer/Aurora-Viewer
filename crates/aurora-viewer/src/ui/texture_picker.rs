@@ -28,7 +28,8 @@
 //! "Transparent" and "None" buttons, the UUID field, and lists
 //! materials for a PBR material (PICK_MATERIAL), plus published local previews.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
+use crate::snapshot::gobos::{self, Gobo};
 use crate::theme::Palette;
 use crate::world::inventory::{Inventory, actions};
 use crate::world::{LocalAssetRequest, World};
@@ -36,6 +37,7 @@ use aurora_net::inventory::InvItem;
 use egui::{RichText, Vec2};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+mod gobo_tiles;
 mod keys;
 #[cfg(test)]
 mod keys_tests;
@@ -43,6 +45,9 @@ mod keys_tests;
 mod menu_tests;
 pub(crate) mod pipette;
 mod tree;
+
+/// The tab of the gobos (`TexturePicker::source`; the others are 0 to 2).
+const GOBOS: usize = 3;
 
 /// IT_TEXTURE, IT_SNAPSHOT, IT_MATERIAL (llinventorytype.h).
 const INV_TEXTURE: i32 = 0;
@@ -183,6 +188,9 @@ pub struct TexturePicker {
     extra_buttons: bool,
     /// Only callers with a client-only application path expose local assets.
     pub(crate) allow_local: bool,
+    /// The tab of the viewer's gobos (`snapshot::gobos`): for the light of a
+    /// studio spot, which no one else sees.
+    allow_gobos: bool,
     /// Rights an inventory item needs here. LLTextureCtrl's immediate filter
     /// hides the others; they stay listed here, greyed out (`row_locked`),
     /// and are never highlighted nor confirmed.
@@ -215,6 +223,9 @@ pub struct TexturePicker {
     original: Uuid,
     live_value: Uuid,
     cancelled: bool,
+    /// Cancel asked from outside the window (`ask_cancel`): the next `show`
+    /// closes it as its button does.
+    cancel_asked: bool,
     /// The targets hold different values and the highlighted inventory row
     /// has not been reported yet: the preview says "Multiple" and OK waits
     /// (LLUICtrl::setTentative on LLTextureCtrl and its floater,
@@ -366,6 +377,7 @@ impl TexturePicker {
         self.allow_none = false;
         self.extra_buttons = false;
         self.allow_local = false;
+        self.allow_gobos = false;
         self.required_permissions = 0;
         self.drop_permissions = 0;
         self.owned_target = true;
@@ -384,6 +396,8 @@ impl TexturePicker {
         self.original = current;
         self.live_value = current;
         self.cancelled = false;
+        // (asked of the texture picked before)
+        self.cancel_asked = false;
         self.tentative = false;
         self.highlight_confirms = !current.is_nil();
         self.preset = false;
@@ -413,13 +427,15 @@ impl TexturePicker {
     }
 
     /// For the photo mode's light texture, which keeps what was chosen, not
-    /// its asset: the inventory's textures with the rights `required`, the
-    /// images of this PC, and "None". No other preset, no bake and no UUID
-    /// field: nothing without an item or a local image behind it.
+    /// its asset: the gobos of the viewer, the inventory's textures with the
+    /// rights `required`, the images of this PC, and "None". No other preset,
+    /// no bake and no UUID field: nothing without a gobo, an item or a local
+    /// image behind it.
     pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
         self.open(title, current);
         self.allow_none = true;
         self.allow_local = true;
+        self.allow_gobos = true;
         self.required_permissions = required;
         self.over_photo = true;
     }
@@ -480,6 +496,24 @@ impl TexturePicker {
         }
         self.live_value = value;
         Some(value)
+    }
+
+    /// Close without a choice, its pipette included: what it changed is gone.
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.stop_pipette(ctx);
+    }
+
+    /// Escape is the picker's own: open, with no eyedropper in hand, which
+    /// takes it itself. (So does a question over it, once it shows: the
+    /// caller looks for a dialog on top.)
+    pub(crate) fn takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.open && !pipette::armed(ctx)
+    }
+
+    /// What its Cancel button does, at the next `show`.
+    pub(crate) fn ask_cancel(&mut self) {
+        self.cancel_asked = true;
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -639,6 +673,12 @@ impl TexturePicker {
             return Some(asset);
         }
         self.pipette_input(ctx, &world.inventory, world.agent_id);
+        if std::mem::take(&mut self.cancel_asked) && self.open {
+            self.open = false;
+            self.cancelled = true;
+            self.stop_pipette(ctx);
+            self.live_preview_warning = None;
+        }
         if !self.open {
             return None;
         }
@@ -677,14 +717,26 @@ impl TexturePicker {
         // Keep an explicit source choice between controls. Without a preference,
         // reveal the current asset as LLFloaterTexturePicker::setImageID does;
         // inventory scrolling still reveals the selected item (#2362).
-        let remembered_source = ctx.data_mut(|data| data.get_persisted::<usize>(egui::Id::unique("texture_picker_source")));
+        // (with a tab more, the light's picker remembers its own)
+        let source_key = egui::Id::unique(if self.allow_gobos {
+            "photo_light_texture_source"
+        } else {
+            "texture_picker_source"
+        });
+        let remembered_source = ctx.data_mut(|data| data.get_persisted::<usize>(source_key));
         if std::mem::take(&mut self.restore_source)
             && let Some(source) = remembered_source
         {
-            self.source = if source == 1 && !self.allow_local { 0 } else { source.min(2) };
+            self.source = match source {
+                1 if !self.allow_local => 0,
+                GOBOS if self.allow_gobos => GOBOS,
+                other => other.min(2),
+            };
         }
         if remembered_source.is_none() && self.reveal_selection && self.source == 0 {
-            if self.allow_local && self.selected.is_some_and(|asset| world.local_assets.contains_key(&asset)) {
+            if self.allow_gobos && self.selected.is_none_or(|asset| gobos::find(&asset).is_some()) {
+                self.source = GOBOS;
+            } else if self.allow_local && self.selected.is_some_and(|asset| world.local_assets.contains_key(&asset)) {
                 self.source = 1;
             } else if self
                 .selected_item
@@ -758,7 +810,10 @@ impl TexturePicker {
                     // each time another texture is chosen. A material has
                     // no size and no line, its sphere ready (above) or not.
                     if !self.materials {
+                        let gobo = preview_texture.is_some_and(|a| gobos::find(&a).is_some());
                         let pixels = match preview_texture.map(|a| images.get(&a).map(|t| t.size())) {
+                            // (its thumbnail's, which says nothing)
+                            _ if gobo => " ".to_owned(),
                             Some(Some(size)) => format!("{} × {}", size[0], size[1]),
                             Some(None) => "…".to_owned(),
                             None => " ".to_owned(),
@@ -837,6 +892,7 @@ impl TexturePicker {
                                 .and_then(|id| world.local_assets.get(&id))
                                 .map(|(name, _)| name.as_str())
                         })
+                        .or_else(|| self.selected.and_then(|id| gobos::find(&id)).map(Gobo::name))
                         .or_else(|| {
                             bom_choices()
                                 .into_iter()
@@ -855,18 +911,22 @@ impl TexturePicker {
             });
             ui.add_space(8.0);
             let before_source = self.source;
-            widgets::tabs(
-                ui,
-                p,
-                &mut self.source,
-                &[
-                    (aurora_i18n::tr!("picker-inventory-tab"), true),
-                    (aurora_i18n::tr!("picker-local-tab"), self.allow_local),
-                    (aurora_i18n::tr!("picker-aurora-tab"), true),
-                ],
-            );
+            let tabs = [
+                (aurora_i18n::tr!("picker-inventory-tab"), true),
+                (aurora_i18n::tr!("picker-local-tab"), self.allow_local),
+                (aurora_i18n::tr!("picker-aurora-tab"), true),
+            ];
+            if self.allow_gobos {
+                // the gobos first: they are at hand, with nothing to look for
+                let all = [&[(aurora_i18n::tr!("picker-gobos-tab"), true)][..], &tabs].concat();
+                let mut at = if self.source == GOBOS { 0 } else { self.source + 1 };
+                widgets::wrapping_tabs(ui, p, &mut at, &all);
+                self.source = at.checked_sub(1).unwrap_or(GOBOS);
+            } else {
+                widgets::tabs(ui, p, &mut self.source, &tabs);
+            }
             if self.source != before_source {
-                ctx.data_mut(|data| data.insert_persisted(egui::Id::unique("texture_picker_source"), self.source));
+                ctx.data_mut(|data| data.insert_persisted(source_key, self.source));
                 self.key_folder = None;
             }
             if self.source == 1 && !self.allow_local {
@@ -897,7 +957,11 @@ impl TexturePicker {
             } else {
                 world.inventory.root
             };
-            let hint = if self.materials {
+            // the tabs that list a tree of the inventory
+            let tree_tab = matches!(self.source, 0 | 2);
+            let hint = if self.source == GOBOS {
+                aurora_i18n::tr!("picker-gobos-filter")
+            } else if self.materials {
                 aurora_i18n::tr!("ui-texture-picker-filter-materials")
             } else {
                 aurora_i18n::tr!("common-filter-textures")
@@ -927,7 +991,7 @@ impl TexturePicker {
                 super::inventory::view::picker_sort(ctx),
             );
             if cleared
-                && self.source != 1
+                && tree_tab
                 && let Some(item) = self.selected_item
             {
                 self.tree.state.reveal(&world.inventory, item, 0);
@@ -999,9 +1063,11 @@ impl TexturePicker {
             // The keyboard in the list (`keys`): Down or Enter in the filter
             // field hands it over, as LLFloaterTexturePicker::handleKeyHere
             // does (`mInventoryPanel->setFocus`).
-            let from_filter = (search.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)))
-                || (search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-            let list_keys = keys::list_focus(ui, body);
+            // (the gobos are tiles, not rows: no key walks them)
+            let from_filter = self.source != GOBOS
+                && ((search.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)))
+                    || (search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))));
+            let list_keys = self.source != GOBOS && keys::list_focus(ui, body);
             let mut pressed = if list_keys { keys::presses(ui) } else { Vec::new() };
             let mut key_scroll = None;
             if from_filter || !pressed.is_empty() {
@@ -1022,7 +1088,7 @@ impl TexturePicker {
                     open: false,
                     branches: false,
                 });
-                let listed = self.tree.state.rows.iter().filter(|_| self.source != 1).map(|row| keys::Row {
+                let listed = self.tree.state.rows.iter().filter(|_| tree_tab).map(|row| keys::Row {
                     local: false,
                     id: row.id,
                     depth: row.depth,
@@ -1113,7 +1179,7 @@ impl TexturePicker {
             }
             let list_keys = list_keys || from_filter;
             let rows = &self.tree.state.rows;
-            let row_count = local_count + if self.source == 1 { 0 } else { rows.len() };
+            let row_count = local_count + if tree_tab { rows.len() } else { 0 };
             let mut toggle = None;
             let mut toggle_local = false;
             let radius = ui.visuals().window_corner_radius;
@@ -1121,7 +1187,7 @@ impl TexturePicker {
             // (`inventory::picker_menu`); the Local list has none.
             // (the session id is unique to this opening, whichever caller's)
             let session = self.pipette_id.map_or(0, |id| id.value());
-            let mut menu = (self.source != 1).then(|| super::inventory::picker_menu::Rows::begin(ctx, session));
+            let mut menu = tree_tab.then(|| super::inventory::picker_menu::Rows::begin(ctx, session));
             let mut menu_open = false;
             let demo_rows = demo_menu_input() || demo_keys_input();
             let mut scroll = crate::ui::scroll_area::ScrollArea::vertical();
@@ -1141,186 +1207,203 @@ impl TexturePicker {
             }
             let key_folder = self.key_folder;
             let mut picked = None;
+            let mut gobo = None;
             let mut confirmed = false;
             // where the rows start on screen, scrolled: the list's offset
             let mut rows_top = None;
-            scroll
-                .auto_shrink([false, false])
-                .max_height(body.height())
-                .show_rows(&mut list, keys::ROW, row_count, |ui, range| {
-                    rows_top = Some(ui.max_rect().top() - range.start as f32 * keys::ROW);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for index in range {
-                        let inv = &world.inventory;
-                        let agent = world.agent_id;
-                        let local = index < local_count;
-                        let (id, depth, folder, row_open, name, asset) = if local {
-                            if index == 0 {
-                                (
-                                    Uuid::nil(),
-                                    0,
-                                    true,
-                                    self.local_open[tab],
-                                    aurora_i18n::tr!("ui-texture-picker-local-files").to_owned(),
-                                    None,
-                                )
-                            } else {
-                                let (id, (name, _)) = locals[index - 1];
-                                (*id, 1, false, false, name.clone(), Some(*id))
-                            }
-                        } else {
-                            let row = &rows[index - local_count];
-                            let name = if row.id == inv.root {
-                                aurora_i18n::tr!("common-my-inventory").to_owned()
-                            } else if row.id == inv.lib_root {
-                                aurora_i18n::tr!("common-library").to_owned()
-                            } else {
-                                actions::name(inv, row.id)
-                            };
-                            (
-                                row.id,
-                                row.depth,
-                                row.folder,
-                                row.open,
-                                name,
-                                (!row.folder).then(|| inventory_asset(inv, row.id, self.materials)).flatten(),
-                            )
-                        };
-                        let selected = !folder
-                            && if local {
-                                self.selected == asset
-                            } else {
-                                self.selected_item == Some(id)
-                            };
-                        let locked = !local && !folder && row_locked(inv, agent, id, self.required_permissions);
-                        let enabled = folder || asset.is_some() && !locked;
-                        // Keyed on the row's item, not its place: its menu
-                        // stays open while the list scrolls or changes.
-                        let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 22.0));
-                        let response = ui.interact(
-                            rect,
-                            ui.scope_id().with(("picker_row", local, id)),
-                            if enabled { egui::Sense::click() } else { egui::Sense::hover() },
-                        );
-                        #[cfg(test)]
-                        if selected {
-                            ui.ctx()
-                                .data_mut(|data| data.insert_temp(egui::Id::unique("picker_selected_row"), (rect, ui.clip_rect())));
-                        }
-                        if demo_rows && enabled && !local && !folder {
-                            demo_row(ui.ctx(), rect, selected);
-                        }
-                        if local && !folder && wearable_demo_input() {
-                            ui.ctx()
-                                .data_mut(|data| data.insert_temp(egui::Id::unique(("wearable_picker_row", id)), rect));
-                        }
-                        if selected || response.hovered() {
-                            ui.painter().rect_filled(rect, radius, if selected { p.violet } else { p.raised });
-                        }
-                        // the keyboard's place on a folder row, as the
-                        // inventory draws its own (`aurora::rows::focus_ring`)
-                        if folder && list_keys && key_folder == Some((local, id)) {
-                            ui.painter()
-                                .rect_stroke(rect.shrink(0.5), radius, egui::Stroke::new(1.0, p.violet), egui::StrokeKind::Inside);
-                        }
-                        let mut x = rect.left() + 4.0 + depth.min(16) as f32 * 12.0;
-                        if folder {
-                            let c = egui::pos2(x + 5.0, rect.center().y);
-                            let points = if row_open {
-                                vec![c + egui::vec2(-3.5, -2.0), c + egui::vec2(3.5, -2.0), c + egui::vec2(0.0, 2.5)]
-                            } else {
-                                vec![c + egui::vec2(-2.0, -3.5), c + egui::vec2(2.5, 0.0), c + egui::vec2(-2.0, 3.5)]
-                            };
-                            ui.painter().add(egui::Shape::convex_polygon(points, p.muted, egui::Stroke::NONE));
-                        }
-                        x += 12.0;
-                        // a system folder (the Trash, My Suitcase) keeps its
-                        // inventory icon
-                        let icon = if folder {
-                            let kind = if local {
-                                -1
-                            } else {
-                                inv.folders.get(&id).map_or(-1, |f| f.info.type_default)
-                            };
-                            super::inventory::tree::folder_icon(kind, row_open)
-                        } else if self.materials {
-                            "droplet-filled"
-                        } else {
-                            "photo-filled"
-                        };
-                        if let Some(icon) = super::icons::global(icon) {
-                            ui.painter().image(
-                                icon.id(),
-                                egui::Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), Vec2::splat(14.0)),
-                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                                match (selected, enabled) {
-                                    (true, _) => p.on_accent,
-                                    (false, true) => p.violet_light,
-                                    (false, false) => p.muted_dim,
-                                },
-                            );
-                        }
-                        x += 20.0;
-                        // the menu's Rename edits the name in its row, as
-                        // in the inventory
-                        let label = egui::Rect::from_min_max(
-                            egui::pos2(x - 3.0, rect.top() + 1.0),
-                            egui::pos2(rect.right() - 4.0, rect.bottom() - 1.0),
-                        );
-                        let renaming = !local && menu.as_mut().is_some_and(|menu| menu.row(ui, p, &world.inventory, id, label));
-                        let cut = !renaming
-                            && widgets::paint_elided(
-                                ui,
-                                &name,
-                                egui::pos2(x, rect.center().y),
-                                rect.right() - x - 4.0,
-                                egui::FontId::proportional(12.0),
-                                match (selected, enabled) {
-                                    (true, _) => p.on_accent,
-                                    (false, true) => p.ink,
-                                    (false, false) => p.muted_dim,
-                                },
-                            );
-                        let response = if cut { response.on_hover_text(&name) } else { response };
-                        let response = if locked {
-                            response.on_hover_text(locked_text(required))
-                        } else {
-                            response
-                        };
-                        // LLFolderViewItem::handleRightMouseDown: a right-click
-                        // on a row not selected selects it first, with the
-                        // keyboard focus (LLFolderView::setSelection), so
-                        // onSelectionChange takes it as the user's choice
-                        // (user_action: setImageIDFromItem, then
-                        // commitIfImmediateSet) exactly as a click does; a
-                        // selected row stays as it is. A folder's menu leaves
-                        // the picker's choice alone (Aurora's picker selects
-                        // no folder), and the Local list has no menu
-                        // (l_name_list, MENU_NONE: LLScrollListCtrl::
-                        // handleRightMouseDown neither selects nor opens).
-                        let right_pick = response.secondary_clicked() && !local && !folder && !selected;
-                        if response.clicked() || right_pick {
-                            // LLFolderView::setSelection: the clicked row
-                            // takes the keyboard, a folder's included
-                            // (`keys`).
-                            keys::take(ui.ctx());
-                            if folder {
-                                self.key_folder = Some((local, id));
-                                if local {
-                                    toggle_local = true;
+            if self.source == GOBOS {
+                let selected = self.selected.and_then(|id| gobos::find(&id));
+                let wanted = &mut self.wanted_images;
+                gobo = gobo_tiles::show(&mut list, p, images, wanted, &filter, selected, body.height());
+            } else {
+                scroll
+                    .auto_shrink([false, false])
+                    .max_height(body.height())
+                    .show_rows(&mut list, keys::ROW, row_count, |ui, range| {
+                        rows_top = Some(ui.max_rect().top() - range.start as f32 * keys::ROW);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for index in range {
+                            let inv = &world.inventory;
+                            let agent = world.agent_id;
+                            let local = index < local_count;
+                            let (id, depth, folder, row_open, name, asset) = if local {
+                                if index == 0 {
+                                    (
+                                        Uuid::nil(),
+                                        0,
+                                        true,
+                                        self.local_open[tab],
+                                        aurora_i18n::tr!("ui-texture-picker-local-files").to_owned(),
+                                        None,
+                                    )
                                 } else {
-                                    toggle = Some(id);
+                                    let (id, (name, _)) = locals[index - 1];
+                                    (*id, 1, false, false, name.clone(), Some(*id))
                                 }
-                            } else if let Some(asset) = asset {
-                                picked = Some((local, id, asset));
+                            } else {
+                                let row = &rows[index - local_count];
+                                let name = if row.id == inv.root {
+                                    aurora_i18n::tr!("common-my-inventory").to_owned()
+                                } else if row.id == inv.lib_root {
+                                    aurora_i18n::tr!("common-library").to_owned()
+                                } else {
+                                    actions::name(inv, row.id)
+                                };
+                                (
+                                    row.id,
+                                    row.depth,
+                                    row.folder,
+                                    row.open,
+                                    name,
+                                    (!row.folder).then(|| inventory_asset(inv, row.id, self.materials)).flatten(),
+                                )
+                            };
+                            let selected = !folder
+                                && if local {
+                                    self.selected == asset
+                                } else {
+                                    self.selected_item == Some(id)
+                                };
+                            let locked = !local && !folder && row_locked(inv, agent, id, self.required_permissions);
+                            let enabled = folder || asset.is_some() && !locked;
+                            // Keyed on the row's item, not its place: its menu
+                            // stays open while the list scrolls or changes.
+                            let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 22.0));
+                            let response = ui.interact(
+                                rect,
+                                ui.scope_id().with(("picker_row", local, id)),
+                                if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+                            );
+                            #[cfg(test)]
+                            if selected {
+                                ui.ctx()
+                                    .data_mut(|data| data.insert_temp(egui::Id::unique("picker_selected_row"), (rect, ui.clip_rect())));
+                            }
+                            if demo_rows && enabled && !local && !folder {
+                                demo_row(ui.ctx(), rect, selected);
+                            }
+                            if local && !folder && wearable_demo_input() {
+                                ui.ctx()
+                                    .data_mut(|data| data.insert_temp(egui::Id::unique(("wearable_picker_row", id)), rect));
+                            }
+                            if selected || response.hovered() {
+                                ui.painter().rect_filled(rect, radius, if selected { p.violet } else { p.raised });
+                            }
+                            // the keyboard's place on a folder row, as the
+                            // inventory draws its own (`aurora::rows::focus_ring`)
+                            if folder && list_keys && key_folder == Some((local, id)) {
+                                ui.painter().rect_stroke(
+                                    rect.shrink(0.5),
+                                    radius,
+                                    egui::Stroke::new(1.0, p.violet),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            let mut x = rect.left() + 4.0 + depth.min(16) as f32 * 12.0;
+                            if folder {
+                                let c = egui::pos2(x + 5.0, rect.center().y);
+                                let points = if row_open {
+                                    vec![c + egui::vec2(-3.5, -2.0), c + egui::vec2(3.5, -2.0), c + egui::vec2(0.0, 2.5)]
+                                } else {
+                                    vec![c + egui::vec2(-2.0, -3.5), c + egui::vec2(2.5, 0.0), c + egui::vec2(-2.0, 3.5)]
+                                };
+                                ui.painter().add(egui::Shape::convex_polygon(points, p.muted, egui::Stroke::NONE));
+                            }
+                            x += 12.0;
+                            // a system folder (the Trash, My Suitcase) keeps its
+                            // inventory icon
+                            let icon = if folder {
+                                let kind = if local {
+                                    -1
+                                } else {
+                                    inv.folders.get(&id).map_or(-1, |f| f.info.type_default)
+                                };
+                                super::inventory::tree::folder_icon(kind, row_open)
+                            } else if self.materials {
+                                "droplet-filled"
+                            } else {
+                                "photo-filled"
+                            };
+                            if let Some(icon) = super::icons::global(icon) {
+                                ui.painter().image(
+                                    icon.id(),
+                                    egui::Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), Vec2::splat(14.0)),
+                                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                                    match (selected, enabled) {
+                                        (true, _) => p.on_accent,
+                                        (false, true) => p.violet_light,
+                                        (false, false) => p.muted_dim,
+                                    },
+                                );
+                            }
+                            x += 20.0;
+                            // the menu's Rename edits the name in its row, as
+                            // in the inventory
+                            let label = egui::Rect::from_min_max(
+                                egui::pos2(x - 3.0, rect.top() + 1.0),
+                                egui::pos2(rect.right() - 4.0, rect.bottom() - 1.0),
+                            );
+                            let renaming = !local && menu.as_mut().is_some_and(|menu| menu.row(ui, p, &world.inventory, id, label));
+                            let cut = !renaming
+                                && widgets::paint_elided(
+                                    ui,
+                                    &name,
+                                    egui::pos2(x, rect.center().y),
+                                    rect.right() - x - 4.0,
+                                    egui::FontId::proportional(12.0),
+                                    match (selected, enabled) {
+                                        (true, _) => p.on_accent,
+                                        (false, true) => p.ink,
+                                        (false, false) => p.muted_dim,
+                                    },
+                                );
+                            let response = if cut { response.on_hover_text(&name) } else { response };
+                            let response = if locked {
+                                response.on_hover_text(locked_text(required))
+                            } else {
+                                response
+                            };
+                            // LLFolderViewItem::handleRightMouseDown: a right-click
+                            // on a row not selected selects it first, with the
+                            // keyboard focus (LLFolderView::setSelection), so
+                            // onSelectionChange takes it as the user's choice
+                            // (user_action: setImageIDFromItem, then
+                            // commitIfImmediateSet) exactly as a click does; a
+                            // selected row stays as it is. A folder's menu leaves
+                            // the picker's choice alone (Aurora's picker selects
+                            // no folder), and the Local list has no menu
+                            // (l_name_list, MENU_NONE: LLScrollListCtrl::
+                            // handleRightMouseDown neither selects nor opens).
+                            let right_pick = response.secondary_clicked() && !local && !folder && !selected;
+                            if response.clicked() || right_pick {
+                                // LLFolderView::setSelection: the clicked row
+                                // takes the keyboard, a folder's included
+                                // (`keys`).
+                                keys::take(ui.ctx());
+                                if folder {
+                                    self.key_folder = Some((local, id));
+                                    if local {
+                                        toggle_local = true;
+                                    } else {
+                                        toggle = Some(id);
+                                    }
+                                } else if let Some(asset) = asset {
+                                    picked = Some((local, id, asset));
+                                }
+                            }
+                            confirmed |= !folder && response.double_clicked();
+                            if !local && let Some(menu) = menu.as_mut() {
+                                menu_open |= menu.menu(&response, p, world, id);
                             }
                         }
-                        confirmed |= !folder && response.double_clicked();
-                        if !local && let Some(menu) = menu.as_mut() {
-                            menu_open |= menu.menu(&response, p, world, id);
-                        }
-                    }
-                });
+                    });
+            }
+            if let Some((gobo, twice)) = gobo {
+                // (no item of the inventory stands for it)
+                self.select(gobo.asset(), None, true);
+                self.preset = true;
+                confirmed |= twice;
+            }
             self.key_view = keys::View {
                 offset: rows_top.map_or(0.0, |top| (body.top() - top).max(0.0)),
                 height: body.height(),
@@ -1426,12 +1509,9 @@ impl TexturePicker {
                     egui::ComboBox::from_id_salt("picker_bom")
                         .width(ui.available_width())
                         .selected_text(RichText::new(label).size(12.0))
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for (name, asset) in choices {
-                                if ui
-                                    .selectable_label(self.selected == Some(asset), RichText::new(name).size(12.0))
-                                    .clicked()
-                                {
+                                if widgets::choice_label(ui, self.selected == Some(asset), RichText::new(name).size(12.0)).clicked() {
                                     self.select(asset, None, true);
                                 }
                             }
@@ -1487,7 +1567,7 @@ impl TexturePicker {
                 aurora_i18n::tr!("ui-texture-picker-confirm-no-copy")
             } else if self.source == 2 && library.is_none() {
                 aurora_i18n::tr!("picker-empty-library")
-            } else if self.tree.loading {
+            } else if self.source != GOBOS && self.tree.loading {
                 aurora_i18n::tr!("common-loading-2")
             } else {
                 ""
@@ -2298,6 +2378,18 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// The live preview's question waits for a double click: Escape is still
+    /// the picker's meanwhile.
+    #[test]
+    fn a_question_not_shown_yet_leaves_escape_to_the_picker() {
+        let ctx = egui::Context::default();
+        let mut picker = TexturePicker::default();
+        assert!(!picker.takes_escape(&ctx), "closed");
+        picker.open("Texture", Uuid::nil());
+        picker.live_preview_warning = Some(1e9);
+        assert!(picker.takes_escape(&ctx));
+    }
+
     #[test]
     fn pipette_is_shared_by_plain_build_and_material_pickers_and_restores_on_cancel() {
         for mode in 0..3 {
@@ -2526,6 +2618,9 @@ pub(crate) mod tests {
         ctx: egui::Context,
         time: f64,
         labels: HashMap<String, egui::Pos2>,
+        /// The first text of each name: a tab before the folder it shows,
+        /// which has the same name in Russian.
+        firsts: HashMap<String, egui::Pos2>,
         copied: Vec<String>,
     }
 
@@ -2537,6 +2632,7 @@ pub(crate) mod tests {
                 ctx,
                 time: 0.0,
                 labels: HashMap::new(),
+                firsts: HashMap::new(),
                 copied: Vec::new(),
             }
         }
@@ -2559,12 +2655,14 @@ pub(crate) mod tests {
             }
             output.textures_delta.clear();
             self.labels.clear();
+            self.firsts.clear();
             let mut nested = Vec::new();
             for shape in output.shapes {
                 match shape.shape {
                     egui::Shape::Text(text) => {
-                        self.labels
-                            .insert(text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5);
+                        let (name, at) = (text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5);
+                        self.firsts.entry(name.clone()).or_insert(at);
+                        self.labels.insert(name, at);
                     }
                     egui::Shape::Vec(shapes) => nested.extend(shapes),
                     _ => {}
@@ -2641,6 +2739,11 @@ pub(crate) mod tests {
                 .get(label)
                 .unwrap_or_else(|| panic!("missing picker label {label:?}: {:?}", self.labels.keys()));
             self.click_at(pos, draw);
+        }
+
+        /// Clicks the tab `label`.
+        pub(crate) fn click_tab(&mut self, label: &str, draw: impl FnMut(&egui::Context, &Palette)) {
+            self.click_at(self.firsts[label], draw);
         }
 
         pub(crate) fn click_at(&mut self, pos: egui::Pos2, mut draw: impl FnMut(&egui::Context, &Palette)) {
@@ -2878,6 +2981,21 @@ pub(crate) mod tests {
         time: f64,
         events: Vec<egui::Event>,
     ) -> HashMap<String, egui::Pos2> {
+        let mut labels = HashMap::new();
+        for (text, pos) in texts(ctx, picker, world, time, events) {
+            labels.entry(text).or_insert(pos);
+        }
+        labels
+    }
+
+    /// A frame's texts and their centres, in the order they are painted.
+    fn texts(
+        ctx: &egui::Context,
+        picker: &mut TexturePicker,
+        world: &mut World,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0))),
@@ -2890,15 +3008,14 @@ pub(crate) mod tests {
             },
         );
         output.textures_delta.clear();
-        let mut labels = HashMap::new();
-        for shape in output.shapes {
-            if let egui::Shape::Text(text) = shape.shape {
-                labels
-                    .entry(text.galley.text().to_owned())
-                    .or_insert(text.pos + text.galley.size() * 0.5);
-            }
-        }
-        labels
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn click(ctx: &egui::Context, picker: &mut TexturePicker, world: &mut World, time: f64, pos: egui::Pos2) {
@@ -3114,7 +3231,14 @@ pub(crate) mod tests {
             for n in 0..5 {
                 labels = frame(&ctx, &mut picker, &mut world, n as f64 / 60.0, vec![]);
             }
-            assert!(labels[folder].y < labels[first].y);
+            // the lower one: the tab has the folder's name in some languages
+            let folder_at = texts(&ctx, &mut picker, &mut world, 0.5, vec![])
+                .into_iter()
+                .filter(|(text, _)| text == folder)
+                .map(|(_, pos)| pos)
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .expect("the folder's row");
+            assert!(folder_at.y < labels[first].y);
             assert!(labels[first].y < labels[second].y);
             assert!(!labels.contains_key(inventory));
             assert!(!labels.contains_key(excluded));
@@ -3123,7 +3247,7 @@ pub(crate) mod tests {
             assert_eq!(picker.selected_item, None);
             assert_eq!(picker.take_preview(), Some(Uuid::from_u128(asset)));
             assert!(picker.open);
-            click(&ctx, &mut picker, &mut world, 2.0, labels[folder]);
+            click(&ctx, &mut picker, &mut world, 2.0, folder_at);
             labels = frame(&ctx, &mut picker, &mut world, 2.1, vec![]);
             assert!(!labels.contains_key(second));
             assert!(!labels.contains_key(inventory));
@@ -3138,8 +3262,12 @@ pub(crate) mod tests {
             labels = frame(&ctx, &mut picker, &mut world, 5.0, vec![]);
             assert!(!labels.contains_key(inventory));
             picker.allow_local = false;
-            labels = frame(&ctx, &mut picker, &mut world, 6.0, vec![]);
-            assert!(!labels.contains_key(folder));
+            // only the tab may still say the folder's name
+            let left = texts(&ctx, &mut picker, &mut world, 6.0, vec![]);
+            assert_eq!(
+                left.iter().filter(|(text, _)| text == folder).count(),
+                usize::from(folder == aurora_i18n::tr!("picker-local-tab"))
+            );
         }
     }
 
