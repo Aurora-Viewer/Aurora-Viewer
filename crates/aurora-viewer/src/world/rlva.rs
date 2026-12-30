@@ -654,6 +654,11 @@ pub struct Rlva {
     pub appearance: Vec<(Uuid, super::appearance::Action)>,
     /// Attachments a forced batch asked for, not arrived yet (`rlva_force_settled`).
     pub requested_wears: std::collections::HashMap<Uuid, std::time::Instant>,
+    /// Those of them the last batch asked for, each with the earlier request
+    /// it stands for, if any (`rlva_force_failed`).
+    batch_wears: Vec<(Uuid, Option<std::time::Instant>)>,
+    /// Forced batches refused for the attachment limit (`rlva_force_settled`).
+    refused_wears: force_wear::Refused,
     pub viewer: Vec<(Uuid, Command)>,
     pub camera_values: BTreeMap<String, String>,
     pub groups: groups::Groups,

@@ -84,6 +84,7 @@ pub(super) fn title(item: Item) -> &'static str {
         Item::OwnedOnly => aurora_i18n::tr!("build-compact-owned-only"),
         Item::MovableOnly => aurora_i18n::tr!("build-compact-movable-only"),
         Item::Surrounding => aurora_i18n::tr!("build-compact-surrounding"),
+        Item::SelectInvisible => aurora_i18n::tr!("build-options-invisible"),
         Item::ShowDetailedSelection => aurora_i18n::tr!("build-show-detailed-selection"),
         Item::OccludeSelection => aurora_i18n::tr!("build-occlude-selection"),
         Item::LandGroup => aurora_i18n::tr!("rez-under-land-group"),
@@ -821,6 +822,7 @@ pub(super) fn control(
         Item::OwnedOnly => s.select_owned_only,
         Item::MovableOnly => s.select_movable_only,
         Item::Surrounding => s.select_surrounding,
+        Item::SelectInvisible => s.select_invisible,
         Item::ShowDetailedSelection => s.show_detailed_selection && tool.wireframe_supported,
         Item::OccludeSelection => s.occlude_selection,
         Item::LandGroup => s.rez_under_land_group,
@@ -858,6 +860,7 @@ pub(super) fn control(
             }
             Item::ShowDetailedSelection => response.on_hover_text(aurora_i18n::tr!("build-show-detailed-selection-tip")),
             Item::OccludeSelection => response.on_hover_text(aurora_i18n::tr!("build-occlude-selection-tip")),
+            Item::SelectInvisible => response.on_hover_text(aurora_i18n::tr!("build-options-invisible-tip")),
             _ => response,
         };
         if let Some(number) = link {
@@ -899,6 +902,7 @@ pub(super) fn control(
                 Item::OwnedOnly => s.select_owned_only = value,
                 Item::MovableOnly => s.select_movable_only = value,
                 Item::Surrounding => s.select_surrounding = value,
+                Item::SelectInvisible => s.select_invisible = value,
                 Item::ShowDetailedSelection => s.show_detailed_selection = value,
                 Item::OccludeSelection => s.occlude_selection = value,
                 Item::LandGroup => s.rez_under_land_group = value,
@@ -1303,6 +1307,7 @@ pub(super) fn settings(
                             Item::OwnedOnly,
                             Item::MovableOnly,
                             Item::Surrounding,
+                            Item::SelectInvisible,
                             Item::ShowDetailedSelection,
                             Item::OccludeSelection,
                             Item::LandGroup,

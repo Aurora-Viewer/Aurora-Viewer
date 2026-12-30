@@ -40,17 +40,18 @@ pub const PACK: Pack = Pack {
 };
 // Pack 4 is the first whose browser starts Chromium's sandbox: with an older
 // one no web page shows (aurora-media's sandbox.rs).
+// Pack 5 is the first whose web pages know there is a mouse.
 #[cfg(target_os = "linux")]
 pub const PACK: Pack = Pack {
-    version: "4",
-    size: 190_512_186,
-    sha256: "7e8a2451374583d53ca5642cfbada74601ed9ee8633c2efb7638e87178bc793d",
+    version: "5",
+    size: 190_512_273,
+    sha256: "0a913faf616d676252d96b5fdb2a7825ebf1e5076c13c17588b8981b406b5444",
 };
 #[cfg(target_os = "macos")]
 pub const PACK: Pack = Pack {
-    version: "3",
-    size: 334_919_416,
-    sha256: "28b21b12416459b67e7a5148d7a0239830b339db95267b517517b40ba68b15a0",
+    version: "5",
+    size: 334_919_423,
+    sha256: "0ec2618f343567720bd0f1c8f833d86ebf570e4fc5929df58aa8e65c89253da5",
 };
 
 /// The system part of the archive's name.
