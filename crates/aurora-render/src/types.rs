@@ -1315,6 +1315,14 @@ pub struct PointLight {
     pub source_id: u32,
 }
 
+impl PointLight {
+    /// Whether it takes light away instead of giving it: its colour is below
+    /// zero, a studio light's that darkens.
+    pub fn takes_light(&self) -> bool {
+        self.color.min_element() < 0.0
+    }
+}
+
 /// Frustum and texture of a projector (a prim light with a light texture),
 /// as LLPipeline::setupSpotLight gives them to spotLightF.glsl (originally
 /// LGPL 2.1, Linden Research / Firestorm), in world space instead of screen
@@ -3053,6 +3061,12 @@ pub struct FrameParams {
     /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
     /// none, at no cost.
     pub far_terrain: Option<crate::far_terrain::FarFrame>,
+    /// A square of the land around to draw from above with this frame
+    /// (far_survey.rs), for the far terrain or the maps.
+    pub survey: Option<std::sync::Arc<crate::far_survey::Survey>>,
+    /// Whether squares are surveyed at all: the surveyor stays, its pictures
+    /// still on their way are delivered. Off, it is dropped.
+    pub surveying: bool,
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera

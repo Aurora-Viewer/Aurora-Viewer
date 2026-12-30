@@ -29,11 +29,12 @@ const DRAWER_FIELDS: [&str; 9] = [
     "floating",
 ];
 const PROFILE_FIELDS: [&str; 7] = ["name", "look", "closes", "vertical", "hides_button", "close_button", "id"];
-const FIELDS: [&str; 27] = [
+const FIELDS: [&str; 28] = [
     "buttons",
     "locked",
     "vr_button_migrated",
     "director_button_migrated",
+    "command_search_button_migrated",
     "import_bar_filled",
     "import_shortcut_given",
     "left",
@@ -328,6 +329,7 @@ pub(crate) fn snapshot(settings: &ToolbarSettings, layout: &Layout, islands: boo
     // This is a complete snapshot: discovery must not append a removed control.
     toolbar.vr_button_migrated = true;
     toolbar.director_button_migrated = true;
+    toolbar.command_search_button_migrated = true;
     toolbar.import_bar_filled = true;
     toolbar.import_shortcut_given = true;
     for (bar, style) in [
@@ -379,8 +381,10 @@ pub(crate) fn read(text: &str) -> Result<Profile, String> {
     }
     document.toolbar.vr_button_migrated = true;
     document.toolbar.director_button_migrated = true;
+    document.toolbar.command_search_button_migrated = true;
     document.toolbar.import_bar_filled = true;
     document.toolbar.import_shortcut_given = true;
+    document.toolbar.migrate_build_icons();
     Ok(Profile {
         base: document.base,
         toolbar: document.toolbar,
@@ -539,6 +543,31 @@ mod tests {
             }
             assert_eq!(write(&loaded, &layout, islands).expect("portable again"), text);
             assert!(!text.contains("password") && !text.contains("language") && !text.contains("draw_distance"));
+        }
+    }
+
+    /// A saved interface keeps its Command Search button, and one saved
+    /// without it, by this version or an earlier one, never gets it.
+    #[test]
+    fn a_saved_interface_neither_gains_nor_loses_command_search() {
+        let layout = Layout::default();
+        let has = |toolbar: &ToolbarSettings| toolbar.placed("command_search", &layout);
+        let with = Preset::Light.layout(&layout);
+        let mut without = with.clone();
+        let bottom = without.buttons.as_mut().expect("explicit bottom");
+        bottom.retain(|button| button.command != "command_search");
+        for (saved, kept) in [(with, true), (without, false)] {
+            let text = write(&saved, &layout, true).expect("saved interface");
+            let mut earlier: serde_json::Value = serde_json::from_str(&text).expect("json");
+            let fields = earlier["toolbar"].as_object_mut().expect("fields");
+            assert!(fields.remove("command_search_button_migrated").is_some());
+            for text in [text, earlier.to_string()] {
+                let mut settings = crate::settings::Settings::default();
+                apply(read(&text).expect("interface"), &mut settings);
+                assert_eq!(has(settings.toolbar.as_ref().expect("bars")), kept);
+                assert!(!settings.migrate_toolbar(uuid::Uuid::from_u128(1)), "nothing left to add");
+                assert_eq!(has(settings.toolbar.as_ref().expect("bars")), kept);
+            }
         }
     }
 

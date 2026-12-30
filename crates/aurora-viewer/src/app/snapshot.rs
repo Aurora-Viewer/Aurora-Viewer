@@ -2616,7 +2616,6 @@ impl App {
                 log::warn!("photo: upload failed: {e}");
                 self.snapshots.reel.done(None, None);
                 let text = match e {
-                    upload::Error::PriceChanged(Some(cost)) => aurora_i18n::tr!("photo-upload-price-changed", cost = cost).to_owned(),
                     upload::Error::Unknown | upload::Error::Uncertain(_) | upload::Error::Verification => {
                         aurora_i18n::tr!("photo-upload-unknown").to_owned()
                     }
@@ -3592,7 +3591,10 @@ LUT_3D_SIZE {n}
             let editing = self.photo_editing();
             let inventory = self.snapshots.inventory_over.keeps_full_frame();
             let edit = self.snapshots.edit.keeps_full_frame(editing);
-            if !inventory && !edit && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // (a menu or a dialog over the picture, the region restart's for
+            // one, is drawn after this: the press closes it alone)
+            let menu = crate::ui::menu::menu_or_dialog_open(ctx);
+            if !inventory && !edit && !menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }
         } else if self.panels.snapshot {

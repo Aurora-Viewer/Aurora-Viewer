@@ -469,20 +469,28 @@ impl App {
             .map(|h| (h.title.clone(), h.global))
     }
 
-    /// Draw the alert (or Firestorm's box) and act on its clicks.
+    /// Draw the alert (or Firestorm's box) and act on its clicks. Over the
+    /// photo mode too, where the count is its pill until a click opens it (at
+    /// 0, cancelled or left behind, the card tells it, as in mouselook);
+    /// Firestorm keeps its box beside its snapshot window
+    /// (LLFloaterRegionRestarting is an ordinary floater).
     pub(super) fn show_region_restart(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
         let Some(a) = self.world.region_restart.alert.clone() else {
             self.region_restart.ui.layer = None;
             return;
         };
         let landmarks = self.restart_landmarks();
+        let over_photo = self.photo_full_frame();
         if self.classic_restart() {
             self.region_restart.ui.layer = None;
             if !self.region_restart.legacy_open || a.phase != Phase::Live {
                 return;
             }
+            if over_photo {
+                self.photo_windows_room(ctx);
+            }
             let mut open = true;
-            let actions = alert::legacy_box(ctx, p, &a, &landmarks, &mut self.region_restart.legacy_pick, &mut open);
+            let actions = alert::legacy_box(ctx, p, &a, &landmarks, &mut self.region_restart.legacy_pick, over_photo, &mut open);
             self.region_restart.legacy_open = open;
             for action in actions {
                 self.region_restart_action(action);
@@ -506,7 +514,8 @@ impl App {
         let view = alert::View {
             alert: &a,
             manager,
-            pill_only: self.world.status.dnd || self.camera.mouselook() || self.photo_full_frame(),
+            pill_only: self.world.status.dnd || self.camera.mouselook() || over_photo,
+            top_room: if over_photo { crate::ui::viewfinder::top_room(ctx) } else { 0.0 },
             still: self.settings.reduce_motion,
             frozen: demo.as_ref().is_some_and(|d| d.still),
             destinations: &destinations,
@@ -518,6 +527,13 @@ impl App {
     }
 
     fn region_restart_action(&mut self, action: Action) {
+        // a window, or the beacon of a place, the photo mode does not draw
+        if matches!(
+            action,
+            Action::Neighbour | Action::LastPlace | Action::AllLandmarks | Action::RegionEstate
+        ) {
+            self.photo_window_waits();
+        }
         match action {
             Action::Home => {
                 self.request_user_teleport(NetCommand::TeleportHome, aurora_i18n::tr!("common-home").into(), false);

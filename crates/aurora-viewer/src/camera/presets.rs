@@ -392,7 +392,10 @@ mod tests {
     fn studio_lights_are_kept_and_older_presets_have_none() {
         let mut s = shot("Backlit");
         // (held by the avatar: metres from it)
-        s.placed = Some(lights([0.2, 0.0, 0.8]));
+        let mut placed = lights([0.2, 0.0, 0.8]);
+        // (one of them takes light away)
+        placed[1].brightness = -0.4;
+        s.placed = Some(placed);
         let text = serde_json::to_string(&s).unwrap();
         let mut list = vec![serde_json::from_str::<CameraShot>(&text).unwrap()];
         sanitize(&mut list);
