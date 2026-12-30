@@ -58,6 +58,9 @@ pub struct AreaSearchUi {
     pub(crate) table: Table,
     /// Session-only, local world markers for these search results.
     pub(crate) object_beacons: bool,
+    /// Distance-ordered row indices for the prepared table generation; world
+    /// eligibility is still resolved live on every frame.
+    beacon_order: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
     /// Explicit context-menu selection captured at the command, not tied to
     /// subsequent filters or to the draw distance.
     selected_beacons: Vec<(Uuid, String)>,
@@ -232,6 +235,7 @@ impl AreaSearchUi {
 
     pub(crate) fn clear_beacons(&mut self) {
         self.object_beacons = false;
+        *self.beacon_order.get_mut() = None;
         self.selected_beacons.clear();
         self.demo_selected_beacons = false;
     }
@@ -264,23 +268,25 @@ impl AreaSearchUi {
     pub(crate) fn beacon_targets<'a, T>(&'a self, mut resolve: impl FnMut(Uuid, &'a str) -> Option<T>) -> Vec<T> {
         const MOST: usize = 64;
         if self.object_beacons {
-            let mut rows: Vec<_> = self.table.visible.iter().filter_map(|&i| self.table.rows.get(i)).collect();
-            let order = |a: &&Row, b: &&Row| a.distance.total_cmp(&b.distance).then_with(|| a.id.cmp(&b.id));
-            // Preserve the cheap nearest-64 path; look farther only when some
-            // of those rows cannot be displayed.
-            if rows.len() > MOST {
-                rows.select_nth_unstable_by(MOST, order);
+            let mut cache = self.beacon_order.borrow_mut();
+            if cache.as_ref().is_none_or(|(generation, _)| *generation != self.table.generation) {
+                let mut ordered = self.table.visible.clone();
+                ordered.retain(|&i| i < self.table.rows.len());
+                ordered.sort_unstable_by(|&a, &b| {
+                    let (a, b) = (&self.table.rows[a], &self.table.rows[b]);
+                    a.distance.total_cmp(&b.distance).then_with(|| a.id.cmp(&b.id))
+                });
+                *cache = Some((self.table.generation, ordered));
             }
-            let split = rows.len().min(MOST);
-            let (nearest, rest) = rows.split_at_mut(split);
-            nearest.sort_unstable_by(order);
-            let mut targets: Vec<_> = nearest.iter().filter_map(|row| resolve(row.id, row.name.as_str())).collect();
-            let remaining = MOST - targets.len();
-            if remaining > 0 {
-                rest.sort_unstable_by(order);
-                targets.extend(rest.iter().filter_map(|row| resolve(row.id, row.name.as_str())).take(remaining));
-            }
-            targets
+            // Only row order is cached: the resolver still checks current
+            // visibility and transforms before counting each marker.
+            let (_, ordered) = cache.as_ref().expect("the current generation has a cached order");
+            ordered
+                .iter()
+                .filter_map(|&i| self.table.rows.get(i))
+                .filter_map(|row| resolve(row.id, row.name.as_str()))
+                .take(MOST)
+                .collect()
         } else {
             self.selected_beacons
                 .iter()

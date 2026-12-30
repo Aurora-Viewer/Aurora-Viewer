@@ -974,6 +974,38 @@ fn object_beacons_skip_ineligible_huds_before_the_cap() {
 }
 
 #[test]
+fn object_beacons_refresh_cached_order_but_resolve_eligibility_live() {
+    let mut h = Harness::new(1.0, Vec2::new(1500.0, 900.0), 100);
+    h.ui.object_beacons = true;
+    let first = h.ui.beacon_targets(|id, _| Some(id));
+    assert_eq!(first.last(), Some(&Uuid::from_u128(64)));
+    let generation = h.ui.table.generation;
+    assert!(h.ui.beacon_order.borrow().as_ref().is_some_and(|(g, _)| *g == generation));
+
+    // The table is unchanged, but the live resolver can reject a newly hidden object.
+    let first_id = Uuid::from_u128(1);
+    let next = h.ui.beacon_targets(|id, _| (id != first_id).then_some(id));
+    assert_eq!(next.len(), 64);
+    assert_eq!(next.last(), Some(&Uuid::from_u128(65)));
+    assert_eq!(h.ui.table.generation, generation);
+
+    // A new snapshot brings a previously distant object closer.
+    let moved = Uuid::from_u128(100);
+    let mut rows = h.ui.table.rows.clone();
+    rows.iter_mut().find(|row| row.id == moved).unwrap().distance = 0.1;
+    h.ui.table.replace(rows);
+    h.ui.table.prepare();
+    assert_ne!(h.ui.table.generation, generation);
+    assert_eq!(h.ui.beacon_targets(|id, _| Some(id)).first(), Some(&moved));
+
+    h.ui.table.filters.query = "Object 12".into();
+    h.ui.table.prepare();
+    assert_eq!(h.ui.beacon_targets(|id, _| Some(id)), vec![Uuid::from_u128(12)]);
+    h.ui.closed();
+    assert!(h.ui.beacon_order.borrow().is_none());
+}
+
+#[test]
 fn selected_beacons_select_all_and_switch_modes() {
     let mut h = Harness::new(1.0, Vec2::new(1500.0, 900.0), 500);
     let selected = aurora_i18n::tr!("area-search-selected-beacons");
