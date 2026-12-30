@@ -16087,8 +16087,9 @@ separate searches enabled and disabled; that preference controls only the text.
 - `aurora-single-folder-window`: "Open in a new window" on the same folder,
   beside the narrow main window: the explorer on that folder, named after
   it, without the column; the breadcrumb goes above it, and its folders'
-  menu has "Open". The demo places it at 800 px; opened by hand, it is as
-  narrow or as wide as the window it comes from.
+  menu has "Open". The demo places it at 800 px; opened by hand, it opens
+  narrow (540 px) from a narrow window, and at the explorer's width from any
+  other.
 - `aurora-additional`: the narrow main window, its "Additional inventory
   window" button (a second briefcase, right of CMT) lit, and the additional
   window on its left: the whole inventory with its tabs but no Received
