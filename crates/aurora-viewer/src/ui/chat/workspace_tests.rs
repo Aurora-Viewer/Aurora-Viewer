@@ -1126,6 +1126,59 @@ fn the_entries_make_way_and_the_dropped_one_glides_into_place() {
     assert_eq!(h.st.reorder.offset_of(BOB), egui::Vec2::ZERO, "landed");
 }
 
+/// The photo mode hides the chat's windows and leaves them open: what they
+/// hold is out of sight meanwhile, so a message there is news.
+#[test]
+fn a_conversation_the_photo_mode_hides_is_not_in_sight() {
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(500.0, 40.0), egui::vec2(700.0, 500.0));
+        h.st.selected = Some(JANE);
+        h.settle();
+        let ctx = h.frames.ctx.clone();
+        let in_sight = |h: &Harness, main_open, drawn| super::super::conversations_in_sight(&ctx, &h.st, main_open, drawn);
+        assert_eq!(in_sight(&h, true, true), [Some(JANE)], "{style:?}");
+        assert!(in_sight(&h, true, false).is_empty(), "{style:?}: Conversations left open");
+        // the nearby chat in a window of its own
+        h.st.popped.pop_out(None, false, false, false);
+        h.settle();
+        assert_eq!(in_sight(&h, false, true), [None], "{style:?}");
+        assert!(in_sight(&h, false, false).is_empty(), "{style:?}: a window of its own left open");
+    }
+}
+
+/// A message told while the photo mode hid its conversation is read on the
+/// frame the window shows it again: with the read entries put away between
+/// the window and the notices, as `App::draw_ui` does, no card starts.
+#[test]
+fn a_message_shown_again_as_the_photo_mode_ends_starts_no_card() {
+    use crate::ui::notification_center::{CenterUi, Moment, update};
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    h.settle();
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "are you there?"));
+    let message = crate::ui_sound::ImMessage {
+        kind: crate::ui_sound::ImKind::Private,
+        session: JANE,
+        new_session: false,
+        mention: false,
+    };
+    h.world.notify_message(&message, false);
+    // (as a message received is; the harness's line counts none)
+    let jane = h.world.social.ims.iter_mut().find(|s| s.other == JANE);
+    jane.expect("the conversation").unread = 1;
+    let cards = |h: &Harness| {
+        let mut center = CenterUi::default();
+        update(&h.world.notifications, &mut center, Moment::default(), 30.0);
+        center.peek.len()
+    };
+    h.world.acknowledge_read_messages();
+    assert_eq!(cards(&h), 1, "news while the window is hidden");
+    h.frame(Vec::new());
+    h.world.acknowledge_read_messages();
+    assert_eq!(cards(&h), 0, "read in the window that shows again");
+}
+
 /// The nearby chat drags out of the window into its own (#910); the chat
 /// island's button then shows and hides that window alone.
 #[test]
@@ -1146,7 +1199,7 @@ fn the_nearby_chat_drags_out_and_its_button_shows_and_hides_it() {
         assert!(h.st.nearby_apart(), "{style:?}");
         assert!(h.st.nearby_window_shown(&h.frames.ctx), "{style:?}");
         let ctx = h.frames.ctx.clone();
-        let in_sight = |h: &Harness| super::super::conversations_in_sight(&ctx, &h.st, false).contains(&None);
+        let in_sight = |h: &Harness| super::super::conversations_in_sight(&ctx, &h.st, false, true).contains(&None);
         assert!(in_sight(&h), "{style:?}");
         // put away: the window is not drawn, the nearby chat out of sight
         h.st.toggle_nearby_window(&ctx);

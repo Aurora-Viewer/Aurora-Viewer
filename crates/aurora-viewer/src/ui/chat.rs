@@ -5474,8 +5474,13 @@ pub fn demo_place_window(ctx: &egui::Context, conversation: Option<uuid::Uuid>, 
 /// The conversations in sight (None: the nearby chat): the one the
 /// Conversations window shows while `main_open` and not minimized, and
 /// those of the windows of their own not minimized (FSFloaterIM::getVisible:
-/// a torn-off floater is visible on its own).
-pub fn conversations_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool) -> Vec<Option<uuid::Uuid>> {
+/// a torn-off floater is visible on its own). None while the windows are not
+/// `drawn` (`App::windows_drawn`): the photo mode, the Director's playback
+/// and "UI off" leave them open behind the picture.
+pub fn conversations_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool, drawn: bool) -> Vec<Option<uuid::Uuid>> {
+    if !drawn {
+        return Vec::new();
+    }
     let minimized = super::widgets::floater_minimized(ctx, "conversations");
     let main = (main_open && !minimized).then_some(st.selected);
     main.into_iter().chain(popout::in_sight(ctx, &st.popped)).collect()

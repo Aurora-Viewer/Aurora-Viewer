@@ -11142,7 +11142,12 @@ Viewer's upload window.
   `AURORA_FPS_LIMIT=60` at frame 700 (the drop and the shake are over).
   Preferences › Interface › Region restart (alert, shake: the alert / the
   view / none, the channel announcement) and "Reduce animations" change it
-  live.
+  live. With `AURORA_DEMO_SNAPSHOT=viewfinder` (or `viewfinder-essential`,
+  `viewfinder-hidden`), only its pill shows over the picture while it counts,
+  under the viewfinder's text line and self-timer (`viewfinder-timer-shoot`,
+  frame 780, also with `AURORA_TEXT_SIZE=2`), and above the poser's window
+  (`viewfinder-poser`) even once that one is clicked; a click opens the card,
+  which also tells the restart at 0, and `legacy` shows Firestorm's box there.
 - **`AURORA_DEMO_TOASTS=1|bell|click|minimized|emote`**: a friend goes offline at
   frame 700 and comes back at 760 (two presence toasts, round picture with
   its status dot), two IMs from the same resident arrive at 820 and 880 (one

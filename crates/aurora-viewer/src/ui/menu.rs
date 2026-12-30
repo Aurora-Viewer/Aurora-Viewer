@@ -899,6 +899,12 @@ pub(crate) fn menu_open_recently(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(menu_open_id())).is_some_and(|at| at + 1 >= now)
 }
 
+/// A menu, of either kind (egui lists its own, `menu_open_recently` those of
+/// `popup_at`), or a dialog is open.
+pub(crate) fn menu_or_dialog_open(ctx: &egui::Context) -> bool {
+    Popup::is_any_open(ctx) || menu_open_recently(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some()
+}
+
 /// What the left of a row shows.
 #[derive(Clone, Copy)]
 enum Lead<'a> {
