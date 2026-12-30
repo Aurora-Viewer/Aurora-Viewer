@@ -2111,7 +2111,7 @@ impl Editors {
         if tabs.len() < 2 {
             return;
         }
-        super::widgets::place_floater(ctx, WINDOW_ID, egui::pos2(140.0, 110.0), Vec2::new(1100.0, 780.0));
+        self.demo_wide_window(ctx);
         self.windows[wi].selected = Some(tabs[0]);
         self.load_into_right_pane(wi, tabs[1]);
     }
