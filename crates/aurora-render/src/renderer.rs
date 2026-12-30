@@ -176,6 +176,25 @@ fn gbuf_drawn(gbuf: Option<wgpu::TextureFormat>, rr: bool) -> Option<wgpu::Textu
     gbuf.or(rr.then_some(GBUF_STANDARD))
 }
 
+/// The steps of the metallic and, under it, of what the lights below zero leave
+/// of a surface, in the one channel of a G-buffer of `format` (common.wgsl
+/// `metal_and_left`): the share the reflections laid over the image later are
+/// dimmed by, as the image was. While such a light shines (`takes`) and there
+/// are reflections (`ssr`) only: otherwise the metallic has the channel whole,
+/// as it always had.
+pub(crate) fn gbuf_steps(format: wgpu::TextureFormat, ssr: bool, takes: bool) -> [u32; 2] {
+    if !(ssr && takes) {
+        [0; 2]
+    } else if format == wgpu::TextureFormat::Rgba16Unorm {
+        [256; 2]
+    } else {
+        // (8 bits in all: a 16-bit float holds each of them exactly too. A
+        // metallic is seldom but 0 or 1; the other goes from the one to the
+        // other over the soft edge of a shade)
+        [8, 32]
+    }
+}
+
 /// The base colour beside the G-buffer, for DLSS Ray Reconstruction's guides.
 pub(crate) const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -293,6 +312,7 @@ struct FrameU {
     /// Projector of light `i`, for the lights of `light_projectors`.
     projectors: [ProjectorU; MAX_LIGHTS],
     /// Bit `i` (low word, then high word): light `i` is a projector.
+    /// (z, w: `gbuf_steps`)
     light_projectors: [u32; 4],
     /// The share of its shadow each light casts in the traced share
     /// (lamp_casters.rs); read with `LOCAL_TRACED` only.
@@ -18196,6 +18216,13 @@ impl Backend {
             if self.targets.gbuf.as_ref().is_some_and(|g| g.texture().format() == HDR_FORMAT) {
                 main.light_sets.mode[3] |= 0x40000;
             }
+        }
+        // (common.wgsl `metal_and_left`. A light's brightness slides through
+        // 0: in a uniform the folded pipelines read, not in one of the mode
+        // words, each of whose values has pipelines made)
+        if let Some(gbuf) = &self.targets.gbuf {
+            let takes = f.lights.iter().take(MAX_LIGHTS).any(|l| l.takes_light());
+            main.light_projectors[2..].copy_from_slice(&gbuf_steps(gbuf.texture().format(), self.settings.ssr, takes));
         }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
