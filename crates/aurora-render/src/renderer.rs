@@ -17889,7 +17889,7 @@ impl Backend {
         if self.traces_lamps() {
             let most = crate::rt_shadows::traced_count(self.settings.rt_tuning);
             if (snapshot.is_some() || f.photo_tile != Mat4::IDENTITY) && f.film_job.is_none() {
-                self.lamp_casters.still(f.lights.len(), most);
+                self.lamp_casters.still(&f.lights, most);
             } else {
                 let planes = crate::gpu_cull::view_planes(fu.proj * fu.view);
                 self.lamp_casters.update(&f.lights, most, &planes, Instant::now());
