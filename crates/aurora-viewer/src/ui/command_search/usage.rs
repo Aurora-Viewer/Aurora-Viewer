@@ -239,20 +239,23 @@ mod tests {
         usage.record("map", 0.0);
         assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
         assert_eq!(Usage::load_from(path.clone()).entries, usage.entries);
-        // (a folder in the file's place: it cannot be removed as a file)
-        let aside = folder.join("aside");
-        std::fs::rename(&path, &aside).unwrap();
+        usage.clear();
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert!(!path.exists(), "gone");
+        // (a folder in the file's place: it cannot be removed as a file,
+        // and stays until the end, as the retry runs whenever it likes)
         std::fs::create_dir(&path).unwrap();
         usage.clear();
         assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
         assert!(OWED.removal_owed(&path), "kept to be tried again");
-        std::fs::remove_dir(&path).unwrap();
-        std::fs::rename(&aside, &path).unwrap();
+        // not told as a file that cannot be read: `path` would be missing
         let again = Usage::load_from(path.clone());
         assert!(again.entries.is_empty() && again.path.is_some(), "forgotten all the same");
         OWED.retry_now();
-        assert!(!path.exists(), "gone");
-        assert!(!OWED.removal_owed(&path));
+        assert!(OWED.removal_owed(&path), "refused once more, and still kept");
+        std::fs::remove_dir(&path).unwrap();
+        OWED.retry_now();
+        assert!(!OWED.removal_owed(&path), "nothing left to do");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
