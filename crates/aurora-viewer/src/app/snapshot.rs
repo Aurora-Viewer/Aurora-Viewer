@@ -2616,7 +2616,6 @@ impl App {
                 log::warn!("photo: upload failed: {e}");
                 self.snapshots.reel.done(None, None);
                 let text = match e {
-                    upload::Error::PriceChanged(Some(cost)) => aurora_i18n::tr!("photo-upload-price-changed", cost = cost).to_owned(),
                     upload::Error::Unknown | upload::Error::Uncertain(_) | upload::Error::Verification => {
                         aurora_i18n::tr!("photo-upload-unknown").to_owned()
                     }

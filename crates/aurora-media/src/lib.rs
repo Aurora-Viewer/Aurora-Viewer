@@ -13,12 +13,11 @@
 //! Aurora Viewer media plugin host.
 //!
 //! Second Life viewers render web pages and videos in separate processes:
-//! `SLPlugin` loads a media plugin library (`media_plugin_cef` for the web
-//! through Dullahan / CEF; for video and audio streams `media_plugin_libvlc`
-//! on macOS and `media_plugin_gstreamer` on Linux) and talks to the viewer
-//! through LLSD XML messages on a loopback TCP socket; pixels arrive in a
-//! shared memory segment. On Windows the browser plays the streams too. This crate is the viewer side
-//! of that protocol, so the very same plugins as Firestorm's are used:
+//! `SLPlugin` loads a media plugin library (here `media_plugin_cef` alone,
+//! through Dullahan / CEF, for the web and for video and sound) and talks to
+//! the viewer through LLSD XML messages on a loopback TCP socket; pixels
+//! arrive in a shared memory segment. This crate is the viewer side of that
+//! protocol, so the very same plugin as Firestorm's is used:
 //!
 //! * [`process::PluginProcess`]: LLPluginProcessParent (launch, handshake,
 //!   heartbeat, shared memory, shutdown).
@@ -31,7 +30,7 @@
 //! * `cef_profile`: a folder of its own for each web page plugin's browser
 //!   profile, removed once its process has ended; [`sweep_browser_profiles`]
 //!   removes at start those no running viewer holds.
-//! * `stream_volume` (Linux): a web page's volume, on the sound server.
+//! * `stream_volume` (Linux): the browser's volume, on the sound server.
 //! * `sandbox` (Linux): no web page without Chromium's sandbox, nor past a
 //!   memory limit.
 //!
@@ -54,7 +53,7 @@ mod stream_volume;
 pub use cef_profile::{Locked, in_use as browser_profile_in_use, sweep as sweep_browser_profiles};
 pub use media::{
     BrowserSettings, Cookie, EditCommand, Frame, KeyEvent, MediaEvent, MediaHost, MediaPlugin, MediaStatus, Modifiers, MouseEvent,
-    Priority, Rect, browser_plays_video, host_for_mime, mime_from_scheme, next_power_of_2,
+    Priority, Rect, host_for_mime, mime_from_scheme, next_power_of_2,
 };
 pub use message::PluginMessage;
 pub use process::{PageStop, PluginPaths, PluginProcess, ProcState, WebPages};

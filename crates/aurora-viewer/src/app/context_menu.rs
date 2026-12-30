@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
-//   llui/llfloaterreg.h, newview/llfloatersidepanelcontainer.cpp,
+//   llui/llfloaterreg.h, newview/llavataractions.cpp,
+//   newview/llfloatersidepanelcontainer.cpp,
 //   newview/llfloatersidepanelcontainer.h, newview/llfloaterworldmap.cpp,
 //   newview/llfloaterworldmap.h, newview/llinspectavatar.cpp,
 //   newview/llinspectavatar.h, newview/llinventoryfunctions.cpp,
@@ -12,7 +13,9 @@
 //   newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kitty Barnett (RLVa:KB, build, edit and fartouch checks)
+//     with changes by Kitty Barnett (RLVa:KB, build, edit, fartouch and
+//     @share checks) and Ansariel Hiller (FS:Ansariel, no Share under
+//     @showinv)
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -54,6 +57,31 @@ pub(super) struct UrlConfirm {
 }
 
 impl App {
+    /// "Share" on a resident (LLAvatarActions::share,
+    /// indra/newview/llavataractions.cpp): the inventory is shown in front,
+    /// to drag from it what to give. `conversation` opens theirs too, which
+    /// takes the drop and says so ("share_alert"); a profile takes it
+    /// itself. RLVa's `@share` refuses it first, and `@showinv` leaves
+    /// everything closed.
+    pub(super) fn share_with(&mut self, id: Uuid, conversation: bool) {
+        if !self.world.rlva.allows("share", &id.to_string()) {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+            return;
+        }
+        if self.world.rlva.has("showinv") {
+            return;
+        }
+        if conversation {
+            self.open_conversation_to_type(id);
+            // (none was opened under `@startim`)
+            if self.world.social.has_session(&id) {
+                self.world.conversation_hint(id, aurora_i18n::tr!("ui-chat-share-drag-here"));
+            }
+        }
+        ui::widgets::show_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+    }
+
     /// Open a web link already checked (`open_web_link`) where the browser
     /// choice sends it: the system browser, the Marketplace window for a
     /// Marketplace page, else the Web browser window, shown and brought to
@@ -1064,6 +1092,7 @@ impl App {
                 self.set_partial_block(owner, crate::world::partial_blocks::Part::Sound(flag), blocked)
             }
             CtxAction::InviteToGroup(id) => self.group_profile_ui.invite.choose_group(vec![id]),
+            CtxAction::Share(id) => self.share_with(id, true),
             CtxAction::GiveCallingCard(id) => self.world.offer_calling_card(id),
             CtxAction::ToggleBlockObject { id, name } => {
                 if let Err(e) = self.world.toggle_block_object(id, &name) {
