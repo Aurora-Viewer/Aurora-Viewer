@@ -75,8 +75,9 @@ pub struct SnapshotUi {
     /// The quick light, for the photo only (never saved), set in the
     /// viewfinder's light panel (`light_only`).
     pub light: crate::snapshot::light::PhotoLight,
-    /// The studio lights placed around the subject (never saved but in a
-    /// camera preset; they last until the logout).
+    /// The studio lights of the session, in the world and in the Avatar
+    /// Studio. They last until the logout, but for those kept on
+    /// (`snapshot::kept_lights`).
     pub placed: crate::snapshot::placed_lights::PlacedLights,
     /// The choice of a studio spot's texture.
     pub placed_texture: super::viewfinder::placed_lights::TexturePick,
@@ -1464,7 +1465,7 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
     ui.horizontal(|ui| {
         if s.resolution == Resolution::Custom {
             let (mut w, mut h) = (s.custom[0], s.custom[1]);
-            let range = crate::snapshot::MIN_SIDE..=crate::snapshot::MAX_SIDE;
+            let range = crate::snapshot::MIN_SIDE..=crate::snapshot::CUSTOM_MAX_SIDE;
             let wc = ui.add(egui::DragValue::new(&mut w).range(range.clone()).speed(4.0)).changed();
             let lock = if s.keep_ratio { "lock-filled" } else { "lock-open" };
             if widgets::icon_toggle(ui, p, lock, aurora_i18n::tr!("photo-keep-ratio"), s.keep_ratio) {
@@ -1562,7 +1563,7 @@ fn lens_row(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, after: f32, 
 /// drives the view's effect while the window is open; Preferences ›
 /// Graphics keeps its own. The largest blur (CameraMaxCoF, "Circle of
 /// Confusion" in Black Dragon) and the quality (CameraDoFResScale) are
-/// Preferences' (`base`) until moved here.
+/// Preferences' (`base`) until moved here. Under them, the lens's bokeh.
 fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: LensView, look: Look) {
     use crate::dof::PhotoFocus;
     switch_setting(
@@ -1630,7 +1631,45 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: 
                 );
             });
         }
+        light_group(ui, p, aurora_i18n::tr!("photo-dof-bokeh"), |ui| {
+            bokeh_rows(ui, p, &mut d.bokeh, look)
+        });
     });
+}
+
+/// What the lens makes of the small lights out of focus (`dof::Bokeh`, which
+/// names where its options come from).
+fn bokeh_rows(ui: &mut egui::Ui, p: &Palette, b: &mut crate::dof::Bokeh, look: Look) {
+    use crate::dof::Bokeh;
+    use aurora_i18n::tr;
+    lens_row(ui, p, tr!("photo-dof-highlights"), tr!("photo-dof-highlights-tip"), 0.0, |ui| {
+        ui.add(percent(egui::Slider::new(&mut b.highlights, Bokeh::HIGHLIGHTS)));
+    });
+    setting(ui, p, look, tr!("photo-dof-shape"), None, |ui| {
+        let sides: Vec<u32> = std::iter::once(0).chain(Bokeh::SIDES).collect();
+        let names: Vec<String> = sides[1..].iter().map(|n| aurora_i18n::integer(i64::from(*n))).collect();
+        let mut options = vec![(tr!("photo-dof-shape-round"), true)];
+        options.extend(names.iter().map(|n| (n.as_str(), true)));
+        let mut i = sides.iter().position(|n| *n == b.sides).unwrap_or(0);
+        ui.scope(|ui| {
+            if widgets::segmented(ui, p, &mut i, &options) {
+                b.sides = sides[i];
+            }
+        })
+        .response
+        .on_hover_text(tr!("photo-dof-shape-tip"));
+    });
+    lens_row(ui, p, tr!("photo-dof-rim"), tr!("photo-dof-rim-tip"), 0.0, |ui| {
+        ui.add(percent(egui::Slider::new(&mut b.rim, Bokeh::RIM)));
+    });
+}
+
+/// A slider out of a hundred on the lens's rows.
+fn percent(slider: egui::Slider<'_>) -> egui::Slider<'_> {
+    slider
+        .suffix(" %")
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
 }
 
 /// A level of the photo's (shadows, occlusion) on Preferences' stepped
@@ -2487,9 +2526,11 @@ pub(crate) fn tall_level_row(
 }
 
 /// A `level_row` of a switch, small enough to leave its hint most of the row.
-fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
+pub(crate) fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
     level_row_dyn(ui, p, label, Some(hint), LEVEL_SWITCH, &mut |ui| {
-        widgets::switch(ui, p, on);
+        let switch = widgets::switch(ui, p, on);
+        let (enabled, on) = (ui.is_enabled(), *on);
+        switch.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, label));
     });
 }
 
@@ -2535,6 +2576,15 @@ fn level_row_dyn(
     .inner
 }
 
+/// How wide `chip` draws these texts.
+pub(crate) fn chip_width(ui: &egui::Ui, label: &str, sub: Option<&str>) -> f32 {
+    let width = |text: &str, size: f32| {
+        let font = egui::FontId::proportional(size);
+        ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER).size().x
+    };
+    width(label, 12.0) + sub.map_or(0.0, |t| width(t, 10.0) + 4.0) + 16.0
+}
+
 /// A choice among several shown side by side: the accent when chosen.
 pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str>, on: bool, enabled: bool) -> egui::Response {
     let font = egui::FontId::proportional(12.0);
@@ -2543,12 +2593,13 @@ pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str
     let width = main.size().x + sub.as_ref().map_or(0.0, |g| g.size().x + 4.0) + 16.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), if enabled { Sense::click() } else { Sense::hover() });
     let fill = match (on, resp.hovered() && enabled) {
+        (true, _) if !enabled => p.violet.gamma_multiply(0.3),
         (true, _) => p.violet,
         (false, true) => p.raised,
         (false, false) => p.bar,
     };
     ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill);
-    let text = if on {
+    let text = if on && enabled {
         p.on_accent
     } else if enabled {
         p.muted
@@ -2558,11 +2609,19 @@ pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str
     let mut x = rect.left() + 8.0;
     let main_w = main.size().x;
     let at = crate::ui::widgets::row_text_origin(ui.painter(), &main, x, rect.center().y);
-    ui.painter().galley(at, main, if on { text } else { p.ink });
+    if enabled {
+        ui.painter().galley(at, main, if on { text } else { p.ink });
+    } else {
+        ui.painter().galley_with_override_text_color(at, main, text);
+    }
     x += main_w + 4.0;
     if let Some(g) = sub {
         let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, x, rect.center().y);
-        ui.painter().galley(at, g, text.gamma_multiply(0.8));
+        if enabled {
+            ui.painter().galley(at, g, text.gamma_multiply(0.8));
+        } else {
+            ui.painter().galley_with_override_text_color(at, g, text);
+        }
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, label));
     resp
@@ -2790,6 +2849,38 @@ mod tests {
         assert!(all.iter().any(|f| *f > 90.0), "closed down: {all:?}");
     }
 
+    /// The bokeh's rows: each changes its own value only, and the shape goes
+    /// from round to nine sides.
+    #[test]
+    fn the_bokeh_rows_change_the_photos_lens() {
+        use crate::dof::{Bokeh, PhotoDof};
+        let base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+        };
+        let start = PhotoDof::default();
+        let made = |label: &str| -> Vec<Bokeh> {
+            let all = clicks_along(label, &start, base);
+            for d in &all {
+                let rest = PhotoDof {
+                    bokeh: start.bokeh,
+                    ..d.clone()
+                };
+                assert_eq!(rest, start, "{label}: only the bokeh");
+            }
+            all.into_iter().map(|d| d.bokeh).collect()
+        };
+        let highlights = made(aurora_i18n::tr!("photo-dof-highlights"));
+        assert!(highlights.iter().any(|b| b.highlights > 80), "{highlights:?}");
+        assert!(highlights.iter().all(|b| (b.sides, b.rim) == (0, 0)));
+        let shapes = made(aurora_i18n::tr!("photo-dof-shape"));
+        for sides in Bokeh::SIDES {
+            assert!(shapes.iter().any(|b| b.sides == sides), "no {sides} sides: {shapes:?}");
+        }
+        let rims = made(aurora_i18n::tr!("photo-dof-rim"));
+        assert!(rims.iter().any(|b| b.rim < -60) && rims.iter().any(|b| b.rim > 60), "{rims:?}");
+    }
+
     /// Showing the lens changes none of its values, whatever they are (a
     /// slider rounds only what the user moves).
     #[test]
@@ -2802,6 +2893,11 @@ mod tests {
             focus: crate::dof::PhotoFocus::Manual,
             max_coc: Some(33.337),
             quality: Some(0.3333),
+            bokeh: crate::dof::Bokeh {
+                highlights: 37,
+                sides: 7,
+                rim: -21,
+            },
             ..Default::default()
         };
         for start in [odd, Default::default()] {
@@ -2887,7 +2983,9 @@ mod tests {
     fn a_refusal_wraps_in_the_warning_colour() {
         let catalog = crate::world::env_select::SettingsCatalog::default();
         let title = aurora_i18n::tr!("photo-folder-dialog");
-        let message = (aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned(), false);
+        // said twice: longer than a row in every language
+        let refusal = aurora_i18n::tr!("photo-dialog-already-open", dialog = title);
+        let message = (format!("{refusal} {refusal}"), false);
         let drawn = |refusal: bool| {
             let view = View {
                 message: Some(&message),
@@ -2936,6 +3034,11 @@ mod tests {
         let catalog = crate::world::env_select::SettingsCatalog::default();
         let message = ("the line".to_owned(), false);
         let photo = std::path::Path::new("photo.png");
+        let labels = [
+            aurora_i18n::tr!("photo-show-in-inventory"),
+            aurora_i18n::tr!("photo-profile-show"),
+            aurora_i18n::tr!("photo-open"),
+        ];
         let shown = |item_saved: bool, profile_posted: bool, notice: bool| {
             let view = View {
                 message: Some(&message),
@@ -2947,20 +3050,13 @@ mod tests {
             };
             let texts = actions_texts(&view);
             assert!(texts.iter().any(|text| text == "the line"));
-            [
-                aurora_i18n::tr!("photo-show-in-inventory"),
-                aurora_i18n::tr!("photo-profile-show"),
-                aurora_i18n::tr!("photo-open"),
-            ]
-            .map(|label| texts.iter().any(|text| text == label))
+            labels.map(|label| texts.iter().filter(|text| *text == label).count())
         };
-        for (item, profile, action) in [
-            (true, false, [true, false, false]),
-            (false, true, [false, true, false]),
-            (false, false, [false, false, true]),
-        ] {
-            assert_eq!(shown(item, profile, false), action, "a result");
-            assert_eq!(shown(item, profile, true), [false; 3], "a refusal");
+        for (item, profile, action) in [(true, false, 0), (false, true, 1), (false, false, 2)] {
+            // the action alone (the first two have one name in some languages)
+            let alone = labels.map(|label| usize::from(label == labels[action]));
+            assert_eq!(shown(item, profile, false), alone, "a result");
+            assert_eq!(shown(item, profile, true), [0; 3], "a refusal");
         }
     }
 
@@ -3331,10 +3427,18 @@ mod tests {
         rows.extend(["100", " %", tr!("photo-turn-to-camera"), tr!("photo-sound")].map(label));
         rows.extend([tr!("photo-section-dof"), tr!("photo-dof-enable")].map(label));
         rows.push(hint(tr!("photo-dof-enable-hint")));
-        rows.extend([tr!("photo-dof-aperture"), "f/", "2.8"].map(label));
-        rows.extend([tr!("ui-options-dof-max-blur"), "10.0", " px", tr!("ui-options-dof-quality"), "0.70"].map(label));
+        // (the decimal separator is that of the run's language)
+        let [aperture, blur, quality] = ["2.8", "10.0", "0.70"].map(aurora_i18n::number_text);
+        rows.extend([tr!("photo-dof-aperture"), "f/", &aperture].map(label));
+        rows.extend([tr!("ui-options-dof-max-blur"), &blur, " px"].map(label));
+        rows.extend([tr!("ui-options-dof-quality"), &quality].map(label));
         rows.extend([tr!("photo-dof-focus"), tr!("photo-dof-focus-click"), tr!("photo-dof-focus-pointer")].map(label));
-        rows.extend([tr!("photo-dof-focus-manual"), tr!("photo-looks")].map(label));
+        rows.push(label(tr!("photo-dof-focus-manual")));
+        rows.extend([tr!("photo-dof-bokeh"), tr!("photo-dof-highlights"), "0", " %"].map(label));
+        rows.extend([tr!("photo-dof-shape"), tr!("photo-dof-shape-round")].map(label));
+        rows.extend(["5", "6", "7", "8", "9"].map(label));
+        rows.extend([tr!("photo-dof-rim"), "0", " %"].map(label));
+        rows.push(label(tr!("photo-looks")));
         rows
     }
 
@@ -3543,6 +3647,8 @@ mod tests {
                 tr!("photo-profile-post"),
                 tr!("photo-save-inventory"),
                 tr!("photo-open-folder"),
+                // (a unit: the intensity of the look, the bokeh's sliders)
+                " %",
             ];
             for (i, texts) in tabs.iter().enumerate() {
                 assert!(texts.iter().any(|t| t == tr!("photo-open-folder")), "{texts:?}");
@@ -3594,6 +3700,11 @@ mod tests {
                         focus: crate::dof::PhotoFocus::Manual,
                         max_coc: Some(33.337),
                         quality: Some(0.3333),
+                        bokeh: crate::dof::Bokeh {
+                            highlights: 37,
+                            sides: 7,
+                            rim: -21,
+                        },
                     },
                     ..Default::default()
                 };

@@ -89,6 +89,10 @@ impl App {
             self.imports.demo_started = true;
             self.imports.load_preferences = self.settings.imports.clone();
             crate::imports::demo::start(&mut self.imports, &self.scene.jobs, ctx);
+            // `texture-short`, `mesh-short`: less than any upload costs
+            if self.imports.demo_mode.ends_with("-short") {
+                self.world.balance = Some(5);
+            }
             if self.imports.demo_mode.starts_with("folders") {
                 self.settings.imports.use_default_folders = false;
                 self.settings.imports.folder_layout = Some(self.imports.folders.layout);

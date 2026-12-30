@@ -284,7 +284,11 @@ fn raw_prim(
                 skin,
             }
         }
-        Some(sculpt) => Shape::Sculpt(Box::new(params), scene.textures.sculpt_map(&sculpt.texture)?),
+        Some(sculpt) => {
+            // (what came of a large one, until the rest does)
+            let map = scene.textures.sculpt_map(&sculpt.texture);
+            Shape::Sculpt(Box::new(params), map.or_else(|| scene.textures.sculpt_part(&sculpt.texture))?)
+        }
         None => Shape::Prim(Box::new(params)),
     };
     // a worn face shows its wearer's bakes; nobody's in the world, nor on an

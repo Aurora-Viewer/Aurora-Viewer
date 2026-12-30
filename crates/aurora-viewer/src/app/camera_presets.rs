@@ -26,6 +26,7 @@
 use super::App;
 use crate::camera::presets::{self, Anchor, AnchorKind, Include, Lens, Light, LightFrame};
 use crate::camera::{CameraPreset, CameraShot, FreeCamera};
+use crate::snapshot::placed_lights::{self, Stage};
 use crate::world::notifications::{Data, Kind};
 use glam::Vec3;
 use std::time::Instant;
@@ -92,13 +93,16 @@ impl App {
                 environment: environment.map(|d| aurora_llsd::to_notation(&d)),
                 time_of_day,
             });
-            // and the studio lights, when there are any: a preset saved
-            // without leaves those placed since alone
-            let placed = &self.snapshots.ui.placed.lights;
-            if !placed.is_empty()
-                && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
-            {
-                shot.placed = Some(placed.iter().map(|l| frame.keep(l)).collect());
+            // and the studio lights around, when there are any: a preset
+            // saved without leaves those placed since alone
+            if let Some((frame, stage)) = self.preset_light_frame(shot.anchor.as_ref()) {
+                let placed = &self.snapshots.ui.placed;
+                let around: Vec<_> = placed.picture(&stage).iter().filter_map(|l| frame.keep(&stage, l)).collect();
+                if !around.is_empty() {
+                    shot.placed = Some(around);
+                    shot.placed_only = Some(placed.only);
+                    shot.placed_beams = true;
+                }
             }
         }
         Ok(shot)
@@ -223,7 +227,7 @@ impl App {
         if let Some(light) = &shot.light {
             self.apply_preset_light(light);
         }
-        let placed = match &shot.anchor {
+        let mut placed = match &shot.anchor {
             Some(anchor) => self.apply_preset_anchor(&shot, anchor),
             None => Ok(()),
         };
@@ -236,11 +240,20 @@ impl App {
         // place or an object that is not there stay where they are
         if placed.is_ok()
             && let Some(lights) = shot.placed.as_ref().filter(|l| !l.is_empty())
-            && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
+            && let Some((frame, stage)) = self.preset_light_frame(shot.anchor.as_ref())
         {
-            let lights = lights.iter().map(|l| frame.give(l)).collect();
-            self.placed_reset();
-            self.snapshots.ui.placed.replace(lights);
+            let lights = lights.iter().filter_map(|l| frame.give(&stage, l, shot.placed_beams)).collect();
+            self.placed_let_go();
+            let ui = &mut self.snapshots.ui.placed;
+            let left_out = ui.give(&stage, lights);
+            ui.only = shot.placed_only.unwrap_or(ui.only);
+            if left_out > 0 {
+                placed = Err(aurora_i18n::tr!(
+                    "camera-preset-lights-left-out",
+                    count = left_out,
+                    most = placed_lights::MAX
+                ));
+            }
         }
         self.snapshots.preview_wanted = true;
         self.settings.save();
@@ -248,22 +261,19 @@ impl App {
     }
 
     /// What the studio lights of a preset held by `anchor` are placed in:
-    /// the avatar for one that leaves the camera where it is.
-    fn preset_light_frame(&self, anchor: Option<&Anchor>) -> Option<LightFrame> {
-        let origin = self.world.main_origin()?;
+    /// the avatar for one that leaves the camera where it is. And the stage
+    /// they come from or go to, the one on screen.
+    fn preset_light_frame(&self, anchor: Option<&Anchor>) -> Option<(LightFrame, Stage)> {
+        let stage = self.placed_on()?;
         let (position, rotation) = match anchor {
-            Some(Anchor::World { .. }) => return Some(LightFrame::World),
+            Some(Anchor::World { .. }) => return Some((LightFrame::World, stage)),
             Some(Anchor::Object { id, .. }) => {
                 let g = crate::camera::focus_object_geom(&self.world, id, Instant::now())?;
                 (g.position, g.rotation)
             }
             Some(Anchor::Avatar) | None => self.camera.avatar_frame(&self.world.agent),
         };
-        Some(LightFrame::Held {
-            origin,
-            position,
-            rotation,
-        })
+        Some((LightFrame::Held { position, rotation }, stage))
     }
 
     /// The light of a preset, as a choice of the environment window: the

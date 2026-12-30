@@ -44,8 +44,15 @@ pub(crate) enum Direction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     Action(usize),
+    /// Opens a sub-menu of its own content (Folder color's swatches) in place
+    /// of commands; arranged as an action is. The index of its command, which
+    /// the content is made for.
+    Panel(usize),
     Lock,
-    Group { direction: Direction, open: bool },
+    Group {
+        direction: Direction,
+        open: bool,
+    },
     IconBar,
     Separator,
 }
@@ -415,7 +422,7 @@ pub(crate) fn hide_empty_groups(resolved: &mut Resolved) {
             return false;
         }
         match entry.kind {
-            Kind::Action(_) | Kind::Lock => true,
+            Kind::Action(_) | Kind::Panel(_) | Kind::Lock => true,
             Kind::Separator => false,
             Kind::Group { .. } | Kind::IconBar => entry
                 .owned_zone()
@@ -746,7 +753,7 @@ impl Layout {
         let location = member.and_then(|id| {
             current.iter().find_map(|(z, list)| {
                 list.iter()
-                    .find(|e| e.id == id && matches!(e.kind, Kind::Action(_) | Kind::Lock))
+                    .find(|e| e.id == id && matches!(e.kind, Kind::Action(_) | Kind::Panel(_) | Kind::Lock))
                     .map(|_| z.clone())
             })
         });

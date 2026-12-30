@@ -74,10 +74,22 @@ fn buttons(st: &mut GroupProfileUi, world: &World) -> Vec<String> {
     frames(st, world, false).2
 }
 
-fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
+/// `texts` in a window of this size, for a test whose words are too long
+/// for the default one in some languages.
+fn texts_sized(st: &mut GroupProfileUi, world: &World, classic: bool, size: egui::Vec2) -> (Vec<String>, Vec<GroupAction>) {
     let ctx = egui::Context::default();
+    widgets::place_floater(&ctx, &win(st).win_id, Pos2::new(20.0, 20.0), size);
+    let (texts, actions, _) = frames_in(&ctx, st, world, classic);
+    (texts, actions)
+}
+
+fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
+    frames_in(&egui::Context::default(), st, world, classic)
+}
+
+fn frames_in(ctx: &egui::Context, st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
     ctx.enable_accesskit();
-    crate::theme::Theme::default().apply(&ctx, 1.0);
+    crate::theme::Theme::default().apply(ctx, 1.0);
     let p = crate::theme::Theme::default().palette();
     let images = HashMap::new();
     let pics = HashMap::new();
@@ -141,7 +153,7 @@ fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>
 /// A text of the window, or a card title (in capitals).
 fn has(texts: &[String], key: &'static str) -> bool {
     let want = aurora_i18n::text(key);
-    texts.iter().any(|t| *t == want || *t == want.to_uppercase())
+    texts.iter().any(|t| *t == want || *t == aurora_i18n::upper(want))
 }
 
 /// The window opened last.
@@ -161,7 +173,8 @@ const MEMBER: u64 = powers::NOTICES_RECEIVE | powers::SESSION_JOIN;
 fn a_member_gets_chat_leave_and_their_settings() {
     let mut world = world(true, MEMBER);
     let mut st = opened(&mut world);
-    let (texts, actions) = texts(&mut st, &world, false);
+    // wide enough for the header's buttons with their names
+    let (texts, actions) = texts_sized(&mut st, &world, false, egui::Vec2::new(1340.0, 1200.0));
     assert!(texts.iter().any(|t| t == "Aurora Builders"));
     for key in [
         "common-chat",
@@ -277,7 +290,7 @@ fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
         let want = aurora_i18n::text(key);
         texts
             .iter()
-            .position(|t| *t == want || *t == want.to_uppercase())
+            .position(|t| *t == want || *t == aurora_i18n::upper(want))
             .unwrap_or_else(|| panic!("{key} in {texts:?}"))
     };
     let order = [
@@ -463,16 +476,18 @@ fn the_classic_window_manages_members_and_administers_with_the_abilities() {
     // #3522: the classic window had no way to edit roles or settings; eject
     // and assign manage the members but are no administration abilities
     let manager = MEMBER | powers::MEMBER_EJECT | powers::ROLE_ASSIGN_MEMBER;
+    // tall enough for every section: one under the fold is not painted
+    let tall = egui::Vec2::new(430.0, 1200.0);
     for (abilities, manages, administers) in [(MEMBER, false, false), (manager, true, false), (u64::MAX, true, true)] {
         let mut world = world(true, abilities);
         // the sections folded: Administration with its abilities
         let mut st = opened(&mut world);
-        let (shown, _) = texts(&mut st, &world, true);
+        let (shown, _) = texts_sized(&mut st, &world, true, tall);
         assert_eq!(has(&shown, "ui-group-admin-tab"), administers, "{abilities:x}: {shown:?}");
         // the members opened: managed with the abilities
         let mut st = opened(&mut world);
         st.show_member(crate::demo::DEMO_LOUP);
-        let (shown, _) = texts(&mut st, &world, true);
+        let (shown, _) = texts_sized(&mut st, &world, true, tall);
         assert_eq!(has(&shown, "ui-group-admin-eject"), manages, "{abilities:x}: {shown:?}");
         // the Legacy panel's columns in the narrow window
         assert!(!manages || !has(&shown, "ui-group-profile-col-title"), "{shown:?}");
@@ -481,7 +496,7 @@ fn the_classic_window_manages_members_and_administers_with_the_abilities() {
         }
         let mut st = opened(&mut world);
         st.show_admin(false);
-        let (shown, _) = texts(&mut st, &world, true);
+        let (shown, _) = texts_sized(&mut st, &world, true, tall);
         {
             for key in [
                 "ui-group-admin-roles",
@@ -1387,6 +1402,7 @@ fn post_links_ability_follows_the_region() {
         export_supported: false,
         group_chat_post_links: enabled,
         game_control: false,
+        max_agent_attachments: None,
     };
     world.apply(features(true));
     assert!(view::View::of(&world, DEMO_GROUP1).post_links);

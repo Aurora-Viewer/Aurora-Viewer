@@ -40,13 +40,14 @@ pub(crate) const PICKER: Uuid = Uuid::from_u128(0x7e3c_51a0_4d92_4b6e_9f08_3a1d_
 
 /// The preferences a picker's menu may change, written back when it did
 /// (the protected folders, the upload folders, the menus' layout, the
-/// explorer's pins).
+/// explorer's pins, the folders' colors).
 #[derive(Default)]
 struct Changed {
     protected: bool,
     upload_folders: bool,
     context_menus: bool,
     pinned: bool,
+    folder_colors: bool,
 }
 
 struct Host {
@@ -153,6 +154,9 @@ pub(super) fn receive(
         }
         if changed.pinned {
             prefs.pinned.clone_from(&host.prefs.pinned);
+        }
+        if changed.folder_colors {
+            prefs.folder_colors.clone_from(&host.prefs.folder_colors);
         }
     }
     // The picker closed during a rename: it ends as when its row is no
@@ -331,6 +335,7 @@ struct Before {
     upload_folders: [Uuid; 5],
     context_menus: super::menu_layout::Preferences,
     pinned: Vec<Uuid>,
+    folder_colors: std::collections::BTreeMap<Uuid, [u8; 3]>,
 }
 
 impl Before {
@@ -340,6 +345,7 @@ impl Before {
             upload_folders: prefs.upload_folders,
             context_menus: prefs.context_menus.clone(),
             pinned: prefs.pinned.clone(),
+            folder_colors: prefs.folder_colors.clone(),
         }
     }
 
@@ -348,6 +354,7 @@ impl Before {
         changed.upload_folders |= self.upload_folders != prefs.upload_folders;
         changed.context_menus |= self.context_menus != prefs.context_menus;
         changed.pinned |= self.pinned != prefs.pinned;
+        changed.folder_colors |= self.folder_colors != prefs.folder_colors;
     }
 }
 
@@ -370,6 +377,15 @@ pub(crate) fn menu_rect(ctx: &egui::Context, key: &str) -> Option<egui::Rect> {
     let rect = host.window.state.menu_editor.rect(key);
     put(ctx, host);
     rect
+}
+
+/// Preset `n` of the picker's open folder color sub-menu.
+#[cfg(test)]
+pub(crate) fn swatch(ctx: &egui::Context, n: usize) -> Option<egui::Pos2> {
+    let host = take(ctx)?;
+    let pos = host.window.state.folder_color_menu.swatch(n);
+    put(ctx, host);
+    pos
 }
 
 /// The item whose Properties the hosted panel shows, wherever the host is.
