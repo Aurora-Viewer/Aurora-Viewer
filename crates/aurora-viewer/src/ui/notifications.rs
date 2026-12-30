@@ -462,7 +462,7 @@ pub(super) fn card(
     toast: bool,
     aurora: bool,
 ) -> Option<Response> {
-    card_with_minimize(ui, p, icons, world, images, emoji, wanted, n, toast, aurora, None)
+    card_with_minimize(ui, p, icons, world, images, emoji, wanted, n, toast, aurora, None, 300.0)
 }
 
 /// The same original Aurora card, with one minimize button in its own header.
@@ -476,8 +476,22 @@ pub(super) fn movable_script_card(
     wanted: &mut HashSet<Uuid>,
     n: &mut Notification,
     minimized: &mut bool,
+    body_limit: f32,
 ) -> Option<Response> {
-    card_with_minimize(ui, p, icons, world, images, emoji, wanted, n, false, true, Some(minimized))
+    card_with_minimize(
+        ui,
+        p,
+        icons,
+        world,
+        images,
+        emoji,
+        wanted,
+        n,
+        false,
+        true,
+        Some(minimized),
+        body_limit,
+    )
 }
 
 fn card_with_minimize(
@@ -492,6 +506,7 @@ fn card_with_minimize(
     toast: bool,
     aurora: bool,
     mut minimized: Option<&mut bool>,
+    body_limit: f32,
 ) -> Option<Response> {
     let mut out = None;
     // a new version: the updates' icon (the menu's "Check for updates")
@@ -666,37 +681,39 @@ fn card_with_minimize(
                     // Firestorm's rule for a script's dialog: the symbols
                     // its text fonts have stay text (#6686, `Emoji::has`)
                     emoji.script_dialog(|emoji| {
-                        crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                            ui.set_width(text_w);
-                            let scope = world.notifications.text_of(n);
-                            if shown.chars().any(|c| emoji.has(c)) {
-                                // Preserve the script's hard line breaks, including empty lines,
-                                // while the inline emoji and links wrap within each paragraph.
-                                ui.scope(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
-                                    for line in shown.split('\n') {
-                                        if line.is_empty() {
-                                            ui.add_space(row);
-                                        } else {
-                                            super::chat::text_with_links_emoji(
-                                                ui,
-                                                p,
-                                                world,
-                                                scope,
-                                                line,
-                                                &n.name_links,
-                                                12.0,
-                                                p.ink,
-                                                Some(&mut *emoji),
-                                            );
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .max_height(body_limit)
+                            .show(ui, |ui| {
+                                ui.set_width(text_w);
+                                let scope = world.notifications.text_of(n);
+                                if shown.chars().any(|c| emoji.has(c)) {
+                                    // Preserve the script's hard line breaks, including empty lines,
+                                    // while the inline emoji and links wrap within each paragraph.
+                                    ui.scope(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+                                        for line in shown.split('\n') {
+                                            if line.is_empty() {
+                                                ui.add_space(row);
+                                            } else {
+                                                super::chat::text_with_links_emoji(
+                                                    ui,
+                                                    p,
+                                                    world,
+                                                    scope,
+                                                    line,
+                                                    &n.name_links,
+                                                    12.0,
+                                                    p.ink,
+                                                    Some(&mut *emoji),
+                                                );
+                                            }
                                         }
-                                    }
-                                });
-                            } else {
-                                super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
-                            }
-                        });
+                                    });
+                                } else {
+                                    super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
+                                }
+                            });
                     });
                 } else {
                     ui.horizontal(|ui| {

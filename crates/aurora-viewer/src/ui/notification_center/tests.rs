@@ -799,6 +799,23 @@ fn script_dialog_width_grows_for_text_and_respects_the_screen() {
     });
 }
 #[test]
+fn script_dialog_body_makes_room_for_all_four_response_rows() {
+    let data = Data::Dialog {
+        sender: ([127, 0, 0, 1], 13000).into(),
+        object: Uuid::from_u128(99),
+        object_name: "Menu".into(),
+        own_object: false,
+        channel: -7,
+        buttons: vec!["Choice".into(); 12],
+    };
+    assert_eq!(script_dialog_body_limit(&data, 900.0), 300.0);
+    let limit = script_dialog_body_limit(&data, 260.0);
+    assert!(limit < 100.0);
+    assert!(48.0 + script_dialog_controls_height(&data) + limit <= 260.0);
+    assert_eq!(script_dialog_body_limit(&data, 140.0), 1.0);
+}
+
+#[test]
 fn new_script_dialog_stays_inside_toolbar_free_room_from_every_edge() {
     let room = Rect::from_min_max(egui::pos2(48.0, 68.0), egui::pos2(1388.0, 850.0));
     let size = egui::vec2(360.0, 220.0);

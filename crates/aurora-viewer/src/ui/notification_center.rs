@@ -681,12 +681,20 @@ fn script_dialog_initial_height(ctx: &egui::Context, n: &Notification, width: f3
             .y
         })
         .min(300.0);
-    let controls = match &n.data {
+    48.0 + body + script_dialog_controls_height(&n.data)
+}
+
+/// The message may scroll, leaving space for the title and response rows.
+fn script_dialog_controls_height(data: &Data) -> f32 {
+    match data {
         Data::Dialog { buttons, .. } => 30.0 * buttons.len().div_ceil(3) as f32 + 58.0,
         Data::TextBox { .. } => 112.0,
         _ => 0.0,
-    };
-    48.0 + body + controls
+    }
+}
+
+fn script_dialog_body_limit(data: &Data, height: f32) -> f32 {
+    (height - 48.0 - script_dialog_controls_height(data)).clamp(1.0, 300.0)
 }
 
 /// Ordinary script menus and text boxes get their own local, movable floater.
@@ -753,7 +761,9 @@ fn show_script_dialogs(
         let fresh = nui.center.script_floater_ids.insert(n.id);
         let pending = ctx.data_mut(|d| d.get_temp::<bool>(id.with("initial_place"))).unwrap_or(false);
         let place = fresh || (pending && !ctx.input(|i| i.pointer.primary_down()));
-        let estimated = egui::vec2(local_width, script_dialog_initial_height(ctx, n, local_width));
+        let full_height = script_dialog_initial_height(ctx, n, local_width);
+        let body_limit = script_dialog_body_limit(&n.data, room.height());
+        let estimated = egui::vec2(local_width, full_height.min(room.height()));
         let size = if pending && !fresh {
             ctx.memory(|m| m.area_rect(id))
                 .filter(|r| r.width() > 0.0 && r.height() > 0.0)
@@ -786,29 +796,46 @@ fn show_script_dialogs(
                 if cards::close_script_prompt(ui.ctx(), n, true) {
                     return Some(Response::Dismiss);
                 }
-                let inner = ui.scope(|ui| {
-                    cards::movable_script_card(
-                        ui,
-                        p,
-                        icons,
-                        world,
-                        env.images,
-                        env.emoji,
-                        &mut nui.wanted_images,
-                        n,
-                        &mut minimized,
-                    )
-                });
-                cards::script_prompt_drawn(ui, n, inner.response.rect);
-                if !n.read {
-                    let r = inner.response.rect;
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),
-                        0.0,
-                        p.violet,
-                    );
+                // On an extremely short work area the controls themselves
+                // may not fit. Give the whole card a bounded scroll area as
+                // a fallback, rather than clipping inaccessible buttons.
+                let scroll_card = !minimized
+                    && (full_height > room.height() || ctx.memory(|m| m.area_rect(id)).is_some_and(|r| r.height() > room.height()));
+                let mut draw = |ui: &mut egui::Ui| {
+                    let inner = ui.scope(|ui| {
+                        cards::movable_script_card(
+                            ui,
+                            p,
+                            icons,
+                            world,
+                            env.images,
+                            env.emoji,
+                            &mut nui.wanted_images,
+                            n,
+                            &mut minimized,
+                            body_limit,
+                        )
+                    });
+                    cards::script_prompt_drawn(ui, n, inner.response.rect);
+                    if !n.read {
+                        let r = inner.response.rect;
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),
+                            0.0,
+                            p.violet,
+                        );
+                    }
+                    inner.inner
+                };
+                if scroll_card {
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt(id.with("short_room"))
+                        .max_height((room.height() - PANEL_FRAME).max(1.0))
+                        .show(ui, draw)
+                        .inner
+                } else {
+                    draw(ui)
                 }
-                inner.inner
             });
             overlay.inner
         });
