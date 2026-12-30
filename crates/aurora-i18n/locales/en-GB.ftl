@@ -476,6 +476,8 @@ photo-placed-color = Colour
 
 photo-placed-color-tip = Choose any colour
 
+photo-placed-shade-color-tip = Below 0%, a light takes away every colour alike.
+
 photo-placed-cloud-mix = Colour mix
 
 photo-placed-cloud-mix-tip = How far the points’ colours may be from the light’s own. At 0% they are all of that colour, at 100% of every colour.

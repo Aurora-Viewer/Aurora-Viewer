@@ -21,7 +21,7 @@ use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
 use crate::snapshot::gobos;
 use crate::snapshot::kept_lights::KeptFile;
 use crate::snapshot::placed_lights::cloud::{Cloud, Glow};
-use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
+use crate::snapshot::placed_lights::{BRIGHTNESS, FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
 use crate::ui::viewfinder::placed_lights::{HANDLES, Lens, OnTrack, PlacedView, ShownTexture, Textures, TrackAsk, window};
@@ -619,7 +619,8 @@ impl App {
     /// settings from there at 780, `folded` with
     /// every row closed, `picker` the choice of the first one's texture too,
     /// `only` with "Only studio lights" on; `kept` keeps them on, `follow` does
-    /// too and has them stay with our avatar. With
+    /// too and has them stay with our avatar; `shade` has them take light away
+    /// instead of giving it, as much as they can. With
     /// `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or `save-object`), the presets
     /// saved at 610 keep them, they are taken away at 650 and the preset
     /// applied at 660 brings them back: the log gives where they are at 605 and
@@ -693,6 +694,7 @@ impl App {
         let (picker, folded, only) = (said("picker"), said("folded"), said("only"));
         let follow = said("follow");
         let keep = follow || said("kept");
+        let shade = said("shade");
         let panel = picker || folded || only || said("settings") || said("panel");
         let front = PlacedLight {
             brightness: 0.8,
@@ -834,7 +836,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept, :follow or :shade"
                 );
                 return;
             }
@@ -880,6 +882,11 @@ impl App {
             let slot = light.slot;
             if follow {
                 placed.stay(&view.stage, slot, Stays::Avatar);
+            }
+        }
+        if shade {
+            for light in &mut placed.lights {
+                light.brightness = *BRIGHTNESS.start();
             }
         }
         placed.only = only;
