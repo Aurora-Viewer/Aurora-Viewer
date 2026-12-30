@@ -11,6 +11,12 @@
 //   newview/llviewercontrol.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Arrehn Oberlander (FS:AO, quit or sit when away,
+//     invisible status), Ansariel Hiller (FS:Ansariel, sit on away fix,
+//     global online status, one auto reply per conversation), PanteraPolnocy
+//     (FS:PP, teleport and friendship requests refused, away autoresponse,
+//     friends' offers kept, ad-hoc chats ignored) and Tonya Souther (FS:TS,
+//     separate autoresponses)
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
@@ -851,12 +857,14 @@ mod tests {
             message: "Join us".into(),
             offline: false,
             from_group: true,
-            binary_bucket: Vec::new(),
+            // invite_bucket_t: no fee, no role
+            binary_bucket: vec![0; 20],
             timestamp: 0,
         };
         let shown = |world: &World| world.notifications.list.len();
         world.on_im(invite(group));
         assert_eq!(shown(&world), 0, "already a member");
+        assert!(world.attention.is_empty(), "nothing shown, nothing flashed");
         world.on_im(invite(Uuid::from_u128(8)));
         assert_eq!(shown(&world), 1, "another group");
         world.groups.show_joined_invitations = true;

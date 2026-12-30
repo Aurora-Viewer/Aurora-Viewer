@@ -74,6 +74,78 @@ fn auto_reply_messages_open_the_away_and_replies_tab() {
     );
 }
 
+/// The cog of the studio lights' page opens the tab of the nearby lights on
+/// their own row, wherever that row is.
+#[test]
+fn the_light_settings_open_on_the_nearby_lights() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("local_light_count".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    let Some((page, tab, _)) = st.go_to else {
+        panic!("no such row");
+    };
+    st.open_lights();
+    assert_eq!((st.page, st.tab), (page, tab));
+    assert_eq!(st.reveal, Some((page, tab, aurora_i18n::tr!("ui-options-max-nearby-lights"))));
+}
+
+/// The button of the notice that ray tracing is paused finds its row, also
+/// when the upscaler changed between DLSS and FSR since the notice came: a
+/// name no row has kept Preferences on that page.
+#[test]
+fn the_room_setting_is_found_after_the_upscaler_changed() {
+    use crate::room_setting::RoomSetting as Room;
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    for (setting, antialiasing, dlss) in [
+        (Room::DlssMode, 7, true),
+        (Room::DlssMode, 7, false),
+        (Room::FsrMode, 7, true),
+        (Room::FsrMode, 7, false),
+        // another anti-aliasing: its row is greyed, under FSR's name
+        (Room::DlssMode, 1, true),
+        (Room::RenderScale, 7, true),
+        (Room::TextureMemory, 1, false),
+    ] {
+        let ctx = egui::Context::default();
+        theme.apply(&ctx, 1.0);
+        let icons = Icons::load(&ctx, None);
+        let mut settings = Settings {
+            antialiasing,
+            dlss,
+            ..Settings::default()
+        };
+        let mut st = OptionsUi {
+            dlss: aurora_render::DlssSupport::Ready,
+            ..Default::default()
+        };
+        st.open_room_setting(setting, &settings);
+        let (page, tab, _) = st.reveal.expect("asked");
+        assert_eq!((st.page, st.tab), (page, tab));
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+                show(ui.ctx(), &p, &icons, &mut settings, &mut st, &mut true);
+            }));
+        }
+        assert_eq!(
+            st.reveal, None,
+            "{setting:?}, anti-aliasing {antialiasing}, DLSS {dlss}: no such row"
+        );
+        assert!(st.flash.is_some(), "{setting:?}: lit");
+    }
+}
+
 #[test]
 fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
     let ctx = egui::Context::default();
@@ -99,7 +171,7 @@ fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
     assert!(matches!(st.go_to, Some((Page::Avatars, 0, Some(_)))));
-    assert!(st.open_parent.is_some());
+    assert!(!st.open_parent.is_empty());
 }
 
 #[test]
@@ -248,6 +320,7 @@ const BEFORE: &[&str] = &[
     "reflection_probes",
     "probe_count",
     "probe_range",
+    "probe_refresh",
     "colored_sky_ambient",
     "antialiasing",
     "specular_aa",
@@ -357,6 +430,7 @@ const BEFORE: &[&str] = &[
     "show_recent_emojis",
     "compact_automated_chat",
     "compact_im_system_lines",
+    "compact_keyword_alerts",
     "chat_keep_focus",
     "chat_enter_toggles",
     "chat_enter_last_field",
@@ -421,6 +495,13 @@ const BEFORE: &[&str] = &[
     "keywords",
     "friend_request_prompt",
     "region_message_prompt",
+    "gift_moment",
+    "gift_moment_colours",
+    "teleport_moment",
+    "request_moment",
+    "moments_from",
+    "moment_light",
+    "moment_sent",
     // Controls
     "mouse_sensitivity",
     "invert_mouse",
@@ -442,6 +523,7 @@ const BEFORE: &[&str] = &[
     "colors",
     "bandwidth_kbps",
     "download_connections",
+    "downloads_at_once",
     "no_neighbour_regions",
     "cache_size_mb",
     "cache_location",
@@ -616,6 +698,7 @@ fn camera_and_vr_page_resets_are_independent() {
 fn a_page_reset_leaves_the_other_pages_alone() {
     let mut s = Settings {
         draw_distance: 300.0,
+        pbr_enabled: false,
         shadow_quality: 0,
         shadows: false,
         ui_scale: 1.4,
@@ -642,6 +725,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
+    assert!(s.pbr_enabled);
     assert_eq!((s.shadow_quality, s.shadows), (d.shadow_quality, d.shadows));
     assert_eq!(s.ui_scale, 1.4);
     assert_eq!(s.lookat.style, crate::world::lookat::Style::Legacy);
@@ -876,23 +960,82 @@ fn searched_on_graphics(query: &str) -> Vec<String> {
     texts.into_iter().map(|t| t.source).collect()
 }
 
+#[test]
+fn pbr_finds_the_material_switch_on_the_graphics_page() {
+    let label = aurora_i18n::tr!("ui-options-pbr-rendering");
+    assert!(searched_on_graphics("pbr").iter().any(|text| text.ends_with(label)));
+}
+
+/// Quick Find was called Command Search in the betas of 0.9.16: its settings
+/// and its shortcut are found by both names, and only the new one is written.
+#[test]
+fn quick_find_is_still_found_by_its_former_name() {
+    use aurora_i18n::tr;
+    // the texts a search draws on a page
+    let searched_on = |page: Page, query: &str| -> Vec<String> {
+        let p = crate::theme::Theme::default().palette();
+        let (mut s, d) = (Settings::default(), Settings::default());
+        let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+        let texts = Frames::new().run(Vec::new(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, query);
+            run_page(&mut cx, page, None);
+        });
+        texts.into_iter().map(|t| t.source).collect()
+    };
+    let (name, former) = (tr!("command-search-title"), tr!("command-search-former-name"));
+    let opacity = tr!("ui-options-opacity-command-search-override");
+    let slider = format!("{opacity} › {name}");
+    for query in [cx::fold(former), cx::fold(name)] {
+        for (page, rows) in [
+            (Page::Shortcuts, [tr!("command-search-enable"), name]),
+            (Page::Appearance, [opacity, slider.as_str()]),
+        ] {
+            let texts = searched_on(page, &query);
+            for row in rows {
+                assert!(texts.iter().any(|t| t == row), "{query} finds {row}: {texts:?}");
+            }
+            assert!(!texts.iter().any(|t| t.contains(former)), "{query}: {texts:?}");
+            assert!(counts(&mut Settings::default(), &query).hits(page) >= rows.len());
+        }
+    }
+}
+
 /// Power saving where no power state is reported (Windows and Linux without
 /// a launch variable): its rows are not on their page, so a search does not
 /// find them either, nor count them.
+///
+/// The switch and its rate are each searched by their own label. English
+/// gives them the same one, French does not ("Limiter…", "Limite…"): the
+/// hits expected are the rows that label finds, by the search's own rule
+/// (`Cx::matches`, on the name and the help), so that the test holds in the
+/// language of the PC that runs it. The rate, behind its switch, is drawn
+/// after the switch's name in a search ("switch › rate", `Cx::draw_row`).
 #[test]
 fn power_saving_is_out_of_the_search_where_no_power_state_is_reported() {
-    let label = aurora_i18n::tr!("ui-options-low-power-limit");
-    let query = cx::fold(label);
-    let search = |reported: bool| {
-        crate::power_state::REPORTED.set(Some(reported));
-        let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
-        let shown = searched_on_graphics(&query).iter().any(|t| t == label);
-        crate::power_state::REPORTED.set(None);
-        (hits, shown)
-    };
-    // (the switch and its rate)
-    assert_eq!(search(true), (2, true), "where the system reports a power state");
-    assert_eq!(search(false), (0, false), "where it reports none");
+    use aurora_i18n::tr;
+    // (name, help) of the switch and of its rate
+    let rows = [
+        (tr!("ui-options-low-power-limit"), tr!("ui-options-low-power-limit-tip")),
+        (tr!("ui-options-low-power-limit-value"), ""),
+    ];
+    for (label, _) in rows {
+        let query = cx::fold(label);
+        let words = cx::words(&query);
+        let found = rows
+            .iter()
+            .filter(|(name, help)| cx::found(&format!("{name} {help}"), &words))
+            .count();
+        let crumbed = format!(" › {label}");
+        let search = |reported: bool| {
+            crate::power_state::REPORTED.set(Some(reported));
+            let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
+            let shown = searched_on_graphics(&query).iter().any(|t| t == label || t.ends_with(&crumbed));
+            crate::power_state::REPORTED.set(None);
+            (hits, shown)
+        };
+        assert_eq!(search(true), (found, true), "{label}: where the system reports a power state");
+        assert_eq!(search(false), (0, false), "{label}: where it reports none");
+    }
 }
 
 /// ... while a reset still puts them back and they stay declared: the
@@ -1450,9 +1593,9 @@ fn parcel_visibility_lists_show_full_names_and_regions_with_separate_remove_cont
             }
             let heading_label = aurora_i18n::tr!("parcel-visibility-always-visible");
             let heading = if mode == Mode::Show {
-                let filtering = text(&shapes, &aurora_i18n::tr!("parcel-visibility-filter").to_uppercase()).pos;
-                let scope = text(&shapes, &aurora_i18n::tr!("parcel-visibility-parcels").to_uppercase()).pos;
-                let exceptions = text(&shapes, &heading_label.to_uppercase()).pos;
+                let filtering = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-filter"))).pos;
+                let scope = text(&shapes, &aurora_i18n::upper(aurora_i18n::tr!("parcel-visibility-parcels"))).pos;
+                let exceptions = text(&shapes, &aurora_i18n::upper(heading_label)).pos;
                 assert!(filtering.y < scope.y && scope.y < exceptions.y, "three separate sections in order");
                 exceptions + egui::vec2(14.0, 0.0)
             } else {
@@ -1714,6 +1857,9 @@ fn the_dot_of_a_modified_row_puts_it_back() {
 #[test]
 fn the_cog_shows_the_rows_behind_it() {
     let mut frames = Frames::new();
+    // The test paints the entire Quality tab without the preferences
+    // window's scroll area. Keep the physics detail row in the viewport.
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     let detail = aurora_i18n::tr!("ui-options-avatar-physics-detail");
     let mut texts = Vec::new();
@@ -2175,6 +2321,7 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-accent-color"),
         tr!("ui-options-surface-color"),
         tr!("ui-options-text-color"),
+        tr!("ui-options-teal-color"),
         tr!("ui-options-color-vision"),
         tr!("ui-options-chat-bubble-duration"),
         tr!("ui-options-toast-duration"),
@@ -2217,6 +2364,23 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
     assert!(found.hits(Page::Appearance) >= 1);
 }
 
+/// A highlight too dark for the windows is drawn lighter: the page says so,
+/// and says nothing of one that reads as chosen.
+#[test]
+fn the_page_says_when_the_highlight_colour_was_moved() {
+    let note = aurora_i18n::tr!("ui-options-interface-colors-teal-adjusted");
+    for (teal, moved) in [(None, false), (Some([244, 114, 182, 255]), false), (Some([30, 58, 138, 255]), true)] {
+        let mut frames = Frames::new();
+        let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+        s.interface_colors.teal = teal;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Appearance, 2, Vec::new());
+        }
+        assert_eq!(texts.iter().any(|t| t.source == note), moved, "{teal:?}");
+    }
+}
+
 /// A row shown on Accessibility edits its page's setting: its modified dot
 /// puts that setting back, and the page's reset leaves it to its page.
 #[test]
@@ -2257,6 +2421,90 @@ fn a_borrowed_row_edits_the_setting_of_its_page() {
     assert!(!s.reduce_motion);
     assert!(!s.disable_glass);
     assert_eq!(s.font_scale, 1.2, "the text size is reset with Appearance");
+}
+
+/// Preferences › Build gathers the Build window's construction settings and
+/// the script editor's in its tabs. The working toggles stay in the Build
+/// window, and the script rows of Chat and Confirmations keep their page.
+#[test]
+fn the_build_page_gathers_the_construction_and_script_settings() {
+    let paths = collected();
+    let on = |page: Page, path: &str| paths.iter().any(|(p, s)| *p == page && s == path);
+    assert_eq!(Page::Build.tabs().len(), 3);
+    for path in [
+        "build.limit_select_distance",
+        "build.max_select_distance",
+        "build.limit_drag_distance",
+        "build.max_drag_distance",
+        "build.select_owned_only",
+        "build.gizmo_scale",
+        "build.grid_resolution",
+        "build.shift_click",
+        "build.keep_tool",
+        "script_editor.font_size",
+        "script_editor.preprocessor",
+        "script_editor.include_directory",
+        "script_editor.external_editor",
+        "script_editor.websocket_port",
+    ] {
+        assert!(on(Page::Build, path), "`{path}` on Build");
+    }
+    // working toggles, and the probes the Second Life viewer and Firestorm
+    // turn off at each start
+    for path in ["build.select_probes", "build.edit_linked", "build.snap"] {
+        assert!(!paths.iter().any(|(_, s)| s == path), "`{path}` stays in the Build window");
+    }
+    for path in ["script_errors_in_chat", "script_dialog_limit"] {
+        assert!(on(Page::Chat, path), "`{path}` keeps its page");
+    }
+    assert!(on(Page::Confirmations, "script_count_alert"));
+
+    // the page's reset puts its three tabs back, not the borrowed rows
+    let d = Settings::default();
+    let mut s = Settings::default();
+    s.build.limit_select_distance = !d.build.limit_select_distance;
+    s.build.max_drag_distance = 5.0;
+    s.script_editor.websocket_sync = !d.script_editor.websocket_sync;
+    s.script_errors_in_chat = !d.script_errors_in_chat;
+    reset_page_settings(Page::Build, &mut s);
+    assert_eq!(s.build.limit_select_distance, d.build.limit_select_distance);
+    assert_eq!(s.build.max_drag_distance, d.build.max_drag_distance);
+    assert_eq!(s.script_editor.websocket_sync, d.script_editor.websocket_sync);
+    assert_ne!(s.script_errors_in_chat, d.script_errors_in_chat, "reset with Chat");
+}
+
+/// The Scripts tab of Preferences › Build shows the editor's settings and
+/// the script rows of Chat and Confirmations, not their other rows.
+#[test]
+fn the_build_scripts_tab_shows_the_script_rows_of_other_pages() {
+    use aurora_i18n::tr;
+    let mut frames = Frames::new();
+    frames.screen_size.y = 1400.0;
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(
+            &mut frames,
+            &mut s,
+            &mut st,
+            &mut r,
+            Page::Build,
+            pages::build::SCRIPTS_TAB,
+            Vec::new(),
+        );
+    }
+    let shows = |key: &str| texts.iter().any(|t| t.source == key);
+    for key in [
+        tr!("script-preferences-font-size"),
+        tr!("script-preferences-preprocessor"),
+        tr!("script-preferences-websocket"),
+        tr!("ui-options-script-errors-in-chat"),
+        tr!("ui-options-script-dialog-limit"),
+        tr!("ui-options-script-count-alert"),
+    ] {
+        assert!(shows(key), "{key} on Build › Scripts");
+    }
+    assert!(!shows(tr!("ui-options-gifs-show")), "the other Chat rows stay on Chat");
 }
 
 /// Confirmations lists every "don't ask / don't show again" answer, as the
@@ -2348,6 +2596,32 @@ fn the_weather_lives_in_its_own_window_only() {
     let paths = collected();
     let rows: Vec<_> = paths.iter().filter(|(_, p)| p.starts_with("weather.")).collect();
     assert!(rows.is_empty(), "weather rows in Preferences: {rows:?}");
+}
+
+#[test]
+fn a_search_for_the_disk_cache_lists_its_size_and_usage() {
+    // the group's title is not searched: the size and usage rows carry it
+    // as a keyword, so a search for the cache lists them (#6533); in the
+    // interface's language (the tests may run in French)
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let query = cx::fold(aurora_i18n::tr!("ui-options-disk-cache"));
+    let shapes = Frames::new().shapes(Vec::new(), |ui| {
+        ui.set_width(700.0);
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, &query);
+        run_page(&mut cx, Page::Network, Some(0));
+    });
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for label in [aurora_i18n::tr!("ui-options-maximum-size"), aurora_i18n::tr!("ui-options-usage")] {
+        assert!(texts.iter().any(|t| t == label), "{label} listed by the search: {texts:?}");
+    }
 }
 
 #[test]
@@ -2754,6 +3028,43 @@ fn every_preference_link_is_valid_and_leads_to_one_row() {
     }
 }
 
+/// The link table is built once per language and shared by the threads:
+/// the one the viewer builds ahead at start (`prepare_setting_links`) is
+/// the one the first frame of Preferences reads.
+#[test]
+fn the_link_table_is_built_once_and_shared_by_the_threads() {
+    let key = LabelsKey::now();
+    let (here, _) = build_setting_labels(key);
+    let (there, _) = std::thread::spawn(move || build_setting_labels(key))
+        .join()
+        .expect("the thread ends");
+    assert!(!here.is_empty(), "an empty table");
+    // (a test choosing another language meanwhile keeps nothing: built twice)
+    if LabelsKey::now() == key {
+        assert!(std::sync::Arc::ptr_eq(&here, &there), "built twice");
+    }
+    // another money's labels, or the user's own catalogue of the language,
+    // are not this table's: not kept when built for a key not in use
+    let money = LabelsKey { currency: "OS$", ..key };
+    let (other, kept) = build_setting_labels(money);
+    assert!(
+        !kept && !std::sync::Arc::ptr_eq(&here, &other),
+        "the money's symbol is not in the key"
+    );
+    assert_ne!(
+        key,
+        LabelsKey {
+            user_catalog: !key.user_catalog,
+            ..key
+        }
+    );
+    // a frame never builds: it reads the last table kept meanwhile (the
+    // thread it starts sees that money is not in use and builds nothing)
+    if let Some((_, exact)) = frame_setting_labels(money) {
+        assert!(!exact, "a table kept for a money not in use");
+    }
+}
+
 /// Every Preferences row that shows its label can copy a link to itself,
 /// so a row added later is shareable without a follow-up (#5146). A row
 /// failing here needs `cx.link_as("<page>.<row>")` before its `row`/
@@ -2989,10 +3300,10 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     });
     assert!(st.go_to.is_some());
     // the folded section the link would unfold is dropped with it
-    st.open_parent = Some(egui::Id::unique("folded section of the link"));
+    st.open_parent = vec![egui::Id::unique("folded section of the link")];
     st.open_videos();
     assert!(st.go_to.is_none() && st.pending_setting.is_none());
-    assert!(st.open_parent.is_none());
+    assert!(st.open_parent.is_empty());
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
     assert_eq!((st.page, st.tab), (Page::Chat, 0));
     // the same for a page opened plainly (the sound panel's cog), and the
@@ -3014,6 +3325,20 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
 /// A link to a row behind a folded cog unfolds it and lights that very row.
 #[test]
 fn a_folded_row_link_unfolds_and_lights_that_row() {
+    folded_row_link_lights("name_tag_show_seconds", Page::Avatars, 1);
+}
+
+/// A row behind two folded cogs (a cog's row inside another cog) opens
+/// both: with its own cog only, it stayed hidden behind the outer one.
+#[test]
+fn a_row_behind_two_folded_cogs_opens_both() {
+    folded_row_link_lights("script_editor.include_directory", Page::Build, 2);
+    folded_row_link_lights("camera.mouselook_iff_range", Page::Camera, 2);
+}
+
+/// Opens the link to `path` with every cog closed, and checks it opens its
+/// `cogs` cogs, shows `page` and lights that very row.
+fn folded_row_link_lights(path: &str, page: Page, cogs: usize) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut settings = Settings::default();
@@ -3021,21 +3346,22 @@ fn a_folded_row_link_unfolds_and_lights_that_row() {
     let mut close = false;
     let mut st = OptionsUi::default();
     let mut result = OptionsResult::default();
-    st.open_setting("name_tag_show_seconds".to_owned());
+    st.open_setting(path.to_owned());
     run_ui(&ctx, egui::RawInput::default(), |ui| {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
-    let parent = st.open_parent.expect("the row sits behind a cog");
+    let parents = st.open_parent.clone();
+    assert_eq!(parents.len(), cogs, "`{path}`: the cogs around its row");
     let row = st.link_row.clone().expect("the link found its row");
     for _ in 0..2 {
         run_ui(&ctx, egui::RawInput::default(), |ui| {
             body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
         });
     }
-    assert!(st.open_subs.contains(&parent));
+    assert!(parents.iter().all(|cog| st.open_subs.contains(cog)), "`{path}`: every cog open");
     assert!(!result.setting_unavailable);
-    assert_eq!(st.page, Page::Avatars);
-    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
+    assert_eq!(st.page, page);
+    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()), "`{path}`: its row lit");
 }
 
 /// Closing Preferences drops a link found but not opened yet: the next
@@ -3431,14 +3757,16 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
 #[test]
 fn the_chat_page_leads_to_the_conversations_style() {
     let mut s = Settings::default();
-    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // A row not translated yet is in English: its word is the English one.
+    let hint = aurora_i18n::tr!("ui-options-chat-people-look-hint");
+    let query = if hint == aurora_i18n::text_in("en", "ui-options-chat-people-look-hint") {
+        aurora_i18n::text_in("en", "ui-options-aurora-compact")
+    } else {
+        aurora_i18n::tr!("ui-options-aurora-compact")
+    };
     // The new row itself answers the search (the page already had other
     // rows naming "compact", so the page's hit count alone proves nothing).
-    let row = format!(
-        "{} {}",
-        aurora_i18n::tr!("ui-options-chat-people-look"),
-        aurora_i18n::tr!("ui-options-chat-people-look-hint")
-    );
+    let row = format!("{} {hint}", aurora_i18n::tr!("ui-options-chat-people-look"));
     assert!(cx::found(&row, &cx::words(query)), "{row}");
     // How many of the page's other rows share the word depends on the
     // language ("compacts" does not start with "compacte" in French): the
@@ -3478,4 +3806,324 @@ fn the_chat_page_leads_to_the_conversations_style() {
     );
     assert_eq!(s.chat_style, style);
     assert!(!r.changed);
+}
+
+/// #6169: "Raise anyway" before Deluxe (RT)'s first warning answers for the
+/// close risk it was given for; a GPU recovery while Deluxe (RT)'s warning
+/// is open renews the risk, and confirming it asks again.
+#[test]
+fn a_recovery_while_deluxe_waits_asks_before_raising_again() {
+    let t = std::time::Instant::now();
+    let later = t + std::time::Duration::from_secs(240);
+    // no risk: Deluxe applies at once
+    assert!(!resets_ask_before_deluxe(None, None));
+    assert!(!resets_ask_before_deluxe(None, Some(t)));
+    // the second loss came while Deluxe (RT)'s warning was open
+    assert!(resets_ask_before_deluxe(Some(t), None));
+    // answered for that risk: one question only
+    assert!(!resets_ask_before_deluxe(Some(t), Some(t)));
+    // another recovery since the answer: asked again
+    assert!(resets_ask_before_deluxe(Some(later), Some(t)));
+}
+
+/// #3239, #5166: Preferences are saved once each time they close, closed by
+/// their cross (within the frame) or by the toolbar button, the menu entry
+/// and Ctrl+P (`toggle_floater`, between two frames), and never while they
+/// stay open or closed.
+#[test]
+fn preferences_save_once_whatever_closes_them() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    let frame = |panel: bool, watch: &mut SaveOnClose| usize::from(watch.closed(&ctx, panel, false));
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "never opened: nothing to save");
+    // the toolbar button, the menu entry or Ctrl+P
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel);
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "open: no save every frame");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel, "closed between two frames");
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 1, "the toggle's closing saves once");
+    // opened again, then closed by the cross or Close within a frame
+    panel = true;
+    saves += frame(panel, &mut watch);
+    panel = false;
+    watch.note_close();
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 2, "the cross's closing saves once too");
+}
+
+/// #3239, #5166: a close followed by an opening before the next frame (the
+/// toolbar button or Ctrl+P pressed twice between two frames, the cross then
+/// a link) still saves once: the close is recorded where it happens, not
+/// read from the window's state, which is open at both frames.
+#[test]
+fn a_close_and_an_opening_between_two_frames_save_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!watch.closed(&ctx, panel, false));
+    // another window's toggles are not Preferences' closes
+    let mut other = false;
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    assert!(!watch.closed(&ctx, panel, false), "another window closed");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel, "open again before the frame");
+    assert!(watch.closed(&ctx, panel, false), "the toggle's closing saves");
+    assert!(!watch.closed(&ctx, panel, false), "once");
+    // the cross, then an opening before the app's look at the state
+    watch.note_close();
+    assert!(watch.closed(&ctx, panel, false), "the cross's closing saves");
+    assert!(!watch.closed(&ctx, panel, false), "once");
+    // two closes between two frames: one save holds every change
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel);
+    assert!(watch.closed(&ctx, panel, false));
+    assert!(!watch.closed(&ctx, panel, false));
+    // a close recorded nowhere (RLVa, a logout): found by the state
+    panel = true;
+    assert!(!watch.closed(&ctx, panel, false));
+    panel = false;
+    assert!(watch.closed(&ctx, panel, false), "found closed after being open");
+    assert!(!watch.closed(&ctx, panel, false));
+}
+
+/// #3239, #5166: a close while Preferences are not drawn (the Loading screen,
+/// the interface hidden: `draw_options` is skipped, Ctrl+P still toggles)
+/// is seen by the app's per-frame check, once, even when they open again
+/// before they are drawn.
+#[test]
+fn a_close_while_preferences_are_not_drawn_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    // drawn and open
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    // not drawn from now on: Ctrl+P closes, the frames go on
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    for _ in 0..3 {
+        saves += usize::from(watch.closed(&ctx, panel, false));
+    }
+    assert_eq!(saves, 1, "closed while not drawn: saved once");
+    // opened and closed again, a frame apart, still not drawn
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    assert_eq!(saves, 2);
+}
+
+/// #3239: the cross of Preferences' window outside the viewer's while their
+/// code does not run (Ctrl+Alt+F1 hides the interface: `outside::keep`)
+/// closes that window at once and saves then, once; when the interface
+/// comes back, their code runs the close it was told of without a second
+/// save. A close their code then drops leaves the next close saving.
+#[test]
+fn a_close_outside_while_the_interface_is_hidden_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut saves = 0;
+    let mut frame = |watch: &mut SaveOnClose, open: bool, outside: bool| saves += usize::from(watch.closed(&ctx, open, outside));
+    // open, outside the viewer's window, the interface hidden
+    frame(&mut watch, true, false);
+    frame(&mut watch, true, false);
+    // its cross: the window outside gone, their code not told yet
+    for _ in 0..3 {
+        frame(&mut watch, true, true);
+    }
+    // the interface back: their code runs the close (the frame after,
+    // the window is no longer listed as closed outside)
+    watch.note_close();
+    frame(&mut watch, false, true);
+    for _ in 0..3 {
+        frame(&mut watch, false, false);
+    }
+    drop(frame);
+    assert_eq!(saves, 1, "saved when the window outside closed, not again");
+    // opened again and closed by its cross inside: saved as usual
+    assert!(!watch.closed(&ctx, true, false));
+    watch.note_close();
+    assert!(watch.closed(&ctx, false, false), "the next close saves");
+    // closed outside, then the close dropped by their code (still open)
+    assert!(!watch.closed(&ctx, true, false));
+    assert!(watch.closed(&ctx, true, true), "saved at the close outside");
+    assert!(!watch.closed(&ctx, true, true));
+    assert!(!watch.closed(&ctx, true, false), "their code kept them open");
+    watch.note_close();
+    assert!(watch.closed(&ctx, false, false), "the next close saves again");
+    // Ctrl+P closes them before their code runs again: one save in all
+    assert!(!watch.closed(&ctx, true, false));
+    assert!(watch.closed(&ctx, true, true));
+    let mut panel = true;
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel);
+    assert!(!watch.closed(&ctx, panel, true), "saved already");
+    assert!(!watch.closed(&ctx, panel, false));
+}
+
+/// Click the row's list, whose value reads `shown`; the texts once it is open.
+fn open_list(frames: &mut Frames, s: &mut Settings, page: Page, tab: usize, shown: &str) -> Vec<crate::ui::widgets::elide_tests::Text> {
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut frame = |frames: &mut Frames, events| page_frame(frames, s, &mut st, &mut r, page, tab, events);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(frames, Vec::new());
+    }
+    let at = texts.iter().find(|t| t.source == shown).expect("the list's value").rect.center();
+    for events in click(at) {
+        frame(frames, events);
+    }
+    for _ in 0..4 {
+        texts = frame(frames, Vec::new());
+    }
+    texts
+}
+
+#[test]
+fn the_language_list_opens_on_the_current_language() {
+    let mut frames = Frames::new();
+    // (the system's own language is at the top of the list)
+    let code = if aurora_i18n::system_language().starts_with("uk") {
+        "tr"
+    } else {
+        "uk"
+    };
+    let mut s = Settings {
+        language: code.to_owned(),
+        ..Default::default()
+    };
+    let name = format!("{} ({code})", aurora_i18n::text_in(code, "language-name"));
+    let texts = open_list(&mut frames, &mut s, Page::System, 0, &name);
+    let first = aurora_i18n::tr!("language-system");
+    // (its row shows it too)
+    assert_eq!(
+        texts.iter().filter(|t| t.source == name).count(),
+        2,
+        "the current language is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first), "the list is longer than it shows");
+}
+
+#[test]
+fn a_list_of_the_shared_rows_opens_on_its_current_choice() {
+    use crate::world::names::GroupTitles;
+
+    let mut frames = Frames::new();
+    // (short enough for the four choices to need scrolling)
+    frames.ctx.all_styles_mut(|style| style.spacing.combo_height = 40.0);
+    let [first, .., last] = GroupTitles::ALL;
+    let mut s = Settings {
+        group_titles: last,
+        ..Default::default()
+    };
+    let texts = open_list(&mut frames, &mut s, Page::Avatars, 1, last.label());
+    assert_eq!(
+        texts.iter().filter(|t| t.source == last.label()).count(),
+        2,
+        "the current choice is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first.label()), "the list is longer than it shows");
+}
+
+/// Debug Settings takes any text for the language: what the list shows as
+/// current is where it opens and where the arrows start.
+#[test]
+fn the_language_list_knows_the_current_language_by_its_other_names() {
+    let code = if aurora_i18n::system_language().starts_with("uk") {
+        "tr"
+    } else {
+        "uk"
+    };
+    let name = format!("{} ({code})", aurora_i18n::text_in(code, "language-name"));
+    let region = format!("{code}-{}", if code == "uk" { "UA" } else { "TR" });
+    let system = aurora_i18n::tr!("language-system");
+    // the entry below the current one
+    let next = |saved: &str, shown: &str| {
+        let mut frames = Frames::new();
+        let mut s = Settings {
+            language: saved.to_owned(),
+            ..Default::default()
+        };
+        let texts = open_list(&mut frames, &mut s, Page::System, 0, shown);
+        assert_eq!(texts.iter().filter(|t| t.source == shown).count(), 2, "{saved:?} is in view");
+        assert_eq!(s.language, saved, "opening the list changes nothing");
+        let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+        for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+            for pressed in [true, false] {
+                let press = egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                page_frame(&mut frames, &mut s, &mut st, &mut r, Page::System, 0, vec![press]);
+            }
+        }
+        assert!(r.changed);
+        s.language
+    };
+    assert_eq!(next(&region, &name), next(code, &name));
+    assert_eq!(next("", system), next("default", system));
+}
+
+#[test]
+fn a_sound_device_found_while_its_list_is_open_comes_into_view() {
+    let mut frames = Frames::new();
+    let mut s = Settings::default();
+    s.audio.output_device = "Device 25".to_owned();
+    let mut st = OptionsUi {
+        devices_listing: true,
+        ..Default::default()
+    };
+    let mut r = OptionsResult::default();
+    let mut frame = |st: &mut OptionsUi, events| page_frame(&mut frames, &mut s, st, &mut r, Page::Sound, 0, events);
+    let shown = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().filter(|t| t.source == "Device 25").count();
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(&mut st, Vec::new());
+    }
+    let at = texts
+        .iter()
+        .find(|t| t.source == "Device 25")
+        .expect("the device's row")
+        .rect
+        .center();
+    for events in click(at) {
+        frame(&mut st, events);
+    }
+    for _ in 0..4 {
+        texts = frame(&mut st, Vec::new());
+    }
+    assert_eq!(shown(&texts), 1, "only its row shows it");
+    let looking = aurora_i18n::tr!("ui-options-listing-devices");
+    assert!(texts.iter().any(|t| t.source == looking), "the list is open");
+
+    st.output_devices = (0..40).map(|i| format!("Device {i}")).collect();
+    st.devices_listing = false;
+    for _ in 0..4 {
+        texts = frame(&mut st, Vec::new());
+    }
+    assert_eq!(shown(&texts), 2, "the current device is in view");
+    // the page behind the list has not moved
+    assert!(texts.iter().any(|t| t.source == "Device 25" && t.rect.center().distance(at) < 1.0));
 }

@@ -1,12 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llselectmgr.cpp, newview/llselectmgr.h,
-//   newview/llviewerobject.cpp, newview/llviewerobject.h,
-//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Second Life viewer] newview/lltoolplacer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//     newview/llselectmgr.h, newview/llviewerobject.cpp,
+//     newview/llviewerobject.h, newview/llviewerwindow.cpp,
+//     newview/llviewerwindow.h, llmath/v3math.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, attachment spinners)
+//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -293,6 +303,32 @@ fn what_we_wear_is_selectable_as_an_attachment_and_so_are_other_avatars_things_b
     assert!(!worn_by_other(&world, root) && !worn_by_other(&world, child));
 }
 
+/// LLSelectMgr::canSelectObject: "Can't select orphans". An attachment whose
+/// avatar has not arrived yet, or a linked prim whose root has not, cannot
+/// be selected, nor opened from a right click; it can once its parent comes.
+#[test]
+fn an_orphan_is_not_selectable_until_its_parent_arrives() {
+    let mut world = world();
+    let hat = local(&world, 9100);
+    let (root, child) = worn(&world);
+    let wearer = world.objects.get(hat).unwrap().parent_id;
+    let our_root = world.objects.get(child).unwrap().parent_id;
+    assert!(selectable(&world, hat) && selectable(&world, child));
+    // the parents' local ids point at nothing yet
+    world.objects.get_mut(hat).unwrap().parent_id = 0x7fff_0001;
+    world.objects.get_mut(child).unwrap().parent_id = 0x7fff_0002;
+    for (name, idx) in [("another avatar's attachment", hat), ("our worn object's linked prim", child)] {
+        assert!(!selectable(&world, idx), "{name}");
+        assert!(!selectable_within(&world, idx), "{name}");
+        assert!(!menu_selectable(&world, idx, true), "{name}");
+    }
+    // what still hangs from a known avatar stays selectable
+    assert!(selectable(&world, root));
+    world.objects.get_mut(hat).unwrap().parent_id = wearer;
+    world.objects.get_mut(child).unwrap().parent_id = our_root;
+    assert!(selectable(&world, hat) && selectable(&world, child), "once the parent is known");
+}
+
 #[test]
 fn another_avatars_attachment_stays_locked_whatever_rights_the_simulator_reports() {
     use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_MOVE};
@@ -525,14 +561,66 @@ fn a_worn_object_moves_without_the_modify_right_but_its_parts_need_it() {
     assert!(tool.out.is_empty());
     world.objects.get_mut(root).unwrap().update_flags |= OBJECT_MODIFY;
     tool.set_transform(&mut world, &s, Some(Vec3::new(0.0, 0.1, 0.2)), None, None, true);
-    assert!(
-        world
-            .objects
-            .get(child)
-            .unwrap()
-            .position
-            .abs_diff_eq(Vec3::new(0.0, 0.1, 0.2), 1e-5)
-    );
+    // typed relative to the attachment point, kept relative to the root
+    let r = world.objects.get(root).unwrap();
+    let expected = r.rotation.inverse() * (Vec3::new(0.0, 0.1, 0.2) - r.position);
+    assert!(world.objects.get(child).unwrap().position.abs_diff_eq(expected, 1e-5));
+}
+
+/// A worn child reads and is typed relative to the attachment point, as its
+/// root is, not relative to the root (Firestorm and Alchemy:
+/// LLViewerObject::getPositionEdit / getRotationEdit, LLPanelObject::
+/// sendPosition / sendRotation): the Object tab, the readout and the
+/// manipulator's world grid then all speak of the same frame.
+#[test]
+fn a_worn_child_reads_and_is_typed_relative_to_the_attachment_point() {
+    let mut world = world();
+    let (root, child) = worn(&world);
+    let mut s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    // a root moved and turned on its point, so the two frames differ
+    let root_rotation = Quat::from_rotation_z(0.7) * Quat::from_rotation_x(0.3);
+    tool.set_transform(&mut world, &s, Some(Vec3::new(0.1, -0.05, 0.2)), None, Some(root_rotation), true);
+    let (rp, rr) = {
+        let r = world.objects.get(root).unwrap();
+        (r.position, r.rotation)
+    };
+    let (cp, cr) = {
+        let c = world.objects.get(child).unwrap();
+        (c.position, c.rotation)
+    };
+    assert_eq!(worn_edit_values(&world, root), Some((rp, rr)), "the root reads its own values");
+    let (shown_pos, shown_rot) = worn_edit_values(&world, child).unwrap();
+    assert!(shown_pos.abs_diff_eq(rp + rr * cp, 1e-5));
+    assert!(shown_rot.abs_diff_eq(rr * cr, 1e-5));
+
+    s.edit_linked = true;
+    tool.click_select(&mut world, &s, Some(child), false);
+    // typing back what is shown changes nothing
+    tool.set_transform(&mut world, &s, Some(shown_pos), None, Some(shown_rot), true);
+    let c = world.objects.get(child).unwrap();
+    assert!(c.position.abs_diff_eq(cp, 1e-5) && c.rotation.abs_diff_eq(cr, 1e-5));
+
+    // a typed value lands where the attachment point's frame puts it
+    tool.out.clear();
+    let (typed_pos, typed_rot) = (Vec3::new(0.05, 0.1, -0.1), Quat::from_rotation_y(0.5));
+    tool.set_transform(&mut world, &s, Some(typed_pos), None, Some(typed_rot), true);
+    let (shown_pos, shown_rot) = worn_edit_values(&world, child).unwrap();
+    assert!(shown_pos.abs_diff_eq(typed_pos, 1e-5));
+    assert!(shown_rot.abs_diff_eq(typed_rot, 1e-5) || shown_rot.abs_diff_eq(-typed_rot, 1e-5));
+    let now = Instant::now();
+    let (point, frame) = edit_parent(&world, root, now).unwrap();
+    let (wp, wr, _) = Scene::object_transform(&world, child, now, 0).unwrap();
+    assert!(wp.abs_diff_eq(point + frame * typed_pos, 1e-4));
+    assert!(wr.abs_diff_eq(frame * typed_rot, 1e-4) || wr.abs_diff_eq(-(frame * typed_rot), 1e-4));
+    // the simulator still gets the child relative to its root
+    let c = world.objects.get(child).unwrap();
+    assert!(matches!(&tool.out[..], [NetCommand::Build(BuildCmd::Transform { updates, .. })]
+        if !updates[0].linked
+            && updates[0].position.unwrap().abs_diff_eq(c.position, 1e-6)
+            && updates[0].rotation.unwrap().abs_diff_eq(c.rotation, 1e-6)));
+    assert!(c.position.abs_diff_eq(rr.inverse() * (typed_pos - rp), 1e-5));
 }
 
 #[test]
@@ -804,4 +892,73 @@ fn undo_after_link_or_unlink_in_the_demo_does_not_throw_a_prim_away() {
         "{:?} vs {unlinked_at:?}",
         region_pos(&world)
     );
+}
+
+/// A position pasted from the system clipboard onto what we wear keeps its
+/// signs, relative to the attachment point, where the region clamp of an
+/// object in the world made it 0; a worn child's typed position stays within
+/// MAX_ATTACHMENT_DIST of the point, as its root's (Firestorm's onPastePos and
+/// sendPosition clamp every attachment's vector to that length).
+#[test]
+fn a_worn_prims_pasted_position_keeps_its_signs_and_a_child_stays_within_reach() {
+    let mut world = world();
+    let (root, child) = worn(&world);
+    let mut s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    tool.paste_vector(&mut world, &s, 0, "<-0.2, -0.3, 0.1>");
+    assert!(
+        world
+            .objects
+            .get(root)
+            .unwrap()
+            .position
+            .abs_diff_eq(Vec3::new(-0.2, -0.3, 0.1), 1e-5)
+    );
+
+    s.edit_linked = true;
+    tool.click_select(&mut world, &s, Some(child), false);
+    tool.paste_vector(&mut world, &s, 0, "<-0.1, 0.05, -0.2>");
+    let (shown, _) = worn_edit_values(&world, child).unwrap();
+    assert!(shown.abs_diff_eq(Vec3::new(-0.1, 0.05, -0.2), 1e-5));
+    tool.set_transform(&mut world, &s, Some(Vec3::new(3.5, 3.5, 0.0)), None, None, true);
+    let (shown, _) = worn_edit_values(&world, child).unwrap();
+    assert!((shown.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{shown}");
+    assert!(shown.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4));
+}
+
+/// A pasted position whose length overflows f32 still comes to
+/// MAX_ATTACHMENT_DIST along its direction, as LLVector3::clampLength
+/// salvages it, instead of the zero an f32 length would give.
+#[test]
+fn a_worn_prims_huge_pasted_position_keeps_its_direction() {
+    let mut world = world();
+    let (root, _) = worn(&world);
+    let s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    tool.paste_vector(&mut world, &s, 0, "<1e38, 1e38, 0>");
+    let at = world.objects.get(root).unwrap().position;
+    assert!((at.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{at}");
+    assert!(at.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4), "{at}");
+}
+
+/// LLToolPlacer::addObject (Second Life viewer, indra/newview/lltoolplacer.cpp,
+/// originally LGPL 2.1) refuses an avatar's attachment, its child prims too,
+/// with the refusal sound; the ground at the same point is accepted.
+#[test]
+fn nothing_is_created_on_an_attachment() {
+    let mut world = world();
+    let (root, child) = worn(&world);
+    let point = world.agent.position + Vec3::X * 2.0;
+    for (target, refused) in [(Some(root), true), (Some(child), true), (None, false)] {
+        assert_eq!(place::on_attachment(&world, target), refused);
+        let mut tool = BuildTool::default();
+        tool.open_build(Tool::Create);
+        world.ui_sounds.clear();
+        tool.place(&mut world, &BuildSettings::default(), Some(point), target, (0.0, 0.0));
+        let sent = tool.out.iter().any(|c| matches!(c, NetCommand::Build(BuildCmd::Add(_))));
+        assert_eq!(sent, !refused);
+        assert_eq!(world.ui_sounds.contains(&crate::ui_sound::UiSound::InvalidOp), refused);
+    }
 }

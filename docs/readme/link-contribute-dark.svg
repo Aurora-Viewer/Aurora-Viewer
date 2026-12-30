@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="72" viewBox="0 0 270 72" role="img" aria-label="Contribute: Code, translate, test">
+  <title>Contribute</title>
+  <rect x=".5" y=".5" width="269" height="71" rx="7.5" fill="#161B26" stroke="#2F3545"/>
+  <rect x="14" y="16" width="40" height="40" rx="6" fill="#2A2350"/>
+  <g transform="translate(23 25) scale(0.9167)" fill="none" stroke="#B79CFB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M4 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M16 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M6 8l0 8"/><path d="M11 6h5a2 2 0 0 1 2 2v8"/><path d="M14 9l-3 -3l3 -3"/></g>
+  <text x="68" y="32.5" textLength="79.8" lengthAdjust="spacingAndGlyphs" font-family="Inter,'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="600" fill="#E8EDFB">Contribute</text>
+  <text x="68" y="52" textLength="123.8" lengthAdjust="spacingAndGlyphs" font-family="Inter,'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="13" fill="#9AA6C6">Code, translate, test</text>
+</svg>

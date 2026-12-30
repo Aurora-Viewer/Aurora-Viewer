@@ -4,6 +4,8 @@
 //   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and
+//     upload date)
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -21,6 +23,11 @@ use super::*;
 
 pub(super) struct PreviewWindow {
     pub id: Uuid,
+    /// The item it first opened: its floater keeps that identity, and so its
+    /// place, when Save As or the variant selector moves it to another item.
+    pub(super) key: Uuid,
+    /// Shape and Variants state carried to the editor of the next variant.
+    carry: Option<(crate::imports::preview::MaterialShape, material_variants::Panel)>,
     pub view: aurora_render::preview::View,
     first_show: bool,
     pub(super) editor: Option<material_editor::Editor>,
@@ -30,6 +37,9 @@ pub(super) struct PreviewWindow {
     /// Aurora 360° upload opens as a panorama), Some is the user's choice.
     pano: Option<bool>,
     pano_view: Option<crate::ui::panorama::PanoView>,
+    /// Discard was asked for: the window closes once the item is in the
+    /// trash, not when the listing question is cancelled or the move refused.
+    discarding: bool,
 }
 
 /// Whether a texture can be looked into as a panorama, and whether it is:
@@ -45,6 +55,12 @@ pub(super) struct BatchExport {
     item: Uuid,
     asset: Uuid,
     view: texture_view::ImageView,
+}
+
+/// The preview model of a variant as saved, shown while it is pointed at:
+/// apart from the item's own, which its editor's draft uses.
+fn saved_model_key(item: Uuid) -> Uuid {
+    Uuid::from_u128(!item.as_u128())
 }
 
 pub(crate) fn window_id(item: Uuid) -> String {
@@ -175,8 +191,8 @@ impl LibraryUi {
         if let Some(editor) = &mut window.editor {
             editor.confirm_close = true;
         }
-        widgets::open_floater(ctx, &window_id(window.id), &mut true);
-        self.focus_preview = Some(window.id);
+        widgets::open_floater(ctx, &window_id(window.key), &mut true);
+        self.focus_preview = Some(window.key);
         false
     }
     pub(crate) fn material_message(&mut self, item: Uuid, message: String) {
@@ -195,8 +211,6 @@ impl LibraryUi {
             if let Some(editor) = &mut window.editor {
                 editor.shape = if mode.ends_with("cube") {
                     crate::imports::preview::MaterialShape::Cube
-                } else if mode.ends_with("aurora") {
-                    crate::imports::preview::MaterialShape::Aurora
                 } else {
                     crate::imports::preview::MaterialShape::Sphere
                 };
@@ -227,6 +241,19 @@ impl LibraryUi {
             }
         }
     }
+    /// `preview-controls-variants`: a saved draft, so New and the selector
+    /// work at once; at frame 770 a red tint, which Duplicate then keeps.
+    pub(crate) fn demo_material_variants(&mut self, red: bool) {
+        for window in &mut self.windows {
+            if let Some(editor) = &mut window.editor {
+                if red {
+                    std::sync::Arc::make_mut(&mut editor.draft).base_color_factor = [0.8, 0.05, 0.05, 1.0];
+                } else {
+                    editor.draft = editor.original.clone();
+                }
+            }
+        }
+    }
     pub(crate) fn track_map_upload(&mut self, entry: Uuid, item: Uuid, slot: usize) {
         self.map_uploads.retain(|_, target| *target != (item, slot));
         self.map_uploads.insert(entry, (item, slot));
@@ -240,6 +267,11 @@ impl LibraryUi {
     }
     pub(crate) fn close_texture(&mut self, item: Uuid) {
         self.windows.retain(|window| window.id != item || window.editor.is_some());
+    }
+    pub(crate) fn discard_texture(&mut self, item: Uuid) {
+        for window in self.windows.iter_mut().filter(|w| w.id == item && w.editor.is_none()) {
+            window.discarding = true;
+        }
     }
     pub(crate) fn material_draft_dirty(&self, item: Uuid) -> bool {
         self.windows
@@ -296,6 +328,47 @@ impl LibraryUi {
         editor.finish_save(result);
         material
     }
+    /// Starts a variant unless one is still being created; returns the
+    /// request of its copy.
+    pub(crate) fn begin_material_variant(
+        &mut self,
+        from: Uuid,
+        source: Uuid,
+        root: Uuid,
+        name: String,
+        material: Option<aurora_assets::PbrMaterial>,
+    ) -> Option<Uuid> {
+        if self
+            .variant_creation
+            .as_ref()
+            .is_some_and(|c| c.outcome == material_variants::Outcome::Pending)
+        {
+            return None;
+        }
+        let mut creation = material_variants::Creation::new(source, root, name, material);
+        creation.from = from;
+        creation.window = self.windows.iter().find(|w| w.id == from).map(|w| w.key);
+        let request = creation.request;
+        self.variant_creation = Some(creation);
+        Some(request)
+    }
+    pub(crate) fn material_variant_pending(&self, request: Uuid) -> bool {
+        self.variant_creation.as_ref().is_some_and(|c| c.pending(request))
+    }
+    /// What to save into the copy just made: `Some(None)` when nothing.
+    pub(crate) fn material_variant(&self, request: Uuid) -> Option<Option<&aurora_assets::PbrMaterial>> {
+        self.variant_creation.as_ref()?.material(request)
+    }
+    pub(crate) fn material_variant_copy(&mut self, request: Uuid, copy: Uuid) {
+        if let Some(creation) = &mut self.variant_creation {
+            creation.copied(request, copy);
+        }
+    }
+    /// Ends the variant; returns the copy, if one was made, and the original
+    /// to link it to.
+    pub(crate) fn material_variant_answered(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<(Uuid, Uuid)> {
+        self.variant_creation.as_mut()?.answer(request, result)
+    }
     pub(crate) fn export_texture(&mut self, item: Uuid, png: bool) {
         if let Some(window) = self.windows.iter_mut().find(|w| w.id == item) {
             window.texture.export = Some(png);
@@ -326,10 +399,14 @@ impl LibraryUi {
         let Some(item) = catalogue::resource(&world.inventory, id) else {
             return;
         };
-        let mut existing = self.windows.iter().any(|window| window.id == item.id);
+        let key = self.windows.iter().find(|window| window.id == item.id).map(|window| window.key);
+        let mut existing = key.is_some();
+        let key = key.unwrap_or_else(|| self.free_key(item.id));
         if !existing {
             self.windows.push(PreviewWindow {
                 id: item.id,
+                key,
+                carry: None,
                 view: Default::default(),
                 first_show: true,
                 editor: None,
@@ -337,10 +414,47 @@ impl LibraryUi {
                 description: None,
                 pano: None,
                 pano_view: None,
+                discarding: false,
             });
         }
-        widgets::open_floater(ctx, &window_id(item.id), &mut existing);
-        self.focus_preview = Some(item.id);
+        widgets::open_floater(ctx, &window_id(key), &mut existing);
+        self.focus_preview = Some(key);
+    }
+
+    /// The key of a new window on `item`: the item, unless a window that
+    /// first opened it now shows another variant and still holds that key.
+    fn free_key(&self, item: Uuid) -> Uuid {
+        (0..)
+            .map(|n| Uuid::from_u128(item.as_u128().wrapping_add(n)))
+            .find(|key| self.windows.iter().all(|w| w.key != *key))
+            .unwrap_or(item)
+    }
+
+    /// Opens the variants chosen this frame in their windows. One item has
+    /// one window: a variant already open elsewhere comes to the front.
+    pub(super) fn switch_variants(&mut self, ctx: &egui::Context, world: &World) {
+        for index in (0..self.windows.len()).rev() {
+            let window = &mut self.windows[index];
+            let Some(target) = window.editor.as_mut().and_then(|editor| editor.switch_to.take()) else {
+                continue;
+            };
+            let left = window.id;
+            if let Some(key) = self.windows.iter().find(|w| w.id == target).map(|w| w.key) {
+                widgets::open_floater(ctx, &window_id(key), &mut true);
+                self.focus_preview = Some(key);
+                // (the window of a variant just deleted has nothing to show)
+                if left != target && rules::in_type(&world.inventory, left, 14) {
+                    self.windows.remove(index);
+                }
+                continue;
+            }
+            // the next variant's editor starts once its material is loaded
+            let window = &mut self.windows[index];
+            if let Some(editor) = window.editor.take() {
+                window.carry = Some((editor.shape, editor.variants));
+            }
+            window.id = target;
+        }
     }
 
     pub(super) fn show_previews(
@@ -358,9 +472,10 @@ impl LibraryUi {
         let mut windows = std::mem::take(&mut self.windows);
         windows.retain_mut(|window| self.preview_window(ctx, p, world, scene, images, prefs, window, actions));
         self.windows = windows;
+        self.switch_variants(ctx, world);
         self.map_uploads.retain(|_, (item, _)| self.windows.iter().any(|w| w.id == *item));
         if let Some(id) = self.focus_preview.take() {
-            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(window_id(id))));
+            ctx.move_to_top(egui::LayerId::new(widgets::window_order(ctx), egui::Id::unique(window_id(id))));
         }
     }
 
@@ -378,13 +493,16 @@ impl LibraryUi {
         let Some(item) = catalogue::resource(&world.inventory, window.id).cloned() else {
             return false;
         };
+        if window.discarding && rules::in_type(&world.inventory, window.id, 14) {
+            return false;
+        }
         // (`open_preview` refuses @viewtexture; a preview already open stays
         // open, as RlvUIEnabler::filterFloaterViewXXX in rlvui.cpp validates
         // the opening of LLPreviewTexture alone)
         let material = item.asset_type == 57;
         let asset = catalogue::asset(&item);
         let path = super::super::inventory::inventory_path(&world.inventory, item.parent);
-        let id = window_id(item.id);
+        let id = window_id(window.key);
         // Human-requested defaults by resource type. Only new windows inherit
         // the last manual size; visible windows retain their own geometry.
         if window.first_show {
@@ -417,7 +535,12 @@ impl LibraryUi {
                         scene.materials.get(&asset)
                     }
                 {
-                    window.editor = Some(material_editor::Editor::new(asset, value));
+                    let mut editor = material_editor::Editor::new(asset, value);
+                    if let Some((shape, variants)) = window.carry.take() {
+                        editor.shape = shape;
+                        editor.variants = variants;
+                    }
+                    window.editor = Some(editor);
                 }
             } else {
                 self.wanted_images.insert(asset);
@@ -555,11 +678,57 @@ impl LibraryUi {
             }
             if material {
                 if let Some(editor) = &mut window.editor {
-                    let model =
-                        self.previews
-                            .material_model(item.id, editor.draft.clone(), editor.shape, scene, &mut self.wanted_images, ctx);
+                    // A variant pointed at in the selector's list shows as
+                    // saved, under its own model so the draft's stays ready.
+                    let hovered = editor
+                        .preview_variant
+                        .filter(|(id, _)| *id != item.id)
+                        .and_then(|(id, asset)| Some((saved_model_key(id), scene.materials.get(&asset)?)));
+                    let (key, material) = hovered.unwrap_or((item.id, editor.draft.clone()));
+                    let model = self
+                        .previews
+                        .material_model(key, material, editor.shape, scene, &mut self.wanted_images, ctx);
                     let thumbnails = self.previews.thumbnails(item.id);
-                    editor.show(ui, p, &item, world, images, &thumbnails, model, &mut window.view, &path, actions);
+                    let family = editor.family(world, &item);
+                    // The open variant shows its draft; the others as saved,
+                    // which also asks for the ones not loaded yet.
+                    let swatches: HashMap<Uuid, material_variants::Swatch> = family
+                        .members
+                        .iter()
+                        .filter_map(|m| {
+                            let swatch = if m.id == item.id {
+                                material_variants::Swatch::of(&editor.draft)
+                            } else {
+                                material_variants::Swatch::of(&*scene.materials.get(&m.asset)?)
+                            };
+                            Some((m.id, swatch))
+                        })
+                        .collect();
+                    self.wanted_images.extend(swatches.values().filter_map(|s| s.texture));
+                    // Each variant's saved look as a small ball, from the
+                    // same cache as the library's cards.
+                    let balls: HashMap<Uuid, std::sync::Arc<aurora_render::preview::Model>> = family
+                        .members
+                        .iter()
+                        .filter_map(|m| Some((m.id, self.previews.model(m.asset, scene, &mut self.wanted_images, ctx)?)))
+                        .collect();
+                    let creation = self.variant_creation.as_ref();
+                    editor.show(
+                        ui,
+                        p,
+                        &item,
+                        world,
+                        images,
+                        &thumbnails,
+                        model,
+                        &mut window.view,
+                        &path,
+                        &family,
+                        &swatches,
+                        &balls,
+                        creation,
+                        actions,
+                    );
                 } else {
                     ui.label(aurora_i18n::tr!("ui-inventory-dialogs-loading-image"));
                 }
@@ -569,6 +738,24 @@ impl LibraryUi {
         // the enlarged panorama, over the whole window
         if let (Some(view), Some(shown)) = (&mut window.pano_view, &window.texture.shown) {
             view.show_full(ctx, p, egui::Id::unique(("texture_panorama", item.id)), shown);
+        }
+        // A variant opens in the window it was asked for in, like Save As
+        // moves its window to the copy, unless that window went on to another
+        // variant or holds edits the copy lacks: it then waits in the list.
+        if let Some(editor) = &mut window.editor
+            && let Some(creation) = self
+                .variant_creation
+                .take_if(|c| c.window == Some(window.key) && matches!(c.outcome, material_variants::Outcome::Created(_)))
+            && let material_variants::Outcome::Created(id) = creation.outcome
+            && creation.from == item.id
+            && editor.switch_to.is_none()
+            && editor.may_leave(creation.material.as_ref())
+        {
+            editor.switch_to = Some(id);
+        }
+        // (`switch_variants`, once every window is drawn)
+        if window.editor.as_ref().is_some_and(|editor| editor.switch_to.is_some()) {
+            return true;
         }
         if let Some(editor) = &mut window.editor {
             if editor.close_ready {
@@ -615,6 +802,9 @@ impl LibraryUi {
         }
         if let Some(size) = widgets::take_floater_resize(ctx, &id) {
             prefs.record_preview_size(material, size);
+        }
+        if !open {
+            widgets::closed_by_user(ctx, &id);
         }
         open
     }

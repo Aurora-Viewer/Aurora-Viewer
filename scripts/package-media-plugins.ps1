@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
     Puts the media plugins in a folder ready to zip: the Linden Lab binaries
-    built from the Legacy Viewer sources and the CEF / Dullahan (and on
-    Windows VLC) files of the prebuilt packages, all in one llplugin folder.
+    built from the Legacy Viewer sources and the CEF / Dullahan (and on macOS
+    VLC) files of the prebuilt packages, all in one llplugin folder.
     The "Media plugins" workflow runs it after the build.
 
-    Windows: SLPlugin.exe, media_plugin_cef.dll, media_plugin_libvlc.dll, laid
-    out like the llplugin folder of the Legacy Viewer (viewer_manifest.py,
-    WindowsManifest).
+    Windows: SLPlugin.exe, by which the viewer knows such a folder, and
+    media_plugin_cef.exe (CEF's bootstrap, renamed) with media_plugin_cef.dll,
+    laid out like the llplugin folder of Firestorm (viewer_manifest.py,
+    WindowsManifest). Video and sound play in CEF.
     Linux (PowerShell 7 on the runner): SLPlugin, libmedia_plugin_cef.so and
     libmedia_plugin_gstreamer.so, the files of viewer_manifest.py
     (LinuxManifest), and the shared libraries of the prebuilt packages they
@@ -63,20 +64,22 @@ if ($Platform -eq 'windows') {
     # the launcher sits with the plugins: it finds the C++ runtime next to it
     Copy-Required (Join-Path $Build "llplugin\slplugin\$Configuration") 'SLPlugin.exe' $plugin
     Copy-Required (Join-Path $Build "media_plugins\cef\$Configuration") 'media_plugin_cef.dll' $plugin
-    Copy-Required (Join-Path $Build "media_plugins\libvlc\$Configuration") 'media_plugin_libvlc.dll' $plugin
 
-    # CEF runtime and the Dullahan host process
+    # CEF's bootstrap.exe under the name of the web page plugin, which it
+    # loads: it runs the web pages in Chromium's sandbox, which needs one
+    # program for the browser and for its page processes. Dullahan's own host
+    # process has no use then and stays out of the pack.
+    Copy-Item -LiteralPath (Join-Path $bin 'bootstrap.exe') -Destination (Join-Path $plugin 'media_plugin_cef.exe')
+
+    # CEF runtime
     Copy-Required $bin @(
         'chrome_elf.dll', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll', 'libcef.dll', 'libEGL.dll',
         'libGLESv2.dll', 'v8_context_snapshot.bin', 'vk_swiftshader.dll', 'vk_swiftshader_icd.json',
-        'vulkan-1.dll', 'dullahan_host.exe'
+        'vulkan-1.dll'
     ) $plugin
     Copy-Required $resources @('chrome_100_percent.pak', 'chrome_200_percent.pak', 'resources.pak', 'icudtl.dat', 'locales') $plugin
 
-    # LibVLC and its modules
-    Copy-Required $bin @('libvlc.dll', 'libvlccore.dll', 'plugins') $plugin
-
-    # C++ runtime of the compiler that built the three binaries
+    # C++ runtime of the compiler that built the two binaries
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if (-not $vs) { throw 'Visual Studio with the C++ tools was not found.' }
@@ -85,6 +88,13 @@ if ($Platform -eq 'windows') {
         Sort-Object FullName -Descending | Select-Object -First 1
     if (-not $crt) { throw 'The Visual C++ runtime to redistribute was not found.' }
     Copy-Required $crt.FullName @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') $plugin
+
+    # the bootstrap starts only when these three are all unsigned, or all
+    # signed by the same certificate
+    $signers = foreach ($name in 'media_plugin_cef.exe', 'media_plugin_cef.dll', 'chrome_elf.dll') {
+        "$((Get-AuthenticodeSignature -LiteralPath (Join-Path $plugin $name)).SignerCertificate.Thumbprint)"
+    }
+    if (@($signers | Select-Object -Unique).Count -ne 1) { throw "media_plugin_cef.exe, media_plugin_cef.dll and chrome_elf.dll are not signed alike: $($signers -join ' | ')" }
 } elseif ($Platform -eq 'macos') {
     function Assert-Native([string]$What) { if ($LASTEXITCODE -ne 0) { throw "$What failed" } }
     $lib = Join-Path $packages 'lib/release'
@@ -168,9 +178,9 @@ if ($Platform -eq 'windows') {
 
     # CEF runtime and the Dullahan host, all next to SLPlugin: Dullahan looks
     # for dullahan_host and chrome-sandbox next to the running program, CEF
-    # for its resources next to libcef.so. Without a chrome-sandbox owned by
-    # root with the setuid bit, CEF runs without its sandbox, as in the
-    # Legacy Viewer.
+    # for its resources next to libcef.so. Chromium's sandbox needs user
+    # namespaces, or a chrome-sandbox owned by root with the setuid bit
+    # (scripts/media-plugins-dullahan.sh).
     Copy-Required $lib @('libcef.so', 'libEGL*', 'libvulkan*', 'libvk_swiftshader*', 'libGLESv2*', 'v8_context_snapshot.bin', 'vk_swiftshader_icd.json') $plugin
     Copy-Required $bin @('chrome-sandbox', 'dullahan_host') $plugin
     Copy-Required $resources @('chrome_100_percent.pak', 'chrome_200_percent.pak', 'resources.pak', 'icudtl.dat', 'locales') $plugin
@@ -216,7 +226,8 @@ if ($Platform -eq 'windows') {
 # licence texts of the packages, next to the binaries they cover
 $licenses = Join-Path $Out 'LICENSES'
 New-Item -ItemType Directory -Force -Path $licenses | Out-Null
-Copy-Item -Path (Join-Path $packages 'LICENSES/*') -Destination $licenses -Recurse
+# (VLC is only in the pack of macOS)
+Copy-Item -Path (Join-Path $packages 'LICENSES/*') -Destination $licenses -Recurse -Exclude $(if ($Platform -ne 'macos') { 'vlc*' })
 Copy-Item -LiteralPath (Join-Path $Source 'LICENSE') -Destination (Join-Path $licenses 'firestorm-viewer-LGPL-2.1.txt')
 
 # what was built, for the viewer (version check) and for the licence notice
@@ -227,7 +238,7 @@ function Get-PackageVersion([string]$Name) {
     $match.Groups[1].Value
 }
 $built = [ordered]@{ dullahan = Get-PackageVersion 'dullahan' }
-if ($Platform -ne 'linux') { $built['vlc-bin'] = Get-PackageVersion 'vlc-bin' }
+if ($Platform -eq 'macos') { $built['vlc-bin'] = Get-PackageVersion 'vlc-bin' }
 $manifest = [ordered]@{
     schema   = 1
     version  = $Version

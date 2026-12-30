@@ -9,7 +9,7 @@
 
 use super::{Net, Remote, Report, Step, remote};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// NVIDIA's DLSS SDK at the commit scripts/dlss-setup.sh fetches
 /// (`SDK_COMMIT`, tag v310.9.16; a test keeps them the same).
@@ -17,12 +17,12 @@ const SDK: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0
 const VULKAN: &str = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.341.0";
 /// sl-ngx at the commit scripts/dlss-setup.sh builds (`SL_NGX_COMMIT`,
 /// which a test keeps the same).
-const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/37f716e302589feaab54e0d8e1524e3454daf8f1";
+const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/305c8a934cbd2904e068f63e3e1f37c784143337";
 /// The same library by its commit's first 12 digits, as the script installs
 /// it: the viewer loads it before `libsl_ngx.so` and, when it is missing,
 /// runs the script with `--update` at start (aurora-render's dlss.rs,
 /// `versioned_shim`).
-const SL_NGX_LIB: &str = "libsl_ngx.37f716e30258.so";
+const SL_NGX_LIB: &str = "libsl_ngx.305c8a934cbd.so";
 
 const LICENCE: Remote = remote(
     "LICENSE.txt",
@@ -310,14 +310,14 @@ const SL_NGX_FILES: [Remote; 21] = [
     remote(
         "src/sl_ngx.cpp",
         "sl-ngx/src/sl_ngx.cpp",
-        70995,
-        "a14b3ba8c66f98d7a05a43695ebda9024cccdbd2754c8b73afb034a56e897b13",
+        75992,
+        "adab57dcce679b5af8557dd2bf7004b9409957c02eabca3931183f4cf47c7f74",
     ),
     remote(
         "src/presenter.cpp",
         "sl-ngx/src/presenter.cpp",
-        69670,
-        "cf02d07c8bcb38a939e932775a9c0f54bc352cccd01ad648c158118d4609f5aa",
+        83580,
+        "35cb568994d32f8c43ec530de27b773a37aa8b4e621321864ef09167afed962f",
     ),
     remote(
         "src/internal.h",
@@ -418,8 +418,8 @@ const SL_NGX_FILES: [Remote; 21] = [
     remote(
         "include/sl_ngx/present.h",
         "sl-ngx/include/sl_ngx/present.h",
-        13238,
-        "177a0126b8636bdc56adda3743636297cf8cc53e351d6160e6f233a2c77fd3ca",
+        18645,
+        "e76f2d5847bdf0b5cd925a013cd4851b97ed45397b6610b2fcca8185ce120b5e",
     ),
 ];
 
@@ -441,17 +441,19 @@ fn compiler(cxx: Option<&str>) -> (PathBuf, Vec<String>) {
     }
 }
 
+/// Runs `command` to its end: what it said on both streams.
+fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    aurora_child::output(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
+}
+
 /// The files of [`INSTALLED`] in `work`: downloaded, checked, and sl-ngx
 /// built.
 pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
     // before downloading anything: the one tool the build needs
     let (cxx, cxx_args) = compiler(std::env::var("CXX").ok().as_deref());
-    if !Command::new(&cxx)
-        .args(&cxx_args)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
+    let mut version = Command::new(&cxx);
+    version.args(&cxx_args).arg("--version");
+    if !output(&mut version).is_ok_and(|o| o.status.success()) {
         return Err(aurora_i18n::tr!("ui-options-dlss-install-needs-gxx").to_string());
     }
     let vulkan = system_library("libvulkan.so.1").ok_or("the Vulkan loader libvulkan.so.1 was not found")?;
@@ -479,7 +481,8 @@ pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
     // sl-ngx's Makefile, with the Vulkan loader by its path (no -lvulkan:
     // its unversioned name comes only with a development package)
     report(Step::Building, 0.9);
-    let out = Command::new(&cxx)
+    let mut build = Command::new(&cxx);
+    build
         .args(&cxx_args)
         .current_dir(work)
         .args([
@@ -501,9 +504,8 @@ pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
             "-Wl,--no-undefined",
         ])
         .arg(&vulkan)
-        .args(["-ldl", "-o", "libsl_ngx.so"])
-        .output()
-        .map_err(|e| format!("{}: {e}", cxx.display()))?;
+        .args(["-ldl", "-o", "libsl_ngx.so"]);
+    let out = output(&mut build).map_err(|e| format!("{}: {e}", cxx.display()))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
         let first: Vec<&str> = text.lines().filter(|l| l.contains("error")).take(4).collect();
@@ -538,7 +540,7 @@ pub fn remove_old(folder: &Path) {
 fn system_library(name: &str) -> Option<PathBuf> {
     let cache = ["/sbin/ldconfig", "/usr/sbin/ldconfig", "ldconfig"]
         .iter()
-        .find_map(|c| Command::new(c).arg("-p").output().ok().filter(|o| o.status.success()))
+        .find_map(|c| output(Command::new(c).arg("-p")).ok().filter(|o| o.status.success()))
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
     cache

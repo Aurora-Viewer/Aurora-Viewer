@@ -3,6 +3,7 @@
 //   newview/NACLfloaterexploresounds.cpp
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tankmaster Finesmith (port from the NaCl viewer)
 //   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -814,6 +815,13 @@ impl World {
         self.social.avatar_names.shows(scope, &id)
     }
 
+    /// A light or a spark in the world may single `id` out: it would tell
+    /// who among those around is the one who gave, asked or was invited.
+    /// Asked as it is drawn, `@shownames` can come in between.
+    pub fn rlva_may_point_at(&self, id: Uuid) -> bool {
+        id == self.agent_id || self.rlva_shows_name(NameScope::World, id)
+    }
+
     /// `rlva_shows_name` where the Legacy Viewer names oneself alone, an
     /// `@shownames:<uuid>` exception hidden as anyone
     /// (LLSidepanelTaskInfo::refreshAll, llsidepaneltaskinfo.cpp).
@@ -873,18 +881,16 @@ mod tests {
         }));
     }
 
-    /// The stand-in of the legacy name `name` in any language: another test
-    /// may change the interface language while this one runs.
+    /// The stand-in of the legacy name `name` in the interface language (no
+    /// test changes it in the process the others run in).
     fn is_anonym(text: &str, name: &str) -> bool {
-        ["en", "fr", "ja"].iter().any(|language| anonym_in(language, name) == text)
+        anonym_in(aurora_i18n::language(), name) == text
     }
 
-    /// Whether two names share a stand-in in one of the tested languages,
-    /// which would let `is_anonym` mistake one for the other.
+    /// Whether two names share a stand-in in the interface language, which
+    /// would let `is_anonym` mistake one for the other.
     fn same_anonym(a: &str, b: &str) -> bool {
-        ["en", "fr", "ja"]
-            .iter()
-            .any(|language| anonym_in(language, a) == anonym_in(language, b))
+        anonym_in(aurora_i18n::language(), a) == anonym_in(aurora_i18n::language(), b)
     }
 
     #[test]
@@ -1299,6 +1305,17 @@ mod tests {
             assert_eq!(creator(other).shows(&id, false, || nearby), !nearby);
             assert_eq!(creator(Uuid::nil()).shows(&id, false, || nearby), !nearby);
         }
+    }
+
+    /// What singles a resident out in the world follows `@shownames` as it
+    /// comes, on oneself never.
+    #[test]
+    fn no_light_points_at_a_resident_shownames_hides() {
+        let (mut world, near) = shownames_world();
+        assert!(!world.rlva_may_point_at(near) && world.rlva_may_point_at(world.agent_id));
+        restrict(&mut world, &format!("shownames:{near}=add"));
+        world.refresh_rlva_privacy();
+        assert!(world.rlva_may_point_at(near));
     }
 
     #[test]
@@ -1832,20 +1849,16 @@ mod tests {
         // a name still to come: the link waits for it, like any avatar
         // link, with LLTrans "AvatarNameWaiting"
         let waiting = world.rlva_anonym_label(Uuid::from_u128(0xABCD));
-        assert!(
-            [("en", "(Loading...)"), ("fr", "(Chargement...)"), ("ja", "（待機中）")]
-                .iter()
-                .any(|(language, text)| aurora_i18n::text_in(language, "rlva-anonym-waiting") == *text && waiting == *text),
-            "{waiting}"
-        );
+        assert_eq!(waiting, aurora_i18n::tr!("rlva-anonym-waiting"));
+        for (language, text) in [("en", "(Loading...)"), ("fr", "(Chargement...)"), ("ja", "（待機中）")] {
+            assert_eq!(aurora_i18n::text_in(language, "rlva-anonym-waiting"), text);
+        }
         world.rlva.configure(false);
         let off = world.rlva_anonym_label(id);
-        assert!(
-            [("en", "(Unknown)"), ("fr", "(Inconnu)"), ("ja", "（不明）")]
-                .iter()
-                .any(|(language, text)| aurora_i18n::text_in(language, "rlva-anonym-unknown") == *text && off == *text),
-            "{off}"
-        );
+        assert_eq!(off, aurora_i18n::tr!("rlva-anonym-unknown"));
+        for (language, text) in [("en", "(Unknown)"), ("fr", "(Inconnu)"), ("ja", "（不明）")] {
+            assert_eq!(aurora_i18n::text_in(language, "rlva-anonym-unknown"), text);
+        }
     }
 
     /// A resident whose last name is "Resident", named in full by an object

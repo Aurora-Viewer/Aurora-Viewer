@@ -14,6 +14,7 @@ fn teleport_history_hides_old_destinations_and_actions_under_showloc() {
         outcome: Outcome::Declined,
         follow: Follow::Place("secondlife://Test%20Destination/12/34/56".into()),
         named: false,
+        room: None,
     };
     let mut shown = original.clone();
     hide_teleport_history_location(&mut shown, false);
@@ -110,6 +111,27 @@ fn hovering_pauses_and_answers_stay_longer() {
     assert!(c.peek[0].folding.is_none());
     update(&list, &mut c, at(61.0), 30.0);
     assert_eq!(c.peek[0].left, SHOW_ANSWER - 1.0);
+}
+
+/// #7166: the pause of ray tracing names other programs and up to two
+/// settings, too long for the seconds of a short card, with a setting to
+/// open or none.
+#[test]
+fn the_pause_of_ray_tracing_stays_out_long_enough_to_be_read() {
+    use crate::room_setting::RoomSetting;
+    for setting in [Some(RoomSetting::RenderScale), None] {
+        let mut list = Notifications::default();
+        let mut c = CenterUi::default();
+        let paused = list.push(Kind::Alert, "Ray tracing is paused", "", Data::GraphicsRoom(setting));
+        let back = info(&mut list, "Ray tracing is back");
+        let out = |c: &CenterUi, id| c.peek.iter().any(|p| p.id == id && p.folding.is_none());
+        update(&list, &mut c, at(0.0), 30.0);
+        assert!(out(&c, paused) && out(&c, back));
+        update(&list, &mut c, at(24.9), 30.0);
+        assert!(out(&c, paused) && !out(&c, back), "{setting:?}");
+        update(&list, &mut c, at(25.1), 30.0);
+        assert!(!out(&c, paused), "{setting:?}");
+    }
 }
 
 /// Five at once: the newest three are shown, two wait behind "+ 2 more".

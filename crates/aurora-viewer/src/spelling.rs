@@ -3,6 +3,7 @@
 //   llui/llspellcheck.cpp, newview/llfloaterspellchecksettings.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (STORM-276, spell checking)
 //   newview/skins/default/xui/en/menu_text_editor.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -266,6 +267,105 @@ pub fn suggestions(word: &str) -> Option<Vec<String>> {
     None
 }
 
+/// The first [`MAX_SUGGESTIONS`] suggestions for `word`, for the text
+/// menu's five entries (LLSpellChecker::getSuggestions,
+/// indra/llui/llspellcheck.cpp, and menu_text_editor.xml).
+///
+/// Visible difference from Firestorm and the Second Life viewer: Hunspell,
+/// like spellbook, ranks a capitalised word's own edits before those of its
+/// lowercase form, so "Teh" gets "Eh", "Th", "Te", "Tet", "Ted" and never
+/// "The" (ninth), while "teh" gets "the" first. Here the two lists take
+/// turns: the lowercase form's suggestions, capitalised, and the word's
+/// own. The lowercase form's lead ("The" for "Teh"), unless the word's own
+/// first suggestion is one the dictionary takes with its capital only
+/// ("Paris" for "Pariz", "Arbeit" for "Arbiet" in German): the lowercase
+/// form can never reach such a word, so it stays first as in the reference
+/// viewers. A capitalised form the dictionary rejects ("IPhone" for
+/// "Iphon") keeps the case the dictionary takes ("iPhone").
+///
+/// Alchemy asks the system's spell checker on Windows (LLWinSpellEngine,
+/// indra/llui/llspellcheckengine_win32.cpp) and keeps its order. That puts
+/// "The" first for "Teh", "Their" for "Thier", "Paris" for "Pariz" and
+/// "America" for "Amercia" (Windows 11, en-US), as here: for a capitalised
+/// word Aurora follows Alchemy's result, not Hunspell's.
+///
+/// The two passes run at the same time (`own_and_lowercase`), so a
+/// capitalised misspelling waits no longer than for spellbook's own list.
+fn suggest(dict: &spellbook::Dictionary, word: &str) -> Vec<String> {
+    let mut chars = word.chars();
+    let initial_cap = chars.next().is_some_and(char::is_uppercase) && chars.all(|c| !c.is_uppercase());
+    let (own, raw) = if initial_cap {
+        own_and_lowercase(dict, word)
+    } else {
+        (pass(dict, word), Vec::new())
+    };
+    let mut lowered = Vec::new();
+    for s in raw {
+        let cap = capitalise(&s);
+        if s.contains(' ') || dict.check(&cap) {
+            lowered.push(cap);
+        } else if dict.check(&s) {
+            lowered.push(s);
+        }
+    }
+    let capital_only = own.first().is_some_and(|s| !s.contains(' ') && !dict.check(&s.to_lowercase()));
+    let (first, second) = if capital_only { (own, lowered) } else { (lowered, own) };
+    let mut found: Vec<String> = Vec::new();
+    let (mut first, mut second) = (first.into_iter(), second.into_iter());
+    loop {
+        let (a, b) = (first.next(), second.next());
+        if a.is_none() && b.is_none() {
+            break;
+        }
+        for s in [a, b].into_iter().flatten() {
+            if !found.contains(&s) {
+                found.push(s);
+            }
+        }
+        if found.len() >= MAX_SUGGESTIONS {
+            break;
+        }
+    }
+    found.truncate(MAX_SUGGESTIONS);
+    found
+}
+
+/// Spellbook's suggestions for `word`, all of them.
+fn pass(dict: &spellbook::Dictionary, word: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    dict.suggest(word, &mut found);
+    found
+}
+
+/// The passes over `word` and over its lowercase form, the second on a
+/// thread of its own: one after the other they take up to twice as long,
+/// which is felt in the languages where one pass is slow (French, Danish).
+/// Without that thread, the second runs here, after the first.
+fn own_and_lowercase(dict: &spellbook::Dictionary, word: &str) -> (Vec<String>, Vec<String>) {
+    let lower = word.to_lowercase();
+    std::thread::scope(|scope| {
+        let beside = std::thread::Builder::new()
+            .name("aurora-spelling-lower".into())
+            .spawn_scoped(scope, || pass(dict, &lower));
+        let own = pass(dict, word);
+        let lowered = match beside {
+            Ok(thread) => thread.join().unwrap_or_default(),
+            Err(err) => {
+                log::warn!("spelling: no thread for the lowercase suggestions: {err}");
+                pass(dict, &lower)
+            }
+        };
+        (own, lowered)
+    })
+}
+
+fn capitalise(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// LLSpellChecker::addToCustomDictionary: the word is right from now on,
 /// in user_custom.dic.
 pub fn add_to_dictionary(word: &str) {
@@ -375,9 +475,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
                     STATE.lock().asked.remove(&word);
                     continue;
                 };
-                let mut found = Vec::new();
-                dict.read().suggest(&word, &mut found);
-                found.truncate(MAX_SUGGESTIONS);
+                let found = suggest(&dict.read(), &word);
                 let mut st = STATE.lock();
                 if st.generation == generation {
                     st.suggestions.insert(word, found);

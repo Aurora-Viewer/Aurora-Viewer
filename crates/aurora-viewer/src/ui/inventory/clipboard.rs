@@ -659,7 +659,7 @@ pub(super) fn shortcuts(
                 super::keyboard::purge(inv, st, prefs, facts, actions);
             }
             egui::Event::Copy | egui::Event::Cut => {
-                let mut ids: Vec<_> = st.selection.iter().copied().collect();
+                let mut ids = super::keyboard::shown_selection(st);
                 ids.sort();
                 offer(
                     ui.ctx(),
@@ -1934,6 +1934,7 @@ mod tests {
             h.classic = classic;
             h.prefs.dual_panel = true;
             super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1400.0, 900.0));
+            h.st.show_original(&h.world.inventory, id(8100));
             h.dual.show_original(&h.world.inventory, id(8100));
             h.dual.expand_all = Some(true);
             for _ in 0..4 {
@@ -3177,12 +3178,13 @@ mod tests {
             h.frame(Vec::new());
         }
         let window = h.st.windows[0].id;
-        h.ctx.data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique(format!("inventory_{window}")).with("place_pos"),
-                egui::pos2(30.0, 50.0),
-            )
-        });
+        // tall enough for every row: the object is the last one in some languages
+        super::super::super::widgets::place_floater(
+            &h.ctx,
+            &format!("inventory_{window}"),
+            egui::pos2(30.0, 50.0),
+            egui::vec2(420.0, 900.0),
+        );
         for _ in 0..4 {
             h.frame(Vec::new());
         }

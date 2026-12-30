@@ -130,6 +130,22 @@ fn opacity(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.slider(tr!("ui-options-opacity-pie"), "", &field!(pie_opacity), 0.0..=1.0, "");
         });
+        // Command Search is a menu too: the menus' opacity unless it has its own
+        cx.keywords(tr!("command-search-former-name")).toggle(
+            tr!("ui-options-opacity-command-search-override"),
+            tr!("ui-options-opacity-command-search-override-hint"),
+            &field!(command_search_opacity_override),
+        );
+        let off = !cx.s.command_search_opacity_override;
+        cx.subs(off, |cx| {
+            cx.keywords(tr!("command-search-former-name")).slider(
+                tr!("command-search-title"),
+                "",
+                &field!(command_search_opacity),
+                0.0..=1.0,
+                "",
+            );
+        });
         // ChatBubbleOpacity: one setting for the bubbles and the tags
         cx.slider(
             tr!("ui-options-chat-bubble-opacity"),
@@ -143,7 +159,8 @@ fn opacity(cx: &mut Cx) {
 }
 
 /// The accent, background and text of the interface, the rest following
-/// from them; greyed while high contrast, which has its own colours.
+/// from them, and the teal, picked apart; greyed while high contrast, which
+/// has its own colours.
 fn interface_colors(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
@@ -181,6 +198,14 @@ fn interface_colors(cx: &mut Cx) {
             shown.text,
             skin.ink,
         );
+        base_color(
+            cx,
+            tr!("ui-options-teal-color"),
+            tr!("ui-options-teal-color-help"),
+            &field!(interface_colors.teal),
+            shown.teal,
+            skin.teal,
+        );
         cx.link_as("appearance.interface_colors")
             .row(tr!("ui-options-all-interface-colors"), "", &Nothing, |ui, s| {
                 let reset = crate::ui::widgets::action_button_if(
@@ -205,6 +230,9 @@ fn interface_colors(cx: &mut Cx) {
             }
             if adjusted.accent {
                 cx.note(tr!("ui-options-interface-colors-accent-adjusted"));
+            }
+            if adjusted.teal {
+                cx.note(tr!("ui-options-interface-colors-teal-adjusted"));
             }
         }
     });
@@ -351,7 +379,7 @@ fn font(cx: &mut Cx) {
                     let size = egui::TextStyle::Button.resolve(ui.style()).size * fonts::scale(ui.ctx());
                     let mut previews = fonts::preview::Previews::begin(ui.ctx(), size, width - 2.0 * pad);
                     let selected_row = shown.iter().position(|f| s.font == format!("system:{}", f.path.display()));
-                    let list_area = widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, row_h)
+                    let list_area = widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, row_h)
                         .auto_shrink([false, true])
                         .max_height(FONT_LIST_H)
                         .show_rows(ui, row_h, shown.len(), |ui, rows| {

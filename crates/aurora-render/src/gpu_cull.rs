@@ -67,6 +67,9 @@ pub mod pass {
 pub const FACE_FIRST: u32 = 8;
 /// System head, eyes, hair or eyelashes: hidden only in the main first-person view.
 pub const FACE_FIRST_PERSON_HIDDEN: u32 = 16;
+/// A face of the level an object is fading out of: the object's sphere is
+/// that of its new level already.
+pub const FACE_OLD_LEVEL: u32 = 32;
 
 /// `CullObject::flags`.
 pub mod object_flags {
@@ -94,6 +97,12 @@ pub mod object_flags {
     /// casting its shadow and in the reflections and probe captures, so
     /// that the subject keeps the scene's light (#2316).
     pub const UNSEEN: u32 = 512;
+    /// Its sphere holds every vertex it draws. Not said of what moves its vertices or stands for more
+    /// than it measured: an avatar's own body, flexible prims, plants, a mesh
+    /// that a skeleton's bind shape shears. A posed mesh's holds them only
+    /// while it is posed, not where `world_sphere` fell back on `sphere`.
+    /// The sun's cascades leave out no other caster (shadow_occlusion.rs).
+    pub const BOUNDED: u32 = 1024;
 }
 
 /// `CullObject::state` of an avatar entry, set every frame by the scene.
@@ -147,7 +156,13 @@ const COUNT_CLAMPED: usize = 51;
 const COUNT_PROBE_TRIS: usize = 52;
 #[cfg(test)]
 const SHADOW_STATS: usize = 9;
-const COUNTS: usize = 53;
+/// Per cascade: the casters of its bins that the frame did not draw, the
+/// light being hidden from them, then their triangles (written by
+/// shadow_occlusion.wgsl, after this shader).
+pub(crate) const COUNT_SHADOW_LEFT: usize = 53;
+/// Triangles of the main draws the occlusion hides.
+const COUNT_HIDDEN_TRIS: usize = 59;
+const COUNTS: usize = 60;
 
 /// Keep the whole indirect index range inside the bound u16 index buffer.
 /// Invalid face metadata skips the draw rather than exposing an out-of-range
@@ -217,6 +232,10 @@ pub mod frame_flags {
     /// moves (avatars, rigged meshes, physical objects) is left out of it,
     /// so that it leaves no dry patch following it.
     pub const SPOT_SHELTER: u32 = 16384;
+    /// The sun's cascades were drawn without the casters the light does not
+    /// reach (shadow_occlusion.rs): for the readback alone, set after the
+    /// frame's uniform was written, never read by the shader.
+    pub const SHADOWS_TESTED: u32 = 32768;
 }
 
 const CLASSIFY_GROUP: u32 = 128;
@@ -484,6 +503,12 @@ pub struct CullFrame {
     /// The fade at the draw distance: how far inside it an object starts to
     /// go (m; 0: none fades), how much of one a frame adds or takes.
     pub edge: [f32; 4],
+    /// Side planes of the widened camera frustum. The receiver check
+    /// works relative to the eye, so only their inward normals are used.
+    pub shadow_cone: [[f32; 4]; 4],
+    /// Minimum receiver distances for cascades 1 and 2, then their lookup
+    /// margins in metres. A zero distance disables the extra rejection.
+    pub shadow_reach: [f32; 4],
 }
 
 impl CullFrame {
@@ -536,6 +561,8 @@ impl CullFrame {
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
             edge: [view.edge[0], view.edge[1], 0.0, 0.0],
+            shadow_cone: [[0.0; 4]; 4],
+            shadow_reach: [0.0; 4],
         }
     }
 }
@@ -676,6 +703,39 @@ pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     gone | (edge & EDGE_IN) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 } | edge_tag(f.object)
 }
 
+/// Reference of `misses_receivers` in cull.wgsl. A caster can miss the
+/// entire part of the view that reads a cascade even inside its planes.
+fn misses_receivers(frame: &CullFrame, k: usize, c: Vec3, r: f32, depth_only: bool) -> bool {
+    if k == 0 || (k == 1 && depth_only && frame.dist[3] > 0.0) {
+        return false;
+    }
+    let radius = r + frame.shadow_reach[k + 1];
+    let reach = frame.shadow_reach[k - 1];
+    if reach <= radius {
+        return false;
+    }
+    let m = Mat4::from_cols_array_2d(&frame.cascades[k]);
+    let axis = m.row(2).truncate().normalize_or_zero();
+    let v = c - Vec3::from_slice(&frame.eye);
+    let closest = v - axis * v.dot(axis);
+    let across = closest.length() + radius;
+    let span2 = reach * reach - across * across;
+    if span2 <= 0.0 {
+        return false;
+    }
+    let span = span2.sqrt();
+    let (mut before, mut after) = (false, false);
+    for plane in &frame.shadow_cone {
+        let n = Vec3::from_slice(plane);
+        let slope = n.dot(axis);
+        if n.dot(closest) + radius * (n - axis * slope).length() < slope.abs() * span {
+            before |= slope > 0.0001;
+            after |= slope < -0.0001;
+        }
+    }
+    before && after
+}
+
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
 /// face `i`, and whether it counts as a visible object. `spheres`: the
 /// world sphere of each object (`world_spheres`).
@@ -741,6 +801,13 @@ pub fn face_bins_from(
         && o.flags & object_flags::NO_PROBE == 0
         && (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length() - r < frame.probe_eye[3]
         && sphere_in(&frame.probe, c, r);
+    // the capture's shadow map too (cull.wgsl)
+    let probe_caster = !hidden
+        && fl & frame_flags::REFLECTIONS != 0
+        && fl & frame_flags::PROBE_SHADOW != 0
+        && o.flags & object_flags::NO_PROBE == 0
+        && r >= crate::probes::CASTER_MIN
+        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r);
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
@@ -748,12 +815,12 @@ pub fn face_bins_from(
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
-    if !viewed && !shadow_reach && !reflect_reach && !captured && !shelters {
+    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters {
         return (0, false);
     }
     // small object culling is the camera's too
     let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
-    if !large && !captured {
+    if !large && !captured && !probe_caster {
         return (0, false);
     }
     let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
@@ -773,11 +840,16 @@ pub fn face_bins_from(
         let depth_only =
             (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
+        // Every fallback in world_sphere keeps the original radius. A
+        // matching radius on a valid pose simply keeps that caster too.
+        let flags = object_flags::RIGGED | object_flags::POSED;
+        let posed = o.flags & flags == flags && r != o.sphere[3];
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
             if in_cascade(cm, c, r)
                 && casts_into(&frame.shadow_planes[k], c, r)
                 && !(depth_only && merged_from_finer(&cascades, &frame.shadow_planes, frame.dist[3], k, c, r))
+                && !(posed && misses_receivers(frame, k, c, r, depth_only))
             {
                 m |= 1 << (bin + k);
             }
@@ -792,12 +864,7 @@ pub fn face_bins_from(
             }
         }
     }
-    if reflects
-        && fl & frame_flags::PROBE_SHADOW != 0
-        && o.flags & object_flags::NO_PROBE == 0
-        && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0)
-        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r)
-    {
+    if probe_caster && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0) {
         m |= 1 << BIN_PROBE_SHADOW;
     }
     let solid = (pass::OPAQUE..=pass::MASK_2S).contains(&p);
@@ -1088,6 +1155,11 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         self.mirror.get(i)
     }
 
+    /// Every entry, in order.
+    pub fn entries(&self) -> &[T] {
+        &self.mirror
+    }
+
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }
@@ -1201,6 +1273,8 @@ pub struct CullCounts {
     pub triangles: u32,
     /// Main-bin draws hidden by the occlusion.
     pub hidden: u32,
+    /// Their triangles, all in `triangles`.
+    pub hidden_triangles: u32,
     /// Faces drawn this frame whose index range was past the index buffer
     /// (drawn with no index, each counted once).
     pub clamped_faces: u32,
@@ -1210,6 +1284,10 @@ pub struct CullCounts {
     pub shadow_triangles: [u32; 3],
     pub shadow_rigged: [u32; 3],
     pub shadow_rigged_triangles: [u32; 3],
+    /// Per cascade: casters of its bins left out of the map, which the light
+    /// does not reach (shadow_occlusion.rs), and their triangles.
+    pub shadow_left: [u32; 3],
+    pub shadow_left_triangles: [u32; 3],
     /// With `frame_flags::SHADOW_STATS`: triangles drawn into the probe
     /// capture.
     pub probe_triangles: u32,
@@ -1221,13 +1299,18 @@ pub struct CullCounts {
 }
 
 impl CullCounts {
+    /// Triangles of the solid faces in view and not hidden.
+    pub fn solid_triangles(&self) -> u64 {
+        u64::from(self.triangles.saturating_sub(self.hidden_triangles))
+    }
+
     pub fn main_draws(&self) -> u32 {
         self.bins[..MAIN_BINS].iter().sum()
     }
 
     /// Casters drawn in cascade `k`, depth only and alpha tested.
     pub fn cascade_draws(&self, k: usize) -> u32 {
-        self.bins[BIN_SHADOW + k] + self.bins[BIN_SHADOW_ALPHA + k]
+        (self.bins[BIN_SHADOW + k] + self.bins[BIN_SHADOW_ALPHA + k]).saturating_sub(self.shadow_left[k])
     }
 
     pub fn shadow_draws(&self) -> u32 {
@@ -1758,11 +1841,14 @@ impl GpuCull {
                     c.visible_objects = n[COUNT_VISIBLE];
                     c.triangles = n[COUNT_TRIANGLES];
                     c.hidden = n[COUNT_HIDDEN];
+                    c.hidden_triangles = n[COUNT_HIDDEN_TRIS];
                     c.clamped_faces = n[COUNT_CLAMPED];
                     let stat = |i: usize| std::array::from_fn(|k| n[COUNT_SHADOW + i * 3 + k]);
                     c.shadow_triangles = stat(0);
                     c.shadow_rigged = stat(1);
                     c.shadow_rigged_triangles = stat(2);
+                    c.shadow_left = std::array::from_fn(|k| n[COUNT_SHADOW_LEFT + k]);
+                    c.shadow_left_triangles = std::array::from_fn(|k| n[COUNT_SHADOW_LEFT + 3 + k]);
                     c.probe_triangles = n[COUNT_PROBE_TRIS];
                     c.flags = self.slot_flags.get(slot).map_or(0, std::cell::Cell::get);
                     c.seq = self.last.seq + 1;
@@ -1794,6 +1880,28 @@ impl GpuCull {
         self.cap
     }
 
+    /// The bins and the spheres of the frame, for the lists of the sun's
+    /// casters (shadow_occlusion.rs). `faces`, `table`: the scene's faces and
+    /// objects.
+    pub(crate) fn casters<'a>(&'a self, faces: &'a wgpu::Buffer, table: &'a wgpu::Buffer) -> crate::shadow_occlusion::Casters<'a> {
+        crate::shadow_occlusion::Casters {
+            faces,
+            table,
+            bins: &self.args,
+            counts: &self.counts,
+            cap: self.cap,
+            slots: self.faces,
+            spheres: &self.spheres,
+            objects: self.objects,
+        }
+    }
+
+    /// This frame's cascades leave out the casters the light does not reach:
+    /// its counts say how many.
+    pub(crate) fn shadows_tested(&mut self) {
+        self.frame_flags |= frame_flags::SHADOWS_TESTED;
+    }
+
     /// Byte offset of argument region `r` (a bin or a prepass copy).
     pub fn region_offset(&self, r: usize) -> u64 {
         r as u64 * self.cap as u64 * std::mem::size_of::<DrawIndexedIndirect>() as u64
@@ -1818,6 +1926,18 @@ mod tests {
             .collect();
         assert_eq!(seen, [false, true, false, false, false, false, true, false, false, false]);
         assert_eq!(logged, 2);
+    }
+
+    #[test]
+    fn hidden_triangles_leave_the_solid_ones_in_view() {
+        let counts = |triangles, hidden_triangles| CullCounts {
+            triangles,
+            hidden_triangles,
+            ..Default::default()
+        };
+        assert_eq!(counts(500, 200).solid_triangles(), 300);
+        assert_eq!(counts(500, 500).solid_triangles(), 0);
+        assert_eq!(counts(0, 7).solid_triangles(), 0);
     }
 
     #[test]
@@ -1911,10 +2031,10 @@ mod tests {
         assert!(src.contains(&format!("const POSED_RADIUS_MAX: f32 = {POSED_RADIUS_MAX:?};")));
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
         // Main, water reflection/exterior, mirror, probe and spot frusta;
-        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 5 vectors.
+        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 10 vectors.
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 5 * 16
+            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 10 * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -1933,7 +2053,9 @@ mod tests {
                 "dist",
                 "sizes",
                 "groups",
-                "edge"
+                "edge",
+                "shadow_cone",
+                "shadow_reach"
             ]
         );
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
@@ -1942,6 +2064,7 @@ mod tests {
         const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
+        const { assert!(COUNT_PROBE_TRIS < COUNT_SHADOW_LEFT && COUNT_SHADOW_LEFT + 6 == COUNT_HIDDEN_TRIS && COUNT_HIDDEN_TRIS < COUNTS) };
     }
 
     #[test]
@@ -2034,7 +2157,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 54] = [
+        let pairs: [(&str, u32); 55] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -2089,6 +2212,7 @@ mod tests {
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
             ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
+            ("COUNT_HIDDEN_TRIS", COUNT_HIDDEN_TRIS as u32),
         ];
         for (name, v) in pairs {
             assert_eq!(value(name), v, "{name}");
@@ -2103,6 +2227,7 @@ mod tests {
         ] {
             assert_eq!(value(name), v, "{name}");
         }
+        assert!(src.contains(&format!("const PROBE_CASTER_MIN: f32 = {:?};", crate::probes::CASTER_MIN)));
         const { assert!(REGION_PRE2 + MAIN_BINS == REGIONS && REGION_PRE1 == BINS) };
     }
 
@@ -2280,6 +2405,74 @@ mod tests {
             sizes: [0, 4, 0, frame_flags::SHADOWS | frame_flags::REFLECTIONS | frame_flags::WATER],
             groups: [0; 4],
             edge: [0.0; 4],
+            shadow_cone: [[0.0; 4]; 4],
+            shadow_reach: [0.0; 4],
+        }
+    }
+
+    #[test]
+    fn distant_shadow_bins_keep_reachable_receivers_and_merged_depths() {
+        // The view looks along X, the light along Z. At X = 7 a caster
+        // reaches the near slice but not the 10 m split away from a corner.
+        let mut frame = frame_for_tests();
+        frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
+        let center = Vec3::new(7.0, 0.0, 0.0);
+        let mut objects = [CullObject {
+            flags: object_flags::ACTIVE | object_flags::RIGGED | object_flags::POSED,
+            ..CullObject::NONE
+        }];
+        let faces = [CullFace {
+            object: 0,
+            bits: pass::MASK,
+            ..CullFace::NONE
+        }];
+        let bins = |f: &CullFrame, o: &[CullObject]| face_bins(f, &faces, o, &[(center, 0.5)], 0).0;
+        let baseline = bins(&frame, &objects);
+        let distant = 0b110 << BIN_SHADOW_ALPHA;
+        assert_eq!(baseline & distant, distant);
+        frame.shadow_reach = [10.0, 30.0, 0.25, 0.5];
+        assert_eq!(bins(&frame, &objects), baseline & !distant);
+        objects[0].sphere[3] = 0.5;
+        assert_eq!(bins(&frame, &objects), baseline);
+        objects[0].sphere[3] = 0.0;
+        objects[0].flags = object_flags::ACTIVE | object_flags::RIGGED;
+        assert_eq!(bins(&frame, &objects), baseline);
+        // A caster high over a receiver at the split still casts there.
+        assert!(!misses_receivers(&frame, 1, Vec3::new(10.0, 0.0, 40.0), 0.5, false));
+        // A lookup margin can also bring a caster into range.
+        assert!(!misses_receivers(&frame, 1, Vec3::new(8.1, 0.0, 0.0), 0.5, false));
+        frame.dist[3] = 2048.0;
+        assert!(!misses_receivers(&frame, 1, center, 0.5, true));
+        assert!(misses_receivers(&frame, 1, center, 0.5, false));
+        assert!(misses_receivers(&frame, 2, center, 0.5, true));
+    }
+
+    #[test]
+    fn shadow_cone_keeps_casters_along_oblique_rays_at_the_split() {
+        let mut frame = frame_for_tests();
+        let eye = Vec3::new(73.0, 124.0, 30.0);
+        frame.eye = eye.extend(64.0).to_array();
+        let camera = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::X, Vec3::Z);
+        let mut proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
+        // A headset can have an off-centre projection.
+        proj.z_axis.x = 0.3;
+        proj.z_axis.y = -0.15;
+        let vp = proj * camera;
+        (frame.shadow_cone, frame.shadow_reach) = crate::shadow_cull::receiver_cone(vp, [0.0, 10.0, 30.0], [0.01; 3], 0.0);
+        let inv = vp.inverse();
+        for light in [Vec3::new(0.1, 0.2, 1.0), Vec3::new(1.0, 0.1, 0.05)] {
+            let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, light, Vec3::Z);
+            frame.cascades[1] = view.to_cols_array_2d();
+            for x in [-1.0, 0.0, 1.0] {
+                for y in [-1.0, 0.0, 1.0] {
+                    // A receiver on the split, including at the four corners.
+                    // Any point 20 m along its light line can affect it.
+                    let ray = inv.project_point3(Vec3::new(x, y, 0.01)) - eye;
+                    let receiver = eye + 10.0 * ray.normalize();
+                    let caster = receiver - 20.0 * light.normalize();
+                    assert!(!misses_receivers(&frame, 1, caster, 0.5, false));
+                }
+            }
         }
     }
 
@@ -2551,6 +2744,44 @@ mod tests {
         // and no capture this frame: not drawn at all
         frame.sizes[3] &= !frame_flags::PROBE;
         assert_eq!(bins(&frame, 0.01), (0, false));
+    }
+
+    /// A wall drawn in a probe's capture casts its shadow there, however far
+    /// or small the camera sees it.
+    #[test]
+    fn what_a_probe_captures_casts_in_its_shadow_map() {
+        let mut frame = frame_for_tests();
+        frame.sizes[3] |= frame_flags::PROBE | frame_flags::PROBE_SHADOW;
+        frame.probe_eye = [45.0, 0.0, 0.0, 64.0];
+        frame.probe_shadow = crate::probes::shadow_matrix(Vec3::new(45.0, 0.0, 0.0), Vec3::Z).to_cols_array_2d();
+        let bin = 1 << BIN_PROBE_SHADOW;
+        let faces = [CullFace {
+            index_count: 30,
+            object: 0,
+            bits: pass::OPAQUE | FACE_FIRST,
+            ..CullFace::NONE
+        }];
+        let casts = |frame: &CullFrame, x: f32, radius: f32, flags: u32| {
+            let objects = [CullObject {
+                sphere: [x, 0.0, 0.0, radius],
+                flags: object_flags::ACTIVE | flags,
+                ..CullObject::NONE
+            }];
+            let spheres = world_spheres(&objects, &[], &[], &[]);
+            face_bins(frame, &faces, &objects, &spheres, 0).0 & bin != 0
+        };
+        // past the camera's reflection distance (32 m)
+        assert!(casts(&frame, 50.0, 1.0, 0));
+        // too small for the camera, not for the map
+        assert!(casts(&frame, 50.0, 0.1, 0));
+        assert!(!casts(&frame, 50.0, crate::probes::CASTER_MIN * 0.9, 0), "under half a texel");
+        // by the camera, out of the map
+        assert!(!casts(&frame, -25.0, 1.0, 0));
+        // an avatar is in no capture
+        assert!(!casts(&frame, 50.0, 1.0, object_flags::NO_PROBE));
+        // the map is not drawn this frame
+        frame.sizes[3] &= !frame_flags::PROBE_SHADOW;
+        assert!(!casts(&frame, 50.0, 1.0, 0));
     }
 
     #[test]
@@ -3194,6 +3425,7 @@ mod tests {
             | frame_flags::WATER
             | frame_flags::WATER_AIR
             | frame_flags::PROBE
+            | frame_flags::PROBE_SHADOW
             | frame_flags::OCCLUSION
             | frame_flags::SHADOW_STATS
             | frame_flags::BLEND_CASTS;
@@ -3211,6 +3443,8 @@ mod tests {
         // exactly on a plane from rounding to opposite sides on CPU/GPU.
         frame.cascades = [0.125, 0.03125, 0.015625].map(|s| Mat4::from_scale(Vec3::new(s, s, 0.01)).to_cols_array_2d());
         frame.dist[3] = 2048.0;
+        frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
+        frame.shadow_reach = [20.0, 36.0, 0.25, 0.5];
         // Exterior and reflection share one draw bin but retain independent
         // frusta. Include objects behind the main/reflection camera as well.
         frame.water_air = view_planes(
@@ -3279,8 +3513,12 @@ mod tests {
         let fits = |i: usize| !bound_index_range(faces[i].first_index, faces[i].index_count, 200_000).2;
         let mut expect: Vec<Vec<u32>> = vec![Vec::new(); BINS];
         let (mut visible, mut tris, mut clamped_faces) = (0, 0, 0);
+        let mut all_receivers = f;
+        all_receivers.shadow_reach = [0.0; 4];
+        let mut rejected = false;
         for i in 0..n_faces {
             let (m, v) = face_bins_from(&f, &faces, &objects, &spheres, i, kept[i][1]);
+            rejected = rejected || face_bins_from(&all_receivers, &faces, &objects, &spheres, i, kept[i][1]).0 != m;
             visible += v as u32;
             clamped_faces += (m != 0 && !fits(i)) as u32;
             for (b, e) in expect.iter_mut().enumerate() {
@@ -3292,6 +3530,7 @@ mod tests {
                 }
             }
         }
+        assert!(rejected, "the receiver check omits some posed casters");
         // what the edge of the draw distance takes of each face
         let masks: Vec<[u32; 2]> = bytemuck::cast_slice(&masks_read.get_mapped_range(..).expect("masks mapped")).to_vec();
         let edges: Vec<u32> = (0..n_faces)

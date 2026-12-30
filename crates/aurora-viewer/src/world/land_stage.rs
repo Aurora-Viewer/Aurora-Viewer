@@ -13,7 +13,7 @@
 //! The reference viewers send each change of About Land the moment a control
 //! moves (LLViewerParcelMgr::sendParcelPropertiesUpdate with the whole
 //! parcel). Residents asked for a way to look before anything happens, so
-//! Aurora's Manage page stages them: a visible difference, noted in TASKS.md.
+//! Aurora's Manage page stages them: a visible difference, noted in the AV plan.
 //!
 //! What goes out is still the Second Life viewer's message: one
 //! ParcelPropertiesUpdate of the whole parcel, built from the parcel as it
@@ -228,6 +228,17 @@ impl Stage {
     /// Stage what `f` changes on the parcel as shown. A field or bit set
     /// back to its old value is no longer a change.
     pub fn update(&mut self, real: &ParcelInfo, f: impl FnOnce(&mut ParcelUpdate)) {
+        let mut f = Some(f);
+        self.update_dyn(real, &mut |u| {
+            if let Some(f) = f.take() {
+                f(u);
+            }
+        });
+    }
+
+    /// `update` for every change: one copy, not one per closure (the
+    /// interface's `widgets::dyn_body`).
+    fn update_dyn(&mut self, real: &ParcelInfo, f: &mut dyn FnMut(&mut ParcelUpdate)) {
         let real_u = ParcelUpdate::from_parcel(real);
         let shown = self.apply(&real_u);
         let mut u = shown.clone();
@@ -295,6 +306,48 @@ impl Stage {
     pub fn set_day(&mut self, current: (f32, f32), now: (f32, f32)) {
         let was = self.day.map_or(current, |(was, _)| was);
         self.day = (now != was).then_some((was, now));
+    }
+
+    /// This undo as it may still be sent, `real` being the parcel as it is
+    /// now: without the sale once its terms are no longer those the save
+    /// left. Two managers of an estate may both sell its land, and one's
+    /// undo must not put back a price or a buyer over the other's. The other
+    /// settings stay: the region answers some of them in its own way (a cut
+    /// text, another stream), which is nobody's change.
+    pub fn still_current(&self, real: &ParcelInfo) -> Stage {
+        use aurora_net::parcel_flags as pf;
+        const FIELDS: u64 = field::SALE_PRICE | field::AUTH_BUYER;
+        const BITS: u32 = pf::FOR_SALE | pf::SELL_PARCEL_OBJECTS;
+        let mut undo = self.clone();
+        let now = ParcelUpdate::from_parcel(real);
+        let sold = |u: &ParcelUpdate| u.flags & pf::FOR_SALE != 0;
+        // (not for sale before and after: the price says nothing)
+        let same =
+            (!sold(&now) && !sold(&self.base)) || (diff(&now, &self.base) & FIELDS == 0 && (now.flags ^ self.base.flags) & BITS == 0);
+        if !same {
+            undo.put_back(FIELDS, BITS);
+        }
+        undo
+    }
+
+    /// An undo that was sent, to offer again if the region did not take it:
+    /// only what goes in the parcel's update, which its next answer shows.
+    pub fn keep_update_only(&mut self) {
+        self.clean_time = None;
+        self.day = None;
+        self.lists = 0;
+        self.experiences = None;
+        self.restore_lists = false;
+    }
+
+    /// Whether the parcel `real` still has what the save left, so that the
+    /// undo was not taken: neither put back, nor changed by someone else
+    /// since, whose value the undo must not replace.
+    pub fn undoes(&self, handle: aurora_net::RegionHandle, real: &ParcelInfo) -> bool {
+        let now = ParcelUpdate::from_parcel(real);
+        self.target == Some((handle, real.local_id))
+            && diff(&now, &self.base) & self.fields == 0
+            && (now.flags ^ self.base.flags) & self.bits == 0
     }
 
     /// The changes of the stage as an undo: the same fields and bits back
@@ -491,6 +544,51 @@ mod tests {
     /// A group keeps the values its members had when it came in: an
     /// unrelated change after a refresh of the parcel does not move them,
     /// and the group leaves whole once set back.
+    #[test]
+    fn an_undo_leaves_another_managers_sale_alone() {
+        use aurora_net::parcel_flags as pf;
+        let real = parcel();
+        let mut st = Stage::default();
+        st.update(&real, |u| {
+            u.flags |= pf::FOR_SALE;
+            u.sale_price = 100;
+            u.name = "Mine".into();
+        });
+        let undo = st.inverse(&real, None);
+        let mut saved = st.shown(&real);
+        assert_eq!(undo.still_current(&saved), undo, "nothing changed since");
+        // another price, buyer or objects sold with it: the sale stays
+        for theirs in [
+            |p: &mut ParcelInfo| p.sale_price = 250,
+            |p: &mut ParcelInfo| p.auth_buyer = Uuid::from_u128(5),
+            |p: &mut ParcelInfo| p.flags ^= pf::SELL_PARCEL_OBJECTS,
+            |p: &mut ParcelInfo| p.flags &= !pf::FOR_SALE,
+        ] {
+            let mut now = saved.clone();
+            theirs(&mut now);
+            let left = undo.still_current(&now).shown(&now);
+            let sale = |p: &ParcelInfo| (p.sale_price, p.auth_buyer, p.flags);
+            assert_eq!(sale(&left), sale(&now));
+            assert_eq!(left.name, real.name, "the rest is taken back");
+        }
+        // a name the region cut is not another's change
+        saved.name = "Min".into();
+        assert_eq!(undo.still_current(&saved), undo);
+        // a sale cancelled: the price left on a land not for sale says
+        // nothing, but a new sale does
+        let mut st = Stage::default();
+        let mut sold = parcel();
+        sold.flags |= pf::FOR_SALE;
+        sold.sale_price = 100;
+        st.update(&sold, |u| u.flags &= !pf::FOR_SALE);
+        let undo = st.inverse(&sold, None);
+        let mut now = st.shown(&sold);
+        now.sale_price = 10_000;
+        assert_eq!(undo.still_current(&now), undo);
+        now.flags |= pf::FOR_SALE;
+        assert!(undo.still_current(&now).is_empty());
+    }
+
     #[test]
     fn a_group_keeps_its_first_values() {
         let mut real = parcel();

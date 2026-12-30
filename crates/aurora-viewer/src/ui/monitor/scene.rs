@@ -428,7 +428,7 @@ fn table<T: SceneRow>(
             draw::text(ui, tr!("monitor-scene-empty"), draw::BODY, p.muted_dim);
             return;
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("monitor-scene", view as u8))
             .auto_shrink([false, false])
             .show(ui, |ui| {

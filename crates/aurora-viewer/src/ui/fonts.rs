@@ -1563,7 +1563,7 @@ mod tests {
     ///
     /// This test fails once egui is fixed: remove it, and the `#[ignore]` of
     /// the two tests below, put Ctrl+Left and Ctrl+Backspace back in
-    /// `select_and_edit`, and update the line of TASKS.md.
+    /// `select_and_edit`, and update its issue in the AV plan.
     #[test]
     fn egui_still_shapes_surplus_glyphs_in_right_to_left_runs() {
         let mut fonts = egui::epaint::Fonts::new(Default::default(), noto(&[]));

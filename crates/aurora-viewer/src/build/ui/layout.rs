@@ -84,6 +84,7 @@ pub(super) fn title(item: Item) -> &'static str {
         Item::OwnedOnly => aurora_i18n::tr!("build-compact-owned-only"),
         Item::MovableOnly => aurora_i18n::tr!("build-compact-movable-only"),
         Item::Surrounding => aurora_i18n::tr!("build-compact-surrounding"),
+        Item::SelectInvisible => aurora_i18n::tr!("build-options-invisible"),
         Item::ShowDetailedSelection => aurora_i18n::tr!("build-show-detailed-selection"),
         Item::OccludeSelection => aurora_i18n::tr!("build-occlude-selection"),
         Item::LandGroup => aurora_i18n::tr!("rez-under-land-group"),
@@ -266,7 +267,7 @@ pub(super) fn row(
             }
             if response.clicked() && child.is_enabled() {
                 if let Some(block) = detached {
-                    super::detach::toggle(tool, s, block);
+                    super::detach::press(ui.ctx(), tool, s, block);
                 } else if let Some(tab) = section(item) {
                     if tool.tool != Tool::Edit {
                         tool.set_tool(Tool::Edit);
@@ -282,7 +283,7 @@ pub(super) fn row(
                     } else {
                         // a window of its own, opened or closed
                         let can_build = world.rlva_can_build();
-                        tool.bar_click(Some(mode), true, can_build, world, s);
+                        super::tool_floaters::user_step(ui.ctx(), tool, |tool| tool.bar_click(Some(mode), true, can_build, world, s));
                     }
                 }
             }
@@ -821,6 +822,7 @@ pub(super) fn control(
         Item::OwnedOnly => s.select_owned_only,
         Item::MovableOnly => s.select_movable_only,
         Item::Surrounding => s.select_surrounding,
+        Item::SelectInvisible => s.select_invisible,
         Item::ShowDetailedSelection => s.show_detailed_selection && tool.wireframe_supported,
         Item::OccludeSelection => s.occlude_selection,
         Item::LandGroup => s.rez_under_land_group,
@@ -858,6 +860,7 @@ pub(super) fn control(
             }
             Item::ShowDetailedSelection => response.on_hover_text(aurora_i18n::tr!("build-show-detailed-selection-tip")),
             Item::OccludeSelection => response.on_hover_text(aurora_i18n::tr!("build-occlude-selection-tip")),
+            Item::SelectInvisible => response.on_hover_text(aurora_i18n::tr!("build-options-invisible-tip")),
             _ => response,
         };
         if let Some(number) = link {
@@ -899,6 +902,7 @@ pub(super) fn control(
                 Item::OwnedOnly => s.select_owned_only = value,
                 Item::MovableOnly => s.select_movable_only = value,
                 Item::Surrounding => s.select_surrounding = value,
+                Item::SelectInvisible => s.select_invisible = value,
                 Item::ShowDetailedSelection => s.show_detailed_selection = value,
                 Item::OccludeSelection => s.occlude_selection = value,
                 Item::LandGroup => s.rez_under_land_group = value,
@@ -1269,7 +1273,7 @@ pub(super) fn settings(
         ),
     };
     let area = egui::Area::new(egui::Id::unique("construction-settings"))
-        .order(egui::Order::Middle)
+        .order(widgets::window_order(ctx))
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(x, bottom))
         .movable(false);
@@ -1282,7 +1286,7 @@ pub(super) fn settings(
             common::typography(ui);
             ui.set_width((width - 24.0).max(1.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("construction-settings-scroll")
                 .max_height((bottom - work.top() - 24.0).max(80.0))
                 .auto_shrink([false, true])
@@ -1303,6 +1307,7 @@ pub(super) fn settings(
                             Item::OwnedOnly,
                             Item::MovableOnly,
                             Item::Surrounding,
+                            Item::SelectInvisible,
                             Item::ShowDetailedSelection,
                             Item::OccludeSelection,
                             Item::LandGroup,

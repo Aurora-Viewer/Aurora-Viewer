@@ -3,6 +3,7 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, name tag Z-offset)
 //   newview/quickprefs.cpp
 //     Copyright (C) 2011, WoLf Loonie @ Second Life
 //     Copyright (C) 2013, Zi Ree @ Second Life

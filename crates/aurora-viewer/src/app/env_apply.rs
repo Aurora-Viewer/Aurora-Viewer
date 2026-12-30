@@ -61,10 +61,20 @@ pub(super) enum Sender {
 }
 
 /// An ExtEnvironment update waiting for its answer.
-#[derive(Debug, Clone, Copy)]
 pub(super) struct Applying {
+    /// The id it was sent with, which its answer brings back.
+    request: uuid::Uuid,
     target: Target,
     sender: Sender,
+    /// The day editor as its commit closed it: a refusal opens it again with
+    /// the edit.
+    day: Option<Box<env_day_editor::DayEditorUi>>,
+}
+
+/// The update an answer is for, no longer waiting.
+fn answered(waiting: &mut Vec<Applying>, request: uuid::Uuid) -> Option<Applying> {
+    let at = waiting.iter().position(|a| a.request == request)?;
+    Some(waiting.remove(at))
 }
 
 /// A Windlight day read for "Import": None when the dialog was cancelled.
@@ -104,9 +114,12 @@ impl App {
             return;
         };
         let title = aurora_i18n::tr!("ui-env-editor-apply-parcel");
-        let Some(target) = self.apply_target(false, title) else { return };
+        let Some((handle, target)) = self.apply_target(false, title) else {
+            return;
+        };
         let mask = crate::world::inventory::actions::held(&self.world.inventory, &item);
         let command = LandCommand::EnvironmentApply {
+            handle,
             local_id: target.local_id(),
             track: None,
             asset: item.asset_id,
@@ -114,8 +127,9 @@ impl App {
             flags: env_apply::apply_flags(Some(mask), item.flags),
             day_length: -1,
             day_offset: -1,
+            request: None,
         };
-        self.send_env_apply(target, command, Sender::Commit);
+        self.send_env_apply(handle, target, command, Sender::Commit, None);
     }
     /// LLEnvironment::isExtendedEnvironmentEnabled: the agent's region has
     /// ExtEnvironment (always in the offline demo).
@@ -249,6 +263,25 @@ impl App {
             match action {
                 EnvAction::Pick(kind, asset) => self.world.eep.request_local(asset, kind),
                 EnvAction::Shared => {
+                    // LLFloaterEnvironmentAdjust::onButtonReset closes "Personal
+                    // lighting" before it clears the local environment: an open
+                    // one captures any local change that is not its own again
+                    // (onEnvironmentUpdated), so the shared sky would come back
+                    // at once as a frozen personal copy. Same here, for every
+                    // way back to the shared environment (Firestorm and the
+                    // Second Life viewer share that code); the notice is
+                    // Aurora's, so that the closing window is not a surprise.
+                    if self.panels.personal_lighting {
+                        self.panels.personal_lighting = false;
+                        self.lighting_was_open = false;
+                        self.env_ui.forget_reset_question();
+                        self.world.notifications.push(
+                            Kind::Info,
+                            aurora_i18n::tr!("common-environment"),
+                            aurora_i18n::tr!("ui-environment-lighting-closed-for-shared"),
+                            Data::None,
+                        );
+                    }
                     self.world.eep.clear_local();
                     self.panels.time_of_day = 0;
                 }
@@ -348,8 +381,7 @@ impl App {
     }
 
     /// The selected parcel is in another region than the agent's (left by
-    /// a crossing): the request goes to the agent's region with only the
-    /// parcel's local id, so it would change the parcel of that id there.
+    /// a crossing), where nothing is applied, like the reference viewers.
     /// Refused with the reason.
     fn parcel_elsewhere(&mut self, title: &str) -> bool {
         let elsewhere = self
@@ -365,17 +397,18 @@ impl App {
         elsewhere
     }
 
-    /// Where "Apply To Parcel / Region" goes; WLParcelApplyFail when no
-    /// parcel can be identified.
-    fn apply_target(&mut self, region: bool, title: &str) -> Option<Target> {
+    /// Where "Apply To Parcel / Region" goes, in the agent's region;
+    /// WLParcelApplyFail when no parcel can be identified.
+    fn apply_target(&mut self, region: bool, title: &str) -> Option<(aurora_net::RegionHandle, Target)> {
+        let handle = self.world.main_region?;
         if region {
-            return Some(Target::Region);
+            return Some((handle, Target::Region));
         }
         if self.parcel_elsewhere(title) {
             return None;
         }
         match self.agent_or_selected_parcel() {
-            Some(p) if p.local_id != aurora_net::land::REGION_PARCEL_ID => Some(Target::Parcel(p.local_id)),
+            Some(p) if p.local_id != aurora_net::land::REGION_PARCEL_ID => Some((handle, Target::Parcel(p.local_id))),
             _ => {
                 log::warn!("environment: cannot identify the parcel, not applying");
                 self.env_alert(title, aurora_i18n::tr!("ui-env-apply-parcel-fail"));
@@ -398,7 +431,14 @@ impl App {
     }
 
     /// Send an ExtEnvironment update and wait for its answer.
-    fn send_env_apply(&mut self, target: Target, cmd: LandCommand, sender: Sender) {
+    fn send_env_apply(
+        &mut self,
+        handle: aurora_net::RegionHandle,
+        target: Target,
+        mut cmd: LandCommand,
+        sender: Sender,
+        day: Option<Box<env_day_editor::DayEditorUi>>,
+    ) {
         log::info!("environment: applying to {target:?}");
         let text = match target {
             Target::Region => aurora_i18n::tr!("ui-env-apply-sent-region"),
@@ -412,11 +452,21 @@ impl App {
         // About Land shows its environment loading when it is that parcel's
         if let Target::Parcel(id) = target
             && let Some(sel) = self.world.land.sel.as_mut()
+            && sel.handle == handle
             && sel.local_id() == Some(id)
         {
             sel.env = EnvState::Loading;
         }
-        self.env_applying = Some(Applying { target, sender });
+        let id = uuid::Uuid::new_v4();
+        if let LandCommand::EnvironmentApply { request, .. } | LandCommand::EnvironmentApplyDay { request, .. } = &mut cmd {
+            *request = Some(id);
+        }
+        self.env_applying.push(Applying {
+            request: id,
+            target,
+            sender,
+            day,
+        });
         self.send(NetCommand::Land(cmd));
     }
 
@@ -426,7 +476,9 @@ impl App {
     pub(super) fn env_editor_apply(&mut self, region: bool) {
         let Some(mut doc) = self.env_editor.doc.clone() else { return };
         let title = self.fixed_title();
-        let Some(target) = self.apply_target(region, title) else { return };
+        let Some((handle, target)) = self.apply_target(region, title) else {
+            return;
+        };
         let item = self.env_editor.item.and_then(|id| self.world.inventory.items.get(&id).cloned());
         let flags = env_apply::apply_flags(
             item.as_ref()
@@ -441,6 +493,7 @@ impl App {
                     return;
                 }
                 LandCommand::EnvironmentApply {
+                    handle,
                     local_id: target.local_id(),
                     track: None,
                     asset: it.asset_id,
@@ -448,6 +501,7 @@ impl App {
                     flags,
                     day_length: -1,
                     day_offset: -1,
+                    request: None,
                 }
             }
             None => {
@@ -460,16 +514,18 @@ impl App {
                     return;
                 };
                 LandCommand::EnvironmentApplyDay {
+                    handle,
                     local_id: target.local_id(),
                     track: None,
                     day: day.to_llsd(),
                     flags: day.flags(),
                     day_length: -1,
                     day_offset: -1,
+                    request: None,
                 }
             }
         };
-        self.send_env_apply(target, cmd, Sender::Fixed);
+        self.send_env_apply(handle, target, cmd, Sender::Fixed, None);
     }
 
     /// doApplyEnvironment of the day cycle editor (inventory context): the
@@ -479,7 +535,9 @@ impl App {
     pub(super) fn day_editor_apply(&mut self, region: bool) {
         let Some(mut doc) = self.day_editor.doc.clone() else { return };
         let title = aurora_i18n::tr!("ui-day-editor-title");
-        let Some(target) = self.apply_target(region, title) else { return };
+        let Some((handle, target)) = self.apply_target(region, title) else {
+            return;
+        };
         let item = self.day_editor.item.and_then(|id| self.world.inventory.items.get(&id).cloned());
         let flags = env_apply::apply_flags(
             item.as_ref()
@@ -494,6 +552,7 @@ impl App {
                     return;
                 }
                 LandCommand::EnvironmentApply {
+                    handle,
                     local_id: target.local_id(),
                     track: None,
                     asset: it.asset_id,
@@ -501,39 +560,44 @@ impl App {
                     flags,
                     day_length: -1,
                     day_offset: -1,
+                    request: None,
                 }
             }
             None => LandCommand::EnvironmentApplyDay {
+                handle,
                 local_id: target.local_id(),
                 track: None,
                 day: doc.to_llsd(),
                 flags,
                 day_length: -1,
                 day_offset: -1,
+                request: None,
             },
         };
-        self.send_env_apply(target, cmd, Sender::Day);
+        self.send_env_apply(handle, target, cmd, Sender::Day, None);
     }
 
     /// doApplyCommit then onEditCommitted: the editor closes and the edit
     /// slot goes; a changed day is applied with the environment's day length
-    /// and offset.
+    /// and offset. Better than the reference, where a refused day is lost
+    /// with the window: it is kept until the answer (`env_apply_answers`).
     pub(super) fn day_editor_commit(&mut self) {
-        let Some(doc) = self.day_editor.doc.clone() else { return };
+        let Some(flags) = self.day_editor.doc.as_ref().map(DayDoc::flags) else {
+            return;
+        };
         let (context, timing) = (self.day_editor.context, self.day_editor.timing);
         // refused before the editor closes, so the edit is not lost; the
-        // parcel's region was kept with the editor (About Land may be closed)
-        if self.day_editor.parcel_elsewhere(self.world.main_region) {
-            log::warn!("environment: the edited day's parcel is in another region, not applying");
+        // region was kept with the editor (About Land may be closed)
+        let region = self.day_editor.region;
+        if self.day_editor.elsewhere(self.world.main_region) {
+            log::warn!("environment: the edited day is another region's, not applying");
             self.env_alert(
                 aurora_i18n::tr!("ui-day-editor-title"),
                 aurora_i18n::tr!("ui-land-env-other-region"),
             );
             return;
         }
-        let day = doc.to_llsd();
-        let changed = self.day_editor.committed.as_ref() != Some(&day);
-        self.day_editor.close();
+        let (sent, day) = self.day_editor.commit();
         self.day_fetch = None;
         self.world.eep.clear_edit();
         let target = match context {
@@ -541,29 +605,31 @@ impl App {
             DayContext::Region => Target::Region,
             DayContext::Inventory => return,
         };
-        if !changed {
+        let Some(handle) = region else { return };
+        let Some(day) = day else {
             log::info!("environment: the day is unchanged, nothing to apply");
             return;
-        }
+        };
         let cmd = LandCommand::EnvironmentApplyDay {
+            handle,
             local_id: target.local_id(),
             track: None,
-            flags: doc.flags(),
+            flags,
             day,
             day_length: timing.0,
             day_offset: timing.1,
+            request: None,
         };
-        self.send_env_apply(target, cmd, Sender::Commit);
+        self.send_env_apply(handle, target, cmd, Sender::Commit, Some(Box::new(sent)));
     }
 
     /// The answers of the frame to an update an editor sent: "applied", or
     /// WLRegionApplyFail with the server's reason.
     pub(super) fn env_apply_answers(&mut self) {
-        for (local_id, result) in std::mem::take(&mut self.world.environment_answers) {
-            let Some(applying) = self.env_applying.filter(|a| a.target.local_id() == local_id) else {
+        for (request, result) in std::mem::take(&mut self.world.environment_answers) {
+            let Some(applying) = answered(&mut self.env_applying, request) else {
                 continue;
             };
-            self.env_applying = None;
             let title = match applying.sender {
                 Sender::Fixed => self.fixed_title(),
                 _ => aurora_i18n::tr!("ui-day-editor-title"),
@@ -591,6 +657,13 @@ impl App {
             match applying.sender {
                 Sender::Fixed if self.env_editor.open => self.env_editor.message = Some(message),
                 Sender::Day if self.day_editor.open => self.day_editor.message = Some(message),
+                Sender::Commit if result.is_err() && !self.rlva_environment_windows_locked() => {
+                    if let Some(sent) = applying.day
+                        && self.day_editor.refused(*sent, message)
+                    {
+                        self.show_day_edit();
+                    }
+                }
                 _ => {}
             }
         }
@@ -608,10 +681,13 @@ impl App {
         let extended = self.extended_environment();
         self.day_editor.open = true;
         self.day_editor.context = context;
-        self.day_editor.parcel_region = match context {
+        self.day_editor.region = match context {
             DayContext::Parcel(_) => self.world.land.sel.as_ref().map(|sel| sel.handle),
-            _ => None,
+            // (its day is the one of the agent's region)
+            DayContext::Region => self.world.main_region,
+            DayContext::Inventory => None,
         };
+        self.day_editor.parcel = None;
         self.day_editor.timing = timing;
         self.day_editor.extended = extended;
         // onOpen: the sky tracks named by their altitude for a parcel or a region
@@ -669,6 +745,8 @@ impl App {
     /// replaces the edited one, changes or not; without a day (or the right)
     /// the editor closes, or stays without its commit when it has changes.
     /// About Land closed: the editor keeps its parcel, as the hidden panel.
+    /// So does one a refusal opened again: its edit is there to be sent once
+    /// more or closed by the user, whatever is selected since.
     pub(super) fn day_editor_follow_parcel(&mut self) {
         let DayContext::Parcel(edited) = self.day_editor.context else {
             return;
@@ -677,7 +755,15 @@ impl App {
             return;
         }
         let extended = self.extended_environment();
-        let Some(sel) = self.world.land.sel.as_ref() else { return };
+        let sel = self.world.land.sel.as_ref();
+        self.day_editor
+            .keep_parcel(sel.and_then(|sel| Some((sel.handle, sel.parcel.as_ref()?))));
+        if self.day_editor.given_back {
+            // (only its commit follows the right to change its own parcel)
+            self.day_editor.follow_rights(&self.world.agent_rights(), extended);
+            return;
+        }
+        let Some(sel) = sel else { return };
         let (Some(local_id), EnvState::Ready(summary)) = (sel.local_id(), &sel.env) else {
             return;
         };
@@ -827,7 +913,8 @@ impl App {
                 let asset = crate::demo::env::library_day_asset();
                 self.world
                     .land
-                    .environment(self.world.main_region, |local_id| LandCommand::EnvironmentApply {
+                    .environment(self.world.main_region, |handle, local_id| LandCommand::EnvironmentApply {
+                        handle,
                         local_id,
                         track: None,
                         asset,
@@ -835,6 +922,7 @@ impl App {
                         flags: 0,
                         day_length: -1,
                         day_offset: -1,
+                        request: None,
                     });
             }
             _ => {}
@@ -911,4 +999,29 @@ fn import_day_file(path: &Path) -> Result<DayDoc, String> {
         };
         fail(reasons)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another apply of the same place sent while a committed day waits: each
+    /// answer finds its own, whichever comes first, and the day is kept.
+    #[test]
+    fn a_committed_day_waits_through_another_apply() {
+        let id = uuid::Uuid::from_u128;
+        let sent = |n, sender, day| Applying {
+            request: id(n),
+            target: Target::Parcel(4),
+            sender,
+            day,
+        };
+        let mut waiting = vec![sent(1, Sender::Commit, Some(Box::default())), sent(2, Sender::Fixed, None)];
+        assert!(answered(&mut waiting, id(3)).is_none(), "another window's update");
+        let later = answered(&mut waiting, id(2)).expect("the second one, answered first");
+        assert!(later.sender == Sender::Fixed && later.day.is_none());
+        let day = answered(&mut waiting, id(1)).expect("the committed day");
+        assert!(day.sender == Sender::Commit && day.day.is_some());
+        assert!(waiting.is_empty());
+    }
 }

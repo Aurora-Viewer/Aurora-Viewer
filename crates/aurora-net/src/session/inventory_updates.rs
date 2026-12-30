@@ -9,12 +9,14 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! LLDispatchBulkUpdateInventory and process_large_generic_message (Firestorm
-//! indra/newview/llinventorymodel.cpp, llviewergenericmessage.cpp, LGPL 2.1).
-//! Modern simulators send copy callbacks as notation in the HTTP event queue.
+//! LLDispatchBulkUpdateInventory, processInventoryDescendents and
+//! process_large_generic_message (Firestorm indra/newview/llinventorymodel.cpp,
+//! llviewergenericmessage.cpp, LGPL 2.1). Modern simulators send copy callbacks
+//! as notation in the HTTP event queue. OpenSim also pushes bought object
+//! contents through UDP InventoryDescendents.
 
 use super::*;
-use crate::inventory::{InvFolder, InvItem, folder_from_llsd, item_from_llsd};
+use crate::inventory::{FolderContents, InvFolder, InvItem, folder_from_llsd, item_from_llsd};
 
 struct Update {
     transaction: Uuid,
@@ -222,10 +224,354 @@ impl Session<'_> {
     }
 }
 
+/// OpenSim's BuySellModule delivers bought contents through UDP
+/// InventoryDescendents. Follows Firestorm's
+/// LLInventoryModel::processInventoryDescendents
+/// (indra/newview/llinventorymodel.cpp): ignore another agent, drop nil
+/// placeholder blocks, apply folders and items, and when the packet lists
+/// every descendent set the listed folder's version so a later fetch is not
+/// treated as stale. `None` for any other message.
+pub(super) fn descendents(pkt: &IncomingPacket, agent: Uuid) -> Result<Option<Vec<NetEvent>>, aurora_msg::DecodeError> {
+    if pkt.id != InventoryDescendents::ID {
+        return Ok(None);
+    }
+    let m: InventoryDescendents = pkt.decode()?;
+    if agent.is_nil() || m.agent_data.agent_id != agent {
+        return Ok(Some(Vec::new()));
+    }
+    let folders: Vec<_> = m
+        .folder_data
+        .iter()
+        .filter(|f| !f.folder_id.is_nil())
+        .map(|f| InvFolder {
+            id: f.folder_id,
+            parent: f.parent_id,
+            name: field_str(&f.name),
+            type_default: i32::from(f.type_),
+            version: -1,
+            ..Default::default()
+        })
+        .collect();
+    let items: Vec<_> = m
+        .item_data
+        .iter()
+        .filter(|it| !it.item_id.is_nil())
+        .map(|it| InvItem {
+            id: it.item_id,
+            parent: it.folder_id,
+            asset_id: it.asset_id,
+            name: field_str(&it.name),
+            desc: field_str(&it.description),
+            asset_type: i32::from(it.type_),
+            inv_type: i32::from(it.inv_type),
+            flags: it.flags,
+            creator: it.creator_id,
+            owner: it.owner_id,
+            base_mask: it.base_mask,
+            owner_mask: it.owner_mask,
+            group_id: it.group_id,
+            group_owned: it.group_owned,
+            group_mask: it.group_mask,
+            everyone_mask: it.everyone_mask,
+            next_owner_mask: it.next_owner_mask,
+            sale_type: it.sale_type,
+            sale_price: it.sale_price,
+            created_at: i64::from(it.creation_date),
+            ..Default::default()
+        })
+        .collect();
+    let mut events = Vec::new();
+    if !folders.is_empty() || !items.is_empty() {
+        events.push(NetEvent::InventoryDescendents {
+            folder_id: m.agent_data.folder_id,
+            version: m.agent_data.version,
+            folders: folders.clone(),
+            items: items.clone(),
+        });
+    }
+    // A folders-only listing of a parent that still has items reports a
+    // higher Descendents count than the blocks carried here; applying that
+    // as a snapshot would wipe those items. Only a complete listing sets
+    // the version (Firestorm's cat->setVersion).
+    if !m.agent_data.folder_id.is_nil()
+        && m.agent_data.version >= 0
+        && m.agent_data.descendents >= 0
+        && m.agent_data.descendents as usize == folders.len() + items.len()
+    {
+        events.push(NetEvent::InventoryUdpContents(vec![FolderContents {
+            folder_id: m.agent_data.folder_id,
+            owner_id: m.agent_data.owner_id,
+            version: m.agent_data.version,
+            folders,
+            items,
+        }]));
+    }
+    Ok(Some(events))
+}
+
+/// The simulator's removals and moves: processRemoveInventoryItem,
+/// processRemoveInventoryFolder, processRemoveInventoryObjects and
+/// processMoveInventoryItem (Second Life viewer,
+/// indra/newview/llinventorymodel.cpp, originally LGPL 2.1). `None` for any
+/// other message; no event when it is another agent's.
+pub(super) fn removals_and_moves(pkt: &IncomingPacket, agent: Uuid) -> Result<Option<Vec<NetEvent>>, aurora_msg::DecodeError> {
+    let (recipient, events) = if pkt.id == RemoveInventoryItem::ID {
+        let m: RemoveInventoryItem = pkt.decode()?;
+        let items = m.inventory_data.iter().map(|d| d.item_id).collect();
+        (
+            m.agent_data.agent_id,
+            vec![NetEvent::InventoryRemoved {
+                folders: Vec::new(),
+                items,
+            }],
+        )
+    } else if pkt.id == RemoveInventoryFolder::ID {
+        let m: RemoveInventoryFolder = pkt.decode()?;
+        let folders = m.folder_data.iter().map(|d| d.folder_id).collect();
+        (
+            m.agent_data.agent_id,
+            vec![NetEvent::InventoryRemoved {
+                folders,
+                items: Vec::new(),
+            }],
+        )
+    } else if pkt.id == RemoveInventoryObjects::ID {
+        let m: RemoveInventoryObjects = pkt.decode()?;
+        let folders = m.folder_data.iter().map(|d| d.folder_id).collect();
+        let items = m.item_data.iter().map(|d| d.item_id).collect();
+        (m.agent_data.agent_id, vec![NetEvent::InventoryRemoved { folders, items }])
+    } else if pkt.id == MoveInventoryItem::ID {
+        let m: MoveInventoryItem = pkt.decode()?;
+        let moves = m
+            .inventory_data
+            .iter()
+            .filter(|d| !d.item_id.is_nil() && !d.folder_id.is_nil())
+            .map(|d| NetEvent::InventoryMoved {
+                id: d.item_id,
+                parent: d.folder_id,
+                folder: false,
+                name: Some(field_str(&d.new_name)).filter(|name| !name.is_empty()),
+            })
+            .collect();
+        (m.agent_data.agent_id, moves)
+    } else {
+        return Ok(None);
+    };
+    if agent.is_nil() || recipient != agent {
+        log::warn!("inventory: a removal or move for another agent, ignored");
+        return Ok(Some(Vec::new()));
+    }
+    Ok(Some(events))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aurora_llsd::llsd_map;
+
+    fn packet(message: &impl Msg) -> IncomingPacket {
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(message, 1, true, false, &[], &mut bytes);
+        parse_packet(&bytes).expect("packet")
+    }
+
+    fn descendents_message(
+        agent: Uuid,
+        listed: Uuid,
+        version: i32,
+        descendents_count: i32,
+        folders: Vec<inventory_descendents::FolderData>,
+        items: Vec<inventory_descendents::ItemData>,
+    ) -> InventoryDescendents {
+        let mut message = InventoryDescendents::default();
+        message.agent_data.agent_id = agent;
+        message.agent_data.folder_id = listed;
+        message.agent_data.owner_id = agent;
+        message.agent_data.version = version;
+        message.agent_data.descendents = descendents_count;
+        message.folder_data = folders;
+        message.item_data = items;
+        message
+    }
+
+    fn folder_block(id: Uuid, parent: Uuid, name: &str) -> inventory_descendents::FolderData {
+        inventory_descendents::FolderData {
+            folder_id: id,
+            parent_id: parent,
+            type_: -1,
+            name: str_field(name),
+        }
+    }
+
+    fn item_block(id: Uuid, parent: Uuid, name: &str) -> inventory_descendents::ItemData {
+        inventory_descendents::ItemData {
+            item_id: id,
+            folder_id: parent,
+            owner_id: Uuid::from_u128(1),
+            type_: 6,
+            inv_type: 6,
+            name: str_field(name),
+            description: str_field(""),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn inventory_descendents_delivers_a_new_folder_under_root() {
+        let (agent, root, bought) = (Uuid::from_u128(1), Uuid::from_u128(10), Uuid::from_u128(20));
+        // OpenSim's root listing after a contents buy: folders only, Descendents
+        // still counts the root's items so this is not a full snapshot.
+        let message = descendents_message(
+            agent,
+            root,
+            5,
+            3,
+            vec![folder_block(bought, root, "Object Contents")],
+            vec![inventory_descendents::ItemData::default()],
+        );
+        let events = descendents(&packet(&message), agent).expect("decodes").expect("handled");
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            NetEvent::InventoryDescendents {
+                folder_id,
+                version,
+                folders,
+                items,
+            } => {
+                assert_eq!(*folder_id, root);
+                assert_eq!(*version, 5);
+                assert_eq!(folders.len(), 1);
+                assert_eq!(folders[0].id, bought);
+                assert_eq!(folders[0].parent, root);
+                assert_eq!(folders[0].name, "Object Contents");
+                assert!(items.is_empty(), "nil placeholder item dropped");
+            }
+            other => panic!("expected InventoryDescendents, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inventory_descendents_delivers_items_inside_the_bought_folder() {
+        let (agent, bought, item) = (Uuid::from_u128(1), Uuid::from_u128(20), Uuid::from_u128(30));
+        let message = descendents_message(
+            agent,
+            bought,
+            1,
+            1,
+            vec![inventory_descendents::FolderData::default()],
+            vec![item_block(item, bought, "Shirt")],
+        );
+        let events = descendents(&packet(&message), agent).expect("decodes").expect("handled");
+        assert_eq!(events.len(), 2);
+        match &events[0] {
+            NetEvent::InventoryDescendents {
+                folder_id,
+                version,
+                folders,
+                items,
+            } => {
+                assert_eq!(*folder_id, bought);
+                assert_eq!(*version, 1);
+                assert!(folders.is_empty(), "nil placeholder folder dropped");
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].id, item);
+                assert_eq!(items[0].parent, bought);
+                assert_eq!(items[0].name, "Shirt");
+            }
+            other => panic!("expected InventoryDescendents, got {other:?}"),
+        }
+        match &events[1] {
+            NetEvent::InventoryUdpContents(contents) => {
+                assert_eq!(contents.len(), 1);
+                assert_eq!(contents[0].folder_id, bought);
+                assert_eq!(contents[0].version, 1);
+                assert_eq!(contents[0].items.len(), 1);
+                assert_eq!(contents[0].items[0].id, item);
+            }
+            other => panic!("expected InventoryUdpContents for the listed folder version, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inventory_descendents_for_another_agent_is_ignored() {
+        let agent = Uuid::from_u128(1);
+        let message = descendents_message(
+            Uuid::from_u128(9),
+            Uuid::from_u128(10),
+            1,
+            1,
+            vec![folder_block(Uuid::from_u128(20), Uuid::from_u128(10), "Other")],
+            Vec::new(),
+        );
+        let events = descendents(&packet(&message), agent).expect("decodes").expect("handled");
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn inventory_descendents_drops_nil_placeholder_blocks() {
+        let agent = Uuid::from_u128(1);
+        let listed = Uuid::from_u128(10);
+        let message = descendents_message(
+            agent,
+            listed,
+            2,
+            0,
+            vec![inventory_descendents::FolderData::default()],
+            vec![inventory_descendents::ItemData::default()],
+        );
+        let events = descendents(&packet(&message), agent).expect("decodes").expect("handled");
+        // No InventoryDescendents (nothing real), but a complete empty listing still
+        // stamps the listed folder's version.
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            NetEvent::InventoryUdpContents(contents)
+                if contents.len() == 1
+                    && contents[0].folder_id == listed
+                    && contents[0].version == 2
+                    && contents[0].folders.is_empty()
+                    && contents[0].items.is_empty()
+        ));
+    }
+
+    #[test]
+    fn the_simulators_removals_and_moves_reach_the_inventory() {
+        let (agent, folder, item) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut gone = RemoveInventoryObjects::default();
+        gone.agent_data.agent_id = agent;
+        gone.folder_data = vec![remove_inventory_objects::FolderData { folder_id: folder }];
+        gone.item_data = vec![remove_inventory_objects::ItemData { item_id: item }];
+        let events = removals_and_moves(&packet(&gone), agent).expect("decodes").expect("handled");
+        assert!(matches!(&events[..], [NetEvent::InventoryRemoved { folders, items }] if *folders == [folder] && *items == [item]));
+        // another agent's changes nothing
+        let events = removals_and_moves(&packet(&gone), Uuid::from_u128(9))
+            .expect("decodes")
+            .expect("handled");
+        assert!(events.is_empty());
+
+        let mut moved = MoveInventoryItem::default();
+        moved.agent_data.agent_id = agent;
+        let to = |new_name: Vec<u8>| move_inventory_item::InventoryData {
+            item_id: item,
+            folder_id: folder,
+            new_name,
+        };
+        moved.inventory_data = vec![to(str_field("Hat")), to(str_field(""))];
+        let events = removals_and_moves(&packet(&moved), agent).expect("decodes").expect("handled");
+        let names: Vec<_> = events
+            .iter()
+            .map(|event| match event {
+                NetEvent::InventoryMoved {
+                    id,
+                    parent,
+                    folder: false,
+                    name,
+                } if (*id, *parent) == (item, folder) => name.clone(),
+                other => panic!("not a move of the item: {other:?}"),
+            })
+            .collect();
+        assert_eq!(names, [Some("Hat".to_owned()), None], "an empty name keeps the item's own");
+    }
 
     fn event(agent: Uuid) -> EqEvent {
         let document = llsd_map! { "transaction_id" => Uuid::from_u128(202), "item_data" => Llsd::Array(vec![llsd_map! {
@@ -354,6 +700,7 @@ mod tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         };
         let login = Arc::new(LoginResponse {
             agent_id: agent,
@@ -422,10 +769,12 @@ mod tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: super::object_cache::ObjectCaches::new(None).0,
+            object_cache: super::object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
+            login_tasks: Default::default(),
+            ending: None,
             land: Default::default(),
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
@@ -443,6 +792,7 @@ mod tests {
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
             next_inventory_callback: 40,
+            images: Default::default(),
         };
         for (index, name) in ["LargeGenericMessage", "UpdateCreateInventoryItem", "BulkUpdateInventory"]
             .into_iter()

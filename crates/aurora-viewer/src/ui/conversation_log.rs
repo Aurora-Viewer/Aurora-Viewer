@@ -199,7 +199,7 @@ impl ConversationLogUi {
                 return;
             }
             let filter = self.filter.trim_start().to_string();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("conversation_log_rows")
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW_H, order.len(), |ui, range| {
