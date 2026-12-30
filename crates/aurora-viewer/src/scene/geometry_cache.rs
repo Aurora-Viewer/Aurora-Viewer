@@ -96,6 +96,24 @@ impl IdleGeometry {
         }
     }
 
+    /// Count requests that can already draw the original. On a cache
+    /// hit an object may have only a distant version to draw on zoom.
+    pub(super) fn resident_demand(&self, key: GeomKey, geoms: &FastMap<GeomKey, super::GeomEntry>) -> usize {
+        let GeomKey::Mesh { id, lod, .. } = key else { return 0 };
+        let state = |lod, alt| geoms.get(&GeomKey::Mesh { id, lod, alt }).map(|g| &g.state);
+        if !matches!(state(lod, 0), Some(super::GeomState::Ready(_))) {
+            return 0;
+        }
+        if lod < 3
+            && (!matches!(state(lod, 1), Some(super::GeomState::Pending))
+                || !matches!(state(3, 0), Some(super::GeomState::Ready(_)))
+                || (1..=3).any(|a| matches!(state(3, a), Some(super::GeomState::Pending))))
+        {
+            return 0;
+        }
+        self.wanted.get(&key).copied().unwrap_or(0)
+    }
+
     pub(super) fn wanted(&self, key: &GeomKey) -> bool {
         self.wanted.contains_key(key)
     }
@@ -250,13 +268,14 @@ impl IdleGeometry {
 
     #[cfg(test)]
     fn retry(&mut self, now: Instant) -> Option<(GeomKey, u32)> {
-        self.retry_in_room(now, &mut None, &FastMap::default())
+        self.retry_in_room(now, &mut None, 2, &FastMap::default())
     }
 
     pub(super) fn retry_in_room(
         &mut self,
         now: Instant,
         room: &mut Option<MeshSpace>,
+        pressure: u8,
         geoms: &FastMap<GeomKey, super::GeomEntry>,
     ) -> Option<(GeomKey, u32)> {
         let due = |level: &RefusedLevel| now.saturating_duration_since(level.at) >= Duration::from_secs(8);
@@ -270,7 +289,9 @@ impl IdleGeometry {
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(250))
         {
             let freed = self.released.saturating_sub(self.retry_released);
-            self.retry_slots = 2 + (freed / (128 << 10)).min(30) as usize;
+            // (with memory again, and none short, they all come back)
+            let open = pressure == 0 && room.is_none();
+            self.retry_slots = 2 + if open { 30 } else { (freed / (128 << 10)).min(30) as usize };
             self.retry_released = self.released;
             self.retry_window = Some(now);
             // Tickets are appended in time order. Do not visit the
@@ -633,6 +654,64 @@ mod tests {
     }
 
     #[test]
+    fn another_grid_s_shapes_go_and_the_viewer_s_own_stay() {
+        let dir = std::env::temp_dir().join(format!("aurora-scene-grid-{}", uuid::Uuid::new_v4()));
+        let mut scene = Scene::new(dir.clone(), Arc::new(AvatarLibrary::load()));
+        let (mesh, sculpt, prim) = (
+            GeomKey::Mesh {
+                id: uuid::Uuid::from_u128(1),
+                lod: 3,
+                alt: 0,
+            },
+            GeomKey::Sculpt { hash: 2, lod: 3 },
+            key(3),
+        );
+        for k in [mesh, sculpt, prim] {
+            scene.geom_insert(k, ready(64));
+        }
+        let material = uuid::Uuid::from_u128(5);
+        scene.legacy_mats.insert(material, Default::default());
+        let downloaded = uuid::Uuid::from_u128(4);
+        scene.anims.get(&downloaded);
+        let built_in = scene.anims.local_ids();
+        assert!(!built_in.is_empty());
+
+        assert!(!scene.change_store(&dir));
+        assert!(scene.geoms.contains_key(&mesh), "the same grid: a relog keeps everything");
+
+        // still held by the Build window's mesh details at the logout
+        scene.geom_ref(mesh);
+        scene.inspected_mesh = Some(uuid::Uuid::from_u128(1));
+        let next = dir.join("next");
+        assert!(scene.change_store(&next));
+        assert!(scene.inspected_mesh.is_none());
+        assert_eq!(scene.textures.cache_dir(), next);
+        assert!(!scene.geoms.contains_key(&mesh) && !scene.geoms.contains_key(&sculpt));
+        assert!(scene.geoms.contains_key(&prim), "a prim is the same everywhere");
+        assert_eq!(scene.left_faces.len(), 2, "their room goes back to the renderer");
+        assert!(scene.legacy_mats.peek(&material).is_none());
+        assert_eq!(scene.anims.local_ids(), built_in);
+        for folder in ["tex", "mesh", "mat", "anim", "settings"] {
+            assert!(next.join(folder).is_dir(), "{folder}");
+        }
+        for store in [&dir, &next] {
+            assert!(crate::cache::sound_store(store).join("sound").is_dir(), "never the root's own");
+        }
+        assert!(!next.join("sound").exists());
+
+        // a sculpt still being shaped from a map of the grid left
+        assert!(scene.sculpt_of_grid_left(&sculpt, 0));
+        assert!(!scene.sculpt_of_grid_left(&sculpt, scene.store_changes));
+        assert!(!scene.sculpt_of_grid_left(&prim, 0) && !scene.sculpt_of_grid_left(&mesh, 0));
+        scene.geom_insert(sculpt, GeomState::Pending);
+        scene.geometry_failed(sculpt, 0);
+        assert!(!scene.geom_failed(&sculpt), "the shape asked for here is still coming");
+        scene.geometry_failed(sculpt, scene.store_changes);
+        assert!(scene.geom_failed(&sculpt));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_a_single_sufficient_range_can_go_before_the_usual_eviction() {
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
         scene.idle_geometry.adaptive_reuse = true;
@@ -855,14 +934,14 @@ mod tests {
         idle.refused.extend((2..40).map(|i| ticket(key(i), 0, due)));
         let mut full = Some(MeshSpace::default());
         for _ in 0..5 {
-            assert_eq!(idle.retry_in_room(due, &mut full, &geoms), None);
+            assert_eq!(idle.retry_in_room(due, &mut full, 2, &geoms), None);
         }
         assert_eq!(idle.retry_deferred, 1);
-        assert_eq!(idle.retry_in_room(due + Duration::from_millis(250), &mut full, &geoms), None);
+        assert_eq!(idle.retry_in_room(due + Duration::from_millis(250), &mut full, 2, &geoms), None);
         assert_eq!(idle.retry_deferred, 2);
         let mut free = Some(MeshSpace::from_faces([(23, 4)]));
         assert_eq!(
-            idle.retry_in_room(due + Duration::from_millis(500), &mut free, &geoms),
+            idle.retry_in_room(due + Duration::from_millis(500), &mut free, 2, &geoms),
             Some((key(1), 0))
         );
     }
@@ -892,16 +971,89 @@ mod tests {
         let mut full = Some(MeshSpace::default());
         let due = start + Duration::from_secs(8);
         for _ in 0..100 {
-            assert!(idle.retry_in_room(due, &mut full, &geoms).is_none());
+            assert!(idle.retry_in_room(due, &mut full, 2, &geoms).is_none());
         }
         assert_eq!(idle.retry_deferred, 32);
         let later = due + Duration::from_millis(250);
         // An outdated ticket, followed by a level with no more users.
         for n in [49, 50] {
-            assert_eq!(idle.retry_in_room(later, &mut full, &geoms), Some((key(n), 5)));
+            assert_eq!(idle.retry_in_room(later, &mut full, 2, &geoms), Some((key(n), 5)));
         }
         assert_eq!(idle.refused.len(), 68);
         assert_eq!(idle.retry(later + Duration::from_millis(250)), Some((key(0), 5)));
+    }
+
+    #[test]
+    fn what_was_refused_while_nothing_is_short_soon_comes_back() {
+        let mut idle = IdleGeometry::default();
+        let start = Instant::now();
+        idle.refused.extend((0..70).map(|n| ticket(key(n), 0, start)));
+        let mut full = Some(MeshSpace::default());
+        for (window, room, pressure, back) in [
+            (0, &mut full, 0, 2),
+            (1, &mut None, 2, 2),
+            (2, &mut None, 0, 32),
+            (3, &mut None, 0, 32),
+        ] {
+            let now = start + Duration::from_secs(8) + Duration::from_millis(250) * window;
+            let come = (0..100).filter(|_| idle.retry_in_room(now, room, pressure, &FastMap::default()).is_some());
+            assert_eq!(come.count(), back, "in window {window}");
+        }
+        assert_eq!(idle.refused.len(), 2);
+        // a prim as well: dropped, so that what waits for it asks again
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        scene.geom_insert(key(9), GeomState::Pending);
+        scene.refuse_mesh(key(9), vec![], MeshSpace::default(), |_| unreachable!());
+        scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
+        scene.collect_unused_geometry(|_| unreachable!());
+        assert!(!scene.geoms.contains_key(&key(9)) && scene.geom_pending == 0);
+    }
+
+    /// An avatar that wears its body keeps the part it waits for: the one that
+    /// had no room is asked for again all the same.
+    #[test]
+    fn a_body_refused_while_it_is_worn_comes_back() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let shape = std::collections::HashMap::from([(scene.avatar_lib.parts[1].morphs[0].param, 0.5)]);
+        let refused = scene.avatar_morph(1, &shape).unwrap();
+        let part = |part, weights| GeomKey::AvatarMorph { part, weights };
+        let (there, other) = (part(2, 72), part(1, 9));
+        for key in [there, other] {
+            scene.geom_insert(key, GeomState::Pending);
+        }
+        // two avatars of the same shape wait for it, a third for another
+        let worn = [vec![refused, there], vec![refused], vec![other]];
+        scene.gpu.resize_with(3, Default::default);
+        for (idx, keys) in worn.into_iter().enumerate() {
+            for &key in &keys {
+                scene.geom_ref(key);
+            }
+            let g = &mut scene.gpu[idx];
+            (g.is_avatar, g.morph_pending, g.morph_geoms) = (true, true, keys);
+            scene.list_index.set(idx, g);
+        }
+        let GeomState::Ready(uploaded) = ready(6) else { unreachable!() };
+        scene.install_uploaded_geometry(there, uploaded);
+        scene.refuse_mesh(refused, vec![], MeshSpace::default(), |_| unreachable!());
+        scene.collect_unused_geometry(|_| unreachable!());
+        assert!(scene.geoms.contains_key(&refused), "not at once");
+        scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
+        scene.collect_unused_geometry(|_| unreachable!());
+        // gone, and nobody holds it: the next sync of both starts its job again,
+        // as nothing else that they hold is on its way
+        assert!(!scene.geoms.contains_key(&refused));
+        let held = |idx: usize| (scene.gpu[idx].morph_pending, scene.gpu[idx].morph_geoms.clone());
+        assert_eq!(
+            [held(0), held(1), held(2)],
+            [(true, vec![there]), (true, vec![]), (true, vec![other])]
+        );
+        assert_eq!((scene.geoms[&there].refs, scene.geoms[&other].refs, scene.geom_pending), (1, 1, 1));
+        // asked for as a shape never seen, and there once it has room
+        assert_eq!(scene.avatar_morph(1, &shape), Some(refused));
+        assert!(matches!(scene.geoms[&refused].state, GeomState::Pending) && scene.geom_pending == 2);
+        let GeomState::Ready(uploaded) = ready(6) else { unreachable!() };
+        scene.install_uploaded_geometry(refused, uploaded);
+        assert!(scene.geom_drawn(&refused) && scene.geom_pending == 1);
     }
 
     #[test]

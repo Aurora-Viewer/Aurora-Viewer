@@ -5,9 +5,12 @@
 //! use source blocks already held. `load` samples the whole machine in
 //! the background. On pools of two or more workers, spare capacity and
 //! steady frames allow small batches even during network activity.
-//! They leave a worker for ordinary streaming. When short jobs use the
-//! pool every frame but drain before the next, one high can follow them.
+//! Admission leaves room for streaming. A lone build can borrow the
+//! second worker of a small pool for simplification. When short jobs use
+//! the pool every frame but drain before the next, one high can follow them.
 //!
+//! With both options, one last dense lower level can also be
+//! lightened early when its original and the high mesh are resident.
 //! Lower-level repairs may need another download. Keep their usual
 //! release after `QUIET` without initial mesh work and with at most
 //! `TEXTURES_QUIET` textures downloading or decoding. In repair-only
@@ -94,6 +97,8 @@ pub(super) struct LodHold {
     quiet_since: Option<Instant>,
     idle_since: Option<Instant>,
     load: load::Load,
+    /// Dropped as soon as the renderer begins the next frame.
+    frame: Option<std::sync::Arc<()>>,
     longest: Duration,
     /// Meshes let go while the scene loads that the log has not told of
     /// yet, and since when.
@@ -102,6 +107,10 @@ pub(super) struct LodHold {
 }
 
 impl LodHold {
+    pub(super) fn end_frame(&mut self) {
+        self.frame = None;
+    }
+
     pub(super) fn new() -> Self {
         Self::lasting(longest().unwrap_or(LONGEST))
     }
@@ -111,6 +120,7 @@ impl LodHold {
             quiet_since: None,
             idle_since: None,
             load: load::Load::default(),
+            frame: None,
             longest,
             untold: 0,
             untold_since: None,
@@ -173,14 +183,14 @@ impl LodHold {
     }
 }
 
-/// Find the nearest complete uploaded level without starting another
-/// download. The waiting list and the binding path must agree on it.
+/// Find a complete resident level without starting another download.
+/// The waiting list and the binding path must agree on it.
 pub(super) fn available_level(
     geoms: &super::FastMap<GeomKey, super::GeomEntry>,
     wanted: GeomKey,
     drawn: Option<GeomKey>,
 ) -> Option<GeomKey> {
-    let GeomKey::Mesh { id, lod, .. } = wanted else { return None };
+    let GeomKey::Mesh { id, lod, alt } = wanted else { return None };
     let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
     let ready = |key: &GeomKey| matches!(geoms.get(key).map(|e| &e.state), Some(super::GeomState::Ready(_)));
     if id != crate::demo::CROWD_DENSE_MESH
@@ -188,15 +198,25 @@ pub(super) fn available_level(
             shown @ GeomKey::Mesh {
                 id: previous,
                 lod: current,
-                ..
+                alt: band,
             },
         ) = drawn
         && previous == id
         && ready(&shown)
     {
-        // On zooming in, a refused high level need not leave the coarsest
-        // one on screen. Never overshoot the request or trade the current
-        // variant for another at the same or a lower level.
+        // A distant version can finish first. On zooming in, a failed
+        // allocation for a finer version must not hide an already resident
+        // original. Use the closest finer version, as for a pending build.
+        if lod == 3
+            && current == lod
+            && band > alt
+            && alt > 0
+            && let Some(finer) = (0..alt).rev().map(|alt| GeomKey::Mesh { id, lod, alt }).find(ready)
+        {
+            return Some(finer);
+        }
+        // Only switch between uploaded levels on the way up to the
+        // requested level. Otherwise keep the current variant.
         return (current + 1..=lod).rev().map(key).find(ready).or(Some(shown));
     }
     (0_u8..4)
@@ -214,6 +234,9 @@ impl Scene {
         let calm = self.lod_hold.step(now, busy);
         if self.lod_lighten && self.meshes.after_load && !self.lod_hold.longest.is_zero() {
             self.pace_high_levels(now, calm, spare_before, pipelines_ready);
+            // The CPU probe counts as work. Queue it after all the checks
+            // for idle workers, including the last local reduction.
+            self.lod_hold.load.request_sample(now, &self.jobs);
             return;
         }
         let mut long_held = 0;
@@ -264,7 +287,7 @@ impl Scene {
         }
         let room = if limit == 0 || !self.sets.arrivals.is_empty() || !self.sets.backlog.is_empty() {
             0
-        } else if !self.job_rx.is_empty() {
+        } else if self.results_wait() {
             usize::from(spare_before)
         } else if limit > 1 && !pipelines_ready() {
             1
@@ -281,7 +304,49 @@ impl Scene {
         // (the repairs under way take their part of the room: the version
         // that starts all the same is a single overdue one)
         let single = room <= self.meshes.generated_builds();
-        let levels = self.meshes.dispatch_local(&self.jobs, &self.avatar_lib.rig, room, Some(pace));
+        // A two-worker pool builds one optional level at a time. When
+        // quiet, let several objects waiting for the same level benefit
+        // from the first job. Once done, one lower level can use a
+        // spare slot if it needs only its own triangles.
+        let by_demand =
+            !single && !calm && (self.jobs.workers() == 2 || self.meshes.held() == 1) && !self.meshes.loading() && !self.results_wait();
+        let spare = by_demand && self.meshes.held() == 1 && self.local_lod_workers() >= 2;
+        let users = |key| {
+            if matches!(key, GeomKey::Mesh { lod: 0..=2, .. }) && !spare {
+                return 0;
+            }
+            self.idle_geometry.resident_demand(key, &self.geoms)
+        };
+        // A two-worker pool can finish a short reduction well before the
+        // next frame. Use any time left on that same worker. Leave
+        // the other worker for arrivals, and never extend a backstop job.
+        let window = if !single
+            && room == 1
+            && self.jobs.workers() == 2
+            && self.meshes.held() >= 2
+            && !self.meshes.loading()
+            && self.textures.stats.fetching + self.textures.stats.decoding <= TEXTURES_QUIET
+            && (spare_before || self.jobs.spare_workers() >= 2)
+        {
+            self.lod_hold.load.follow_up_budget().map(|(limit, budget)| {
+                let frame = self.lod_hold.frame.insert(std::sync::Arc::new(()));
+                super::meshes::FollowUp {
+                    limit,
+                    frame: std::sync::Arc::downgrade(frame),
+                    until: Instant::now() + budget,
+                }
+            })
+        } else {
+            None
+        };
+        let levels = self.meshes.dispatch_levels(
+            &self.jobs,
+            &self.avatar_lib.rig,
+            room,
+            Some(pace),
+            by_demand.then_some(&users),
+            window,
+        );
         if levels > 0 {
             if single {
                 self.lod_hold.load.started_overdue(now);
@@ -310,7 +375,7 @@ impl Scene {
             || !self.geom_delayed.is_empty()
             || !self.sets.arrivals.is_empty()
             || !self.sets.backlog.is_empty()
-            || !self.job_rx.is_empty()
+            || self.results_wait()
         {
             return 0;
         }
@@ -407,6 +472,15 @@ impl Scene {
         self.sets.geometry_changed(sync_plan::wait_token(&key));
     }
 
+    /// A reservation that expired or yielded to other work. No probe failed
+    /// and the original geometry is still available.
+    pub(super) fn geometry_deferred(&mut self, key: GeomKey, build: u64) {
+        let GeomKey::Mesh { id, lod, alt } = key else { return };
+        if self.meshes.on_geometry_deferred(&id, lod, alt, build) {
+            self.retry_level(key, id, lod, alt);
+        }
+    }
+
     /// The lighter version `key` of a mesh's high level, tried from the
     /// disk cache alone while the scene loads, is not kept there
     /// (`JobResult::GeometryNotKept`): while an object still waits for it,
@@ -416,12 +490,15 @@ impl Scene {
         let GeomKey::Mesh { id, lod, alt } = key else {
             return;
         };
-        if !self.meshes.on_not_kept(&id, lod, alt, build) {
-            return;
+        if self.meshes.on_not_kept(&id, lod, alt, build) {
+            self.retry_level(key, id, lod, alt);
         }
+    }
+
+    fn retry_level(&mut self, key: GeomKey, id: uuid::Uuid, lod: u8, alt: u8) {
         if matches!(self.geoms.get(&key).map(|e| &e.state), Some(super::GeomState::Pending)) {
             self.meshes.want_variant(id, lod, alt);
-            // The final user may have gone during the disk probe. The
+            // The last user may have gone while the job ran. The
             // full build is now queued and can be withdrawn again.
             self.idle_geometry.check_unwanted(key);
         }
@@ -496,6 +573,106 @@ mod tests {
         scene.geom_insert(key(3), built());
         scene.update_mesh_demand(idx, Some(key(3)), None);
         assert_eq!(scene.gpu[idx].stand_in, None);
+    }
+
+    #[test]
+    fn only_a_resident_original_allows_distant_versions_to_pass_near_ones() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(84);
+        let key = |alt| GeomKey::Mesh { id, lod: 3, alt };
+        let idx = scene.gpu.len();
+        scene.gpu.push(ObjGpu::default());
+        scene.gpu.push(ObjGpu::default());
+        scene.update_mesh_demand(idx, Some(key(3)), None);
+        scene.update_mesh_demand(idx + 1, Some(key(3)), None);
+        let users = |scene: &Scene| scene.idle_geometry.resident_demand(key(3), &scene.geoms);
+        assert_eq!(users(&scene), 0);
+        scene.geom_insert(key(0), GeomState::Pending);
+        assert_eq!(users(&scene), 0);
+        scene.geom_insert(key(0), built());
+        assert_eq!(users(&scene), 2);
+        scene.update_mesh_demand(idx + 1, Some(key(1)), Some(key(0)));
+        assert_eq!(users(&scene), 1);
+        assert_eq!(scene.idle_geometry.resident_demand(key(1), &scene.geoms), 1);
+    }
+
+    #[test]
+    fn a_lower_reduction_waits_for_both_originals_and_the_high_builds() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(85);
+        let key = |lod, alt| GeomKey::Mesh { id, lod, alt };
+        let idx = scene.gpu.len();
+        scene.gpu.push(ObjGpu::default());
+        let target = key(2, 1);
+        let users = |scene: &Scene| scene.idle_geometry.resident_demand(target, &scene.geoms);
+        scene.update_mesh_demand(idx, Some(target), None);
+        scene.geom_insert(target, GeomState::Pending);
+        scene.geom_insert(key(3, 3), built());
+        scene.geom_insert(key(2, 0), built());
+        assert_eq!(users(&scene), 0, "a cache hit may leave the high original absent");
+        scene.geom_insert(key(3, 0), built());
+        scene.geom_insert(key(3, 1), GeomState::Pending);
+        assert_eq!(users(&scene), 0);
+        scene.geom_insert(key(3, 1), GeomState::Refused);
+        assert_eq!(users(&scene), 1, "the refused level no longer occupies a worker");
+        scene.geom_insert(key(3, 1), built());
+        assert_eq!(users(&scene), 1);
+        scene.geom_insert(key(2, 0), GeomState::Refused);
+        assert_eq!(users(&scene), 0);
+        scene.geom_insert(key(2, 0), built());
+        scene.geom_insert(target, GeomState::Refused);
+        assert_eq!(users(&scene), 0);
+    }
+
+    #[test]
+    fn the_last_local_reduction_gives_way_to_an_arrival_then_starts_before_quiet() {
+        let mut scene = scene();
+        (scene.jobs, scene.job_rx) = super::super::jobs::Jobs::with_parallelism(4);
+        let start = Instant::now();
+        scene.lod_hold = LodHold::lasting(LONGEST);
+        scene.lod_hold.load = load::Load::with_spare_cpu(start);
+        scene.lod_lighten = true;
+        let id = Uuid::from_u128(86);
+        let (asset, _) = crate::demo::lod_repair::asset(false).expect("dense mesh");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        scene.meshes.set_hold(true, start);
+        scene.meshes.insert_local(id, Arc::new(asset), header, None);
+        scene.meshes.repair_local(&id);
+        for lod in [2, 3] {
+            scene.meshes.test_uploaded_level(id, lod);
+            scene.geom_insert(GeomKey::Mesh { id, lod, alt: 0 }, built());
+        }
+        let target = GeomKey::Mesh { id, lod: 2, alt: 1 };
+        let idx = scene.gpu.len();
+        scene.gpu.push(ObjGpu::default());
+        scene.update_mesh_demand(idx, Some(target), None);
+        scene.geom_insert(target, GeomState::Pending);
+        scene.meshes.want_variant(id, 2, 1);
+        assert!(scene.sets.arrivals.push(1));
+        scene.hold_generated_levels(start + secs(0.250), true, || true);
+        assert_eq!((scene.meshes.held(), scene.meshes.generated_builds()), (1, 0));
+        assert_eq!(scene.sets.arrivals.pop(), Some(1));
+        scene.hold_generated_levels(start + secs(0.267), true, || true);
+        assert_eq!((scene.meshes.held(), scene.meshes.generated_builds()), (0, 1));
+    }
+
+    #[test]
+    fn a_refused_closer_band_can_use_a_resident_finer_mesh_on_zoom() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(83);
+        let key = |alt| GeomKey::Mesh { id, lod: 3, alt };
+        scene.geom_insert(key(3), built());
+        scene.geom_insert(key(2), GeomState::Refused);
+        // Keep showing the only copy when there is no better choice.
+        assert_eq!(scene.stand_in(key(2), Some(key(3))), Some(key(3)));
+        scene.geom_insert(key(0), built());
+        assert_eq!(scene.stand_in(key(2), Some(key(3))), Some(key(0)));
+        assert_eq!(scene.stand_in(key(2), Some(key(0))), Some(key(0)));
+        scene.geom_insert(key(1), built());
+        assert_eq!(scene.stand_in(key(2), Some(key(3))), Some(key(1)));
+        assert_eq!(scene.stand_in(key(2), Some(key(1))), Some(key(1)));
+        scene.geom_insert(key(1), GeomState::Refused);
+        assert_eq!(scene.stand_in(key(1), Some(key(3))), Some(key(0)));
     }
 
     #[test]

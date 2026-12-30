@@ -130,7 +130,7 @@ impl App {
             out.push(MediaProcess {
                 pid,
                 label,
-                video: m.is_time_media(),
+                engine: m.engine(),
             });
         }
         let pages = [
@@ -149,7 +149,7 @@ impl App {
                 out.push(MediaProcess {
                     pid,
                     label: label.to_owned(),
-                    video: false,
+                    engine: "CEF",
                 });
             }
         }
@@ -157,7 +157,7 @@ impl App {
             out.push(MediaProcess {
                 pid,
                 label: aurora_i18n::tr!("monitor-media-profile").to_owned(),
-                video: false,
+                engine: "CEF",
             });
         }
         out
@@ -267,8 +267,7 @@ impl App {
         };
         let geometry = GeometryInfo {
             allocated: r.geometry_bytes,
-            used: r.vertex_used * (std::mem::size_of::<aurora_render::Vertex>() + std::mem::size_of::<aurora_render::SkinVertex>()) as u64
-                + r.index_used * 2,
+            used: r.geometry_used,
             pending: self.scene.stats.geom_pending,
             records: r.records as usize,
             records_frame: r.records_uploaded,

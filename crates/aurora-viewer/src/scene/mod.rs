@@ -60,6 +60,7 @@ pub mod anim;
 mod anim_box;
 pub mod animesh;
 pub mod animesh_report;
+mod arrival_share;
 mod auto_hover;
 pub mod avatar;
 pub mod avatar_drip;
@@ -70,6 +71,7 @@ pub mod banlines;
 pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
+mod bokeh_lights;
 pub mod build_hologram;
 pub mod complexity;
 pub mod creation_preview;
@@ -89,6 +91,7 @@ mod geometry_budget;
 mod geometry_cache;
 pub mod geometry_need;
 mod grounding;
+mod growth_watch;
 mod hand_ik;
 pub mod hover;
 pub mod hud;
@@ -97,10 +100,13 @@ pub mod impostors;
 pub mod inspect;
 pub mod jobs;
 pub(crate) mod joint_overrides;
+pub mod land_map;
 pub mod legacy_bump;
 pub mod legacy_mat;
+mod lens_lights;
 mod level_cache;
 pub mod light_beam;
+pub mod light_pillars;
 pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
@@ -112,6 +118,7 @@ mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
 pub mod mesh_inspection;
+mod mesh_pack;
 pub mod meshes;
 pub mod morph;
 pub mod particles;
@@ -124,6 +131,7 @@ pub mod probes;
 mod rain_ground;
 pub mod rain_sound;
 pub mod render_types;
+mod rest;
 pub mod rez;
 mod sculpt_watch;
 mod selection_demo;
@@ -148,15 +156,22 @@ mod tree_detail;
 pub mod tumbleweeds;
 mod world_overlays;
 pub use sync_plan::LodInfo;
+mod decode_queue;
 pub mod sync_sets;
 mod tangent_cache;
 pub mod tangents;
 mod terrain_surface;
 pub mod texture_budget;
-pub(crate) mod texture_cache;
+mod texture_early;
 pub mod texture_importance;
+mod texture_level;
 mod texture_load;
 pub mod texture_loading;
+pub(crate) mod texture_pack;
+mod texture_places;
+mod texture_share;
+pub(crate) mod texture_trace;
+mod texture_turn;
 mod texture_ui;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
@@ -165,7 +180,9 @@ mod water_bed;
 mod water_contacts;
 pub mod water_crash;
 mod water_effects;
+mod water_far;
 pub mod water_foam;
+mod water_land;
 pub mod water_ride;
 pub mod water_shelter;
 pub mod water_spindrift;
@@ -181,9 +198,10 @@ use aurora_net::NetClient;
 use aurora_prim::te::TextureFace;
 use aurora_render::arena::MeshSpace;
 use aurora_render::gpu_cull::{CullFace, CullObject, FACE_FIRST, GpuCullView, NO_OBJECT, avatar_state, object_flags};
+use aurora_render::textures::ReadAs;
 use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, OutlinePrims, Renderer, ShadowCaster, flags};
 use avatar::AvatarLibrary;
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{IVec2, Mat4, Quat, Vec2, Vec3, Vec4};
 use jobs::{AlphaKind, JobResult, Jobs};
 use meshes::{MaterialStreamer, MeshStreamer};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -191,6 +209,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use sync_plan::{FrameState, MoveSync, Placement, Plan};
 use sync_sets::{FullSyncBudget, SyncSets, Xf, XfCache};
+pub use textures::Travel;
 use textures::{TexSource, TextureStreamer};
 use uuid::Uuid;
 
@@ -209,11 +228,14 @@ pub enum GeomKey {
         hash: u64,
         lod: u8,
     },
-    /// The sphere a sculpt shows while its map is missing or failed
-    /// (`aurora_prim::sculpt_placeholder`); `hash` is its sculpt's.
+    /// What a sculpt shows while its map is missing or failed: the blurred
+    /// shape of what came of it, or the sphere
+    /// (`aurora_prim::sculpt_placeholder`); `hash` is its sculpt's, `part` says
+    /// what it is made of (`TextureStreamer::sculpt_part_number`).
     SculptPlaceholder {
         hash: u64,
         lod: u8,
+        part: u32,
     },
     Mesh {
         id: Uuid,
@@ -249,6 +271,53 @@ pub enum GeomKey {
 }
 
 impl GeomKey {
+    /// Whether an object is drawn as the box of its geometry says, moved,
+    /// turned and scaled: not what bends, sways or follows a skeleton.
+    fn keeps_its_shape(&self) -> bool {
+        match self {
+            GeomKey::Prim { .. } | GeomKey::Sculpt { .. } | GeomKey::SculptPlaceholder { .. } | GeomKey::Mesh { .. } => true,
+            GeomKey::Flexible { .. }
+            | GeomKey::Tree { .. }
+            | GeomKey::Grass { .. }
+            | GeomKey::AvatarPart(..)
+            | GeomKey::AvatarMorph { .. } => false,
+        }
+    }
+}
+
+impl GeomKey {
+    /// Whether two keys are of one shape, whatever their level of detail
+    /// and its variant: false for a shape that replaces another (a mesh
+    /// changed for another asset, a prim reshaped).
+    pub fn same_shape(self, other: GeomKey) -> bool {
+        use GeomKey::*;
+        match (self, other) {
+            (Prim { hash: a, .. }, Prim { hash: b, .. }) => a == b,
+            (Flexible { id: a, hash: ha, .. }, Flexible { id: b, hash: hb, .. }) => a == b && ha == hb,
+            (Sculpt { hash: a, .. } | SculptPlaceholder { hash: a, .. }, Sculpt { hash: b, .. } | SculptPlaceholder { hash: b, .. }) => {
+                a == b
+            }
+            (Mesh { id: a, .. }, Mesh { id: b, .. }) => a == b,
+            (Tree { species: a, .. }, Tree { species: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
+    }
+
+    /// Whether an object drawn with `shown` still waits for the shape it
+    /// wants (`Scene::survey`): nothing is drawn yet, the shape shown is
+    /// another one's (not another level of the same), or it is the sphere
+    /// shown in place of a sculpt (`same_shape` holds the two for one
+    /// shape, which they are for the level of detail's fade, not for a
+    /// picture).
+    pub fn shape_to_come(shown: Option<GeomKey>, wanted: Option<GeomKey>) -> bool {
+        match (shown, wanted) {
+            (None, _) => true,
+            (Some(GeomKey::SculptPlaceholder { .. }), Some(GeomKey::Sculpt { .. })) => true,
+            (Some(shown), Some(wanted)) => !shown.same_shape(wanted),
+            (Some(_), None) => false,
+        }
+    }
+
     /// Its level of detail (0 the coarsest), None for what has none (grass,
     /// avatar body parts).
     pub fn level(self) -> Option<u8> {
@@ -356,6 +425,9 @@ fn geom_arrival_delay() -> Option<std::time::Duration> {
 
 /// Unused geometries looked at per frame once their time has come.
 const GEOM_FREED_PER_FRAME: usize = 256;
+/// So many results of the jobs waiting: what an arrival brings, more than a
+/// frame has time for (`Scene::process_results`).
+const ARRIVAL: usize = 100;
 /// Frames between two looks at what an avatar's attachments show of its
 /// bakes when nothing it wears changed: a safety net for a change the
 /// store did not report (every 30 frames before, 2 % of the main thread
@@ -502,6 +574,9 @@ pub struct FaceDraw {
     pub repeats: f32,
     /// TE glow > 0: also drawn in the glow pass.
     pub glow: bool,
+    /// Full bright, or with an emissive material: a light of its own
+    /// (lens_lights.rs).
+    pub shines: bool,
     /// Pass from the alpha classification (`face_mode`), redone when a
     /// texture changes alpha class (`TextureStreamer::generation`).
     pub pass: Pass,
@@ -564,6 +639,11 @@ pub struct ObjGpu {
     pub lod: u8,
     pub center: Vec3,
     pub radius: f32,
+    /// They hold every vertex drawn (`Placement::bounded`).
+    pub bounded: bool,
+    /// An avatar's own body: the first entry of its palette, plus one
+    /// (`CullObject::binds`).
+    pub body_palette: u32,
     pub tex_generation: u64,
     /// Avatars: bake slots used by worn attachments (bakes on mesh), whose
     /// system body parts are hidden.
@@ -668,7 +748,7 @@ impl ObjGpu {
     /// object is shown, as with the setting off).
     pub fn geometry_built(&self) -> bool {
         match (self.wanted_geom, self.geom) {
-            (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l })) => hash == h && lod == l,
+            (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l, .. })) => hash == h && lod == l,
             (wanted, geom) => (wanted.is_none_or(|k| geom == Some(k)) || self.stands_in()) && self.sculpt_wait.is_none(),
         }
     }
@@ -772,6 +852,10 @@ impl ObjGpu {
             (self.hidden, object_flags::HIDDEN),
             (self.unseen, object_flags::UNSEEN),
             (self.physical, object_flags::PHYSICAL),
+            (
+                posed.is_some() || self.bounded && !self.rigged && !self.is_avatar,
+                object_flags::BOUNDED,
+            ),
         ] {
             if on {
                 fl |= bit;
@@ -785,7 +869,11 @@ impl ObjGpu {
             anchor,
             boxes: posed.map_or(0, |p| p.boxes),
             box_count: posed.map_or(0, |p| p.count),
-            binds: posed.map_or(0, |p| p.binds),
+            binds: if self.is_avatar {
+                self.body_palette
+            } else {
+                posed.map_or(0, |p| p.binds)
+            },
             arrive: self.arrive,
         }
     }
@@ -990,6 +1078,17 @@ impl TerrainChunk {
     }
 }
 
+/// What `Scene::follow_land` last worked from: the map, our region, the
+/// water's tiles, the camera's 16 m cell, the chunks of terrain there are.
+#[derive(PartialEq)]
+struct BuriedFor {
+    land: u64,
+    main: (u32, u32),
+    tiles: u64,
+    eye: IVec2,
+    chunks: u64,
+}
+
 struct RegionGpu {
     chunks: HashMap<u32, TerrainChunk>,
     surface: SurfaceGpu,
@@ -1098,7 +1197,7 @@ pub struct Scene {
     pub snow_detail: snow_detail::SnowDetail,
     /// Enhanced water's foam texture (water_foam.rs).
     pub water_foam: water_foam::WaterFoam,
-    /// The round beam of the photo mode's studio spots (light_beam.rs).
+    /// The round beam of the photo mode's spots and softboxes (light_beam.rs).
     pub light_beam: light_beam::LightBeam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
@@ -1138,6 +1237,12 @@ pub struct Scene {
     regions: HashMap<u64, RegionGpu>,
     water: water::WaterGpu,
     water_effects: water_effects::Effects,
+    /// The land round the camera, coarse, for the far sea and the water
+    /// under it, and what the water was last left out for, with the
+    /// cells whose land was drawn.
+    land_map: land_map::LandMap,
+    /// (with the far land drawn, and the cells of the map that were)
+    buried_for: Option<(BuriedFor, Option<land_map::FarDrawn>, Vec<bool>)>,
     /// Ban lines of the parcel we may not enter.
     pub banlines: banlines::BanLines,
     /// The easter egg's cat and its circle (`crate::oiia`).
@@ -1191,6 +1296,8 @@ pub struct Scene {
     pub studio_stage: avatar_studio::Stage,
     /// Aurora Weather's tumbleweeds (their own meshes and records).
     pub tumbleweeds: tumbleweeds::Tumbleweeds,
+    /// Aurora Weather's light pillars: the lamps that have one.
+    pub light_pillars: light_pillars::LightPillars,
     /// Aurora Weather's wind at the camera (m/s, as sheltered as we are),
     /// None without it: the flexis feel it instead of the region's.
     pub weather_wind: Option<Vec3>,
@@ -1213,6 +1320,8 @@ pub struct Scene {
     /// (`snapshot::Hold`): the sync places and moves what it visits at it,
     /// not at the clock's.
     pub held_at: Option<Instant>,
+    /// The instant the arriving objects fade at (`edge_fade::arrivals_at`).
+    pub arrivals_at: Option<Instant>,
     /// The avatars and linksets chosen for the photo, every prim and
     /// attachment, outlined while choosing (`snapshot::isolate`).
     pub photo_marks: std::collections::HashSet<usize>,
@@ -1263,9 +1372,10 @@ pub struct Scene {
     /// `rebuild_reslotted`'s list, kept for its room.
     reslotted_tmp: Vec<Uuid>,
     /// Main-thread time a frame gives to the full syncs that can wait
-    /// (new objects, geometry bound, faces rebuilt); the others wait in
-    /// the backlog (sync_sets.rs). Set by the app from the frame time.
-    pub sync_budget: std::time::Duration,
+    /// (new objects, geometry bound, faces rebuilt; the others wait in the
+    /// backlog, sync_sets.rs) and to what the jobs have finished. Set for each
+    /// frame by `share_frame`.
+    share: arrival_share::ArrivalShare,
     /// Geometries freed this frame: their picking triangles are released
     /// off the main thread.
     geom_trash: jobs::Trash<Arc<GpuGeom>>,
@@ -1302,9 +1412,11 @@ pub struct Scene {
     system_bounds: Vec<animesh::JointBounds>,
     /// Objects visited by the CPU lists this frame (reused).
     visit_tmp: Vec<(usize, bool)>,
-    /// Objects whose faces were built since the lists were last made: the
-    /// size of their textures on screen is noted at once.
+    /// Objects whose faces were built since the lists were last made, or
+    /// that have just grown on screen (`growth_watch`): the size of their
+    /// textures on screen is noted at once.
     fresh_usage: FastSet<usize>,
+    growth_watch: growth_watch::GrowthWatch,
     /// Avatars whose bake slots shown by their attachments (`bom_mask`)
     /// may have changed: something they wear changed, arrived or left.
     bom_stale: FastSet<usize>,
@@ -1321,11 +1433,16 @@ pub struct Scene {
     /// Texture each projector of the frame's light list holds (object
     /// index: texture, slot), see `lights.rs`.
     light_textures: HashMap<usize, (Uuid, u32)>,
+    /// The lights of the reflection probes' captures (`lights.rs`).
+    probe_lights: lights::ProbeLights,
     /// The light list's working buffers, empty between frames: the list is
     /// built in their room instead of new ones each frame (`lights.rs`).
     light_scratch: lights::Scratch,
     /// The projectors that cast shadows (`lights.rs`).
     spot_shadows: lights::SpotShadowSlots,
+    /// The world's `light_textures` and `spot_shadows` while the Avatar Studio
+    /// is on screen (`light_stage`).
+    world_lights: Option<lights::WorldLights>,
     /// Rain prototype: the terrain's heights around the camera
     /// (`rain_ground.rs`).
     rain_ground: rain_ground::RainGroundCache,
@@ -1379,6 +1496,8 @@ pub struct Scene {
     /// Avatars still loading (clouds).
     loading: loading::Loading,
     loading_logos: loading_logo::LoadingLogos,
+    /// The points of the studio's bokeh lights.
+    bokeh_lights: bokeh_lights::BokehLights,
     /// The rez effect of objects and avatars appearing (rez.rs).
     pub rez: rez::Rez,
     /// The objects whose level of detail is fading (lod_fade.rs).
@@ -1414,6 +1533,16 @@ pub struct Scene {
     complexity_rules: u64,
     /// Debug "Show transparency": Some(rigged faces too).
     debug_alpha: Option<bool>,
+    /// Build is open with Select invisible objects on: every pick takes
+    /// every face, invisible ones and texture holes included (`picking.rs`,
+    /// `set_pick_transparent`).
+    build_transparent: bool,
+    /// Build is open with the Grab tool, whose own click always takes every
+    /// face (`set_pick_transparent`).
+    grab_transparent: bool,
+    /// The lens draws discs this frame: the lights are listed for it
+    /// (`DrawLists::lens_lights`, lens_lights.rs).
+    pub lens_lights: bool,
     beacon_highlights: HashSet<usize>,
     pub beacon_markers: Vec<(Vec3, crate::world::beacons::Kind)>,
     /// The lights' boxes while Beacons > Bounding boxes for lights is on.
@@ -1474,10 +1603,13 @@ pub struct Scene {
     /// When the last sync ran (the rounds of the detail level checks).
     last_sync: Option<Instant>,
     frame: u32,
+    /// Once a session has ended, until the next world: from when on the login
+    /// screen gives the card its meshes back (rest.rs).
+    meshes_leave: Option<Instant>,
     pub lod_factor: f32,
     /// 0 for ordinary detail, 1 for modest hardware, 2 under VRAM pressure.
     pub(crate) geometry_pressure: u8,
-    geometry_guard_until: Option<Instant>,
+    detail_return: geometry_budget::DetailReturn,
     geometry_watch_distance: f32,
     /// Keep glTF colour and coverage when its lighting and extra maps are off.
     pub pbr_enabled: bool,
@@ -1550,6 +1682,14 @@ pub struct Scene {
     geom_waiting_spare: Vec<(GeomKey, jobs::PreparedGeom, f32)>,
     /// Geometry held back by `AURORA_DEBUG_GEOM_DELAY` until its time.
     geom_delayed: VecDeque<(Instant, GeomKey, jobs::PreparedGeom, f32)>,
+    /// Arena ranges of the shapes let go without the renderer at hand
+    /// (`change_store`: the frame holds it while the login button is
+    /// clicked), given back by the next `process_results`.
+    left_faces: Vec<MeshAlloc>,
+    /// Times the assets came from another store (`change_store`): the number
+    /// a sculpt's job carries as its build, so that a shape made from a map
+    /// of the grid left is not taken.
+    store_changes: u64,
     /// Streaming time of the frame by part (AURORA_PROFILE `s_*`), taken by
     /// the frame profile at the end of the frame.
     pub parts: crate::frame_profile::Parts,
@@ -2023,28 +2163,17 @@ fn tex_anim_record(
     o: &Object,
     fi: usize,
     tf: &TextureFace,
-    pbr: bool,
     clock: aurora_render::tex_anim::AnimClock,
 ) -> Option<aurora_render::tex_anim::RecordAnim> {
-    use aurora_render::tex_anim::{TexAnimParams, TexXform, record_anim};
+    use aurora_render::tex_anim::{TexXform, record_anim};
     let ta = o.tex_anim?;
-    if !tex_anim_targets(ta.face, fi) {
+    // At rate 0 the frame is in the texture entry already
+    // (`Object::bake_still_frame`), which PBR faces ignore: they show no
+    // animation.
+    if !tex_anim_targets(ta.face, fi) || crate::world::objects::is_still_frame(&ta) {
         return None;
     }
-    // At rate 0 Firestorm bakes the first frame into the texture entry
-    // (LLVOVolume::animateTextures setTEOffset / setTEScale / setTERotation),
-    // which PBR faces ignore: they show no animation.
-    if pbr && ta.rate == 0.0 {
-        return None;
-    }
-    let params = TexAnimParams {
-        mode: ta.mode,
-        size_x: ta.size_x,
-        size_y: ta.size_y,
-        start: ta.start,
-        length: ta.length,
-        rate: ta.rate,
-    };
+    let params = crate::world::objects::tex_anim_params(&ta);
     let te = TexXform {
         rot: tf.rotation,
         scale: [tf.scale_s, tf.scale_t],
@@ -2080,6 +2209,13 @@ fn tex_anim_record(
 /// Inside a pass, the object's id picks the rank (`RiggedLayer::tie`): two
 /// layers that lie on each other keep the same winner everywhere.
 ///
+/// An aux channel drawn opaque or masked (a universal layer that fills the
+/// whole channel leaves the bake with no alpha) comes over the add-on's own
+/// opaque face it lies on, which would otherwise hide it: rank 3 opaque, 4
+/// masked. At rank 3 a masked face lying on it still shows over it, as in
+/// the Legacy Viewer's later pass: masked faces are drawn after the opaque
+/// ones and pass equal depths.
+///
 /// One difference is kept: a masked skin stays under an opaque layer lying
 /// on it (#3054), where the Legacy Viewer's later masked pass would show the
 /// skin through the layer.
@@ -2088,6 +2224,12 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
     match pass {
         Pass::Blend if layer.skin => 5,
         Pass::Blend => 6 + tie,
+        // An add-on's aux channel drawn opaque or masked, lying on the
+        // add-on's own opaque face: over every opaque layer. Opaque, it
+        // stays under the masked ones (rank 3, drawn later, passes an equal
+        // depth), as in the Second Life viewer's order of the passes.
+        Pass::Mask | Pass::MaskTwoSided if layer.overlay => 4,
+        _ if layer.overlay => 3,
         _ if layer.skin => 0,
         Pass::Mask | Pass::MaskTwoSided => 3 + tie,
         Pass::Opaque | Pass::OpaqueTwoSided | Pass::Hidden => 1 + tie,
@@ -2101,6 +2243,11 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
 pub struct RiggedLayer {
     /// The face shows a bake.
     pub skin: bool,
+    /// The bake is an aux channel (aux 1 to 3), which add-ons lay over
+    /// their own skin. The left arm and left leg channels are not: they are
+    /// the skin of an asymmetric body's own limbs, and stay under the worn
+    /// layers like the rest of the body's (#3054).
+    pub overlay: bool,
     /// 0 or 1, from the object's id: which of the two ranks of its pass.
     pub tie: u8,
 }
@@ -2109,9 +2256,26 @@ impl RiggedLayer {
     pub fn new(skin: bool, object: &Uuid) -> Self {
         Self {
             skin,
+            overlay: false,
             tie: (object.as_u128() % 2) as u8,
         }
     }
+
+    /// The layer of a face showing `tex`: a bake (`skin`), and an overlay
+    /// when that bake is an aux channel.
+    pub fn for_texture(tex: &Uuid, object: &Uuid) -> Self {
+        let slot = avatar::bake_slot_for(tex).map(|(i, _)| i);
+        Self {
+            overlay: slot.is_some_and(is_overlay_bake_slot),
+            ..Self::new(slot.is_some(), object)
+        }
+    }
+}
+
+/// The texture-entry slots of the aux bakes (aux1 to aux3 42..=44,
+/// `avatar::BAKES`; leftarm 40 and leftleg 41 are limbs).
+fn is_overlay_bake_slot(slot: usize) -> bool {
+    (42..=44).contains(&slot)
 }
 
 /// Layer rank to write on a face's record once its pass is known: a rigged
@@ -2152,6 +2316,16 @@ fn stacked_layer_rank(pass: Pass, te_index: u8) -> u32 {
     }
 }
 
+/// Transform (repeats and offsets, rotation) of a legacy normal or specular
+/// map on a face whose texture animation is a still frame: the diffuse
+/// map's, unless its own is the identity, which moves nothing
+/// (LLFace::getGeometryVolume, `tex_anim` and XFORM_BLINNPHONG_NORMAL /
+/// _SPECULAR, indra/newview/llface.cpp).
+fn still_frame_map(own: ([f32; 4], f32), diffuse: ([f32; 4], f32)) -> ([f32; 4], f32) {
+    let identity = own.0 == [1.0, 1.0, 0.0, 0.0] && own.1.sin_cos() == (0.0, 1.0);
+    if identity { own } else { diffuse }
+}
+
 /// Whether a texture animation set on `anim_face` (-1 = ALL_SIDES) moves
 /// face `fi`: see [`tex_anim_record`].
 fn tex_anim_targets(anim_face: i8, fi: usize) -> bool {
@@ -2167,6 +2341,15 @@ fn shift_display_pose(local: Mat4, out: &mut [[[f32; 4]; 4]]) {
     for matrix in out.iter_mut().take(anim::ANCHOR_BASE) {
         *matrix = (local * Mat4::from_cols_array_2d(matrix)).to_cols_array_2d();
     }
+}
+
+/// Where a region gives its Blinn-Phong materials.
+pub fn materials_cap<'a>(world: &'a World, region: &aurora_net::RegionHandle) -> Option<legacy_mat::RegionCap<'a>> {
+    let region = world.regions.get(region)?;
+    region.caps.get("RenderMaterials").map(|url| legacy_mat::RegionCap {
+        url,
+        limits: region.materials_limits,
+    })
 }
 
 impl Scene {
@@ -2440,6 +2623,8 @@ impl Scene {
             regions: HashMap::new(),
             water: water::WaterGpu::default(),
             water_effects: Default::default(),
+            land_map: Default::default(),
+            buried_for: None,
             banlines: banlines::BanLines::default(),
             spinning_cat: Default::default(),
             portals: portals::Portals::default(),
@@ -2471,6 +2656,7 @@ impl Scene {
             studio_roots: Vec::new(),
             studio_stage: Default::default(),
             tumbleweeds: Default::default(),
+            light_pillars: Default::default(),
             weather_wind: None,
             debris_textures: Default::default(),
             studio_pose: Default::default(),
@@ -2481,6 +2667,7 @@ impl Scene {
             hidden_types_applied: Default::default(),
             objects_unloaded: false,
             held_at: None,
+            arrivals_at: None,
             photo_marks: Default::default(),
             poser_part: None,
             fit_clip: None,
@@ -2504,7 +2691,7 @@ impl Scene {
             slot_users: Default::default(),
             alpha_changes_tmp: Vec::new(),
             reslotted_tmp: Vec::new(),
-            sync_budget: std::time::Duration::from_millis(1),
+            share: Default::default(),
             geom_trash: Default::default(),
             pick: Default::default(),
             ignored_draws: Default::default(),
@@ -2519,13 +2706,16 @@ impl Scene {
             system_bounds: Vec::new(),
             visit_tmp: Vec::new(),
             fresh_usage: Default::default(),
+            growth_watch: Default::default(),
             bom_stale: Default::default(),
             bom_ready: Default::default(),
             list_index: Default::default(),
             light_objects: Default::default(),
             light_textures: HashMap::new(),
+            probe_lights: Default::default(),
             light_scratch: Default::default(),
             spot_shadows: Default::default(),
+            world_lights: None,
             rain_ground: Default::default(),
             fog_ground: Default::default(),
             mirror_objects: Default::default(),
@@ -2541,6 +2731,9 @@ impl Scene {
             face_pattern: Default::default(),
             selection_changed: None,
             debug_alpha: None,
+            build_transparent: false,
+            grab_transparent: false,
+            lens_lights: false,
             beacon_highlights: Default::default(),
             beacon_markers: Vec::new(),
             light_boxes: Vec::new(),
@@ -2556,6 +2749,7 @@ impl Scene {
             picture_check: (0, 0, None),
             loading: Default::default(),
             loading_logos: Default::default(),
+            bokeh_lights: Default::default(),
             rez: Default::default(),
             lod_fade: Default::default(),
             lod_hold: lod_hold::LodHold::new(),
@@ -2600,9 +2794,10 @@ impl Scene {
             hud_roots_tmp: Vec::new(),
             last_sync: None,
             frame: 0,
+            meshes_leave: None,
             lod_factor: 2.0,
             geometry_pressure: 0,
-            geometry_guard_until: None,
+            detail_return: Default::default(),
             geometry_watch_distance: 0.0,
             pbr_enabled: true,
             lod_repair: true,
@@ -2615,7 +2810,7 @@ impl Scene {
             arrivals: Default::default(),
             last_origin: None,
             blend_tmp: Vec::new(),
-            sounds: sounds::SoundManager::new(cache_dir_anim.clone()),
+            sounds: sounds::SoundManager::new(crate::cache::sound_store(&cache_dir_anim)),
             sound_occlusion: Default::default(),
             sound_reverb: Default::default(),
             settings: settings::SettingsStreamer::new(cache_dir_anim.clone()),
@@ -2639,6 +2834,8 @@ impl Scene {
             geom_waiting: Vec::new(),
             geom_waiting_spare: Vec::new(),
             geom_delayed: VecDeque::new(),
+            left_faces: Vec::new(),
+            store_changes: 0,
             parts: Default::default(),
             skeletons: Default::default(),
             skeleton_bindings: Vec::new(),
@@ -2671,9 +2868,17 @@ impl Scene {
         matches!(self.geoms.get(key).map(|e| &e.state), Some(GeomState::Failed))
     }
 
+    /// A sculpt's shape made from a map of the grid left (`change_store`).
+    fn sculpt_of_grid_left(&self, key: &GeomKey, build: u64) -> bool {
+        matches!(key, GeomKey::Sculpt { .. }) && build != self.store_changes
+    }
+
     /// A second job can fail after the first one was uploaded (geom_drawn).
     /// Keep its live arena ranges and the corresponding picking geometry.
     fn geometry_failed(&mut self, key: GeomKey, build: u64) {
+        if self.sculpt_of_grid_left(&key, build) {
+            return;
+        }
         if let GeomKey::Mesh { id, lod, alt } = key
             && !self.meshes.on_geometry_done(&id, lod, alt, build)
         {
@@ -2777,7 +2982,7 @@ impl Scene {
     /// previous region's geometries in a single frame.
     fn collect_geometry(&mut self, now: Instant, mut room: Option<MeshSpace>, mut free: impl FnMut(MeshAlloc)) {
         for _ in 0..self.idle_geometry.remaining_checks() {
-            let retry = self.idle_geometry.retry_in_room(now, &mut room, &self.geoms);
+            let retry = (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms);
             let Some((key, since)) = retry
                 .or_else(|| {
                     self.geom_zero
@@ -2800,6 +3005,10 @@ impl Scene {
                 e.state = GeomState::Pending;
                 self.geom_pending += 1;
                 self.meshes.want_variant(id, lod, alt);
+                continue;
+            }
+            if retry.is_some() && self.let_go_of_refused_body(key, since) {
+                self.remove_unused_geometry(key, &mut free);
                 continue;
             }
             if !self
@@ -2922,26 +3131,35 @@ impl Scene {
                     return false; // wait for the sculpt texture
                 };
                 let pool = self.staging.clone();
+                let build = self.store_changes;
                 self.jobs.spawn_or(
                     move || {
                         let mesh = aurora_prim::generate_sculpt(&params, detail, map.width, map.height, map.components, &map.pixels);
-                        JobResult::geometry(
+                        let mut result = JobResult::geometry(
                             key,
                             jobs::volume_to_faces(&mesh),
                             (mesh.surface_area, mesh.grid_area),
                             pool.as_deref(),
-                        )
+                        );
+                        if let JobResult::Geometry { geom, .. } = &mut result {
+                            geom.mesh_build = build;
+                        }
+                        result
                     },
-                    failed,
+                    move || JobResult::GeometryFailed { key, build },
                 );
             }
             GeomKey::SculptPlaceholder { lod, .. } => {
                 let params = obj.volume;
                 let detail = aurora_prim::volume::DETAIL_SCALES[lod as usize % 4];
+                let part = params.sculpt.and_then(|s| self.textures.sculpt_part(&s.texture));
                 let pool = self.staging.clone();
                 self.jobs.spawn_or(
                     move || {
-                        let mesh = aurora_prim::sculpt_placeholder(&params, detail);
+                        let mesh = match part {
+                            Some(map) => aurora_prim::generate_sculpt(&params, detail, map.width, map.height, map.components, &map.pixels),
+                            None => aurora_prim::sculpt_placeholder(&params, detail),
+                        };
                         JobResult::geometry(
                             key,
                             jobs::volume_to_faces(&mesh),
@@ -3002,6 +3220,24 @@ impl Scene {
         Some(key)
     }
 
+    /// A body part that had no room, still worn: the avatars that wait for it
+    /// let go of it, so that their sync asks for it again (`morph_pending`
+    /// stays true), in the next frame or once no other part of theirs is still
+    /// to come. They keep the part as its file has it meanwhile. False when it
+    /// is not one, or nobody waits any more.
+    fn let_go_of_refused_body(&mut self, key: GeomKey, since: u32) -> bool {
+        let waited = |e: &GeomEntry| e.refs > 0 && e.zero_since == since && matches!(e.state, GeomState::Refused);
+        if !matches!(key, GeomKey::AvatarMorph { .. }) || !self.geoms.get(&key).is_some_and(waited) {
+            return false;
+        }
+        for (idx, _) in self.list_index.with(list_index::AVATAR) {
+            if let Some(g) = self.gpu.get_mut(idx) {
+                g.morph_geoms.retain(|held| *held != key);
+            }
+        }
+        true
+    }
+
     /// Put a prepared geometry in the arena: staged faces are copied by the
     /// GPU (their regions must be ready), the others written from here.
     fn upload_geom(&mut self, renderer: &mut Renderer, key: GeomKey, geom: jobs::PreparedGeom) {
@@ -3009,9 +3245,8 @@ impl Scene {
             log::debug!("{key:?} built twice: the copy is dropped, the geometry drawn stays");
             return;
         }
-        let streamed = self.geometry_pressure > 0
-            && matches!(key, GeomKey::Mesh { .. })
-            && self.geoms.get(&key).is_some_and(|e| matches!(e.state, GeomState::Pending));
+        let pending = self.geoms.get(&key).is_some_and(|e| matches!(e.state, GeomState::Pending));
+        let streamed = pending && self.geometry_pressure > 0 && matches!(key, GeomKey::Mesh { .. });
         let mut gfaces = Vec::with_capacity(geom.faces.len());
         // Only these meshes can give back a partial upload and resubmit
         // it. One-shot geometry still needs the exact-size fallback.
@@ -3039,7 +3274,11 @@ impl Scene {
                     None => renderer.upload_mesh(&g.vertices, &g.indices),
                 },
             };
-            if streamed && allocation.is_none() {
+            // Whatever was asked for comes back, and even with no pressure:
+            // the driver may refuse before its budget says that it is short.
+            // It was kept without its faces, invisible as long as it was in
+            // use.
+            if pending && allocation.is_none() {
                 refused = true;
                 break;
             }
@@ -3126,19 +3365,80 @@ impl Scene {
 
     // ------------------------------------------------------------ results
 
-    pub fn process_results(&mut self, renderer: &mut Renderer, net: &NetClient, budget: std::time::Duration) {
+    /// Textures, or meshes, wait for their staging memory to be given to the
+    /// GPU, and none of them can be copied meanwhile.
+    fn uploads_starved(&self) -> bool {
+        let meshes = &self.geom_waiting;
+        self.textures.uploads_starved() || !meshes.is_empty() && !meshes.iter().any(|(_, geom, _)| geom.ready())
+    }
+
+    /// A teleport reaches `step`.
+    pub fn travels(&mut self, step: Travel) {
+        texture_trace::note(texture_trace::Step::Travel, step.number());
+        let now = Instant::now();
+        match step {
+            Travel::Granted(_) => self.detail_return.leaves(now),
+            Travel::Arrived(_) => self.share.arrives(now),
+            _ => {}
+        }
+        self.textures.travels(step, &self.jobs, now);
+    }
+
+    /// A frame begins: what it gives to what has just come. `usual`: its
+    /// share when little comes; `hidden`: a screen hides the world; `screen`:
+    /// the rate of the screen, if the frames wait for it.
+    pub fn share_frame(&mut self, renderer: &Renderer, usual: std::time::Duration, hidden: bool, screen: Option<f32>) {
+        self.lod_hold.end_frame();
+        let frame = arrival_share::Frame {
+            usual,
+            waiting: self.stats.sync_backlog + self.job_rx.len() + self.geom_waiting.len() + self.removals.len(),
+            hidden,
+            screen,
+            headset: renderer.vr_engaged(),
+            now: Instant::now(),
+        };
+        self.share.begin(&frame, |longest, apart| renderer.spare_time(longest, apart));
+    }
+
+    /// Main-thread time given to what had just come, since the start.
+    pub fn given_to_arrivals(&self) -> std::time::Duration {
+        self.share.given_in_all
+    }
+
+    /// A session begins on `grid` (`TextureStreamer::enter_grid`).
+    pub fn enter_grid(&mut self, grid: &str, demo: bool) {
+        self.textures.enter_grid(grid, demo);
+    }
+
+    /// The session ends, or the viewer (`TextureStreamer::leave_places`).
+    pub fn leave_places(&mut self) {
+        self.textures.leave_places(&self.jobs);
+    }
+
+    pub fn process_results(&mut self, renderer: &mut Renderer, net: &NetClient) {
         use crate::frame_profile::Part;
         let t0 = Instant::now();
+        texture_trace::frame(self.frame.into());
         // what the jobs staged so far becomes copyable (once a frame, before
         // the geometry here and the textures in `stream`)
-        renderer.prepare_uploads();
+        renderer.prepare_uploads(false, self.uploads_starved());
         self.take_staging(renderer);
+        for face in self.left_faces.drain(..) {
+            renderer.free_mesh(face);
+        }
+        self.textures.clear_grid_left(renderer);
+        let began = Instant::now();
         // Three kinds of results share the budget, each with a part of it so
-        // that none starves the others, and each at least one a frame:
-        // geometry whose staging chunk became copyable (the first half),
-        // downloads (up to three quarters), finished jobs (the rest).
-        // Before, only the jobs were bounded: a chunk that became copyable
-        // put all its geometry in the arena in the same frame.
+        // that none starves the others, and each at least one a frame: the
+        // objects (the first half: their geometry whose staging chunk became
+        // copyable, then what the jobs finished), downloads (up to three
+        // quarters), finished textures; the jobs again have the rest. (They
+        // came last once: at a return to a known place, where thousands of
+        // textures finish at once, one geometry a frame was left, and those
+        // that waited held the staging memory of the next ones.)
+        // An arrival has them by the thousand, some twenty microseconds each:
+        // frames a millisecond longer bring them all half a second sooner.
+        let budget = self.share.for_results(self.job_rx.len() > ARRIVAL);
         let mut placed = 0;
         let now = Instant::now();
         while self.geom_delayed.front().is_some_and(|d| d.0 <= now) {
@@ -3157,6 +3457,7 @@ impl Scene {
         }
         self.geom_waiting_spare = waiting;
         let t = self.parts.lap(Part::Geometry, t0);
+        let t = self.take_jobs(renderer, t, &|taken| taken == 0 || t0.elapsed() < budget / 2);
         let mut fetched = 0;
         while fetched == 0 || t0.elapsed() < budget * 3 / 4 {
             let Ok(r) = net.fetch_results.try_recv() else {
@@ -3185,13 +3486,29 @@ impl Scene {
                 self.jobs.discard(unused);
             }
         }
-        let mut t = self.parts.lap(Part::Fetched, t);
-        let mut jobs_done = 0;
-        while jobs_done == 0 || t0.elapsed() < budget {
+        let t = self.parts.lap(Part::Fetched, t);
+        self.textures.take_finished((budget * 7 / 8).saturating_sub(t0.elapsed()));
+        let t = self.parts.lap(Part::Decoded, t);
+        self.take_jobs(renderer, t, &|_| t0.elapsed() < budget);
+        if !self.job_rx.is_empty() {
+            texture_trace::note(texture_trace::Step::Behind, self.job_rx.len() as u64);
+        }
+        self.share.gives(began.elapsed());
+        self.geom_trash.empty(&self.jobs);
+    }
+
+    /// Takes what the jobs finished, in the order they did (the levels of a
+    /// mesh come before any geometry of it), as long as `more` allows it of
+    /// as many as were taken. `t`: when the time that they take begins; the
+    /// time it ends is returned.
+    fn take_jobs(&mut self, renderer: &mut Renderer, mut t: Instant, more: &dyn Fn(usize) -> bool) -> Instant {
+        use crate::frame_profile::Part;
+        let mut taken = 0;
+        while more(taken) {
             let Ok(r) = self.job_rx.try_recv() else {
                 break;
             };
-            jobs_done += 1;
+            taken += 1;
             let part = if matches!(r, JobResult::Geometry { .. }) {
                 Part::Geometry
             } else {
@@ -3207,17 +3524,18 @@ impl Scene {
                     area,
                     grid_area,
                 } => {
-                    if grid_area > 0.0 {
+                    if grid_area > 0.0 && !self.sculpt_of_grid_left(&key, geom.mesh_build) {
                         self.grid_area.insert(key, grid_area);
                     }
                     self.finish_geometry(renderer, key, geom, area)
                 }
                 JobResult::GeometryFailed { key, build } => self.geometry_failed(key, build),
                 JobResult::GeometrySame { key, build } => self.geometry_same(key, build),
+                JobResult::GeometryDeferred { key, build } => self.geometry_deferred(key, build),
                 JobResult::GeometryNotKept { key, build } => self.geometry_not_kept(key, build),
-                JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
+                JobResult::MeshCache { id, grid, arrival } => self.meshes.on_cache(id, grid, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
-                JobResult::Material { id, material } => self.materials.on_material(id, material),
+                JobResult::Material { id, grid, material } => self.materials.on_job(id, grid, material),
                 bump @ JobResult::LegacyBump { .. } => {
                     self.textures.on_legacy_bump_job(bump);
                 }
@@ -3226,7 +3544,7 @@ impl Scene {
             }
             t = self.parts.lap(part, t);
         }
-        self.geom_trash.empty(&self.jobs);
+        t
     }
 
     /// A geometry built by a job goes to the GPU, or waits for a coming
@@ -3245,6 +3563,10 @@ impl Scene {
 
     /// Put a geometry whose staged data is copyable in the arena.
     fn place_geometry(&mut self, renderer: &mut Renderer, key: GeomKey, geom: jobs::PreparedGeom, area: f32) {
+        if self.sculpt_of_grid_left(&key, geom.mesh_build) {
+            return;
+        }
+        texture_trace::note(texture_trace::Step::Placed, 0);
         let mut key = key;
         if let GeomKey::Mesh { id, lod, alt } = key {
             if geom.first_high != 0 {
@@ -3368,7 +3690,7 @@ impl Scene {
             // (the faces built next note themselves as the slot's users)
             self.slot_users.remove(&(f.base_slot, idx as u32));
             renderer.records.set_lod_fade(f.record, out);
-            renderer.records.set_face(f.record, lod_fade::routed(cull_face(f, idx, false)));
+            renderer.records.set_face(f.record, lod_fade::leaving(cull_face(f, idx, false)));
         }
         let fade = lod_fade::Fade {
             old_geom: old,
@@ -3500,9 +3822,9 @@ impl Scene {
         left
     }
 
-    /// Release everything (logout / teleport cleanup).
+    /// Release everything (logout, or the graphics card is lost).
     pub fn clear(&mut self, renderer: &mut Renderer) {
-        self.geometry_guard_until = None;
+        self.detail_return = Default::default();
         self.remote_soles = Default::default();
         self.foot_scope.clear();
         self.release_foot_support();
@@ -3531,9 +3853,11 @@ impl Scene {
         self.water.clear(renderer);
         self.studio_stage.clear(renderer);
         self.loading_logos.clear(renderer);
+        self.bokeh_lights.clear(renderer);
         // (their meshes and records are this renderer's: a recovery or a
         // relog makes them again)
         self.tumbleweeds.clear(renderer);
+        self.light_pillars = Default::default();
         self.debris_textures.clear(renderer);
         self.banlines.clear(renderer);
         self.spinning_cat.clear(renderer);
@@ -3543,6 +3867,9 @@ impl Scene {
         self.physics_shapes.clear(renderer);
         self.land_overlays.clear(renderer);
         self.particles.clear(&mut self.textures);
+        for id in self.probe_lights.take_textures() {
+            self.textures.release(&id);
+        }
         // (our avatar is a first appearance again at the next login)
         self.loading = Default::default();
         self.last_origin = None;
@@ -3568,6 +3895,52 @@ impl Scene {
         self.live_morphs.uploaded = false;
     }
 
+    /// The assets come from another store from now on: a login on another grid
+    /// (`cache::grid_store`). An id names one asset on one grid only, so what
+    /// is held from the grid left goes, and what is on its way for it is not
+    /// taken. Asked before the login's request, once `clear` let every object
+    /// go; nothing on the same grid, whose assets stay for the relog. True
+    /// when the store changed.
+    pub fn change_store(&mut self, dir: &std::path::Path) -> bool {
+        if dir == self.textures.cache_dir() {
+            return false;
+        }
+        log::info!("cache: another grid, its assets have their own store");
+        self.store_changes += 1;
+        // (the Build window lets it go at its next frame only)
+        self.release_inspected_mesh();
+        // (a prim's shape comes from its parameters, on any grid)
+        let from_asset = |key: &GeomKey| {
+            matches!(
+                key,
+                GeomKey::Mesh { .. } | GeomKey::Sculpt { .. } | GeomKey::SculptPlaceholder { .. }
+            )
+        };
+        let theirs: Vec<GeomKey> = self
+            .geoms
+            .iter()
+            .filter(|(key, e)| e.refs == 0 && from_asset(key))
+            .map(|(key, _)| *key)
+            .collect();
+        let mut faces = std::mem::take(&mut self.left_faces);
+        for key in theirs {
+            self.remove_unused_geometry(key, |face| faces.push(face));
+        }
+        self.left_faces = faces;
+        self.geom_trash.empty(&self.jobs);
+        // (an answer still to come goes nowhere: its channel is dropped)
+        self.legacy_mats = Default::default();
+        self.sculpt_area.retain(|key, _| !from_asset(key));
+        self.grid_area.retain(|key, _| !from_asset(key));
+        self.textures.change_grid(dir.to_path_buf(), &self.jobs);
+        self.meshes.change_grid(dir.to_path_buf(), &self.jobs);
+        self.materials.change_grid(dir.to_path_buf());
+        self.anims.change_grid(dir.to_path_buf());
+        self.sounds.change_grid(crate::cache::sound_store(dir));
+        self.settings.change_grid(dir.to_path_buf());
+        true
+    }
+
     /// The GPU device is lost (app/gpu_recovery.rs): what the scene holds on
     /// `old` is released through `clear`'s bookkeeping (CPU only: nothing
     /// waits on the lost device), with what a logout keeps besides: the
@@ -3582,7 +3955,12 @@ impl Scene {
             }
         }
         self.face_pattern.forget(&mut self.textures);
-        for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
+        // (the world's too, set aside while the Avatar Studio is open)
+        let world = self.world_lights.as_mut().map(|kept| std::mem::take(&mut kept.textures));
+        for (_, (id, _)) in std::mem::take(&mut self.light_textures)
+            .into_iter()
+            .chain(world.into_iter().flatten())
+        {
             self.textures.release(&id);
         }
         // the snow's and the water's own textures, made again on the new
@@ -3606,6 +3984,8 @@ impl Scene {
             std::mem::take(&mut self.geom_delayed),
         ));
         self.geom_trash.empty(&self.jobs);
+        // (ranges of the lost device's arena)
+        self.left_faces.clear();
         self.geom_zero.clear();
         self.idle_geometry = geometry_cache::IdleGeometry::new();
         self.geom_pending = 0;
@@ -3635,14 +4015,13 @@ impl Scene {
             return;
         }
         let pool = renderer.staging_pool();
-        self.textures.staging = Some(pool.clone());
+        self.textures.set_staging(Some(pool.clone()));
         // (AURORA_TEXTURE_BC7=0: every texture stays RGBA8, to compare)
         let wanted = std::env::var("AURORA_TEXTURE_BC7").map_or(true, |v| v != "0");
         self.textures.bc7 = wanted && renderer.textures.bc7();
-        // (AURORA_TEXTURE_BC7_CACHE=0: BC7 without its disk cache, every
-        // texture decoded from its JPEG 2000 data as before)
-        let cached = std::env::var("AURORA_TEXTURE_BC7_CACHE").map_or(true, |v| v != "0");
-        self.textures.bc7_cache = self.textures.bc7 && cached;
+        // (AURORA_TEXTURE_BC7_CACHE=0: every texture decoded from its JPEG 2000
+        // data at each visit)
+        self.textures.uses_pack = std::env::var("AURORA_TEXTURE_BC7_CACHE").map_or(true, |v| v != "0");
         log::info!(
             "textures: BC7 compression {} (GPU support: {})",
             if self.textures.bc7 { "on" } else { "off" },
@@ -4248,7 +4627,7 @@ impl Scene {
                 s.step(name);
             }
         };
-        self.frame = self.frame.wrapping_add(1);
+        self.world_frame();
         self.ensure_avatar_parts(renderer);
         step(&mut slow, "parts");
         // (the derez of what was killed first: it looks for walls in the world)
@@ -4256,7 +4635,9 @@ impl Scene {
         if !kills.is_empty() {
             self.note_kills(renderer, world, kills, Instant::now());
         }
-        self.collect_garbage(renderer, &mut world.objects, self.sync_budget / 2);
+        let began = Instant::now();
+        self.collect_garbage(renderer, &mut world.objects, self.share.for_objects() / 2);
+        self.share.gives(began.elapsed());
         step(&mut slow, "garbage");
         // Classify our own bakes before the first acquire at login.
         self.textures.set_agent(&world.agent_id);
@@ -4424,7 +4805,7 @@ impl Scene {
         // frame's budget lasts: the rest waits in the backlog, served
         // nearest first, and the faces a waiting object already has keep
         // following it.
-        let mut budget = FullSyncBudget::new(self.sync_budget);
+        let mut budget = FullSyncBudget::new(self.share.for_objects());
         for (idx, plan) in plans {
             let kind = check.as_ref().and_then(|_| {
                 world
@@ -4530,6 +4911,7 @@ impl Scene {
             s.fulls(sync_slow::Full::Arrival, synced.len() - before, started);
         }
         step(&mut slow, "arrivals");
+        self.share.gives(budget.spent());
         self.stats.sync_backlog = self.sets.backlog.len() + self.sets.arrivals.len();
         if let Some(c) = &mut check {
             let range = c.sweep_range(self.gpu.len());
@@ -4563,7 +4945,11 @@ impl Scene {
         // the objects fading in after their arrival
         let on = self.edge_fade.on;
         let gpu = &self.gpu;
-        for (idx, arrive) in self.arrivals.step(on, now, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty())) {
+        let arrivals_at = self.arrivals_at.unwrap_or(now);
+        for (idx, arrive) in self
+            .arrivals
+            .step(on, arrivals_at, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty()))
+        {
             if let Some(g) = self.gpu.get_mut(idx) {
                 g.arrive = arrive;
                 renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
@@ -4852,6 +5238,7 @@ impl Scene {
         }
         g.center = m.center;
         g.radius = m.radius;
+        g.bounded = m.bounded;
         g.local_center = m.local_center;
         if m.changed {
             if let Some(still) = &mut self.still
@@ -5285,19 +5672,18 @@ impl Scene {
             }
             // A face can already hold this UUID as an ordinary colour map.
             self.textures.want_sculpt(&st);
-            // a map missing or failed shows the sphere placeholder until it
-            // decodes (LLVOVolume::sculpt passes isMissingAsset as
-            // LLVolume::sculpt's visible_placeholder); one still loading
-            // draws nothing, as there
+            // a map missing or failed shows the sphere placeholder, or the
+            // shape of what came of it, until it decodes (LLVOVolume::sculpt
+            // passes isMissingAsset as LLVolume::sculpt's
+            // visible_placeholder); one still loading draws nothing, as there
             if let Some(GeomKey::Sculpt { hash, lod }) = wanted
                 && bind_new.is_none()
                 && self.gpu[idx].geom != wanted
-                && self.textures.is_unavailable(&st)
+                && self.textures.sculpt_unavailable(&st)
+                && let Some(k) = sync_plan::sculpt_stand_in(&self.textures, &st, (hash, lod), self.gpu[idx].geom)
+                && world.objects.get(idx).is_some_and(|obj| self.request_geom(k, obj, need))
             {
-                let k = GeomKey::SculptPlaceholder { hash, lod };
-                if self.gpu[idx].geom != Some(k) && world.objects.get(idx).is_some_and(|obj| self.request_geom(k, obj, need)) {
-                    bind_new = Some(k);
-                }
+                bind_new = Some(k);
             }
         }
         // waits for its sculpt texture only until this sculpt is bound (a
@@ -5326,6 +5712,7 @@ impl Scene {
             let g = &mut self.gpu[idx];
             g.center = pos;
             g.radius = radius;
+            g.bounded = false;
             self.anchors.unbound(idx);
             g.posed = None;
             g.wide = None;
@@ -5346,6 +5733,7 @@ impl Scene {
             model,
             center,
             radius,
+            bounded,
             rigged,
             skeleton_owner,
             anchor,
@@ -5430,6 +5818,7 @@ impl Scene {
         let g = &mut self.gpu[idx];
         g.center = center;
         g.radius = radius;
+        g.bounded = bounded;
         g.local_center = local_center;
         g.posed = posed;
         g.wide = g.wide.filter(|_| posed.is_some());
@@ -5671,7 +6060,7 @@ impl Scene {
                 // and picking. The unused fourth component selects lighting.
                 rec.legacy = [tn.rotation, tmr.rotation, te_.rotation, if self.pbr_enabled { 0.0 } else { -1.0 }];
                 base_tex = m.base_color_texture.unwrap_or(Uuid::nil());
-                let mut slot_of = |id: Option<Uuid>, default: u32, g: &mut ObjGpu, s: &mut Self| -> (Uuid, u32) {
+                let mut slot_of = |id: Option<Uuid>, read_as: ReadAs, default: u32, g: &mut ObjGpu, s: &mut Self| -> (Uuid, u32) {
                     match id {
                         Some(id) if !id.is_nil() => {
                             let (id, source) = s.face_texture(renderer, world, id, bake_wearer);
@@ -5679,14 +6068,15 @@ impl Scene {
                                 return (id, default);
                             }
                             g.tex_ids.push(id);
-                            (id, s.textures.acquire(renderer, id, source))
+                            (id, s.textures.acquire_map(renderer, id, source, read_as))
                         }
                         _ => (Uuid::nil(), default),
                     }
                 };
-                (aux_tex[0], rec.tex[1]) = slot_of(m.normal_texture, aurora_render::textures::FLAT_NORMAL, &mut g, self);
-                (aux_tex[1], rec.tex[2]) = slot_of(m.metallic_roughness_texture, aurora_render::textures::WHITE, &mut g, self);
-                (aux_tex[2], rec.tex[3]) = slot_of(m.emissive_texture, aurora_render::textures::WHITE, &mut g, self);
+                let (flat, white) = (aurora_render::textures::FLAT_NORMAL, aurora_render::textures::WHITE);
+                (aux_tex[0], rec.tex[1]) = slot_of(m.normal_texture, ReadAs::Relief, flat, &mut g, self);
+                (aux_tex[1], rec.tex[2]) = slot_of(m.metallic_roughness_texture, ReadAs::Surface, white, &mut g, self);
+                (aux_tex[2], rec.tex[3]) = slot_of(m.emissive_texture, ReadAs::Glow, white, &mut g, self);
                 pbr_alpha = Some(match m.alpha_mode {
                     aurora_assets::AlphaMode::Opaque => 0,
                     aurora_assets::AlphaMode::Blend => 1,
@@ -5704,12 +6094,7 @@ impl Scene {
             let local_specular = o.local_texture(fi, crate::world::objects::LocalTextureSlot::Specular);
             if mat_id.is_none() && (!tf.material_id.is_nil() || local_normal.is_some() || local_specular.is_some()) {
                 g.material_ids.push(tf.material_id);
-                let cap = world.regions.get(&o.key.region).and_then(|r| {
-                    r.caps.get("RenderMaterials").map(|url| legacy_mat::RegionCap {
-                        url,
-                        limits: r.materials_limits,
-                    })
-                });
+                let cap = materials_cap(world, &o.key.region);
                 let loaded = (!tf.material_id.is_nil())
                     .then(|| self.legacy_mats.get(&tf.material_id, cap))
                     .flatten();
@@ -5728,14 +6113,24 @@ impl Scene {
                     aux_tex[1] = lm.specular_map;
                     if !lm.normal_map.is_nil() {
                         g.tex_ids.push(lm.normal_map);
-                        rec.tex[1] = self.textures.acquire(renderer, lm.normal_map, TexSource::Asset);
+                        rec.tex[1] = self.textures.acquire_map(renderer, lm.normal_map, TexSource::Asset, ReadAs::Relief);
                     }
                     if !lm.specular_map.is_nil() {
                         g.tex_ids.push(lm.specular_map);
-                        rec.tex[2] = self.textures.acquire(renderer, lm.specular_map, TexSource::Asset);
+                        rec.tex[2] = self
+                            .textures
+                            .acquire_map(renderer, lm.specular_map, TexSource::Asset, ReadAs::Shine);
                     }
-                    rec.mat_uv = lm.normal_st;
-                    rec.spec_uv = lm.specular_st;
+                    let (mut normal, mut specular) = ((lm.normal_st, lm.normal_rot), (lm.specular_st, lm.specular_rot));
+                    if o.tex_anim
+                        .is_some_and(|a| tex_anim_targets(a.face, fi) && crate::world::objects::is_still_frame(&a))
+                    {
+                        let diffuse = (rec.uv_st, rec.params[0]);
+                        normal = still_frame_map(normal, diffuse);
+                        specular = still_frame_map(specular, diffuse);
+                    }
+                    rec.mat_uv = normal.0;
+                    rec.spec_uv = specular.0;
                     // without a specular map the material's specular color, exponent
                     // and environment are ignored: the face's shininess (none / low /
                     // medium / high) stands for all three (LLVolumeGeometryManager)
@@ -5751,7 +6146,7 @@ impl Scene {
                             lm.env_intensity as f32 / 255.0,
                         )
                     };
-                    rec.legacy = [lm.normal_rot, lm.specular_rot, gloss, env];
+                    rec.legacy = [normal.1, specular.1, gloss, env];
                     legacy_glare = gloss > 0.0 || env > 0.0;
                     rec.spec_color = [lin(spec_rgb[0]), lin(spec_rgb[1]), lin(spec_rgb[2]), 1.0];
                     rec.params[3] = lm.alpha_cutoff as f32 / 255.0;
@@ -5764,7 +6159,7 @@ impl Scene {
             }
             // texture (with bake-on-mesh redirection); without a bake wearer
             // the placeholder stays, an ordinary texture asset
-            let skin_face = avatar::bake_slot_for(&base_tex).is_some();
+            let face_layer = RiggedLayer::for_texture(&base_tex, &o.full_id);
             let (texture, mut source) = self.face_texture(renderer, world, base_tex, bake_wearer);
             base_tex = texture;
             // media replaces the diffuse texture (LLViewerMediaTexture::switchTexture)
@@ -5808,7 +6203,7 @@ impl Scene {
                     if let Some(generated) = generated {
                         g.tex_ids.push(generated);
                         aux_tex[0] = generated;
-                        rec.tex[1] = self.textures.acquire(renderer, generated, TexSource::Asset);
+                        rec.tex[1] = self.textures.acquire_map(renderer, generated, TexSource::Asset, ReadAs::Relief);
                         // A texture-entry bump follows the diffuse mapping,
                         // even when a material with no normal map supplies a
                         // separate normal transform.
@@ -5834,9 +6229,8 @@ impl Scene {
                 rec.flags[2] = binds;
             }
             // texture animation: written once, evaluated by the vertex shaders
-            let pbr = rec.flags[0] & flags::PBR != 0;
             if plant.is_none()
-                && let Some(a) = tex_anim_record(o, fi, &tf, pbr, renderer.anim_clock())
+                && let Some(a) = tex_anim_record(o, fi, &tf, renderer.anim_clock())
             {
                 rec.flags[0] |= flags::TEX_ANIM;
                 rec.flags[3] = a.packed;
@@ -5852,6 +6246,12 @@ impl Scene {
                     repeats = r;
                 }
             }
+            // (a flexible prim bends without its records being written again)
+            rec.set_own_normals(
+                !rigged
+                    && !matches!(g.geom, Some(GeomKey::Flexible { .. }))
+                    && geom.pick_faces.get(fi).and_then(Option::as_ref).is_some_and(|f| f.own_normals),
+            );
             rec.set_hud_zoom(hud_zoom);
             rec.set_ignore_object_pick(ignored);
             if !g.hud {
@@ -5900,12 +6300,13 @@ impl Scene {
                 two_sided,
                 repeats,
                 glow: rec.emissive[3] > 0.0,
+                shines: lens_lights::shines(rec.flags[0], rec.emissive),
                 pass: Pass::Hidden,
                 glow_pool: false,
                 rez_glow: false,
                 system: None,
                 // (its rank is written once its pass is known, finish_faces)
-                layer: rigged.then(|| RiggedLayer::new(skin_face, &o.full_id)),
+                layer: rigged.then_some(face_layer),
                 first_person_hidden: false,
             });
         }
@@ -5913,9 +6314,7 @@ impl Scene {
         for (_, record) in had {
             renderer.records.free(record);
         }
-        for t in old_tex {
-            self.textures.release(&t);
-        }
+        self.give_back(&mut g, old_tex);
         g.tex_generation = self.textures.generation;
         g.mat_generation = self.materials.generation;
         g.built_faces = geom.faces.iter().filter(|f| f.is_some()).count();
@@ -5925,6 +6324,19 @@ impl Scene {
             self.ignored_draws.insert(idx);
         }
         self.gpu[idx] = g;
+    }
+
+    /// Gives back the textures that an object `had` before its faces were built
+    /// again. A sculpt keeps the map that it waits for, whatever stands in for it:
+    /// nothing else would hold it until the object's next sync.
+    fn give_back(&mut self, g: &mut ObjGpu, had: Vec<Uuid>) {
+        for t in had {
+            if g.sculpt_wait == Some(t) && !g.tex_ids.contains(&t) {
+                g.tex_ids.push(t);
+            } else {
+                self.textures.release(&t);
+            }
+        }
     }
 
     /// The pose object `idx`'s own data gives at this sync (a move of its
@@ -5981,6 +6393,28 @@ impl Scene {
     /// rotation a script steps carries no motion). The map is drawn from
     /// what stands still: what moves in it lays its old shape under the
     /// snow and the rain, in the map's squares (#3642).
+    /// Whether an object `moves_for_shelter` only because it, or a prim it
+    /// is linked to, was moved by its own data a while ago
+    /// (`ShelterPose::held`), nothing of it physical or drawn moving: it
+    /// stands where the squares' print counts it (`Scene::survey`).
+    pub(super) fn moved_and_still(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
+        let mut held = false;
+        for _ in 0..sync_sets::MAX_DEPTH {
+            let Some(o) = world.objects.get(idx) else {
+                break;
+            };
+            if o.update_flags & 1 != 0 || o.has_motion() {
+                return false;
+            }
+            held |= gpu.get(idx).is_some_and(|g| g.shelter.held(now));
+            let Some(parent) = world.objects.parent_of(o) else {
+                break;
+            };
+            idx = parent;
+        }
+        held
+    }
+
     pub(super) fn moves_for_shelter(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
         for _ in 0..sync_sets::MAX_DEPTH {
             let Some(o) = world.objects.get(idx) else {
@@ -6381,6 +6815,7 @@ impl Scene {
                     two_sided: false,
                     repeats: 1.0,
                     glow: false,
+                    shines: false,
                     pass: Pass::Hidden,
                     glow_pool: false,
                     rez_glow: false,
@@ -6397,6 +6832,7 @@ impl Scene {
                 self.geom_unref(k);
             }
             g.is_avatar = true;
+            g.body_palette = palette + 1;
             g.tex_generation = appearance_gen;
             g.bom_mask = bom_mask;
             g.jelly = jelly;
@@ -6456,15 +6892,22 @@ impl Scene {
 
     /// What to draw of a square of land to survey it from above: its terrain
     /// and the solid faces of what stands on it. Not what moves, the avatars
-    /// nor what they wear.
+    /// nor what they wear. None while the shape of one of its objects is
+    /// still to come, if it `wait`s for them. With it, whether the picture
+    /// lacks something not waited for any longer: an object still to sync,
+    /// one whose shape is still to come, or one drawn with the shape it had
+    /// before while the one that replaces it is made. The picture is not
+    /// kept under the objects' print then (`survey::print_taken`).
     pub fn survey(
         &self,
         world: &World,
         ((cell_x, cell_y), (square_x, square_y)): crate::far_terrain::survey::Place,
+        wait: bool,
         tag: u64,
         reply: std::sync::mpsc::Sender<aurora_render::far_survey::Picture>,
-    ) -> Option<aurora_render::far_survey::Survey> {
+    ) -> Option<(aurora_render::far_survey::Survey, bool)> {
         use crate::far_terrain::survey::SQUARE;
+        let mut old_shape = false;
         let (ox, oy) = world.main_origin()?;
         let corner = glam::Vec2::new(
             (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32 + square_x as f32 * SQUARE,
@@ -6487,6 +6930,8 @@ impl Scene {
             terrain: Vec::new(),
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
+            see_through: Vec::new(),
+            cuts: aurora_render::far_survey::FIRST_CUT,
             tag,
             reply,
         };
@@ -6515,20 +6960,161 @@ impl Scene {
         if survey.range[0] > survey.range[1] {
             return None;
         }
+        // (how low and how high the ground, or the sea, may be under an
+        // object: which cuts it adds to, `cuts_reached`)
+        let base = [survey.range[0].max(survey.water), survey.range[1].max(survey.water)];
         // the highest cut goes that far over the ground, and no farther
         let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
         survey.range[0] = survey.range[0].min(survey.water);
         survey.range[1] = highest;
-        for g in &self.gpu {
+        // an object of the square come but not synced yet (its first sync
+        // waits its turn, `sync_arrivals`) has no bounds below, and one
+        // whose full sync is put off may still show what it was: where the
+        // world puts them decides (the maps survey before the backlog is
+        // empty)
+        if self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
+            if wait {
+                return None;
+            }
+            // (taken without waiting any longer: the picture is not what
+            // the objects' print tells, and is taken again)
+            old_shape = true;
+        }
+        let now = self.held_at.unwrap_or_else(Instant::now);
+        for (idx, g) in self.gpu.iter().enumerate() {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
-            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
-            if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
+            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden;
+            if part || unseen {
                 continue;
             }
-            let solid = |p: Pass| matches!(p, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided);
-            survey.objects.extend(g.faces.iter().filter(|f| solid(f.pass)).map(|f| f.cmd));
+            // (one whose shape is being replaced is waited for below where
+            // the new shape may reach, which the bounds of the one still
+            // drawn do not tell: a cut box made whole)
+            let within = |center: Vec3, radius: f32| center.z - radius <= highest && over(center, radius);
+            let drawn_here = within(g.center, g.radius);
+            if !drawn_here && !Self::next_shape_over(world, idx, g, within) {
+                continue;
+            }
+            // (an object the simulator removed, its faces still drawn while
+            // its derez lasts, `Scene::derez_blended`: the squares' print no
+            // longer counts it, so pictured it would stay on the map)
+            let Some(object) = world.objects.get(idx) else {
+                continue;
+            };
+            // (a temporary object, which the squares' print leaves out,
+            // `App::square_prints`: pictured, it would stay on the map after
+            // it is gone, its square's print unchanged; before the wait
+            // below, which it must not start)
+            if crate::far_terrain::survey::left_out(object.update_flags) {
+                continue;
+            }
+            // what moves is left out, but for what only moved a while ago (a
+            // door a script stepped): the squares' print counts it where it
+            // stands now, so a picture taken without it would be kept under
+            // that print, and lack it once it is still. Waited for like a
+            // shape still to come, then taken with it, to be pictured again
+            if g.physical {
+                if !Self::moved_and_still(world, &self.gpu, idx, now) {
+                    continue;
+                }
+                if wait {
+                    return None;
+                }
+                old_shape = true;
+            }
+            // an object of the square whose shape is not made yet: the
+            // square is tried again later, not kept without it (avatars and
+            // what they wear, left out above, hold nothing back); not for a
+            // shape that will never come (a mesh that failed to download, a
+            // sculpt map that is unavailable: the same tests as the avatars'
+            // loading, scene/loading.rs); the uploaded level shown until a
+            // generated one is made (`stand_in`) holds it back too while it
+            // is still to be built or bound, like `sync_plan`'s wait
+            // (nor with the shape it had before, while the one that replaces
+            // it is made: that picture would be kept under the new shape's
+            // print, and not taken again; another level of the same shape
+            // is the shape)
+            // (a sculpt's placeholder is not its shape either: while its map
+            // is unavailable it is all there will be, taken as it is below,
+            // but once the map has come the real shape is on its way, and
+            // binding it changes nothing in the square's print)
+            if GeomKey::shape_to_come(g.geom, g.wanted_geom) {
+                let held = g
+                    .stand_in
+                    .is_some_and(|s| matches!(self.geoms.get(&s).map(|e| &e.state), Some(GeomState::Ready(_) | GeomState::Pending)));
+                let coming = held
+                    || match g.wanted_geom {
+                        None => false,
+                        Some(k) if self.geom_failed(&k) => false,
+                        Some(GeomKey::Mesh { id, .. }) => !self.meshes.failed(&id),
+                        Some(GeomKey::Sculpt { .. }) => !g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
+                        Some(_) => true,
+                    };
+                if coming && wait {
+                    return None;
+                }
+                old_shape |= coming;
+            }
+            // (only its next shape may reach here: nothing to draw yet)
+            if !drawn_here {
+                continue;
+            }
+            // (blended faces too, their see-through parts left out by the
+            // survey's shader: roads and decals are often blended; those
+            // parts drawn again apart, laid over what is under them: a
+            // lake's water)
+            survey.cuts |= aurora_render::far_survey::cuts_reached(base, g.center.z - g.radius, g.center.z + g.radius);
+            survey
+                .objects
+                .extend(g.faces.iter().filter(|f| f.pass != Pass::Hidden).map(|f| f.cmd));
+            survey
+                .see_through
+                .extend(g.faces.iter().filter(|f| f.pass == Pass::Blend).map(|f| f.cmd));
         }
-        Some(survey)
+        Some((survey, old_shape))
+    }
+
+    /// Whether an object waiting for its first sync, or for a full sync put
+    /// off to a frame with time left (the shape it is drawn with may be the
+    /// one it had before: `wanted_geom` is not the new one yet), stands
+    /// `over` a place (its centre and radius in the scene); not those
+    /// `survey` leaves out (worn, physical, temporary).
+    fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        self.sets
+            .arrivals
+            .iter()
+            .chain(self.sets.backlog.iter())
+            .any(|idx| Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius)))
+    }
+
+    /// Whether the shape object `idx` waits for (`GeomKey::shape_to_come`)
+    /// may stand `over` a place, wherever the one drawn meanwhile does: its
+    /// size is known, not its bounds yet.
+    fn next_shape_over(world: &World, idx: usize, g: &ObjGpu, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        GeomKey::shape_to_come(g.geom, g.wanted_geom) && Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius))
+    }
+
+    /// Where the world puts an object the survey pictures (its centre and
+    /// radius in the scene, from its size: whatever its shape); None for one
+    /// it leaves out (worn, physical, temporary).
+    fn world_ball(world: &World, idx: usize) -> Option<(Vec3, f32)> {
+        use crate::build::edits::FLAGS_USE_PHYSICS;
+        let o = world.objects.get(idx)?;
+        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || crate::far_terrain::survey::left_out(o.update_flags) {
+            return None;
+        }
+        let mut at = o.position;
+        if o.parent_id != 0 {
+            let par = world.objects.parent_of(o).and_then(|i| world.objects.get(i))?;
+            // (a physical root's children are left out of the survey
+            // too: not waited for)
+            if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
+                return None;
+            }
+            at = par.position + par.rotation * o.position;
+        }
+        let off = world.region_offset(o.key.region)?;
+        Some((off + at, o.scale.length() * 0.5))
     }
 
     /// Starts to look at the objects of a 256 m square of the grid, to be
@@ -6692,8 +7278,12 @@ impl Scene {
     /// The chunks of terrain there are, per 256 m square of the grid (the
     /// far terrain leaves their place to them).
     pub fn land_chunks(&self, world: &World) -> HashMap<crate::far_terrain::Cell, [u32; 2]> {
+        self.chunks_of(world, |_| true)
+    }
+
+    fn chunks_of(&self, world: &World, taken: impl Fn(&RegionGpu) -> bool) -> HashMap<crate::far_terrain::Cell, [u32; 2]> {
         let mut out = HashMap::new();
-        for (handle, region) in &self.regions {
+        for (handle, region) in self.regions.iter().filter(|(_, r)| taken(r)) {
             let across = world.regions.get(handle).map_or(0, |r| r.heightmap.size_x / CHUNK_CELLS);
             if across > 0 {
                 let (x, y) = aurora_net::handle_to_origin(*handle);
@@ -6701,6 +7291,88 @@ impl Scene {
             }
         }
         out
+    }
+
+    /// Takes in the land that came round the camera, and leaves out of the
+    /// draws the water that lies under it (land_map.rs). `saved`: the
+    /// heights Far Terrain kept of the regions around; `far`: the far land
+    /// of the last frame.
+    pub fn follow_land(
+        &mut self,
+        world: &World,
+        eye: Vec3,
+        saved: &[(crate::far_terrain::Cell, Arc<crate::far_terrain::heights::RegionHeights>)],
+        far: Option<&land_map::FarDrawn>,
+        views: land_map::Views,
+    ) {
+        let void = self.water.void_height.unwrap_or(world.main_water_height());
+        self.land_map.update(world, eye.truncate(), saved, far, void, Instant::now());
+        // AURORA_WATER_BURIED=0: the water under the land drawn, as before
+        // (to compare)
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let off = *OFF.get_or_init(|| std::env::var("AURORA_WATER_BURIED").is_ok_and(|v| v.trim() == "0"));
+        // (from under the land, the water over it shows; hidden land hides
+        // nothing)
+        let main = world.main_origin();
+        let kept = || {
+            let [_, high] = self.land_map.land()?.ground(main?, eye.truncate())?;
+            Some(high)
+        };
+        // (a patch that has not come reads 0 m)
+        let real = world.ground_height(eye).filter(|g| *g != 0.0);
+        let from_under = real.or_else(kept).is_some_and(|g| eye.z < g);
+        let (Some(land), Some(main), false) = (
+            self.land_map.land(),
+            main,
+            off || views.second || from_under || self.hidden_types.terrain || self.hidden_types.water,
+        ) else {
+            if self.buried_for.take().is_some() {
+                self.water.bury(None);
+            }
+            return;
+        };
+        let holed = self
+            .regions
+            .iter()
+            .filter(|(_, r)| r.surface.masked)
+            .fold(0u64, |mark, (handle, _)| {
+                mark.wrapping_add(handle.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            });
+        let now = BuriedFor {
+            land: land.version,
+            main,
+            tiles: self.water.key(),
+            eye: (eye.truncate() / land_map::CELL).floor().as_ivec2(),
+            chunks: self.land_mark() ^ holed,
+        };
+        let far = far.filter(|_| !views.headset);
+        if self
+            .buried_for
+            .as_ref()
+            .is_some_and(|(done, was, _)| *done == now && was.as_ref() == far)
+        {
+            return;
+        }
+        let started = Instant::now();
+        // (a ground of materials cut out by their alpha has holes)
+        let whole = self.chunks_of(world, |r| !r.surface.masked);
+        let drawn = land.drawn(main, &whole, far);
+        // (the far land's patches are split and joined all the time as the
+        // camera flies: the same land is drawn)
+        let same = self.buried_for.as_ref().is_some_and(|(done, _, was)| {
+            (done.land, done.main, done.tiles, done.eye) == (now.land, now.main, now.tiles, now.eye) && *was == drawn
+        });
+        if !same {
+            let seen_from = (now.eye.as_vec2() + Vec2::splat(0.5)) * land_map::CELL;
+            let cover = land_map::Cover::new(land, main, &drawn, seen_from);
+            let (under, all) = self.water.bury(Some(&cover));
+            let [ground, high] = cover.cells;
+            log::debug!(
+                "water: {under} patches of {all} under the land ({ground} cells of it over the water, {high} high enough), found in {:.2} ms",
+                started.elapsed().as_secs_f32() * 1000.0
+            );
+        }
+        self.buried_for = Some((now, far.cloned(), drawn));
     }
 
     // ------------------------------------------------------------ culling
@@ -6949,17 +7621,31 @@ impl Scene {
         // objects visited here: all of them on the CPU path; with the GPU
         // lists the special ones, the usage slice, the selection, the
         // pictured impostors and, in debug, all
-        // under memory pressure the textures go back to their size on screen:
-        // no importance boost (the Legacy Viewer divides it out with its
-        // discard bias, updateImageDecodePriority)
-        let boost_textures = self.textures.stats.pressure == 0;
+        // (not under the steps of the memory pressure)
+        let boost_textures = self.textures.boosts();
         let usage_phase = (self.frame % 30) as usize;
         // Objects whose faces were built since the last frame have the size
         // of their textures on screen noted now rather than at their turn,
         // up to 30 frames away: a new texture is then asked for at the rank
-        // and for the range that size calls for, not blindly.
+        // and for the range that size calls for, not blindly. So do those
+        // that a turn of the camera or a zoom has just made larger.
+        if self.textures.follow_growth {
+            self.growth_watch.look(
+                renderer.cull.objects.entries(),
+                view,
+                |avatar| self.gpu.get(avatar).map(ObjGpu::sphere),
+                &mut self.fresh_usage,
+            );
+        }
         let mut fresh = std::mem::take(&mut self.fresh_usage);
         let usage_due = |i: usize| i % 30 == usage_phase || fresh.contains(&i);
+        // (looked for in all of them, for the photo's lens alone)
+        let lens_lamps: Vec<usize> = if self.lens_lights && gpu_mode && by_index {
+            let lamp = |(i, g): (usize, &ObjGpu)| (!g.hud && g.is_lamp(self.lod_fade.old_faces(i))).then_some(i);
+            self.gpu.iter().enumerate().filter_map(lamp).collect()
+        } else {
+            Vec::new()
+        };
         let mut visit = std::mem::take(&mut self.visit_tmp);
         visit.clear();
         if gpu_mode {
@@ -6983,6 +7669,7 @@ impl Scene {
                     .chain(&self.photo_marks)
                     .chain(&self.give_marks.1)
                     .chain(&self.beacon_highlights)
+                    .chain(&lens_lamps)
                     .copied();
                 let inspect = !plan.capture.is_empty() || self.poser_part.is_some() || self.fit_clip.is_some();
                 self.list_index.visits(
@@ -7008,6 +7695,7 @@ impl Scene {
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
                         || self.beacon_highlights.contains(&i)
+                        || (self.lens_lights && g.is_lamp(self.lod_fade.old_faces(i)))
                         || captured(g, i)
                         || posed(g, i)
                     {
@@ -7098,6 +7786,7 @@ impl Scene {
             blend_under: Vec<blend_order::BlendEntry>,
             glow: Vec<DrawCmd>,
             glow_alpha: Vec<DrawCmd>,
+            lens_lights: Vec<DrawCmd>,
             /// Draws of the avatars pictured for their impostor: (capture slot, draw).
             impostor: Vec<(usize, DrawCmd)>,
             /// Their blended faces, with what orders them in the picture.
@@ -7122,6 +7811,7 @@ impl Scene {
             refl: Vec<ShadowCaster>,
             refl_blend: Vec<blend_order::BlendEntry>,
             probe: Vec<ShadowCaster>,
+            probe_blend: Vec<ShadowCaster>,
             visible: usize,
             usage: Vec<(Uuid, f32, bool, FaceOwner)>,
         }
@@ -7135,6 +7825,7 @@ impl Scene {
             blend_under: Vec::new(),
             glow: Vec::new(),
             glow_alpha: Vec::new(),
+            lens_lights: Vec::new(),
             impostor: Vec::new(),
             impostor_blend: Vec::new(),
             debug_red: Vec::new(),
@@ -7157,6 +7848,7 @@ impl Scene {
             refl: Vec::new(),
             refl_blend: Vec::new(),
             probe: Vec::new(),
+            probe_blend: Vec::new(),
             visible: 0,
             usage: Vec::new(),
         };
@@ -7344,6 +8036,11 @@ impl Scene {
             // (object.wgsl `glow_amount`). Without it a lamp's glow dims
             // where the old level still covers the new one (lod_fade.rs)
             for f in self.lod_fade.old_faces(idx) {
+                // (a lamp too, for the lens's discs; a blended face shows its new
+                // level at once)
+                if self.lens_lights && face_in_view(f) && f.pass != Pass::Blend && f.is_light(g) {
+                    l.lens_lights.push(f.cmd.with_bounds(sc, sr));
+                }
                 if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
                     let cmd = f.cmd.with_bounds(sc, sr);
                     if f.glow_pool {
@@ -7365,6 +8062,9 @@ impl Scene {
                     } else {
                         l.glow.push(cmd);
                     }
+                }
+                if self.lens_lights && in_view && f.is_light(g) {
+                    l.lens_lights.push(cmd);
                 }
                 // debug "Show transparency" (renderDebugAlpha): blended,
                 // masked and invisible faces in red, material masks in blue;
@@ -7469,6 +8169,15 @@ impl Scene {
                         if probes && avatar.is_none() && g.skeleton_owner.is_none() {
                             l.probe.push(c);
                         }
+                    }
+                    if probes && pass == Pass::Blend && blend_casts && avatar.is_none() && g.skeleton_owner.is_none() {
+                        l.probe_blend.push(ShadowCaster {
+                            cmd,
+                            center: sc,
+                            radius: sr,
+                            alpha: true,
+                            two_sided: f.two_sided,
+                        });
                     }
                 }
                 // the mirror's blended faces, in view or not (the CPU lists
@@ -7579,6 +8288,7 @@ impl Scene {
             a.blend_under.append(&mut b.blend_under);
             a.glow.append(&mut b.glow);
             a.glow_alpha.append(&mut b.glow_alpha);
+            a.lens_lights.append(&mut b.lens_lights);
             a.impostor.append(&mut b.impostor);
             a.impostor_blend.append(&mut b.impostor_blend);
             a.debug_red.append(&mut b.debug_red);
@@ -7601,6 +8311,7 @@ impl Scene {
             a.refl.append(&mut b.refl);
             a.refl_blend.append(&mut b.refl_blend);
             a.probe.append(&mut b.probe);
+            a.probe_blend.append(&mut b.probe_blend);
             a.visible += b.visible;
             a.usage.append(&mut b.usage);
         }
@@ -7645,6 +8356,7 @@ impl Scene {
         );
         self.lists.blend_depth = blend_order::sort(&mut self.blend_tmp, blend_order::rigged_apart());
         self.lists.blend_depth_mode = blend_order::depth_mode();
+        self.lists.blend_exact_held = blend_order::exact_held();
         self.lists.blend_precision = blend_order::precision();
         if self.lists.blend_depth_mode == aurora_render::RiggedBlendDepth::Exact {
             blend_order::nearest_first(&mut self.blend_tmp, self.lists.blend_depth);
@@ -7679,6 +8391,7 @@ impl Scene {
         self.lists.reflection_blend_rigged = blend_order::sort(&mut refl_blend, true);
         self.lists.reflection_blend = refl_blend.iter().map(|e| e.cmd).collect();
         self.lists.probe = result.probe;
+        self.lists.probe_blend = result.probe_blend;
         self.lists.glow = result.glow;
         self.lists.select_faces = result.select_faces;
         self.lists.select_pattern = result.select_pattern;
@@ -7687,6 +8400,7 @@ impl Scene {
         self.lists.fit_body = result.fit_body;
         self.poser_part_skinned = result.part_skinned > 0;
         self.lists.glow_alpha = result.glow_alpha;
+        self.lists.lens_lights = result.lens_lights;
         for (slot, cmd) in result.impostor {
             if let Some(c) = plan.captures.get_mut(slot) {
                 c.opaque.push(cmd);
@@ -7749,6 +8463,12 @@ impl Scene {
         self.stats.cull_ms = t0.elapsed().as_secs_f32() * 1000.0;
     }
 
+    /// Add the points of the studio's bokeh lights to the lists of the frame
+    /// (after `build_lists`).
+    pub fn add_bokeh_lights(&mut self, renderer: &mut Renderer, view: &CullView, glows: &[crate::snapshot::placed_lights::cloud::Glow]) {
+        self.bokeh_lights.append(renderer, &mut self.lists, view, glows, self.lens_lights);
+    }
+
     /// While the 3D drawing is paused, in place of `build_lists`' texture
     /// pass: the wants computed again on the same thirtieth of the frames,
     /// from the sizes on screen as the last drawn frames noted them. Gaming
@@ -7761,17 +8481,24 @@ impl Scene {
         }
     }
 
+    /// The workers finished something that no frame has taken.
+    fn results_wait(&self) -> bool {
+        !self.job_rx.is_empty() || self.textures.results_wait()
+    }
+
     /// Per-frame streaming work.
     pub fn stream(&mut self, renderer: &mut Renderer, net: &NetClient, world: &World, texture_budget: u64, frame: std::time::Duration) {
         use crate::frame_profile::Part;
         let t = Instant::now();
         let va = world.viewer_asset_url();
         let va = va.as_deref();
+        self.textures.set_agent(&world.agent_id);
         // Sample before submitting this frame's requests. A continuous
         // supply of short texture jobs otherwise hides spare time on small pools.
         let spare_before =
-            self.lod_lighten && self.meshes.after_load && self.meshes.held() > 0 && self.jobs.idle_workers() > 1 && self.job_rx.is_empty();
+            self.lod_lighten && self.meshes.after_load && self.meshes.held() > 0 && self.jobs.idle_workers() > 1 && !self.results_wait();
         self.textures.update(&self.jobs, &net.fetcher, va);
+        self.textures.expect_pages(renderer);
         let t = self.parts.lap(Part::TexUpdate, t);
         let rig = self.avatar_lib.rig.clone();
         self.meshes.repair = self.lod_repair;
@@ -7792,10 +8519,15 @@ impl Scene {
         renderer.set_skin_binds(self.skin_binds.list(), &dirty);
         let t = self.parts.lap(Part::Skin, t);
         let pages_before = renderer.textures.page_create_ms();
+        // What the workers finished meanwhile leaves with this frame.
+        self.textures
+            .take_finished(frame.mul_f32(0.03).min(std::time::Duration::from_millis(1)));
+        renderer.prepare_uploads(true, self.uploads_starved());
         self.textures.upload(renderer, &self.jobs, textures::UploadBudget::for_frame(frame));
         self.parts.add(Part::Pages, renderer.textures.page_create_ms() - pages_before);
         let t = self.parts.lap(Part::Upload, t);
         self.textures.maintain(renderer, &self.jobs, texture_budget);
+        self.textures.travel(renderer, &self.jobs);
         let t = self.parts.lap(Part::Maintain, t);
         if self.last_diag.elapsed() > std::time::Duration::from_secs(30) {
             self.last_diag = std::time::Instant::now();
@@ -9245,6 +9977,45 @@ mod layer_rank_tests {
     }
 
     #[test]
+    fn an_opaque_aux_bake_covers_the_add_on_face_it_lies_on() {
+        // #3461, opaque case: a universal layer filling AUX3 leaves the bake
+        // with no alpha, so the add-on's AUX3 face (face 1) is drawn opaque
+        // over its own opaque skin (face 0)
+        for (_, name, bake) in avatar::BAKES {
+            for id in IDS {
+                let layer = RiggedLayer::for_texture(&bake, &id);
+                assert!(layer.skin, "{name}");
+                let overlay = ["aux1", "aux2", "aux3"].contains(&name);
+                assert_eq!(layer.overlay, overlay, "{name}");
+                for pass in [Pass::Opaque, Pass::OpaqueTwoSided, Pass::Mask, Pass::MaskTwoSided] {
+                    let r = rigged_layer_rank(layer, pass);
+                    if overlay {
+                        for under in [Pass::Opaque, Pass::OpaqueTwoSided] {
+                            assert!(r > rank(false, &id, under), "{name} {pass:?} over {under:?}");
+                        }
+                        // still under the blended layers
+                        assert!(r < rank(false, &id, Pass::Blend), "{name} {pass:?}");
+                        // and, opaque, under the masked ones, which are drawn
+                        // later and pass an equal depth
+                        if matches!(pass, Pass::Opaque | Pass::OpaqueTwoSided) {
+                            for over in IDS {
+                                assert!(r <= rank(false, &over, Pass::Mask), "{name} {pass:?} under a masked {over}");
+                            }
+                        }
+                    } else {
+                        // the body's own skin, an asymmetric one's left limbs
+                        // included, stays under every layer (#3054)
+                        assert_eq!(r, 0, "{name} {pass:?}");
+                    }
+                }
+            }
+        }
+        // a face with its own texture is no bake
+        let own = RiggedLayer::for_texture(&Uuid::from_u128(42), &IDS[1]);
+        assert!(!own.skin && !own.overlay);
+    }
+
+    #[test]
     fn a_rigged_face_takes_the_rank_of_the_pass_it_gets() {
         // a bake whose alpha arrives after the face was built (reclassify_slots)
         let id = Uuid::from_u128(7);
@@ -9286,7 +10057,116 @@ mod layer_rank_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shape being replaced is waited for wherever the new one may reach,
+    /// though the one still drawn does not reach there.
+    #[test]
+    fn a_shape_to_come_counts_where_it_may_reach() {
+        let (world, mut scene, front, _) = super::picking::tests::scene_with_two_objects();
+        let (center, radius) = Scene::world_ball(&world, front).expect("a prim of the region");
+        assert!((radius - 0.5 * 3f32.sqrt()).abs() < 1e-4, "its size, whatever its shape");
+        // drawn cut, on the far side of a line its whole box crosses
+        let line = center.x;
+        let past = |c: Vec3, r: f32| c.x + r > line;
+        let g = &mut scene.gpu[front];
+        g.center = center - Vec3::X * 0.3;
+        g.radius = 0.2;
+        assert!(!past(g.center, g.radius));
+        g.geom = Some(GeomKey::Prim { hash: 1, lod: 3 });
+        g.wanted_geom = Some(GeomKey::Prim { hash: 2, lod: 3 });
+        assert!(Scene::next_shape_over(&world, front, g, past));
+        assert!(
+            !Scene::next_shape_over(&world, front, g, |c, r| c.x + r > line + 1.0),
+            "out of its reach"
+        );
+        // another level of the same shape is that shape
+        g.wanted_geom = Some(GeomKey::Prim { hash: 1, lod: 2 });
+        assert!(!Scene::next_shape_over(&world, front, g, past));
+    }
     use aurora_net::NetEvent;
+
+    /// The sun's cascades leave out a caster for its sphere alone: only what
+    /// the sphere holds whole may say so (`object_flags::BOUNDED`).
+    #[test]
+    fn only_what_its_sphere_holds_is_bounded() {
+        use aurora_render::gpu_cull::object_flags;
+        let (id, hash, lod) = (Uuid::nil(), 1, 3);
+        for (key, kept) in [
+            (GeomKey::Prim { hash, lod }, true),
+            (GeomKey::Sculpt { hash, lod }, true),
+            (GeomKey::SculptPlaceholder { hash, lod, part: 0 }, true),
+            (GeomKey::Mesh { id, lod, alt: 0 }, true),
+            (GeomKey::Flexible { id, hash, lod }, false),
+            (GeomKey::Tree { species: 0, lod }, false),
+            (GeomKey::Grass { id, hash }, false),
+            (GeomKey::AvatarPart(0), false),
+        ] {
+            assert_eq!(key.keeps_its_shape(), kept, "{key:?}");
+        }
+        let object = |bounded: bool| ObjGpu {
+            faces: vec![test_face(Pass::Opaque, false)],
+            bounded,
+            ..Default::default()
+        };
+        let anchor = anchors::AnchorRef {
+            wearer: 0,
+            slot: 0,
+            matrix: 7,
+        };
+        let posed = |count: u32| anchors::Posed {
+            boxes: 0,
+            count,
+            binds: 0,
+            rest: [0.0, 0.0, 0.0, 2.0],
+        };
+        let is = |g: &ObjGpu, anchor| g.cull_object(0, anchor).flags & object_flags::BOUNDED != 0;
+        assert!(is(&object(true), None) && is(&object(true), Some(anchor)));
+        assert!(!is(&object(false), None) && !is(&object(false), Some(anchor)));
+        let mut avatar = object(true);
+        avatar.is_avatar = true;
+        assert!(!is(&avatar, None));
+        // a rigged mesh: only as the GPU poses its boxes
+        let mut rigged = object(true);
+        rigged.rigged = true;
+        assert!(!is(&rigged, None) && !is(&rigged, Some(anchor)));
+        rigged.posed = Some(posed(0));
+        assert!(!is(&rigged, Some(anchor)));
+        rigged.posed = Some(posed(3));
+        assert!(is(&rigged, Some(anchor)) && !is(&rigged, None));
+        // nothing drawn
+        assert!(!is(
+            &ObjGpu {
+                bounded: true,
+                ..Default::default()
+            },
+            None
+        ));
+    }
+
+    #[test]
+    fn another_level_is_the_same_shape_and_another_asset_is_not() {
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mesh = |id, lod, alt| GeomKey::Mesh { id, lod, alt };
+        assert!(mesh(a, 3, 0).same_shape(mesh(a, 1, 2)));
+        assert!(!mesh(a, 3, 0).same_shape(mesh(b, 3, 0)));
+        assert!(GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 7, lod: 3 }));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 8, lod: 0 }));
+        // (the sphere shown while a sculpt's map is missing is that sculpt)
+        assert!(GeomKey::SculptPlaceholder { hash: 7, lod: 0, part: 0 }.same_shape(GeomKey::Sculpt { hash: 7, lod: 2 }));
+        // for a picture, a shape is still to come while nothing is drawn,
+        // another shape is, or the sphere stands in for a sculpt
+        let sculpt = GeomKey::Sculpt { hash: 7, lod: 2 };
+        assert!(GeomKey::shape_to_come(None, Some(sculpt)));
+        assert!(GeomKey::shape_to_come(
+            Some(GeomKey::SculptPlaceholder { hash: 7, lod: 0, part: 0 }),
+            Some(sculpt)
+        ));
+        assert!(!GeomKey::shape_to_come(Some(GeomKey::Sculpt { hash: 7, lod: 0 }), Some(sculpt)));
+        assert!(GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(b, 3, 0))));
+        assert!(!GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(a, 1, 2))));
+        assert!(!GeomKey::shape_to_come(Some(sculpt), None));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(mesh(a, 0, 0)));
+    }
 
     /// The generated levels of a mesh are given the error that is
     /// `LOD_REPAIR_PIXELS` on screen where `lod_for` starts to draw them.
@@ -9713,6 +10593,40 @@ mod tests {
     }
 
     #[test]
+    fn a_still_frame_is_drawn_from_the_texture_entry_alone() {
+        let clock = aurora_render::tex_anim::AnimClock::new(Instant::now());
+        let mut world = World::new(Arc::new(avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world
+            .objects
+            .index_of(&crate::world::objects::ObjKey {
+                region: crate::demo::HANDLE,
+                local_id: 101,
+            })
+            .expect("a demo prim");
+        let o = world.objects.get_mut_untracked(idx).expect("a demo prim");
+        for (rate, animated) in [(0.0, false), (f32::NAN, false), (1.0, true)] {
+            o.tex_anim = Some(aurora_net::objects::TextureAnim {
+                mode: 1,
+                face: -1,
+                size_x: 4,
+                size_y: 4,
+                rate,
+                ..Default::default()
+            });
+            assert_eq!(tex_anim_record(o, 0, &TextureFace::default(), clock).is_some(), animated);
+        }
+        // its relief follows the texture, but for a map left as it is
+        let diffuse = ([0.25, 0.25, 0.125, -0.125], 0.5);
+        assert_eq!(still_frame_map(([0.25, 0.25, -0.375, 0.375], 0.0), diffuse), diffuse);
+        assert_eq!(still_frame_map(([1.0, 1.0, 0.0, 0.0], 0.25), diffuse), diffuse);
+        let plain = ([1.0, 1.0, 0.0, 0.0], 0.0);
+        assert_eq!(still_frame_map(plain, diffuse), plain);
+    }
+
+    #[test]
     fn a_geometry_built_twice_keeps_the_one_drawn() {
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
         let key = GeomKey::Tree { species: 3, lod: 1 };
@@ -10102,6 +11016,88 @@ mod tests {
             Scene::object_geom_key(&Object::from_update(1, update), 3),
             Some(GeomKey::Mesh { id: map, lod: 3, alt: 0 })
         );
+    }
+
+    /// Its map would leave the memory while something stands in for it.
+    #[test]
+    fn a_sculpt_keeps_the_map_that_it_waits_for() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let (map, picture) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        // (a face may wear its map too)
+        for worn in [false, true] {
+            scene.textures.test_used(map, 1 + u32::from(worn), None);
+            scene.textures.test_used(picture, 1, None);
+            let mut g = ObjGpu {
+                sculpt_wait: Some(map),
+                tex_ids: if worn { vec![map] } else { Vec::new() },
+                ..Default::default()
+            };
+            scene.give_back(&mut g, vec![map, picture]);
+            assert_eq!(g.tex_ids, [map]);
+            assert!(scene.textures.is_wanted(&map) && !scene.textures.is_wanted(&picture));
+            // it has its own shape
+            g.sculpt_wait = None;
+            let had = std::mem::take(&mut g.tex_ids);
+            scene.give_back(&mut g, had);
+            assert!(g.tex_ids.is_empty() && !scene.textures.is_wanted(&map));
+        }
+    }
+
+    /// The first bytes of a map whose rest does not come give a blurred shape,
+    /// and nothing the sphere.
+    #[test]
+    fn what_came_of_a_map_stands_in_for_its_shape() {
+        use aurora_prim::params::*;
+        let mut update = crate::demo::action_avatar(false);
+        update.pcode = LL_PCODE_VOLUME;
+        update.volume.path.curve_type = LL_PCODE_PATH_CIRCLE;
+        update.volume.profile.curve_type = LL_PCODE_PROFILE_CIRCLE;
+        let sculpt = SculptParams {
+            texture: Uuid::from_u128(587),
+            sculpt_type: LL_SCULPT_TYPE_PLANE,
+        };
+        update.volume.sculpt = Some(sculpt);
+        let object = Object::from_update(1, update);
+        // a slope
+        let map = Arc::new(jobs::SculptMap {
+            width: 16,
+            height: 16,
+            components: 3,
+            pixels: (0..=255u8).flat_map(|i| [i % 16 * 17, i / 16 * 17, i]).collect(),
+        });
+        let detail = aurora_prim::volume::DETAIL_SCALES[3];
+        let blurred = aurora_prim::generate_sculpt(&object.volume, detail, 16, 16, 3, &map.pixels).surface_area;
+        let sphere = aurora_prim::sculpt_placeholder(&object.volume, detail).surface_area;
+        assert!((blurred - sphere).abs() > 0.1, "{blurred} {sphere}");
+        for (came, expected) in [(false, sphere), (true, blurred)] {
+            let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+            scene.textures.test_used(sculpt.texture, 1, Some(2));
+            if came {
+                scene.textures.on_job(JobResult::Texture {
+                    id: sculpt.texture,
+                    discard: 2,
+                    from: 600,
+                    mips: Vec::new(),
+                    staged: None,
+                    alpha: AlphaKind::Opaque,
+                    alpha_channel: false,
+                    pick_mask: None,
+                    sculpt: Some((map.clone(), false)),
+                });
+            }
+            assert!(scene.textures.sculpt_map(&sculpt.texture).is_none());
+            let part = scene.textures.sculpt_part_number(&sculpt.texture);
+            assert_eq!(part > 0, came);
+            let key = GeomKey::SculptPlaceholder { hash: 1, lod: 3, part };
+            assert!(!scene.request_geom(key, &object, || unreachable!("no mesh")));
+            let wait = std::time::Duration::from_secs(20);
+            let mut results = std::iter::from_fn(|| scene.job_rx.recv_timeout(wait).ok());
+            let area = results.find_map(|made| match made {
+                JobResult::Geometry { key: of, area, .. } if of == key => Some(area),
+                _ => None,
+            });
+            assert_eq!(area, Some(expected), "{came}");
+        }
     }
 
     /// Inspect's 3D of someone far away: an impostor keeps its pose between two
@@ -11473,6 +12469,7 @@ mod tests {
             two_sided: false,
             repeats: 1.0,
             glow,
+            shines: false,
             pass: p,
             glow_pool: false,
             rez_glow: false,

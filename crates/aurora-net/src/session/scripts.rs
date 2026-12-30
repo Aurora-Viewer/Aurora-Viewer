@@ -382,10 +382,12 @@ mod tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: super::object_cache::ObjectCaches::new(None).0,
+            object_cache: super::object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
+            login_tasks: Default::default(),
+            ending: None,
             land: Default::default(),
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
@@ -404,6 +406,7 @@ mod tests {
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
+            images: Default::default(),
         };
         for (object, sim) in [(Uuid::nil(), &main), (Uuid::from_u128(3), &neighbour)] {
             let target = ScriptTarget {

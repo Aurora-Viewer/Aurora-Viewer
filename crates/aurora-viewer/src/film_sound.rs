@@ -135,11 +135,16 @@ pub struct Stopped {
 }
 
 impl Stopped {
+    /// The sound's file and its frames. One that could not be written to its
+    /// end is of no use: its file is removed.
     pub fn join(self) -> Result<(PathBuf, u64), String> {
         let frames = self
             .writer
             .join()
-            .unwrap_or_else(|_| Err("the sound's writer stopped".to_owned()))?;
+            .unwrap_or_else(|_| Err("the sound's writer stopped".to_owned()))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&self.path);
+            })?;
         Ok((self.path, frames))
     }
 }
@@ -170,8 +175,7 @@ pub fn mux(ffmpeg: &Path, encoder: &str, sound: Stopped, picture: &Path, video_f
     let added = sound.join().and_then(|(path, written)| {
         let wanted = frames_for(video_frames, fps);
         log::info!("director: sound of {written} frames, fitted to the picture's {wanted}");
-        fit(&path, wanted)?;
-        let result = recorder::run_to_end(ffmpeg, &recorder::mux_arguments(picture, &path, encoder, out));
+        let result = fit(&path, wanted).and_then(|()| recorder::run_to_end(ffmpeg, &recorder::mux_arguments(picture, &path, encoder, out)));
         let _ = std::fs::remove_file(&path);
         result
     });
@@ -298,6 +302,42 @@ mod tests {
         assert!(bytes[32..].iter().all(|&b| b == 0), "silence");
         let _ = std::fs::remove_file(&path);
         assert!(fit(Path::new("no/such/file.f32"), 4).is_err());
+    }
+
+    /// A sound whose writer failed (a full disk) leaves no file, and the
+    /// picture is the film; one written to its end keeps its file.
+    #[test]
+    fn a_sound_that_could_not_be_written_leaves_no_file() {
+        let root = std::env::temp_dir().join(format!("aurora-partial-sound-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let out = root.join("film.mp4");
+        let stopped = |result: Result<u64, String>| {
+            let path = sound_path(&out);
+            std::fs::write(&path, [1u8; 80]).expect("written");
+            Stopped {
+                writer: std::thread::spawn(move || result),
+                path,
+            }
+        };
+        assert_eq!(stopped(Ok(10)).join(), Ok((sound_path(&out), 10)));
+        assert!(sound_path(&out).exists());
+        assert_eq!(stopped(Err("full".into())).join(), Err("full".to_owned()));
+        assert!(!sound_path(&out).exists());
+
+        std::fs::write(picture_path(&out), b"picture").expect("written");
+        let muxed = mux(
+            Path::new("no-ffmpeg"),
+            "aac",
+            stopped(Err("full".into())),
+            &picture_path(&out),
+            1,
+            30,
+            &out,
+        );
+        assert_eq!((muxed.file, muxed.sound), (out.clone(), Err("full".to_owned())));
+        assert_eq!(std::fs::read(&out).expect("the film"), b"picture");
+        assert!(!sound_path(&out).exists() && !picture_path(&out).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     struct Fake(std::cell::RefCell<Vec<RecordBlock>>, std::cell::Cell<usize>);

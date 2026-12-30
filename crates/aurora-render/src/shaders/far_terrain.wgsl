@@ -138,6 +138,7 @@ fn far_lit(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, pixel: vec2<f3
         }
     } else {
         let v = normalize(frame.camera_pos.xyz - world_pos);
+        if (softbox_on()) { softbox_prepare(world_pos, n, pixel, vec3<f32>(0.0), false); }
         let lit = shade_pbr(albedo, 0.0, 0.95, 0.95, 1.0, n, v, world_pos, 1.0, pixel, true);
         out.color = apply_fog(lit, world_pos);
     }
