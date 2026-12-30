@@ -3876,7 +3876,7 @@ mod tests {
                 search_inline: inline,
                 ..Default::default()
             };
-            super::super::widgets::place_floater(&ctx, &window(t), egui::pos2(100.0, 100.0), Vec2::new(900.0, 650.0));
+            super::super::widgets::place_floater(&ctx, WINDOW_ID, egui::pos2(100.0, 100.0), Vec2::new(900.0, 650.0));
             for _ in 0..4 {
                 frame_settings(&ctx, &mut editors, &mut settings, vec![]);
             }
@@ -9373,7 +9373,11 @@ print(\"bye\")"
                 ],
             }),
         );
-        super::super::widgets::place_floater(&ctx, &window(target), egui::pos2(100.0, 100.0), Vec2::new(660.0, 300.0));
+        super::super::widgets::place_floater(&ctx, WINDOW_ID, egui::pos2(100.0, 100.0), Vec2::new(660.0, 300.0));
+        // The console (open by default) would take most of a 300pt
+        // window's height from the source — the short editor under
+        // test is the window height, with the console folded away.
+        editors.console_panel.open = false;
         let mut settings = settings::ScriptSettings::default();
         let mut output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
         for _ in 0..3 {
