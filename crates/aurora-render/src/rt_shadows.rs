@@ -15787,6 +15787,69 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(!one_frame(&[10, 20, 0, 0]));
     }
 
+    // A flat surface with nonzero variance must keep its brightness in
+    // the first pass, which becomes next frame's GI history. These three
+    // binary16 colours round in opposite directions if the nine weighted
+    // samples are added in half precision before stochastic rounding.
+    #[test]
+    fn gi_denoise_keeps_a_flat_history_at_its_input_brightness_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let features = adapter.features() & wgpu::Features::SHADER_F16;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .expect("denoise device");
+        // 32 RGBA16F pixels make one aligned row.
+        let size = (32, 8);
+        let image = |usage| crate::renderer::make_view(&device, "GI history", size.0, size.1, DENOISE_FORMAT, 1, usage);
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(256),
+            rows_per_image: None,
+        };
+        let input = |pixel: [u16; 4]| {
+            let (texture, view) = image(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            queue.write_texture(texture.as_image_copy(), bytemuck::cast_slice(&[pixel; 256]), layout, texture.size());
+            view
+        };
+        let rgb = [0x3a84, 0x3a7c, 0x2e66];
+        let history = input([rgb[0], rgb[1], rgb[2], 0x4800]); // eight frames
+        let guide = input([0, 0, 0x3c00, 0x3c00]); // depth and second moment both one
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        let ping = std::array::from_fn(|_| image(usage).1);
+        let (result, first) = image(usage | wgpu::TextureUsages::COPY_SRC);
+        let mut denoise = Denoise::new(&device, "GI history", GI_NOISE_FLOOR, false);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        denoise.prepare(&device, &queue, &mut encoder, size, false, Some(1), Round::Live);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            denoise.encode(&device, &mut pass, size, &history, &guide, &ping, Some(&first), None);
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            result.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout },
+            result.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let pixels = crate::test_gpu::read::<[u16; 4]>(&device, &queue, &buffer);
+        for (c, expected) in rgb.into_iter().enumerate() {
+            // Allow the odd adjacent half value, but no systematic drift.
+            let error: u32 = pixels.iter().map(|p| u32::from(p[c].abs_diff(expected))).sum();
+            assert!(error < 64, "{features:?} channel {c} differs by {error} half steps over 256 pixels");
+        }
+    }
+
     #[test]
     fn rt_denoise_f32_and_f16_shaders_validate_and_emit_msl() {
         for (f16, caps) in [
