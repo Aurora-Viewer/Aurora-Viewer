@@ -46,8 +46,8 @@
 
 use crate::arena::{GeometryArena, MeshAlloc, RecordStore};
 use crate::device_lost::DeviceLost;
-use crate::gpu_cull::{CullTables, GpuCull};
-use crate::packet::{FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, capture_for};
+use crate::gpu_cull::{CullObject, CullTables, GpuCull, NO_OBJECT};
+use crate::packet::{AvatarMarks, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, capture_for};
 use crate::render_thread::{Done, Host, Job, thread_wanted};
 use crate::renderer::{Backend, BackendInit, RenderError};
 use crate::textures::{MipLevel, TextureTable};
@@ -315,8 +315,27 @@ impl AvatarWeather {
         }
     }
 
-    fn dry(&self) -> bool {
-        !self.marks.as_flattened().contains(&true)
+    fn marks(&self) -> AvatarMarks {
+        AvatarMarks {
+            snow: self.marks.iter().any(|m| m[0]),
+            water: self.marks.iter().any(|m| m[1]),
+        }
+    }
+
+    /// Whether the skeleton `o` goes with is marked with either: what is worn,
+    /// or an avatar's own body. Coarser than the culling's rule (cull.wgsl
+    /// `weathered`), which needs the pose, and never drier.
+    fn shows(&self, o: &CullObject) -> bool {
+        use crate::gpu_cull::object_flags::{AVATAR, RIGGED};
+        let body = o.flags & AVATAR != 0;
+        let entry = if body { o.binds } else { o.anchor };
+        match entry.checked_sub(1) {
+            Some(entry) => self
+                .marks
+                .get((entry / crate::types::PALETTE_STRIDE) as usize)
+                .is_none_or(|m| m[0] || m[1]),
+            None => body || o.flags & RIGGED != 0,
+        }
     }
 }
 
@@ -329,13 +348,13 @@ fn scene_gpu(
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
-    dry_avatars: bool,
+    avatar_marks: AvatarMarks,
     bind_generation: u64,
 ) -> SceneGpu {
     debug_assert!(prev_palettes.size() >= palettes.size());
     let (record_slots, face_count) = records.gpu_slots();
     SceneGpu {
-        dry_avatars,
+        avatar_marks,
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
@@ -1114,7 +1133,7 @@ impl Renderer {
                 &palette_buffer,
                 &prev_palette_buffer,
                 &skin_bind_buffer,
-                true,
+                AvatarMarks::DRY,
                 0,
             )),
             anim_clock,
@@ -1289,7 +1308,7 @@ impl Renderer {
                 &self.prev_palette_buffer
             },
             &self.skin_bind_buffer,
-            self.avatar_weather.dry(),
+            self.avatar_weather.marks(),
             self.bind_generation,
         )
     }
@@ -2398,6 +2417,18 @@ impl Renderer {
             .lists
             .blend_coverage
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
+        spent.lists.blend_weather.clear();
+        if self.avatar_weather.marks().any() {
+            let (faces, objects) = (&self.records.faces, &self.cull.objects);
+            let shows = |cmd: &DrawCmd| match faces.get(cmd.record as usize) {
+                // (ban lines, portals: nobody's)
+                Some(face) if face.object == NO_OBJECT => false,
+                face => face
+                    .and_then(|f| objects.get(f.object as usize))
+                    .is_none_or(|o| self.avatar_weather.shows(o)),
+            };
+            spent.lists.blend_weather.extend(lists.blend.iter().map(shows));
+        }
         if lists.split_materials() && crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Off {
             let (slots, _) = self.records.gpu_slots();
             spent.lists.blend_color_only.extend(
@@ -3650,22 +3681,46 @@ mod tests {
         let water = stride + AVATAR_WATER as usize;
         let mut weather = AvatarWeather::default();
         weather.write(&mats, 0, mats.len());
-        assert!(weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::DRY);
         mats[snow][3][3] = AVATAR_SNOW_MARK;
         mats[water][3][3] = AVATAR_SNOW_MARK;
         weather.write(&mats, 0, snow);
-        assert!(weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::DRY);
         weather.write(&mats, snow, water + 1);
-        assert!(!weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::BOTH);
         mats.fill([[0.0; 4]; 4]);
         weather.write(&mats, water, water + 1);
-        assert!(!weather.dry(), "another slot still carries snow");
+        let snowy = AvatarMarks { water: false, snow: true };
+        assert_eq!(weather.marks(), snowy, "another slot still carries snow");
         weather.write(&mats, snow, snow + 1);
-        assert!(weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::DRY);
         mats[water][3][3] = AVATAR_SNOW_MARK;
         weather.write(&mats, water, water + 1);
         weather.write(&mats, stride, water);
-        assert!(!weather.dry(), "a partial pose must keep the wet memory");
+        let wet = AvatarMarks { water: true, snow: false };
+        assert_eq!(weather.marks(), wet, "a partial pose must keep the wet memory");
+
+        // who the marks are for, from what is worn: its anchor, or the first
+        // entry of the palette for a body (each plus one)
+        use crate::gpu_cull::object_flags::{AVATAR, RIGGED};
+        let object = |flags, anchor, binds| CullObject {
+            flags,
+            anchor,
+            binds,
+            ..CullObject::NONE
+        };
+        let marked = (water / stride) as u32;
+        let first = |slot: u32| slot * PALETTE_STRIDE + 1;
+        for (slot, shows) in [(marked, true), (marked + 1, water / stride + 1 >= weather.marks.len())] {
+            assert_eq!(weather.shows(&object(0, first(slot) + 5, 0)), shows, "worn on a bone");
+            assert_eq!(weather.shows(&object(RIGGED, first(slot) + 5, 0)), shows, "rigged");
+            assert_eq!(weather.shows(&object(AVATAR, 0, first(slot))), shows, "a body");
+        }
+        assert!(!weather.shows(&object(0, 0, 0)), "nobody's");
+        assert!(
+            weather.shows(&object(RIGGED, 0, 0)) && weather.shows(&object(AVATAR, 0, 0)),
+            "not known yet"
+        );
     }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.

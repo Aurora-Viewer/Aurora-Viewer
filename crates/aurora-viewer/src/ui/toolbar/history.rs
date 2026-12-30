@@ -418,7 +418,7 @@ impl History {
 /// The windows with a history of their own: Ctrl+Z is theirs while one is
 /// in front of the editor, or has the system's focus in its own window
 /// outside the viewer's. Not the Director: its keyboard follows the last
-/// click, not its place (`App::director_has_keys`, the `keys` of
+/// click, not its place (`App::director_has_undo`, the `keys` of
 /// `track_history`), and one in front without it would leave Ctrl+Z to no
 /// history.
 const OWN_HISTORY: [&str; 7] = [
@@ -677,6 +677,7 @@ pub(super) fn carry_live(restored: &mut ToolbarSettings, live: &ToolbarSettings)
     restored.locked = live.locked;
     restored.vr_button_migrated = live.vr_button_migrated;
     restored.director_button_migrated = live.director_button_migrated;
+    restored.command_search_button_migrated = live.command_search_button_migrated;
     restored.import_bar_filled = live.import_bar_filled;
     restored.import_shortcut_given = live.import_shortcut_given;
     restored.composed = live.composed;
@@ -913,6 +914,43 @@ mod tests {
         assert_eq!(commands(&back), ["a"]);
         assert!(back.locked, "the lock stays as it is");
         assert!(back.hidden_blocks.contains(&key));
+    }
+
+    /// An undo gives a removed Command Search button back and a redo takes
+    /// it away again; the one-time migration adds none to either, not even
+    /// to a step from before it ran.
+    #[test]
+    fn undo_and_redo_never_run_the_command_search_migration_again() {
+        let none = Places::new();
+        let mut settings = Settings::default();
+        let bar = |commands: &[&str]| ToolbarSettings {
+            buttons: Some(layout(commands).top),
+            ..Default::default()
+        };
+        settings.toolbar = Some(bar(&["search"]));
+        let bottom = |settings: &Settings| {
+            let buttons = settings.toolbar.as_ref().and_then(|bars| bars.buttons.clone());
+            buttons.expect("bars").into_iter().map(|b| b.command).collect::<Vec<_>>()
+        };
+        let mut history = History::default();
+        edit(&mut history, settings.toolbar.as_ref().expect("bars"), &none);
+        let bars = settings.toolbar.as_mut().expect("bars");
+        assert!(bars.migrate_command_search_button());
+        edit(&mut history, bars, &none);
+        let buttons = bars.buttons.as_mut().expect("bottom bar");
+        buttons.retain(|b| b.command != "command_search");
+        edit(&mut history, bars, &none);
+        for (way, expected) in [
+            (EditHistory::Undo, &["search", "command_search"][..]),
+            (EditHistory::Redo, &["search"][..]),
+            (EditHistory::Undo, &["search", "command_search"][..]),
+            (EditHistory::Undo, &["search"][..]),
+        ] {
+            apply(&mut history, &mut settings, way);
+            let bars = settings.toolbar.as_mut().expect("bars");
+            assert!(!bars.migrate_command_search_button(), "{way:?}");
+            assert_eq!(bottom(&settings), expected, "{way:?}");
+        }
     }
 
     #[test]

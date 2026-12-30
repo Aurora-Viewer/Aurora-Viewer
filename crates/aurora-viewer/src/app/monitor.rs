@@ -127,11 +127,7 @@ impl App {
                     aurora_i18n::tr!("monitor-media-face", what = what)
                 }
             };
-            out.push(MediaProcess {
-                pid,
-                label,
-                engine: m.engine(),
-            });
+            out.push(MediaProcess { pid, label, engine: "CEF" });
         }
         let pages = [
             (self.search_ui.web_process_id(), aurora_i18n::tr!("monitor-media-search")),
