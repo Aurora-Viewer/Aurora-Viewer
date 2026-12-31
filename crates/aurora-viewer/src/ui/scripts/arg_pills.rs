@@ -204,12 +204,16 @@ impl TagCache {
         let old = &self.text;
         // Chunked compares: the whole-text scans below are slice
         // equality (memcmp), not per-byte iterators.
+        // Byte slices, not str chunks: a 32-byte boundary can split
+        // a multi-byte character (the alignment loops below trim
+        // the result back to a char boundary).
         let common = |a: &str, b: &str| {
+            let (a, b) = (a.as_bytes(), b.as_bytes());
             let mut n = 0;
             while n + 32 <= a.len().min(b.len()) && a[n..n + 32] == b[n..n + 32] {
                 n += 32;
             }
-            n += a[n..].bytes().zip(b[n..].bytes()).take_while(|(x, y)| x == y).count();
+            n += a[n..].iter().zip(&b[n..]).take_while(|(x, y)| x == y).count();
             n
         };
         let mut prefix = common(old, new_text);
@@ -219,7 +223,8 @@ impl TagCache {
         let room = old.len().min(new_text.len()) - prefix;
         let mut suffix = 0usize;
         while suffix + 32 <= room
-            && old[old.len() - suffix - 32..old.len() - suffix] == new_text[new_text.len() - suffix - 32..new_text.len() - suffix]
+            && old.as_bytes()[old.len() - suffix - 32..old.len() - suffix]
+                == new_text.as_bytes()[new_text.len() - suffix - 32..new_text.len() - suffix]
         {
             suffix += 32;
         }
@@ -1447,6 +1452,30 @@ mod tests {
         for (want, got) in inserted_tags.iter().zip(&back) {
             assert_eq!(got.at, want.at - 1);
             assert_eq!(got.char_at, want.char_at - 1);
+        }
+    }
+
+    #[test]
+    fn adjusted_does_not_slice_str_chunks_mid_character() {
+        // The 32-byte chunk compares must not slice a str at a
+        // boundary inside a multi-byte character (here `é` starts
+        // at byte 31, so the first [0..32] chunk would split it).
+        let mut cache = TagCache::default();
+        let font = egui::FontId::monospace(13.0);
+        let mut measure = |name: &str| name.chars().count() as f32 * 10.0;
+        let scale = 1.0f32.to_bits();
+        let old = format!(
+            "// {}é\ndefault {{ state_entry() {{ llSay(0, \"hi\"); }} }}\n//{}",
+            "a".repeat(28),
+            " ".repeat(65536)
+        );
+        let tags = cache.resolve(&old, false, &font, 7, scale, 10, None, &mut measure).to_vec();
+        assert!(!tags.is_empty());
+        let edited = format!("{old}x");
+        let adjusted = cache.adjusted(&edited);
+        assert_eq!(adjusted.len(), tags.len());
+        for (want, got) in tags.iter().zip(&adjusted) {
+            assert_eq!(got.at, want.at, "an append at the end shifts nothing");
         }
     }
 
