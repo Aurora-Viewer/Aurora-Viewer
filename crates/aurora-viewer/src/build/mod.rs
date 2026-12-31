@@ -12,7 +12,7 @@
 //   [Firestorm] newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
-//   newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmaniprotate.cpp, newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/llpanelcontents.cpp, newview/llpanelcontents.h,
 //   newview/llpanelface.cpp, newview/llpanelface.h, newview/llpanelobject.cpp,
@@ -4192,6 +4192,24 @@ impl BuildTool {
             }
         }
         highlights
+    }
+
+    /// The selected prims whose highlight is put away while a move, rotate
+    /// or scale handle is held, from the press to the release, so that they
+    /// can be seen as they are placed (handleMouseDownOnPart and
+    /// handleMouseUp of LLManipTranslate, LLManipRotate and LLManipScale,
+    /// indra/newview: LLSelectMgr::enableSilhouette).
+    /// Deliberate difference: a prim that shows nothing (`unseen`) keeps its
+    /// highlight, or it could not be seen while it is moved (#854).
+    pub fn highlight_put_away(&self, world: &World, unseen: impl Fn(usize) -> bool) -> Vec<usize> {
+        if self.manip.drag.is_none() {
+            return Vec::new();
+        }
+        highlighted_of(world, &self.selection, self.selection_linked)
+            .into_iter()
+            .map(|(idx, _)| idx)
+            .filter(|&idx| !unseen(idx))
+            .collect()
     }
 
     /// The outlines that are no selection of the build tools: the prims a menu

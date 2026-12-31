@@ -2486,6 +2486,15 @@ impl Scene {
         }
     }
 
+    /// Whether the object shows nothing in the world: each of its faces is
+    /// invisible or only cuts the water out, or it has none drawn (not loaded
+    /// yet, or all left out by `rebuild_faces`).
+    pub fn draws_nothing(&self, idx: usize) -> bool {
+        self.gpu
+            .get(idx)
+            .is_none_or(|g| g.faces.iter().all(|f| f.pass == Pass::Hidden || f.water_exclusion()))
+    }
+
     /// Either object highlight needs records even for fully transparent faces.
     /// Switching styles reuses those records, still hidden in ordinary passes.
     pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashMap<usize, bool>, occlude: bool) {
