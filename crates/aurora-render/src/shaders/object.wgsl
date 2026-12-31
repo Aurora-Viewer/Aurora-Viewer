@@ -1079,7 +1079,7 @@ fn fs_depth_mask(in: VsOut) {
 }
 
 // The share of a pixel a masked texel of alpha `a` covers with MSAA: the
-// alpha-to-coverage value of mask_color. The Legacy Viewer's alphaMask
+// alpha-to-coverage value of mask_color. The Second Life viewer's alphaMask
 // compares at half an 8-bit step below the cutoff, so a flat texel equal to
 // the cutoff covers every sample; a cutoff of 0 draws the whole face.
 fn mask_cover(cutoff: f32, a: f32) -> f32 {
