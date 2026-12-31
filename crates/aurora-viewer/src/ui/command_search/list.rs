@@ -190,6 +190,8 @@ pub(super) struct List {
     /// still to run through (one a frame) to know.
     met: HashMap<(Page, usize), HashSet<Id>>,
     unread: Vec<(Page, usize)>,
+    /// The controllers connected when their page was last put in `unread`.
+    controllers: Vec<String>,
     known: HashMap<Id, Known>,
     /// Enter on a row whose control is not drawn yet.
     pressed: Option<RowKey>,
@@ -622,6 +624,14 @@ impl List {
             self.met.clear();
             self.unread = all_tabs();
             self.ranked = false;
+        }
+        // a controller came or went: its page has other rows
+        let controllers = &pr.state.game_control.devices;
+        if !controllers.iter().map(|c| &c.id).eq(&self.controllers) {
+            self.controllers = controllers.iter().map(|c| c.id.clone()).collect();
+            self.unread.retain(|(page, _)| *page != Page::GameControls);
+            self.unread.extend(tabs_of(Page::GameControls));
+            ui.ctx().request_repaint();
         }
         // which rows a tab shows: one tab a frame, ahead of what is typed; not
         // on the first, which has the menus to write
@@ -1136,10 +1146,11 @@ impl List {
 }
 
 fn all_tabs() -> Vec<(Page, usize)> {
-    Page::ALL
-        .into_iter()
-        .flat_map(|page| (0..page.tabs().len().max(1)).map(move |tab| (page, tab)))
-        .collect()
+    Page::ALL.into_iter().flat_map(tabs_of).collect()
+}
+
+fn tabs_of(page: Page) -> impl Iterator<Item = (Page, usize)> {
+    (0..page.tabs().len().max(1)).map(move |tab| (page, tab))
 }
 
 fn widgets_drawn(ui: &egui::Ui) -> usize {

@@ -48,6 +48,9 @@ pub(crate) struct Usage {
     /// Where it is kept; `None`: for the session only (nobody logged in,
     /// the tests, a demo).
     path: Option<PathBuf>,
+    /// The file that could not be read, in place of `path`: nothing is
+    /// written over it until it is asked to go (`clear`).
+    unread: Option<PathBuf>,
 }
 
 pub(crate) fn now() -> f64 {
@@ -72,21 +75,27 @@ impl Usage {
             return Self {
                 entries: owed.map(|bytes| parse(&bytes)).unwrap_or_default(),
                 path: Some(path),
+                unread: None,
             };
         }
         match crate::atomic_file::read_published(&path) {
             Published::Bytes(bytes) => Self {
                 entries: parse(&bytes),
                 path: Some(path),
+                unread: None,
             },
             Published::Absent => Self {
                 entries: Vec::new(),
                 path: Some(path),
+                unread: None,
             },
             // not replaced by what this session makes of it
             Published::Refused(e) => {
                 log::warn!("command search usage not read, kept for this session only: {e}");
-                Self::default()
+                Self {
+                    unread: Some(path),
+                    ..Self::default()
+                }
             }
         }
     }
@@ -130,7 +139,10 @@ impl Usage {
         entries.into_iter().map(|used| used.key.as_str()).collect()
     }
 
+    /// Everything is forgotten, what a file that could not be read holds too:
+    /// it goes, and what is used from here on is kept again.
     pub(crate) fn clear(&mut self) {
+        self.path = self.path.take().or(self.unread.take());
         self.entries.clear();
         self.save();
     }
@@ -256,6 +268,35 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         OWED.retry_now();
         assert!(!OWED.removal_owed(&path), "nothing left to do");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Forgotten in a session that could not read the file: it does not come
+    /// back at the next login.
+    #[cfg(unix)]
+    #[test]
+    fn what_could_not_be_read_is_forgotten_too() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = std::env::temp_dir().join(format!("aurora-usage-{}", uuid::Uuid::new_v4()));
+        let path = folder.join(FILE);
+        let mut usage = Usage::load_from(path.clone());
+        usage.record("map", 0.0);
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        let allow = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        let mut usage = Usage::load_from(path.clone());
+        if usage.unread.is_some() {
+            usage.record("people", 0.0);
+            assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+            allow(0o600);
+            assert_eq!(Usage::load_from(path.clone()).most_used(0.0), ["map"], "not written over");
+        }
+        usage.clear();
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert!(!path.exists(), "gone");
+        usage.record("inventory", 0.0);
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert_eq!(Usage::load_from(path).most_used(0.0), ["inventory"], "kept again");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -7,6 +7,7 @@
 
 use crate::ui::options::cx::{anywhere, fold};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// How an entry was found, the best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -273,11 +274,12 @@ impl Query {
             ..WORK.get()
         });
         // each folded character with the part of the name it comes from (a
-        // ligature is two)
+        // ligature is two), a letter and the marks written after it together,
+        // as `fold` joins them
         let mut folded = Vec::new();
-        for (at, c) in name.char_indices() {
-            let source = at..at + c.len_utf8();
-            folded.extend(fold(c.encode_utf8(&mut [0; 4])).chars().map(|f| (f, source.clone())));
+        for (at, letter) in name.grapheme_indices(true) {
+            let source = at..at + letter.len();
+            folded.extend(fold(letter).chars().map(|f| (f, source.clone())));
         }
         let chars: Vec<char> = folded.iter().map(|(c, _)| *c).collect();
         let mut lit = vec![false; chars.len()];
@@ -509,6 +511,24 @@ mod tests {
         assert_eq!(lit("区画", "常に表示する区画"), ["区画"]);
         assert!(lit("zz", "Draw distance").is_empty());
         assert!(lit("", "Draw distance").is_empty());
+    }
+
+    /// A name saved on a Mac has its marks apart: what finds it is lit in it,
+    /// each letter with its mark.
+    #[test]
+    fn the_part_found_is_lit_where_its_marks_are_written_apart() {
+        for (typed, name, part) in [
+            ("ガ", "カ\u{3099}ラス", "カ\u{3099}"),
+            ("ぱす", "は\u{309a}す", "は\u{309a}す"),
+            ("ete", "Mon e\u{301}te\u{301} bleu", "e\u{301}te\u{301}"),
+            ("й", "и\u{306}", "и\u{306}"),
+            ("한", "\u{1112}\u{1161}\u{11ab} 글", "\u{1112}\u{1161}\u{11ab}"),
+        ] {
+            let query = Query::new(typed);
+            assert!(query.fit(&Text::new(name, "", "")).is_some(), "{typed} finds {name}");
+            let lit: Vec<&str> = query.lit(name).into_iter().map(|r| &name[r]).collect();
+            assert_eq!(lit, [part], "{typed} in {name}");
+        }
     }
 
     /// The table takes the name and the query as they come: nothing typed or

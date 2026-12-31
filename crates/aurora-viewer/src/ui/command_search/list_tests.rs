@@ -1984,6 +1984,24 @@ fn the_controller_asked_about_is_the_one_reset() {
     }
 }
 
+/// A controller connected while the palette is open brings its rows, and
+/// they go with it.
+#[test]
+fn the_rows_of_a_controller_come_and_go_with_it() {
+    for (link, _) in RESTORE_CONTROLLER {
+        let (mut b, _) = two_controllers(link);
+        let index = options::palette_index().expect("built at once in a test");
+        let row = index.iter().map(|r| &r.row).find(|r| r.key.ends_with(&format!(":{link}")));
+        let row = row.expect("the button's row");
+        let both = std::mem::take(&mut b.options.game_control.devices);
+        b.idle(20);
+        assert!(!b.search.list.light(&row.key), "{link}: no controller, no row");
+        b.options.game_control.devices = both;
+        b.idle(20);
+        assert!(b.search.list.light(&row.key), "{link}: connected, its row is there");
+    }
+}
+
 /// The names and the rows the Graphics page has with DLSS or MetalFX are in
 /// the palette when the page shows them, and only then.
 #[test]
