@@ -5,11 +5,13 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llchathistory.cpp, newview/llchathistory.h,
 //   newview/llfloaterconversationpreview.cpp,
 //   newview/llfloaterconversationpreview.h, newview/lllogchat.cpp,
 //   newview/lllogchat.h
 //     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llchathistory.cpp, newview/llchathistory.h
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
