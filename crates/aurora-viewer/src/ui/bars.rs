@@ -2695,6 +2695,49 @@ fn voice_light(ui: &mut egui::Ui, p: &Palette, icons: &Icons, light: crate::voic
         .clicked()
 }
 
+/// First-use consent for the integrated field. Uses the same unasked modal
+/// and buttons as the viewer's other network-consent prompts. Dismissal is
+/// refusal: the typed text cannot go online by an accidental Enter.
+pub(crate) fn quick_places_consent_card(ctx: &egui::Context, p: &Palette) -> Option<bool> {
+    let width = (ctx.content_rect().width() - 64.0).clamp(280.0, 480.0);
+    let id = egui::Id::unique("quick_places_consent");
+    aurora_render::blurred_backdrop(ctx, egui::Modal::default_area(id).layer());
+    let mut answer = None;
+    let modal = crate::ui::widgets::Modal::new(id).transparent_backdrop().unasked().show(ctx, |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = Vec2::new(10.0, 9.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("quick-places-consent-title"))
+                .size(19.0)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("quick-places-consent-body")).size(13.0).color(p.ink)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(aurora_i18n::tr!("quick-places-consent-remember"))
+                    .size(12.0)
+                    .color(p.muted),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let size = Vec2::new((width - 10.0) / 2.0, 34.0);
+            if crate::ui::widgets::flat_button_sized(ui, p, aurora_i18n::tr!("quick-places-consent-deny"), size).clicked() {
+                answer = Some(false);
+            }
+            if crate::ui::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("media-filter-allow"), size).clicked() {
+                answer = Some(true);
+            }
+        });
+    });
+    if answer.is_none() && modal.should_close() {
+        answer = Some(false);
+    }
+    answer
+}
+
 /// Location of the navigation bar (LLLocationInputCtrl): shows "Parcel,
 /// Region (x, y, z)"; a click turns it into the SLURL of the position,
 /// selected and ready to copy; typing or pasting a place then Enter
@@ -2801,28 +2844,30 @@ fn location_field_scoped(
     // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test
     let (list_id, picker_key) = (id.with("suggestions"), id.with("picker"));
     let mut picker = location_suggest::Picker::load(ui.ctx(), picker_key);
-    let online = id == egui::Id::unique("nav_location_edit") && !st.location_hidden && st.quick_places.enabled;
-    if online {
+    let integrated = id == egui::Id::unique("nav_location_edit") && !st.location_hidden;
+    let online = integrated && st.quick_places.enabled;
+    let ask_consent = integrated && st.quick_places.ask_consent;
+    if integrated {
         picker.refresh_with_places(
             &st.landmarks,
             st.tp_session.items,
             text,
             *text != slurl,
             st.quick_places.places_for(text),
-            true,
+            online,
             st.quick_places.local_fallback_for(text),
-            st.quick_places.corrected_for(text),
         );
     } else {
         picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
     }
     // the arrows and Enter go to the list before the field takes them
-    let (mut take, moved) = if !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
+    let (mut take, moved) = if !ask_consent && !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
         picker.keys(ui, id)
     } else {
         (None, false)
     };
-    let resp = ui.add(
+    let resp = ui.add_enabled(
+        !ask_consent,
         egui::TextEdit::singleline(text)
             .id(id)
             .frame(egui::Frame::NONE.inner_margin(crate::ui::widgets::field_text_margin(ui.ctx(), &egui::FontId::proportional(12.0))))
@@ -2836,6 +2881,12 @@ fn location_field_scoped(
     // consumed, so the user can confirm the new destination on the next press.
     if resp.changed() {
         take = None;
+    }
+    // Keep the text while the first-use consent modal has the keyboard.
+    // The modal answer restores editing; it never submits the destination.
+    if ask_consent {
+        picker.store(ui.ctx(), picker_key);
+        return None;
     }
     if panels.nav_edit_new {
         // focus first; once focused, select everything (ready to copy, or to
@@ -2854,16 +2905,15 @@ fn location_field_scoped(
         ui.ctx().request_repaint();
         return None;
     }
-    if online {
+    if integrated {
         picker.refresh_with_places(
             &st.landmarks,
             st.tp_session.items,
             text,
             *text != slurl,
             st.quick_places.places_for(text),
-            true,
+            online,
             st.quick_places.local_fallback_for(text),
-            st.quick_places.corrected_for(text),
         );
     } else {
         picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
@@ -5193,7 +5243,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_places_enter_leaves_the_raw_destination_available_for_fuzzy_or_corrected_rows() {
+    fn quick_places_enter_leaves_the_raw_destination_available_for_fuzzy_rows() {
         let mut status = islands::tests::status(true, false);
         status.quick_places = crate::world::search::QuickPlacesView::demo();
         status.quick_places.query = "Examplea".into();
@@ -5217,11 +5267,30 @@ mod tests {
         );
         assert!(matches!(action, Some(BarAction::TeleportLandmark(asset)) if asset == uuid::Uuid::from_u128(42)));
 
-        status.quick_places = crate::world::search::QuickPlacesView::demo();
-        status.quick_places.corrected = true;
-        let (ctx, mut panels) = quick_places_edit(&status, "Aur");
+        // Declining online suggestions still offers fuzzy local names and
+        // keeps the normal typed destination available.
+        status.quick_places = Default::default();
+        let (ctx, mut panels) = quick_places_edit(&status, "Examplea");
         let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
-        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == "Aur"));
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == "Examplea"));
+        let (ctx, mut panels) = quick_places_edit(&status, "Examplea");
+        let action = quick_places_frame(
+            &ctx,
+            &mut panels,
+            &status,
+            vec![quick_places_key(egui::Key::ArrowDown), quick_places_key(egui::Key::Enter)],
+        );
+        assert!(matches!(action, Some(BarAction::TeleportLandmark(asset)) if asset == uuid::Uuid::from_u128(42)));
+    }
+
+    #[test]
+    fn quick_places_consent_pending_keeps_the_typed_destination() {
+        let mut status = islands::tests::status(true, false);
+        let (ctx, mut panels) = quick_places_edit(&status, "Example");
+        status.quick_places.ask_consent = true;
+        let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+        assert!(action.is_none());
+        assert_eq!(panels.nav_edit.as_deref(), Some("Example"));
     }
 
     #[test]

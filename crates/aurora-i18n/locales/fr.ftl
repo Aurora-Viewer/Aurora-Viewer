@@ -19083,3 +19083,9 @@ prefs-keywords-received-auto-accept = accepter automatiquement, accepter l'inven
 prefs-keywords-ui-options-confirm-delete-items = confirmation de suppression, demander avant de supprimer
 
 ui-bars-quick-places-unavailable = La recherche mondiale de lieux est indisponible
+quick-places-consent-title = Autoriser les suggestions de lieux en ligne ?
+quick-places-consent-body = Lorsque vous saisissez un nom de lieu dans la barre de navigation intégrée, Aurora transmet le texte saisi et les critères de maturité et d’accès au service de recherche de lieux Second Life de Linden Lab, en utilisant la session de recherche existante. Les noms des repères et de l’historique des téléportations ne sont pas automatiquement envoyés comme requêtes de recherche. Les suggestions locales et la navigation manuelle restent disponibles sans autorisation.
+quick-places-consent-remember = Votre choix est enregistré et peut être modifié dans Préférences > Confidentialité.
+quick-places-consent-deny = Ne pas autoriser
+quick-places-privacy-label = Suggestions de lieux en ligne pendant la saisie
+quick-places-privacy-hint = Transmet le texte saisi dans la barre de navigation intégrée au service de recherche de lieux de Second Life. Désactivé jusqu’à votre autorisation. Les noms similaires des repères et de l’historique des téléportations sont proposés localement, sans recherche automatique en ligne.

@@ -47,6 +47,7 @@ pub(super) struct State {
     flight: Option<Flight>,
     quick: QuickPlaces,
     quick_allowed: bool,
+    quick_ask_consent: bool,
 }
 
 impl Default for State {
@@ -63,6 +64,7 @@ impl Default for State {
             flight: None,
             quick: QuickPlaces::default(),
             quick_allowed: false,
+            quick_ask_consent: false,
         }
     }
 }
@@ -70,6 +72,28 @@ impl Default for State {
 impl State {
     pub(super) fn enabled(&self) -> bool {
         self.session.is_some()
+    }
+
+    fn clear_quick_places(&mut self) {
+        // Dropping the flight aborts it; the cache and results are discarded.
+        self.quick = QuickPlaces::default();
+        self.quick_allowed = false;
+        self.quick_ask_consent = false;
+    }
+
+    /// Gate the lifecycle before building any request. Unknown and denied
+    /// choices never schedule a query, even if a stale result exists.
+    fn prepare_quick_places(&mut self, input: Option<&str>, scope: Option<Maturity>, consent: Option<bool>, now: Instant) -> bool {
+        let target = scope.and_then(|m| input.and_then(quick_query).map(|q| (q.to_owned(), m)));
+        if consent != Some(true) || scope.is_none() {
+            self.clear_quick_places();
+            self.quick_ask_consent = consent.is_none() && target.is_some();
+            return false;
+        }
+        self.quick_allowed = true;
+        self.quick_ask_consent = false;
+        self.quick.retarget(target, now);
+        true
     }
 }
 
@@ -81,7 +105,7 @@ pub struct QuickPlacesView {
     pub query: String,
     pub places: Arc<[web_places::Place]>,
     pub phase: QuickPhase,
-    pub corrected: bool,
+    pub ask_consent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,15 +136,12 @@ impl QuickPlacesView {
         }
     }
 
-    /// Offer local spelling suggestions only after a completed empty or
-    /// failed eligible query, not for short or direct navigation input.
+    /// Local spelling suggestions work with online search disabled, or after
+    /// a completed empty or failed query; never upload private local names.
     pub fn local_fallback_for(&self, text: &str) -> bool {
-        matches!(self.phase_for(text), QuickPhase::Ready | QuickPhase::Failed) && self.places_for(text).is_empty()
-    }
-
-    /// Results of a guessed spelling must be explicitly selected.
-    pub fn corrected_for(&self, text: &str) -> bool {
-        self.corrected && !self.places_for(text).is_empty()
+        quick_query(text).is_some()
+            && (!self.enabled
+                || (matches!(self.phase_for(text), QuickPhase::Ready | QuickPhase::Failed) && self.places_for(text).is_empty()))
     }
 
     /// Synthetic data only, for the offline UI capture.
@@ -142,7 +163,7 @@ impl QuickPlacesView {
             query: "Aur".into(),
             places: places.into(),
             phase: QuickPhase::Ready,
-            corrected: false,
+            ask_consent: false,
         }
     }
 }
@@ -227,39 +248,10 @@ fn ranked_quick_places(query: &str, mut places: Vec<web_places::Place>) -> Vec<w
     ranked
 }
 
-/// Only a unique, whole-name, one-edit alternative to the typed text. Never
-/// send extra words from a private bookmark or history entry.
-fn corrected_quick_query(query: &str, names: impl Iterator<Item = String>) -> Option<String> {
-    let normalize = |s: &str| s.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ");
-    let query = normalize(query);
-    let chars: Vec<char> = query.chars().collect();
-    if chars.len() < crate::ui::search_words::TYPO_MIN || !chars.iter().all(|c| c.is_alphanumeric() || *c == ' ') {
-        return None;
-    }
-    let mut found = None;
-    for name in names {
-        let candidate = normalize(&name);
-        if candidate == query
-            || quick_query(&candidate).is_none()
-            || candidate.split_whitespace().count() != query.split_whitespace().count()
-            || !candidate.chars().all(|c| c.is_alphanumeric() || c == ' ')
-            || !crate::ui::search_words::one_edit(&chars, &candidate.chars().collect::<Vec<_>>())
-        {
-            continue;
-        }
-        if found.as_ref().is_some_and(|prior| prior != &candidate) {
-            return None;
-        }
-        found = Some(candidate);
-    }
-    found
-}
-
 struct CachedQuickResult {
     key: (String, Maturity),
     at: Instant,
     places: Arc<[web_places::Place]>,
-    corrected: bool,
 }
 
 #[derive(Default)]
@@ -271,9 +263,6 @@ struct QuickPlaces {
     phase: QuickPhase,
     // At most one delayed retry for a temporary network failure or empty page.
     retried: bool,
-    correction_checked: bool,
-    correction: Option<String>,
-    corrected_result: bool,
     // One short-lived successful non-empty query, scoped to this editing session.
     cached: Option<CachedQuickResult>,
 }
@@ -293,11 +282,7 @@ impl QuickPlaces {
             .as_ref()
             .filter(|entry| next.as_ref() == Some(&entry.key))
             .map(|entry| entry.places.clone());
-        let corrected_result = cached
-            .as_ref()
-            .is_some_and(|entry| next.as_ref() == Some(&entry.key) && entry.corrected);
         *self = Self {
-            corrected_result,
             changed: next.as_ref().map(|_| now),
             phase: if cached_places.is_some() {
                 QuickPhase::Ready
@@ -317,31 +302,9 @@ impl QuickPlaces {
         self.phase == QuickPhase::Waiting
             && self.flight.is_none()
             && self.changed.is_some_and(|t| {
-                let delay = if self.retried && self.correction.is_none() {
-                    QUICK_RETRY_DELAY
-                } else {
-                    QUICK_DEBOUNCE
-                };
+                let delay = if self.retried { QUICK_RETRY_DELAY } else { QUICK_DEBOUNCE };
                 now.saturating_duration_since(t) >= delay
             })
-    }
-
-    fn needs_correction(&self) -> bool {
-        self.phase == QuickPhase::Ready && self.places.is_empty() && !self.correction_checked
-    }
-
-    fn try_correction(&mut self, names: impl Iterator<Item = String>, now: Instant) {
-        if !self.needs_correction() {
-            return;
-        }
-        self.correction_checked = true;
-        if let Some((query, _)) = &self.key
-            && let Some(candidate) = corrected_quick_query(query, names)
-        {
-            self.correction = Some(candidate);
-            self.changed = Some(now);
-            self.phase = QuickPhase::Waiting;
-        }
     }
 
     fn finish(&mut self, answer: Answer, now: Instant) {
@@ -352,7 +315,7 @@ impl QuickPlaces {
         };
         // Do not retry refusals, maturity/authentication failures or malformed
         // responses. A changed query cancels the retry with the old Flight.
-        if temporary && !self.retried && self.correction.is_none() && self.key.is_some() {
+        if temporary && !self.retried && self.key.is_some() {
             self.retried = true;
             self.changed = Some(now);
             self.places = Arc::default();
@@ -361,14 +324,9 @@ impl QuickPlaces {
         }
         match answer {
             Ok(page) => {
-                let query = self
-                    .correction
-                    .as_deref()
-                    .or_else(|| self.key.as_ref().map(|(query, _)| query.as_str()))
-                    .unwrap_or("");
+                let query = self.key.as_ref().map(|(query, _)| query.as_str()).unwrap_or("");
                 self.places = ranked_quick_places(query, page.places).into();
                 self.phase = QuickPhase::Ready;
-                self.corrected_result = self.correction.is_some();
                 if !self.places.is_empty()
                     && let Some(key) = self.key.clone()
                 {
@@ -376,7 +334,6 @@ impl QuickPlaces {
                         key,
                         at: now,
                         places: self.places.clone(),
-                        corrected: self.corrected_result,
                     });
                 }
             }
@@ -458,16 +415,13 @@ impl Search {
             query: self.web.quick.key.as_ref().map(|(q, _)| q.clone()).unwrap_or_default(),
             places: self.web.quick.places.clone(),
             phase: self.web.quick.phase,
-            corrected: self.web.quick.corrected_result,
+            ask_consent: self.web.quick_ask_consent,
         }
     }
 
-    pub fn quick_places_needs_correction(&self) -> bool {
-        self.web.quick.needs_correction()
-    }
-
-    pub fn try_quick_places_correction(&mut self, names: impl Iterator<Item = String>, now: Instant) {
-        self.web.quick.try_correction(names, now);
+    /// Cancel all pending requests and erase online suggestions and cache.
+    pub fn clear_quick_places(&mut self) {
+        self.web.clear_quick_places();
     }
 
     /// Aurora's own location-bar integration: a cancellable, debounced Places
@@ -480,12 +434,13 @@ impl Search {
         input: Option<&str>,
         ratings: Ratings,
         access: AgentAccess,
+        consent: Option<bool>,
         now: Instant,
     ) {
         let scope = maturity(ratings, access).filter(|_| self.web.enabled());
-        self.web.quick_allowed = scope.is_some();
-        let target = scope.and_then(|m| input.and_then(quick_query).map(|q| (q.to_owned(), m)));
-        self.web.quick.retarget(target, now);
+        if !self.web.prepare_quick_places(input, scope, consent, now) {
+            return;
+        }
         if self.web.quick.due(now) {
             if self.web.client.is_none() || (cookie.is_some() && !self.web.has_cookie) {
                 match Client::new(super::SearchGrid::Main, self.web.session, cookie) {
@@ -501,7 +456,6 @@ impl Search {
             }
             let client = self.web.client.as_ref().unwrap().clone();
             let (query, maturity) = self.web.quick.key.clone().unwrap();
-            let query = self.web.quick.correction.clone().unwrap_or(query);
             let (tx, rx) = oneshot::channel();
             let task = runtime.spawn(async move {
                 let answer = client
@@ -838,7 +792,77 @@ mod tests {
     }
 
     #[test]
-    fn quick_places_corrected_request_once_and_cancels_on_edit() {
+    fn quick_places_consent_gates_before_any_request_and_revoke_clears_state() {
+        let now = Instant::now();
+        let scope = Some(Maturity::General);
+        let mut state = State::default();
+        for input in [None, Some("A"), Some("Ab"), Some("Demo/128/128/33")] {
+            assert!(!state.prepare_quick_places(input, scope, None, now));
+            assert!(!state.quick_ask_consent);
+            assert!(state.quick.key.is_none());
+        }
+        assert!(!state.prepare_quick_places(Some("Example"), None, None, now));
+        assert!(!state.quick_ask_consent, "no service or maturity scope, no question");
+        assert!(!state.prepare_quick_places(Some("Example"), scope, None, now));
+        assert!(state.quick_ask_consent);
+        assert!(!state.quick_allowed && !state.quick.due(now + QUICK_DEBOUNCE));
+        assert!(state.quick.key.is_none());
+        assert!(!state.prepare_quick_places(Some("Example"), scope, Some(false), now));
+        assert!(!state.quick_ask_consent && state.quick.key.is_none());
+        assert!(!state.quick.due(now + QUICK_DEBOUNCE));
+        assert!(state.prepare_quick_places(Some("Example"), scope, Some(true), now));
+        assert!(state.quick_allowed);
+        assert!(!state.quick.due(now));
+        assert!(state.quick.due(now + QUICK_DEBOUNCE));
+        assert_eq!(state.quick.key.as_ref().map(|(q, _)| q.as_str()), Some("Example"));
+        let result = QuickPlacesView::demo().places[0].clone();
+        state.quick.finish(
+            Ok(Page {
+                total: 1,
+                next: None,
+                places: vec![result],
+            }),
+            now,
+        );
+        assert!(!state.quick.places.is_empty() && state.quick.cached.is_some());
+        // A pending task is also dropped and aborted by revoking permission.
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (tx, rx) = oneshot::channel();
+        let task = runtime.spawn(async move {
+            let _tx = tx;
+            std::future::pending::<()>().await;
+        });
+        state.quick.flight = Some(Flight {
+            rx,
+            abort: task.abort_handle(),
+        });
+        assert!(!state.prepare_quick_places(Some("Example"), scope, Some(false), now));
+        assert!(!state.quick_allowed && !state.quick_ask_consent);
+        assert!(state.quick.key.is_none() && state.quick.places.is_empty() && state.quick.cached.is_none());
+        assert!(state.quick.flight.is_none() && !state.quick.due(now + QUICK_DEBOUNCE));
+        assert!(runtime.block_on(task).unwrap_err().is_cancelled());
+        assert!(state.prepare_quick_places(Some("Example"), scope, Some(true), now));
+        assert!(state.quick.places.is_empty(), "re-enabling cannot resurrect a cleared result");
+        assert_eq!(state.quick.phase, QuickPhase::Waiting);
+    }
+
+    #[test]
+    fn quick_places_choice_defaults_to_unknown_and_is_serialized() {
+        let mut settings: crate::world::search::SearchSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.quick_places_consent, None);
+        for answer in [Some(false), Some(true)] {
+            settings.quick_places_consent = answer;
+            let stored = serde_json::to_string(&settings).unwrap();
+            let restored: crate::world::search::SearchSettings = serde_json::from_str(&stored).unwrap();
+            assert_eq!(restored.quick_places_consent, answer);
+        }
+        let demo = QuickPlacesView::demo();
+        assert!(demo.enabled && !demo.ask_consent);
+        assert_eq!(demo.places.len(), 3);
+    }
+
+    #[test]
+    fn quick_places_empty_response_never_schedules_a_private_name_correction() {
         let now = Instant::now();
         let mut quick = QuickPlaces::default();
         let key = Some(("Examplea".into(), Maturity::General));
@@ -851,34 +875,20 @@ mod tests {
         };
         quick.retarget(key.clone(), now);
         quick.finish(empty(), now);
-        assert!(!quick.needs_correction());
+        assert!(quick.due(now + QUICK_RETRY_DELAY));
         quick.finish(empty(), now + QUICK_RETRY_DELAY);
-        assert!(quick.needs_correction());
-        quick.try_correction(["Exampleo".to_owned()].into_iter(), now + QUICK_RETRY_DELAY);
-        assert_eq!(quick.correction.as_deref(), Some("exampleo"));
-        assert!(!quick.needs_correction());
-        assert!(quick.due(now + QUICK_RETRY_DELAY + QUICK_DEBOUNCE));
-        quick.finish(empty(), now + QUICK_RETRY_DELAY + QUICK_DEBOUNCE);
         assert_eq!(quick.phase, QuickPhase::Ready);
-        assert!(!quick.needs_correction());
+        assert_eq!(quick.key, key);
         assert!(!quick.due(now + Duration::from_secs(5)));
-        quick.retarget(Some(("Other".into(), Maturity::General)), now);
-        assert!(quick.correction.is_none());
-        assert!(!quick.correction_checked);
+        let view = QuickPlacesView {
+            enabled: true,
+            query: "Examplea".into(),
+            phase: QuickPhase::Ready,
+            ..Default::default()
+        };
+        assert!(view.local_fallback_for("Examplea"));
+        assert!(!view.local_fallback_for("Example/128/128/33"));
     }
-
-    #[test]
-    fn quick_places_unique_correction_uses_only_a_whole_name() {
-        let names = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter();
-        assert_eq!(
-            corrected_quick_query("Examplea", names(&["Exampleo", "EXAMPLEO", "Exampleo Demo Event"])),
-            Some("exampleo".into())
-        );
-        assert_eq!(corrected_quick_query("Examplea", names(&["Exampleo", "Examplei"])), None);
-        assert_eq!(corrected_quick_query("Examplea", names(&["Exampleo Demo Event"])), None);
-        assert_eq!(corrected_quick_query("Dem", names(&["Map"])), None);
-    }
-
     #[test]
     fn quick_places_retries_empty_or_temporary_failure_only_once() {
         let now = Instant::now();

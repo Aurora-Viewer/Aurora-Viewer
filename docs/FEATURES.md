@@ -479,8 +479,10 @@ simulator's physics.
   field on the main grid to see up to three Places results above matching
   landmarks: the server's first relevance-ranked place (or a leading-name
   match with higher known traffic), an exact or close name match, then the
-  next distinct result. An empty search may suggest local names and try one
-  unique one-edit alternative. Manual navigation still works.
+  next distinct result. Online suggestions are off until allowed on first use
+  or in Preferences > Privacy. Local spelling suggestions and manual navigation
+  still work; private landmark and history names are never automatically sent
+  as search queries.
 - **Places with a preview**: favourites, landmarks and history in one list,
   with parcel snapshots, a star to add a favourite and, widened, folders and
   a preview of the selected place. Hold the back arrow of the top bar to

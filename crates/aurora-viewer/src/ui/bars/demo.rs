@@ -134,6 +134,8 @@ pub struct DemoBars {
     pub locations: bool,
     /// A synthetic online Places result in the integrated location field.
     pub quick_places: bool,
+    /// Preview the actual first-use consent card without saving its answer.
+    pub quick_places_consent: bool,
 }
 
 /// How the Conversations window stands when the `window…` scenarios press
@@ -229,6 +231,7 @@ pub fn parse(value: &str) -> DemoBars {
                 d.locations = true;
             }
             "quick-places" => d.quick_places = true,
+            "quick-places-consent" => d.quick_places_consent = true,
             "netgraph" => d.net_stats = Some(true),
             "nobalance" => d.show_balance = Some(false),
             "balancemenu" => d.open = Some(Open::Account),
@@ -344,6 +347,9 @@ mod tests {
         assert!(typed.locations && typed.open == Some(Open::Place));
         let quick = parse("quick-places");
         assert!(quick.quick_places && !quick.locations && quick.open.is_none());
+        let consent = parse("legacy,quick-places-consent");
+        assert!(consent.quick_places_consent && !consent.quick_places);
+        assert_eq!(consent.classic, Some(true));
         let clock = parse("clocklocal,noseconds");
         assert_eq!(clock.clock_zone, Some(crate::settings::ClockZone::Local));
         assert_eq!(clock.clock_seconds, Some(false));

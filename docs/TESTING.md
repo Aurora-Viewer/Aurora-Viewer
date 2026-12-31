@@ -9412,7 +9412,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks`, `mini,marks,voice`, `mini,prims`, `mini,prims,surround`, `mini,zoom:<px>`, `mini,show-menu[:no-objects]` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
-| `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, location suggestions (`locations`, `quick-places`), hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
+| `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, location suggestions (`locations`, `quick-places`, `quick-places-consent`), hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
 | `AURORA_DEMO_TOASTS=1\|bell\|click\|minimized\|emote` | Friend online/offline and IM toasts, unread pill, Conversations button flash, click on an IM card, emotes |
 | `AURORA_DEMO_CONV_BUTTON=1\|mute\|still\|menu` | The Conversations button flashing for nearby chat and an IM, nearby chat left out, Reduce motion, its right-click menu |
 | `AURORA_DEMO_CONV_OPTIONS=aurora\|compact\|bubbles\|legacy[:on][:group\|nova]` | The conversation options of Preferences › Chat: tabs ordered by type, tab names, group moderators, "(You)", system messages in brackets, faded history, opening on offline messages |
@@ -13833,8 +13833,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   above matching landmarks, without network requests; also try
   `legacy,quick-places`. In this fixed offline demo check the layout, region
   and traffic labels, and keyboard and mouse selection, including Escape.
-  The demo does not perform online requests or exercise ranking, retries
-  or correction. See the Quick Places regression and grid checks below),
+  This result demo does not perform online requests, prompt for their permission,
+  or change the saved choice. It does not exercise ranking or retries.
+  `quick-places-consent` (also `legacy,quick-places-consent`) shows the actual
+  first-use permission card above a synthetic "Aur" input at frame 230.
+  Either answer dismisses the card for this demo run only; no setting is saved
+  and no Places request is sent.
+  See the Quick Places regression and grid checks below),
   `netgraph` (Firestorm's traffic indicator shown before the audio
   controls), `sysperf` / `sysnet` (Performance opened from the island at
   frame 300, by its frame rate / its network: the full view 8 px under the
@@ -13895,20 +13900,25 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 - **Quick Places regression and grid checks (not the fixed offline demo):**
   run the `quick_places` and `location_suggest` test filters with
   `cargo test -p aurora-viewer <filter>` for relevance ordering, higher-traffic
-  leading-name promotion, exact and distinct rows, debounce, retry,
-  correction and keyboard selection. The tests use controlled query snapshots
-  and cover simultaneous text editing and Enter, unrelated online rows,
-  approximate and corrected rows, and direct navigation.
-  On the grid, use the integrated field with an eligible region or parcel
-  name and check the returned suggestions against the Places search. Enter
-  on a matching row follows that row; an unrelated or approximate row needs
-  a deliberate choice. Enter without an accepted row submits the typed
-  destination; SLURLs, coordinates and one- or two-letter names do not
-  cause online queries. Change the text and press Enter together: no old
-  suggestion may be accepted. Check that the separate location pickers still
-  show local matches and that the separate Search window is unchanged. For
-  deterministic network-failure, empty-result and correction cases rely on
-  the query-lifecycle tests rather than trying to induce them on the grid.
+  leading-name promotion, exact and distinct rows, debounce, retries, consent
+  and keyboard selection. The tests use controlled query snapshots and cover
+  simultaneous text editing and Enter, unrelated online rows, approximate local
+  names, direct navigation, no requests without permission and clearing on revoke.
+  On the grid, a human using a fresh preference should type one or two
+  characters of a name, then a third: the consent modal appears only for an
+  eligible integrated-field name. Decline; check local suggestions, raw Enter
+  and that no online request is queued. Change the Privacy switch to on, type
+  again, compare returned suggestions against the Places search, then switch
+  off during an edit; pending requests and online results must disappear.
+  Consent is saved; repeat after restarting. The existing Search window and
+  separate location pickers remain unchanged. Enter on a matching row follows
+  it; an unrelated online or approximate local row needs deliberate choice.
+  Enter without an accepted row submits the typed destination; SLURLs,
+  coordinates and one- or two-letter names do not cause online queries.
+  Change text and press Enter together: no old suggestion may be accepted.
+  For deterministic network-failure and empty-result cases rely on the
+  query-lifecycle tests, which verify no further request is derived from local
+  landmark or history names.
 - **`AURORA_DEMO_CONTACTS=friends|groups|sets|detached|add|hidden|empty|conference|map|invite|lost|sheet|collapsed|groups-sheet|groups-collapsed|online-menu`**: Contacts
   tab of Conversations on Friends, Groups or Contact sets (demo contact
   sets and nicknames), the detached Contacts window, or the resident

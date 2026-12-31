@@ -18740,3 +18740,9 @@ prefs-keywords-received-auto-accept = 自動で受け取る, 持ち物を自動�
 prefs-keywords-ui-options-confirm-delete-items = 削除の確認, 削除前に確認
 
 ui-bars-quick-places-unavailable = ワールドの場所検索は利用できません。
+quick-places-consent-title = オンラインの場所候補を許可しますか？
+quick-places-consent-body = 統合ロケーションバーに場所名を入力すると、Aurora は既存の検索セッションを使用して、入力した文字列と選択した成熟度・アクセス範囲を Linden Lab の Second Life 場所検索サービスに送信します。ランドマークやテレポート履歴の名前が検索クエリとして自動送信されることはありません。許可しなくてもローカル候補と手動移動は利用できます。
+quick-places-consent-remember = 選択は保存され、環境設定 > プライバシーで変更できます。
+quick-places-consent-deny = 許可しない
+quick-places-privacy-label = 入力中にオンラインの場所候補を表示する
+quick-places-privacy-hint = 統合ナビゲーションバーに入力したテキストをSecond Lifeの場所検索サービスに送信します。許可するまで無効です。ランドマークやテレポート履歴の類似した名前はローカルで提案され、オンラインでは自動検索されません。

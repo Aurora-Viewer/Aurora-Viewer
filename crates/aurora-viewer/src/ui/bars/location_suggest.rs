@@ -18,7 +18,7 @@
 //! Enter goes to it (a landmark to its exact position), and the typed text
 //! taken as a SLURL or a region's name when no matching row can be accepted.
 //! Quick Places also shows online results and approximate local names:
-//! unrelated or corrected online results and approximate local names
+//! unrelated online results and approximate local names
 //! require deliberate selection.
 //! Port of LLLocationInputCtrl::onLocationPrearrange,
 //! findTeleportItemsByTitle and addLocationHistoryEntry
@@ -50,7 +50,6 @@ pub enum Target {
         teleport: String,
         region: String,
         traffic: Option<u64>,
-        corrected: bool,
     },
     /// TeleportLocationRequest to a place of the teleport history
     /// (LLAgent::teleportViaLocation).
@@ -273,7 +272,7 @@ impl Picker {
     /// The list for `text` (empty when `enabled` is false: the location
     /// hidden, the SLURL the field opens with).
     pub fn refresh(&mut self, landmarks: &std::sync::Arc<[Named]>, history: &[TpEntry], text: &str, enabled: bool) {
-        self.refresh_with_places(landmarks, history, text, enabled, &[], false, false, false);
+        self.refresh_with_places(landmarks, history, text, enabled, &[], false, false);
     }
 
     /// Aurora's online suggestions precede matching inventory landmarks in
@@ -288,11 +287,9 @@ impl Picker {
         remote: &[crate::world::search::web_places::Place],
         online: bool,
         local_fallback: bool,
-        corrected: bool,
     ) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        corrected.hash(&mut h);
         for place in remote {
             place.id.hash(&mut h);
             place.name.hash(&mut h);
@@ -325,7 +322,6 @@ impl Picker {
                             teleport: place.teleport.clone(),
                             region: location.region,
                             traffic: place.traffic,
-                            corrected,
                         },
                     });
                 }
@@ -333,7 +329,7 @@ impl Picker {
         }
         rows.extend(suggestions(landmarks, history, &key.0));
         self.fuzzy_start = rows.len();
-        if enabled && online && local_fallback {
+        if enabled && local_fallback {
             rows.extend(similar_local_suggestions(landmarks, history, &key.0, &rows));
         }
         self.list = rows.into();
@@ -355,7 +351,7 @@ impl Picker {
     }
 
     /// A matching row can be accepted by Enter; an unrelated online result,
-    /// a corrected result or an approximate local match needs a deliberate
+    /// an approximate local match needs a deliberate
     /// arrow choice (or a click). Otherwise let the field submit the text.
     fn enter_target(&self) -> Option<&Suggestion> {
         let row = self.list.get(self.chosen)?;
@@ -363,13 +359,10 @@ impl Picker {
             return Some(row);
         }
         let eligible = match &row.target {
-            Target::Online { corrected, .. } => {
-                !corrected
-                    && self.key.as_ref().is_some_and(|key| {
-                        let query = key.0.trim().to_lowercase();
-                        !query.is_empty() && row.label.to_lowercase().contains(&query)
-                    })
-            }
+            Target::Online { .. } => self.key.as_ref().is_some_and(|key| {
+                let query = key.0.trim().to_lowercase();
+                !query.is_empty() && row.label.to_lowercase().contains(&query)
+            }),
             _ => self.chosen < self.fuzzy_start,
         };
         eligible.then_some(row)
@@ -556,7 +549,7 @@ mod tests {
         let history = [place("Aurora History", "Demo", 7)];
         let view = crate::world::search::QuickPlacesView::demo();
         let mut picker = Picker::default();
-        picker.refresh_with_places(&lms, &history, "Aur", true, view.places_for("Aur"), true, false, false);
+        picker.refresh_with_places(&lms, &history, "Aur", true, view.places_for("Aur"), true, false);
         assert_eq!(
             labels(picker.list()),
             [
@@ -568,7 +561,7 @@ mod tests {
         );
         assert!(matches!(picker.list()[0].target, Target::Online { traffic: Some(9000), .. }));
         assert!(matches!(picker.list()[3].target, Target::Landmark(_)));
-        picker.refresh_with_places(&lms, &history, "other", true, view.places_for("other"), true, false, false);
+        picker.refresh_with_places(&lms, &history, "other", true, view.places_for("other"), true, false);
         assert!(picker.list().is_empty(), "old server results must not follow changed text");
     }
     #[test]
@@ -576,15 +569,25 @@ mod tests {
         let lms: std::sync::Arc<[Named]> = named(&[("Exampleo", 9)]).into();
         let history = [place("Demo Place", "Demo", 7)];
         let mut picker = Picker::default();
-        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, false, false);
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, false);
         assert!(picker.list().is_empty(), "no fuzzy results while the online search is pending");
-        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, true, false);
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, true);
         assert_eq!(labels(picker.list()), ["Exampleo"]);
         assert_eq!(picker.fuzzy_start, 0, "an approximate suggestion needs deliberate selection");
         assert!(picker.explicit.is_none());
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], false, true);
+        assert_eq!(
+            labels(picker.list()),
+            ["Exampleo"],
+            "declining online search keeps local suggestions"
+        );
+        assert!(
+            picker.enter_target().is_none(),
+            "fuzzy local matches still require explicit selection"
+        );
         picker.refresh(&lms, &history, "Examplea", true);
         assert!(picker.list().is_empty(), "Legacy matching is unchanged");
-        picker.refresh_with_places(&lms, &history, "Demo Plaec", true, &[], true, true, false);
+        picker.refresh_with_places(&lms, &history, "Demo Plaec", true, &[], true, true);
         assert!(picker.list().iter().any(|s| s.label.contains("Demo Place")));
     }
 
