@@ -154,7 +154,7 @@ pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
 
 /// Window surface as the main thread wants it for a frame; the render
 /// thread reconfigures the swapchain when it differs from what it has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SurfaceState {
     pub width: u32,
     pub height: u32,
@@ -162,10 +162,32 @@ pub(crate) struct SurfaceState {
     /// DLSS frame generation may run: the window is in front, or a timed
     /// run (`MainThread::set_frame_generation_allowed`).
     pub fg_allowed: bool,
+    /// What the rate its frames are shown at is held to
+    /// (`MainThread::set_frame_generation_rate`).
+    pub fg_rate: crate::fg_count::FgRate,
     /// The window is minimised (0 x 0): no image is asked of the swapchain,
     /// which cannot be created at that size (Vulkan: `imageExtent` must be
     /// the window's current extent, (0, 0) once minimised).
     pub minimised: bool,
+}
+
+/// What the avatars of a scene may show, from the marks in their palettes
+/// (types.rs `AVATAR_SNOW_MARK`): the code of each effect is left out of
+/// what draws a scene without it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct AvatarMarks {
+    /// Enhanced water: a water line, or a wet memory.
+    pub water: bool,
+    pub snow: bool,
+}
+
+impl AvatarMarks {
+    pub const DRY: Self = Self { water: false, snow: false };
+    pub const BOTH: Self = Self { water: true, snow: true };
+
+    pub fn any(self) -> bool {
+        self.water || self.snow
+    }
 }
 
 /// The scene's data on the GPU for one frame: handles (reference counted)
@@ -175,8 +197,8 @@ pub(crate) struct SceneGpu {
     /// Draw records, joint palettes and skin bindings (one bind group).
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
-    /// No skeleton in these palettes has a wet or snowy surface.
-    pub dry_avatars: bool,
+    /// What some skeleton of these palettes is marked with.
+    pub avatar_marks: AvatarMarks,
     pub skin_binds: wgpu::Buffer,
     pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last
@@ -251,6 +273,14 @@ pub(crate) struct FramePacket {
     /// Reconstruction refused for one is tried again by (dlss.rs
     /// `snapshot_begins`).
     pub memory_free: Option<(i64, std::time::Instant)>,
+    /// The same by the budget the driver reports now
+    /// (`VideoMemoryProbe::free_reported`), with ray tracing asked: put aside,
+    /// it comes back by it (rt_aside.rs).
+    pub memory_reported: Option<(i64, std::time::Instant)>,
+    /// The user made room for ray tracing (`Renderer::ray_tracing_sooner`).
+    pub rt_sooner: bool,
+    /// Ray tracing put aside stays so (`Renderer::ray_tracing_held`).
+    pub rt_held: bool,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,
@@ -299,6 +329,9 @@ pub(crate) struct FrameResult {
     /// The frame was a photo (`Capture::Snapshot`): `captured` is its image,
     /// None when it could not be drawn.
     pub snapshot: bool,
+    /// The scene was drawn and the device took it: false for a frame skipped,
+    /// one without its targets, and one whose submit was rejected.
+    pub drew: bool,
     /// The oldest panorama asked whose readback is over (width, height,
     /// RGBA8); Some(None) when it could not be made.
     pub equirect: Option<crate::equirect::Answer>,

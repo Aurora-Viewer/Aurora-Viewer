@@ -28,11 +28,12 @@ const GAP: f32 = 6.0;
 /// Below this width the bar keeps its chips and its field only.
 const COMPACT: f32 = 260.0;
 
-/// What the bar remembers between frames (per bar, in egui's memory).
-#[derive(Clone, Default)]
-struct Draft {
+/// What the bar remembers between frames (`InventoryUi::smart_draft`), for
+/// the explorer's tab shown: each has its own (`tabs`).
+#[derive(Debug, Default)]
+pub(crate) struct Draft {
     /// The rule being typed.
-    text: String,
+    pub(super) text: String,
     /// The suggestion Enter takes.
     picked: usize,
     /// The name being typed for a new saved search; None while not saving.
@@ -297,7 +298,7 @@ fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, rules: &[Rul
 /// The bar, `width` wide, in place of the search field.
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: f32) {
     let id = ui.scope_id().with("inventory_smart_bar");
-    let mut draft: Draft = ui.ctx().data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let mut draft = std::mem::take(&mut st.smart_draft);
     let active = st.active_smart;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, BAR), Sense::hover());
     ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.field);
@@ -623,7 +624,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: 
         }
     }
 
-    ui.ctx().data_mut(|d| d.insert_temp(id, draft));
+    st.smart_draft = draft;
     if open_filters {
         st.filters_open = true;
     }

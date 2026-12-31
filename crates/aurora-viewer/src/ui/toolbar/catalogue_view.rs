@@ -125,6 +125,7 @@ pub(super) fn category(command: &str) -> Category {
         | "360capture"
         | "director"
         | "second_camera"
+        | "studio_lights"
         | "inventory_dual"
         | "build_focus"
         | "build_grab"
@@ -164,7 +165,8 @@ pub(super) fn category(command: &str) -> Category {
         | "bar_network"
         | "bar_media"
         | "bar_music"
-        | "bar_volume" => Interface,
+        | "bar_volume"
+        | "command_search" => Interface,
         "performance" | "beacons" | "settings_debug" | "statistics" | "soundexplorer" | "assetblacklist" | "omnifilter" | "RFO" => Advanced,
         "report_bug" | "reporter" | "gridstatus" | "howto" => Help,
         _ => Custom,
@@ -257,6 +259,14 @@ pub(crate) struct Tile {
     pub button: ToolButton,
     pub category: Category,
     pub group: bool,
+    /// The key of the menu entry this tile is (or stands for, through
+    /// [`alias`]): its other names are `menu-keywords-<key>`.
+    pub menu_key: Option<String>,
+}
+
+/// The key of a menu command ([`commands::key`]); none for a native one.
+fn menu_key(command: &str) -> Option<String> {
+    command.starts_with(commands::PREFIX).then(|| commands::key(command).to_owned())
 }
 
 /// Keep the first visit focused on everyday controls. Remaining native menu
@@ -317,6 +327,12 @@ fn primary(command: &str) -> bool {
     )
 }
 
+/// A text as the editor's search compares it: as [`sort_key`], and the full
+/// width letters and digits of Japanese as plain ones ("hud" finds ＨＵＤ).
+pub(super) fn search_key(text: &str) -> String {
+    sort_key(&crate::ui::options::cx::fold(text))
+}
+
 impl Tile {
     pub fn in_view(&self, advanced: bool, filter: &str) -> bool {
         self.matches(filter) && (!filter.is_empty() || advanced == (self.group || !primary(&self.button.command)))
@@ -330,9 +346,45 @@ impl Tile {
         }
     }
 
+    /// `filter` (a [`search_key`]) is in the label, the command or one of the
+    /// menu entry's other names ("parcel borders" finds Property lines).
     pub fn matches(&self, filter: &str) -> bool {
-        filter.is_empty() || sort_key(&self.label()).contains(filter) || self.button.command.contains(filter)
+        filter.is_empty()
+            || search_key(&self.label()).contains(filter)
+            || self.button.command.contains(filter)
+            || self.keywords().iter().any(|k| k.contains(filter))
     }
+
+    /// Every word of `filter` is in the label or the other names, or one
+    /// letter off one of their words: the editor's second look, once nothing
+    /// matches as typed. Search reaches Main and Advanced alike.
+    pub fn near(&self, filter: &str) -> bool {
+        let mut text = search_key(&self.label());
+        for k in self.keywords() {
+            text.push(' ');
+            text.push_str(&k);
+        }
+        crate::ui::search_words::every_word_near(filter, &text, "")
+    }
+
+    fn keywords(&self) -> Vec<String> {
+        self.menu_key.as_deref().map_or_else(Vec::new, |key| {
+            crate::ui::search_words::keywords("menu-keywords", key)
+                .iter()
+                .map(|k| search_key(k))
+                .collect()
+        })
+    }
+}
+
+/// Nothing in the category chosen (all of them without one) matches the
+/// search as typed: its tiles one letter off are shown. A tile of another
+/// category is not on screen, whatever it matches.
+pub(super) fn forgives_typos(tiles: &[Tile], category: Option<Category>, advanced: bool, filter: &str) -> bool {
+    !filter.is_empty()
+        && !tiles
+            .iter()
+            .any(|tile| category.is_none_or(|chosen| chosen == tile.category) && tile.in_view(advanced, filter))
 }
 
 pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &commands::Catalogue) -> Vec<Tile> {
@@ -343,6 +395,7 @@ pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &comman
         })
         .map(|button| Tile {
             category: category(&button.command),
+            menu_key: menu_key(&button.command),
             button,
             group: false,
         })
@@ -365,12 +418,14 @@ pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &comman
             if !settings.placed(&tiles[*index].button.command, layout) && settings.placed(&entry.button.command, layout) {
                 tiles[*index].button = entry.button.clone();
             }
+            tiles[*index].menu_key = menu_key(&entry.button.command);
             continue;
         }
         tiles.push(Tile {
             button: entry.button.clone(),
             category: category(&entry.button.command),
             group: entry.group,
+            menu_key: menu_key(&entry.button.command),
         });
     }
     // the user's floating blocks: their buttons, placed or not
@@ -383,6 +438,7 @@ pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &comman
                 button: floating.button(id),
                 category: Category::Interface,
                 group: false,
+                menu_key: None,
             }),
     );
     tiles.sort_by_cached_key(|tile| (tile.category, sort_key(&tile.label())));

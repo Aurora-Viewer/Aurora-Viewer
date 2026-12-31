@@ -32,6 +32,7 @@ const FLAG_ALPHA_MASK:u32={mask}u;
 const PORTAL_SURFACE_SCALE:f32=1.16;
 const BLEND_EARLY_DISCARD:bool=true;
 const BLEND_SPLIT:u32=0u;
+const BLEND_WRITES_DEPTH:bool=true;
 const DEPTH_CONTACT_ALPHA:f32=0.5;
 const TRACE_RECEIVER_PASS:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
@@ -498,6 +499,11 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    Some(evaluate_on_adapter(&adapter, source, inputs, texels))
+}
+
+/// The caller holds the GPU lock while selecting and using the adapter.
+pub(crate) fn evaluate_on_adapter(adapter: &wgpu::Adapter, source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 32]>) -> Vec<f32> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("rule GPU device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("production blended rule"),
@@ -601,7 +607,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("rule readback"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("rule completion");
     let bytes = readback.get_mapped_range(..).expect("rule results");
-    Some(bytemuck::pod_collect_to_vec(&bytes))
+    bytemuck::pod_collect_to_vec(&bytes)
 }
 
 #[test]
@@ -1123,8 +1129,10 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
         .find("label: Some(\"occlusion depth\")")
         .expect("the occlusion's depth pass")..];
     let compact = renderer.split_whitespace().collect::<String>().replace(",)", ")");
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);"));
+    assert!(compact.contains("draw_sided_list(pass,[pipes;2],rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
+    assert!(
+        compact.contains("draw_sided_list(pass,[pipes;2],rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);")
+    );
     let first_draw = pass.find("draw_receivers(&mut pass, pipeline);").expect("the blended depth draw");
     let setup = &pass[..first_draw];
     assert!(setup.contains("match (self.targets.solid_depth.is_some(), normals.is_some())"));
@@ -1578,11 +1586,13 @@ fn an_impostor_picture_keeps_each_blended_texel_once_and_lights_only_those_gpu()
         let text = shader_function(&object, name, &[])
             .replace("@builtin(front_facing) ", "")
             .replace("@location(0) ", "")
-            .replace("discard;", "return vec4<f32>(-1.0);");
+            .replace("discard;", "return vec4<f32>(-1.0);")
+            // (the faint ones', whose blend adds nothing of a zero)
+            .replace("return vec4<f32>(0.0);", "return vec4<f32>(-1.0);");
         assert_eq!(
             text.matches("return vec4<f32>(-1.0);").count(),
-            4,
-            "{name}: the tests before and after the lighting"
+            2,
+            "{name}: the back of a face, then once after the lighting"
         );
         text
     };
@@ -1988,7 +1998,7 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     // then lies)
     for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
         assert!(
-            body(&object, stage).contains("out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);"),
+            body(&object, stage).contains("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);"),
             "{stage} feeds a pass that reads the face's normal"
         );
     }
@@ -2028,4 +2038,45 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     );
     assert!(renderer.contains("main.light_sets.mode[3] |= 0x8000;"));
     assert!(renderer.contains("if crate::rt_shadows::ab_lying_off() {"));
+}
+
+/// AMD's compiler removes the wrong fragments at a `discard` whose test
+/// comes after another has parted them and was worked out before it
+/// (object.wgsl `BLEND_WRITES_DEPTH`): one empty texel took the 8 x 8 pixels
+/// around it (#6891, #7017, #6964). So once they have their material, the
+/// passes over the blended faces have one way out, tested at the top level.
+#[test]
+fn blended_passes_leave_once_after_their_material() {
+    // (the comments left out: one of them quotes the refused form)
+    let object: String = crate::object_wgsl()
+        .lines()
+        .map(|line| format!("{}\n", line.split("//").next().unwrap_or_default().trim_end()))
+        .collect::<String>()
+        .replace("\n\n", "\n");
+    let by_depth = "        if (BLEND_WRITES_DEPTH) {\n            discard;\n        }\n        return vec4<f32>(0.0);\n    }\n";
+    for (name, way_out) in [
+        ("fs_blend", by_depth),
+        ("fs_reflect_blend", by_depth),
+        (
+            "fs_impostor_capture_blend",
+            "    if (c.a < IMPOSTOR_SOLID_ALPHA) {\n        discard;\n    }\n",
+        ),
+        ("fs_impostor_capture_faint", "        return vec4<f32>(0.0);\n    }\n"),
+    ] {
+        let start = object.find(&format!("fn {name}(")).expect("the pass");
+        let text = &object[start..start + object[start..].find("\n}\n").expect("its end")];
+        let after = &text[text.find("eval_material(").expect("its material")..];
+        assert_eq!(after.matches(way_out).count(), 1, "{name}: its one way out");
+        let left = after.replacen(way_out, "", 1);
+        assert!(
+            !left.contains("discard;") && !left.contains("return vec4<f32>(0.0)"),
+            "{name}: another way out"
+        );
+    }
+    // (never under the test that asks whether an empty texel may glare,
+    // wherever it is written)
+    for (at, _) in object.match_indices("legacy_may_glare(") {
+        let block = object[at..].split('}').next().expect("the text after it");
+        assert!(!block.contains("discard;"), "a `discard` under legacy_may_glare: {block}");
+    }
 }

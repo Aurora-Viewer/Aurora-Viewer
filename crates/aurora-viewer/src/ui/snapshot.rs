@@ -44,6 +44,8 @@ pub const CLASSIC_WINDOW: &str = "photo_classic";
 /// thumbnail_placeholder, 420 x 420).
 const CLASSIC_PREVIEW: f32 = 420.0;
 const WIDTH: f32 = 340.0;
+/// The list of the transparent surfaces' orders, beside its label.
+const ORDER_WIDTH: f32 = 120.0;
 /// The height an error may take under the shutter before it scrolls: four
 /// lines, so that many unreadable files imported at once never push the
 /// gallery out of the window.
@@ -75,12 +77,10 @@ pub struct SnapshotUi {
     /// The quick light, for the photo only (never saved), set in the
     /// viewfinder's light panel (`light_only`).
     pub light: crate::snapshot::light::PhotoLight,
-    /// The studio lights placed around the subject (never saved but in a
-    /// camera preset; they last until the logout): those of the stage on
-    /// screen, the world or the Avatar Studio.
+    /// The studio lights of the session, in the world and in the Avatar
+    /// Studio. They last until the logout, but for those kept on
+    /// (`snapshot::kept_lights`).
     pub placed: crate::snapshot::placed_lights::PlacedLights,
-    /// The other stage's.
-    pub placed_away: crate::snapshot::placed_lights::Away,
     /// The choice of a studio spot's texture.
     pub placed_texture: super::viewfinder::placed_lights::TexturePick,
     /// The free camera's switch and flight (never saved).
@@ -976,6 +976,9 @@ impl SnapshotUi {
         section(ui, p, "adjustments-horizontal-filled", aurora_i18n::tr!("photo-section-in-image"));
         let pano = self.pano;
         if pano {
+            // (its faces are drawn in this order too; not right over the note,
+            // which would seem to be about it)
+            order_row(ui, p, look, &mut s.blend_order, view.busy.is_some());
             switch_setting(ui, p, look, aurora_i18n::tr!("capture-360-hide-avatars"), None, |ui| {
                 widgets::switch(ui, p, &mut s.capture_360.hide_avatars);
             });
@@ -1015,12 +1018,15 @@ impl SnapshotUi {
                 aurora_i18n::tr!("photo-quality"),
                 Some(Hint {
                     short: aurora_i18n::tr!("photo-quality-short"),
-                    long: aurora_i18n::tr!("photo-quality-hint"),
+                    long: aurora_i18n::tr!("photo-quality-help"),
                 }),
                 |ui| {
                     widgets::switch(ui, p, &mut s.quality);
                 },
             );
+            if !pano {
+                order_row(ui, p, look, &mut s.blend_order, view.busy.is_some());
+            }
             switch_setting(
                 ui,
                 p,
@@ -1233,7 +1239,7 @@ impl SnapshotUi {
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-text"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-body"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = aurora_i18n::tr!("photo-quality-warning-ok");
@@ -1565,7 +1571,7 @@ fn lens_row(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, after: f32, 
 /// drives the view's effect while the window is open; Preferences ›
 /// Graphics keeps its own. The largest blur (CameraMaxCoF, "Circle of
 /// Confusion" in Black Dragon) and the quality (CameraDoFResScale) are
-/// Preferences' (`base`) until moved here.
+/// Preferences' (`base`) until moved here. Under them, the lens's bokeh.
 fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: LensView, look: Look) {
     use crate::dof::PhotoFocus;
     switch_setting(
@@ -1633,7 +1639,45 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: 
                 );
             });
         }
+        light_group(ui, p, aurora_i18n::tr!("photo-dof-bokeh"), |ui| {
+            bokeh_rows(ui, p, &mut d.bokeh, look)
+        });
     });
+}
+
+/// What the lens makes of the small lights out of focus (`dof::Bokeh`, which
+/// names where its options come from).
+fn bokeh_rows(ui: &mut egui::Ui, p: &Palette, b: &mut crate::dof::Bokeh, look: Look) {
+    use crate::dof::Bokeh;
+    use aurora_i18n::tr;
+    lens_row(ui, p, tr!("photo-dof-highlights"), tr!("photo-dof-highlights-tip"), 0.0, |ui| {
+        ui.add(percent(egui::Slider::new(&mut b.highlights, Bokeh::HIGHLIGHTS)));
+    });
+    setting(ui, p, look, tr!("photo-dof-shape"), None, |ui| {
+        let sides: Vec<u32> = std::iter::once(0).chain(Bokeh::SIDES).collect();
+        let names: Vec<String> = sides[1..].iter().map(|n| aurora_i18n::integer(i64::from(*n))).collect();
+        let mut options = vec![(tr!("photo-dof-shape-round"), true)];
+        options.extend(names.iter().map(|n| (n.as_str(), true)));
+        let mut i = sides.iter().position(|n| *n == b.sides).unwrap_or(0);
+        ui.scope(|ui| {
+            if widgets::segmented(ui, p, &mut i, &options) {
+                b.sides = sides[i];
+            }
+        })
+        .response
+        .on_hover_text(tr!("photo-dof-shape-tip"));
+    });
+    lens_row(ui, p, tr!("photo-dof-rim"), tr!("photo-dof-rim-tip"), 0.0, |ui| {
+        ui.add(percent(egui::Slider::new(&mut b.rim, Bokeh::RIM)));
+    });
+}
+
+/// A slider out of a hundred on the lens's rows.
+fn percent(slider: egui::Slider<'_>) -> egui::Slider<'_> {
+    slider
+        .suffix(" %")
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
 }
 
 /// A level of the photo's (shadows, occlusion) on Preferences' stepped
@@ -2047,6 +2091,7 @@ fn changed(s: &Settings, before: &Settings, out: &mut Vec<Action>) {
             || s.dof != before.dof
             || s.interface != before.interface
             || s.huds != before.huds
+            || s.blend_order != before.blend_order
             || s.looks != before.looks
             || s.look_settings != before.look_settings;
         out.push(if photo_changed { Action::Changed } else { Action::Saved });
@@ -2337,6 +2382,39 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
     }
 }
 
+/// The photo's order of the transparent surfaces, over Preferences' own
+/// while the window is open (`snapshot::quality::photo_order`): the ones a
+/// photo is drawn in (`BlendMethod::for_photo`). Held while a photo is made
+/// (`busy`): its parts would not match.
+fn order_row(ui: &mut egui::Ui, p: &Palette, look: Look, order: &mut crate::graphics_presets::BlendMethod, busy: bool) {
+    use aurora_i18n::tr;
+    use widgets::ChoiceList as _;
+    let hint = Hint {
+        short: tr!("photo-blend-order-short"),
+        long: tr!("photo-blend-order-hint"),
+    };
+    setting(ui, p, look, tr!("photo-blend-order"), Some(hint), |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
+            let methods = super::options::blend_methods();
+            let methods = methods.iter().filter(|(method, _)| method.for_photo() == *method);
+            let chosen = order.for_photo();
+            let shown = methods
+                .clone()
+                .find(|(method, _)| *method == chosen)
+                .map_or("", |(_, label)| *label);
+            egui::ComboBox::from_id_salt("photo blend order")
+                .width(ORDER_WIDTH)
+                .selected_text(shown)
+                .truncate()
+                .show_choices(ui, |ui| {
+                    for (method, label) in methods {
+                        widgets::choice_value(ui, order, *method, *label);
+                    }
+                });
+        });
+    });
+}
+
 /// The file rows of the Disk destination, under the destination rather
 /// than in a section of their own at the end of the settings (#5870): the
 /// folder and name options sit with saving to the computer, as in
@@ -2492,7 +2570,9 @@ pub(crate) fn tall_level_row(
 /// A `level_row` of a switch, small enough to leave its hint most of the row.
 pub(crate) fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
     level_row_dyn(ui, p, label, Some(hint), LEVEL_SWITCH, &mut |ui| {
-        widgets::switch(ui, p, on);
+        let switch = widgets::switch(ui, p, on);
+        let (enabled, on) = (ui.is_enabled(), *on);
+        switch.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, label));
     });
 }
 
@@ -2811,6 +2891,38 @@ mod tests {
         assert!(all.iter().any(|f| *f > 90.0), "closed down: {all:?}");
     }
 
+    /// The bokeh's rows: each changes its own value only, and the shape goes
+    /// from round to nine sides.
+    #[test]
+    fn the_bokeh_rows_change_the_photos_lens() {
+        use crate::dof::{Bokeh, PhotoDof};
+        let base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+        };
+        let start = PhotoDof::default();
+        let made = |label: &str| -> Vec<Bokeh> {
+            let all = clicks_along(label, &start, base);
+            for d in &all {
+                let rest = PhotoDof {
+                    bokeh: start.bokeh,
+                    ..d.clone()
+                };
+                assert_eq!(rest, start, "{label}: only the bokeh");
+            }
+            all.into_iter().map(|d| d.bokeh).collect()
+        };
+        let highlights = made(aurora_i18n::tr!("photo-dof-highlights"));
+        assert!(highlights.iter().any(|b| b.highlights > 80), "{highlights:?}");
+        assert!(highlights.iter().all(|b| (b.sides, b.rim) == (0, 0)));
+        let shapes = made(aurora_i18n::tr!("photo-dof-shape"));
+        for sides in Bokeh::SIDES {
+            assert!(shapes.iter().any(|b| b.sides == sides), "no {sides} sides: {shapes:?}");
+        }
+        let rims = made(aurora_i18n::tr!("photo-dof-rim"));
+        assert!(rims.iter().any(|b| b.rim < -60) && rims.iter().any(|b| b.rim > 60), "{rims:?}");
+    }
+
     /// Showing the lens changes none of its values, whatever they are (a
     /// slider rounds only what the user moves).
     #[test]
@@ -2823,6 +2935,11 @@ mod tests {
             focus: crate::dof::PhotoFocus::Manual,
             max_coc: Some(33.337),
             quality: Some(0.3333),
+            bokeh: crate::dof::Bokeh {
+                highlights: 37,
+                sides: 7,
+                rim: -21,
+            },
             ..Default::default()
         };
         for start in [odd, Default::default()] {
@@ -2908,7 +3025,9 @@ mod tests {
     fn a_refusal_wraps_in_the_warning_colour() {
         let catalog = crate::world::env_select::SettingsCatalog::default();
         let title = aurora_i18n::tr!("photo-folder-dialog");
-        let message = (aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned(), false);
+        // said twice: longer than a row in every language
+        let refusal = aurora_i18n::tr!("photo-dialog-already-open", dialog = title);
+        let message = (format!("{refusal} {refusal}"), false);
         let drawn = |refusal: bool| {
             let view = View {
                 message: Some(&message),
@@ -2957,6 +3076,11 @@ mod tests {
         let catalog = crate::world::env_select::SettingsCatalog::default();
         let message = ("the line".to_owned(), false);
         let photo = std::path::Path::new("photo.png");
+        let labels = [
+            aurora_i18n::tr!("photo-show-in-inventory"),
+            aurora_i18n::tr!("photo-profile-show"),
+            aurora_i18n::tr!("photo-open"),
+        ];
         let shown = |item_saved: bool, profile_posted: bool, notice: bool| {
             let view = View {
                 message: Some(&message),
@@ -2968,20 +3092,13 @@ mod tests {
             };
             let texts = actions_texts(&view);
             assert!(texts.iter().any(|text| text == "the line"));
-            [
-                aurora_i18n::tr!("photo-show-in-inventory"),
-                aurora_i18n::tr!("photo-profile-show"),
-                aurora_i18n::tr!("photo-open"),
-            ]
-            .map(|label| texts.iter().any(|text| text == label))
+            labels.map(|label| texts.iter().filter(|text| *text == label).count())
         };
-        for (item, profile, action) in [
-            (true, false, [true, false, false]),
-            (false, true, [false, true, false]),
-            (false, false, [false, false, true]),
-        ] {
-            assert_eq!(shown(item, profile, false), action, "a result");
-            assert_eq!(shown(item, profile, true), [false; 3], "a refusal");
+        for (item, profile, action) in [(true, false, 0), (false, true, 1), (false, false, 2)] {
+            // the action alone (the first two have one name in some languages)
+            let alone = labels.map(|label| usize::from(label == labels[action]));
+            assert_eq!(shown(item, profile, false), alone, "a result");
+            assert_eq!(shown(item, profile, true), [0; 3], "a refusal");
         }
     }
 
@@ -3325,12 +3442,22 @@ mod tests {
             ),
         }
         rows.push(label(tr!("photo-section-in-image")));
+        // (the order holds in a 360° picture too: over what is greyed there)
+        let order = [
+            label(tr!("photo-blend-order")),
+            hint(tr!("photo-blend-order-hint")),
+            label(tr!("ui-options-blend-order-exact")),
+        ];
         if pano {
+            rows.extend(order.clone());
             rows.extend([tr!("capture-360-hide-avatars"), tr!("photo-not-in-360")].map(label));
         }
         rows.extend([tr!("photo-interface"), tr!("photo-huds")].map(label));
+        rows.extend([label(tr!("photo-quality")), hint(tr!("photo-quality-help"))]);
+        if !pano {
+            rows.extend(order);
+        }
         for (name, long) in [
-            (tr!("photo-quality"), tr!("photo-quality-hint")),
             (tr!("photo-freeze"), tr!("photo-freeze-hint")),
             (tr!("photo-freeze-world"), tr!("photo-freeze-world-hint")),
             (tr!("photo-auto-refresh"), tr!("photo-auto-refresh-hint")),
@@ -3358,7 +3485,12 @@ mod tests {
         rows.extend([tr!("ui-options-dof-max-blur"), &blur, " px"].map(label));
         rows.extend([tr!("ui-options-dof-quality"), &quality].map(label));
         rows.extend([tr!("photo-dof-focus"), tr!("photo-dof-focus-click"), tr!("photo-dof-focus-pointer")].map(label));
-        rows.extend([tr!("photo-dof-focus-manual"), tr!("photo-looks")].map(label));
+        rows.push(label(tr!("photo-dof-focus-manual")));
+        rows.extend([tr!("photo-dof-bokeh"), tr!("photo-dof-highlights"), "0", " %"].map(label));
+        rows.extend([tr!("photo-dof-shape"), tr!("photo-dof-shape-round")].map(label));
+        rows.extend(["5", "6", "7", "8", "9"].map(label));
+        rows.extend([tr!("photo-dof-rim"), "0", " %"].map(label));
+        rows.push(label(tr!("photo-looks")));
         rows
     }
 
@@ -3410,6 +3542,7 @@ mod tests {
                 let mut texts = vec![(free, 250.0)];
                 for (id, room) in [
                     ("photo-quality-short", 268.0),
+                    ("photo-blend-order-short", 141.0),
                     ("photo-freeze-short", 268.0),
                     ("photo-freeze-world-short", 268.0),
                     ("photo-look-at-camera-short", 268.0),
@@ -3567,6 +3700,8 @@ mod tests {
                 tr!("photo-profile-post"),
                 tr!("photo-save-inventory"),
                 tr!("photo-open-folder"),
+                // (a unit: the intensity of the look, the bokeh's sliders)
+                " %",
             ];
             for (i, texts) in tabs.iter().enumerate() {
                 assert!(texts.iter().any(|t| t == tr!("photo-open-folder")), "{texts:?}");
@@ -3590,6 +3725,57 @@ mod tests {
                 texts.iter().filter(|t| *t == aurora_i18n::tr!("photo-not-in-360")).count()
             };
             assert_eq!((said(true), said(false)), (1, 0), "{tab:?}");
+        }
+    }
+
+    /// The photo's order is chosen from its list, for a photo and for a 360°
+    /// picture, and the preview follows; not while a photo is made, whose
+    /// parts would not match.
+    #[test]
+    fn the_photos_order_is_chosen_from_its_list() {
+        use crate::graphics_presets::BlendMethod;
+        use aurora_i18n::tr;
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let p = crate::theme::Theme::default().palette();
+        for (pano, busy) in [(false, false), (true, false), (false, true)] {
+            let view = View {
+                viewfinder: true,
+                busy: busy.then(|| (0.5, "Saving".to_owned())),
+                ..test_view(&catalog)
+            };
+            let mut panel = SnapshotUi {
+                pano,
+                ..Default::default()
+            };
+            let (mut s, mut fov) = (Settings::default(), crate::camera::DEFAULT_FOV);
+            let mut out = Vec::new();
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            frames.screen_size = Vec2::new(1600.0, 1400.0);
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.set_width(side_panel::WIDTH);
+                let screen = ui.ctx().content_rect();
+                let default_fov = crate::camera::DEFAULT_FOV;
+                panel.drawer(ui, &p, &mut s, &mut fov, default_fov, &view, screen, &mut out);
+            };
+            frames.run(Vec::new(), &mut draw);
+            for choice in [tr!("ui-options-blend-order-exact"), tr!("ui-options-blend-order-standard")] {
+                let texts = frames.run(Vec::new(), &mut draw);
+                if let Some(text) = texts.iter().find(|t| t.source == choice) {
+                    frames.click(text.rect.center(), &mut draw);
+                    // (the list opens on a layout nobody sees first)
+                    let texts = frames.run(Vec::new(), &mut draw);
+                    // a photo is never drawn in it: not offered
+                    let stochastic = tr!("ui-options-blend-order-stochastic");
+                    assert!(!texts.iter().any(|t| t.source == stochastic), "360: {pano}");
+                }
+            }
+            let (order, told) = if busy {
+                (BlendMethod::Exact, false)
+            } else {
+                (BlendMethod::Standard, true)
+            };
+            assert_eq!(s.blend_order, order, "360: {pano}, busy: {busy}");
+            assert_eq!(out.contains(&Action::Changed), told, "360: {pano}, busy: {busy}");
         }
     }
 
@@ -3618,6 +3804,11 @@ mod tests {
                         focus: crate::dof::PhotoFocus::Manual,
                         max_coc: Some(33.337),
                         quality: Some(0.3333),
+                        bokeh: crate::dof::Bokeh {
+                            highlights: 37,
+                            sides: 7,
+                            rim: -21,
+                        },
                     },
                     ..Default::default()
                 };

@@ -1,6 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llvieweraudio.cpp
+//   [Firestorm] newview/llvieweraudio.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llaudio/llaudioengine.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -421,6 +424,23 @@ impl AudioEngine {
     /// caller retries the stop.
     pub fn stop_world(&self, id: u64) -> bool {
         self.inner.cmd_tx.try_send(Command::StopWorld(id)).is_ok()
+    }
+
+    /// Fades out every looped world sound of `ch` whose id is not in `keep`:
+    /// a producer that owns a channel's world voices names those it still
+    /// plays, so a loop it lost track of (a voice of an earlier session, or
+    /// a stop lost on a path the stop retries do not cover) cannot sound on
+    /// for good. A safety net: the stops the full queue drops are already
+    /// retried. One-shots are left to end by themselves. The Second Life
+    /// viewer's channels hold their source (LLAudioChannel::mCurrentSourcep,
+    /// cleaned up by LLAudioEngine::idle when the source is gone, in
+    /// indra/llaudio/llaudioengine.cpp), so a voice never outlives its
+    /// source there. False when the command was dropped (queue full): try
+    /// again.
+    pub fn retain_world(&self, ch: Channel, keep: &[u64]) -> bool {
+        let mut keep: Box<[u64]> = keep.into();
+        keep.sort_unstable();
+        self.inner.cmd_tx.try_send(Command::RetainWorld(ch, keep)).is_ok()
     }
 
     /// World voices the mixer dropped at its voice cap since the last call,
