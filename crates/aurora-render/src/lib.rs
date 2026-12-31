@@ -153,6 +153,7 @@ mod exposure;
 pub mod far_objects;
 pub mod far_survey;
 pub mod far_terrain;
+pub mod fg_interface;
 mod fg_labels;
 mod film_readback;
 mod fit_clip;

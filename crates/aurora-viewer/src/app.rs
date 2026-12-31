@@ -838,6 +838,8 @@ pub struct App {
     /// The interface's shapes leave for the render thread, which
     /// tessellates them (aurora-render, ui_frame.rs).
     egui_hand_over: EguiHandOver,
+    /// The window the pointer drags, marked for frame generation.
+    dragged_window: aurora_render::fg_interface::DraggedWindow,
     /// The interface's windows outside the viewer's (outside.rs).
     outside: crate::outside::Outside,
     /// An item dragged out of one window, in hand until a click drops it
@@ -2732,6 +2734,7 @@ impl App {
             demo_people_states: false,
             ui_parts: Parts::default(),
             egui_hand_over: EguiHandOver::default(),
+            dragged_window: Default::default(),
             outside,
             carry: Default::default(),
             carry_own: Vec::new(),
@@ -16710,6 +16713,8 @@ impl App {
                 ui::menu::glaze(ui.ctx(), &self.palette);
             }
             windows_ms += t.elapsed().as_secs_f32() * 1000.0;
+            // the window being dragged, for the frames made between two
+            self.dragged_window.mark(ui.ctx());
             // last: the room egui's own pointer test reads (#6657)
             ui::widgets::record_root_room(ui);
         });

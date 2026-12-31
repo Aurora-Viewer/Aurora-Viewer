@@ -10900,12 +10900,14 @@ Viewer's upload window.
   its creator as a link; `no-creator` gives it no creator, as the simulator
   sends an object whose parts have several creators: the row reads
   "(unknown / multiple)", without a link, with the reason on hover.
-- **`AURORA_DEMO_WINDOWS=1|restore|drag`**, with `AURORA_DEMO_INVENTORY=1`:
+- **`AURORA_DEMO_WINDOWS=1|restore|drag|circle`**, with `AURORA_DEMO_INVENTORY=1`:
   double-click on the real title bar of the inventory at frames 660–665; `1`
   keeps the bar collapsed, `restore` expands it at frames 1000–1005,
   `drag` also moves it by 100 × 60 points at frames 780–782.
   Take screenshots at `620,740,900,1120` to check content, collapse, move and
-  restored dimensions. The "−" button stays usable; the other
+  restored dimensions. `circle` (no collapse) drags the window by its title
+  bar round a circle, once every 120 frames, from frame 700 to 1300, to see it
+  move (frame generation: `AURORA_FG_INTERFACE`). The "−" button stays usable; the other
   title bar buttons and the content do not trigger the title bar double-click.
   `reach-top`, `reach-bottom`, `reach-right`, `reach-left`, `reach-down` and
   `reach-chat` instead drag the inventory by its title bar at frames
@@ -17628,6 +17630,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FG_END_APART=1` | Frame generation's second queue (Vulkan) is always ended on a thread of its own, as when the GPU hangs |
 | `AURORA_FG_PRESENT_FAULT=<fault>:<n>,…` | The n-th present on frame generation's second queue (Vulkan) made to fail: `outdated` or `timeout`; anything else is ignored |
 | `AURORA_FG_PROTO_DEBUG=1\|2\|3` | The generated frames replaced by the optical flow, game motion or disocclusion |
+| `AURORA_FG_INTERFACE=0` | Frame generation's frames with the windows of the next real frame over them, as before, instead of drawn on each with a dragged window on its way |
 | `AURORA_FG_LABELS=0` | Frame generation's frames with the name tags and floating texts of the next real frame over them, as before, instead of moved with the scene |
 | `AURORA_SSIL=1`, `0` or `alt` | GTAO's screen-space indirect light forced on or off for this launch |
 | `AURORA_SSIL_INTENSITY=<0-8>` | Strength of GTAO's indirect light for this launch |
@@ -19239,6 +19242,18 @@ What the inventory must show with these scenarios:
     labels were moved onto it (below), `moved_<n>` (the generated frame
     with them) and `labelled_<n>` (the real frame's image right after its
     labels).
+- **`AURORA_FG_INTERFACE=0`**: frame generation (FSR's and MetalFX's, and
+  DLSS's on Linux) takes the next real frame's pixel wherever the interface
+  drew, as before (`fg_interface.rs`). Unset, the windows are drawn once more
+  a drawn frame, alone, and each generated frame is shown under them with
+  their own transparency; a dragged window and those glued to it stand on each
+  where that frame's moment has it, between the last two real frames. To see
+  it: turn the camera with a window open and look at the world just outside
+  its edge (with the variable, a strip there steps once a drawn frame), then
+  drag the window (with the variable, it moves at the rate of the frames
+  drawn). In `AURORA_FG_PROTO=present` with `AURORA_FG_PROTO_DIR`,
+  `shown_live_<n>` is the generated frame with its interface. A window that
+  opens, closes, is resized or jumps is at its place on every frame.
 - **`AURORA_FG_LABELS=0`**: frame generation (FSR's and MetalFX's, and
   DLSS's on Linux) shows its frames with the world labels (name tags,
   floating texts, the labels of beacons and guides) where the next real

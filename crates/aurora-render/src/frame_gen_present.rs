@@ -627,6 +627,11 @@ impl Presenter {
         true
     }
 
+    /// Frame `frame`'s real frame, its values as they are.
+    pub(crate) fn real_view(&self, frame: u64) -> &wgpu::TextureView {
+        &self.real_raw[(frame % SLOTS as u64) as usize]
+    }
+
     /// The images frame `frame` was handed over in, for the test modes'
     /// files: the real frame, and the generated one as shown.
     pub(crate) fn shown_images(&self, frame: u64) -> (&wgpu::Texture, &wgpu::Texture) {

@@ -334,6 +334,11 @@ pub(crate) struct FrameGen {
     /// `AURORA_DLSS_FG_DUMP`: the frame as shown drawn aside in [`FORMAT`]
     /// instead, for the dump, then copied into the window's image
     dump_mix: Option<(wgpu::TextureView, wgpu::RenderPipeline)>,
+    /// The frame as shown for the dump, where `back` is not it
+    /// ([`Self::copy_shown`]), and an image of the window's format the
+    /// generated one is drawn in; whether the first holds this frame's.
+    dump_shown: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    dump_apart: std::cell::Cell<bool>,
     blit: wgpu::util::TextureBlitter,
     /// into a window image (its format)
     present_blit: wgpu::util::TextureBlitter,
@@ -441,6 +446,13 @@ impl FrameGen {
             let pipeline = pipelines.remove(1);
             (make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT), pipeline)
         });
+        let dump_shown = dump.is_some().then(|| {
+            let aside = window_image(device, "DLSS FG generated for the dump", size, format);
+            (
+                make("DLSS FG shown for the dump", wgpu::TextureUsages::RENDER_ATTACHMENT),
+                aside.create_view(&wgpu::TextureViewDescriptor::default()),
+            )
+        });
         let mix_pipeline = pipelines.remove(0);
         log::info!(
             "DLSS frame generation: images made at {}x{}{}",
@@ -466,6 +478,8 @@ impl FrameGen {
             labelled_backoff: Default::default(),
             labelled_now: false,
             dump_mix,
+            dump_shown,
+            dump_apart: std::cell::Cell::new(false),
             blit: wgpu::util::TextureBlitter::new(device, FORMAT),
             last: None,
             runs: 0,
@@ -759,9 +773,51 @@ impl FrameGen {
         Some(&labelled.moved)
     }
 
-    /// The window's image as shown.
+    /// For the windows drawn apart (fg_interface.rs, `moved` as for
+    /// [`Self::present_into`]): the window's image before the HUD
+    /// attachments and the windows, and the generated frame to show under
+    /// them.
+    pub fn under_windows(&self, moved: bool) -> (&wgpu::TextureView, &wgpu::TextureView) {
+        match &self.labelled {
+            Some(labelled) if moved && self.labelled_now => (&labelled.labelled, &labelled.moved),
+            _ => (&self.hudless, &self.out),
+        }
+    }
+
+    /// A generated frame as shown, drawn by `draw` into a window image, and
+    /// copied for the dump.
+    pub fn shown_by(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        window: &wgpu::Texture,
+        draw: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    ) {
+        let target = window.create_view(&wgpu::TextureViewDescriptor::default());
+        // (a window image cannot be read: aside for the dump, then copied)
+        let (Some((mixed, _)), Some((_, aside))) = (&self.dump_mix, &self.dump_shown) else {
+            draw(encoder, &target);
+            return;
+        };
+        draw(encoder, aside);
+        self.blit.copy(device, encoder, aside, mixed);
+        self.present_blit.copy(device, encoder, aside, &target);
+    }
+
+    /// With the windows drawn apart, `back` is the window's image before
+    /// them: the frame as shown for the dump, kept aside.
+    pub fn copy_shown(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::TextureView) {
+        if let Some((dumped, _)) = &self.dump_shown {
+            self.blit.copy(device, encoder, shown, dumped);
+            self.dump_apart.set(true);
+        }
+    }
+
+    /// The window's image as shown, or right before the windows where these
+    /// are drawn apart.
     pub fn copy_back(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::TextureView) {
         self.blit.copy(device, encoder, shown, &self.back);
+        self.dump_apart.set(false);
     }
 
     /// Generation ran on the frame before `index`: its history goes on.
@@ -802,7 +858,14 @@ impl FrameGen {
         let (w, h) = self.size;
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let names = [
-            ("shown", Some(&self.back)),
+            (
+                "shown",
+                self.dump_shown
+                    .as_ref()
+                    .map(|(shown, _)| shown)
+                    .filter(|_| self.dump_apart.get())
+                    .or(Some(&self.back)),
+            ),
             ("hudless", Some(&self.hudless)),
             ("between", Some(&self.out)),
             ("generated", self.dump_mix.as_ref().map(|(mixed, _)| mixed)),

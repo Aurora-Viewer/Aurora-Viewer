@@ -139,6 +139,22 @@ pub fn events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     if let Some(spot) = mode.strip_prefix("reach-") {
         return reach_events(ctx, frame, id.with("demo_reach"), pos, spot);
     }
+    if mode == "circle" {
+        let from = id.with("demo_circle");
+        if frame == 700 {
+            ctx.data_mut(|d| d.insert_temp(from, pos));
+            return vec![egui::Event::PointerMoved(pos), button(pos, true)];
+        }
+        // (from where it was pressed: the bar follows the pointer)
+        let Some(start) = ctx.data(|d| d.get_temp::<egui::Pos2>(from)) else {
+            return Vec::new();
+        };
+        return match frame {
+            701..1300 => vec![egui::Event::PointerMoved(start + circle_offset(frame - 700))],
+            1300 => vec![button(start, false)],
+            _ => Vec::new(),
+        };
+    }
     if matches!(frame, 660 | 664) || mode != "1" && matches!(frame, 1000 | 1004) {
         return vec![egui::Event::PointerMoved(pos), button(pos, true)];
     }
@@ -162,6 +178,13 @@ pub fn events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
         }
     }
     Vec::new()
+}
+
+/// `AURORA_DEMO_WINDOWS=circle`: how far from where it was pressed the
+/// pointer is `frames` later, once round a circle of 150 points in 120 frames.
+fn circle_offset(frames: u64) -> egui::Vec2 {
+    let (sin, cos) = (frames as f32 * std::f32::consts::TAU / 120.0).sin_cos();
+    egui::vec2(150.0 * sin, 150.0 * (1.0 - cos))
 }
 
 /// The middle of the widest gap between the bars' islands of the top row

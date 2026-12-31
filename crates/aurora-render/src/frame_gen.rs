@@ -1069,12 +1069,15 @@ impl FrameGen {
     /// thread. `labelled`: the generated frame with the world labels moved
     /// onto it and the window's image after those labels (fg_labels.rs), in
     /// the place of the generated frame and the scene before the interface.
+    /// `shown`: the generated frame with its interface already
+    /// (fg_interface.rs), shown as it is.
     pub(crate) fn present(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: u64,
         labelled: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        shown: Option<&wgpu::TextureView>,
     ) {
         let generated = self.generated.take();
         let wanted = self.wanted(frame);
@@ -1083,6 +1086,10 @@ impl FrameGen {
         };
         let picture = generated.and_then(|slot| self.frames.as_ref().map(|s| labelled.unwrap_or((&s.result.1, &s.scene[slot].1))));
         let shown_generated = picture.is_some();
+        // (with its interface already: its "scene" is the real frame itself,
+        // so nothing is taken from it)
+        let real = pr.real_view(frame).clone();
+        let picture = picture.map(|p| shown.map_or(p, |shown| (shown, &real)));
         let handed = pr.present(device, queue, frame, picture);
         // the test modes' files: the frames as shown, the images moving
         // the labels
@@ -1115,6 +1122,13 @@ impl FrameGen {
     pub(crate) fn generated_picture(&self) -> Option<&wgpu::TextureView> {
         self.generated.filter(|_| self.presenter.is_some())?;
         self.frames.as_ref().map(|f| &f.result.1)
+    }
+
+    /// [`Self::generated_picture`], and the scene of the real frame before
+    /// its interface.
+    pub(crate) fn generated_pictures(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
+        let slot = self.generated.filter(|_| self.presenter.is_some())?;
+        self.frames.as_ref().map(|f| (&f.result.1, &f.scene[slot].1))
     }
 
     /// Whether its frames are being shown (a pacing thread runs).
