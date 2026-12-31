@@ -2530,8 +2530,20 @@ ui-options-dlss-rr-model-d = D (premier transformer)
 ui-options-dlss-rr-model-e = E (transformer)
 ui-options-dlss-rr-model-f = F (Ray Reconstruction 2)
 ui-options-dlss-fg = Génération d'images
-ui-options-dlss-fg-help = DLSS crée une image entre chaque paire d'images que la visionneuse dessine et l'affiche, pour un mouvement plus fluide au même coût de dessin. L'écran rythme les images : la visionneuse dessine à la moitié de sa fréquence de rafraîchissement et affiche une image à chaque rafraîchissement, avec la synchronisation verticale activée et la limite d'images par seconde mise de côté tant qu'elle fonctionne. Ajoute un peu de latence. Expérimental, désactivé par défaut.
-ui-options-dlss-fg-help-windows = DLSS crée une image entre chaque paire d'images que la visionneuse dessine et l'affiche, pour un mouvement plus fluide au même coût de dessin. La bibliothèque de NVIDIA présente elle-même les images, avec Reflex pour limiter la latence ; la synchronisation verticale ne s'applique pas tant qu'elle fonctionne. L'activer prend effet au redémarrage ; la désactiver l'arrête aussitôt, et la bibliothèque de NVIDIA libère la fenêtre au redémarrage suivant. Demande Windows 10 (20H1) ou plus récent, avec la planification GPU à accélération matérielle activée. Expérimental, désactivé par défaut.
+ui-options-dlss-fg-help-screen = DLSS crée des images entre chaque paire d'images que la visionneuse dessine et les affiche, pour un mouvement plus fluide au même coût de dessin. L'écran rythme les images, avec la synchronisation verticale activée : à 2x, la visionneuse dessine au plus à la moitié de sa fréquence de rafraîchissement, et moins sous une limite d'images par seconde plus basse, qui compte les images affichées. Ajoute un peu de latence d'entrée. Expérimental, désactivé par défaut.
+ui-options-dlss-fg-help-library = DLSS crée des images entre chaque paire d'images que la visionneuse dessine et les affiche, pour un mouvement plus fluide au même coût de dessin. La bibliothèque de NVIDIA présente elle-même les images, avec Reflex pour limiter la latence d'entrée ; la synchronisation verticale ne s'applique pas tant qu'elle fonctionne. L'activer prend effet au redémarrage ; la désactiver l'arrête aussitôt, et la bibliothèque de NVIDIA libère la fenêtre au redémarrage suivant. Demande Windows 10 (20H1) ou plus récent, avec la planification GPU à accélération matérielle activée. Expérimental, désactivé par défaut.
+ui-options-dlss-fg-frames = Images affichées par image dessinée
+ui-options-dlss-fg-frames-help = Le nombre d'images que l'écran affiche pour chaque image que la visionneuse dessine : à 4x, DLSS en crée trois entre chaque paire. Un nombre plus élevé rend le mouvement plus fluide sur un écran rapide, mais pas les commandes, qui répondent au rythme des images dessinées. Il est réduit là où il laisserait moins d'environ 30 images dessinées par seconde sous la limite d'images par seconde ou, sous Linux, la fréquence de l'écran ; un bouton propose alors une limite plus haute, là où elle aide. 2x, la valeur par défaut, reste appliqué même s'il laisse moins de 30 images dessinées par seconde.
+ui-options-dlss-fg-frames-times = { $times }x
+ui-options-dlss-fg-frames-card = Cette carte graphique, ou son pilote, n'en crée pas autant.
+ui-options-dlss-fg-frames-most-unknown = Ce qui affiche les images ici prend 2x au plus : le sl-ngx installé est antérieur à la génération multi-images, ou n'a pas indiqué combien d'images cette carte peut créer.
+ui-options-dlss-fg-count-card = Affichage en { $now } au lieu de { $chosen } : cette carte graphique, ou son pilote, n'en crée pas plus.
+ui-options-dlss-fg-count-presenter = Affichage en { $now } au lieu de { $chosen } : ce qui affiche les images ici n'en prend pas plus (un sl-ngx antérieur à la génération multi-images ou qui n'a pas indiqué combien d'images cette carte peut créer, ou son présentateur qui ne fonctionne pas).
+ui-options-dlss-fg-count-memory = Affichage en { $now } au lieu de { $chosen } : la mémoire vidéo n'a pas de place pour plus d'images.
+ui-options-dlss-fg-count-rate = Affichage en { $now } au lieu de { $chosen } : plus d'images laisseraient moins d'environ 30 images dessinées par seconde à la fréquence affichée ici. En afficher davantage demande une limite d'images par seconde désactivée ou assez haute (onglet Fluidité) et, sous Linux, un écran assez rapide.
+ui-options-dlss-fg-limit = Relever la limite d'images par seconde
+ui-options-dlss-fg-limit-help = Ici, c'est la limite d'images par seconde qui retient le nombre d'images affichées. Ce bouton la règle sur la fréquence de votre écran et la laisse activée. La carte graphique travaille alors davantage : plus de chauffe et de bruit.
+ui-options-dlss-fg-limit-button = Régler la limite à { $fps }
 ui-options-dlss-fg-restart = Redémarrez la visionneuse pour appliquer ce changement.
 ui-options-dlss-fg-unavailable = La génération d'images DLSS n'est pas disponible ici : elle demande une carte graphique NVIDIA qui la prend en charge et une bibliothèque DLSS avec la génération d'images.
 ui-options-dlss-fg-unavailable-gpu-scheduling = La génération d'images DLSS demande la planification GPU à accélération matérielle de Windows, qui est désactivée : activez-la dans Paramètres › Système › Affichage › Graphiques, puis redémarrez le PC.
@@ -10794,7 +10806,10 @@ perf-drawn = { $drawn } dessinées
 perf-drawn-ms = dessin { $ms } ms
 monitor-fps-shown = { $fps } i/s/{ $shown }
 fg-tag = FG
-fg-tag-tip = La génération d'images affiche ces images : DLSS en crée une entre chaque paire que la visionneuse dessine.
+fg-tag-tip-dlss = { $made ->
+    [one] La génération d'images affiche ces images : DLSS en crée une entre chaque paire que la visionneuse dessine.
+   *[other] La génération d'images affiche ces images : DLSS en crée { $made } entre chaque paire que la visionneuse dessine.
+    }
 fg-tag-tip-fsr = La génération d'images affiche ces images : FSR en crée une entre chaque paire que la visionneuse dessine.
 fg-tag-tip-metalfx = La génération d'images affiche ces images : MetalFX en crée une entre chaque paire que la visionneuse dessine.
 monitor-unit-ms-frame = ms par image
@@ -18909,6 +18924,31 @@ command-search-enable = Activer la recherche éclair
 command-search-enable-hint = Son raccourci ouvre la recherche éclair. Un bouton Recherche éclair placé sur une barre d’outils l’ouvre encore quand ceci est désactivé.
 command-search-menus = Afficher les menus tant que rien n’est saisi
 command-search-often-used = Souvent utilisés
+command-search-calc-copy = Appuyez sur Entrée pour copier le résultat
+command-search-copied = Copié : { $text }
+command-search-timer-start = Lancer un minuteur : { $time }
+command-search-timer-start-named = Lancer un minuteur : { $time } · { $name }
+command-search-timer-start-help = Appuyez sur Entrée pour le lancer
+command-search-timer-started = Minuteur lancé : { $timer }
+command-search-timer-unnamed = Minuteur · { $time }
+command-search-timer-left = reste { $time }
+command-search-timer-stop-help = Appuyez sur Entrée pour arrêter ce minuteur
+command-search-timer-stopped = Minuteur arrêté : { $timer }
+command-search-timer-ended = Minuteur terminé
+command-search-timer-ended-named = Minuteur terminé : { $name }
+command-search-timer-hours = { $count ->
+    [one] { $count } heure
+   *[other] { $count } heures
+}
+command-search-timer-minutes = { $count ->
+    [one] { $count } minute
+   *[other] { $count } minutes
+}
+command-search-timer-seconds = { $count ->
+    [one] { $count } seconde
+   *[other] { $count } secondes
+}
+command-search-timer-and = { $first } { $then }
 command-search-usage = Placer en premier ce que vous utilisez souvent
 command-search-usage-hint = La recherche éclair compte ce que vous y choisissez, pour chaque compte et sur cet ordinateur seulement. Ce que vous tapez n’est jamais conservé.
 command-search-forget = Oublier ce que j’utilise souvent

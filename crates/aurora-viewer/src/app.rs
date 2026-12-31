@@ -401,6 +401,7 @@ mod teleport_moment;
 mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
+mod timers;
 mod toolbar_items;
 mod toolbar_notecards;
 mod ui_image_cache;
@@ -11823,17 +11824,26 @@ impl App {
             || i.down
             || self.joystick.motion.player_movement_input()
             || (self.mouse_mode == MouseMode::Steer && self.right_drag);
+        let crouch_key = i.down;
+        let sitting = self.world.agent.is_sitting();
         i.down |= self.joystick.motion.crouch;
         i.down = self.crouch_toggle.apply(
             self.settings.crouch_toggle,
             // A swimmer descends with the key, as in flight (crouch_toggle.rs).
             self.world.agent.flying || self.movement_runtime.state.swimming(),
-            self.world.agent.is_sitting(),
+            sitting,
             i.down,
             i.up || joystick_up,
         );
+        // Scripts get the keyboard's crouch only: the gamepad's joins once
+        // their flags are recorded. A latched one outlasts its button, when
+        // the motion may already be another joystick's.
+        let crouch = i.down;
+        i.down = self.crouch_toggle.keyboard_down(crouch_key, crouch, sitting);
+        let keys = i;
         self.joystick_avatar(&mut i);
-        self.game_control_keyboard(&i);
+        self.game_control_keyboard(&keys, &i);
+        i.down |= crouch;
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();
@@ -13307,6 +13317,7 @@ impl App {
         if self.in_world() {
             self.session_heartbeat(now);
         }
+        self.end_timers(now);
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
@@ -15528,6 +15539,7 @@ impl App {
             env.sun_dir = sun;
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
+        self.options_ui.screen_hz = self.screen_rate.reported_hz();
         // DLSS that Streamline refused after the device opened for it: FSR draws,
         // and Preferences says so (the other states are fixed at the start)
         if matches!(
@@ -17436,6 +17448,11 @@ impl App {
         // (after it: frame generation rests while it holds the rate)
         gfx.renderer
             .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
+        // (DLSS makes no more frames than leave enough drawn under the cap
+        // and the screen's rate: the one the system reports, never the 60 Hz
+        // the limiter takes for one it does not)
+        gfx.renderer
+            .set_frame_generation_rate(cap, self.screen_rate.reported_hz().unwrap_or(0.0));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
         // not the frames shown, so it paces the loop only when the drawn
@@ -23270,6 +23287,7 @@ impl App {
                     }
                     a.command_search = action;
                 }
+                ui::command_search::said(&ctx, &p);
                 self.toolbar_ui.command_search_active = self.command_search.is_open();
                 // the chat bar it was opened from, which "Shown when typing"
                 // puts away while it has no keyboard, takes the keyboard back
@@ -31245,10 +31263,10 @@ fn frame_generation_allowed(in_front: bool, timed: bool, power_held: bool) -> bo
 
 /// Frames shown per frame drawn: 1 without frame generation, 2 with one
 /// generated for each real frame (DLSS's or FSR's), more with DLSS's
-/// multi-frame generation. As measured over the last second
-/// (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a whole
-/// number of frames for each one drawn. (The first second of a start is not
-/// measured yet: the frames drawn then are not divided.)
+/// multi-frame generation. DLSS's count, or FSR's as measured over the last
+/// second (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a
+/// whole number of frames for each one drawn. (FSR's first second of a start
+/// is not measured yet: the frames drawn then are not divided.)
 fn shown_per_drawn(measured: Option<f32>) -> f32 {
     measured.filter(|r| r.is_finite()).map_or(1.0, |r| r.round().clamp(1.0, 8.0))
 }

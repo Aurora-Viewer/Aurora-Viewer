@@ -220,6 +220,8 @@ pub enum Kind {
 #[derive(Debug, Clone)]
 pub enum Data {
     None,
+    /// A timer of Quick Find ended: the name typed for it is saved nowhere.
+    Timer,
     /// A resident requests the active RLVa restrictions or exceptions.
     RlvaQuery {
         from: Uuid,
@@ -548,6 +550,7 @@ impl Notification {
     pub fn interactive(&self) -> bool {
         match &self.data {
             Data::None
+            | Data::Timer
             | Data::Presence { .. }
             | Data::Message { .. }
             | Data::Delivery { .. }
@@ -643,6 +646,7 @@ impl Notification {
     pub fn close_declines(&self) -> bool {
         match &self.data {
             Data::None
+            | Data::Timer
             | Data::Url(_)
             | Data::Presence { .. }
             | Data::Message { .. }
@@ -1107,7 +1111,7 @@ impl Notifications {
         // so it still reaches the history
         let fresh: Vec<_> = self
             .listed()
-            .filter(|n| !n.kept_by_clear_all() && !script_prompt(&n.data))
+            .filter(|n| !n.kept_by_clear_all() && !leaves_no_history(&n.data))
             .filter(|n| !self.seen.iter().any(|(seen, _)| *seen == n.id))
             .map(|n| (n.id, self.departure_entry(n)))
             .collect();
@@ -1195,8 +1199,9 @@ impl Notifications {
         self.seen = self
             .listed()
             // llDialog and llTextBox are temporary in-world prompts, not
-            // notifications the resident needs to search after answering them
-            .filter(|n| !script_prompt(&n.data))
+            // notifications the resident needs to search after answering them;
+            // nor does a timer's name stay
+            .filter(|n| !leaves_no_history(&n.data))
             .map(|n| (n.id, self.departure_entry(n)))
             .collect();
         gone
@@ -1250,9 +1255,9 @@ impl Notifications {
         if matches!(&n.data, Data::Inventory { .. }) && !n.transient && !self.seen.iter().any(|(seen, _)| *seen == id) {
             self.seen.push((id, n.history_entry(outcome)));
         }
-        // a script prompt never enters `seen`, so take_departures would
+        // a script prompt or a timer never enters `seen`, so take_departures would
         // never collect its outcome
-        if !script_prompt(&n.data) {
+        if !leaves_no_history(&n.data) {
             self.outcomes.insert(id, outcome);
         }
         let mut out = Vec::new();
@@ -1430,6 +1435,11 @@ pub fn clean_text_box_paste(text: &mut String) {
 /// never in the notification well: indra/newview/skins/default/xui/en/notifications.xml).
 fn script_prompt(data: &Data) -> bool {
     matches!(data, Data::Dialog { .. } | Data::TextBox { .. })
+}
+
+/// What is gone once it leaves "To do", and is never saved.
+fn leaves_no_history(data: &Data) -> bool {
+    script_prompt(data) || matches!(data, Data::Timer)
 }
 
 /// What an answer did, for the history.
@@ -1633,6 +1643,31 @@ mod tests {
         assert!(n.take_departures().is_empty());
         n.list.clear();
         assert!(n.take_departures().is_empty());
+    }
+
+    /// Quick Find's promise: what is typed there, a timer's name included,
+    /// is written to no file.
+    #[test]
+    fn a_timer_s_notice_leaves_no_history_nor_outcome() {
+        let mut n = Notifications::default();
+        let mut departures = |ends: fn(&mut Notifications, u64), seen: bool| {
+            let id = n.push(Kind::Info, "Timer ended: tea", "5 minutes", Data::Timer);
+            assert_eq!(n.listed().filter(|n| n.id == id && !n.interactive()).count(), 1, "under the bell");
+            if seen {
+                assert!(n.take_departures().is_empty());
+            }
+            ends(&mut n, id);
+            assert_eq!(n.listed().count(), 0);
+            assert!(n.outcomes.is_empty());
+            n.take_departures().len()
+        };
+        let dismiss: fn(&mut Notifications, u64) = |n, id| {
+            n.respond(id, Response::Dismiss, |_| Uuid::nil(), Uuid::nil());
+        };
+        for seen in [true, false] {
+            assert_eq!(departures(dismiss, seen), 0, "closed");
+            assert_eq!(departures(|n, _| n.clear_all(), seen), 0, "Clear all");
+        }
     }
 
     #[test]

@@ -514,7 +514,13 @@ simulator's physics.
   Landmarks, Preferences pages, and sky, water and day-cycle presets, or any
   setting of Preferences, and change it right there. A few letters in order
   are enough (`drdist`), other words people use find it too (`hotkeys`), and
-  what you use often comes first. Change
+  what you use often comes first. It calculates too: type `1+1` or
+  `sqrt(2)*3`, and Enter copies the result. It keeps timers: `t 20s`, `t 5m tea`
+  or `t 20:20` (minutes and seconds; `t 20` is 20 minutes) starts one, `t` alone
+  lists those that run with their time left, and Enter stops one. A timer ends
+  with a sound, a notice under the bell and, when the viewer is in the
+  background, your system's notification if Preferences allow those
+  (Windows and Linux). Closing the viewer ends its timers. Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
   its field shows the menus under it, to browse them. Without a keyboard

@@ -2238,6 +2238,11 @@ pub struct Settings {
     /// next start; `AURORA_DLSS_FG` overrides it for a run). Like `dlss`,
     /// this computer's.
     pub dlss_fg: bool,
+    /// How many frames it makes for each one drawn, 1 to 5 (2x to 6x): the
+    /// most, fewer where the card, its library or the rate shown does not
+    /// carry it (aurora-render fg_count.rs; `AURORA_DLSS_FG_FRAMES`
+    /// overrides it for a run). Like `dlss`, this computer's.
+    pub dlss_fg_frames: u8,
     /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
     /// (`aurora_render::DlssReflex`; off by default; frame generation runs
     /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
@@ -3594,6 +3599,7 @@ impl Default for Settings {
             dlss_model: 0,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: 0,
             dlss_rr_model: 0,
             fsr_fg: false,
@@ -5480,6 +5486,7 @@ impl Settings {
             metalfx_reactive: self.metalfx_reactive,
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
+            dlss_fg_frames: u32::from(self.dlss_fg_frames).clamp(1, aurora_render::DLSS_FG_FRAMES_MOST),
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
             dlss_model: match self.dlss_model {
                 1 => aurora_render::DlssModel::K,

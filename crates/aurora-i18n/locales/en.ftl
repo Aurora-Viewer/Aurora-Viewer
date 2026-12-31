@@ -2524,8 +2524,20 @@ ui-options-dlss-rr-model-d = D (first transformer)
 ui-options-dlss-rr-model-e = E (transformer)
 ui-options-dlss-rr-model-f = F (Ray Reconstruction 2)
 ui-options-dlss-fg = Frame generation
-ui-options-dlss-fg-help = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. The screen paces the frames: the viewer draws at half its refresh rate and shows every refresh, with vertical synchronization on and the frame rate limit set aside while it runs. Adds a little input latency. Experimental, off by default.
-ui-options-dlss-fg-help-windows = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. NVIDIA’s library presents the frames itself, with Reflex to keep input latency down; vertical synchronization is not applied while it runs. Turning it on takes effect after a restart; turning it off stops it at once, and NVIDIA’s library lets go of the window at the next restart. Needs Windows 10 (20H1) or later with hardware-accelerated GPU scheduling on. Experimental, off by default.
+ui-options-dlss-fg-help-screen = DLSS makes frames between each two the viewer draws and shows them, for smoother motion at the same cost of drawing. The screen paces the frames, with vertical synchronization on: at 2x the viewer draws at half its refresh rate at most, and less under a lower frame rate limit, which counts the frames shown. Adds a little input latency. Experimental, off by default.
+ui-options-dlss-fg-help-library = DLSS makes frames between each two the viewer draws and shows them, for smoother motion at the same cost of drawing. NVIDIA’s library presents the frames itself, with Reflex to keep input latency down; vertical synchronization is not applied while it runs. Turning it on takes effect after a restart; turning it off stops it at once, and NVIDIA’s library lets go of the window at the next restart. Needs Windows 10 (20H1) or later with hardware-accelerated GPU scheduling on. Experimental, off by default.
+ui-options-dlss-fg-frames = Frames shown per frame drawn
+ui-options-dlss-fg-frames-help = How many frames the screen shows for each one the viewer draws: at 4x, DLSS makes three between each two. More make motion smoother on a fast screen, not the controls, which answer at the rate drawn. Fewer are shown where more would leave less than about 30 drawn frames a second under the frame rate limit or, on Linux, the screen’s refresh rate; a button then offers a higher limit, where that helps. 2x is the default and stays, even where it leaves fewer.
+ui-options-dlss-fg-frames-times = { $times }x
+ui-options-dlss-fg-frames-card = This graphics card, or its driver, does not make this many.
+ui-options-dlss-fg-frames-most-unknown = What shows the frames here takes 2x at most: the installed sl-ngx is from before multi frame generation, or did not say how many frames this card makes.
+ui-options-dlss-fg-count-card = Showing { $now }, not { $chosen }: this graphics card, or its driver, makes no more.
+ui-options-dlss-fg-count-presenter = Showing { $now }, not { $chosen }: what shows the frames here takes no more (an sl-ngx from before multi frame generation, or that did not say how many frames this card makes, or its presenter not running).
+ui-options-dlss-fg-count-memory = Showing { $now }, not { $chosen }: the video memory has no room for more frames.
+ui-options-dlss-fg-count-rate = Showing { $now }, not { $chosen }: more would leave less than about 30 drawn frames a second at the rate shown here. Showing more takes a frame rate limit that is off or high enough (Smoothness tab) and, on Linux, a fast enough screen.
+ui-options-dlss-fg-limit = Raise the frame rate limit
+ui-options-dlss-fg-limit-help = The frame rate limit is what holds the number of frames shown here. This sets it to your screen’s refresh rate and leaves it on. The graphics card then works harder, with more heat and noise.
+ui-options-dlss-fg-limit-button = Set the limit to { $fps }
 ui-options-dlss-fg-restart = Restart the viewer to apply this change.
 ui-options-dlss-fg-unavailable = DLSS frame generation is unavailable here: it needs an NVIDIA graphics card that has it and a DLSS library with frame generation.
 ui-options-dlss-fg-unavailable-gpu-scheduling = DLSS frame generation needs Windows’ hardware-accelerated GPU scheduling, which is off: enable it in Settings › System › Display › Graphics, then restart this computer.
@@ -10786,7 +10798,10 @@ perf-drawn = { $drawn } drawn
 perf-drawn-ms = drawn { $ms } ms
 monitor-fps-shown = { $fps } FPS/{ $shown }
 fg-tag = FG
-fg-tag-tip = Frame generation shows these frames: DLSS makes one between each two the viewer draws.
+fg-tag-tip-dlss = { $made ->
+    [one] Frame generation shows these frames: DLSS makes one between each two the viewer draws.
+   *[other] Frame generation shows these frames: DLSS makes { $made } between each two the viewer draws.
+    }
 fg-tag-tip-fsr = Frame generation shows these frames: FSR makes one between each two the viewer draws.
 fg-tag-tip-metalfx = Frame generation shows these frames: MetalFX makes one between each two the viewer draws.
 monitor-unit-ms-frame = ms per frame
@@ -18896,6 +18911,31 @@ command-search-enable = Enable Quick Find
 command-search-enable-hint = Its shortcut opens Quick Find. A Quick Find button placed on a toolbar still opens it when this is off.
 command-search-menus = Show the menus while nothing is typed
 command-search-often-used = Used often
+command-search-calc-copy = Press Enter to copy the result
+command-search-copied = Copied: { $text }
+command-search-timer-start = Start a timer: { $time }
+command-search-timer-start-named = Start a timer: { $time } · { $name }
+command-search-timer-start-help = Press Enter to start it
+command-search-timer-started = Timer started: { $timer }
+command-search-timer-unnamed = Timer · { $time }
+command-search-timer-left = { $time } left
+command-search-timer-stop-help = Press Enter to stop this timer
+command-search-timer-stopped = Timer stopped: { $timer }
+command-search-timer-ended = Timer ended
+command-search-timer-ended-named = Timer ended: { $name }
+command-search-timer-hours = { $count ->
+    [one] { $count } hour
+   *[other] { $count } hours
+}
+command-search-timer-minutes = { $count ->
+    [one] { $count } minute
+   *[other] { $count } minutes
+}
+command-search-timer-seconds = { $count ->
+    [one] { $count } second
+   *[other] { $count } seconds
+}
+command-search-timer-and = { $first } { $then }
 command-search-usage = Put what you use often first
 command-search-usage-hint = Quick Find counts what you choose in it, for each account and on this computer only. What you type is never kept.
 command-search-forget = Forget what I use often

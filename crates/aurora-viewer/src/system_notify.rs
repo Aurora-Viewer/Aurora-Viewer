@@ -254,8 +254,9 @@ fn run(rx: Receiver<Toast>, clicks: Sender<u64>) {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn run(rx: Receiver<Toast>, _clicks: Sender<u64>) {
-    for toast in rx {
-        log::info!("system notification (not shown on this system): {}", toast.title);
+    // (the log never says whose or what it is)
+    for _ in rx {
+        log::info!("system notification not shown on this system");
     }
 }
 

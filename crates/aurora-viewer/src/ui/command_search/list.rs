@@ -2,9 +2,11 @@
 //! typed, the best first, and the keyboard. A setting has its own control
 //! at the end of its row, drawn by its page (`options::palette_rows`).
 
+use super::calc;
 use super::entries::{self, Entry, Saved};
 use super::order::Order;
 use super::rank::{Query, Text};
+use super::timer::{self, Timers};
 use super::usage::{self, Usage};
 use super::{Action, Sources};
 use crate::settings::Settings;
@@ -74,6 +76,7 @@ pub(super) struct Frame<'a, 'b> {
     pub preferences: Option<Preferences<'a>>,
     pub saved: &'a mut Saved,
     pub usage: &'a mut Usage,
+    pub timers: &'a Timers,
     pub bar: &'a mut BarAction,
     pub action: &'a mut Option<Action>,
 }
@@ -168,6 +171,9 @@ pub(super) struct List {
     commands: Vec<Entry>,
     /// What the inventory holds (`entries::Saved`), numbered after them.
     saved: Arc<[Entry]>,
+    /// What answers the query itself, before anything it finds, numbered
+    /// after them: the result of what reads as math, a timer.
+    answers: Vec<Entry>,
     refreshed: f64,
     index: Option<Arc<[PaletteRow]>>,
     hits: Vec<Hit>,
@@ -367,7 +373,16 @@ impl List {
     }
 
     fn entry(&self, i: usize) -> Option<&Entry> {
-        self.commands.get(i).or_else(|| self.saved.get(i.checked_sub(self.commands.len())?))
+        let i = match i.checked_sub(self.commands.len()) {
+            None => return self.commands.get(i),
+            Some(i) => i,
+        };
+        self.saved.get(i).or_else(|| self.answers.get(i.checked_sub(self.saved.len())?))
+    }
+
+    /// Whether the entry `i` is one of the answers.
+    fn is_answer(&self, i: usize) -> bool {
+        i >= self.commands.len() + self.saved.len()
     }
 
     /// A list or a colour picker of one of the rows is open.
@@ -479,9 +494,13 @@ impl List {
             self.keep_focus(ui, child);
             return;
         }
+        self.count_down(ui, f.timers);
         if !self.ranked {
             self.rank(&mut aside, f, typed);
             self.rows = self.row_keys();
+        }
+        if timer::lists(&self.query) && !self.answers.is_empty() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(REFRESH));
         }
         let into_menus = self.choose(keys, typed);
         // (Enter held down does not answer the question it brought)
@@ -524,6 +543,20 @@ impl List {
             self.act(ui, f, &row, go);
         }
         self.keep_focus(ui, child);
+    }
+
+    /// The time left of the timers listed, as it passes: on the frames that
+    /// read the menus again (`refresh`), a few a second.
+    fn count_down(&mut self, ui: &egui::Ui, timers: &Timers) {
+        if self.refreshed != ui.input(|i| i.time) || !timer::lists(&self.query) {
+            return;
+        }
+        let now = answers(&self.query, timers);
+        if now.iter().map(|e| &e.key).eq(self.answers.iter().map(|e| &e.key)) {
+            self.answers = now;
+        } else {
+            self.ranked = false;
+        }
     }
 
     /// No row stands under the field: none is lit, and Enter and the arrows
@@ -673,6 +706,9 @@ impl List {
             }
             return;
         }
+        self.answers = answers(&self.query, f.timers);
+        let first = self.commands.len() + self.saved.len();
+        self.hits.extend((first..first + self.answers.len()).map(Hit::Entry));
         let query = Query::new(&self.query);
         let scores = if remembers { f.usage.scores(now) } else { HashMap::new() };
         for letters in [false, true] {
@@ -747,6 +783,8 @@ impl List {
         let hits = self.hits.iter();
         hits.map(|hit| {
             let mut key = match hit {
+                // (its name changes while it stays the same row)
+                Hit::Entry(i) if self.is_answer(*i) => self.entry(*i).map(|e| RowKey::new(String::new(), "", &e.key)),
                 Hit::Entry(i) => self.entry(*i).map(|e| RowKey::new(e.place.clone(), &e.name, &e.key)),
                 Hit::Setting(i) => index
                     .get(*i)
@@ -852,6 +890,8 @@ impl List {
     ) -> Option<(Option<RowKey>, bool)> {
         let index = self.index.clone();
         let query = Query::new(&self.query);
+        // (an answer is not found by its letters: none is lit)
+        let nothing = Query::new("");
         let (width, row_h) = (ui.available_width(), self.row_h);
         let ran = std::mem::take(&mut self.ran);
         let mut fresh = 0;
@@ -918,7 +958,7 @@ impl List {
                 (Hit::Entry(i), _) => {
                     if let Some(entry) = self.entry(*i) {
                         enabled = entry.enabled;
-                        line.entry(ui, f.p, entry, &query);
+                        line.entry(ui, f.p, entry, if self.is_answer(*i) { &nothing } else { &query });
                     }
                 }
                 (Hit::Setting(_), Some(setting)) => {
@@ -1104,7 +1144,7 @@ impl List {
                 let Some(entry) = self.entry(i).filter(|e| e.enabled).cloned() else {
                     return;
                 };
-                if remembers {
+                if remembers && !self.is_answer(i) {
                     f.usage.record(&entry.key, usage::now());
                 }
                 entries::run(ui, f.p, f.panels, f.status, entry.run, f.bar, f.action);
@@ -1143,6 +1183,12 @@ impl List {
         }
         self.inside = child || focused.is_some_and(|id| self.parts.contains(&id));
     }
+}
+
+/// What answers `typed` itself.
+fn answers(typed: &str, timers: &Timers) -> Vec<Entry> {
+    let timers = timer::answers(typed, timers, std::time::Instant::now());
+    calc::answer(typed).into_iter().chain(timers).collect()
 }
 
 fn all_tabs() -> Vec<(Page, usize)> {

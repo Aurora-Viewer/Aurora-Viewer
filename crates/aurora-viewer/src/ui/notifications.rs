@@ -647,6 +647,7 @@ pub(super) fn card(
                 // drawn by `person_card`; the restart's live card by
                 // `region_restart::bell_card`, its text alone here
                 Data::None
+                | Data::Timer
                 | Data::Presence { .. }
                 | Data::Message { .. }
                 | Data::RegionRestart

@@ -273,24 +273,25 @@ mod tests {
 
     /// Forgotten in a session that could not read the file: it does not come
     /// back at the next login.
-    #[cfg(unix)]
     #[test]
     fn what_could_not_be_read_is_forgotten_too() {
-        use std::os::unix::fs::PermissionsExt as _;
         let folder = std::env::temp_dir().join(format!("aurora-usage-{}", uuid::Uuid::new_v4()));
         let path = folder.join(FILE);
         let mut usage = Usage::load_from(path.clone());
         usage.record("map", 0.0);
         assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
-        let allow = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-        allow(0o000);
+        // (a folder in its place: no account may read one as a file, where
+        // root reads a file of any mode)
+        let aside = folder.join("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::create_dir(&path).unwrap();
         let mut usage = Usage::load_from(path.clone());
-        if usage.unread.is_some() {
-            usage.record("people", 0.0);
-            assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
-            allow(0o600);
-            assert_eq!(Usage::load_from(path.clone()).most_used(0.0), ["map"], "not written over");
-        }
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+        assert_eq!(usage.unread.as_ref(), Some(&path), "could not be read");
+        usage.record("people", 0.0);
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert_eq!(Usage::load_from(path.clone()).most_used(0.0), ["map"], "not written over");
         usage.clear();
         assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
         assert!(!path.exists(), "gone");
