@@ -173,7 +173,8 @@ function Invoke-Plan {
     if ($session -and (@($session.results).Count -or @($session.runs).Count)) {
         # the results belong to the steps as they were
         if ("$(@($session.steps | ForEach-Object { $_.Step; $_.Expect }))" -cne "$(@($text.Steps | ForEach-Object { $_.Step; $_.Expect }))") { $kept += 'Its steps were changed on GitHub since this test began; the test goes on with those of its beginning.' }
-        Save-Session $dir $session
+        # (the one used last goes on)
+        $session = Edit-Session $dir { }
     } else {
         $session = [pscustomobject]@{
             number = $Pr; title = $info.title; author = $info.author; url = "https://github.com/$QaRepo/pull/$Pr"; sha = $info.sha; draft = $info.draft; newer = ''

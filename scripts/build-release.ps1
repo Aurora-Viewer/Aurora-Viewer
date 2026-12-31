@@ -30,6 +30,7 @@ param(
     [string]$Out
 )
 . "$PSScriptRoot\common.ps1"
+if ($Commit -and -not $Pr) { throw '-Commit goes with -Pr.' }
 if ($Out -and (Test-Path -LiteralPath $Out) -and -not (Test-Path -LiteralPath (Join-Path $Out 'version.txt'))) { throw "$Out is not a folder this script made: it stays as it is, and nothing was built." }
 
 $p = Get-AuroraPaths
