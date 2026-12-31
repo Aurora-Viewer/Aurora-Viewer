@@ -683,7 +683,7 @@ pub(crate) struct Outside {
     /// The pass before the last left the windows as they are (`keep`).
     kept: bool,
     /// `keep_above` was on at its last call.
-    above: bool,
+    pub above: bool,
     /// Windows of the interface closed by their cross while left as they
     /// are: gone at once, their close waits for their own code.
     closed: Vec<egui::Id>,
@@ -1576,14 +1576,14 @@ impl Outside {
             .any(|native| native.window.id() == id && native.focused)
     }
 
-    /// `Settings::popouts_above` (`on`): the windows outside come in front
+    /// `App::popouts_above` (`on`): the windows outside come in front
     /// when one of the viewer's windows just took the focus (`activated`),
-    /// and when the setting is turned on.
+    /// and when it is turned on.
     pub fn keep_above(&mut self, on: bool, activated: bool) {
         let turned_on = !std::mem::replace(&mut self.above, on);
         if on && (activated || turned_on) {
             let windows: Vec<Arc<Window>> = self.shared.borrow().windows.values().map(|native| native.window.clone()).collect();
-            crate::window_show::raise_together(&windows);
+            crate::window_show::raise_together(&windows.iter().map(|window| &**window).collect::<Vec<_>>());
         }
     }
 

@@ -30366,7 +30366,7 @@ impl ApplicationHandler for App {
                 let returned = !self.focused;
                 self.focused = true;
                 crate::window_show::came_in_front();
-                self.outside.keep_above(self.settings.popouts_above, true);
+                self.outside.keep_above(self.popouts_above(), true);
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
