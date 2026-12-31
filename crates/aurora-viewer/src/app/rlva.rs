@@ -220,6 +220,9 @@ impl App {
     }
 
     pub(super) fn update_rlva(&mut self) {
+        // before the first forced wear is planned: the grid says where the
+        // attachment limit comes from (`World::attachment_limit`)
+        self.world.second_life = self.second_life();
         self.demo_rlva();
         if std::mem::take(&mut self.world.rlva.im.remember) {
             self.settings.rlva.im_queries_auto_share = true;
@@ -517,6 +520,10 @@ impl App {
                     "both" => "@temprun=n,alwaysrun=n".to_owned(),
                     _ => "@clear".to_owned(),
                 }
+            } else if scenario == "burst" {
+                self.panels.settings = false;
+                self.world.rlva_demo_burst_seed();
+                "@clear".to_owned()
             } else if scenario == "rename" {
                 self.settings.rlva.shared_wear = false;
                 self.settings.rlva.auto_rename = true;
@@ -793,6 +800,22 @@ impl App {
         }
         if mode == "sitting" && self.frame_count == 740 {
             self.rlva_demo_message("@sitground=force".to_owned());
+        }
+        if mode == "burst" && self.frame_count >= 900 && self.frame_count.is_multiple_of(300) {
+            // 700 folder locks, then their release, over and over (#7458):
+            // the picture must not stop
+            let lock = self.frame_count % 600 == 300;
+            let start = std::time::Instant::now();
+            for message in crate::world::World::rlva_demo_burst(lock) {
+                self.rlva_demo_message(message);
+            }
+            log::info!(
+                "RLVa burst demo: {} {} commands in {:.1} ms, {} restrictions held",
+                if lock { "locking" } else { "releasing" },
+                crate::world::rlva::burst_demo::COMMANDS,
+                start.elapsed().as_secs_f64() * 1000.0,
+                self.world.rlva.restrictions().len()
+            );
         }
         if mode == "rename" && self.frame_count == 740 {
             self.world.rlva_demo_naming_attach();

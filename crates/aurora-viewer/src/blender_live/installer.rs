@@ -625,7 +625,7 @@ fn bridge(mut command: Command, operation: Operation) -> Result<Report, String> 
         .arg("--")
         .arg(root.join("request.json"))
         .arg(root.join("report.json"));
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let mut child = aurora_child::spawn(&mut command).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(if operation == Operation::Probe { 45 } else { 180 });
     let status = loop {
         match child.try_wait() {

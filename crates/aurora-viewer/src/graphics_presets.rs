@@ -899,10 +899,12 @@ fn blend_order_full() -> u8 {
 
 /// The method behind a `Settings::blend_order`, as the preferences show it:
 /// one choice for the exact order, whose precision (1 fast to 4 full) is
-/// set beside it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum BlendMethod {
+/// set beside it. Also the photo window's own choice
+/// (`snapshot::Settings::blend_order`), exact by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum BlendMethod {
     Standard,
+    #[default]
     Exact,
     Stochastic,
 }
@@ -926,6 +928,17 @@ impl BlendMethod {
             Self::Stochastic => BLEND_ORDER_STOCHASTIC,
         }
     }
+
+    /// The method as a photo has it: the stochastic order is drawn in the
+    /// window only (aurora-render `Renderer::begin_snapshot`), a photo would
+    /// come out sorted under a view that is not. It is not offered there, and
+    /// reads as the exact one.
+    pub(crate) fn for_photo(self) -> Self {
+        match self {
+            Self::Standard => Self::Standard,
+            Self::Exact | Self::Stochastic => Self::Exact,
+        }
+    }
 }
 
 fn default_projector_shadow_limit() -> u8 {
@@ -942,6 +955,41 @@ fn enabled() -> bool {
 
 fn max_texture_resolution() -> u32 {
     MAX_TEXTURE_RESOLUTION
+}
+
+impl Default for Values {
+    fn default() -> Self {
+        Self {
+            draw_distance: 96.0,
+            lod_factor: 2.0,
+            tree_lod_factor: 0.5,
+            max_avatars: 16,
+            max_complexity: 350_000,
+            max_particles: 4096,
+            shadow_quality: 3,
+            projector_shadows: true,
+            projector_shadow_limit: 2,
+            ssao: 1,
+            ao_method: 0,
+            gtao_quality: 2,
+            water_reflections: 1,
+            mirrors: 1,
+            ssr: false,
+            reflection_probes: 3,
+            probe_count: 256,
+            antialiasing: 6,
+            blend_order: BLEND_ORDER_FULL,
+            anisotropy: 8,
+            sharpen: 0.4,
+            glow: true,
+            avatar_physics_detail: 1.0,
+            hdr_emissive: true,
+            pbr_enabled: true,
+            max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            local_light_count: ALL_LIGHTS,
+            effects: Effects::OFF,
+        }
+    }
 }
 
 impl Values {

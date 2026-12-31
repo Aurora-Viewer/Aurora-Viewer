@@ -28,16 +28,26 @@
 //! lights of a crowd around and behind the camera filled the list and the
 //! lights in front of it went out as it turned (#1032).
 //!
-//! The photo mode's studio lights (`snapshot::placed_lights`, Aurora's own)
-//! come before them all and outside the user's maximum: the photographer
-//! put them there. Those with a beam take the first shadow maps.
+//! A reflection probe's capture has a list of its own (`Scene::probe_lights`):
+//! the lights nearest to the probe. The Second Life viewer lights it with the
+//! camera's list (calcNearbyLights returns at once under gCubeSnapshot), which
+//! holds four times as many lights and does not follow the view; with ours,
+//! each capture kept the lights the camera happened to face, and the light of
+//! a room with more lamps than the list jumped as one walked around in it.
+//!
+//! The user's studio lights (`snapshot::placed_lights`, Aurora's own) come
+//! before them all and outside the user's maximum: the user put them there.
+//! Those with a beam take the first shadow maps. With "Only studio lights"
+//! on, they are the only ones (`LightView::world_lights`).
 
 use super::{CullView, Scene};
+use crate::snapshot::gobos;
 use crate::snapshot::placed_lights::{FrameLight, is_placed, sharpen};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
-use aurora_render::{PointLight, Projector, Renderer, SpotShadow};
+use aurora_render::{PointLight, ProbeCapture, ProbeFrame, Projector, Renderer, SpotShadow};
 use glam::Vec3;
+use std::collections::HashMap;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -50,6 +60,9 @@ const PROJECTED_PIXELS: f32 = 512.0;
 /// The same for a studio spot's: the photo is looked at closely, and there
 /// are few of them (`placed_lights::MAX`).
 const PLACED_PIXELS: f32 = 1024.0;
+/// The same for one a probe's capture alone shows: a face of its cube is that
+/// wide (`aurora_render::probes::CAPTURE_RES`).
+const PROBED_PIXELS: f32 = aurora_render::probes::CAPTURE_RES as f32;
 /// Retain a shadow map until a challenger covers 20% more screen area.
 const SHADOW_AREA_RETENTION: f32 = 1.2;
 /// A fast camera still leaves at least a quarter-second for each fade.
@@ -74,14 +87,19 @@ pub struct LightView {
     /// Projectors cast shadows (the setting, with the sun's shadows on).
     pub projector_shadows: bool,
     pub projector_shadow_limit: u8,
-    /// The studio's spots and softboxes cast shadows (the photo's shadows on,
-    /// whatever the projectors' setting).
+    /// The studio's spots and softboxes cast shadows (`App::placed_shadows`).
     pub placed_shadows: bool,
+    /// The world's lights, prims' and worn, light the scene. False: the
+    /// studio lights alone do ("Only studio lights", `App::placed_only`).
+    pub world_lights: bool,
     /// Keep lights worn by other residents (Preferences › Graphics).
     pub others_attached_lights: bool,
     /// Lights the frame keeps at most (Preferences › Graphics, "Maximum
     /// nearby lights": RenderLocalLightCount); 0, none.
     pub max_lights: usize,
+    /// The frame carries a part of a photo, a face of a 360° snapshot or a
+    /// film's image: a studio spot's gobo is there at once.
+    pub photo: bool,
 }
 
 /// A light that may enter the frame's list.
@@ -107,7 +125,7 @@ fn light_dist(center: Vec3, radius: f32, eye: Vec3) -> f32 {
 /// Whether a light gives any light: calc_light_dist leaves out an intensity
 /// under 0.001, renderDeferredLighting a colour (times intensity) whose
 /// squared length is under 0.001 and a reach of 1 mm or less.
-fn gives_light(color: [f32; 4], radius: f32) -> bool {
+pub(super) fn gives_light(color: [f32; 4], radius: f32) -> bool {
     let linear = Vec3::new(color[0], color[1], color[2]) * color[3];
     color[3] >= 0.001 && linear.length_squared() >= 0.001 && radius * 1.5 > 0.001
 }
@@ -237,6 +255,14 @@ impl SpotShadowSlots {
     }
 }
 
+/// What the world's projectors hold, set aside while the Avatar Studio is on
+/// screen (`Scene::light_stage`).
+#[derive(Debug, Default)]
+pub struct WorldLights {
+    pub(super) textures: HashMap<usize, (Uuid, u32)>,
+    shadows: SpotShadowSlots,
+}
+
 /// LLVOVolume::updateSpotLightPriority: apparent size of a sphere of the
 /// light's radius, one radius down its beam and one radius towards the
 /// camera (LLPipeline::calcPixelArea's angle; only the order matters).
@@ -267,7 +293,7 @@ fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
 /// (the attachment's root, or the prim itself; LLViewerObject::isAttachment).
 /// A seat's linkset and animesh are not worn: their avatars are children of
 /// the prims, not parents.
-fn worn(world: &World, o: &crate::world::objects::Object) -> Option<Uuid> {
+pub(super) fn worn(world: &World, o: &crate::world::objects::Object) -> Option<Uuid> {
     let mut current = o;
     for _ in 0..4 {
         let parent = world.objects.parent_of(current).and_then(|i| world.objects.get(i))?;
@@ -288,7 +314,87 @@ fn light_visible(wearer: Option<Uuid>, agent: Uuid, photo_attached: bool, others
     wearer.is_none() || (photo_attached && (others_attached || wearer == Some(agent)))
 }
 
+/// The lights of the reflection probes' captures.
+#[derive(Debug, Default)]
+pub struct ProbeLights {
+    /// The list of the probe being captured, chosen at its first face: the
+    /// faces of one cube are lit alike.
+    list: Vec<PointLight>,
+    /// The textures projected in each probe's last capture, by its cube's
+    /// slot, one reference each. Let go between two captures, they would load
+    /// again at every one, and light the first of them unloaded.
+    textures: HashMap<u32, Vec<Uuid>>,
+    /// The gobos of `list`, for the faces still to come (`gobo_held`). The
+    /// view's own spots hold them longer than that: kept by every probe, a
+    /// spot's last gobo would hold its memory long after its next one came.
+    gobos: Vec<Uuid>,
+}
+
+/// Whether a light still shows the gobo `id`: one of the view (`shown`), one
+/// of the `world` that waits for the Avatar Studio to close, or one of the
+/// probe's capture on its way.
+fn gobo_held(shown: &HashMap<usize, (Uuid, u32)>, world: Option<&WorldLights>, probed: &ProbeLights, id: &Uuid) -> bool {
+    let world = world.map(|kept| &kept.textures);
+    let mut held = shown.values().chain(world.into_iter().flat_map(HashMap::values));
+    held.any(|(held, _)| held == id) || probed.gobos.contains(id)
+}
+
+impl ProbeLights {
+    /// The probe of `slot` now projects `textures`; what is no longer needed,
+    /// its last capture's and those of the cubes given up (`shown`: whether a
+    /// slot holds one), goes to `release`.
+    fn hold(&mut self, slot: u32, textures: Vec<Uuid>, shown: impl Fn(u32) -> bool, mut release: impl FnMut(Uuid)) {
+        self.textures.retain(|k, held| {
+            let kept = *k != slot && shown(*k);
+            if !kept {
+                held.drain(..).for_each(&mut release);
+            }
+            kept
+        });
+        if !textures.is_empty() {
+            self.textures.insert(slot, textures);
+        }
+    }
+
+    /// A face of the capture on its way has its lights; the `last` one, and
+    /// the gobos of `list` may go: the next frame is the first to free them.
+    fn face_given(&mut self, last: bool) {
+        if last {
+            self.gobos.clear();
+        }
+    }
+
+    /// Every texture held, one entry for each reference: none is after.
+    pub(super) fn take_textures(&mut self) -> impl Iterator<Item = Uuid> + use<> {
+        self.gobos.clear();
+        std::mem::take(&mut self.textures).into_values().flatten()
+    }
+}
+
 impl Scene {
+    /// The Avatar Studio opened (`studio`) or closed. Its stage has a light
+    /// list of its own: the world's projectors keep their textures and their
+    /// shadow maps meanwhile, and shine again as they did. Let go, their
+    /// shadows took a second to fade in again, their light going through the
+    /// walls until then.
+    pub fn light_stage(&mut self, studio: bool) {
+        match (studio, self.world_lights.take()) {
+            (true, None) => {
+                self.world_lights = Some(WorldLights {
+                    textures: std::mem::take(&mut self.light_textures),
+                    shadows: std::mem::take(&mut self.spot_shadows),
+                });
+            }
+            (false, Some(world)) => {
+                for (id, _) in std::mem::replace(&mut self.light_textures, world.textures).into_values() {
+                    self.textures.release(&id);
+                }
+                self.spot_shadows = world.shadows;
+            }
+            (_, kept) => self.world_lights = kept,
+        }
+    }
+
     /// The lights that reach the view, nearest first, then the other
     /// nearest ones (`select`), after the studio lights `placed`, and those
     /// of them that cast shadows.
@@ -315,8 +421,22 @@ impl Scene {
         }
         self.light_candidates(world, view, now, &mut objects, &mut lights);
         select_with_placed(&mut lights, view.max_lights, placed);
+        // the gobos that a worker is making
+        let mut making = Vec::new();
         for c in &mut lights {
-            if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+            if let (Some(mut id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+                if placed_idx(c.idx) && !self.textures.gobo_ready(&id, view.photo) {
+                    // the spot keeps the picture it has until then, or its
+                    // round beam
+                    making.push(id);
+                    let Some(shown) = self.shown_instead(c.idx) else {
+                        sharpen(p);
+                        continue;
+                    };
+                    id = shown;
+                }
+                // (the gobo it had is let go before the new one has a place on
+                // the card: with the card full, that place is the old one's)
                 let slot = self.projected_texture(renderer, c.idx, id);
                 // (a studio spot keeps its round beam until its texture is
                 // there, and when it never comes: no grey square meanwhile)
@@ -337,6 +457,8 @@ impl Scene {
             }
             kept
         });
+        let (shown, world, probed) = (&self.light_textures, self.world_lights.as_ref(), &self.probe_lights);
+        textures.free_idle_gobos(renderer, |id| making.contains(id) || gobo_held(shown, world, probed, id));
         // the projectors of the list that weigh most on screen, among
         // those that reach into the half-space in front of the camera
         // (`shadow_weight`)
@@ -347,7 +469,9 @@ impl Scene {
                 .filter_map(|c| Some((shadow_weight(&c.light, view)?, c.idx)))
                 .collect();
             let limit = usize::from(view.projector_shadow_limit).min(MAX_PROJECTOR_SHADOWS);
-            if !view.projector_shadows {
+            // (without the world's lights, their maps go to the studio's at
+            // once, not after a fade no one sees)
+            if !view.projector_shadows || !view.world_lights {
                 self.spot_shadows.clear_world();
             }
             let targets = self.spot_shadows.targets(&mut ranked, limit);
@@ -387,14 +511,99 @@ impl Scene {
         (list, shadows)
     }
 
+    /// Give the capture of `probes`, if there is one, its lights: those of
+    /// its probe, chosen at the first face and held to the last. `view` is the
+    /// frame's, for its switches and its draw distance.
+    pub fn probe_lights(
+        &mut self,
+        world: &World,
+        renderer: &mut Renderer,
+        view: &LightView,
+        placed: &[FrameLight],
+        probes: &mut ProbeFrame,
+    ) {
+        if let Some(capture) = probes.capture {
+            if capture.first {
+                let mut lights = self.probe_candidates(world, view, placed, &capture, Instant::now());
+                let (mut held, mut gobos) = (Vec::new(), Vec::new());
+                for c in &mut lights {
+                    if let (Some(mut id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+                        // (a gobo on its way: what the view shows meanwhile)
+                        if placed_idx(c.idx) && !self.textures.gobo_ready(&id, view.photo) {
+                            let Some(shown) = self.shown_instead(c.idx) else {
+                                sharpen(p);
+                                continue;
+                            };
+                            id = shown;
+                        }
+                        p.texture = self.textures.acquire(renderer, id, super::textures::TexSource::Asset);
+                        let kept = if gobos::find(&id).is_some() { &mut gobos } else { &mut held };
+                        kept.push(id);
+                        // (as in the view: `local_lights`)
+                        if placed_idx(c.idx) && (!self.textures.is_settled(&id) || self.textures.is_unavailable(&id)) {
+                            sharpen(p);
+                        }
+                    }
+                }
+                let shown = |slot| probes.probes.iter().any(|p| p.slot[0] == slot);
+                let textures = &mut self.textures;
+                self.probe_lights.hold(capture.slot, held, shown, |id| textures.release(&id));
+                self.probe_lights.list = lights.iter().map(|c| c.light).collect();
+                self.probe_lights.gobos = gobos;
+            }
+            probes.lights.clone_from(&self.probe_lights.list);
+            self.probe_lights.face_given(capture.finish);
+        }
+        for id in self.probe_lights.textures.values().flatten() {
+            self.textures.note_usage(id, PROBED_PIXELS);
+        }
+    }
+
+    /// The lights of a probe's capture: the nearest to the probe among those
+    /// that reach what it draws, wherever the camera is and looks. The
+    /// default probe draws the terrain to the horizon: its reach is the
+    /// view's.
+    fn probe_candidates(
+        &self,
+        world: &World,
+        view: &LightView,
+        placed: &[FrameLight],
+        capture: &ProbeCapture,
+        now: Instant,
+    ) -> Vec<Candidate> {
+        let from = LightView {
+            eye: capture.origin,
+            range: if capture.sky_only { view.range } else { capture.reach },
+            ..*view
+        };
+        let mut objects = if view.max_lights > 0 {
+            self.light_objects.iter().copied().collect()
+        } else {
+            Vec::new()
+        };
+        let mut lights = Vec::new();
+        self.light_candidates(world, &from, now, &mut objects, &mut lights);
+        // (a cube looks everywhere)
+        for c in &mut lights {
+            c.in_view = true;
+        }
+        select_with_placed(&mut lights, view.max_lights, placed);
+        lights
+    }
+
     /// The lights of `objects` that may enter the frame's list, appended to
     /// `lights` (`objects` is left empty). An object that is not loaded
     /// (Advanced › Rendering types) gives no light: its drawing was taken
     /// away, and with it the centre the light would be placed at. Nor does
     /// one loaded again until the sync that draws it lists it
     /// (`ObjGpu::is_light`) and places it, which can come frames after the
-    /// option is turned back on.
+    /// option is turned back on. None at all without the world's lights
+    /// (`LightView::world_lights`).
     fn light_candidates(&self, world: &World, view: &LightView, now: Instant, objects: &mut Vec<usize>, lights: &mut Vec<Candidate>) {
+        if !view.world_lights {
+            objects.clear();
+            return;
+        }
         let eye = view.eye;
         for idx in objects.drain(..) {
             if !world.parcel_object_visible(idx) {
@@ -461,6 +670,12 @@ impl Scene {
                 texture,
             });
         }
+    }
+
+    /// What the studio light `idx` shows while a worker makes its next gobo:
+    /// the picture it had; None: its round beam.
+    fn shown_instead(&self, idx: usize) -> Option<Uuid> {
+        self.light_textures.get(&idx).map(|(shown, _)| *shown)
     }
 
     /// Texture table slot of the texture object `idx` projects, held while
@@ -660,25 +875,32 @@ mod tests {
             projector_shadows: true,
             projector_shadow_limit: 2,
             placed_shadows: true,
+            world_lights: true,
             others_attached_lights: true,
             max_lights: MAX_LIGHTS,
+            photo: false,
         }
     }
 
     /// The studio lights of a photographer at `view`'s camera, `spots` of
     /// them spots, as the app gives them to the frame.
     fn placed(view: &LightView, count: usize, spots: usize) -> Vec<FrameLight> {
-        use crate::snapshot::placed_lights::{Kind, PlacedLights};
-        let eye = view.eye.as_dvec3().to_array();
-        let subject = (view.eye + view.forward * 3.0).as_dvec3().to_array();
+        use crate::snapshot::placed_lights::{Kind, PlacedLights, Stage};
+        let stage = Stage {
+            origin: (0, 0),
+            avatar: (view.eye, glam::Quat::IDENTITY),
+            podium: None,
+            near: view.eye,
+            range: view.range,
+        };
         let mut lights = PlacedLights::default();
         for _ in 0..count {
-            lights.add(eye, subject).expect("room");
+            lights.add(&stage, view.eye, view.eye + view.forward * 3.0).expect("room");
         }
         for l in &mut lights.lights[..spots] {
             l.kind = Kind::Spot;
         }
-        lights.lights.iter().filter_map(|l| l.frame_light((0, 0), 0, None)).collect()
+        lights.frame_lights(&stage, 0, false, &|_| None)
     }
 
     /// The studio lights are in the list whatever the user's maximum, before
@@ -957,6 +1179,189 @@ mod tests {
         assert!(waiting.is_empty(), "not drawn again yet, yet lit at {waiting:?}");
         draw(&mut scene, center);
         assert_eq!(lit(&scene), [(prim, center)], "loaded again");
+    }
+
+    /// "Only studio lights": no lamp of the world is in the frame, and it is
+    /// back once the switch is off.
+    #[test]
+    fn the_worlds_lights_can_be_left_out() {
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        world.objects.get_mut_untracked(prim).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        let center = world.objects.get(prim).unwrap().position;
+        scene.light_objects.insert(prim);
+        (scene.gpu[prim].is_light, scene.gpu[prim].center) = (true, center);
+        let lit = |world_lights: bool| {
+            let view = LightView {
+                world_lights,
+                ..camera(center - Vec3::X * 3.0, Vec3::X)
+            };
+            let (mut objects, mut lights) = (vec![prim], Vec::new());
+            scene.light_candidates(&world, &view, Instant::now(), &mut objects, &mut lights);
+            assert!(objects.is_empty(), "the list is used again at the next frame");
+            lights.iter().map(|c| c.idx).collect::<Vec<_>>()
+        };
+        assert_eq!(lit(true), [prim]);
+        assert!(lit(false).is_empty());
+        assert_eq!(lit(true), [prim], "back");
+    }
+
+    /// A probe is lit by the lights nearest to it, whichever way the camera
+    /// looks and wherever it stands: the camera's own list follows its view,
+    /// and the room's light jumped at each capture.
+    #[test]
+    fn a_probes_lights_do_not_follow_the_camera() {
+        let (mut world, mut scene, near, far) = crate::scene::picking::tests::scene_with_two_objects();
+        let places = [(near, Vec3::new(100.0, 100.0, 25.0)), (far, Vec3::new(112.0, 100.0, 25.0))];
+        for (idx, at) in places {
+            world.objects.get_mut_untracked(idx).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+                color: [1.0, 0.8, 0.5, 1.0],
+                radius: 2.0,
+                cutoff: 0.0,
+                falloff: 0.75,
+            });
+            scene.light_objects.insert(idx);
+            (scene.gpu[idx].is_light, scene.gpu[idx].center) = (true, at);
+        }
+        let capture = |origin: Vec3, reach: f32| ProbeCapture {
+            slot: 1,
+            origin,
+            near: 0.1,
+            reach,
+            face: 0,
+            sky_only: false,
+            finish: false,
+            pass: aurora_render::CapturePass::Both,
+            first: true,
+            light_scale: 1.0,
+        };
+        let probe = |view: &LightView, reach: f32| {
+            let c = capture(Vec3::new(103.0, 100.0, 25.0), reach);
+            let lights = scene.probe_candidates(&world, view, &[], &c, Instant::now());
+            lights.iter().map(|c| c.idx).collect::<Vec<_>>()
+        };
+        // between the two, room for one of them
+        let from = |forward: Vec3| LightView {
+            max_lights: 1,
+            ..camera(Vec3::new(106.0, 100.0, 25.0), forward)
+        };
+        let seen = |view: &LightView| {
+            let (mut objects, mut lights) = (vec![near, far], Vec::new());
+            scene.light_candidates(&world, view, Instant::now(), &mut objects, &mut lights);
+            select(&mut lights, view.max_lights);
+            lights.iter().map(|c| c.idx).collect::<Vec<_>>()
+        };
+        let (west, east) = (from(-Vec3::X), from(Vec3::X));
+        assert_eq!((seen(&west), seen(&east)), (vec![near], vec![far]), "the view's");
+        assert_eq!((probe(&west, 64.0), probe(&east, 64.0)), (vec![near], vec![near]), "the probe's");
+        let away = LightView {
+            eye: Vec3::new(240.0, 100.0, 25.0),
+            range: 64.0,
+            ..east
+        };
+        assert_eq!(probe(&away, 64.0), [near], "the camera far from both");
+        // what reaches nothing the probe draws, and the user's switch
+        let all = LightView {
+            max_lights: MAX_LIGHTS,
+            ..east
+        };
+        assert_eq!(probe(&all, 64.0), [near, far]);
+        assert_eq!(probe(&all, 5.0), [near]);
+        assert!(probe(&LightView { max_lights: 0, ..all }, 64.0).is_empty());
+    }
+
+    /// The textures a probe projects stay until its next capture does without
+    /// them, or its cube is given up.
+    #[test]
+    fn a_probe_holds_its_projected_textures_between_captures() {
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let mut lights = ProbeLights::default();
+        let mut hold = |slot, textures: &[Uuid], shown: &[u32]| {
+            let mut gone = Vec::new();
+            lights.hold(slot, textures.to_vec(), |s| shown.contains(&s), |id| gone.push(id));
+            gone.sort();
+            gone
+        };
+        assert!(hold(1, &[a, b], &[]).is_empty());
+        assert!(hold(2, &[a], &[1]).is_empty());
+        // (its new references are taken before the old ones go)
+        assert_eq!(hold(1, &[b, c], &[1, 2]), [a, b]);
+        assert_eq!(hold(3, &[], &[1]), [a], "the cube of slot 2 is given up");
+        let mut left: Vec<Uuid> = lights.take_textures().collect();
+        left.sort();
+        assert_eq!(left, [b, c]);
+        assert_eq!(lights.take_textures().count(), 0);
+    }
+
+    /// A gobo that leaves its spot keeps its memory while something else
+    /// draws with it: the faces left of a probe's capture, or the world's
+    /// spots that wait for the Avatar Studio to close.
+    #[test]
+    fn a_gobo_stays_while_a_probe_or_the_worlds_spots_show_it() {
+        let (_, mut scene, ..) = crate::scene::picking::tests::scene_with_two_objects();
+        let [window, circle] = [gobos::Gobo::Window, gobos::Gobo::SharpCircle].map(gobos::Gobo::asset);
+        let held = |scene: &Scene| {
+            [window, circle].map(|id| gobo_held(&scene.light_textures, scene.world_lights.as_ref(), &scene.probe_lights, &id))
+        };
+        let spot = usize::MAX - 1;
+        assert_eq!(held(&scene), [false, false]);
+        scene.light_textures.insert(spot, (window, 7));
+        assert_eq!(held(&scene), [true, false]);
+        assert_eq!(scene.shown_instead(spot), Some(window), "until the next one is made");
+        assert_eq!(scene.shown_instead(spot - 1), None);
+        // the Studio's own spot takes another
+        scene.light_stage(true);
+        assert_eq!(scene.shown_instead(spot), None, "a spot of another stage");
+        scene.light_textures.insert(spot, (circle, 8));
+        assert_eq!(held(&scene), [true, true]);
+        scene.light_stage(false);
+        assert_eq!(held(&scene), [true, false]);
+        // the spot takes the circle in the middle of a capture
+        scene.probe_lights.gobos = vec![window];
+        scene.light_textures.insert(spot, (circle, 8));
+        scene.probe_lights.face_given(false);
+        assert_eq!(held(&scene), [true, true]);
+        scene.probe_lights.face_given(true);
+        assert_eq!(held(&scene), [false, true], "no face is left");
+        // the logout ends a capture on its way
+        scene.probe_lights.gobos = vec![window];
+        assert_eq!(scene.probe_lights.take_textures().count(), 0);
+        assert_eq!(held(&scene), [false, true]);
+    }
+
+    /// The world's projectors come back from the Avatar Studio with the shadow
+    /// maps and the textures they had, whatever the stage's did meanwhile.
+    #[test]
+    fn the_worlds_projectors_wait_out_the_avatar_studio() {
+        let (_, mut scene, prim, other) = crate::scene::picking::tests::scene_with_two_objects();
+        let held = |scene: &Scene| {
+            (
+                scene.spot_shadows.lights.clone(),
+                scene.spot_shadows.fade.clone(),
+                scene.light_textures.clone(),
+            )
+        };
+        scene.spot_shadows.lights = vec![Some(prim), Some(other)];
+        scene.spot_shadows.fade = vec![1.0, 0.4];
+        scene.light_textures.insert(prim, (Uuid::from_u128(5), 7));
+        let world = held(&scene);
+        scene.light_stage(false);
+        assert_eq!(held(&scene), world, "not in the Studio: nothing to give back");
+        scene.light_stage(true);
+        assert_eq!(held(&scene), Default::default(), "the stage starts with none");
+        scene.spot_shadows.lights = vec![Some(usize::MAX - 1)];
+        scene.spot_shadows.fade = vec![0.5];
+        scene.light_textures.insert(usize::MAX - 1, (Uuid::from_u128(6), 8));
+        let stage = held(&scene);
+        scene.light_stage(true);
+        assert_eq!(held(&scene), stage, "still open");
+        scene.light_stage(false);
+        assert_eq!(held(&scene), world);
+        assert!(scene.world_lights.is_none());
     }
 
     /// A linked light that comes before its root has no place yet: listed,

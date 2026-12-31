@@ -281,6 +281,23 @@ pub(crate) fn fits(pixels: u64, max_binding: u64) -> bool {
     fronts_size(pixels, pool_start(pixels), max_binding).is_some()
 }
 
+/// The largest view, in pixels, one binding of the device holds the fronts
+/// of (0: none).
+pub(crate) fn most_pixels(max_binding: u64) -> u64 {
+    // four pixels and the page they start with; the count of the pool, and
+    // the page begun for the last ones
+    let four = 4 * u64::from(PIXEL_WORDS) * 4 + u64::from(PAGE_WORDS) * 4;
+    let bytes = max_binding.min(u64::from(u32::MAX) * 4);
+    bytes.saturating_sub(2 * u64::from(PAGE_WORDS) * 4) / four * 4
+}
+
+/// The fronts of a window of `size`, `made` or not, were refused for want of
+/// memory. A window too large for them (27 million pixels where one binding
+/// is 2 GB) was refused nothing: a smaller photo has them.
+pub(crate) fn out_of_memory(made: bool, size: (u32, u32), max_binding: u64) -> bool {
+    !made && fits(u64::from(size.0) * u64::from(size.1), max_binding)
+}
+
 /// Times the cut of the pixels goes into the depth of the pass of the
 /// blended faces. Each cut is a draw over the screen: three of them, each
 /// run twice the one before, leave out most of what is hidden (2.6 ms of
@@ -411,13 +428,11 @@ impl Lists {
     /// that large or no depth test before the shader (the blended faces are
     /// then drawn sorted, as without the exact order).
     pub fn new(device: &wgpu::Device, size: (u32, u32), depth_format: wgpu::TextureFormat) -> Option<Lists> {
-        let pixels = u64::from(size.0) * u64::from(size.1);
-        let max = device.limits().max_storage_buffer_binding_size;
         // (a pixel of more layers than its own slots needs a page: no pool,
         // no fronts)
+        let pixels = u64::from(size.0) * u64::from(size.1);
         let pages = pool_start(pixels);
-        fronts_size(pixels, pages, max)?;
-        Lists::with_pool(device, size, depth_format, pages)
+        fits(pixels, device.limits().max_storage_buffer_binding_size).then(|| Lists::with_pool(device, size, depth_format, pages))?
     }
 
     /// The view these fronts are of.
@@ -629,6 +644,18 @@ impl Lists {
 mod tests {
     use super::*;
 
+    /// #7166: a window too large for the fronts counted as a full memory, and
+    /// a photo they fit came in the Standard order, with a notice of it.
+    #[test]
+    fn a_window_too_large_for_the_fronts_is_no_full_memory() {
+        let max = 1 << 31;
+        let (window, photo) = ((7680, 4320), (3840, 2160));
+        assert!(!out_of_memory(false, window, max), "nothing was refused");
+        assert!(fits(3840 * 2160, max), "a photo keeps the exact order");
+        assert!(out_of_memory(false, photo, max), "a window of that size was refused them");
+        assert!(!out_of_memory(true, photo, max));
+    }
+
     #[test]
     fn the_early_test_leaves_the_shader_where_the_device_lacks_it() {
         let source = crate::object_wgsl();
@@ -637,7 +664,10 @@ mod tests {
             1,
             "the pass of the blended faces alone"
         );
-        assert_eq!(crate::object_shader_source(EARLY_TEST), source);
+        // Account for platform-specific lighting and joint weighting.
+        let two = crate::object_joint_products(crate::two_lamp_walks(source).into());
+        assert_eq!(two.matches(crate::TWO_LAMP_WALKS).count(), 1, "the lamps' walks are found");
+        assert_eq!(crate::two_lamp_walks(&crate::object_shader_source(EARLY_TEST)), two.as_ref());
         assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
         // env.wgsl's: deep snow's surface, and the water reflection's gate
         let env = crate::env_wgsl();
@@ -714,6 +744,23 @@ mod tests {
         // at first 16 bytes of pool a pixel
         assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 80 + 64));
         assert_eq!(pool_start(0), 1);
+    }
+
+    #[test]
+    fn the_largest_view_with_fronts_is_the_one_that_fits() {
+        // the bindings of a small device, of 2 GB and of a desktop card
+        // (4 GB less a byte)
+        for max in [128 << 20, 1 << 31, (1 << 32) - 1] {
+            let most = most_pixels(max);
+            assert!(fits(most, max), "{max}: {most}");
+            assert!(!fits(most + 16, max), "{max}: {most}");
+        }
+        // of any size (the shader's 32 bits)
+        assert!(fits(most_pixels(u64::MAX), u64::MAX));
+        // a desktop card has them for an 8K photo in one pass, not for 16K
+        let most = most_pixels((1 << 32) - 1);
+        assert!(most > 7680 * 4320 && most < 15360 * 8640, "{most}");
+        assert_eq!(most_pixels(0), 0);
     }
 
     #[test]

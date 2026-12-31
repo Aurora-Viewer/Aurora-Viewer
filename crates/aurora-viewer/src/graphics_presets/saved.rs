@@ -23,7 +23,7 @@
 use crate::settings::Settings;
 
 macro_rules! quality_fields {
-    ($($field:ident: $ty:ty),+ $(,)?) => {
+    ($($field:ident: $ty:ty = $default:expr),+ $(,)?) => {
         #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(default)]
         pub struct Saved {
@@ -33,7 +33,11 @@ macro_rules! quality_fields {
 
         impl Default for Saved {
             fn default() -> Self {
-                Self::read(&Settings::default())
+                // Avoid constructing Settings::default() on the stack during deserialization.
+                Self {
+                    quality: super::Values::default(),
+                    $($field: $default,)+
+                }
             }
         }
 
@@ -53,22 +57,22 @@ macro_rules! quality_fields {
 }
 
 quality_fields! {
-    max_attachment_area: f32,
-    avatar_physics: bool,
-    shadows: bool,
-    exposure: f32,
-    water_effects: crate::settings::WaterEffectsSettings,
-    specular_aa: bool,
-    colored_sky_ambient: bool,
-    tonemapper: u8,
-    tonemap_mix: f32,
-    dof: crate::dof::Settings,
-    motion_blur: crate::motion_blur::Settings,
-    occlusion_culling: bool,
+    max_attachment_area: f32 = 1000.0,
+    avatar_physics: bool = true,
+    shadows: bool = true,
+    exposure: f32 = 1.0,
+    water_effects: crate::settings::WaterEffectsSettings = crate::settings::WaterEffectsSettings::default(),
+    specular_aa: bool = true,
+    colored_sky_ambient: bool = false,
+    tonemapper: u8 = 1,
+    tonemap_mix: f32 = crate::settings::TONEMAP_MIX,
+    dof: crate::dof::Settings = crate::dof::Settings::default(),
+    motion_blur: crate::motion_blur::Settings = crate::motion_blur::Settings::default(),
+    occlusion_culling: bool = true,
     // FSR's mode and sharpening, with the anti-aliasing of `quality`: the
     // levels never choose FSR, a saved profile can
-    fsr_quality: u8,
-    fsr_sharpness: u32,
+    fsr_quality: u8 = 1,
+    fsr_sharpness: u32 = 80,
 }
 
 impl Saved {
@@ -167,6 +171,11 @@ pub fn demo(s: &mut Settings) {
 mod tests {
     use super::*;
     use crate::graphics_presets::Preset;
+
+    #[test]
+    fn graphics_saved_default_matches_settings_default() {
+        assert_eq!(Saved::default(), Saved::read(&Settings::default()));
+    }
 
     #[test]
     fn graphics_saved_demo_profile_is_modified_only_by_hand() {

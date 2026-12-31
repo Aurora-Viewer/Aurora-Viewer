@@ -45,6 +45,7 @@ use uuid::Uuid;
 pub const VERSION: &str = version::VERSION_NEW;
 
 mod boundary;
+pub(crate) mod burst_demo;
 pub mod camera;
 mod chat;
 mod collection;
@@ -647,10 +648,18 @@ pub struct Rlva {
     /// command queued until they change.
     snapshot: Option<std::sync::Arc<LockSnapshot>>,
     pub pending: Vec<(Uuid, Command)>,
+    /// `pending` may hold environment forces received under a lock: its
+    /// release looks for them only then, not at each of a flood of releases.
+    locked_environment_queued: bool,
     pub out: Vec<NetCommand>,
     pub appearance: Vec<(Uuid, super::appearance::Action)>,
     /// Attachments a forced batch asked for, not arrived yet (`rlva_force_settled`).
     pub requested_wears: std::collections::HashMap<Uuid, std::time::Instant>,
+    /// Those of them the last batch asked for, each with the earlier request
+    /// it stands for, if any (`rlva_force_failed`).
+    batch_wears: Vec<(Uuid, Option<std::time::Instant>)>,
+    /// Forced batches refused for the attachment limit (`rlva_force_settled`).
+    refused_wears: force_wear::Refused,
     pub viewer: Vec<(Uuid, Command)>,
     pub camera_values: BTreeMap<String, String>,
     pub groups: groups::Groups,
@@ -664,6 +673,7 @@ pub struct Rlva {
     pub open_profiles: std::collections::HashSet<Uuid>,
     pub(crate) locked_folders: inventory::LockedFoldersCache,
     pub(crate) wear_locks: wear_locks::WearLocksCache,
+    pub(crate) shared: inventory::SharedCache,
     pub recovery: Vec<NetCommand>,
     /// The ENV_EDIT instance RlvEnvironment works on while `@setenv=n` is
     /// held (getTargetEnvironment, rlvenvironment.cpp): its holder and
@@ -1305,6 +1315,7 @@ impl Rlva {
                     return Outcome::Rejected;
                 }
                 let received = self.received();
+                self.locked_environment_queued |= was_environment_locked && c.behaviour.starts_with("setenv_");
                 self.pending.push((
                     source,
                     Command {
@@ -1344,6 +1355,14 @@ impl Rlva {
         }
         if was_environment_locked && !self.has("setenv") {
             self.clear_environment();
+            // Firestorm ran the forces received under the lock at once, and
+            // the release cleared what they made
+            // (RlvBehaviourToggleHandler<RLV_BHVR_SETENV>, rlvhandler.cpp)
+            if std::mem::take(&mut self.locked_environment_queued) {
+                self.pending.retain(|(_, queued)| {
+                    !(queued.environment_locked && queued.param == Param::Force && queued.behaviour.starts_with("setenv_"))
+                });
+            }
         }
         if was_fov_locked && !self.has("setcam_fovmin") && !self.has("setcam_fovmax") {
             self.camera_values.remove("setcam_fov");
@@ -1630,6 +1649,14 @@ mod tests;
 #[cfg(test)]
 #[path = "rlva/link_lock_tests.rs"]
 pub(crate) mod link_lock_tests;
+
+#[cfg(test)]
+#[path = "rlva/burst_tests.rs"]
+mod burst_tests;
+
+#[cfg(test)]
+#[path = "rlva/burst_timing_tests.rs"]
+mod burst_timing_tests;
 
 #[cfg(test)]
 #[path = "rlva/outfit_swap_tests.rs"]

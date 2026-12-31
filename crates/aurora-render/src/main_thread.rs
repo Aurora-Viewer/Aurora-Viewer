@@ -46,8 +46,8 @@
 
 use crate::arena::{GeometryArena, MeshAlloc, RecordStore};
 use crate::device_lost::DeviceLost;
-use crate::gpu_cull::{CullTables, GpuCull};
-use crate::packet::{FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, capture_for};
+use crate::gpu_cull::{CullObject, CullTables, GpuCull, NO_OBJECT};
+use crate::packet::{AvatarMarks, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, capture_for};
 use crate::render_thread::{Done, Host, Job, thread_wanted};
 use crate::renderer::{Backend, BackendInit, RenderError};
 use crate::textures::{MipLevel, TextureTable};
@@ -315,8 +315,27 @@ impl AvatarWeather {
         }
     }
 
-    fn dry(&self) -> bool {
-        !self.marks.as_flattened().contains(&true)
+    fn marks(&self) -> AvatarMarks {
+        AvatarMarks {
+            snow: self.marks.iter().any(|m| m[0]),
+            water: self.marks.iter().any(|m| m[1]),
+        }
+    }
+
+    /// Whether the skeleton `o` goes with is marked with either: what is worn,
+    /// or an avatar's own body. Coarser than the culling's rule (cull.wgsl
+    /// `weathered`), which needs the pose, and never drier.
+    fn shows(&self, o: &CullObject) -> bool {
+        use crate::gpu_cull::object_flags::{AVATAR, RIGGED};
+        let body = o.flags & AVATAR != 0;
+        let entry = if body { o.binds } else { o.anchor };
+        match entry.checked_sub(1) {
+            Some(entry) => self
+                .marks
+                .get((entry / crate::types::PALETTE_STRIDE) as usize)
+                .is_none_or(|m| m[0] || m[1]),
+            None => body || o.flags & RIGGED != 0,
+        }
     }
 }
 
@@ -329,13 +348,13 @@ fn scene_gpu(
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
-    dry_avatars: bool,
+    avatar_marks: AvatarMarks,
     bind_generation: u64,
 ) -> SceneGpu {
     debug_assert!(prev_palettes.size() >= palettes.size());
     let (record_slots, face_count) = records.gpu_slots();
     SceneGpu {
-        dry_avatars,
+        avatar_marks,
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
@@ -413,6 +432,13 @@ pub struct Renderer {
     rt_waiting: (u32, f32),
     /// The next frame starts the motion history again (`cut_motion_history`).
     motion_cut: bool,
+    /// `FrameParams::exposure_cut` of a frame not sent, kept for the next.
+    exposure_cut: bool,
+    /// Sent with the next frame ([`Self::ray_tracing_sooner`]).
+    rt_sooner: bool,
+    /// A film of the live view is being recorded: ray tracing put aside for
+    /// want of video memory does not come back in the middle of it.
+    pub ray_tracing_held: bool,
     /// `shift_world`'s moves not yet sent with a frame.
     world_shift: [f32; 2],
     /// `rebase_world` was called since the last frame.
@@ -476,6 +502,13 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// The GPU times the frames applied brought since the last call
+    /// returned: two may be applied in one call (a photo's), and none is
+    /// lost nor given twice.
+    gpu_new: crate::gpu_times::GpuSums,
+    gpu_outside: Option<crate::gpu_outside::GpuOutside>,
+    /// Frame results come back since the start.
+    returned: u64,
     /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
     probe_slots_seen: u32,
     /// `RenderStats::probe_set` of that frame.
@@ -1019,7 +1052,8 @@ impl Renderer {
         // little video memory (no Resizable BAR), which the large pool would
         // fill alone (#2171)
         let mappable_mb = crate::vram::mappable_mb(&adapter);
-        let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
+        let pool_size =
+            crate::upload::PoolSize::choose_for(info.integrated, crate::vram::unified_memory(&adapter), info.vram_mb, mappable_mb);
         let uploads = UploadQueue::for_device(&device, pool_size);
         log::info!(
             "staging pool: {} MB in {}, largest region {} MB (mappable video memory: {})",
@@ -1100,7 +1134,7 @@ impl Renderer {
                 &palette_buffer,
                 &prev_palette_buffer,
                 &skin_bind_buffer,
-                true,
+                AvatarMarks::DRY,
                 0,
             )),
             anim_clock,
@@ -1155,6 +1189,9 @@ impl Renderer {
             palette_buffer,
             prev_palette_buffer,
             motion_cut: false,
+            exposure_cut: false,
+            rt_sooner: false,
+            ray_tracing_held: false,
             world_shift: [0.0; 2],
             rt_rebased: false,
             rt_gathered: false,
@@ -1195,6 +1232,9 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            gpu_new: Default::default(),
+            gpu_outside: None,
+            returned: 0,
             probe_slots_seen: 0,
             probe_set_seen: 0,
             fresh: false,
@@ -1269,7 +1309,7 @@ impl Renderer {
                 &self.prev_palette_buffer
             },
             &self.skin_bind_buffer,
-            self.avatar_weather.dry(),
+            self.avatar_weather.marks(),
             self.bind_generation,
         )
     }
@@ -1402,7 +1442,13 @@ impl Renderer {
     /// Whether the ray tracer drew the last frame that came back: not while
     /// it is being made, after ray tracing was turned on.
     pub fn rt_tracing(&self) -> bool {
-        self.rt_made != 0
+        self.last_stats.traced
+    }
+
+    /// The frames come back so far: the same number twice means that
+    /// [`Self::rt_tracing`] still speaks of the same frame.
+    pub fn frames_returned(&self) -> u64 {
+        self.returned
     }
 
     /// Remember the weather headers and, for ray tracing, the pose itself.
@@ -1543,6 +1589,11 @@ impl Renderer {
     /// (blend_exact.rs): a binding of the device holds them.
     pub fn blend_lists_fit(&self, pixels: u64) -> bool {
         crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
+    }
+
+    /// The most pixels of a view that can have them (0: none can).
+    pub fn blend_lists_most(&self) -> u64 {
+        crate::blend_exact::most_pixels(self.device.limits().max_storage_buffer_binding_size)
     }
 
     /// The window was resized: the swapchain and the render targets follow
@@ -1778,6 +1829,13 @@ impl Renderer {
     /// captures the eyes were given.
     pub fn probe_set(&self) -> u32 {
         self.probe_set_seen
+    }
+
+    /// The user made room in the video memory: ray tracing put aside for
+    /// want of it ([`RenderStats::ray_tracing_aside`]) comes back as soon as a
+    /// reading of the memory has its room, with no more wait (rt_aside.rs).
+    pub fn ray_tracing_sooner(&mut self) {
+        self.rt_sooner = true;
     }
 
     /// The last frame the backend finished was drawn with the settings last
@@ -2029,6 +2087,11 @@ impl Renderer {
         self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        self.gpu_new.merge(&r.stats.gpu_new);
+        if let Some(outside) = &r.stats.gpu_outside {
+            self.gpu_outside.get_or_insert_default().merge(outside);
+        }
+        self.returned += 1;
         if r.stats.probe_slots != 0 {
             self.probe_slots_seen = r.stats.probe_slots;
             self.probe_set_seen = r.stats.probe_set;
@@ -2234,6 +2297,8 @@ impl Renderer {
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
+        let mut params = params;
+        self.exposure_cut |= params.exposure_cut;
         self.far_pick = params.far_terrain.clone().map(|far| (params.camera_pos, far));
         if self.demo_hang.as_ref().is_some_and(|(frame, _)| *frame == self.frames)
             && let Some((_, queue)) = self.demo_hang.take()
@@ -2272,7 +2337,7 @@ impl Renderer {
             return RenderStats {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
-                ..Default::default()
+                ..memory_said(&self.last_stats)
             };
         }
         // the back-pressure: the frame before still in the render thread's
@@ -2353,8 +2418,29 @@ impl Renderer {
             .lists
             .blend_coverage
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
+        spent.lists.blend_weather.clear();
+        if self.avatar_weather.marks().any() {
+            let (faces, objects) = (&self.records.faces, &self.cull.objects);
+            let shows = |cmd: &DrawCmd| match faces.get(cmd.record as usize) {
+                // (ban lines, portals: nobody's)
+                Some(face) if face.object == NO_OBJECT => false,
+                face => face
+                    .and_then(|f| objects.get(f.object as usize))
+                    .is_none_or(|o| self.avatar_weather.shows(o)),
+            };
+            spent.lists.blend_weather.extend(lists.blend.iter().map(shows));
+        }
+        if lists.split_materials() && crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Off {
+            let (slots, _) = self.records.gpu_slots();
+            spent.lists.blend_color_only.extend(
+                rigged.iter().map(|cmd| {
+                    (cmd.record as usize) < slots && self.records.get(cmd.record).is_some_and(|record| record.blend_color_only())
+                }),
+            );
+        }
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
+        let mut film_begins = false;
         let capture = match self.snapshot_request {
             Some(_) if self.snapshot_sent => None,
             // a face of a 360° capture is sent and forgotten: nothing comes
@@ -2367,6 +2453,8 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
+                    params.film_dt = film.dt;
+                    film_begins = film.first;
                     // (a sub-frame before a shutter's last is answered by
                     // nothing: the last carries the frame)
                     if film.shutter.is_none_or(|s| s.last()) {
@@ -2380,6 +2468,7 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                         id: 0,
+                        preview: false,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2395,12 +2484,14 @@ impl Renderer {
         // worker makes it (renderer.rs `RtBuild`). The levels a frame's
         // faces ask for are built by the one that draws it, and are not
         // asked for again while they stand.
-        let rt_on = crate::rt_shadows::traced(&self.device, false, self.settings.ray_tracing).shadows && self.rt_made != 0;
+        let rt_asked = crate::rt_shadows::traced(&self.device, false, &self.settings).shadows;
+        let rt_on = rt_asked && self.rt_made != 0;
         // and on the frames that draw the sun shadows: not those of the
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
         // the next frame gathered takes it, a moved world origin included.
-        let rt_gather = rt_on && params.shadows;
+        // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
+        let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -2446,6 +2537,9 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        // (at each frame, as none there means that the memory cannot be read)
+        let memory_reported = rt_asked.then(|| self.video_memory.free_reported()).flatten();
+        params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
         let capture_under_way =
             crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
@@ -2472,7 +2566,11 @@ impl Renderer {
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
             capture_under_way,
+            film_begins,
             memory_free,
+            memory_reported,
+            rt_sooner: std::mem::take(&mut self.rt_sooner),
+            rt_held: self.ray_tracing_held,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
@@ -2583,6 +2681,9 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                blend_exact_refused: self.last_stats.blend_exact_refused,
+                ray_tracing_aside: self.last_stats.ray_tracing_aside,
+                traced: self.last_stats.traced,
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
@@ -2602,6 +2703,7 @@ impl Renderer {
                 far_terrain: self.last_stats.far_terrain,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
+                gpu_exposure: self.last_stats.gpu_exposure,
                 gpu_fg: self.last_stats.gpu_fg,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,
@@ -2614,6 +2716,8 @@ impl Renderer {
                 ..Default::default()
             };
         }
+        stats.gpu_new = std::mem::take(&mut self.gpu_new);
+        stats.gpu_outside = self.gpu_outside.take();
         stats.records_uploaded = main.records_uploaded;
         stats.palettes_uploaded = main.palettes_uploaded;
         stats.cull_uploaded = main.cull_uploaded;
@@ -3478,9 +3582,60 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
     })
 }
 
+/// The teleport's cut for the frame about to be sent, taken from `pending`:
+/// kept past a frame that draws no scene (`FrameParams::scene_paused`), whose
+/// picture is not the new place's, so the local exposure starts from the
+/// first frame that shows it.
+fn cut_for(pending: &mut bool, scene_paused: bool) -> bool {
+    !scene_paused && std::mem::take(pending)
+}
+
+/// What a frame not built repeats of the last one finished: what the video
+/// memory has no room for. All of it: ray tracing aside alone says that the
+/// world is drawn, which one without room for the world did not say.
+fn memory_said(last: &RenderStats) -> RenderStats {
+    RenderStats {
+        video_memory_full: last.video_memory_full,
+        blend_exact_refused: last.blend_exact_refused,
+        ray_tracing_aside: last.ray_tracing_aside,
+        traced: last.traced,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame not built while the GPU stalls said that ray tracing was
+    /// aside, but not that the world had no room either.
+    #[test]
+    fn a_frame_not_built_repeats_all_that_the_memory_has_no_room_for() {
+        let said = |s: &RenderStats| (s.video_memory_full, s.ray_tracing_aside, s.blend_exact_refused, s.traced);
+        for (full, aside) in [(false, false), (true, false), (false, true), (true, true)] {
+            let last = RenderStats {
+                video_memory_full: full,
+                ray_tracing_aside: aside,
+                blend_exact_refused: aside,
+                traced: !aside,
+                gpu_ms: Some(8.0),
+                ..Default::default()
+            };
+            let kept = memory_said(&last);
+            assert_eq!(said(&kept), said(&last));
+            assert_eq!(kept.gpu_ms, None, "no new measure");
+        }
+    }
+
+    #[test]
+    fn a_teleports_cut_waits_for_a_frame_that_draws_the_scene() {
+        let mut pending = true;
+        assert!(!cut_for(&mut pending, true));
+        assert!(pending);
+        assert!(cut_for(&mut pending, false));
+        assert!(!pending);
+        assert!(!cut_for(&mut pending, false));
+    }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it
@@ -3527,22 +3682,46 @@ mod tests {
         let water = stride + AVATAR_WATER as usize;
         let mut weather = AvatarWeather::default();
         weather.write(&mats, 0, mats.len());
-        assert!(weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::DRY);
         mats[snow][3][3] = AVATAR_SNOW_MARK;
         mats[water][3][3] = AVATAR_SNOW_MARK;
         weather.write(&mats, 0, snow);
-        assert!(weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::DRY);
         weather.write(&mats, snow, water + 1);
-        assert!(!weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::BOTH);
         mats.fill([[0.0; 4]; 4]);
         weather.write(&mats, water, water + 1);
-        assert!(!weather.dry(), "another slot still carries snow");
+        let snowy = AvatarMarks { water: false, snow: true };
+        assert_eq!(weather.marks(), snowy, "another slot still carries snow");
         weather.write(&mats, snow, snow + 1);
-        assert!(weather.dry());
+        assert_eq!(weather.marks(), AvatarMarks::DRY);
         mats[water][3][3] = AVATAR_SNOW_MARK;
         weather.write(&mats, water, water + 1);
         weather.write(&mats, stride, water);
-        assert!(!weather.dry(), "a partial pose must keep the wet memory");
+        let wet = AvatarMarks { water: true, snow: false };
+        assert_eq!(weather.marks(), wet, "a partial pose must keep the wet memory");
+
+        // who the marks are for, from what is worn: its anchor, or the first
+        // entry of the palette for a body (each plus one)
+        use crate::gpu_cull::object_flags::{AVATAR, RIGGED};
+        let object = |flags, anchor, binds| CullObject {
+            flags,
+            anchor,
+            binds,
+            ..CullObject::NONE
+        };
+        let marked = (water / stride) as u32;
+        let first = |slot: u32| slot * PALETTE_STRIDE + 1;
+        for (slot, shows) in [(marked, true), (marked + 1, water / stride + 1 >= weather.marks.len())] {
+            assert_eq!(weather.shows(&object(0, first(slot) + 5, 0)), shows, "worn on a bone");
+            assert_eq!(weather.shows(&object(RIGGED, first(slot) + 5, 0)), shows, "rigged");
+            assert_eq!(weather.shows(&object(AVATAR, 0, first(slot))), shows, "a body");
+        }
+        assert!(!weather.shows(&object(0, 0, 0)), "nobody's");
+        assert!(
+            weather.shows(&object(RIGGED, 0, 0)) && weather.shows(&object(AVATAR, 0, 0)),
+            "not known yet"
+        );
     }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.

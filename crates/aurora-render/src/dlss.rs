@@ -105,6 +105,8 @@ pub(crate) struct Frame {
     pub far: f32,
     /// vertical field of view, radians
     pub fov_y: f32,
+    /// the steps of the G-buffer's fourth channel (renderer.rs `gbuf_steps`)
+    pub gbuf_steps: [u32; 2],
 }
 
 /// Streamline's render sizes already asked, of one start of Streamline: a new start (a
@@ -2848,13 +2850,14 @@ mod imp {
                 // exits 4 without touching the log of the run under way)
                 let log_path = dir.join("update.log");
                 let started = std::time::SystemTime::now();
-                let run = std::process::Command::new("bash")
+                let mut command = std::process::Command::new("bash");
+                command
                     .arg(&script)
                     .arg("--update")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                    .stderr(std::process::Stdio::null());
+                let run = aurora_child::status(&mut command);
                 // its last line, when this run wrote it
                 let last = std::fs::metadata(&log_path)
                     .and_then(|m| m.modified())
@@ -5989,6 +5992,7 @@ mod imp {
     struct GuidesU {
         inv_view_proj: [[f32; 4]; 4],
         eye: [f32; 4],
+        gbuf_steps: [u32; 4],
     }
 
     /// Ray Reconstruction's guides (`RenderSettings::rr_guides`), at
@@ -7008,6 +7012,7 @@ mod imp {
                 let u = GuidesU {
                     inv_view_proj: (f.proj * f.view).inverse().to_cols_array_2d(),
                     eye: f.camera_pos.extend(1.0).to_array(),
+                    gbuf_steps: [f.gbuf_steps[0], f.gbuf_steps[1], 0, 0],
                 };
                 queue.write_buffer(&rr.buffer, 0, bytemuck::bytes_of(&u));
                 let target = |view| {

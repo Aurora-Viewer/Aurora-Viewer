@@ -9,8 +9,8 @@
 //   newview/llfolderviewmodelinventory.cpp,
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llstatusbar.cpp,
-//   newview/lltoolgrab.cpp, newview/lltoolpie.cpp, newview/lltoolpie.h,
-//   newview/lltoolselect.cpp,
+//   newview/lltool.cpp, newview/lltoolgrab.cpp, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/lltoolselect.cpp,
 //   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
 //   newview/llviewerobject.h, newview/llvovolume.cpp, newview/llvovolume.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
@@ -187,6 +187,50 @@ pub fn target(world: &World, idx: usize, props: &HashMap<Uuid, ObjectProps>) -> 
         root: root.full_id,
         menu: false,
     })
+}
+
+/// What a left press with Ctrl held acts on: the touch script or the physics
+/// of the prim or its root, never the click action, so that a seat set to
+/// sit on a click can still be touched. LLToolPie::useClickAction wants no
+/// modifier key; the press then goes to LLToolGrabBase::handleObjectHit,
+/// from LLToolPie::getOverrideTool in the Second Life viewer (EnableGrab
+/// on) and from handleLeftClickPick in Firestorm (off). On a Disabled prim
+/// they differ, and this follows Firestorm: no touch. Dragging an object
+/// that has neither (EnableGrab) is not ported.
+pub fn touch_target(world: &World, idx: usize) -> Option<Target> {
+    let clicked = world.objects.get(idx)?;
+    if clicked.pcode != aurora_prim::params::LL_PCODE_VOLUME || clicked.click_action == code::IGNORE || clicked.is_client_preview() {
+        return None;
+    }
+    let (root_idx, _) = root(world, idx)?;
+    let root = world.objects.get(root_idx)?;
+    let flags = clicked.update_flags | root.update_flags;
+    let action = if flags & USE_PHYSICS != 0 {
+        Action::Grab
+    } else if clicked.click_action != code::DISABLED && flags & crate::ui::context::flags::HANDLE_TOUCH != 0 {
+        Action::Touch
+    } else {
+        return None;
+    };
+    Some(Target {
+        action,
+        clicked: clicked.key,
+        clicked_id: clicked.full_id,
+        key: clicked.key,
+        object: clicked.full_id,
+        root: root.full_id,
+        menu: false,
+    })
+}
+
+/// Whether a press on a worn HUD stops at it (its touch or physical grab).
+/// LLToolPie::useClickAction never applies a click action to an
+/// attachment, so a Disabled HUD does not eat the press as a Disabled prim
+/// of the world does: with neither a touch script nor physics it falls to
+/// LLTool::handleMouseDown and the scripts that took the left button hear
+/// it (#6228: vehicle HUDs are often set to Disabled).
+pub fn hud_takes_press(target: &Target) -> bool {
+    target.action != Action::Disabled
 }
 
 /// Whether `idx` is a prim worn by our own avatar (or a child of one).
@@ -737,6 +781,55 @@ mod tests {
         assert!(target(&w, child_idx, &props).is_none());
     }
     #[test]
+    fn ctrl_click_touches_a_scripted_prim_whatever_its_click_action() {
+        use crate::ui::context::flags::HANDLE_TOUCH;
+        let mut w = world();
+        let root_idx = w.objects.index_of_uuid(&crate::demo::action_id(971)).unwrap();
+        let child_idx = w.objects.index_of_uuid(&crate::demo::action_id(974)).unwrap();
+        let set = |w: &mut World, idx: usize, action: u8, flags: u32| {
+            let o = w.objects.get_mut(idx).unwrap();
+            o.click_action = action;
+            o.update_flags = flags;
+        };
+        let props = HashMap::new();
+        for action in [
+            code::NONE,
+            code::SIT,
+            code::BUY,
+            code::PAY,
+            code::OPEN,
+            code::PLAY,
+            code::OPEN_MEDIA,
+            code::ZOOM,
+        ] {
+            set(&mut w, root_idx, action, HANDLE_TOUCH);
+            set(&mut w, child_idx, code::NONE, 0);
+            // the script of the root answers for its child, which stays the
+            // prim touched (llDetectedLinkNumber)
+            for idx in [root_idx, child_idx] {
+                let t = touch_target(&w, idx).unwrap();
+                assert_eq!(t.action, Action::Touch, "click action {action}");
+                assert_eq!(t.object, w.objects.get(idx).unwrap().full_id);
+                assert_eq!(t.root, w.objects.get(root_idx).unwrap().full_id);
+            }
+        }
+        // the plain click still sits
+        set(&mut w, root_idx, code::SIT, HANDLE_TOUCH);
+        assert_eq!(target(&w, child_idx, &props).unwrap().action, Action::Sit);
+        // no script, no physics: nothing to touch, and no sitting either
+        set(&mut w, root_idx, code::SIT, 0);
+        assert!(touch_target(&w, root_idx).is_none());
+        assert!(touch_target(&w, child_idx).is_none());
+        set(&mut w, root_idx, code::SIT, USE_PHYSICS);
+        assert_eq!(touch_target(&w, child_idx).unwrap().action, Action::Grab);
+        // Disabled refuses the touch, Ignore is never picked
+        set(&mut w, root_idx, code::NONE, HANDLE_TOUCH);
+        for action in [code::DISABLED, code::IGNORE] {
+            set(&mut w, child_idx, action, HANDLE_TOUCH);
+            assert!(touch_target(&w, child_idx).is_none());
+        }
+    }
+    #[test]
     fn a_double_click_takes_a_scripted_prim_but_not_one_we_wear_nor_our_seat() {
         use crate::autopilot::object_takes_double_click;
         let mut w = world();
@@ -772,6 +865,44 @@ mod tests {
         // a prim without any click action: the ground path goes on
         w.objects.get_mut(idx).unwrap().click_action = code::NONE;
         assert!(object_takes_double_click(pick(&w), false));
+    }
+
+    #[test]
+    fn a_hud_without_touch_or_physics_leaves_the_press_to_scripts_even_disabled() {
+        // world_press sends LBUTTON_DOWN / UP to the scripts that took the
+        // button unless the HUD takes the press (#6228, LLToolPie: neither
+        // touchable nor physical; no click action on attachments).
+        let mut w = world();
+        for ev in crate::demo::hud::events() {
+            w.apply(ev);
+        }
+        let props = HashMap::new();
+        let idx = w.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id).unwrap();
+        assert!(w.objects.worn_on_hud(idx));
+        let takes = |w: &World| target(w, idx, &props).is_some_and(|t| hud_takes_press(&t));
+        // a touch script takes it
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Touch);
+        assert!(takes(&w));
+        // an empty HUD does not
+        let o = w.objects.get_mut(idx).unwrap();
+        o.update_flags &= !crate::ui::context::flags::HANDLE_TOUCH;
+        o.click_action = code::NONE;
+        assert!(target(&w, idx, &props).is_none());
+        assert!(!takes(&w), "an empty HUD leaves the press to scripts");
+        // nor a Disabled one, as the grid's vehicle HUD (click_action 8)
+        w.objects.get_mut(idx).unwrap().click_action = code::DISABLED;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+        assert!(!takes(&w), "a Disabled HUD leaves the press to scripts");
+        // Disabled silences its touch script too (handleLeftClickPick's
+        // `touchable` needs a click action other than Disabled)
+        w.objects.get_mut(idx).unwrap().update_flags |= crate::ui::context::flags::HANDLE_TOUCH;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+        assert!(!takes(&w), "a Disabled HUD with a touch script leaves it too");
+        w.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::HANDLE_TOUCH;
+        // a physical HUD is grabbed, Disabled or not
+        w.objects.get_mut(idx).unwrap().update_flags |= USE_PHYSICS;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Grab);
+        assert!(takes(&w));
     }
 
     #[test]
@@ -1432,6 +1563,40 @@ mod tests {
                 matches!(state.confirm(&w, None), Some(NetCommand::BuyObject { local_id: 971, price: 10, sale_type: ty, folder, .. }) if ty == sale_type && folder == expected_folder)
             );
         }
+    }
+
+    /// OpenSim / Kitely contents buys at 0 L$ (sale type 3) still send ObjectBuy.
+    #[test]
+    fn confirms_zero_price_contents_buy_to_inventory_root() {
+        let w = world();
+        let idx = w.objects.index_of_uuid(&crate::demo::action_id(974)).unwrap();
+        let mut state = Interactions::default();
+        let t = target(&w, idx, &state.props).unwrap();
+        state.open(t);
+        state.on_properties(&[ObjectProps {
+            object_id: t.root,
+            sale_type: 3,
+            sale_price: 0,
+            ..Default::default()
+        }]);
+        state.on_purchase_inventory(
+            t.root,
+            &Ok(vec![TaskItem {
+                asset_type: 6,
+                owner_mask: perm::COPY | perm::TRANSFER,
+                ..Default::default()
+            }]),
+        );
+        assert!(matches!(
+            state.confirm(&w, None),
+            Some(NetCommand::BuyObject {
+                local_id: 971,
+                price: 0,
+                sale_type: 3,
+                folder,
+                ..
+            }) if folder == w.inventory.root
+        ));
     }
 
     /// packAgentGroupAndCatID sends gAgent.getGroupID() when the purchase is

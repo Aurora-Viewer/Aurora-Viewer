@@ -59,7 +59,7 @@ const PROJECTORS_TRACED: u32 = 1u;
 fn frame_params_z() -> f32 {{ return 1.0; }}
 fn frame_light_mode_z() -> u32 {{ return PROJECTORS_TRACED; }}
 fn local_traced(frag: vec2<f32>) -> bool {{ return lamps_traced; }}
-fn light_traced(i: i32) -> bool {{ return true; }}
+fn light_cast(i: i32) -> f32 {{ return 1.0; }}
 fn photo_pixel(frag: vec2<f32>) -> vec2<f32> {{ return frag; }}
 fn fog_ign(p: vec2<f32>) -> f32 {{ return p.x; }}
 fn projector_square(k: u32) -> vec3<f32> {{ return vec3<f32>(0.0); }}
@@ -158,11 +158,13 @@ fn lighting() -> String {
         "const SHADOW_PATH: bool = true;
 var<private> legacy_nan: bool = false;
 var<private> legacy_glare: f32 = 0.0;
+var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
 var<private> wet_lobes: WetLobes;
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn shared_light(i: i32, share: vec3<f32>) -> Light { return frame.lights[i]; }
 fn projector_specular(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> { return vec4<f32>(1.0); }
 fn legacy_finite(x: f32) -> f32 { return x; }
+fn ll_local_scale() -> f32 { return 0.9; }
 fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> LightAt {
     var at: LightAt;
     at.projector = true;
@@ -186,6 +188,8 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
         "v_smith",
         "f_schlick",
         "projector_ambiance",
+        "lamp_glint",
+        "lamp_given",
         "pbr_local_light",
         "ll_diffuse_light",
         "ll_pbr_light",
@@ -197,7 +201,10 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
         "ll_light_func",
         "ll_spec",
         "add_light_glare",
+        "add_local_highlight",
+        "add_projector_highlight",
         "legacy_local_spec",
+        "legacy_local",
         "avatar_wet_sheen_lobe",
         "avatar_wet_bead_lobe",
         "avatar_wet_meniscus_lobe",
@@ -230,6 +237,7 @@ fn a_face_turned_from_a_softbox_loses_no_light_without_its_shadow_gpu() {
         "a wet film under snow",
         "a drop",
         "the water's line",
+        "both, with the colour",
     ];
     source += "
 // what the function `which` gives of the lamp's light to the material `m`
@@ -244,6 +252,7 @@ fn light(which: u32, m: Material, eye: vec3<f32>) -> vec3<f32> {
         case 1u: { return ll_diffuse_light(at, m.n, base); }
         case 2u: { return ll_pbr_light(at, m.n, eye, vec3<f32>(0.04), 0.3, nv, base); }
         case 3u, 4u, 5u: { return legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, eye, here, frag); }
+        case 10u: { return legacy_local(base, m.legacy_spec, m.legacy_env, m.n, eye, here, frag); }
         default: { return avatar_wet_local(here, eye, frag, wet_lobes); }
     }
 }
@@ -256,8 +265,8 @@ fn rule(v: vec4<f32>) -> f32 {
     m.n = vec3<f32>(cos(v.x), sin(v.x), 0.0);
     let eye = reflect(-normalize(LAMP + vec3<f32>(0.0, v.y, 0.0)), m.n);
     frame.camera_pos = vec4<f32>(2.0 * eye, 0.0);
-    if (which == 3u || which == 5u) { m.legacy_spec = vec4<f32>(1.0, 1.0, 1.0, 0.5); }
-    if (which == 4u || which == 5u) { m.legacy_env = 0.5; }
+    if (which == 3u || which == 5u || which == 10u) { m.legacy_spec = vec4<f32>(1.0, 1.0, 1.0, 0.5); }
+    if (which == 4u || which == 5u || which == 10u) { m.legacy_env = 0.5; }
     // the drop and the water's line are turned to send the lamp to the eye, the
     // film under the snow to the lamp
     wet_lobes.sheen_n = m.n;
@@ -294,7 +303,7 @@ fn rule(v: vec4<f32>) -> f32 {
         .flat_map(|(which, angle)| [-0.05, 0.0, 0.02, 0.05].map(|place| [angle, place, which as f32, 0.0]))
         .collect();
     let Some(got) = evaluate(&source, &inputs) else { return };
-    let mut lit_behind = [false; 10];
+    let mut lit_behind = [false; 11];
     let mut changed = Vec::new();
     for (input, got) in inputs.iter().zip(&got) {
         let (got, which) = (*got as u32, input[2] as usize);
@@ -318,6 +327,7 @@ fn rule(v: vec4<f32>) -> f32 {
         "a wet film under snow",
         "a drop",
         "the water's line",
+        "both, with the colour",
     ];
     assert_eq!(lit, expected);
 }
