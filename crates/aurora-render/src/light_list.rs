@@ -1265,6 +1265,134 @@ fn rule(v: vec4<f32>) -> f32 {
         assert!(!softbox_among(&lights, &[91, -1, 3, 4000, -2]));
     }
 
+    /// A studio light below zero beside 1,024 lamps: a fragment still takes 64 of
+    /// them one by one and the studio's lights still shine no brighter than 1,
+    /// while the G-buffer says what that light leaves of a surface (`gbuf_steps`).
+    /// Both stood in `light_projectors.zw` for a while: the end of the walk was then
+    /// the steps of that channel, or none without such a light.
+    #[test]
+    fn a_light_below_zero_and_a_long_list_share_no_word_gpu() {
+        use crate::blend_tests::{evaluate, shader_function};
+        use crate::renderer::gbuf_steps;
+        let mut lamps = vec![light(Vec3::ZERO, 10.0, false); 1024];
+        for (i, studio) in lamps.iter_mut().take(3).enumerate() {
+            studio.source_id = (1 << 24) + i as u32;
+        }
+        lamps[2].color = -lamps[2].color;
+        let mut sets = LightSets::whole();
+        assert_eq!(read_by(&mut sets, &lamps), 1024);
+        let common = crate::common_wgsl().replace("\r\n", "\n");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        let mut source = String::from(
+            "struct Frame { light_grid: vec4<f32>, light_forward: vec4<f32>, light_projectors: vec4<u32> }
+struct Word { projectors: u32 }
+struct List { words: array<Word, 32> }
+var<private> frame: Frame;
+var<private> light_list: List;
+var<private> listed_point: vec3<f32>;
+const LIGHTS_PATH: bool = true;
+fn lights_listed() -> bool { return true; }
+fn listed_word(k: u32, cell: vec3<u32>) -> u32 { return 0xffffffffu; }
+fn within_at(k: u32) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+fn next_whole(walk: ptr<function, LightWalk>, most: u32) -> i32 { return -1; }
+",
+        );
+        source += walk_struct(&common);
+        let constants = ["WALK_FIRST", "WALK_END_SHIFT", "WALK_PROJECTORS", "WALK_REACHED"];
+        let walk = shader_function(&common, "next_listed", &constants);
+        assert!(walk.contains("light_list.within[k]"));
+        source += &walk.replace("light_list.within[k]", "within_at(k)");
+        for name in ["next_light", "metal_and_left", "metal_left_of"] {
+            source += &shader_function(&common, name, &[]);
+        }
+        source += &shader_function(&object, "highlight_most", &[]);
+        // v: what is asked, then of what: how many lamps come one by one, how
+        // bright light `y` of `z` times the most may shine, and the metallic `y`
+        // and what is left `z` as the G-buffer gives them back
+        source += "
+fn rule(v: vec4<f32>) -> f32 {
+    frame.light_grid = GRID;
+    frame.light_forward = FORWARD;
+    frame.light_projectors = vec4<u32>(0u, 0u, STEPS);
+    if (v.x == 1.0) { return highlight_most(i32(v.y), vec3<f32>(v.z * 3.25)); }
+    let back = metal_left_of(metal_and_left(v.y, v.z));
+    if (v.x == 2.0) { return back.x; }
+    if (v.x == 3.0) { return back.y; }
+    var walk: LightWalk;
+    walk.held = vec2<u32>(0xffffffffu, 0u);
+    walk.words = 2u | (32u << WALK_END_SHIFT);
+    var given = 0.0;
+    for (var step = 0u; step < 1100u; step++) {
+        if (next_light(&walk) < 0) { break; }
+        walk.at += 1u;
+        given += 1.0;
+    }
+    return given;
+}
+";
+        let vec4 = |v: [f32; 4]| format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", v[0], v[1], v[2], v[3]);
+        let formats = [wgpu::TextureFormat::Rgba16Unorm, wgpu::TextureFormat::Rgba8Unorm];
+        for (format, dark) in formats.into_iter().flat_map(|format| [(format, true), (format, false)]) {
+            let list = &lamps[..if dark { 1024 } else { 2 }];
+            // (as the renderer asks: of the uniform's lights, the studio's among them)
+            let takes = list.iter().take(crate::light_tiles::LIGHTS).any(PointLight::takes_light);
+            assert_eq!(takes, dark);
+            let [metal, left] = gbuf_steps(format, true, takes);
+            let source = source
+                .replace("GRID", &vec4(sets.grid))
+                .replace("FORWARD", &vec4(sets.forward))
+                .replace("STEPS", &format!("vec2<u32>({metal}u, {left}u)"));
+            let cases = [
+                ([0.0; 4], 64.0),
+                ([1.0, 0.0, 4.0, 0.0], 1.0),
+                ([1.0, 2.0, 4.0, 0.0], 1.0),
+                ([1.0, 3.0, 4.0, 0.0], 4.0),
+                ([2.0, 1.0, 0.5, 0.0], 1.0),
+                ([3.0, 0.0, 0.5, 0.0], if dark { 0.5 } else { 1.0 }),
+                ([3.0, 0.0, 1.0, 0.0], 1.0),
+            ];
+            let Some(results) = evaluate(&source, &cases.map(|(v, _)| v)) else {
+                return;
+            };
+            for ((v, expected), result) in cases.iter().zip(results) {
+                assert!((result - expected).abs() < 1e-4, "{format:?}, dark {dark}, {v:?}: {result}");
+            }
+        }
+    }
+
+    /// `light_projectors.zw` is the G-buffer's alone, in the shaders and where the
+    /// renderer writes it, and the list's numbers are read with the list only.
+    #[test]
+    fn no_word_of_the_list_is_one_of_the_gbuffers() {
+        let read = |source: &str| source.replace("\r\n", "\n");
+        let common = read(crate::common_wgsl());
+        let mut shaders = common.clone();
+        for channel in ["metal_and_left", "metal_left_of"] {
+            let function = crate::blend_tests::shader_function(&common, channel, &[]);
+            assert!(function.contains("frame.light_projectors.zw"), "{channel}");
+            shaders = shaders.replace(function.trim_end(), "");
+        }
+        shaders += &read(crate::object_wgsl());
+        shaders += &read(include_str!("shaders/env.wgsl"));
+        shaders += &read(include_str!("shaders/fog.wgsl"));
+        for line in shaders.lines().map(|line| line.split("//").next().unwrap_or_default()) {
+            let words = line.split("frame.light_projectors").skip(1);
+            assert!(words.into_iter().all(|rest| rest.starts_with(".xy")), "{line}");
+        }
+        let renderer = read(include_str!("renderer.rs"));
+        let written: Vec<&str> = renderer
+            .lines()
+            .filter(|line| {
+                line.split_once("light_projectors[")
+                    .is_some_and(|(_, rest)| rest.contains("= ") || rest.contains("copy_from_slice"))
+            })
+            .collect();
+        assert!(
+            written.len() == 2 && written[0].contains("[i / 32] |=") && written[1].contains("[2..].copy_from_slice(&gbuf_steps("),
+            "{written:?}"
+        );
+    }
+
     /// A studio light below zero (`PointLight::takes_light`) takes as much from
     /// a surface with a long list as without: a light that stands for a block
     /// adds to what the others give and to nothing it takes.
