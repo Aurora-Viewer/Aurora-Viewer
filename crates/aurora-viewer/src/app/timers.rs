@@ -12,6 +12,8 @@ impl App {
     /// On every frame, whatever is on screen: the interface hidden,
     /// mouselook, a teleport, the login screen or a minimised window. The
     /// notice and the sound of one that ends out of the world wait for it.
+    /// After the network's events: a logout empties the world, and a notice
+    /// given to it earlier in that frame would be gone unheard.
     pub(super) fn end_timers(&mut self, now: Instant) {
         let in_world = matches!(self.screen, Screen::World);
         for timer in self.command_search.timers.ended(now) {
@@ -31,5 +33,25 @@ impl App {
                 self.world.ui_sounds.push(UiSound::TimerEnded);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A logout among a frame's events takes the world's notices and sounds
+    /// with it: the timer that ends in that frame waits for the next session
+    /// (`Timers::untold`), so it ends after them, and before the sounds play.
+    #[test]
+    fn a_timer_that_ends_as_the_session_does_is_told_in_the_next() {
+        let app = include_str!("../app.rs").replace("\r\n", "\n");
+        let at = |call: &str| {
+            let found: Vec<usize> = app.match_indices(call).map(|(at, _)| at).collect();
+            assert_eq!(found.len(), 1, "{call}");
+            found[0]
+        };
+        let events = at("self.pump_network_events(t_ev);");
+        let timers = at("self.end_timers(");
+        assert!(events < timers, "after the events");
+        assert!(timers < at("self.update_sounds();"), "before the sounds");
     }
 }
