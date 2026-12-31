@@ -48,7 +48,8 @@ sorts them object by object, which is lighter on the graphics card;
 **Stochastic** comes close to Exact. Exact cannot be drawn with MSAA: SMAA
 replaces it for as long. With Standard or Stochastic, Photo quality uses
 8× MSAA. If the video memory has no room for Exact, the photo is taken in
-Standard and the viewer says so.
+Standard and the viewer says so. A Mac cannot draw Exact: photos there are
+sorted as in Standard and keep their MSAA.
 
 ## Filters and effects
 
