@@ -180,12 +180,8 @@ function Invoke-Viewer([string]$Exe, [string]$Arguments, [string]$Dir, $Set, [in
     [pscustomobject]@{ Started = $started; Seconds = [int]((Get-Date) - $started).TotalSeconds; Hung = $hung; Code = $code; Said = "$(Read-Text $said)$(Read-Text $complained)" }
 }
 
-# What the crash reports in $Dir say, those written since $Since.
-function Get-CrashText([string]$Dir, [datetime]$Since = [datetime]::MinValue) {
-    Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -in 'panic.txt', 'native.txt', 'oom.txt' -and $_.Length -gt 0 -and $_.LastWriteTime -ge $Since } |
-        ForEach-Object { "== $($_.Name)`n$(Read-Text $_.FullName)" }
-}
+# Whether $File is the report of a crash. The viewer makes empty ones at its start.
+function Test-CrashFile($File) { $File.Name -in 'panic.txt', 'native.txt', 'oom.txt' -and $File.Length -gt 0 }
 
 # Draws $Scene with the viewer of $Place and returns what came of it.
 function Invoke-Scene($Scene, $Place) {
@@ -213,7 +209,8 @@ function Invoke-Scene($Scene, $Place) {
     $logText = if ($log) { Read-Text $log.FullName } else { '' }
     # what a viewer that died before its log said
     if (-not $logText) { $logText = $end.Said }
-    $reports = @(Get-CrashText (Join-Path $dir 'crash'))
+    $reports = @(Get-ChildItem -LiteralPath (Join-Path $dir 'crash') -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { Test-CrashFile $_ } | ForEach-Object { "== $($_.Name)`n$(Read-Text $_.FullName)" })
 
     $files = @{}
     foreach ($kind in @{ log = $logText; 'crash.txt' = ($reports -join "`n") }.GetEnumerator()) {

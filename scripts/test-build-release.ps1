@@ -58,6 +58,15 @@ foreach ($c in $cases) {
         $failed++
     }
 }
+# -Out replaces a folder: only one that a build made (this stops before
+# anything is asked or fetched)
+$own = Join-Path ([IO.Path]::GetTempPath()) "aurora-test-build-release-$PID"
+New-Item -ItemType Directory -Force -Path $own | Out-Null
+try {
+    [IO.File]::WriteAllText((Join-Path $own 'mine.txt'), 'mine')
+    $said = try { & "$PSScriptRoot\build-release.ps1" -Pr 42 -Out $own; 'built' } catch { "$($_.Exception.Message)" }
+    if ($said -notlike '*is not a folder this script made*' -or -not (Test-Path -LiteralPath (Join-Path $own 'mine.txt'))) { Write-Host "FAIL -Out on a folder of the user's: got '$said'" -ForegroundColor Red; $failed++ }
+} finally { Remove-Item -LiteralPath $own -Recurse -Force }
 if ($failed) { Write-Host "$failed of $($cases.Count) release build PR case(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host "Release build of a PR: $($cases.Count) cases as expected."
 

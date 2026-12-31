@@ -115,6 +115,10 @@ jobs:
       - name: QA routine rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-qa.ps1
+      # the same for a pull request, with stand-ins for GitHub and the build
+      - name: QA of a pull request rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-qa-pr.ps1
       # which jobs the self-hosted Windows runner's job hook lets through
       - name: Runner job hook rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
