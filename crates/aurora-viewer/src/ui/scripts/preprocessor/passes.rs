@@ -3212,7 +3212,9 @@ mod tests {
         let result = fold_constants(source);
         assert!(result.contains("2147483647 + 1"), "out of i32 range is not folded: {result}");
         assert!(result.contains("\"-2147483648\""), "{result}");
-        assert!(result.contains("= 100000000000000000.0;"), "{result}");
+        // Binary32 arithmetic, as LSL computes it: 1e16 * 10 rounds
+        // to the nearest float32, not the exact f64 product.
+        assert!(result.contains("= 99999998430674940.0;"), "{result}");
     }
 
     #[test]
