@@ -8884,11 +8884,16 @@ impl Scene {
         s
     }
 
-    /// Shared by the pose pass and the next frame's first-pose budget.
+    /// Shared by the pose pass and the next frame's first-pose budget. What
+    /// the second camera saw last frame is posed too: past the main camera's
+    /// range, it is still drawn there (`object_visibility`), and stood still.
     fn can_pose_remote(&self, world: &World, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
-        (!self.drawing_paused && self.gpu.get(idx).is_none_or(|g| g.center.distance(eye) < self.draw_distance + 32.0))
-            || self.watched.contains(owner)
-            || self.recorded(world, idx)
+        let range = self.draw_distance + 32.0;
+        let near = |g: &ObjGpu| {
+            let (c, r) = g.sphere();
+            g.center.distance(eye) < range || self.last_cull.as_ref().is_some_and(|v| second_within(v, c, r, range))
+        };
+        (!self.drawing_paused && self.gpu.get(idx).is_none_or(near)) || self.watched.contains(owner) || self.recorded(world, idx)
     }
 
     /// Evaluate skeleton poses of every palette owner near the camera; the
@@ -10474,6 +10479,25 @@ mod tests {
         let d = detail_distance(v.eye, v.second.as_ref(), c, 0.1);
         assert_eq!(d, c.distance(second_eye));
         assert!(lod_for(0.1, d, 2.0, main_fov) >= lod_for(0.1, c.distance(second_eye), 2.0, fov));
+    }
+
+    #[test]
+    fn what_the_second_camera_sees_is_posed_past_the_main_range() {
+        let (_, mut scene, front, _) = super::picking::tests::scene_with_two_objects();
+        let view = far_main_with_close_second();
+        let owner = Uuid::from_u128(7);
+        // 40 m from the main camera, past the 32 m kept over the distance
+        scene.draw_distance = 4.0;
+        scene.gpu[front].center = Vec3::new(0.0, 0.0, 1.6);
+        scene.gpu[front].radius = 0.5;
+        assert!(!scene.can_pose_remote(&owner, front, view.eye), "no second camera");
+        scene.last_cull = Some(view);
+        assert!(scene.can_pose_remote(&owner, front, view.eye));
+        scene.gpu[front].center = Vec3::new(-6.0, 0.0, 1.6);
+        assert!(!scene.can_pose_remote(&owner, front, view.eye), "behind it");
+        scene.gpu[front].center = Vec3::new(0.0, 0.0, 1.6);
+        scene.drawing_paused = true;
+        assert!(!scene.can_pose_remote(&owner, front, view.eye), "nothing is drawn");
     }
 
     #[test]

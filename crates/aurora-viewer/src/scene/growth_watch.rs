@@ -33,8 +33,10 @@ const GROWN: f32 = 2.0;
 const UNKNOWN: f32 = -1.0;
 const OUT_OF_VIEW: f32 = 0.0;
 
-/// The side planes of a view, and those of the second camera.
-type Planes = ([Vec4; 6], Option<[Vec4; 6]>);
+/// The side planes of a view, and those of the second camera with its
+/// picture's height: a window enlarged at the same shape shows everything
+/// larger through the same planes.
+type Planes = ([Vec4; 6], Option<([Vec4; 6], f32)>);
 
 #[derive(Default)]
 pub struct GrowthWatch {
@@ -63,7 +65,7 @@ impl GrowthWatch {
         grown: &mut FastSet<usize>,
     ) {
         let count = objects.len();
-        let planes = (view.planes, view.second.map(|s| s.planes));
+        let planes = (view.planes, view.second.map(|s| (s.planes, s.screen_height)));
         if self.planes != Some(planes) {
             self.planes = Some(planes);
             self.left = count;
@@ -226,6 +228,9 @@ mod tests {
         assert!(grown(&mut watch, &objects, &main).is_empty());
         assert!(grown(&mut watch, &objects, &with_second(30.0, 90)).is_empty());
         assert_eq!(grown(&mut watch, &objects, &with_second(37.0, 480)), [0]);
+        // its window enlarged at the same shape: the same planes
+        assert!(grown(&mut watch, &objects, &with_second(37.0, 480)).is_empty());
+        assert_eq!(grown(&mut watch, &objects, &with_second(37.0, 960)), [0]);
     }
 
     #[test]
