@@ -13902,7 +13902,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `cargo test --workspace <filter>` for relevance ordering, higher-traffic
   leading-name promotion, exact and distinct rows, debounce, retries, consent
   and keyboard selection. The tests use controlled query snapshots and cover
-  simultaneous text editing and Enter, online names pointing to another region,
+  simultaneous text editing and Enter, exact online names pointing to another
+  region, stable row identity when online results arrive during a pointer press,
   caret/selection after either consent answer, short local history matches,
   approximate local names, direct navigation, no requests without permission
   and clearing on revoke.

@@ -5286,6 +5286,32 @@ mod tests {
     }
 
     #[test]
+    fn quick_places_exact_name_in_different_region_requires_explicit_selection() {
+        let mut status = islands::tests::status(true, false);
+        status.quick_places = crate::world::search::QuickPlacesView::demo();
+        status.quick_places.query = "Example".into();
+        let mut other_region = status.quick_places.places[0].clone();
+        other_region.name = "Example".into();
+        other_region.region = "Other Region".into();
+        other_region.teleport = "Other Region/128/128/30".into();
+        let teleport = other_region.teleport.clone();
+        status.quick_places.places = vec![other_region].into();
+
+        let (ctx, mut panels) = quick_places_edit(&status, "Example");
+        let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == "Example"));
+
+        let (ctx, mut panels) = quick_places_edit(&status, "Example");
+        let action = quick_places_frame(
+            &ctx,
+            &mut panels,
+            &status,
+            vec![quick_places_key(egui::Key::ArrowDown), quick_places_key(egui::Key::Enter)],
+        );
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == &teleport));
+    }
+
+    #[test]
     fn quick_places_enter_leaves_the_raw_destination_available_for_fuzzy_rows() {
         let mut status = islands::tests::status(true, false);
         status.quick_places = crate::world::search::QuickPlacesView::demo();

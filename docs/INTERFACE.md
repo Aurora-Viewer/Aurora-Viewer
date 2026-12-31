@@ -169,8 +169,9 @@ similar landmark and history names may appear locally. No name from a
 landmark or history is automatically sent as a corrected search query.
 Choose an online result explicitly unless its exact name and destination region
 both match the input; approximate local suggestions also require explicit choice.
-Otherwise Enter submits the typed region or SLURL. Other location pickers and the separate
-Search window retain their original behaviour.
+Enter can accept a matching local landmark or teleport-history row. If no row
+is accepted, Enter submits the typed region or SLURL. Other location pickers
+and the separate Search window retain their original behaviour.
 
 Buttons, menu order, presentation and lock are shared by all accounts in the same
 local profile. Lock prevents moving or removing commands and changing individual

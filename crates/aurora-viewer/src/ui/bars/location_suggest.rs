@@ -79,6 +79,25 @@ impl Suggestion {
         }
     }
 
+    /// Bind pointer interaction to the destination and label, not its current
+    /// position in a list that may change when online results arrive.
+    fn widget_scope(&self, parent: egui::Id) -> egui::Id {
+        let id = parent.with(("location_suggestion", &self.label));
+        match &self.target {
+            Target::Landmark(asset) => id.with(("landmark", asset)),
+            Target::Online { teleport, region, .. } => id.with(("online", teleport, region)),
+            Target::Place { region, handle, position } => id.with(("history", region, handle, position.to_array().map(f32::to_bits))),
+        }
+    }
+
+    fn row(&self, ui: &mut egui::Ui, p: &Palette, detail: &str, selected: bool) -> egui::Response {
+        let scope = self.widget_scope(ui.scope_id());
+        ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+            menu::suggestion_row(ui, p, self.icon(), &self.label, detail, selected)
+        })
+        .inner
+    }
+
     fn icon(&self) -> &'static str {
         match self.target {
             Target::Landmark(_) => "map-pin-filled",
@@ -467,7 +486,7 @@ fn rows_with_status(
                     Target::Online { region, .. } => region.clone(),
                     _ => String::new(),
                 };
-                let row = menu::suggestion_row(ui, p, s.icon(), &s.label, &detail, i == chosen);
+                let row = s.row(ui, p, &detail, i == chosen);
                 if i == chosen && moved {
                     row.scroll_to_me(None);
                 }
@@ -542,6 +561,71 @@ mod tests {
 
     fn labels(list: &[Suggestion]) -> Vec<&str> {
         list.iter().map(|s| s.label.as_str()).collect()
+    }
+
+    #[test]
+    fn location_suggestion_press_cannot_move_to_new_online_row() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let landmark = Suggestion {
+            label: "Example".into(),
+            target: Target::Landmark(Uuid::from_u128(42)),
+        };
+        let online = Suggestion {
+            label: "Example".into(),
+            target: Target::Online {
+                teleport: "Other Region/128/128/30".into(),
+                region: "Other Region".into(),
+                traffic: Some(100),
+            },
+        };
+        let before = [landmark.clone()];
+        let after = [online, landmark];
+        let frame = |list: &[Suggestion], events| {
+            let mut first = None;
+            let mut last = None;
+            let mut clicked = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for s in list {
+                        let row = s.row(ui, &p, "", false);
+                        first.get_or_insert((row.id, row.rect));
+                        last = Some((row.id, row.rect));
+                        if row.clicked() {
+                            clicked = Some(s.target.clone());
+                        }
+                    }
+                },
+            )
+            .textures_delta
+            .clear();
+            (first.expect("first row"), last.expect("last row"), clicked)
+        };
+        frame(&before, vec![]);
+        let ((landmark_id, rect), _, _) = frame(&before, vec![]);
+        let pos = rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // A normal click works before the list changes.
+        frame(&before, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let (_, _, clicked) = frame(&before, vec![button(false)]);
+        assert_eq!(clicked, Some(before[0].target.clone()));
+
+        frame(&before, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let ((online_id, _), (moved_id, _), _) = frame(&after, vec![]);
+        assert_ne!(online_id, landmark_id);
+        assert_eq!(moved_id, landmark_id);
+        let (_, _, clicked) = frame(&after, vec![button(false)]);
+        assert!(clicked.is_none() || clicked == Some(after[1].target.clone()));
     }
 
     #[test]
