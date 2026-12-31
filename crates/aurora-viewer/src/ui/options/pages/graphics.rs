@@ -190,13 +190,12 @@ fn environment(cx: &mut Cx) {
             );
         });
         let p = cx.p;
-        cx.link_as("graphics.saved_regions").row_with(
+        cx.link_as("graphics.saved_regions").opens().press(
             tr!("ui-options-far-regions"),
             tr!("ui-options-far-regions-maps-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "map",
@@ -205,9 +204,9 @@ fn environment(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_far_regions = true;
-                }
+            },
+            |_, _, r| {
+                r.open_far_regions = true;
                 false
             },
         );
@@ -667,7 +666,7 @@ fn graphics_card(cx: &mut Cx) {
         }
         let in_use = tr!("ui-options-graphics-card-in-use", name = cx.st.gpu_in_use.clone());
         let hint = format!("{} {in_use}", tr!("ui-options-graphics-card-help"));
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-graphics-card-choice"),
             &hint,
             &field!(gpu_adapter),
@@ -1248,7 +1247,7 @@ fn quality(cx: &mut Cx) {
     // the photo window's own switch, also here: a PC that crashes as soon
     // as the window opens with it on can still turn it off
     cx.group(tr!("photo-title"), |cx| {
-        cx.toggle(tr!("photo-quality"), tr!("photo-quality-hint"), &field!(snapshot.quality));
+        cx.toggle(tr!("photo-quality"), tr!("photo-quality-help"), &field!(snapshot.quality));
         cx.toggle(
             tr!("photo-quality-off-after-crash"),
             tr!("photo-quality-off-after-trouble-help"),
@@ -1261,13 +1260,23 @@ fn light(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-local-lights"), |cx| {
         // the Legacy Viewer's "Max. nearby lights" (RenderLocalLightCount),
-        // up to the 64 the renderer holds (Settings::local_light_count)
-        cx.slider(
+        // up to the 4096 the renderer holds (Settings::local_light_count);
+        // logarithmic, so that the counts most places need have their room
+        cx.row(
             tr!("ui-options-max-nearby-lights"),
-            tr!("ui-options-max-nearby-lights-help"),
+            tr!("ui-options-max-nearby-lights-tip"),
             &field!(local_light_count),
-            0..=crate::scene::lights::MAX_LIGHTS as u32,
-            "",
+            |ui, s| {
+                ui.spacing_mut().slider_width = super::super::SLIDER_W;
+                ui.add(crate::ui::widgets::restricted_number(
+                    egui::Slider::new(&mut s.local_light_count, 0..=crate::scene::lights::LIST as u32)
+                        .custom_parser(aurora_i18n::parse_number)
+                        .logarithmic(true)
+                        .trailing_fill(true),
+                    crate::ui::widgets::TextPolicy::Decimal,
+                ))
+                .changed()
+            },
         );
         cx.toggle(
             tr!("ui-options-others-attached-lights"),
@@ -2171,13 +2180,12 @@ fn world_look(cx: &mut Cx) {
             &field!(world_look.on),
         );
         let p = cx.p;
-        cx.link_as("graphics.world_look_filters").row_with(
+        cx.link_as("graphics.world_look_filters").opens().press(
             tr!("ui-options-world-look-choose"),
             tr!("ui-options-world-look-choose-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "color-filter",
@@ -2186,9 +2194,9 @@ fn world_look(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_world_look = true;
-                }
+            },
+            |_, _, r| {
+                r.open_world_look = true;
                 false
             },
         );
