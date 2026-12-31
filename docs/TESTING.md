@@ -1744,6 +1744,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
 | `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
+| `AURORA_DEMO_TIMERS=<time> [name];…` | Timers that already run when `AURORA_DEMO_COMMAND_SEARCH` opens Quick Find, such as `5s tea;20:20` |
 | `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` | Then presses `enter`, `page`, `up`, `down`, `left`, `right`, `tab`, `escape` or `clear` in it, one every 20 frames |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
@@ -2695,6 +2696,21 @@ when unfocused") is ignored during a screenshot.
   was, for a second, from frame 651 on. It writes the clipboard of the desktop
   it runs on. `2+`, `1/0`, `pi`, `42` and `3-4 people` get no result row,
   only what a search finds.
+  The timers: `AURORA_DEMO_COMMAND_SEARCH=t 5s tea,run` starts one at frame 650
+  ("Timer started: tea" where the palette was) and it ends five seconds later:
+  the alert sound (Preferences › Sound and voice › Interface sounds, "Timer
+  ended"; `AURORA_DEMO_SOUND=ui` to hear it in the demo), a notice under the
+  bell, which never goes to the notifications' history, and the log line `timer
+  ended`. `AURORA_DEMO_TIMERS=5m tea;20:20` with `AURORA_DEMO_COMMAND_SEARCH=t`
+  lists two that run, the first to end first, each with its time left; `t,run`
+  stops the first. `t 20` offers 20 minutes, `t 1h30`, `t 1.5h` and `t 1:30:00`
+  an hour and a half; `tea`, `t5m`, `t 5x` and `t 1:5` stay a search. In
+  mouselook, and while the interface is hidden or do not disturb is on, a timer
+  sounds and its notice waits under the bell. One that ends on the login screen
+  shows the system's notification then, where one is allowed, and its sound and
+  its notice come once in world. `AURORA_DEMO_ATTENTION=1` shows the system's
+  notification in a demo (Windows and Linux: the viewer has none on macOS). The
+  time a computer sleeps does not count on Linux and macOS.
 - **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu is clicked at
   frames 540–541, wherever its button is (the islands or the Legacy bars),
   and `query` is typed into its search field at 560 (the field takes the

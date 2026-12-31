@@ -65,6 +65,8 @@ impl App {
                 self.settings.save();
             }
             Action::Copy { text, shown } => crate::ui::command_search::copy(&self.egui_ctx, text, &shown),
+            Action::StartTimer { length, name } => self.command_search.start_timer(&self.egui_ctx, length, name),
+            Action::StopTimer(id) => self.command_search.stop_timer(&self.egui_ctx, id),
             // the exit dialog, where Enter then logs out as was chosen
             Action::LogOut => {
                 self.request_exit();

@@ -401,6 +401,7 @@ mod teleport_moment;
 mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
+mod timers;
 mod toolbar_items;
 mod toolbar_notecards;
 mod ui_image_cache;
@@ -13293,6 +13294,7 @@ impl App {
         if self.in_world() {
             self.session_heartbeat(now);
         }
+        self.end_timers(now);
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
@@ -23252,7 +23254,7 @@ impl App {
                     }
                     a.command_search = action;
                 }
-                ui::command_search::copied(&ctx, &p);
+                ui::command_search::said(&ctx, &p);
                 self.toolbar_ui.command_search_active = self.command_search.is_open();
                 // the chat bar it was opened from, which "Shown when typing"
                 // puts away while it has no keyboard, takes the keyboard back
