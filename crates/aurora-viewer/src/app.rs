@@ -6389,7 +6389,7 @@ impl App {
             let physical = self.gfx.as_ref().map(|g| g.renderer.size().0 as f32).unwrap_or(1280.0);
             let width = crate::camera::drag_width(physical, self.egui_ctx.pixels_per_point(), absolute);
             if self.mouse_mode == MouseMode::AvatarKeepOrbit {
-                self.camera.avatar_keep_orbit_drag(dx, dy, width, s, &mut self.world.agent);
+                self.camera.avatar_keep_orbit_drag(dx, dy, s, &mut self.world.agent);
             } else {
                 let mode = match self.mouse_mode {
                     MouseMode::Steer => crate::camera::ToolMode::Zoom,
@@ -7562,8 +7562,15 @@ impl App {
             let object = own_idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
             if s.click_avatar_keeps_camera {
                 if self.world.rlva.camera_value("setcam_unlock").is_none() {
-                    let (s, joint) = self.own_follow_joint();
-                    self.camera.focus_own_surface(p, object, joint, &s);
+                    // First press aims at the hit. A later left drag while the
+                    // camera is already unlocked on our avatar only orbits:
+                    // re-aiming at the near surface each time pulled the camera
+                    // closer, unlike the right drag.
+                    let already_on_self = !self.camera.focus_on_avatar() && self.camera.focus_object_id() == Some(self.world.agent_id);
+                    if !already_on_self {
+                        let (s, joint) = self.own_follow_joint();
+                        self.camera.focus_own_surface(p, object, joint, &s);
+                    }
                 }
             } else {
                 self.camera.alt_focus(p, object, ray, &mut self.world.agent, s);
@@ -7572,7 +7579,7 @@ impl App {
             if self.settings.mmo_mouse_buttons {
                 self.begin_avatar_orbit();
             } else if s.click_avatar_keeps_camera && !self.right_drag {
-                self.camera.begin_drag(false);
+                self.camera.begin_keep_camera_orbit();
                 self.mouse_mode = MouseMode::AvatarKeepOrbit;
                 self.set_mouselook_grab(true);
             } else {
