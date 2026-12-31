@@ -842,6 +842,79 @@ fn text_box_scroll_layout_stays_stable_at_the_room_height() {
 }
 
 #[test]
+fn text_box_scroll_viewport_grows_again_with_the_work_area() {
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut frames = super::super::widgets::elide_tests::Frames::new();
+    theme.apply(&frames.ctx, 1.0);
+    let ctx = frames.ctx.clone();
+    let icons = Icons::default();
+    let pics = std::collections::HashMap::new();
+    let images = std::collections::HashMap::new();
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    let mut list = Notifications::default();
+    let id = list.push(
+        Kind::Script,
+        "Input",
+        "A prompt\n".repeat(48),
+        Data::TextBox {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object: Uuid::from_u128(99),
+            channel: -7,
+        },
+    );
+    let mut nui = NotifUi::default();
+    update(&list, &mut nui.center, at(0.0), 30.0);
+    let window = egui::Id::unique(format!("script_dialog_{id}"));
+    let mut settled = |height| {
+        let room = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, height));
+        for _ in 0..8 {
+            let mut answers = Vec::new();
+            frames.run(vec![], |ui| {
+                let mut env = ToastEnv {
+                    pics: &pics,
+                    images: &images,
+                    emoji: &mut emoji,
+                    hidden: false,
+                    scripts_in_view: false,
+                    message_seconds: 30.0,
+                    tip_seconds: 10.0,
+                    restart: None,
+                    presence_at: Default::default(),
+                    classic_bars: false,
+                    toast_gap: crate::settings::TOAST_GAP,
+                };
+                show_script_dialogs(
+                    ui.ctx(),
+                    &p,
+                    &icons,
+                    &world,
+                    &mut list,
+                    &mut nui,
+                    &mut env,
+                    Rect::from_min_size(egui::pos2(906.0, 200.0), egui::vec2(30.0, 30.0)),
+                    room,
+                    360.0,
+                    &mut answers,
+                );
+            });
+            assert!(answers.is_empty(), "Resizing must not answer a script");
+        }
+        ctx.memory(|m| m.area_rect(window).expect("text-box window")).height()
+    };
+    let before = settled(600.0);
+    assert!(before > 350.0 && before <= 602.0, "initial height: {before}");
+    let short = settled(260.0);
+    assert!(short <= 262.0, "height in the short room: {short}");
+    let grown = settled(600.0);
+    assert!(
+        (grown - before).abs() < 2.0,
+        "height must recover after room growth: {before} -> {short} -> {grown}"
+    );
+}
+
+#[test]
 fn new_script_dialog_stays_inside_toolbar_free_room_from_every_edge() {
     let room = Rect::from_min_max(egui::pos2(48.0, 68.0), egui::pos2(1388.0, 850.0));
     let size = egui::vec2(360.0, 220.0);

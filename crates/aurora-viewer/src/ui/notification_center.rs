@@ -840,9 +840,14 @@ fn show_script_dialogs(
                     inner.inner
                 };
                 if scroll_card {
+                    // The Area starts with its last measured size. Supply the
+                    // current room as the parent's height limit too, otherwise
+                    // the scroll viewport cannot grow again after a resize.
+                    let content_height = (room.height() - PANEL_FRAME).max(1.0);
+                    ui.set_max_height(content_height);
                     crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(id.with("short_room"))
-                        .max_height((room.height() - PANEL_FRAME).max(1.0))
+                        .max_height(content_height)
                         .show(ui, draw)
                         .inner
                 } else {
