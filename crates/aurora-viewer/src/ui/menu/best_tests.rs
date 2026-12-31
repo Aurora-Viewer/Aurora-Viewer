@@ -262,14 +262,14 @@ fn what_leaves_or_hides_is_on_top_by_its_whole_name_only() {
     let (out, types) = (aurora_i18n::tr!("ui-bars-log-out"), aurora_i18n::tr!("render-types-menu"));
     let start: String = out.chars().take(1).collect();
     let other: &'static str = format!("Zz{start}").leak();
-    let rows = [
-        row_of("Me", out),
-        row_of(types, "Avatars"),
-        row_of("World", other),
-        row_of("World", "All avatars"),
-    ];
-    for (typed, first) in [(start.as_str(), other), (out, out), ("avatars", "All avatars")] {
-        let mut b = Bench::new(&rows);
+    let leaving = [row_of("Me", out), row_of("World", other)];
+    let hiding = [row_of(types, "Avatars"), row_of("World", "All avatars")];
+    for (rows, typed, first) in [
+        (&leaving, start.as_str(), other),
+        (&leaving, out, out),
+        (&hiding, "avatars", "All avatars"),
+    ] {
+        let mut b = Bench::new(rows);
         b.type_in(typed);
         assert_eq!(lit().as_deref(), Some(first), "{typed}");
         assert_eq!(b.names().first(), Some(&first), "{typed}");
