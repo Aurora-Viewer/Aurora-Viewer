@@ -60,7 +60,8 @@ struct Params {
     still_clip_from_clip: mat4x4<f32>,
     // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
     // the diagnosis `AURORA_RT_AB`), y: 1 for the mirror rays without their
-    // memory (`ab_steady_off`)
+    // memory (`ab_steady_off`), zw: the steps of the G-buffer's fourth channel
+    // (`metal_of`)
     ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
@@ -86,7 +87,7 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
-// oct normal xy, roughness, metallic (the G-buffer ssr.wgsl reads)
+// oct normal xy, roughness, metallic (`metal_of`; the G-buffer ssr.wgsl reads)
 @group(0) @binding(2) var gbuf_tex: texture_2d<f32>;
 // the lit scene before its blended faces (the scene copy)
 @group(0) @binding(3) var scene_tex: texture_2d<f32>;
@@ -648,6 +649,17 @@ fn nearest(origin: vec3<f32>, dir: vec3<f32>, least: f32, reach: f32) -> Near {
     return near;
 }
 
+// The metallic in the G-buffer's fourth channel, which holds what the lights
+// below zero leave of the surface too while `steps` are not 0 (common.wgsl
+// `metal_and_left`, `metal_left_of`).
+fn metal_of(held: f32, steps: vec2<u32>) -> f32 {
+    if (steps.x == 0u) { return held; }
+    let half = steps.x * steps.y;
+    let code = u32(clamp(held, 0.0, 1.0) * f32(2u * half - 1u) + 0.5);
+    if (code >= half) { return f32(code - half) / f32(half - 1u); }
+    return f32((half - 1u - code) / steps.y) / f32(steps.x - 1u);
+}
+
 // The base colour of the metal under a pixel (rgb, its square root: 8 bits
 // hold the dark ones) and 1, or 0 in a where none is found. A metal mirrors
 // in its own colour (common.wgsl `shade_pbr`: its reflection starts from
@@ -990,7 +1002,7 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = oct_decode(g.xy);
     let v = normalize(params.camera.xyz - world);
     let dist = distance(world, params.camera.xyz);
-    textureStore(out_base, pixel, base_under(world, v, dist, g.w));
+    textureStore(out_base, pixel, base_under(world, v, dist, metal_of(g.w, vec2<u32>(params.ab.zw))));
     // (`cs_gloss` has the others)
     if (g.z >= TRACED_ROUGH_MAX) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));

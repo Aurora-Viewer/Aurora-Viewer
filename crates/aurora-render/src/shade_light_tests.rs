@@ -734,77 +734,116 @@ fn rule(v: vec4<f32>) -> f32 { hit_taken = v.w; return (v.xyz * hit_left(v.xyz))
     assert!((green[2] - 0.3).abs() < 1e-5, "{green:?}");
 }
 
+/// The G-buffer's formats, as the shader rounds a channel's value to each, and
+/// the steps of the metallic and of what is left there (`gbuf_steps`).
+fn channels() -> [(&'static str, [u32; 2]); 3] {
+    use wgpu::TextureFormat as F;
+    let steps = |format| crate::renderer::gbuf_steps(format, true, true);
+    [
+        ("unpack2x16unorm(pack2x16unorm(vec2<f32>(x, 0.0))).x", steps(F::Rgba16Unorm)),
+        ("unpack4x8unorm(pack4x8unorm(vec4<f32>(x, 0.0, 0.0, 0.0))).x", steps(F::Rgba8Unorm)),
+        ("unpack2x16float(pack2x16float(vec2<f32>(x, 0.0))).x", steps(F::Rgba16Float)),
+    ]
+}
+
+/// The production functions of that channel, `held` rounding a value to it.
+fn channel(rounded: &str, [metal, left]: [u32; 2]) -> String {
+    let common = common();
+    format!(
+        "struct Frame {{ light_projectors: vec4<u32> }};
+var<private> frame: Frame;
+const STEPS: vec2<u32> = vec2<u32>({metal}u, {left}u);
+fn held(x: f32) -> f32 {{ return {rounded}; }}
+"
+    ) + &shader_function(&common, "metal_and_left", &[])
+        + &shader_function(&common, "metal_left_of", &[])
+}
+
 /// The G-buffer's one channel gives back the metallic and what the lights below
-/// zero leave, each within half a step, at each of its formats; without such a
-/// light, the metallic it was given.
+/// zero leave, at each of its formats; without such a light, the very metallic
+/// it was given. The passes that read the metallic alone find the same.
 #[test]
 fn the_metallic_and_what_is_left_share_a_channel_gpu() {
-    let common = common();
-    let mut source = String::from(
-        "struct Frame { light_projectors: vec4<u32> };
-var<private> frame: Frame;
-",
-    );
-    for name in ["metal_and_left", "metal_left_of"] {
-        source += &shader_function(&common, name, &[]);
-    }
-    source += "
-// v: the metallic, what is left, the format (0: no light below zero, 1: 16
-// bits, 2: 8 bits, 3: 8 bits' steps in a 16-bit float), 0 for the metallic,
-// 1 for what is left and 2 for what a pass reads that knows of the metallic
-fn rule(v: vec4<f32>) -> f32 {
-    let steps = select(select(vec2<u32>(8u, 32u), vec2<u32>(256u), v.z < 1.5), vec2<u32>(0u), v.z < 0.5);
-    frame.light_projectors = vec4<u32>(0u, 0u, steps);
-    var held = metal_and_left(v.x, v.y);
-    if (v.z > 0.5) {
-        let pair = vec2<f32>(held, 0.0);
-        if (v.z < 1.5) { held = unpack2x16unorm(pack2x16unorm(pair)).x; }
-        else if (v.z < 2.5) { held = unpack4x8unorm(pack4x8unorm(vec4<f32>(pair, pair))).x; }
-        else { held = unpack2x16float(pack2x16float(pair)).x; }
-    }
-    if (v.w > 1.5) { return held; }
-    let back = metal_left_of(held);
-    return select(back.x, back.y, v.w > 0.5);
-}";
+    let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+    let guides = include_str!("shaders/dlss_guides.wgsl").replace("\r\n", "\n");
     let levels = [0.0, 0.1, 0.33, 0.5, 0.71, 0.98, 1.0];
-    let cases: Vec<[f32; 3]> = [0.0, 1.0, 2.0, 3.0]
-        .iter()
-        .flat_map(|format| levels.map(|metal| [metal, *format]))
-        .flat_map(|[metal, format]| levels.map(|left| [metal, left, format]))
-        .collect();
-    let read = |what: f32| {
-        let cases: Vec<[f32; 4]> = cases.iter().map(|[m, l, f]| [*m, *l, *f, what]).collect();
-        evaluate(&source, &cases)
-    };
-    let (Some(metals), Some(lefts), Some(plain)) = (read(0.0), read(1.0), read(2.0)) else {
-        return;
-    };
-    for (i, case) in cases.iter().enumerate() {
-        let [metal, left, format] = *case;
-        let (metal_step, left_step) = match format as u32 {
-            0 => (0.0, 0.0),
-            1 => (1.0 / 255.0, 1.0 / 255.0),
-            _ => (1.0 / 7.0, 1.0 / 31.0),
-        };
-        assert!((metals[i] - metal).abs() <= metal_step * 0.51, "{case:?}: metallic {}", metals[i]);
-        let expected = if format == 0.0 { 1.0 } else { left };
-        assert!(
-            (lefts[i] - expected).abs() <= left_step * 0.51 + 1e-6,
-            "{case:?}: {} left",
-            lefts[i]
-        );
-        // (the half step it is rounded by, and the one of what is under it)
-        assert!((plain[i] - metal).abs() <= metal_step * 1.51, "{case:?}: read alone {}", plain[i]);
+    for (rounded, steps) in channels() {
+        let source = channel(rounded, steps)
+            + &shader_function(&reflect, "metal_of", &[])
+            + &shader_function(&guides, "metal_of", &[]).replace("metal_of", "metal_of_guides")
+            + "
+// v: the metallic, what is left, 0 with no light below zero, and what is read:
+// the metallic, what is left, then how far off the two passes' metallic is
+fn rule(v: vec4<f32>) -> f32 {
+    let steps = select(vec2<u32>(0u), STEPS, v.z > 0.5);
+    frame.light_projectors = vec4<u32>(0u, 0u, steps);
+    let kept = held(metal_and_left(v.x, v.y));
+    let back = metal_left_of(kept);
+    if (v.w < 0.5) { return back.x; }
+    if (v.w < 1.5) { return back.y; }
+    return max(abs(metal_of(kept, steps) - back.x), abs(metal_of_guides(kept, steps) - back.x));
+}";
+        for on in [0.0, 1.0] {
+            let pairs: Vec<[f32; 2]> = levels.iter().flat_map(|metal| levels.map(|left| [*metal, left])).collect();
+            let read = |what: f32| {
+                let cases: Vec<[f32; 4]> = pairs.iter().map(|[m, l]| [*m, *l, on, what]).collect();
+                evaluate(&source, &cases)
+            };
+            let (Some(metals), Some(lefts), Some(apart)) = (read(0.0), read(1.0), read(2.0)) else {
+                return;
+            };
+            for (i, [metal, left]) in pairs.into_iter().enumerate() {
+                let case = format!("{steps:?}, {on}, {metal} and {left}: {} and {}", metals[i], lefts[i]);
+                // (undimmed, the metallic is as fine as half the channel)
+                let coarse = on > 0.5 && left < 1.0;
+                let metal_step = if coarse { 1.0 / (steps[0] - 1) as f32 } else { 1.0 / 127.0 };
+                assert!((metals[i] - metal).abs() <= metal_step * 0.51, "{case}");
+                let expected = if on > 0.5 { left } else { 1.0 };
+                assert!((lefts[i] - expected).abs() <= 0.51 / steps[1] as f32, "{case}");
+                assert_eq!(apart[i], 0.0, "{case}");
+                // a metal and what is none are exact, dimmed or not
+                assert!(metal.fract() != 0.0 || metals[i] == metal, "{case}");
+                assert!(left < 1.0 || lefts[i] == 1.0, "{case}");
+            }
+        }
     }
-    let formats = [
-        wgpu::TextureFormat::Rgba16Unorm,
-        wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureFormat::Rgba16Float,
-    ];
-    let steps = |ssr, takes| formats.map(|format| crate::renderer::gbuf_steps(format, ssr, takes));
-    assert_eq!(steps(true, true), [[256, 256], [8, 32], [8, 32]]);
-    for (ssr, takes) in [(true, false), (false, true), (false, false)] {
-        assert_eq!(steps(ssr, takes), [[0, 0]; 3], "the channel as it was");
+    use wgpu::TextureFormat as F;
+    for format in [F::Rgba16Unorm, F::Rgba8Unorm, F::Rgba16Float] {
+        for (ssr, takes) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(crate::renderer::gbuf_steps(format, ssr, takes), [0, 0], "the channel as it was");
+        }
+    }
+}
+
+/// With multisampling, a pixel on an edge holds the mean of its samples: of two
+/// surfaces no light below zero reaches, one a metal, it is none that is dimmed;
+/// and on the edge of a shade, over what is no metal, it is dimmed by half as
+/// much.
+#[test]
+fn an_edge_between_two_surfaces_is_dimmed_as_both_are_gpu() {
+    for (rounded, steps) in channels() {
+        let source = channel(rounded, steps)
+            + "
+// v: the metallic and what is left of each of the two; how far the mean of the
+// two is from the mean read
+fn rule(v: vec4<f32>) -> f32 {
+    frame.light_projectors = vec4<u32>(0u, 0u, STEPS);
+    let mean = held(mix(held(metal_and_left(v.x, v.y)), held(metal_and_left(v.z, v.w)), 0.5));
+    return distance(metal_left_of(mean), (v.xy + v.zw) * 0.5);
+}";
+        let cases = [
+            [0.0, 1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.4, 1.0],
+            [0.0, 1.0, 0.0, 0.5],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.2, 0.0, 0.8],
+        ];
+        let Some(apart) = evaluate(&source, &cases) else {
+            return;
+        };
+        for (case, apart) in cases.iter().zip(apart) {
+            assert!(apart <= 1.1 / steps[1] as f32, "{steps:?}: {apart} off, {case:?}");
+        }
     }
 }
 

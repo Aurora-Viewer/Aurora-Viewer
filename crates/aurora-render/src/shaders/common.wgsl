@@ -4381,25 +4381,39 @@ fn darkened(lit: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
 }
 
 // The G-buffer's fourth channel holds the metallic; and, while a light below
-// zero shines (`light_projectors.zw`: the steps of the one and of the other, 0
-// otherwise; renderer.rs `gbuf_steps`), `left` under it: what those lights
-// leave of the surface, which the reflections laid over it take too (ssr.wgsl).
-// The metallic is in the high digits: a pass that reads it alone is off by a
-// step more at the most.
+// zero shines (`light_projectors.zw`: the steps of the metallic and of `left` on
+// a dimmed surface, 0 otherwise; renderer.rs `gbuf_steps`), what such lights
+// leave of the surface, `left`, which the reflections laid over it take too
+// (ssr.wgsl). An undimmed surface has the upper half of the channel for its
+// metallic; the lower half goes down from there, darker and darker, for what is
+// no metal, then for each step of the metallic. So with multisampling, whose
+// resolve averages the channel over a pixel's samples, the edge between two
+// undimmed surfaces is not dimmed, and the edge of a shade over what is no metal
+// is by half: a pure metal, at the far ends, is never dimmed.
 fn metal_and_left(metallic: f32, left: f32) -> f32 {
     let steps = frame.light_projectors.zw;
     if (steps.x == 0u) { return metallic; }
-    let digits = vec2<u32>(clamp(vec2<f32>(metallic, 1.0 - left), vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(steps - vec2<u32>(1u)) + vec2<f32>(0.5));
-    return f32(digits.x * steps.y + digits.y) / f32(steps.x * steps.y - 1u);
+    let half = steps.x * steps.y;
+    let metal = clamp(metallic, 0.0, 1.0);
+    let dark = u32((1.0 - clamp(left, 0.0, 1.0)) * f32(steps.y) + 0.5);
+    var code = half + u32(metal * f32(half - 1u) + 0.5);
+    if (dark > 0u) {
+        code = half - (u32(metal * f32(steps.x - 1u) + 0.5) * steps.y + dark);
+    }
+    return f32(code) / f32(2u * half - 1u);
 }
 
-// x the metallic and y `left`, back from the channel.
+// x the metallic and y `left`, back from the channel. The passes that have no
+// use for `left` read the metallic by `metal_of` (rt_reflect.wgsl,
+// dlss_guides.wgsl).
 fn metal_left_of(held: f32) -> vec2<f32> {
     let steps = frame.light_projectors.zw;
     if (steps.x == 0u) { return vec2<f32>(held, 1.0); }
-    let digits = u32(clamp(held, 0.0, 1.0) * f32(steps.x * steps.y - 1u) + 0.5);
-    let at = vec2<f32>(vec2<u32>(digits / steps.y, digits % steps.y)) / vec2<f32>(steps - vec2<u32>(1u));
-    return vec2<f32>(at.x, 1.0 - at.y);
+    let half = steps.x * steps.y;
+    let code = u32(clamp(held, 0.0, 1.0) * f32(2u * half - 1u) + 0.5);
+    if (code >= half) { return vec2<f32>(f32(code - half) / f32(half - 1u), 1.0); }
+    let under = half - 1u - code;
+    return vec2<f32>(f32(under / steps.y) / f32(steps.x - 1u), 1.0 - f32(under % steps.y + 1u) / f32(steps.y));
 }
 
 // One local light on a PBR surface (shade_pbr).
