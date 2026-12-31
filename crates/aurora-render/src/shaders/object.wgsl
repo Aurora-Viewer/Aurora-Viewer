@@ -6883,7 +6883,7 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
 @group(3) @binding(4) var impostor_atlas: texture_2d_array<f32>;
 @group(3) @binding(5) var impostor_sampler: sampler;
 
-override impostor_tiles_per_row: f32 = 8.0;
+override impostor_tiles_per_row: f32 = 4.0;
 
 struct SpriteIn {
     @location(0) center: vec3<f32>,

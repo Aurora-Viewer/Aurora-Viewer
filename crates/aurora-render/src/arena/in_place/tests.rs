@@ -334,6 +334,112 @@ fn a_mesh_with_bones_alone_takes_the_second_stream() {
 }
 
 #[test]
+fn plain_and_skinned_runs_grow_side_by_side_without_a_partition() {
+    // The first two blocks are already at 0 and 1. Leave 2 and 3 free
+    // for the next skinned runs. Nothing is allocated for those gaps.
+    let mut a = InPlace::new(Card::default(), 8, 2).unwrap();
+    a.set_pressure(2);
+    let whole = VERTEX_BLOCK;
+    a.reserve(whole, false, 0, false).unwrap();
+    let skin = a.reserve(whole - 32, true, 0, false).unwrap();
+    let plain = a.reserve(whole - 32, false, 0, false).unwrap();
+    assert_eq!(plain.vertex_offset, 4 * whole);
+    assert_eq!(a.held(), 50 * MB);
+    let next = a.reserve(64, true, 0, false).unwrap();
+    assert_eq!(next.vertex_offset, skin.vertex_offset + skin.vertex_count);
+    let next = a.reserve(whole, false, 0, false).unwrap();
+    assert_eq!(next.vertex_offset, plain.vertex_offset + plain.vertex_count);
+    for _ in 0..2 {
+        a.reserve(whole, false, 0, false).expect("upper half");
+    }
+    let lower = a.reserve(whole, false, 0, false).expect("also the lower half");
+    assert_eq!(lower.vertex_offset, 3 * whole);
+}
+
+#[test]
+fn a_mesh_across_two_runs_survives_squeezing_refilling_and_a_change_of_pressure() {
+    let mut a = arena();
+    a.set_pressure(2);
+    let first = a.reserve(VERTEX_BLOCK - 8192, true, INDEX_BLOCK - 65_536, false).unwrap();
+    let across = a.reserve(48_000, true, 180_000, false).unwrap();
+    assert_eq!(across.vertex_offset, first.vertex_offset + first.vertex_count);
+    assert_eq!(across.index_offset, first.index_offset + first.index_count);
+    a.memory.write(2, across, true);
+    a.free(first);
+    a.squeezed_whole(later(3.0));
+    assert!(a.held() < 3 * MB);
+    assert!(a.memory.has(2, across, true));
+    a.set_pressure(0);
+    let next = a.reserve(60_000, true, 250_000, false).unwrap();
+    a.memory.write(3, next, true);
+    assert!(a.memory.has(2, across, true));
+    a.free(across);
+    assert!(a.memory.has(3, next, true));
+    a.free(next);
+    a.set_pressure(2);
+    a.squeezed_whole(later(8.0));
+    assert_eq!(a.used(), (0, 0));
+    assert_eq!(a.held(), 0);
+}
+
+#[test]
+fn a_retry_counts_the_same_span_as_an_allocation() {
+    let mut a = arena();
+    a.reserve(VERTEX_BLOCK, false, 0, false).unwrap();
+    let first = a.reserve(VERTEX_BLOCK - 32, true, INDEX_BLOCK - 64, false).unwrap();
+    let head = a.reserve(64, true, 128, false).unwrap();
+    let last = a.reserve(VERTEX_BLOCK - 64, true, INDEX_BLOCK - 128, false).unwrap();
+    a.free(head);
+    assert_eq!((a.available().vertex_span, a.available().index_span), (64, 128));
+    a.set_pressure(2);
+    assert_eq!((a.available().vertex_span, a.available().index_span), (96, 192));
+    a.memory.left = Some(0);
+    let joined = a.reserve(96, true, 191, true).unwrap();
+    assert_eq!(joined.vertex_offset, first.vertex_offset + first.vertex_count);
+    assert_eq!(joined.index_offset + 192, last.index_offset);
+    assert_eq!(a.available().vertices, 0);
+    assert_eq!(a.available().indices, 0);
+}
+
+#[test]
+fn the_end_of_a_plain_run_has_no_skin_and_a_gap_is_not_memory() {
+    let mut a = arena();
+    a.set_pressure(2);
+    a.reserve(VERTEX_BLOCK - 32, false, 0, false).unwrap();
+    let skinned = a.reserve(64, true, 0, false).unwrap();
+    assert_eq!(skinned.vertex_offset, VERTEX_BLOCK);
+    let plain = a.reserve(64, false, 0, false).unwrap();
+    assert_eq!(plain.vertex_offset, VERTEX_BLOCK + 64);
+    // The vacant address in the middle must not be used by a face.
+    let mut s = Space::new(4);
+    let mut block = |first| {
+        let run = Run {
+            kind: Kind::Plain,
+            first,
+            blocks: 1,
+        };
+        s.open.push(Open::new(run, Instant::now()));
+    };
+    block(0);
+    block(2);
+    assert_eq!(s.take(Kind::Plain, VERTEX_BLOCK - 32, true), Some(0));
+    assert_eq!(s.take(Kind::Plain, 64, true), Some(VERTEX_BLOCK * 2));
+}
+
+#[test]
+fn large_faces_leave_less_than_a_block_of_tails_per_stream() {
+    let mut a = arena();
+    a.set_pressure(1);
+    let count = 600;
+    for _ in 0..count {
+        a.reserve(60_000, true, 180_000, false).expect("space");
+    }
+    let blocks = |kind| a.memory.given.iter().filter(|r| r.kind == kind).map(|r| r.blocks).sum::<u32>();
+    assert_eq!(blocks(Kind::Skinned), (count * 60_000u32).div_ceil(VERTEX_BLOCK));
+    assert_eq!(blocks(Kind::Indices), (count * 180_000u32).div_ceil(INDEX_BLOCK));
+}
+
+#[test]
 fn blocks_come_ahead_of_the_meshes_and_nobody_waits() {
     let mut a = arena();
     let mut meshes = Vec::new();
@@ -912,20 +1018,35 @@ fn any_order_of_arrivals_and_departures() {
             let mut ranges: Vec<_> = live.iter().map(|(_, m, _)| (m.vertex_offset, m.vertex_count)).collect();
             ranges.sort_unstable();
             assert!(ranges.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0), "seed {seed}");
+            ranges.clear();
+            ranges.extend(
+                live.iter()
+                    .map(|(_, m, _)| (m.index_offset, m.index_alloc_len()))
+                    .filter(|&(_, len)| len > 0),
+            );
+            ranges.sort_unstable();
+            assert!(ranges.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0), "padded indices, seed {seed}");
             let gone = |run: &Run| back.iter().flatten().any(|b| b == run);
             for (_, mesh, skinned) in &live {
-                let run = a
-                    .memory
-                    .given
-                    .iter()
-                    .find(|r| {
-                        r.kind != Kind::Indices
-                            && r.start() <= mesh.vertex_offset
-                            && mesh.vertex_offset + mesh.vertex_count <= r.start() + r.elements()
-                    })
-                    .unwrap_or_else(|| panic!("seed {seed}: a mesh with no memory"));
-                assert!(!skinned || run.kind == Kind::Skinned, "seed {seed}");
-                assert!(!gone(run), "seed {seed}: on its way back to the driver");
+                for (indices, mut at, len) in [
+                    (false, mesh.vertex_offset, mesh.vertex_count),
+                    (true, mesh.index_offset, mesh.index_alloc_len()),
+                ] {
+                    let end = at + len;
+                    let mut kind = None;
+                    while at < end {
+                        let run = a
+                            .memory
+                            .given
+                            .iter()
+                            .find(|r| (r.kind == Kind::Indices) == indices && r.start() <= at && at < r.start() + r.elements())
+                            .unwrap_or_else(|| panic!("seed {seed}: a mesh with no memory"));
+                        assert!(indices || !skinned || run.kind == Kind::Skinned, "seed {seed}");
+                        assert_eq!(*kind.get_or_insert(run.kind), run.kind, "seed {seed}: mixed streams");
+                        assert!(!gone(run), "seed {seed}: on its way back to the driver");
+                        at = run.start() + run.elements();
+                    }
+                }
             }
             // and still has what was written
             if name % 4 == 0 {

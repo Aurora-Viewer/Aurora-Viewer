@@ -1590,6 +1590,9 @@ struct ReflTarget {
 }
 
 struct Targets {
+    /// Size of the single-sample window attachments that survive a
+    /// pipeline change at the same resolution. Measured on first use.
+    common_bytes: u64,
     color_msaa: Option<wgpu::TextureView>,
     color_tex: wgpu::Texture,
     color: wgpu::TextureView,
@@ -3754,6 +3757,8 @@ pub(crate) struct Backend {
     /// and their pixels (`RenderStats::target_bytes_per_pixel`); the TAA
     /// history, made apart, in `taa_bytes`.
     target_bytes: Option<(u64, u64)>,
+    /// Whether a window rebuild this frame can keep the exact order.
+    keep_exact: bool,
     taa_bytes: u64,
     /// Since when `Targets::water_copy` has gone unused (the scene dry, no
     /// water drawn): released after `WATER_COPY_IDLE`.
@@ -7211,10 +7216,10 @@ fn reflection_matrix(n: Vec3, d: f32) -> Mat4 {
 /// atlas, drawn as cards in the scene.
 struct Impostors {
     layout: wgpu::BindGroupLayout,
-    atlas: wgpu::Texture,
-    pages: u32,
+    atlas: ImpostorAtlas,
+    atlas_retry: crate::gpu_alloc::Backoff,
+    pictures: Pictures,
     sprite_capacity: usize,
-    bind_group: wgpu::BindGroup,
     scratch: wgpu::Texture,
     scratch_view: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -7496,6 +7501,64 @@ fn st_step(samples: u32, made: Option<u32>, building: Option<u32>, failed: Optio
     }
 }
 
+struct ImpostorAtlas {
+    texture: wgpu::Texture,
+    group: wgpu::BindGroup,
+    pages: u32,
+}
+
+impl ImpostorAtlas {
+    /// Keep the working texture and group until the copy to the new
+    /// pages is submitted. A refused page only delays new pictures.
+    fn grow(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, pages: u32) -> Option<Self> {
+        let bytes = u64::from(pages * IMPOSTOR_PAGE_TILES) * u64::from(IMPOSTOR_TILE).pow(2) * 8;
+        let mut next = None;
+        if let Err(e) = crate::gpu_alloc::try_made(device, bytes, || {
+            let texture = Impostors::make_atlas(device, pages);
+            let group = Impostors::bind_atlas(device, layout, &texture);
+            next = Some(Self { texture, group, pages });
+        }) {
+            log::warn!(
+                "impostor atlas: {} MiB refused, keeping the previous pages: {}",
+                bytes >> 20,
+                e.reason
+            );
+            return None;
+        }
+        next
+    }
+}
+
+/// The scene plans a picture before the frame gets here. A skipped
+/// frame, a refused page or a rejected submit did not write the tile.
+#[derive(Clone, Copy)]
+struct Pictures([bool; IMPOSTOR_MAX_TILES as usize]);
+
+impl Pictures {
+    fn capture(&mut self, tile: u32, pages: u32) -> bool {
+        let Some(ready) = self.0.get_mut(tile as usize) else { return false };
+        *ready = tile < pages * IMPOSTOR_PAGE_TILES;
+        *ready
+    }
+
+    fn skip(&mut self, captures: &[ImpostorCapture]) {
+        for c in captures {
+            self.capture(c.tile, 0);
+        }
+    }
+
+    fn cards<'a>(&self, sprites: &'a [ImpostorSprite]) -> std::borrow::Cow<'a, [ImpostorSprite]> {
+        let mut cards = std::borrow::Cow::Borrowed(sprites);
+        for (i, sprite) in sprites.iter().enumerate() {
+            let tile = sprite.tile & !IMPOSTOR_FULLBRIGHT;
+            if tile & IMPOSTOR_PENDING == 0 && self.0.get(tile as usize) != Some(&true) {
+                cards.to_mut()[i].tile |= IMPOSTOR_PENDING;
+            }
+        }
+        cards
+    }
+}
+
 impl Impostors {
     fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -7522,7 +7585,9 @@ impl Impostors {
     }
 
     fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout, pipelines: ImpostorPipelines) -> Impostors {
-        let atlas = Self::make_atlas(device, 1);
+        // A pending card is drawn procedurally. Keep the binding valid
+        // without reserving a full HDR page before the first picture.
+        let atlas = Self::make_atlas(device, 0);
         let bind_group = Self::bind_atlas(device, &layout, &atlas);
         let tile = wgpu::Extent3d {
             width: IMPOSTOR_TILE,
@@ -7563,10 +7628,14 @@ impl Impostors {
         let (capture_opaque, capture_blend, capture_faint, sprite, sprite_pick, sprite_depth, sprite_motion, sprite_still) = pipelines;
         Impostors {
             layout,
-            atlas,
-            pages: 1,
+            atlas: ImpostorAtlas {
+                texture: atlas,
+                group: bind_group,
+                pages: 0,
+            },
+            atlas_retry: Default::default(),
+            pictures: Pictures([false; IMPOSTOR_MAX_TILES as usize]),
             sprite_capacity: IMPOSTOR_TILES as usize,
-            bind_group,
             scratch,
             scratch_view,
             depth,
@@ -7582,14 +7651,30 @@ impl Impostors {
         }
     }
 
+    fn atlas_pages(tiles: u32) -> u32 {
+        if tiles == 0 {
+            return 0;
+        }
+        tiles.min(IMPOSTOR_MAX_TILES).div_ceil(IMPOSTOR_PAGE_TILES).next_power_of_two()
+    }
+
+    fn tile_origin(tile: u32) -> wgpu::Origin3d {
+        let local = tile % IMPOSTOR_PAGE_TILES;
+        wgpu::Origin3d {
+            x: (local % IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
+            y: (local / IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
+            z: tile / IMPOSTOR_PAGE_TILES,
+        }
+    }
+
     fn make_atlas(device: &wgpu::Device, pages: u32) -> wgpu::Texture {
-        let size = IMPOSTOR_TILE * IMPOSTOR_TILES_PER_ROW;
+        let size = if pages == 0 { 1 } else { IMPOSTOR_TILE * IMPOSTOR_TILES_PER_ROW };
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some("impostor atlas"),
             size: wgpu::Extent3d {
                 width: size,
                 height: size,
-                depth_or_array_layers: pages,
+                depth_or_array_layers: pages.max(1),
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -7628,8 +7713,8 @@ impl Impostors {
     }
 
     /// Add pages only for allocated pictures, at most 128 MiB. Return the
-    /// old image for a GPU copy before any pass samples the enlarged cache.
-    fn prepare(&mut self, device: &wgpu::Device, lists: &DrawLists) -> Option<wgpu::Texture> {
+    /// new image for a GPU copy before any pass samples the enlarged cache.
+    fn prepare(&mut self, device: &wgpu::Device, lists: &DrawLists) -> Option<ImpostorAtlas> {
         let tiles = lists
             .impostor_sprites
             .iter()
@@ -7638,18 +7723,7 @@ impl Impostors {
             .chain(lists.impostor_captures.iter().map(|c| c.tile))
             .max()
             .map_or(0, |tile| tile + 1);
-        let pages = tiles
-            .div_ceil(IMPOSTOR_TILES)
-            .next_power_of_two()
-            .clamp(1, IMPOSTOR_MAX_TILES / IMPOSTOR_TILES);
-        let old = if pages > self.pages {
-            let atlas = Self::make_atlas(device, pages);
-            self.bind_group = Self::bind_atlas(device, &self.layout, &atlas);
-            self.pages = pages;
-            Some(std::mem::replace(&mut self.atlas, atlas))
-        } else {
-            None
-        };
+        let pages = Self::atlas_pages(tiles);
         if lists.impostor_sprites.len() > self.sprite_capacity {
             self.sprite_capacity = lists.impostor_sprites.len().next_power_of_two();
             self.sprites = device.create_buffer(&wgpu::BufferDescriptor {
@@ -7659,7 +7733,16 @@ impl Impostors {
                 mapped_at_creation: false,
             });
         }
-        old
+        if pages <= self.atlas.pages || !self.atlas_retry.ready(Instant::now()) {
+            return None;
+        }
+        let next = ImpostorAtlas::grow(device, &self.layout, pages);
+        if next.is_some() {
+            self.atlas_retry.made();
+        } else {
+            self.atlas_retry.failed(Instant::now());
+        }
+        next
     }
 
     fn set_pipelines(&mut self, p: ImpostorPipelines) {
@@ -8824,7 +8907,7 @@ impl Backend {
         // small card. Leave a request above the default to make_probes,
         // which can recover if the larger allocation fails.
         let slots = start.probe_slots.min(RenderSettings::default().probe_slots);
-        let probes = crate::probes::Probes::new(&device, slots);
+        let probes = crate::probes::Probes::new(&device, slots, !external);
 
         let shadow_size = 2048u32;
         let shadow_view = Self::make_shadow_atlas(&device, shadow_size, crate::projector_shadows::atlas_maps(2, 2));
@@ -9142,6 +9225,7 @@ impl Backend {
                 rr,
                 external,
                 refuse,
+                None,
             )
         });
         let mut oom = crate::gpu_alloc::Refusals::default();
@@ -9291,6 +9375,7 @@ impl Backend {
             snapshot_id: 0,
             snapshot_preview: false,
             target_bytes: None,
+            keep_exact: false,
             taa_bytes: 0,
             water_copy_idle: None,
             shade_once: Default::default(),
@@ -12144,6 +12229,7 @@ impl Backend {
         rr: bool,
         external: bool,
         refuse: bool,
+        reuse: Option<&Targets>,
     ) -> (Targets, bool) {
         let (w, h) = (width.max(1), height.max(1));
         let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -12158,7 +12244,14 @@ impl Backend {
         } else {
             sampled | wgpu::TextureUsages::COPY_SRC
         };
-        let (color_tex, color) = make_view(device, "hdr", w, h, HDR_FORMAT, 1, hdr_usage);
+        // The slow pipeline build can finish after the scene has filled
+        // the card. The HDR image, depth and scene copy have fixed formats
+        // and usages. A change of G-buffer need not allocate them twice.
+        let before = Self::allocated_bytes(device);
+        let (color_tex, color) = reuse.map_or_else(
+            || make_view(device, "hdr", w, h, HDR_FORMAT, 1, hdr_usage),
+            |t| (t.color_tex.clone(), t.color.clone()),
+        );
         let color_msaa = (samples > 1).then(|| make_view(device, "hdr msaa", w, h, HDR_FORMAT, samples, att).1);
         let (depth_msaa_tex, depth_msaa) = match (samples > 1).then(|| {
             make_view(
@@ -12177,26 +12270,43 @@ impl Backend {
         };
 
         // read by the cursor picks through a compute pass (pick.rs)
-        let (depth_ss_tex, depth_ss) = make_view(
-            device,
-            "depth prepass",
-            w,
-            h,
-            DEPTH_FORMAT,
-            1,
-            sampled | wgpu::TextureUsages::COPY_SRC,
+        let (depth_ss_tex, depth_ss) = reuse.map_or_else(
+            || {
+                make_view(
+                    device,
+                    "depth prepass",
+                    w,
+                    h,
+                    DEPTH_FORMAT,
+                    1,
+                    sampled | wgpu::TextureUsages::COPY_SRC,
+                )
+            },
+            |t| (t.depth_ss_tex.clone(), t.depth_ss.clone()),
         );
-        let (scene_copy_tex, scene_copy) = make_view(
-            device,
-            "scene copy",
-            w,
-            h,
-            HDR_FORMAT,
-            1,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        let (scene_copy_tex, scene_copy) = reuse.map_or_else(
+            || {
+                make_view(
+                    device,
+                    "scene copy",
+                    w,
+                    h,
+                    HDR_FORMAT,
+                    1,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                )
+            },
+            |t| (t.scene_copy_tex.clone(), t.scene_copy.clone()),
         );
-        let water_interface = make_view(device, "nearest water interface", w, h, DEPTH_FORMAT, 1, sampled).1;
-        let water_mask = make_view(device, "water exclusion mask", w, h, wgpu::TextureFormat::R8Unorm, 1, sampled).1;
+        let water_interface = reuse.map_or_else(
+            || make_view(device, "nearest water interface", w, h, DEPTH_FORMAT, 1, sampled).1,
+            |t| t.water_interface.clone(),
+        );
+        let water_mask = reuse.map_or_else(
+            || make_view(device, "water exclusion mask", w, h, wgpu::TextureFormat::R8Unorm, 1, sampled).1,
+            |t| t.water_mask.clone(),
+        );
+        let common_bytes = reuse.map_or_else(|| Self::allocated_bytes(device).saturating_sub(before), |t| t.common_bytes);
         // (of the format the pipelines in use were compiled for)
         let gbuffer = |format: wgpu::TextureFormat| {
             (
@@ -12351,6 +12461,7 @@ impl Backend {
             ],
         });
         let targets = Targets {
+            common_bytes,
             color_msaa,
             color_tex,
             color,
@@ -13159,7 +13270,7 @@ impl Backend {
         // (`make_shadows`): one that is not worded as a full memory must not
         // reach the frames' groups either)
         let ((probes, shadow), error) = crate::gpu_alloc::scoped_error(&device, || {
-            let probes = crate::probes::Probes::new(&device, slots);
+            let probes = crate::probes::Probes::new(&device, slots, !self.external && self.probes_wanted != Some(slots));
             // Slot zero captures only the sky and terrain, without shadows.
             // Replace the atlas in the same scope so a refusal keeps both.
             let shadow = if probes.slots == 1 {
@@ -13191,6 +13302,32 @@ impl Backend {
         self.probes = probes;
         self.probe_faces = ProbeFaces::default();
         true
+    }
+
+    /// A sparse scene can spend its whole visit in the first few slots.
+    /// On the first capture past them, bind the full set without restarting
+    /// any probe. A full card follows the usual smaller-set retry.
+    fn finish_probe_array(&mut self, index: u64) {
+        let result = self.probes.grow(&self.device, |cmd| {
+            crate::device_lost::submit_tracked(&self.lost, &self.queue, index, [cmd]);
+        });
+        if let Err(error) = result {
+            let slots = self.probes.slots;
+            self.probes.growth_refused(&mut self.probes_wanted);
+            if self.oom.probes(true, Instant::now()) {
+                log::warn!("reflection probes: {slots} slot(s) refused, keeping {}: {error}", self.probes.slots);
+            }
+        } else {
+            self.aside = None;
+            let device = self.device.clone();
+            let (_, refused) = crate::gpu_alloc::scoped(&device, || self.remake_frame_groups());
+            first_use(
+                &mut self.oom,
+                "frame groups after growing the probe array",
+                true,
+                refused && !self.lost.get(),
+            );
+        }
     }
 
     /// The shadow atlas and the merge's scratch map for `s`, where they
@@ -13289,7 +13426,11 @@ impl Backend {
 
     /// The bytes of the live textures and buffers (wgpu's counters).
     fn live_bytes(&self) -> u64 {
-        let live = self.device.get_internal_counters().hal;
+        Self::allocated_bytes(&self.device)
+    }
+
+    fn allocated_bytes(device: &wgpu::Device) -> u64 {
+        let live = device.get_internal_counters().hal;
         (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64
     }
 
@@ -13877,7 +14018,7 @@ impl Backend {
 
     /// A set of render targets of `size`, for the settings as they are, and
     /// whether the video memory refused those only Ray Reconstruction reads.
-    fn make_set(&self, refuse: bool, size: (u32, u32)) -> (Targets, bool) {
+    fn make_set(&self, refuse: bool, size: (u32, u32), reuse: bool) -> (Targets, bool) {
         Self::make_targets(
             &self.device,
             &self.post_layout,
@@ -13897,6 +14038,7 @@ impl Backend {
             self.rr_compiled,
             self.external,
             refuse,
+            reuse.then_some(&self.targets),
         )
     }
 
@@ -13904,9 +14046,6 @@ impl Backend {
     /// when the video memory refused the targets only Ray Reconstruction
     /// reads (`make_targets`).
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) -> bool {
-        // A replacement set has no blend lists or shade-once targets.
-        // Release the old ones before asking for the new set's memory.
-        self.drop_draw_targets();
         // the water's scene copy let go before the new set is asked for (the
         // new set has none; the next wet frame makes it again): a full-size
         // texture would otherwise take room the set may need
@@ -13960,10 +14099,28 @@ impl Backend {
         // has the pipelines without its guides first, `rebuild_targets`, so
         // its targets are made without them)
         let snapshot = self.snapshot_window.is_some() && !forced;
-        // the new targets are made while the old ones live: the counters'
-        // growth in between is what this size takes
+        // Only a valid window set, never a placeholder, capture, or
+        // memory retry. Both sets must be single-sample. The exact order
+        // owns only its own buffers and views, all of this same size.
+        let reuse = !forced
+            && !refuse
+            && !self.oom.targets
+            && !self.targets_shrunk
+            && self.snapshot_window.is_none()
+            && !self.external
+            && !self.capturing
+            && self.msaa_samples == 1
+            && self.targets.depth_msaa.is_none()
+            && size == (self.targets.color_tex.width(), self.targets.color_tex.height());
+        let order = if reuse && self.keep_exact {
+            self.targets.blend_exact.take().filter(|o| o.size() == size)
+        } else {
+            None
+        };
+        self.drop_draw_targets();
         let before = self.live_bytes();
-        let (targets, rr_refused) = self.make_set(refuse, size);
+        let (mut targets, rr_refused) = self.make_set(refuse, size, reuse);
+        targets.blend_exact = order;
         // (a snapshot's Ray Reconstruction targets refused: super
         // resolution draws every capture from here, the window's left as it
         // was)
@@ -13974,7 +14131,8 @@ impl Backend {
             self.smaa
                 .make_targets(&self.device, &self.queue, &self.dummies.white, size.0, size.1, self.surface_srgb)
         });
-        let made = self.live_bytes().saturating_sub(before);
+        let kept = if reuse { targets.common_bytes } else { 0 };
+        let made = self.live_bytes().saturating_sub(before) + kept;
         self.target_bytes = Some((made, u64::from(size.0) * u64::from(size.1)));
         self.targets = targets;
         self.rt_aside.remade(Instant::now());
@@ -16487,7 +16645,7 @@ impl Backend {
             return true;
         }
         let device = self.device.clone();
-        let (small, refused) = crate::gpu_alloc::scoped(&device, || self.make_set(false, (1, 1)).0);
+        let (small, refused) = crate::gpu_alloc::scoped(&device, || self.make_set(false, (1, 1), false).0);
         if refused {
             return false;
         }
@@ -16707,6 +16865,7 @@ impl Backend {
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds);
         }
         uploads.after_submit(&self.queue);
+        self.impostors.pictures.skip(&spent.lists.impostor_captures);
         // (nothing was drawn for the pixel this frame began to answer)
         self.drawn_pick.abandon();
         self.part_pick.abandon();
@@ -17481,8 +17640,6 @@ impl Backend {
 
     /// The second camera's picture of `packet`, by its renderer.
     fn draw_second_view(&mut self, mut packet: FramePacket) {
-        // Match the cubes already available even while an increase waits for memory.
-        packet.settings.probe_slots = self.probes.slots;
         let Some(second) = self.second.as_mut() else {
             return;
         };
@@ -17523,7 +17680,7 @@ impl Backend {
             second.backend.remake_frame_groups();
         }
         second.backend.probe_faces = ProbeFaces {
-            sky_ready: second.backend.probes.slots == self.probes.slots && self.probe_faces.sky_ready,
+            sky_ready: self.probe_faces.sky_ready,
             ..ProbeFaces::default()
         };
         let drew = second.backend.render_view(packet).drew;
@@ -17691,6 +17848,8 @@ impl Backend {
     }
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
+        self.keep_exact = (packet.lists.blend_depth_mode == RiggedBlendDepth::Exact || packet.lists.blend_exact_held)
+            && crate::oit_stochastic::method(packet.settings.oit) == crate::oit_stochastic::Method::Off;
         // (timed here, not in `render`: the second camera's and the VR
         // eyes' backends call this directly, and their `last_frame_ms` is
         // what `frame_slow` reads for their own builds)
@@ -17963,12 +18122,21 @@ impl Backend {
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
-        stats.probe_slots = self.probes.slots;
+        if !self.external
+            && !self.remake
+            && self.probes.set == probe_set
+            && let Some(c) = params.probes.capture
+            && c.slot < self.probes.slots
+            && c.slot >= self.probes.backed()
+        {
+            self.finish_probe_array(index);
+        }
+        stats.probe_slots = self.probes.scene_slots(capturing);
         stats.probe_set = self.probes.set;
         // (a probe set made in this frame has none of the faces captured
         // into the one before: the face asked would finish a capture from
         // an empty cube. The viewer captures all again, `probe_set`)
-        if self.probes.set != probe_set {
+        if self.probes.set != probe_set || params.probes.capture.is_some_and(|c| c.slot >= self.probes.backed()) {
             params.probes.capture = None;
         }
         // A packet prepared before a resize can still refer to the
@@ -19349,8 +19517,9 @@ impl Backend {
         let probe_walk = crate::probes::ProbeWalk::from_env();
         // (the viewer asks for what the device holds, `fitted_probe_slots`:
         // this is for the frames until a new number of slots is applied)
-        let probe_list: std::borrow::Cow<[crate::types::ProbeGpu]> = if f.probes.probes.iter().any(|p| p.slot[0] >= self.probes.slots) {
-            f.probes.probes.iter().filter(|p| p.slot[0] < self.probes.slots).copied().collect()
+        let backed = self.probes.backed();
+        let probe_list: std::borrow::Cow<[crate::types::ProbeGpu]> = if f.probes.probes.iter().any(|p| p.slot[0] >= backed) {
+            f.probes.probes.iter().filter(|p| p.slot[0] < backed).copied().collect()
         } else {
             std::borrow::Cow::Borrowed(&f.probes.probes)
         };
@@ -19883,7 +20052,7 @@ impl Backend {
         // ---- reflection probes: list for the shaders, face capture uniforms
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
         paths = paths.with(ShaderPaths::PROBE, f.probes.enabled && !probe_list.is_empty());
-        fold_words.probes_enabled = crate::probes::folded_probes(f.probes.enabled, self.probes.slots, &probe_list);
+        fold_words.probes_enabled = crate::probes::folded_probes(f.probes.enabled, backed, &probe_list);
         let remade = self.pipeline_build.is_some() || self.reload_build.is_some();
         let pipelines_settled = pipeline_fold::settled(remade, f.scene_paused, f.shadows_to_come);
         // The small blend set can pay for itself while the driver still
@@ -19939,7 +20108,7 @@ impl Backend {
         );
         // (a capture for a slot the set kept does not have would overwrite its
         // last one: the viewer places probes in `RenderStats::probe_slots`)
-        let capture = f.probes.capture.filter(|c| c.slot < self.probes.slots);
+        let capture = f.probes.capture.filter(|c| c.slot < backed);
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
         let irr_capture = capture.is_some() && !f.sky.classic && !f.sky.no_post;
@@ -20010,7 +20179,18 @@ impl Backend {
             }
         }
         // impostor pictures: lit like the scene, seen from the camera
-        let imp_caps: Vec<&ImpostorCapture> = lists.impostor_captures.iter().take(IMPOSTOR_CAPTURES).collect();
+        let next_atlas = self.impostors.prepare(&self.device, lists);
+        let picture_pages = next_atlas.as_ref().map_or(self.impostors.atlas.pages, |a| a.pages);
+        // A new picture can replace a different avatar. Until the GPU
+        // accepts this frame, the old tile is no longer safe to sample.
+        self.impostors.pictures.skip(&lists.impostor_captures);
+        let mut pictures = self.impostors.pictures;
+        let imp_caps: Vec<&ImpostorCapture> = lists
+            .impostor_captures
+            .iter()
+            .take(IMPOSTOR_CAPTURES)
+            .filter(|c| pictures.capture(c.tile, picture_pages))
+            .collect();
         for (i, c) in imp_caps.iter().enumerate() {
             let mut cf = f.clone();
             cf.shadows = false;
@@ -20056,14 +20236,10 @@ impl Backend {
             self.queue.write_buffer(&self.refl_buffers[9], 0, bytemuck::bytes_of(&u));
         }
         self.path_use.note(paths, Instant::now());
-        let old_impostor_atlas = self.impostors.prepare(&self.device, lists);
         let n_sprites = lists.impostor_sprites.len();
         if n_sprites > 0 {
-            self.queue.write_buffer(
-                &self.impostors.sprites,
-                0,
-                bytemuck::cast_slice(&lists.impostor_sprites[..n_sprites]),
-            );
+            let cards = pictures.cards(&lists.impostor_sprites);
+            self.queue.write_buffer(&self.impostors.sprites, 0, bytemuck::cast_slice(&cards));
         }
         // One-sided faces cast from their lit side only: the depth-only
         // casters are drawn with their back faces culled, and a
@@ -20772,16 +20948,18 @@ impl Backend {
         if self.motion_cut && self.motion_now {
             self.motion_history.encode(&self.device, &mut encoder, &scene);
         }
-        if let Some(old) = old_impostor_atlas {
+        let atlas = next_atlas.as_ref().unwrap_or(&self.impostors.atlas);
+        if next_atlas.is_some() && self.impostors.atlas.pages > 0 {
+            let old = &self.impostors.atlas.texture;
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &old,
+                    texture: old,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.impostors.atlas,
+                    texture: &atlas.texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -21134,7 +21312,7 @@ impl Backend {
                 // the mesh buffers. Groups 0..2 come from bind_mesh above.
                 if k == 0 && mode == crate::DrawnMode::LeftVisible && n_sprites > 0 {
                     pass.set_pipeline(&self.impostors.sprite_pick);
-                    pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                    pass.set_bind_group(3, &atlas.group, &[]);
                     pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                     pass.draw(0..6, 0..n_sprites as u32);
                 }
@@ -21998,11 +22176,9 @@ impl Backend {
                 }
             }
         }
-        // A camera press through an ignored wall needs the original draw
-        // lists before Hi-Z culls them. Pick from the same atlas as the
-        // visible pass, even when a tile is new or reassigned this frame.
-        let capture_impostors = |encoder: &mut wgpu::CommandEncoder| {
-            // ---- impostor pictures, copied into their atlas tile
+        // Capture before the first possible reader, including picks,
+        // motion and contact shadows, even for a newly assigned tile.
+        {
             let faint = !impostor_ab_off();
             for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
                 {
@@ -22036,7 +22212,6 @@ impl Backend {
                         draw(&mut pass, &self.impostors.capture_faint, *blend);
                     }
                 }
-                let tile = c.tile % IMPOSTOR_TILES;
                 encoder.copy_texture_to_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &self.impostors.scratch,
@@ -22045,13 +22220,9 @@ impl Backend {
                         aspect: wgpu::TextureAspect::All,
                     },
                     wgpu::TexelCopyTextureInfo {
-                        texture: &self.impostors.atlas,
+                        texture: &atlas.texture,
                         mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: (tile % IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
-                            y: (tile / IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
-                            z: c.tile / IMPOSTOR_TILES,
-                        },
+                        origin: Impostors::tile_origin(c.tile),
                         aspect: wgpu::TextureAspect::All,
                     },
                     wgpu::Extent3d {
@@ -22061,12 +22232,10 @@ impl Backend {
                     },
                 );
             }
-        };
-        let early_pick = drawn_px.filter(|(_, _, mode)| mode.through_ignored());
-        let early_cards = n_sprites > 0 && early_pick.is_some_and(|(_, _, mode)| mode.alpha_mode() == crate::DrawnMode::LeftVisible);
-        if early_cards {
-            capture_impostors(&mut encoder);
         }
+        // A camera press through an ignored wall needs the original draw
+        // lists before Hi-Z culls them.
+        let early_pick = drawn_px.filter(|(_, _, mode)| mode.through_ignored());
         if let Some((_, _, mode)) = early_pick {
             draw_pick(&mut encoder, mode);
         }
@@ -22206,7 +22375,7 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_pipeline(still);
-                pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                pass.set_bind_group(3, &atlas.group, &[]);
                 pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                 pass.draw(0..6, 0..n_sprites as u32);
             }
@@ -22432,7 +22601,7 @@ impl Backend {
                 }
                 if n_sprites > 0 {
                     pass.set_pipeline(&self.impostors.sprite_depth);
-                    pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                    pass.set_bind_group(3, &atlas.group, &[]);
                     pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                     pass.draw(0..6, 0..n_sprites as u32);
                 }
@@ -22778,7 +22947,7 @@ impl Backend {
                 } else {
                     &self.impostors.sprite_depth
                 });
-                pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                pass.set_bind_group(3, &atlas.group, &[]);
                 pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                 pass.draw(0..6, 0..n_sprites as u32);
             }
@@ -23127,9 +23296,6 @@ impl Backend {
 
         prof.mark("reflections");
         mark(&mut encoder, MARK_REFL_END);
-        if !early_cards {
-            capture_impostors(&mut encoder);
-        }
         // the cards' and the blended faces' depth and motion, for TAA and
         // FSR (`draw_blend_motion`, above)
         if !blend_motion_late {
@@ -23718,7 +23884,7 @@ impl Backend {
             // impostor cards (last: they rebind vertex buffer 0)
             if n_sprites > 0 {
                 pass.set_pipeline(&self.impostors.sprite);
-                pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                pass.set_bind_group(3, &atlas.group, &[]);
                 pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                 pass.draw(0..6, 0..n_sprites as u32);
             }
@@ -27284,6 +27450,10 @@ impl Backend {
         if !draw_rejected {
             stats.blend_draw = blend_draw;
             self.probe_faces = faces_after;
+            self.impostors.pictures = pictures;
+            if let Some(atlas) = next_atlas {
+                self.impostors.atlas = atlas;
+            }
         }
         if let Some(strobe) = &mut self.strobe {
             strobe.seen((self.last_inv_vp, self.last_curvature));
@@ -29987,14 +30157,75 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn a_refused_page_keeps_the_old_cards_and_waits_for_a_real_capture() {
+        let mut pictures = Pictures([false; IMPOSTOR_MAX_TILES as usize]);
+        let tile = IMPOSTOR_PAGE_TILES;
+        let sprites = [1, tile | IMPOSTOR_FULLBRIGHT, IMPOSTOR_PENDING].map(|tile| ImpostorSprite {
+            tile,
+            record: 27,
+            ..bytemuck::Zeroable::zeroed()
+        });
+        assert!(!pictures.capture(tile, 1));
+        assert!(pictures.capture(1, 1));
+        let cards = pictures.cards(&sprites);
+        assert_eq!(cards[0].tile, 1);
+        assert_eq!(cards[1].tile, tile | IMPOSTOR_FULLBRIGHT | IMPOSTOR_PENDING);
+        assert_eq!(cards[1].record, 27);
+        assert_eq!(cards[2].tile, IMPOSTOR_PENDING);
+        let mut next = pictures;
+        assert!(next.capture(tile, 2));
+        assert!(matches!(next.cards(&sprites), std::borrow::Cow::Borrowed(_)));
+        // A rejected copy leaves the last submitted set in use.
+        assert_ne!(pictures.cards(&sprites)[1].tile & IMPOSTOR_PENDING, 0);
+        pictures = next;
+        assert_eq!(pictures.cards(&sprites)[1].tile, tile | IMPOSTOR_FULLBRIGHT);
+        pictures.skip(&[ImpostorCapture {
+            tile,
+            eye: Vec3::ZERO,
+            view: Mat4::IDENTITY,
+            half: 1.0,
+            depth: 2.0,
+            opaque: Vec::new(),
+            blend: Vec::new(),
+        }]);
+        assert_eq!(pictures.cards(&sprites)[0].tile, 1);
+        assert_ne!(pictures.cards(&sprites)[1].tile & IMPOSTOR_PENDING, 0);
+    }
+
+    #[test]
+    fn only_real_impostor_pictures_need_pages_and_each_has_its_own_tile() {
+        assert_eq!(
+            [0, 1, 16, 17, 33, 65, 129, 256].map(Impostors::atlas_pages),
+            [0, 1, 1, 2, 4, 8, 16, 16]
+        );
+        assert_eq!((IMPOSTOR_TILE, IMPOSTOR_TILES, IMPOSTOR_MAX_TILES), (256, 64, 256));
+        let src = include_str!("shaders/object.wgsl");
+        assert!(src.contains(&format!("override impostor_tiles_per_row: f32 = {IMPOSTOR_TILES_PER_ROW}.0;")));
+        let mut seen = std::collections::HashSet::new();
+        for tile in 0..IMPOSTOR_MAX_TILES {
+            let origin = Impostors::tile_origin(tile);
+            assert!(origin.z < Impostors::atlas_pages(tile + 1));
+            assert!(origin.x.max(origin.y) + IMPOSTOR_TILE <= IMPOSTOR_TILES_PER_ROW * IMPOSTOR_TILE);
+            assert!(seen.insert((origin.x, origin.y, origin.z)));
+        }
+    }
+
+    #[test]
     #[ignore = "requires a GPU"]
     fn gpu_impostor_atlas_growth_preserves_pictures_and_separates_pages() {
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let before = Impostors::make_atlas(&device, 1);
-        let after = Impostors::make_atlas(&device, 2);
+        let empty = Impostors::make_atlas(&device, 0);
+        let _bound = Impostors::bind_atlas(&device, &Impostors::layout(&device), &empty);
+        assert_eq!((empty.width(), empty.height(), empty.depth_or_array_layers()), (1, 1, 1));
+        let layout = Impostors::layout(&device);
+        let before = ImpostorAtlas::grow(&device, &layout, 1).unwrap().texture;
+        crate::gpu_alloc::tests::refuse_made(1, 16 << 20);
+        assert!(ImpostorAtlas::grow(&device, &layout, 2).is_none());
+        assert_eq!(crate::gpu_alloc::tests::refusals_left(), 0);
+        let after = ImpostorAtlas::grow(&device, &layout, 2).unwrap().texture;
         let extent = wgpu::Extent3d {
             width: 1,
             height: 1,
