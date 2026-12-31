@@ -153,6 +153,7 @@ pub(super) fn cards(
     residents: bool,
 ) {
     let now = std::time::SystemTime::now();
+    let card_w = place.width(ctx.content_rect(), WIDTH);
     let recent = recent(world, now, seconds, max_lines, residents, |line| {
         let small = super::object_row::compact(line, compact_automated);
         let (width, size, look) = if small {
@@ -164,9 +165,9 @@ pub(super) fn cards(
             };
             let size = chat_size(ctx, super::object_row::TEXT);
             let lead = time_w + if line.kind.is_notice() { super::pic_side(size) + 2.0 } else { 0.0 };
-            (WIDTH - 18.0 - lead, size, JobLook::Compact)
+            (card_w - 18.0 - lead, size, JobLook::Compact)
         } else {
-            let width = WIDTH - 18.0 - if line.kind.is_notice() { 0.0 } else { PICTURE + GAP };
+            let width = card_w - 18.0 - if line.kind.is_notice() { 0.0 } else { PICTURE + GAP };
             (width, chat_size(ctx, TEXT), JobLook::Body)
         };
         rows(ctx, line, line_job(ctx, line, p, world, want_names, width, size, false, look))
@@ -176,7 +177,7 @@ pub(super) fn cards(
     }
     let mut links: Vec<(egui::Rect, Link, Color32)> = Vec::new();
     let mut names: Vec<(egui::Rect, &ChatLine)> = Vec::new();
-    let shift = super::lines_area(ctx, place, WIDTH, |ui, right| {
+    let shift = super::lines_area(ctx, place, card_w, |ui, right| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for group in groups(&recent) {
             let card_alpha = group.iter().map(|l| alpha(seconds, l, now)).fold(0.0_f32, f32::max);
@@ -208,7 +209,7 @@ pub(super) fn cards(
                     ui.multiply_opacity(card_alpha * crate::ui::colors::beyond_range_alpha(group[0]));
                     if small {
                         compact_card(
-                            ui, p, emoji, world, want_names, &group, seconds, now, card_alpha, times, &mut links, &mut names,
+                            ui, p, emoji, world, want_names, &group, card_w, seconds, now, card_alpha, times, &mut links, &mut names,
                         );
                         return;
                     }
@@ -221,6 +222,7 @@ pub(super) fn cards(
                         want_names,
                         wanted_pics,
                         &group,
+                        card_w,
                         seconds,
                         now,
                         card_alpha,
@@ -259,6 +261,7 @@ fn card<'a>(
     want_names: &mut HashSet<uuid::Uuid>,
     wanted_pics: &mut HashSet<uuid::Uuid>,
     group: &[&'a ChatLine],
+    card_w: f32,
     seconds: f32,
     now: std::time::SystemTime,
     card_alpha: f32,
@@ -281,13 +284,13 @@ fn card<'a>(
             world,
             want_names,
             first,
-            WIDTH - 18.0,
+            card_w - 18.0,
             alpha(seconds, first, now) / card_alpha.max(0.01),
             links,
         );
         return;
     }
-    let text_w = WIDTH - 18.0 - PICTURE - GAP;
+    let text_w = card_w - 18.0 - PICTURE - GAP;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (pic, _) = ui.allocate_exact_size(egui::vec2(PICTURE, PICTURE), egui::Sense::hover());
@@ -344,6 +347,7 @@ fn compact_card<'a>(
     world: &World,
     want_names: &mut HashSet<uuid::Uuid>,
     group: &[&'a ChatLine],
+    card_w: f32,
     seconds: f32,
     now: std::time::SystemTime,
     card_alpha: f32,
@@ -377,7 +381,7 @@ fn compact_card<'a>(
             p,
             world,
             want_names,
-            WIDTH - 18.0 - lead,
+            card_w - 18.0 - lead,
             size,
             false,
             JobLook::Compact,

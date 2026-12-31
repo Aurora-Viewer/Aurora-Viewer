@@ -138,6 +138,13 @@ pub(crate) fn pointer_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     interface_at(ctx, pos) || ctx.egui_is_using_pointer() || resize::contains_pointer(ctx, pos) || solid_background_at(ctx, pos)
 }
 
+/// Whether the interface is at `pos` (logical points), for a finger that
+/// lands there: `pointer_over_ui` without what egui's own pointer holds,
+/// which another finger may be dragging.
+pub(crate) fn point_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    interface_at(ctx, pos) || resize::contains_pointer(ctx, pos) || solid_background_at(ctx, pos)
+}
+
 /// `Context::is_pointer_over_egui` asked at `pos` (logical points) instead
 /// of egui's last pointer: the topmost interactable area there, as last
 /// shown, is the interface; a background area only outside the room the
@@ -165,6 +172,9 @@ fn root_room_id() -> egui::Id {
 /// At the end of the root `run_ui` closure: the room its Ui leaves free,
 /// which egui records for `is_pointer_over_egui` but keeps to itself
 /// (`PassState::root_ui_available_rect`, read the same way by `interface_at`).
+/// On a screen that keeps some of the viewport for itself (a tablet's status
+/// and home bars, the on-screen keyboard), the bars are laid out in a child
+/// of the root (app.rs), and `ui` is that child.
 pub(crate) fn record_root_room(ui: &egui::Ui) {
     let room = ui.available_rect_before_wrap();
     ui.ctx().data_mut(|d| d.insert_temp(root_room_id(), room));

@@ -218,3 +218,27 @@ fn a_background_area_follows_egui_s_rule_at_the_cursor() {
         assert_eq!(interface_at(&ctx, pos), ctx.is_pointer_over_egui(), "at {pos:?}");
     }
 }
+
+/// A tablet's screen keeps an edge for its status bar: the bars are laid out
+/// in a child of the root (app.rs), whose room is the one recorded, so a
+/// finger on such a bar is on the interface.
+#[test]
+fn a_bar_laid_out_inside_the_screens_insets_is_the_interfaces() {
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let content = egui::Rect::from_min_max(egui::pos2(0.0, 40.0), screen.max);
+    for _ in 0..2 {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(content));
+            egui::Panel::top("inset_bar").exact_size(30.0).show(&mut inner, |_| {});
+            record_root_room(&inner);
+        }));
+    }
+    assert!(point_over_ui(&ctx, egui::pos2(400.0, 55.0)), "on the bar");
+    assert!(point_over_ui(&ctx, egui::pos2(400.0, 20.0)), "on the screen's own edge");
+    assert!(!point_over_ui(&ctx, egui::pos2(400.0, 300.0)), "on the world");
+}

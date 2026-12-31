@@ -34,19 +34,22 @@ pub(super) fn temprun_resync(ended_double_tap: bool, changed: bool, autopilot_ru
 
 impl App {
     /// The run state the simulator was told (SetAlwaysRun): "Always run",
-    /// a double-tap run, or the run to a double-clicked point.
+    /// a double-tap run, the run to a double-clicked point, or the touch
+    /// stick's at its rim.
     pub(super) fn running(&self) -> bool {
         run_state(
             self.always_run,
-            self.temp_run.is_some() || self.autopilot.as_ref().is_some_and(|a| a.run),
+            self.temp_run.is_some() || self.touch.running || self.autopilot.as_ref().is_some_and(|a| a.run),
             self.world.rlva.has("temprun"),
         )
     }
 
-    /// What SetAlwaysRun carries (LLAgent::sendWalkRun): `running` or a
-    /// joystick run; `send_from` masks it while VR walking overrides it.
+    /// What SetAlwaysRun carries (LLAgent::sendWalkRun): `running`, a
+    /// joystick run or a game controller's; `send_from` masks it while VR
+    /// walking overrides it. Whatever ends its own run sends this, so that
+    /// the run another input still asks for goes on.
     pub(super) fn walk_run(&self) -> bool {
-        self.running() || self.joystick.running
+        self.running() || self.joystick.running || self.game_control.running
     }
 
     /// Offline with AURORA_DEMO_LINK: the keys go to the stand-in simulator
