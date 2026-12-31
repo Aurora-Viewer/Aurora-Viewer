@@ -838,6 +838,8 @@ fn animated_body_dz(rig: &Rig, base: &SkeletonBase, delta: &[Vec3]) -> f32 {
 #[derive(Default)]
 pub struct Controller {
     pub(super) poser: Option<(Arc<crate::ik_edit::poser::SubjectPose>, Mat4)>,
+    /// VTuber mode's tracked joints, over our own avatar's animation.
+    pub(super) tracked: Option<Arc<crate::vtuber::retarget::Layer>>,
     pub(super) ik: super::ik::Pose,
     /// LLControlAvatar disables default head / eye motions.
     pub control: bool,
@@ -2550,6 +2552,16 @@ impl Controller {
         });
         let bent = self.preview_bend.apply(rig, rotations);
         let rotations = bent.as_deref().unwrap_or(rotations);
+        // The webcam's tracking, over the pose with its seat and its feet
+        // on the ground; the editors' own poses are left to them.
+        let tracked = self
+            .tracked
+            .as_ref()
+            .filter(|_| !self.control && self.poser.is_none() && !self.ik.edit.active && self.preview_start.is_none())
+            .and_then(|layer| layer.over(rig, rest_pos, rotations, positions));
+        let (rotations, positions) = tracked
+            .as_ref()
+            .map_or((rotations, positions), |(r, p)| (r.as_slice(), p.as_slice()));
         // Procedural motion needs the full skeleton even when the caller
         // requests only a prefix. A normal frame already has room for it.
         let mut full = Vec::new();

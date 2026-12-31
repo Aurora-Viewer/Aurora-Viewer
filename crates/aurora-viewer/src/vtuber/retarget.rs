@@ -1,7 +1,9 @@
 //! From the webcam's tracked points to our avatar's joints: an Aurora
 //! addition. Everything here is drawn on our screen only,
-//! as a poser layer: nothing is sent, other residents see the avatar as
-//! before.
+//! nothing is sent, other residents see the avatar as before. In Avatar
+//! Studio it is a whole pose, a poser layer (`apply`); in the world the
+//! tracked joints are laid over what the avatar is doing (`Layer`): it sits,
+//! walks or dances on, and what the webcam does not see keeps its animation.
 //!
 //! The person faces the camera, so the picture's axes (x right, y down, z
 //! away) are the avatar's (x forward, y left, z up) as `avatar` turns them.
@@ -13,6 +15,7 @@ use super::Calibration;
 use crate::{ik_edit::poser::SubjectPose, scene::anim::Rig};
 use aurora_vtuber::{Tracked, blendshape, body::point as bp, face::point as fp};
 use glam::{Mat3, Quat, Vec3};
+use std::sync::Arc;
 
 /// The picture's axes to the avatar's, for a person facing the camera.
 pub fn avatar(v: Vec3) -> Vec3 {
@@ -53,6 +56,9 @@ pub struct Targets {
     pub turns: Vec<(&'static str, Quat)>,
     /// Leaning toward the camera (radians forward), from the head's distance.
     pub lean: Option<f32>,
+    /// The expressions are the voice's alone: the eyes and brows are not
+    /// tracked.
+    pub mouth_only: bool,
 }
 
 impl Targets {
@@ -140,8 +146,14 @@ pub struct Shown {
     hands: [Quat; 2],
     fingers: [[[Vec3; 3]; 5]; 2],
     hand_weight: [f32; 2],
+    /// How far the head and the arms are tracked now: in the world, what is
+    /// left goes to the avatar's animation.
+    head_weight: f32,
+    arm_weight: [f32; 2],
     shapes: [f32; 52],
     face_weight: f32,
+    /// The same for the eyes, brows and cheeks, which the voice leaves alone.
+    upper_face_weight: f32,
     /// A VMC app's joints, each with its weight (gliding back when lost).
     turns: std::collections::HashMap<&'static str, (Quat, f32)>,
 }
@@ -156,8 +168,11 @@ impl Default for Shown {
             hands: [Quat::IDENTITY; 2],
             fingers: [[[Vec3::X; 3]; 5]; 2],
             hand_weight: [0.0; 2],
+            head_weight: 0.0,
+            arm_weight: [0.0; 2],
             shapes: [0.0; 52],
             face_weight: 0.0,
+            upper_face_weight: 0.0,
             turns: Default::default(),
         }
     }
@@ -176,6 +191,15 @@ impl Shown {
         let slow = 1.0 - (-dt.max(0.0) / 0.35).exp();
         let head = t.head.map_or(Quat::IDENTITY, |h| (h * calibration.head.inverse()).normalize());
         self.head = self.head.slerp(head, if t.head.is_some() { k } else { slow });
+        let weigh = |weight: &mut f32, seen: bool| {
+            if seen {
+                *weight += (1.0 - *weight) * k;
+            } else {
+                *weight -= *weight * slow;
+            }
+        };
+        weigh(&mut self.head_weight, t.head.is_some());
+        weigh(&mut self.upper_face_weight, t.shapes.is_some() && !t.mouth_only);
         let chest = t
             .shoulders
             .and_then(Vec3::try_normalize)
@@ -185,6 +209,7 @@ impl Shown {
         self.chest = self.chest.slerp(chest, if t.shoulders.is_some() { k } else { slow });
         self.lean += (t.lean.unwrap_or(0.0) - self.lean) * if t.lean.is_some() { k } else { slow };
         for side in SIDES {
+            weigh(&mut self.arm_weight[side], t.arms[side].is_some());
             let (target, rate) = t.arms[side].map_or((relaxed_arm(side), slow), |a| (a, k));
             for bone in 0..2 {
                 self.arms[side][bone] = ease_vec(self.arms[side][bone], target[bone], rate);
@@ -375,41 +400,106 @@ impl Joints {
 }
 
 enum Drive {
-    /// A turn of the whole joint from its rest, in the avatar's axes.
+    /// A turn of the whole joint from its rest, in the body's axes.
     Turn(Quat, f32),
+    /// A turn added to where the joint is, in the body's axes.
+    Over(Quat, f32),
     /// Aim the bone (its rest direction in its own frame) at a direction.
     Aim(Vec3, Vec3, f32),
+    /// Aim a finger's bone at a direction given in the hand's own frame:
+    /// the wrist, that frame at rest, the bone, the direction.
+    Finger(usize, Quat, Vec3, Vec3, f32),
     /// A turn in the joint's own frame, on top of its rest.
-    Local(Quat),
+    Local(Quat, f32),
 }
 
-/// The pose to draw: `base` (the avatar's shape, its joints' rest
-/// positions and scales) with the tracked joints turned and the face bones
-/// moved.
+/// The pose to draw in Avatar Studio: `base` (the avatar's shape, its
+/// joints' rest positions and scales) with the tracked joints turned and the
+/// face bones moved.
 pub fn apply(rig: &Rig, joints: &Joints, base: &SubjectPose, shown: &Shown) -> SubjectPose {
-    let n = rig.len();
     let mut pose = base.clone();
     pose.rotations.clone_from(&rig.local_rot);
     pose.origin.clone_from(&rig.local_rot);
-    // the rest pose's world turns and positions, in the avatar's axes
+    lay(rig, joints, &base.positions, &mut pose.rotations, &mut pose.positions, shown, false);
+    pose
+}
+
+/// The tracking as laid over our avatar's animation in the world
+/// (`scene::anim::Controller`).
+pub struct Layer {
+    pub joints: Arc<Joints>,
+    pub shown: Shown,
+}
+
+impl Layer {
+    /// `rotations` and `positions`: the animated pose, each joint in its
+    /// parent's frame; `rest`: the avatar's shape. None when they are not
+    /// those of this skeleton, or the result could not be drawn.
+    pub fn over(&self, rig: &Rig, rest: &[Vec3], rotations: &[Quat], positions: &[Vec3]) -> Option<(Vec<Quat>, Vec<Vec3>)> {
+        let n = rig.len();
+        if !self.joints.fits(rig) || rest.len() != n || rotations.len() != n || positions.len() != n {
+            return None;
+        }
+        let mut rotations = rotations.to_vec();
+        let mut positions = positions.to_vec();
+        lay(rig, &self.joints, rest, &mut rotations, &mut positions, &self.shown, true);
+        let drawable = rotations.iter().all(|q| q.is_finite()) && positions.iter().all(|p| p.is_finite());
+        drawable.then_some((rotations, positions))
+    }
+}
+
+/// The body's axes as the person facing the camera shares them, from how
+/// the chest is turned. Slouching in a chair keeps the head and the arms
+/// level, as the person's are; lying down, they go with the body.
+fn body_axes(chest: Quat) -> Quat {
+    let up = chest * Vec3::Z;
+    let upright = (Quat::from_rotation_arc(up.normalize_or(Vec3::Z), Vec3::Z) * chest).normalize();
+    let tilt = up.z.clamp(-1.0, 1.0).acos().to_degrees();
+    let t = ((tilt - 35.0) / 35.0).clamp(0.0, 1.0);
+    upright.slerp(chest, t * t * (3.0 - 2.0 * t)).normalize()
+}
+
+/// The joints the seat, the walk or the dance keeps in the world, whatever
+/// a VMC app sends for them.
+fn below_the_waist(joint: &str) -> bool {
+    ["mPelvis", "mHip", "mKnee", "mAnkle", "mFoot", "mToe"]
+        .iter()
+        .any(|part| joint.starts_with(part))
+}
+
+/// Turns the tracked joints of a pose and moves its face bones. `live`: the
+/// pose is an animation under way, and takes back what is not tracked; else
+/// it is the rest pose, all of it the tracking's.
+fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Quat], positions: &mut [Vec3], shown: &Shown, live: bool) {
+    let n = rig.len();
+    let weight = |tracked: f32| if live { tracked } else { 1.0 };
+    // the rest pose's world turns and positions, and the pose's own turns,
+    // in the avatar's axes
     let mut rest = vec![Quat::IDENTITY; n];
     let mut at = vec![Vec3::ZERO; n];
+    let mut posed = vec![Quat::IDENTITY; n];
     for &j in &rig.order {
         match rig.parent[j] {
             Some(p) => {
                 rest[j] = (rest[p] * rig.local_rot[j]).normalize();
-                at[j] = at[p] + rest[p] * base.positions[j];
+                at[j] = at[p] + rest[p] * rest_positions[j];
+                posed[j] = (posed[p] * rotations[j]).normalize();
             }
             None => {
                 rest[j] = rig.local_rot[j];
-                at[j] = base.positions[j];
+                at[j] = rest_positions[j];
+                posed[j] = rotations[j];
             }
         }
     }
+    let axes = match joints.chest.filter(|_| live) {
+        Some(chest) => body_axes((posed[chest] * rest[chest].inverse()).normalize()),
+        None => Quat::IDENTITY,
+    };
     // a bone's direction in its own frame: to its child, or (the last of
     // a finger) the way its parent pointed
     let bone_dir = |j: usize, child: Option<usize>| -> Vec3 {
-        let d = child.map_or_else(|| rig.local_rot[j].inverse() * base.positions[j], |c| base.positions[c]);
+        let d = child.map_or_else(|| rig.local_rot[j].inverse() * rest_positions[j], |c| rest_positions[c]);
         d.try_normalize().unwrap_or(Vec3::X)
     };
     let mut drives: Vec<Option<Drive>> = (0..n).map(|_| None).collect();
@@ -420,30 +510,35 @@ pub fn apply(rig: &Rig, joints: &Joints, base: &SubjectPose, shown: &Shown) -> S
     };
     // the lean bends the torso and chest forward, half each
     let lean = Quat::from_rotation_y(shown.lean * 0.5);
-    set(joints.torso, Drive::Turn(lean * Quat::IDENTITY.slerp(shown.chest, 0.4), 1.0));
-    set(joints.chest, Drive::Turn(lean * lean * shown.chest, 1.0));
-    set(joints.neck, Drive::Turn(shown.chest.slerp(shown.head, 0.4), 1.0));
-    set(joints.head, Drive::Turn(shown.head, 1.0));
+    set(joints.torso, Drive::Over(lean * Quat::IDENTITY.slerp(shown.chest, 0.4), 1.0));
+    set(joints.chest, Drive::Over(lean * lean * shown.chest, 1.0));
+    let head = weight(shown.head_weight);
+    set(joints.neck, Drive::Turn(shown.chest.slerp(shown.head, 0.4), head));
+    set(joints.head, Drive::Turn(shown.head, head));
+    let upper_face = weight(shown.upper_face_weight);
     for side in SIDES {
         let [shoulder, elbow, wrist] = joints.arm[side];
+        let arm = weight(shown.arm_weight[side]);
         if let (Some(s), Some(e), Some(w)) = (shoulder, elbow, wrist) {
-            set(Some(s), Drive::Aim(bone_dir(s, Some(e)), shown.arms[side][0], 1.0));
-            set(Some(e), Drive::Aim(bone_dir(e, Some(w)), shown.arms[side][1], 1.0));
+            set(Some(s), Drive::Aim(bone_dir(s, Some(e)), shown.arms[side][0], arm));
+            set(Some(e), Drive::Aim(bone_dir(e, Some(w)), shown.arms[side][1], arm));
         }
-        let weight = shown.hand_weight[side];
-        if weight > 0.001 {
-            let rest_frame = match (wrist, joints.middle_base[side], joints.index_base[side], joints.pinky_base[side]) {
-                (Some(w), Some(m), Some(i), Some(p)) => basis(at[m] - at[w], at[i] - at[p]),
-                _ => None,
-            };
-            if let (Some(w), Some(rest_frame)) = (wrist, rest_frame) {
-                set(Some(w), Drive::Turn(shown.hands[side] * rest_frame.inverse(), weight));
-            }
+        let hand = shown.hand_weight[side];
+        if hand > 0.001
+            && let (Some(w), Some(m), Some(i), Some(p)) =
+                (wrist, joints.middle_base[side], joints.index_base[side], joints.pinky_base[side])
+            && let Some(rest_frame) = basis(at[m] - at[w], at[i] - at[p])
+        {
+            // (a hand turned to the camera on an arm that is not tracked
+            // would break its wrist: the arm's animation keeps it)
+            set(Some(w), Drive::Turn(shown.hands[side] * rest_frame.inverse(), hand * arm));
+            let in_hand = shown.hands[side].inverse();
             for (f, bones) in joints.fingers[side].iter().enumerate() {
                 for b in 0..3 {
                     let Some(j) = bones[b] else { continue };
                     let child = bones.get(b + 1).copied().flatten();
-                    set(Some(j), Drive::Aim(bone_dir(j, child), shown.fingers[side][f][b], weight));
+                    let direction = in_hand * shown.fingers[side][f][b];
+                    set(Some(j), Drive::Finger(w, rest_frame, bone_dir(j, child), direction, hand));
                 }
             }
         }
@@ -452,43 +547,60 @@ pub fn apply(rig: &Rig, joints: &Joints, base: &SubjectPose, shown: &Shown) -> S
         let y = if side == 0 { 1.0 } else { -1.0 };
         let look = Quat::from_rotation_z(y * 0.4 * (shown.shape(&format!("eyeLookOut{l}")) - shown.shape(&format!("eyeLookIn{l}"))))
             * Quat::from_rotation_y(0.35 * (shown.shape(&format!("eyeLookDown{l}")) - shown.shape(&format!("eyeLookUp{l}"))));
-        set(joints.eyes[side], Drive::Local(look));
+        set(joints.eyes[side], Drive::Local(look, upper_face));
         let blink = shown.shape(&format!("eyeBlink{l}"));
         let squint = shown.shape(&format!("eyeSquint{l}"));
         let wide = shown.shape(&format!("eyeWide{l}"));
         set(
             joints.lid_upper[side],
-            Drive::Local(Quat::from_rotation_y(0.6 * blink + 0.15 * squint - 0.15 * wide)),
+            Drive::Local(Quat::from_rotation_y(0.6 * blink + 0.15 * squint - 0.15 * wide), upper_face),
         );
         set(
             joints.lid_lower[side],
-            Drive::Local(Quat::from_rotation_y(-0.15 * blink - 0.1 * squint)),
+            Drive::Local(Quat::from_rotation_y(-0.15 * blink - 0.1 * squint), upper_face),
         );
     }
+    let mouth = weight(shown.face_weight);
     let jaw = Quat::from_rotation_y(0.22 * shown.shape("jawOpen"))
         * Quat::from_rotation_z(0.1 * (shown.shape("jawLeft") - shown.shape("jawRight")));
-    set(joints.jaw, Drive::Local(jaw));
+    set(joints.jaw, Drive::Local(jaw, mouth));
     // a VMC app's joints, over everything else
     for (joint, (turn, weight)) in &shown.turns {
-        set(rig.names.get(*joint).copied(), Drive::Turn(*turn, *weight));
+        if live && below_the_waist(joint) {
+            continue;
+        }
+        let drive = if matches!(*joint, "mTorso" | "mChest") {
+            Drive::Over(*turn, *weight)
+        } else {
+            Drive::Turn(*turn, *weight)
+        };
+        set(rig.names.get(*joint).copied(), drive);
     }
 
     let mut world = vec![Quat::IDENTITY; n];
     for &j in &rig.order {
         let parent = rig.parent[j].map_or(Quat::IDENTITY, |p| world[p]);
-        let inherited = (parent * rig.local_rot[j]).normalize();
-        let turned = match &drives[j] {
-            None => inherited,
-            Some(Drive::Turn(q, weight)) => inherited.slerp((*q * rest[j]).normalize(), *weight),
-            Some(Drive::Aim(dir, target, weight)) => {
-                let now = inherited * *dir;
-                let aimed = (Quat::from_rotation_arc(now.normalize(), target.normalize()) * inherited).normalize();
-                inherited.slerp(aimed, *weight)
-            }
-            Some(Drive::Local(q)) => (inherited * *q).normalize(),
+        let inherited = (parent * rotations[j]).normalize();
+        let aim = |bone: Vec3, target: Vec3, weight: f32| {
+            let now = inherited * bone;
+            let aimed = (Quat::from_rotation_arc(now.normalize(), target.normalize()) * inherited).normalize();
+            inherited.slerp(aimed, weight)
         };
-        pose.rotations[j] = (parent.inverse() * turned).normalize();
-        world[j] = (parent * pose.rotations[j]).normalize();
+        world[j] = match &drives[j] {
+            None => inherited,
+            Some(Drive::Turn(q, weight)) => inherited.slerp((axes * *q * rest[j]).normalize(), *weight),
+            Some(Drive::Over(q, weight)) => inherited.slerp((axes * *q * axes.inverse() * posed[j]).normalize(), *weight),
+            Some(Drive::Aim(bone, target, weight)) => aim(*bone, axes * *target, *weight),
+            Some(Drive::Finger(wrist, frame, bone, target, weight)) => {
+                let hand = world[*wrist] * rest[*wrist].inverse() * *frame;
+                aim(*bone, hand * *target, *weight)
+            }
+            Some(Drive::Local(q, weight)) => inherited.slerp((parent * rig.local_rot[j] * *q).normalize(), *weight),
+        }
+        .normalize();
+        if drives[j].is_some() {
+            rotations[j] = (parent.inverse() * world[j]).normalize();
+        }
     }
     for &(j, bone) in &joints.moved {
         let name = rig.canonical_names.get(j).map_or("", String::as_str);
@@ -497,9 +609,9 @@ pub fn apply(rig: &Rig, joints: &Joints, base: &SubjectPose, shown: &Shown) -> S
         if name.ends_with("Center") {
             moved.y = 0.0;
         }
-        pose.positions[j] = base.positions[j] + moved;
+        let tracked = if bone.starts_with("mFaceLip") { mouth } else { upper_face };
+        positions[j] = positions[j].lerp(rest_positions[j] + moved, tracked);
     }
-    pose
 }
 
 #[cfg(test)]
@@ -521,6 +633,150 @@ mod tests {
         assert!((q * Vec3::X - Vec3::Y).length() < 1e-5);
         assert!((q * Vec3::Y + Vec3::X).length() < 1e-5);
         assert!(basis(Vec3::X, Vec3::X).is_none());
+    }
+
+    /// An avatar sitting with its hands on its knees, in a chair that
+    /// leans it back: hips, knees, chest, arms, head and a brow animated.
+    fn seated(rig: &Rig) -> (Vec<Quat>, Vec<Vec3>) {
+        let mut rotations = rig.local_rot.clone();
+        let mut positions = rig.local_pos.clone();
+        for (joint, turn) in [
+            ("mPelvis", Quat::from_rotation_y(-0.15)),
+            ("mHipLeft", Quat::from_rotation_y(-1.4)),
+            ("mHipRight", Quat::from_rotation_y(-1.4)),
+            ("mKneeLeft", Quat::from_rotation_y(1.5)),
+            ("mKneeRight", Quat::from_rotation_y(1.5)),
+            ("mChest", Quat::from_rotation_y(-0.1)),
+            ("mShoulderLeft", Quat::from_rotation_x(-1.1)),
+            ("mShoulderRight", Quat::from_rotation_x(1.1)),
+            ("mHead", Quat::from_rotation_z(0.3)),
+        ] {
+            let j = rig.names[joint];
+            rotations[j] = (turn * rotations[j]).normalize();
+        }
+        positions[rig.names["mFaceEyebrowInnerLeft"]].z += 0.01;
+        (rotations, positions)
+    }
+
+    fn layer(rig: &Rig, shown: Shown) -> Layer {
+        Layer {
+            joints: Arc::new(Joints::find(rig)),
+            shown,
+        }
+    }
+
+    fn after(targets: &Targets) -> Shown {
+        let mut shown = Shown::default();
+        for _ in 0..600 {
+            shown.ease(targets, &Calibration::default(), 1.0 / 60.0);
+        }
+        shown
+    }
+
+    fn turns(rig: &Rig, rotations: &[Quat]) -> Vec<Quat> {
+        let mut world = vec![Quat::IDENTITY; rig.len()];
+        for &j in &rig.order {
+            world[j] = rig.parent[j].map_or(Quat::IDENTITY, |p| world[p]) * rotations[j];
+        }
+        world
+    }
+
+    #[test]
+    fn in_the_world_what_is_not_seen_keeps_its_animation() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &library.rig;
+        let (rotations, positions) = seated(rig);
+        let (r, p) = layer(rig, after(&Targets::default()))
+            .over(rig, &rig.local_pos, &rotations, &positions)
+            .expect("laid");
+        for j in 0..rig.len() {
+            assert!(r[j].angle_between(rotations[j]) < 2e-3, "{}", rig.canonical_names[j]);
+            assert!(p[j].distance(positions[j]) < 1e-5, "{}", rig.canonical_names[j]);
+        }
+    }
+
+    #[test]
+    fn a_tracked_arm_and_head_leave_the_seat_its_legs() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &library.rig;
+        let (rotations, positions) = seated(rig);
+        let raised = Vec3::new(0.3, 0.6, 0.7).normalize();
+        let targets = Targets {
+            head: Some(Quat::IDENTITY),
+            arms: [Some([raised; 2]), None],
+            // an app's hips and knees stay out of it
+            turns: vec![("mPelvis", Quat::from_rotation_z(1.0)), ("mKneeLeft", Quat::from_rotation_y(1.0))],
+            ..Targets::default()
+        };
+        let (r, _) = layer(rig, after(&targets))
+            .over(rig, &rig.local_pos, &rotations, &positions)
+            .expect("laid");
+        for joint in [
+            "mPelvis",
+            "mHipLeft",
+            "mKneeLeft",
+            "mKneeRight",
+            "mChest",
+            "mShoulderRight",
+            "mElbowRight",
+        ] {
+            let j = rig.names[joint];
+            assert!(r[j].angle_between(rotations[j]) < 2e-3, "{joint}");
+        }
+        let world = turns(rig, &r);
+        let rest = turns(rig, &rig.local_rot);
+        // the arm points where the person's does, level though the chair
+        // leans the chest back
+        let elbow = rig.names["mElbowLeft"];
+        let arm = world[rig.names["mShoulderLeft"]] * rig.local_pos[elbow].normalize();
+        assert!(arm.dot(raised) > 0.999, "{arm:?}");
+        // and the head looks straight ahead, not where the chair turned it
+        let head = rig.names["mHead"];
+        assert!(world[head].angle_between(rest[head]) < 0.01);
+    }
+
+    #[test]
+    fn the_voice_alone_leaves_the_eyes_and_brows() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &library.rig;
+        let (mut rotations, positions) = seated(rig);
+        let (eye, lid, jaw) = (rig.names["mEyeLeft"], rig.names["mFaceEyeLidUpperLeft"], rig.names["mFaceJaw"]);
+        rotations[eye] = Quat::from_rotation_z(0.2);
+        rotations[lid] = Quat::from_rotation_y(0.5);
+        let mut shapes = [0.0; 52];
+        shapes[blendshape("jawOpen").expect("shape")] = 1.0;
+        let targets = Targets {
+            shapes: Some(shapes),
+            mouth_only: true,
+            ..Targets::default()
+        };
+        let (r, p) = layer(rig, after(&targets))
+            .over(rig, &rig.local_pos, &rotations, &positions)
+            .expect("laid");
+        assert!(r[eye].angle_between(rotations[eye]) < 2e-3 && r[lid].angle_between(rotations[lid]) < 2e-3);
+        let brow = rig.names["mFaceEyebrowInnerLeft"];
+        assert!(p[brow].distance(positions[brow]) < 1e-5);
+        assert!(r[jaw].angle_between(rotations[jaw]) > 0.15);
+    }
+
+    #[test]
+    fn slouching_stays_level_and_lying_down_goes_with_the_body() {
+        let slouch = body_axes(Quat::from_rotation_z(1.0) * Quat::from_rotation_y(-0.4));
+        assert!((slouch * Vec3::Z).z > 0.999);
+        assert!(slouch.angle_between(Quat::from_rotation_z(1.0)) < 0.01);
+        let lying = Quat::from_rotation_y(-1.5);
+        assert!(body_axes(lying).angle_between(lying) < 0.01);
+    }
+
+    #[test]
+    fn another_skeleton_s_pose_is_left_alone() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &library.rig;
+        assert!(
+            layer(rig, Shown::default())
+                .over(rig, &rig.local_pos, &rig.local_rot[1..], &rig.local_pos)
+                .is_none()
+        );
     }
 
     #[test]

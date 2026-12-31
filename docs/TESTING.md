@@ -5167,6 +5167,7 @@ To check with these scenarios:
 | `AURORA_DEMO_ANIMESH=1` | Animated objects (animesh); `points`: a bar rigged to an attachment point the animation turns; `far`: an animesh carried far by its animation and one worn far from its point |
 | `AURORA_DEMO_VTUBER=<video file>` | VTuber mode opens with Avatar Studio and tracks the video as if it were the webcam (green background, head and shoulders) |
 | `AURORA_DEMO_VTUBER_SOURCE=vmc` | With `AURORA_DEMO_VTUBER`, the tracking source for that run (never saved): a VMC app on the setting's port (39539) |
+| `AURORA_DEMO_VTUBER_PLACE=world` | With `AURORA_DEMO_VTUBER`, the avatar is tracked where it is in the world, Avatar Studio closed (never saved); with `AURORA_DEMO_SIT=1`, sitting |
 | `AURORA_DEMO_VTUBER_PAGE=movement\|mouth\|stream` | With `AURORA_DEMO_VTUBER`, the page its window opens on (Tracking without it) |
 | `AURORA_DEMO_VTUBER_CAMERA=1` | With `AURORA_DEMO_VTUBER`, the avatar's picture is sent to OBS's virtual camera from the start (Windows, OBS Studio installed, its own virtual camera off) |
 | `AURORA_VTUBER_TEST_VIDEO=<video file>` | `cargo test --workspace --test capture -- --nocapture`: reads and tracks that video, and prints how many results a second each part gives |

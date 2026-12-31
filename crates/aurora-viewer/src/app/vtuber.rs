@@ -1,21 +1,28 @@
 //! VTuber mode in the frame (`crate::vtuber`): the window, the trackers'
 //! pose laid on our avatar in Avatar Studio, the studio's framing and its
-//! key-colour background.
+//! key-colour background; or, in the world, the tracked joints laid over
+//! what our avatar is doing there.
 
 use super::App;
-use crate::{ik_edit::poser::SubjectPose, theme::Palette, vtuber::ui::Action};
+use crate::{
+    ik_edit::poser::SubjectPose,
+    theme::Palette,
+    vtuber::{Place, ui::Action},
+};
 use std::sync::Arc;
 
 impl App {
     /// With the other pose layers, each frame.
     pub(super) fn vtuber_pose(&mut self, dt: f32) {
         self.vtuber_demo();
+        self.scene.tracked = None;
         if !self.panels.vtuber {
             // the window closed: the webcam and the microphone are let go
             self.vtuber.close();
             return;
         }
-        if !self.panels.avatar_studio && !self.avatar_studio.active {
+        let in_world = self.vtuber.asked_place(&self.settings.vtuber) == Place::World;
+        if !in_world && !self.panels.avatar_studio && !self.avatar_studio.active {
             // the studio closed: the tracking ends with it, but the window can
             // still teach the voice
             self.vtuber.camera_out.stop();
@@ -24,16 +31,23 @@ impl App {
             }
             return;
         }
-        if !self.vtuber.running() || !self.avatar_studio.active {
+        if !self.vtuber.running() || !(self.avatar_studio.active || in_world) {
             return;
         }
-        if self.avatar_studio.animation_editor {
+        if self.avatar_studio.active && self.avatar_studio.animation_editor {
             // the editor poses the avatar; the tracking gives way to it
             self.vtuber.stop();
             return;
         }
         let settings = self.settings.vtuber.clone();
         if !self.vtuber.update(&settings, dt) {
+            return;
+        }
+        if !self.avatar_studio.active {
+            // (mouselook's view stands in the head: it stays steady)
+            if self.in_world() && !self.camera.first_person_view() {
+                self.scene.tracked = Some(self.vtuber.layer(&self.world.avatar_lib.rig));
+            }
             return;
         }
         let id = self.world.agent_id;
@@ -80,11 +94,17 @@ impl App {
             self.vtuber_studio_asked = false;
             return;
         }
+        let in_world = self.vtuber.asked_place(&self.settings.vtuber) == Place::World;
         // opened from the toolbar or a menu: the studio comes with it
-        if !self.panels.avatar_studio && !self.avatar_studio.active && !self.vtuber.running() && !self.vtuber_studio_asked {
+        if !in_world && !self.panels.avatar_studio && !self.avatar_studio.active && !self.vtuber.running() && !self.vtuber_studio_asked {
             self.panels.avatar_studio = true;
         }
         self.vtuber_studio_asked = true;
+        self.vtuber.place = if in_world && !self.panels.avatar_studio && !self.avatar_studio.active {
+            Place::World
+        } else {
+            Place::Studio
+        };
         let before = self.settings.vtuber.clone();
         let mut open = self.panels.vtuber;
         let microphone = self.settings.audio.input_device.clone();
@@ -113,7 +133,7 @@ impl App {
         for action in actions {
             match action {
                 Action::Start => {
-                    self.panels.avatar_studio = true;
+                    self.vtuber_open_studio();
                     self.vtuber_close_animation_editor();
                     self.vtuber.start(&self.settings.vtuber, &self.settings.audio.input_device);
                 }
@@ -126,8 +146,15 @@ impl App {
                 Action::Recenter => self.vtuber.recenter(),
                 Action::Reframe => self.vtuber.framed = None,
                 Action::HideInterface => self.interface.ui_off = true,
+                Action::Place(place) => {
+                    self.vtuber.demo_place = None;
+                    self.settings.vtuber.place = place;
+                    self.vtuber.world_camera.cut();
+                    self.vtuber_close_animation_editor();
+                    self.panels.avatar_studio = place == Place::Studio;
+                }
                 Action::StartCamera => {
-                    self.panels.avatar_studio = true;
+                    self.vtuber_open_studio();
                     self.vtuber.camera_out.start();
                 }
                 Action::StopCamera => self.vtuber.camera_out.stop(),
@@ -141,14 +168,28 @@ impl App {
     /// The camera for OBS is on: its pictures are drawn, whatever window is
     /// in front.
     pub(super) fn vtuber_camera_on(&self) -> bool {
-        self.panels.vtuber && self.avatar_studio.active && self.vtuber.camera_out.wanted()
+        self.panels.vtuber
+            && (self.avatar_studio.active || self.vtuber.asked_place(&self.settings.vtuber) == Place::World)
+            && self.vtuber.camera_out.wanted()
+    }
+
+    /// The tracking and the camera start in the studio, unless the world was
+    /// chosen.
+    fn vtuber_open_studio(&mut self) {
+        if self.vtuber.asked_place(&self.settings.vtuber) == Place::Studio {
+            self.panels.avatar_studio = true;
+        }
     }
 
     /// The studio's shot at the size sent to OBS, for the second camera's
-    /// renderer: what the window shows, without the interface.
-    pub(super) fn vtuber_camera_job(&mut self, now: std::time::Instant) -> Option<aurora_render::second_view::SecondViewJob> {
+    /// renderer: what the window shows, without the interface. In the world,
+    /// a shot of our avatar from its front, with what is around it.
+    pub(super) fn vtuber_camera_job(&mut self, now: std::time::Instant, dt: f32) -> Option<aurora_render::second_view::SecondViewJob> {
         if !self.vtuber_camera_on() || !self.in_world() || self.scene_paused() {
             return None;
+        }
+        if !self.avatar_studio.active {
+            return self.vtuber_world_camera_job(now, dt);
         }
         let (size, read_back) = self.vtuber.camera_out.frame(self.settings.vtuber.camera_size, now)?;
         let view = self.studio_view(size[0] as f32 / size[1] as f32)?;
@@ -160,6 +201,31 @@ impl App {
             fov_y: 2.0 * (1.0 / view.proj.y_axis.y).atan(),
             size,
             fall_seen: self.fall_seen_at(view.eye),
+            read_back,
+        })
+    }
+
+    fn vtuber_world_camera_job(&mut self, now: std::time::Instant, dt: f32) -> Option<aurora_render::second_view::SecondViewJob> {
+        // (a second view of the world: what stops the second camera stops it)
+        if self.world.rlva.second_camera_blocked() || self.camera.first_person_view() {
+            self.vtuber.world_camera.cut();
+            return None;
+        }
+        let subject = self.second_camera_subject(now)?;
+        let settings = &self.settings.vtuber;
+        let [width, height] = settings.camera_size.pixels();
+        let aspect = width as f32 / height as f32;
+        // followed on every frame, sent at the camera's own rate
+        let wanted = crate::vtuber::world_shot(&subject, settings.framing, aspect);
+        let shot = self.vtuber.world_camera.follow_shot(wanted, dt);
+        let (size, read_back) = self.vtuber.camera_out.frame(settings.camera_size, now)?;
+        Some(aurora_render::second_view::SecondViewJob {
+            view: shot.view(),
+            proj: shot.proj(aspect),
+            eye: shot.eye,
+            fov_y: shot.fov_y,
+            size,
+            fall_seen: self.fall_seen_at(shot.eye),
             read_back,
         })
     }
@@ -197,7 +263,11 @@ impl App {
                 _ => None,
             };
             self.panels.vtuber = true;
-            self.panels.avatar_studio = true;
+            if std::env::var("AURORA_DEMO_VTUBER_PLACE").as_deref() == Ok("world") {
+                self.vtuber.demo_place = Some(Place::World);
+            } else {
+                self.panels.avatar_studio = true;
+            }
             self.vtuber.page = match std::env::var("AURORA_DEMO_VTUBER_PAGE").as_deref() {
                 Ok("movement") => crate::vtuber::ui::Page::Movement,
                 Ok("mouth") => crate::vtuber::ui::Page::Mouth,

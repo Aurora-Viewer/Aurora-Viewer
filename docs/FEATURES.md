@@ -561,8 +561,9 @@ simulator's physics.
   A portal opens where you may build, like rezzing an object, and only you
   see it; a portal that opens on you never pulls you in. The way back opens
   behind you when you arrive.
-- <img src="readme/pill-experimental.svg" alt="Experimental" height="18" align="absmiddle"> **VTuber mode**: in Avatar Studio, your webcam moves your avatar's face,
-  head, arms, hands and mouth, and on Windows its picture goes to OBS,
+- <img src="readme/pill-experimental.svg" alt="Experimental" height="18" align="absmiddle"> **VTuber mode**: your webcam moves your avatar's face,
+  head, arms, hands and mouth, alone in Avatar Studio or where you are in the
+  world, sitting, walking or dancing as usual. On Windows its picture goes to OBS,
   Discord and others as a webcam of its own (through OBS Studio's virtual
   camera). A webcam that slows down in dim light can be kept at full speed.
   The webcam is read on your PC and its picture is sent nowhere;

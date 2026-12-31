@@ -138,9 +138,63 @@ impl Framing {
     }
 }
 
+/// Where the avatar is tracked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Place {
+    /// Alone in Avatar Studio, on its flat background.
+    #[default]
+    Studio,
+    /// Where it stands, sits or walks in the world.
+    World,
+}
+
+impl Place {
+    pub const ALL: [Self; 2] = [Self::Studio, Self::World];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Studio => aurora_i18n::tr!("avatar-studio-title"),
+            Self::World => aurora_i18n::tr!("vtuber-place-world"),
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Self::Studio => aurora_i18n::tr!("vtuber-place-studio-tip"),
+            Self::World => aurora_i18n::tr!("vtuber-place-world-tip"),
+        }
+    }
+}
+
+/// The shot of our avatar in the world for the camera for OBS, in front of
+/// it: the studio's framings, with the feet of whoever sits or stands.
+pub fn world_shot(subject: &crate::camera::second::Subject, framing: Framing, aspect: f32) -> crate::camera::second::Shot {
+    let fov_y = 30f32.to_radians();
+    let head = subject.head.z;
+    let (centre, height) = match framing {
+        Framing::Head => (head - 0.08, 0.62),
+        Framing::Waist => (head - 0.38, 1.25),
+        Framing::Full => {
+            let top = head + 0.16;
+            let feet = subject.feet.min(top - 0.3);
+            ((top + feet) * 0.5, (top - feet) * 1.15)
+        }
+    };
+    // (a narrow picture still holds the shoulders)
+    let distance = height.max(0.6 / aspect.max(0.1)) * 0.5 / (fov_y * 0.5).tan();
+    let front = glam::Vec3::new(subject.facing.x, subject.facing.y, 0.0).normalize_or(glam::Vec3::X);
+    let target = glam::Vec3::new(subject.head.x, subject.head.y, centre);
+    crate::camera::second::Shot {
+        eye: target + front * distance,
+        target,
+        fov_y,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub place: Place,
     pub source: TrackingSource,
     /// The port a VMC app sends to.
     pub vmc_port: u16,
@@ -182,6 +236,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            place: Place::Studio,
             source: TrackingSource::MediaPipe,
             vmc_port: vmc::DEFAULT_PORT,
             vmc_network: false,
@@ -288,6 +343,8 @@ pub struct Vtuber {
     /// The demo's tracking source (AURORA_DEMO_VTUBER_SOURCE), in place of
     /// the setting and never saved.
     pub demo_source: Option<TrackingSource>,
+    /// The demo's place (AURORA_DEMO_VTUBER_PLACE), the same way.
+    pub demo_place: Option<Place>,
     pub devices: Option<Result<Vec<Device>, String>>,
     devices_rx: Option<mpsc::Receiver<Result<Vec<Device>, String>>>,
     pub calibration: Calibration,
@@ -298,7 +355,12 @@ pub struct Vtuber {
     /// person happened to have then.
     recenter_auto: bool,
     pub shown: retarget::Shown,
-    joints: Option<retarget::Joints>,
+    joints: Option<Arc<retarget::Joints>>,
+    /// Where the avatar is tracked now, for the window: in a studio that is
+    /// open, whatever the setting.
+    pub place: Place,
+    /// The camera for OBS in the world.
+    pub world_camera: crate::camera::second::SecondCamera,
     /// The avatar's shape as captured without our layer.
     pub base: Option<Arc<SubjectPose>>,
     /// Frames to leave the avatar untouched before capturing its shape.
@@ -373,6 +435,11 @@ impl Vtuber {
     /// What tracks: the setting, or the demo's own for its run.
     pub fn source(&self, settings: &Settings) -> TrackingSource {
         self.demo_source.unwrap_or(settings.source)
+    }
+
+    /// Where the tracking was asked for: the setting, or the demo's own.
+    pub fn asked_place(&self, settings: &Settings) -> Place {
+        self.demo_place.unwrap_or(settings.place)
     }
 
     /// Everything let go: the tracking, and the camera for OBS.
@@ -537,6 +604,7 @@ impl Vtuber {
             v.analysis.sensitivity = settings.voice_sensitivity;
             let mouth = v.update();
             self.voice_level = v.analysis.level;
+            targets.mouth_only = targets.shapes.is_none();
             let shapes = targets.shapes.get_or_insert([0.0; 52]);
             for (i, name) in aurora_vtuber::BLENDSHAPES.iter().enumerate() {
                 if settings.mouth == MouthSource::Voice && (name.starts_with("jaw") || name.starts_with("mouth")) {
@@ -680,13 +748,32 @@ impl Vtuber {
 
     /// The pose to draw on our avatar, once its shape is captured.
     pub fn pose(&mut self, rig: &crate::scene::anim::Rig) -> Option<Arc<SubjectPose>> {
-        let base = self.base.as_ref()?;
-        if !self.joints.as_ref().is_some_and(|j| j.fits(rig)) {
-            self.joints = Some(retarget::Joints::find(rig));
-        }
-        let joints = self.joints.as_ref()?;
-        let pose = retarget::apply(rig, joints, base, &self.shown);
+        let base = self.base.clone()?;
+        let pose = retarget::apply(rig, &self.joints(rig), &base, &self.shown);
         pose.valid(rig).then(|| Arc::new(pose))
+    }
+
+    /// What to lay over our avatar's animation in the world.
+    pub fn layer(&mut self, rig: &crate::scene::anim::Rig) -> Arc<retarget::Layer> {
+        // back in the studio, the shape is captured and framed again
+        self.base = None;
+        self.base_wait = 3;
+        self.framed = None;
+        Arc::new(retarget::Layer {
+            joints: self.joints(rig),
+            shown: self.shown.clone(),
+        })
+    }
+
+    fn joints(&mut self, rig: &crate::scene::anim::Rig) -> Arc<retarget::Joints> {
+        match &self.joints {
+            Some(joints) if joints.fits(rig) => joints.clone(),
+            _ => {
+                let joints = Arc::new(retarget::Joints::find(rig));
+                self.joints = Some(joints.clone());
+                joints
+            }
+        }
     }
 }
 
@@ -702,6 +789,31 @@ mod tests {
             own_microphone,
             microphone: String::new(),
         }
+    }
+
+    #[test]
+    fn the_world_shot_faces_the_avatar_and_holds_its_framing() {
+        let subject = crate::camera::second::Subject {
+            head: glam::Vec3::new(10.0, 20.0, 31.6),
+            eyes: None,
+            facing: glam::Vec3::Y,
+            feet: 30.0,
+        };
+        let mut last = 0.0;
+        for framing in Framing::ALL {
+            let shot = world_shot(&subject, framing, 16.0 / 9.0);
+            let back = shot.eye - shot.target;
+            assert!(back.normalize().dot(glam::Vec3::Y) > 0.999, "{framing:?}");
+            // each framing stands farther than the one before
+            assert!(back.length() > last, "{framing:?}");
+            last = back.length();
+            // the top of the head is in the picture
+            let half = back.length() * (shot.fov_y * 0.5).tan();
+            assert!(shot.target.z + half > subject.head.z + 0.15, "{framing:?}");
+        }
+        let full = world_shot(&subject, Framing::Full, 16.0 / 9.0);
+        let half = (full.eye - full.target).length() * (full.fov_y * 0.5).tan();
+        assert!(full.target.z - half < subject.feet);
     }
 
     #[test]

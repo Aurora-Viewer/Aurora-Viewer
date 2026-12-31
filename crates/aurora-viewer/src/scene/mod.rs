@@ -1262,6 +1262,9 @@ pub struct Scene {
     /// of its couple mode.
     pub ik_edit_others: HashMap<Uuid, ik::EditRequest>,
     pub poser: HashMap<Uuid, Arc<crate::ik_edit::poser::SubjectPose>>,
+    /// VTuber mode in the world: the tracked joints, laid over our own
+    /// avatar's animation. Set each frame.
+    pub tracked: Option<Arc<crate::vtuber::retarget::Layer>>,
     /// Follow receipt clocks instead of the Legacy Viewer's activation / pause clock.
     pub synchronize_animations: bool,
     /// LiveMesh's elbow and knee bend of our avatar (`anim::PreviewBend`).
@@ -2635,6 +2638,7 @@ impl Scene {
             ik_edit: ik::EditRequest::default(),
             ik_edit_others: HashMap::new(),
             poser: HashMap::new(),
+            tracked: None,
             synchronize_animations: false,
             preview_bend: anim::PreviewBend::default(),
             animation_speed: 1.0,
@@ -8811,6 +8815,7 @@ impl Scene {
                 world.avatar_models.insert(owner, model);
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
+            motions.tracked = self.tracked.clone().filter(|_| owner == world.agent_id);
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
             // (the import window's copy follows its player's own clock)
             let preview = if owner == world.agent_id && !self.ik_edit.active {

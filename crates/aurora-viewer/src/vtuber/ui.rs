@@ -3,7 +3,7 @@
 //! stream (the background, the framing, the camera for OBS).
 
 use super::{
-    Background, Framing, MouthSource, Settings, TrackingSource, Vtuber,
+    Background, Framing, MouthSource, Place, Settings, TrackingSource, Vtuber,
     camera_out::{Size, State},
 };
 use crate::theme::Palette;
@@ -24,6 +24,8 @@ pub enum Action {
     Restart,
     Recenter,
     Reframe,
+    /// Track in the studio, or in the world.
+    Place(Place),
     HideInterface,
     StartCamera,
     StopCamera,
@@ -240,6 +242,13 @@ fn tracking_page(
     p: &Palette,
     actions: &mut Vec<Action>,
 ) {
+    card(ui, p, "map-pin-filled", aurora_i18n::tr!("vtuber-place"), &mut |ui| {
+        let mut place = v.place;
+        if choice(ui, p, &mut place, &Place::ALL.map(|place| (place, place.label()))) {
+            actions.push(Action::Place(place));
+        }
+        note(ui, p, place.tip());
+    });
     card(ui, p, "user-scan", aurora_i18n::tr!("vtuber-source"), &mut |ui| {
         let options = TrackingSource::ALL.map(|s| (s, s.label()));
         let mut source = v.source(settings);
@@ -413,6 +422,10 @@ fn stream_page(
         if choice(ui, p, &mut settings.framing, &options) {
             actions.push(Action::Reframe);
         }
+        if v.place == Place::World {
+            note(ui, p, aurora_i18n::tr!("vtuber-background-world"));
+            return;
+        }
         row(ui, aurora_i18n::tr!("vtuber-background"), None, &mut |ui| {
             swatches(ui, p, &mut settings.background);
         });
@@ -424,6 +437,7 @@ fn stream_page(
     card(ui, p, "device-desktop-filled", aurora_i18n::tr!("vtuber-capture"), &mut |ui| {
         // without a shortcut the interface could not come back
         let tip = match restore_keys {
+            Some(keys) if v.place == Place::World => aurora_i18n::tr!("vtuber-hide-interface-world-tip", keys = keys.to_owned()),
             Some(keys) => aurora_i18n::tr!("vtuber-hide-interface-keys-tip", keys = keys.to_owned()),
             None => aurora_i18n::tr!(
                 "vtuber-hide-interface-no-keys-tip",
@@ -519,11 +533,12 @@ fn camera_for_obs(v: &mut Vtuber, settings: &mut Settings, ui: &mut egui::Ui, p:
         });
     });
     match v.camera_out.state(now) {
+        State::Off if v.place == Place::World => note(ui, p, aurora_i18n::tr!("vtuber-obs-help-world")),
         State::Off => note(ui, p, aurora_i18n::tr!("vtuber-obs-help")),
         State::Starting => note(ui, p, aurora_i18n::tr!("vtuber-obs-starting")),
         State::On => {
             ui.label(RichText::new(aurora_i18n::tr!("vtuber-obs-on")).color(p.teal));
-            if settings.background.key().is_some() {
+            if v.place == Place::Studio && settings.background.key().is_some() {
                 note(ui, p, aurora_i18n::tr!("vtuber-obs-key"));
             }
         }
