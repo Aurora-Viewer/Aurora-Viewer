@@ -15860,8 +15860,16 @@ impl App {
             eye: self.camera.position,
             forward: self.camera.forward(),
             // the frame's own view, even when the culling is frozen, and
-            // the second camera's: the lights it sees light its picture
-            frustum: self.with_second_camera(CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y)),
+            // the second camera's: the lights it sees light its picture (a
+            // photo's part draws none: its lights are the photo's alone)
+            frustum: {
+                let main = CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y);
+                if self.snapshots.capturing.is_some() {
+                    main
+                } else {
+                    self.with_second_camera(main)
+                }
+            },
             range: self.settings.draw_distance,
             dt,
             projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,

@@ -29,8 +29,10 @@ const EVERYTHING: f64 = 4.0 * MAX_SLACK as f64;
 /// give another level than it gives at `distance` (same other arguments),
 /// rounded down: never more than the true margin, 0 next to a change. With
 /// `margin` (lod_fade.rs), also before the level kept within it can change:
-/// each change of level counts a second time, `MARGIN` farther.
-pub fn lod_slack(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, margin: bool) -> f32 {
+/// each change of level counts a second time, `MARGIN` farther. With
+/// `lighter` (a mesh), also before `object_band` can give another of the
+/// lighter versions of the high level.
+pub fn lod_slack(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, margin: bool, lighter: bool) -> f32 {
     // (the steps of `lod_for`, inverted)
     let near = (1.0 - lod_factor * 0.1).max(0.01);
     let ramp = lod_factor * 2.0;
@@ -52,11 +54,15 @@ pub fn lod_slack(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, margin
     // Scaled distances at which the level changes: `tan > t` holds while
     // `factor * radius / d` rounds above t, that is up to t + 0.005; and a
     // scaled distance that rounds to 0 gives the finest level.
-    let changes = [0.24f32, 0.06, 0.03].map(|t| factor * radius / (t + 0.005));
+    // (`band_of_tan` compares the same rounded tangent, to its own bounds)
+    let levels = [0.24f32, 0.06, 0.03].into_iter();
+    let changes = levels
+        .chain(super::object_band_tans().filter(|_| lighter))
+        .map(|t| factor * radius / (t + 0.005));
     // (the margin's level is `lod_for` at the distance over `far`)
     let far = 1.0 + super::lod_fade::MARGIN;
     let mut slack = MAX_SLACK;
-    for d in changes.into_iter().chain([0.0]) {
+    for d in changes.chain([0.0]) {
         // (the scaled distance is rounded to the hundredth; the rest is
         // what the floats may lose)
         let blur = 0.0052 + d * 2e-5;
@@ -288,7 +294,7 @@ mod tests {
                 _ => rng.next() * 400.0,
             };
             let level = lod_for(radius, distance, lod_factor, fov_y);
-            let slack = lod_slack(radius, distance, lod_factor, fov_y, false);
+            let slack = lod_slack(radius, distance, lod_factor, fov_y, false, false);
             assert!(slack >= 0.0);
             if slack > 0.5 {
                 wide += 1;
@@ -333,9 +339,9 @@ mod tests {
                 })
             };
             let level = kept(distance);
-            let slack = lod_slack(radius, distance, lod_factor, fov_y, true);
+            let slack = lod_slack(radius, distance, lod_factor, fov_y, true, false);
             // (never more than without the margin)
-            assert!((0.0..=lod_slack(radius, distance, lod_factor, fov_y, false)).contains(&slack));
+            assert!((0.0..=lod_slack(radius, distance, lod_factor, fov_y, false, false)).contains(&slack));
             if slack > 0.5 {
                 wide += 1;
             }
@@ -349,6 +355,42 @@ mod tests {
             }
         }
         assert!(wide > 10_000, "{wide}");
+    }
+
+    /// A mesh is looked at again before it draws another of the lighter
+    /// versions of its high level, not only before another level.
+    #[test]
+    fn the_lighter_version_holds_within_the_slack_of_a_mesh() {
+        use super::super::{high_band, lod_fade::MARGIN};
+        let mut rng = Rng(17);
+        let mut wide = 0;
+        for case in 0..40_000 {
+            let lod_factor = [0.5, 1.0, 2.0, 3.0, 4.0][case % 5];
+            let fov_y = [0.6, 1.047, 1.5][case % 3];
+            let radius = rng.next() * [0.2, 3.0, 30.0][case % 3];
+            let distance = rng.next() * [3.0, 15.0, 60.0, 300.0][case % 4];
+            let bands = |d: f32| [d, d / (1.0 + MARGIN)].map(|d| high_band(radius, d, lod_factor, fov_y, false, None));
+            let slack = lod_slack(radius, distance, lod_factor, fov_y, true, true);
+            assert!((0.0..=lod_slack(radius, distance, lod_factor, fov_y, true, false)).contains(&slack));
+            if slack > 0.1 {
+                wide += 1;
+            }
+            for k in 0..=24 {
+                let d = (distance + slack * (k as f32 / 12.0 - 1.0)).max(0.0);
+                assert_eq!(
+                    bands(d),
+                    bands(distance),
+                    "radius {radius} distance {distance} slack {slack} at {d}, factor {lod_factor} fov {fov_y}"
+                );
+            }
+        }
+        assert!(wide > 10_000, "{wide}");
+        // a camera coming from 6 m to 3 m crosses two versions, no level
+        let fov = 60f32.to_radians();
+        assert_eq!([6.0, 3.0].map(|d| lod_for(1.0, d, 2.0, fov)), [3, 3]);
+        assert_eq!([6.0, 3.0].map(|d| high_band(1.0, d, 2.0, fov, false, None)), [3, 1]);
+        assert!(lod_slack(1.0, 6.0, 2.0, fov, true, false) > 3.0);
+        assert!(lod_slack(1.0, 6.0, 2.0, fov, true, true) < 2.0);
     }
 
     /// Next to each change of level, the slack leaves little unused: the
@@ -370,15 +412,15 @@ mod tests {
         assert_eq!(changes.len(), 3, "{changes:?}");
         for w in changes.windows(2) {
             let mid = (w[0] + w[1]) * 0.5;
-            let slack = lod_slack(radius, mid, lod_factor, fov_y, false);
+            let slack = lod_slack(radius, mid, lod_factor, fov_y, false, false);
             let half = (w[1] - w[0]) * 0.5;
             assert!(slack <= half && slack > half - 0.1, "slack {slack} for a half band of {half}");
         }
         // beyond the last change: all the way back to it
-        let slack = lod_slack(radius, changes[2] + 50.0, lod_factor, fov_y, false);
+        let slack = lod_slack(radius, changes[2] + 50.0, lod_factor, fov_y, false, false);
         assert!(slack <= 50.0 && slack > 49.9, "{slack}");
         // nothing to draw finer or coarser: an object without size
-        assert_eq!(lod_slack(0.0, 10.0, lod_factor, fov_y, false), MAX_SLACK);
+        assert_eq!(lod_slack(0.0, 10.0, lod_factor, fov_y, false, false), MAX_SLACK);
     }
 
     /// The whole of it: objects at rest, a camera that wanders, rests and
@@ -402,7 +444,7 @@ mod tests {
         for (idx, (p, r)) in objects.iter().enumerate() {
             let d = p.distance(eye);
             levels.push(lod_for(*r, d, lod_factor, fov_y));
-            w.watch(idx, lod_slack(*r, d, lod_factor, fov_y, false));
+            w.watch(idx, lod_slack(*r, d, lod_factor, fov_y, false, false));
         }
         let (mut checks, mut changes, mut resting) = (0, 0, 0);
         for frame in 0..3000 {
@@ -428,7 +470,7 @@ mod tests {
                     changes += 1;
                     levels[idx] = level;
                 }
-                w.watch(idx, lod_slack(r, d, lod_factor, fov_y, false));
+                w.watch(idx, lod_slack(r, d, lod_factor, fov_y, false, false));
                 checks += 1;
             }
             if step == 0.0 && frame != 1500 {

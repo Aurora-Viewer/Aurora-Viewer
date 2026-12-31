@@ -513,9 +513,9 @@ pub struct WorldLights {
 /// LLVOVolume::updateSpotLightPriority: apparent size of a sphere of the
 /// light's radius, one radius down its beam and one radius towards the
 /// camera (LLPipeline::calcPixelArea's angle; only the order matters).
-fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView) -> f32 {
-    let center = position + direction * radius - view.forward * radius;
-    let mut dist = center.distance(view.eye);
+fn spot_priority(position: Vec3, direction: Vec3, radius: f32, eye: Vec3, forward: Vec3) -> f32 {
+    let center = position + direction * radius - forward * radius;
+    let mut dist = center.distance(eye);
     if dist < 16.0 {
         // calcPixelArea ramps the distance down for nearby objects
         dist = (dist / 16.0).powi(2) * 16.0;
@@ -525,8 +525,11 @@ fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView)
 
 /// What a light of the list weighs for a shadow map; None for one that casts
 /// none: a light all round, a projector of the world with their shadows off
-/// or behind the half-space in front of the camera. A studio spot or softbox
-/// weighs wherever it is: a front light stands behind the camera.
+/// or behind the half-space in front of the camera. One that reaches the
+/// second camera's view weighs there too, the larger of the two: its picture
+/// shares the maps, and drew the light through the walls without one. A
+/// studio spot or softbox weighs wherever it is: a front light stands behind
+/// the camera.
 fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
     let projector = light.projector?;
     if lamps::is_painted(light) {
@@ -536,8 +539,17 @@ fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
     if is_placed(light) {
         return view.placed_shadows.then_some(PLACED_PRIORITY);
     }
+    if !view.projector_shadows {
+        return None;
+    }
+    let weight = |eye, forward| spot_priority(light.position, projector.direction, light.radius / 1.5, eye, forward);
     let ahead = view.forward.dot(light.position - view.eye) > -light.radius;
-    (view.projector_shadows && ahead).then(|| spot_priority(light.position, projector.direction, light.radius / 1.5, view))
+    let main = ahead.then(|| weight(view.eye, view.forward));
+    let second = view
+        .frustum
+        .second_sees(light.position, light.radius)
+        .map(|s| weight(s.eye, s.forward));
+    main.into_iter().chain(second).reduce(f32::max)
 }
 
 /// The avatar that wears the light, if any: a parent up its link is one
@@ -1171,6 +1183,40 @@ mod tests {
         assert_eq!(seen_dist(&view, behind, 1.0, 1.5), light_dist(behind, 1.0, view.eye));
     }
 
+    #[test]
+    fn a_projector_the_second_camera_sees_casts_shadows_there() {
+        // behind the main camera, before the second one
+        let mut view = camera(Vec3::new(300.0, 0.0, 1.5), Vec3::X);
+        view.projector_shadows = true;
+        let at = Vec3::new(3.0, 0.0, 1.6);
+        let mut light = candidate(&view, 0, at, 2.0).light;
+        assert_eq!(shadow_weight(&light, &view), None, "a bulb");
+        let params = Vec3::new(1.5, 10.0, 0.0);
+        light.projector = Some(Projector::new(at, glam::Quat::IDENTITY, Vec3::ONE, light.radius, params, 0));
+        assert_eq!(shadow_weight(&light, &view), None, "behind the only camera");
+        let (eye, fov) = (Vec3::new(-1.2, 0.0, 1.6), 30f32.to_radians());
+        let second = |forward: Vec3| {
+            let look = glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z);
+            let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 0.75, 0.05);
+            LightView {
+                frustum: view.frustum.with_second(look, proj, eye, fov, [360, 480]),
+                ..view
+            }
+        };
+        let seen = shadow_weight(&light, &second(Vec3::X)).expect("seen by the second camera");
+        assert_eq!(shadow_weight(&light, &second(Vec3::NEG_X)), None, "behind both");
+        // the larger of the two views
+        let ahead = |v: LightView| LightView { forward: Vec3::NEG_X, ..v };
+        let far = shadow_weight(&light, &ahead(view)).expect("ahead of the main camera");
+        assert!(seen > far);
+        assert_eq!(shadow_weight(&light, &ahead(second(Vec3::X))), Some(seen));
+        let off = LightView {
+            projector_shadows: false,
+            ..second(Vec3::X)
+        };
+        assert_eq!(shadow_weight(&light, &off), None);
+    }
+
     /// A camera at `eye` looking along `forward`, 60° of vertical field, 16:9.
     fn camera(eye: Vec3, forward: Vec3) -> LightView {
         let fov = 60f32.to_radians();
@@ -1679,9 +1725,9 @@ mod tests {
     fn the_projector_that_weighs_most_on_screen_comes_first() {
         let view = camera(Vec3::ZERO, Vec3::X);
         let down = Vec3::NEG_Z;
-        let near = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 10.0, &view);
-        let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, &view);
-        let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, &view);
+        let near = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 10.0, view.eye, view.forward);
+        let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, view.eye, view.forward);
+        let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, view.eye, view.forward);
         assert!(near > far && near > small, "{near} {far} {small}");
     }
 

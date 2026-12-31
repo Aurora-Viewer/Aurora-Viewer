@@ -2084,6 +2084,14 @@ fn object_band(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
     band_of_tan(lod_tan(radius, distance, lod_factor, fov_y), object_bands())
 }
 
+/// The tangents of `lod_for` at which `object_band` changes, but for the
+/// high level's own bound.
+fn object_band_tans() -> impl Iterator<Item = f32> {
+    let bands = object_bands();
+    let largest = largest_light_tan(bands);
+    (0..bands).map(move |band| largest / f32::from(1u8 << band))
+}
+
 /// `object_band` from the tangent of `lod_for`, for `bands` versions.
 fn band_of_tan(tan: Option<f32>, bands: u8) -> u8 {
     let largest = largest_light_tan(bands);
@@ -5532,9 +5540,11 @@ impl Scene {
                 .objects
                 .get(idx)
                 .and_then(|o| plants::plant_slack(o, distance, self.tree_lod_factor, self.lod_factor));
+            // (only a mesh has lighter versions of its high level)
+            let mesh = world.objects.get(idx).is_some_and(|o| o.visual_volume().is_mesh());
             let mut slack =
-                plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
-            if self.geometry_pressure > 0 && world.objects.get(idx).is_some_and(|o| o.visual_volume().is_mesh()) {
+                plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled, mesh));
+            if self.geometry_pressure > 0 && mesh {
                 slack = slack.min((distance - geometry_budget::far_edge(self.draw_distance, radius)).abs());
             }
             self.sets.lod.watch(idx, slack);
