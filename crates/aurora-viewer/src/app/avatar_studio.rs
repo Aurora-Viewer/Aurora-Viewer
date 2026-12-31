@@ -318,7 +318,7 @@ impl App {
             ];
             // (after the user's own studio lights, which the shadow maps
             // name by their place in the list)
-            fp.lights.extend(lights.into_iter().map(|(position, color)| PointLight {
+            std::sync::Arc::make_mut(&mut fp.lights).extend(lights.into_iter().map(|(position, color)| PointLight {
                 position: view.floor + rotation * position,
                 color,
                 radius: 12.0,

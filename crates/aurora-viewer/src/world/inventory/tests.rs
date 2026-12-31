@@ -1309,6 +1309,7 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
     assert!(!asset_uuid_shown(&inv, asset), "not in the inventory");
     assert!(asset_uuid_shown_to(&inv, asset, true), "a god may see any asset UUID");
     assert!(asset_uuid_shown(&inv, aurora_prim::te::BLANK_TEXTURE));
+    assert!(asset_uuid_shown(&inv, aurora_prim::te::BLANK_NORMAL));
     assert!(asset_uuid_shown(&inv, aurora_prim::te::TRANSPARENT_TEXTURE));
     for missing in [COPY, MODIFY, TRANSFER] {
         inv.items.insert(
