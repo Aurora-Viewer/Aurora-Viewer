@@ -4307,7 +4307,7 @@ impl App {
         let build_keyboard = self.in_world()
             && self.build_reads_keys()
             && !self.egui_ctx.egui_wants_keyboard_input()
-            && !egui::Popup::is_any_open(&self.egui_ctx);
+            && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
         crate::build::ui::Shortcut::takes_press(key, code, mods, self.build.open, self.photo_full_frame(), build_keyboard)
     }
 
@@ -16346,6 +16346,7 @@ impl App {
                 || std::env::var("AURORA_DEMO_MARKETPLACE_LISTINGS").is_ok_and(|mode| mode.starts_with("menu-"))
                 || ui::texture_picker::demo_menu_input()
                 || ui::texture_picker::demo_keys_input()
+                || std::env::var_os("AURORA_DEMO_MENU_KEYS").is_some()
                 || std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| {
                     matches!(
                         v.as_str(),
@@ -30310,7 +30311,7 @@ impl ApplicationHandler for App {
         let lens_shortcut = matches!(bound_key, Some(code)
             if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
-                && (!(self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx))
+                && (!(self.egui_ctx.egui_wants_keyboard_input() || ui::menu::menu_or_dialog_open(&self.egui_ctx))
                     || shortcut_while_typing(true, key_mods, code, None, true)))
             && self.in_world()
             && self.options_ui.capture.is_none()
@@ -30360,7 +30361,7 @@ impl ApplicationHandler for App {
                         code,
                         key_mods,
                         self.egui_ctx.egui_wants_keyboard_input()
-                            || egui::Popup::is_any_open(&self.egui_ctx)
+                            || ui::menu::menu_or_dialog_open(&self.egui_ctx)
                             || self.web_has_focus()
                             || self.media.focus.is_some(),
                         self.options_ui.capture.is_some()
@@ -30756,7 +30757,7 @@ impl ApplicationHandler for App {
                     let build_keyboard = self.in_world()
                         && !altgr_text
                         && !self.egui_ctx.egui_wants_keyboard_input()
-                        && !egui::Popup::is_any_open(&self.egui_ctx);
+                        && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
                     // The build tools run their shortcuts with the
                     // interface's windows (`build::ui::shortcuts`, in
                     // `draw_ui`): where none is drawn, a key kept for them

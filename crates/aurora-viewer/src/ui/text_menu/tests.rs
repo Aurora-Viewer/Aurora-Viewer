@@ -464,3 +464,43 @@ fn a_field_of_the_bars_opens_its_menu_at_every_bar_scale() {
         }
     }
 }
+
+#[test]
+fn keyboard_navigates_text_menu_and_escape_restores_field_focus() {
+    let mut bench = Bench::new("hello world", Kind::Editable);
+    bench.clipboard = Some("replaced".into());
+    bench.select_all();
+    let pos = bench.center();
+    bench.click(pos, PointerButton::Secondary);
+    assert!(bench.menu.is_open());
+    // While no navigation key is pressed, the field keeps focus and its visual selection.
+    assert_eq!(bench.ctx.memory(|m| m.focused()), Some(Id::unique(FIELD)));
+    assert_eq!(bench.selection(), 0..11);
+
+    // First ArrowDown releases field focus and enters the menu without moving the field cursor.
+    bench.frame(Vec::new());
+    bench.frame(vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    bench.frame(Vec::new());
+    assert_ne!(bench.ctx.memory(|m| m.focused()), Some(Id::unique(FIELD)));
+    assert_eq!(bench.text, "hello world", "arrows navigate menu without editing field");
+
+    // Escape dismisses the menu and restores both focus and selection to the text field.
+    bench.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!bench.menu.is_open());
+    assert_eq!(bench.ctx.memory(|m| m.focused()), Some(Id::unique(FIELD)));
+    bench.frame(Vec::new());
+    assert_eq!(bench.selection(), 0..11);
+
+    // Reopen (offset > MAX_CLICK_DIST so t=0 is not treated as a word double-click),
+    // step down Cut -> Copy -> Paste, and press Enter to paste over the kept selection.
+    bench.click(pos + egui::vec2(12.0, 0.0), PointerButton::Secondary);
+    assert!(bench.menu.is_open());
+    bench.frame(Vec::new());
+    for _ in 0..3 {
+        bench.frame(vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    }
+    bench.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(!bench.menu.is_open());
+    bench.frame(Vec::new());
+    assert_eq!(bench.text, "replaced");
+}

@@ -142,6 +142,7 @@ struct Open {
     field: Id,
     pos: Pos2,
     can: Field,
+    range: Option<CCursorRange>,
     clipboard: Option<bool>,
     spell: Option<Misspelled>,
     /// One menu id per opening: a right click on another field while a
@@ -226,6 +227,21 @@ impl TextMenu {
     }
 
     pub fn before(&mut self, ctx: &Context, input: &mut Vec<Event>, demo_frame: Option<u64>) {
+        if let Some(open) = &self.open {
+            let nav_key = input.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Key {
+                        key: Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Tab,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+            if nav_key && ctx.memory(|m| m.has_focus(open.field)) {
+                ctx.memory_mut(|m| m.surrender_focus(open.field));
+            }
+        }
         let paste = self.paste.take();
         // A second layout pass can run before the next frame reads the shared clipboard.
         if let Some((field, pending)) = self
@@ -325,10 +341,12 @@ impl TextMenu {
             && let Some(can) = field_at(ctx, field, pos)
         {
             self.serial += 1;
+            let range = TextEditState::load(ctx, field).and_then(|s| s.cursor.char_range());
             self.open = Some(Open {
                 field,
                 pos,
                 can,
+                range,
                 clipboard: None,
                 spell: can.editable.then(|| misspelled_at_cursor(ctx, field)).flatten(),
                 serial: self.serial,
@@ -346,7 +364,7 @@ impl TextMenu {
             self.open = None;
             return;
         }
-        let (field, can, clipboard) = (open.field, open.can, open.clipboard.unwrap_or_default());
+        let (field, can, saved_range, clipboard) = (open.field, open.can, open.range, open.clipboard.unwrap_or_default());
         let spell = open.spell.clone();
         // the spelling thread may still be looking: the entries come as
         // soon as it has them
@@ -358,7 +376,7 @@ impl TextMenu {
         let mut chosen = None;
         let mut done = false;
         let id = Id::unique("text_field_menu").with((ctx.viewport_id(), open.serial));
-        super::menu::popup_at(ctx, id, open.pos, &mut keep, p, |ui| {
+        super::menu::popup_at_for(ctx, id, field, open.pos, &mut keep, p, |ui| {
             if let Some(word) = &spell {
                 match &suggestions {
                     Some(Some(list)) => {
@@ -393,17 +411,32 @@ impl TextMenu {
                 }
             }
         });
-        if let Some(pending) = chosen {
-            // the click on the menu took the focus from the field: it gets
-            // it back, and the entry runs there at the next frame
+        let restore_field = |ctx: &Context| {
+            if !ctx.memory(|m| m.has_focus(field))
+                && let Some(range) = saved_range
+                && let Some(mut state) = TextEditState::load(ctx, field)
+            {
+                state.cursor.set_char_range(Some(range));
+                state.store(ctx, field);
+            }
             ctx.memory_mut(|m| m.request_focus(field));
+        };
+        let had_choice = chosen.is_some();
+        if let Some(pending) = chosen {
+            // the click or keyboard navigation on the menu took the focus from
+            // the field: it gets focus and its selection back, and the entry
+            // runs there at the next frame
+            restore_field(ctx);
             self.pending = Some((field, pending));
             keep = false;
         } else if done {
-            ctx.memory_mut(|m| m.request_focus(field));
+            restore_field(ctx);
             keep = false;
         }
         if !keep {
+            if !had_choice && !done && ctx.input(|i| i.key_pressed(Key::Escape)) {
+                restore_field(ctx);
+            }
             self.open = None;
         }
     }

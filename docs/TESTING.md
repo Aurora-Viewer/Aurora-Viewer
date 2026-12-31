@@ -1743,6 +1743,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
+| `AURORA_DEMO_MENU_KEYS=<keys>` | Wolf menu navigated by synthetic keyboard steps |
 | `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_TIMERS=<time> [name];…` | Timers that already run when `AURORA_DEMO_COMMAND_SEARCH` opens Quick Find, such as `5s tea;20:20` |
 | `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` | Then presses `enter`, `page`, `up`, `down`, `left`, `right`, `tab`, `escape` or `clear` in it, one every 20 frames |
@@ -2742,6 +2743,11 @@ when unfocused") is ignored during a screenshot.
   this run only: with `e`, captures at frames 620, 621 and 622 show the menu
   at the same place, clear of its button and on the screen
   ([#6968](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/6968)).
+- **`AURORA_DEMO_MENU_KEYS=<keys>`**: opens the wolf menu at frames 540–541,
+  parks the pointer away at 550, and injects comma-separated keyboard steps
+  (`down`, `up`, `right`, `left`, `enter`, `esc`, `tab` or `text:<query>`)
+  every four frames from 560. Capture frame 620 to inspect unfiltered row
+  focus and open sub-menus with no hovered row.
 - **`AURORA_DEMO_DOUBLECLICK=walk|run|tp[,x,y]`**: the double-click action
   of the session (the saved one is left alone), and a double click of the
   left button at pixel (x, y) at frames 700 to 703 (ground ahead and to the

@@ -1282,9 +1282,10 @@ fn key_reaches_page(held: &[winit::keyboard::KeyCode], taken: bool, code: winit:
 /// the keys are not sent to the page that has it (`WebView::key_target`).
 pub fn keyboard_taken(ctx: &egui::Context) -> bool {
     // a modal dialog (a link warning, the question before the system
-    // browser) takes the keyboard even with no field focused: the Escape
-    // that closes it is not the page's, nor a press on it (`key_target`)
-    ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some())
+    // browser) or an open menu (`popup_at` included) takes the keyboard even
+    // with no field focused: the Escape or arrow that drives it is not the
+    // page's, nor a press on it (`key_target`)
+    ctx.egui_wants_keyboard_input() || super::menu::menu_or_dialog_open(ctx)
 }
 
 const NEW_WINDOWS_OPEN: &str = "web_view_new_windows_open";

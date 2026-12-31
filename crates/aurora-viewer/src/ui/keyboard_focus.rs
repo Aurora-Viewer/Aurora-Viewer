@@ -104,6 +104,7 @@ impl egui::Plugin for KeyboardFocus {
             || !widget.visible
             || !widget.interact_rect.is_positive()
             || !ctx.memory(|memory| memory.allows_interaction(widget.layer_id))
+            || super::menu::is_menu_row(ctx, id)
         {
             return;
         }
