@@ -23635,14 +23635,6 @@ impl App {
                 // the interface edited: its lock set aside for this frame,
                 // put back below before anything is saved
                 let lock_suspended = self.toolbar_ui.suspend_lock(&ctx, toolbar_settings);
-                // the torn-off menus: windows, shown and hidden with the
-                // others, also while the top bar is not drawn; their
-                // entries ask for their command, run by `dispatch_menu`
-                // (after the lock is set aside: edited as the menu itself)
-                if self.demo {
-                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
-                }
-                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 let chat_edge = toolbar_settings.location("bar_chat", bar_layout);
                 if self.chat_ui.in_use() && chat_edge == Some(ui::toolbar::Bar::Top) {
                     chrome.top = true;
@@ -23656,6 +23648,15 @@ impl App {
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
+                // the torn-off menus: windows, shown and hidden with the
+                // others, also while the top bar is not drawn; their
+                // entries ask for their command, run by `dispatch_menu`
+                // (after the lock is set aside: edited as the menu itself; and
+                // after `prepare`, which forgets the last frame's drops)
+                if self.demo {
+                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
+                }
+                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 tb = crate::frame_profile::step("bars_items", tb);
                 // the bars at their own scale (`ui::bar_scale`): laid out in
                 // their own points, what they leave given back on the screen

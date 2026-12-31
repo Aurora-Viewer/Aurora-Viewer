@@ -6450,3 +6450,112 @@ fn the_menu_offers_no_drop_to_an_inventory_item() {
     let drops = drops_in_a_torn_off_window(|ctx| items::carry(ctx, tests::button("inventory")));
     assert_eq!(drops, 0, "the menu takes no inventory item");
 }
+
+/// A torn-off window and the pop-up of a toolbar button show the same menu
+/// at once: each has its own place to drop, on its own layer (egui refuses
+/// one id on two layers, with a panic under debug assertions).
+#[test]
+fn a_menu_shown_twice_has_a_place_to_drop_in_each() {
+    const WORLD: &str = "menu:common-world";
+    let mut bench = Bench {
+        menu_open: false,
+        ..Default::default()
+    };
+    bench.settings.locked = false;
+    for _ in 0..3 {
+        bench.frame(Vec::new());
+    }
+    let p = crate::theme::Theme::default().palette();
+    let ctx = bench.ctx.clone();
+    let target = [aurora_i18n::tr!("common-world").to_string()];
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 4000.0))),
+        ..Default::default()
+    };
+    let mut layers = Vec::new();
+    let _output = crate::ui::login::test_output(ctx.clone().run_ui(input, |ui| {
+        layers.clear();
+        egui::DragAndDrop::set_payload(
+            ui.ctx(),
+            Drag {
+                button: tests::button("inventory"),
+                from: None,
+                members: Vec::new(),
+            },
+        );
+        let area = |name: &'static str, x: f32| egui::Area::new(Id::unique(name)).fixed_pos(egui::pos2(x, 0.0));
+        area("torn", 0.0).show(ui.ctx(), |ui| {
+            layers.push(ui.layer_id());
+            assert!(crate::ui::menu::scoped(ui, &p, &target, |ui| {
+                commands::show(ui, &p, &mut bench.state, &bench.settings, "");
+            }));
+        });
+        area("popup", 800.0).show(ui.ctx(), |ui| {
+            layers.push(ui.layer_id());
+            commands::show(ui, &p, &mut bench.state, &bench.settings, WORLD);
+        });
+    }));
+    assert_eq!(layers.len(), 2);
+    for layer in layers {
+        let zone = ctx.read_response(commands::drop_zone_id(layer, WORLD)).expect("a place to drop");
+        assert_eq!(zone.layer_id, layer);
+    }
+}
+
+/// A button of a bar dragged over a torn-off menu is not about to be
+/// removed, whatever the bars' scale; beside the window, it is.
+#[test]
+fn a_torn_off_window_is_no_place_to_remove_a_button() {
+    for scale in [1.0, 1.5] {
+        let mut bench = Bench {
+            menu_open: false,
+            ..Default::default()
+        };
+        bench.settings.locked = false;
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        let p = crate::theme::Theme::default().palette();
+        let ctx = bench.ctx.clone();
+        crate::ui::bar_scale::set_ratio(&ctx, scale);
+        let path = vec![aurora_i18n::tr!("common-world").to_string()];
+        let window = Id::unique(crate::ui::menu::torn_window_id(&path));
+        let row = Rect::from_min_size(egui::pos2(600.0, 300.0), Vec2::new(220.0, 10.0) * scale);
+        crate::ui::menu::ask_tear_off(&ctx, crate::ui::menu::TearRequest { path, rect: row });
+        let mut torn = bars::torn::TornMenus::default();
+        let drag = Drag {
+            button: tests::button("inventory"),
+            from: Some(Bar::Bottom),
+            members: Vec::new(),
+        };
+        let mut time = 100.0;
+        let mut removing = |pos: Pos2| {
+            let mut removing = false;
+            for _ in 0..4 {
+                time += 0.1;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 4000.0))),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                };
+                let _output = crate::ui::login::test_output(ctx.clone().run_ui(input, |ui| {
+                    egui::DragAndDrop::set_payload(ui.ctx(), drag.clone());
+                    // (the app's order)
+                    bench.state.prepare(ui.ctx(), &bench.settings);
+                    bars::torn::show(ui.ctx(), &p, &mut torn, &mut bench.state, &bench.settings);
+                    removing = crate::ui::bar_scale::scope(ui.ctx(), || drop_preview::removal(ui.ctx(), &drag, &bench.settings));
+                }));
+                crate::ui::bar_scale::end_frame(&ctx);
+            }
+            removing
+        };
+        assert!(removing(egui::pos2(300.0, 2000.0)), "over the world, at {scale}");
+        let shown = ctx.memory(|m| m.area_rect(window)).expect("the torn-off window");
+        assert!(!removing(shown.center()), "over the torn-off menu, at {scale}");
+        assert!(
+            removing(egui::pos2(shown.right() + 60.0, shown.center().y)),
+            "beside it, at {scale}"
+        );
+    }
+}

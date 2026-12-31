@@ -265,6 +265,13 @@ pub fn show(ui: &mut Ui, p: &Palette, toolbar: &mut ToolbarUi, settings: &Toolba
     show_children(ui, p, toolbar, settings, &catalogue, parent, &mut HashSet::new());
 }
 
+/// The place to drop of the menu `parent` drawn on `layer`: a torn-off
+/// window and the pop-up of a toolbar button can show the same menu in one
+/// frame, and egui takes an id on one layer only.
+pub(super) fn drop_zone_id(layer: egui::LayerId, parent: &str) -> Id {
+    Id::unique(("main_menu_drop", layer, parent))
+}
+
 fn show_children(
     ui: &mut Ui,
     p: &Palette,
@@ -341,7 +348,7 @@ fn show_children(
     if !settings.locked && egui::DragAndDrop::has_payload_of_type::<Drag>(ui.ctx()) && menu::tear_drawn() {
         let end = ui.add(egui::Label::new(aurora_i18n::tr!("toolbar-drop-here")).sense(egui::Sense::hover()));
         let rect = rects.iter().copied().fold(end.rect, egui::Rect::union);
-        let zone = ui.interact(rect, Id::unique(("main_menu_drop", parent)), egui::Sense::hover());
+        let zone = ui.interact(rect, drop_zone_id(ui.layer_id(), parent), egui::Sense::hover());
         super::drop_preview::protect(ui.ctx(), rect, ui.layer_id());
         if zone.dnd_hover_payload::<Drag>().is_some()
             && let Some(pos) = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())
