@@ -590,12 +590,19 @@ pub(super) struct Snapshots {
     /// (`photo_paths`) and the projectors' shadow maps last given to the
     /// renderer (`photo_render_settings`).
     pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
-    /// The studio lights lit the world last frame (`app::placed_lights`).
-    pub(super) placed_lit: bool,
+    /// The studio lights that lit the world last frame, by their
+    /// `source_id` (`app::placed_lights`).
+    pub(super) placed_lit: Vec<u32>,
+    /// Their window was open in the world when the Avatar Studio opened: it is
+    /// back as the Studio closes.
+    pub(super) placed_window: bool,
+    /// The file of those kept on.
+    pub(super) placed_kept: crate::snapshot::kept_lights::KeptFile,
     /// The world's lights were left out last frame (`App::placed_only`).
     pub(super) world_out: bool,
     /// The move handles of the studio light the panel shows, and where the
-    /// light was when they were grabbed (its slot, global metres).
+    /// light was when they were grabbed (its slot, in the space of what it
+    /// stays with).
     pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
     pub(super) placed_from: Option<(u8, [f64; 3])>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
@@ -918,6 +925,8 @@ struct DemoViewfinder {
     inventory: bool,
     /// Edit on, with an object selected (the dock's Edit).
     edit: bool,
+    /// The dock's right-click menu open.
+    dock_menu: bool,
     /// The photo's "Interface" on: a photo from the viewfinder has none.
     interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
@@ -1102,7 +1111,9 @@ impl Default for Snapshots {
             click: None,
             vf_tick_slot: None,
             quality_drawn: None,
-            placed_lit: false,
+            placed_lit: Vec::new(),
+            placed_window: false,
+            placed_kept: Default::default(),
             world_out: false,
             placed_gizmo: Default::default(),
             placed_from: None,
@@ -1484,7 +1495,9 @@ impl App {
             return;
         };
         crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
-        self.picture_order_drawn(job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
+        let (quiet, batch) = (job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
+        let untraced = !quiet && self.ray_tracing_aside.picture(batch);
+        self.picture_drawn(quiet, batch, untraced);
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(
@@ -2140,9 +2153,7 @@ impl App {
     /// interface or the HUDs (`photo_overlays`).
     fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32), overlaid: bool) -> Vec<snapshot::TilePass> {
         let bloom = if self.settings.bloom { self.settings.bloom_strength } else { 0.0 };
-        let dof = self
-            .photo_dof_max_coc(size, renderer.size())
-            .map_or(0, aurora_render::dof_tile_reach);
+        let dof = self.photo_dof_reach(size, renderer.size());
         let scale = snapshot::viewfinder_scale(size, renderer.size(), self.settings.render_scale_percent);
         let contact = aurora_render::contact_tile_reach(self.settings.contact_shadows, scale);
         let soft = aurora_render::soft_shadow_tile_reach(self.settings.soft_shadows);
@@ -2605,7 +2616,6 @@ impl App {
                 log::warn!("photo: upload failed: {e}");
                 self.snapshots.reel.done(None, None);
                 let text = match e {
-                    upload::Error::PriceChanged(Some(cost)) => aurora_i18n::tr!("photo-upload-price-changed", cost = cost).to_owned(),
                     upload::Error::Unknown | upload::Error::Uncertain(_) | upload::Error::Verification => {
                         aurora_i18n::tr!("photo-upload-unknown").to_owned()
                     }
@@ -3581,7 +3591,10 @@ LUT_3D_SIZE {n}
             let editing = self.photo_editing();
             let inventory = self.snapshots.inventory_over.keeps_full_frame();
             let edit = self.snapshots.edit.keeps_full_frame(editing);
-            if !inventory && !edit && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // (a menu or a dialog over the picture, the region restart's for
+            // one, is drawn after this: the press closes it alone)
+            let menu = crate::ui::menu::menu_or_dialog_open(ctx);
+            if !inventory && !edit && !menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }
         } else if self.panels.snapshot {
@@ -3767,12 +3780,27 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
     }
 
+    /// Escape closes the right-click menu of the viewfinder's dock; true
+    /// when it was open.
+    pub(super) fn dock_menu_escape(&mut self) -> bool {
+        if !self.viewfinder_on() {
+            return false;
+        }
+        let events = self.gfx.as_mut().map(|g| &mut g.egui_state.egui_input_mut().events);
+        self.snapshots.vf.escape_dock_menu(events)
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
-    /// instead of resetting the camera. In the viewfinder: a menu open
+    /// instead of resetting the camera. In the viewfinder: the dock's
+    /// right-click menu closes, before what Edit shows, then a menu open
     /// closes, then the selection, Edit and the inventory over the picture,
     /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        // (again here for a key other than Escape bound to this)
+        if self.dock_menu_escape() {
+            return true;
+        }
         if self.photo_edit_asks() {
             return true;
         }
@@ -4459,6 +4487,7 @@ LUT_3D_SIZE {n}
                     poser: has("poser"),
                     inventory: has("inventory"),
                     edit: has("edit"),
+                    dock_menu: has("dockmenu"),
                     interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
@@ -4484,9 +4513,10 @@ LUT_3D_SIZE {n}
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
-                // dof[:<f-number>[:<largest blur>[:<quality>]]]
+                // dof[:<f-number>[:<largest blur>[:<quality>[:<bokeh>]]]]
                 dof: (kind.ends_with("dof") && kind != "prefs-dof").then(|| {
                     let mut lens = mode.split(':').skip(1).map(|v| v.trim().parse::<f32>().ok());
+                    let bokeh = mode.split(':').nth(4).map_or_else(Default::default, super::dof::parse_bokeh);
                     let mut dof = crate::dof::PhotoDof {
                         enabled: true,
                         f_number: lens.next().flatten().unwrap_or(1.4),
@@ -4494,6 +4524,7 @@ LUT_3D_SIZE {n}
                         distance: 3.3,
                         max_coc: lens.next().flatten(),
                         quality: lens.next().flatten(),
+                        bokeh,
                     };
                     dof.sanitize();
                     dof
@@ -4593,6 +4624,10 @@ LUT_3D_SIZE {n}
                 self.snapshots.ui.freeze_world = v.frozen;
                 self.snapshots.ui.tab = v.tab;
                 self.snapshots.ui.set_pano(v.pano);
+                let screen = self.egui_ctx.content_rect();
+                let (inventory, edit) = (self.photo_inventory_facts().button(), self.photo_edit_button());
+                let room = crate::ui::viewfinder::windows_room(screen, &self.settings.snapshot.viewfinder, inventory, edit);
+                let dock_left_top = room.right_top() + egui::Vec2::Y * 260.0;
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
@@ -4602,6 +4637,10 @@ LUT_3D_SIZE {n}
                     vf.dial = crate::ui::viewfinder::Dial::Aperture;
                 }
                 vf.light = v.light;
+                if v.dock_menu {
+                    // (where a right click near its top asks it)
+                    vf.dock_menu = Some(dock_left_top);
+                }
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
                 if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)

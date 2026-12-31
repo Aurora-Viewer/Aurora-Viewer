@@ -100,7 +100,7 @@ mod embedded;
 mod find;
 mod folder_colors;
 pub(crate) mod groups;
-pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame};
+pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame, inherit as folder_colors_inherit};
 mod hover;
 pub use hover::demo_events as hover_demo_events;
 mod key_order;
@@ -982,7 +982,7 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
 /// Finder state follows the selected panel, including the temporary filters
 /// restored by Find links / Find similar (LLPanelMainInventory::onFilterSelected,
 /// indra/newview/llpanelmaininventory.cpp).
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct TabFilters {
     filters_initialized: bool,
     filters: view::Filters,
@@ -1048,6 +1048,8 @@ pub struct InventoryUi {
     pub active_smart: Option<u64>,
     /// Find similar: the chip that undoes it restores `saved_filters`.
     similar: bool,
+    /// The advanced search bar's rule being typed, or name being given.
+    smart_draft: aurora::SmartDraft,
     /// The Recent tab's filters last written to the preferences
     /// (`remember_recent_filters`): only this window's own edits write.
     recent_remembered: Option<view::Filters>,
@@ -1130,6 +1132,9 @@ pub struct InventoryUi {
     list_inner: Option<(ListKey, f32)>,
     /// Where each tab's list was left, for its return.
     tab_scroll: [f32; 5],
+    /// The explorer's tab just shown (`aurora::tabs`) gives the first list
+    /// it draws the place it was left at.
+    tab_place: Option<f32>,
     roots_seen: HashSet<Uuid>,
     /// Received Items folders already shown once (closed on their arrival).
     received_shown: HashSet<Uuid>,
@@ -1211,6 +1216,8 @@ pub struct InventoryUi {
     pub message: String,
     pub dialog: Option<EditDialog>,
     folder_color: Option<folder_colors::Picker>,
+    /// The folder color sub-menu of the right-click menu.
+    folder_color_menu: folder_colors::Submenu,
     move_to: Option<move_to::MoveTo>,
     pub links_filter: Option<Uuid>,
     pub windows: Vec<InventoryWindow>,
@@ -2335,16 +2342,26 @@ impl InventoryUi {
             return;
         }
         let mut next = std::mem::take(&mut self.tab_filters[tab.min(4)]);
-        std::mem::swap(&mut self.filters_initialized, &mut next.filters_initialized);
-        std::mem::swap(&mut self.filters, &mut next.filters);
-        std::mem::swap(&mut self.saved_filters, &mut next.saved_filters);
-        std::mem::swap(&mut self.advanced, &mut next.advanced);
-        std::mem::swap(&mut self.quick_text, &mut next.quick_text);
-        std::mem::swap(&mut self.active_smart, &mut next.active_smart);
-        std::mem::swap(&mut self.similar, &mut next.similar);
-        std::mem::swap(&mut self.links_filter, &mut next.links_filter);
+        self.swap_filters(&mut next);
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
+        self.forget_fetch_walks();
+    }
+
+    /// The finder in use changes places with `other`.
+    fn swap_filters(&mut self, other: &mut TabFilters) {
+        std::mem::swap(&mut self.filters_initialized, &mut other.filters_initialized);
+        std::mem::swap(&mut self.filters, &mut other.filters);
+        std::mem::swap(&mut self.saved_filters, &mut other.saved_filters);
+        std::mem::swap(&mut self.advanced, &mut other.advanced);
+        std::mem::swap(&mut self.quick_text, &mut other.quick_text);
+        std::mem::swap(&mut self.active_smart, &mut other.active_smart);
+        std::mem::swap(&mut self.similar, &mut other.similar);
+        std::mem::swap(&mut self.links_filter, &mut other.links_filter);
+    }
+
+    /// Another list is about to show: what it needs is asked for again.
+    fn forget_fetch_walks(&mut self) {
         self.fetch_generation = None;
         self.fetch_walked = None;
         self.tree_walked = None;
@@ -4033,6 +4050,12 @@ fn user_on_list(ui: &egui::Ui, rect: egui::Rect) -> bool {
 fn hold_list_scroll(st: &mut InventoryUi, generation: u64, key: ListKey, user: bool, now: f64) {
     st.scroll_restore = None;
     let last = st.last_list.replace((generation, key));
+    // another of the explorer's tabs: the list last drawn was not its own
+    if let Some(place) = st.tab_place.take() {
+        st.scroll_restore = Some(place);
+        st.scroll_hold = None;
+        return;
+    }
     let shown = st.list_shown;
     if let Some((_, old)) = last
         && old.tab != key.tab
@@ -6065,7 +6088,8 @@ mod tests {
         inv.created_folders(vec![InvFolder {
             id: folder,
             parent: root,
-            name: format!("ZZ Copied object {}", "W".repeat(100)),
+            // a full-width Z comes after the names of every script
+            name: format!("Ｚ Copied object {}", "W".repeat(100)),
             type_default: -1,
             ..Default::default()
         }]);
@@ -10476,7 +10500,14 @@ mod tests {
         };
         st.view
             .search(&inv, inv.root, &st.search, &prefs, &st.filters, 0, None, &facts, agent, view::now());
-        assert_eq!(st.view.results.len(), 1500);
+        // and the other demo names that hold the word, in some languages
+        let word = st.search.to_lowercase();
+        let others = inv
+            .items
+            .values()
+            .filter(|it| !(10_000..11_500).contains(&it.id.as_u128()) && it.name.to_lowercase().contains(&word))
+            .count();
+        assert_eq!(st.view.results.len(), 1500 + others);
         prepare_result_tree(&mut st, &inv, inv.root);
         let last = *st.view.results.last().expect("last result");
         for offset in [0.0, 100_000.0, 100_000.0] {

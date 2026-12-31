@@ -35,12 +35,13 @@
 //! each capture kept the lights the camera happened to face, and the light of
 //! a room with more lamps than the list jumped as one walked around in it.
 //!
-//! The photo mode's studio lights (`snapshot::placed_lights`, Aurora's own)
-//! come before them all and outside the user's maximum: the photographer
-//! put them there. Those with a beam take the first shadow maps. With "Only
-//! studio lights" on, they are the only ones (`LightView::world_lights`).
+//! The user's studio lights (`snapshot::placed_lights`, Aurora's own) come
+//! before them all and outside the user's maximum: the user put them there.
+//! Those with a beam take the first shadow maps. With "Only studio lights"
+//! on, they are the only ones (`LightView::world_lights`).
 
 use super::{CullView, Scene};
+use crate::snapshot::gobos;
 use crate::snapshot::placed_lights::{FrameLight, is_placed, sharpen};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
@@ -86,8 +87,7 @@ pub struct LightView {
     /// Projectors cast shadows (the setting, with the sun's shadows on).
     pub projector_shadows: bool,
     pub projector_shadow_limit: u8,
-    /// The studio's spots and softboxes cast shadows (the photo's shadows on,
-    /// whatever the projectors' setting).
+    /// The studio's spots and softboxes cast shadows (`App::placed_shadows`).
     pub placed_shadows: bool,
     /// The world's lights, prims' and worn, light the scene. False: the
     /// studio lights alone do ("Only studio lights", `App::placed_only`).
@@ -97,6 +97,9 @@ pub struct LightView {
     /// Lights the frame keeps at most (Preferences › Graphics, "Maximum
     /// nearby lights": RenderLocalLightCount); 0, none.
     pub max_lights: usize,
+    /// The frame carries a part of a photo, a face of a 360° snapshot or a
+    /// film's image: a studio spot's gobo is there at once.
+    pub photo: bool,
 }
 
 /// A light that may enter the frame's list.
@@ -321,6 +324,19 @@ pub struct ProbeLights {
     /// slot, one reference each. Let go between two captures, they would load
     /// again at every one, and light the first of them unloaded.
     textures: HashMap<u32, Vec<Uuid>>,
+    /// The gobos of `list`, for the faces still to come (`gobo_held`). The
+    /// view's own spots hold them longer than that: kept by every probe, a
+    /// spot's last gobo would hold its memory long after its next one came.
+    gobos: Vec<Uuid>,
+}
+
+/// Whether a light still shows the gobo `id`: one of the view (`shown`), one
+/// of the `world` that waits for the Avatar Studio to close, or one of the
+/// probe's capture on its way.
+fn gobo_held(shown: &HashMap<usize, (Uuid, u32)>, world: Option<&WorldLights>, probed: &ProbeLights, id: &Uuid) -> bool {
+    let world = world.map(|kept| &kept.textures);
+    let mut held = shown.values().chain(world.into_iter().flat_map(HashMap::values));
+    held.any(|(held, _)| held == id) || probed.gobos.contains(id)
 }
 
 impl ProbeLights {
@@ -340,8 +356,17 @@ impl ProbeLights {
         }
     }
 
+    /// A face of the capture on its way has its lights; the `last` one, and
+    /// the gobos of `list` may go: the next frame is the first to free them.
+    fn face_given(&mut self, last: bool) {
+        if last {
+            self.gobos.clear();
+        }
+    }
+
     /// Every texture held, one entry for each reference: none is after.
     pub(super) fn take_textures(&mut self) -> impl Iterator<Item = Uuid> + use<> {
+        self.gobos.clear();
         std::mem::take(&mut self.textures).into_values().flatten()
     }
 }
@@ -396,8 +421,22 @@ impl Scene {
         }
         self.light_candidates(world, view, now, &mut objects, &mut lights);
         select_with_placed(&mut lights, view.max_lights, placed);
+        // the gobos that a worker is making
+        let mut making = Vec::new();
         for c in &mut lights {
-            if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+            if let (Some(mut id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+                if placed_idx(c.idx) && !self.textures.gobo_ready(&id, view.photo) {
+                    // the spot keeps the picture it has until then, or its
+                    // round beam
+                    making.push(id);
+                    let Some(shown) = self.shown_instead(c.idx) else {
+                        sharpen(p);
+                        continue;
+                    };
+                    id = shown;
+                }
+                // (the gobo it had is let go before the new one has a place on
+                // the card: with the card full, that place is the old one's)
                 let slot = self.projected_texture(renderer, c.idx, id);
                 // (a studio spot keeps its round beam until its texture is
                 // there, and when it never comes: no grey square meanwhile)
@@ -418,6 +457,8 @@ impl Scene {
             }
             kept
         });
+        let (shown, world, probed) = (&self.light_textures, self.world_lights.as_ref(), &self.probe_lights);
+        textures.free_idle_gobos(renderer, |id| making.contains(id) || gobo_held(shown, world, probed, id));
         // the projectors of the list that weigh most on screen, among
         // those that reach into the half-space in front of the camera
         // (`shadow_weight`)
@@ -484,11 +525,20 @@ impl Scene {
         if let Some(capture) = probes.capture {
             if capture.first {
                 let mut lights = self.probe_candidates(world, view, placed, &capture, Instant::now());
-                let mut held = Vec::new();
+                let (mut held, mut gobos) = (Vec::new(), Vec::new());
                 for c in &mut lights {
-                    if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+                    if let (Some(mut id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+                        // (a gobo on its way: what the view shows meanwhile)
+                        if placed_idx(c.idx) && !self.textures.gobo_ready(&id, view.photo) {
+                            let Some(shown) = self.shown_instead(c.idx) else {
+                                sharpen(p);
+                                continue;
+                            };
+                            id = shown;
+                        }
                         p.texture = self.textures.acquire(renderer, id, super::textures::TexSource::Asset);
-                        held.push(id);
+                        let kept = if gobos::find(&id).is_some() { &mut gobos } else { &mut held };
+                        kept.push(id);
                         // (as in the view: `local_lights`)
                         if placed_idx(c.idx) && (!self.textures.is_settled(&id) || self.textures.is_unavailable(&id)) {
                             sharpen(p);
@@ -499,8 +549,10 @@ impl Scene {
                 let textures = &mut self.textures;
                 self.probe_lights.hold(capture.slot, held, shown, |id| textures.release(&id));
                 self.probe_lights.list = lights.iter().map(|c| c.light).collect();
+                self.probe_lights.gobos = gobos;
             }
             probes.lights.clone_from(&self.probe_lights.list);
+            self.probe_lights.face_given(capture.finish);
         }
         for id in self.probe_lights.textures.values().flatten() {
             self.textures.note_usage(id, PROBED_PIXELS);
@@ -618,6 +670,12 @@ impl Scene {
                 texture,
             });
         }
+    }
+
+    /// What the studio light `idx` shows while a worker makes its next gobo:
+    /// the picture it had; None: its round beam.
+    fn shown_instead(&self, idx: usize) -> Option<Uuid> {
+        self.light_textures.get(&idx).map(|(shown, _)| *shown)
     }
 
     /// Texture table slot of the texture object `idx` projects, held while
@@ -820,24 +878,29 @@ mod tests {
             world_lights: true,
             others_attached_lights: true,
             max_lights: MAX_LIGHTS,
+            photo: false,
         }
     }
 
     /// The studio lights of a photographer at `view`'s camera, `spots` of
     /// them spots, as the app gives them to the frame.
     fn placed(view: &LightView, count: usize, spots: usize) -> Vec<FrameLight> {
-        use crate::snapshot::placed_lights::{Kind, PlacedLights, Space};
-        let eye = view.eye.as_dvec3().to_array();
-        let subject = (view.eye + view.forward * 3.0).as_dvec3().to_array();
+        use crate::snapshot::placed_lights::{Kind, PlacedLights, Stage};
+        let stage = Stage {
+            origin: (0, 0),
+            avatar: (view.eye, glam::Quat::IDENTITY),
+            podium: None,
+            near: view.eye,
+            range: view.range,
+        };
         let mut lights = PlacedLights::default();
         for _ in 0..count {
-            lights.add(eye, subject).expect("room");
+            lights.add(&stage, view.eye, view.eye + view.forward * 3.0).expect("room");
         }
         for l in &mut lights.lights[..spots] {
             l.kind = Kind::Spot;
         }
-        let world = Space::World { origin: (0, 0) };
-        lights.lights.iter().filter_map(|l| l.frame_light(&world, 0, None)).collect()
+        lights.frame_lights(&stage, 0, false, &|_| None)
     }
 
     /// The studio lights are in the list whatever the user's maximum, before
@@ -1232,6 +1295,42 @@ mod tests {
         left.sort();
         assert_eq!(left, [b, c]);
         assert_eq!(lights.take_textures().count(), 0);
+    }
+
+    /// A gobo that leaves its spot keeps its memory while something else
+    /// draws with it: the faces left of a probe's capture, or the world's
+    /// spots that wait for the Avatar Studio to close.
+    #[test]
+    fn a_gobo_stays_while_a_probe_or_the_worlds_spots_show_it() {
+        let (_, mut scene, ..) = crate::scene::picking::tests::scene_with_two_objects();
+        let [window, circle] = [gobos::Gobo::Window, gobos::Gobo::SharpCircle].map(gobos::Gobo::asset);
+        let held = |scene: &Scene| {
+            [window, circle].map(|id| gobo_held(&scene.light_textures, scene.world_lights.as_ref(), &scene.probe_lights, &id))
+        };
+        let spot = usize::MAX - 1;
+        assert_eq!(held(&scene), [false, false]);
+        scene.light_textures.insert(spot, (window, 7));
+        assert_eq!(held(&scene), [true, false]);
+        assert_eq!(scene.shown_instead(spot), Some(window), "until the next one is made");
+        assert_eq!(scene.shown_instead(spot - 1), None);
+        // the Studio's own spot takes another
+        scene.light_stage(true);
+        assert_eq!(scene.shown_instead(spot), None, "a spot of another stage");
+        scene.light_textures.insert(spot, (circle, 8));
+        assert_eq!(held(&scene), [true, true]);
+        scene.light_stage(false);
+        assert_eq!(held(&scene), [true, false]);
+        // the spot takes the circle in the middle of a capture
+        scene.probe_lights.gobos = vec![window];
+        scene.light_textures.insert(spot, (circle, 8));
+        scene.probe_lights.face_given(false);
+        assert_eq!(held(&scene), [true, true]);
+        scene.probe_lights.face_given(true);
+        assert_eq!(held(&scene), [false, true], "no face is left");
+        // the logout ends a capture on its way
+        scene.probe_lights.gobos = vec![window];
+        assert_eq!(scene.probe_lights.take_textures().count(), 0);
+        assert_eq!(held(&scene), [false, true]);
     }
 
     /// The world's projectors come back from the Avatar Studio with the shadow

@@ -754,6 +754,27 @@ fn glass_patch_spec(value: Option<&str>) -> Option<(f32, f32)> {
     Some((percent, alpha))
 }
 
+/// `AURORA_DEMO_POND=<percent>[,metal]`: the pond's opacity (30 % by
+/// default, from 1 to 100) and whether it is grey blended metal (a glTF
+/// material, metallic 1, roughness 1), or `None` without the variable.
+fn pond_spec(value: Option<&str>) -> Option<(f32, bool)> {
+    let mut parts = value?.split(',');
+    let percent = parts
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('%')
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(30.0);
+    let metal = parts.any(|p| p.trim().eq_ignore_ascii_case("metal"));
+    Some((percent.clamp(1.0, 100.0) / 100.0, metal))
+}
+
+/// The demo pond's material when it is metal (`pond_spec`).
+const MAT_PBR_POND: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0080);
+
 fn te(color: [f32; 4], shiny: u8, fullbright: bool, glow: f32) -> Arc<TextureEntry> {
     let mut t = TextureEntry::default();
     for f in t.faces.iter_mut() {
@@ -6213,9 +6234,9 @@ pub fn events() -> Vec<NetEvent> {
     for o in light_pillars::objects() {
         add(o);
     }
-    // AURORA_DEMO_PLACED_LIGHTS=texture…: a pale wall behind our avatar, seen
+    // AURORA_DEMO_PLACED_LIGHTS=texture… or gobo…: a pale wall behind our avatar, seen
     // from the photo mode's camera, for a studio spot's texture to be seen on
-    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture")) {
+    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture") || v.starts_with("gobo")) {
         add(prim(
             9719,
             Vec3::new(134.65, 127.32, height(cx, cy) + 2.6),
@@ -7962,6 +7983,37 @@ pub fn events() -> Vec<NetEvent> {
         ));
         id += 1;
     }
+    // AURORA_DEMO_POND=<percent>[,metal]: a flat blue pane lying 0.3 m over
+    // the land north-east of the start position, that much opaque (30 by
+    // default, from 1 to 100), or with `metal` a grey blended glTF metal: a
+    // lake's water made of an object, for the maps' pictures (far_survey.rs's
+    // see-through faces)
+    if let Some((alpha, metal)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
+        let (px, py) = (146.0, 140.0);
+        // (over the highest land under it: flat, it would dip under a slope)
+        let top = (0..=16)
+            .flat_map(|i| (0..=12).map(move |j| (px - 8.0 + i as f32, py - 6.0 + j as f32)))
+            .map(|(x, y)| g(x, y))
+            .fold(g(px, py), f32::max);
+        add(prim(
+            id,
+            Vec3::new(px, py, top + 0.3),
+            Quat::IDENTITY,
+            Vec3::new(16.0, 12.0, 0.1),
+            boxp,
+            te([0.15, 0.35, 0.8, alpha], 0, false, 0.0),
+            ExtraParams {
+                render_materials: if metal {
+                    (0..6).map(|f| (f, MAT_PBR_POND)).collect()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            },
+            "",
+        ));
+        id += 1;
+    }
     // AURORA_DEMO_BLEND_AO: a face ahead of the start position, its left
     // and right halves alike but one blended (alpha 0.99, opaque to the
     // eye), with a nose across the middle, under a wide hat brim and
@@ -8867,7 +8919,7 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
     if source::reads_cache_files()
         && let Some(real) = demo_cache.parent()
         && let Ok(data) = crate::cache::read(
-            real.join(crate::settings::ASSET_STORE)
+            crate::cache::sound_store(&real.join(crate::settings::ASSET_STORE))
                 .join("sound")
                 .join(format!("{}.ogg", crate::cache::keyed_name(&id))),
         )
@@ -8892,6 +8944,36 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
 /// (clicks) and a text field (keyboard).
 pub fn demo_media_page() -> &'static str {
     aurora_i18n::tr!("demo-media-page")
+}
+
+/// The type of a media of the demo, which asks no server: read from the end
+/// of its address, a web page unless it is a film's or a sound's.
+pub fn media_type(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let ending = path.rsplit('/').next().and_then(|name| name.rsplit_once('.'));
+    match ending.map(|(_, ending)| ending.to_ascii_lowercase()).as_deref() {
+        _ if url.starts_with("data:") => "text/html",
+        Some("mp4" | "m4v" | "mov" | "mkv" | "webm") => "video/mp4",
+        Some("m3u8") => "application/vnd.apple.mpegurl",
+        Some("mp3" | "aac" | "m4a" | "ogg" | "opus" | "wav" | "flac") => "audio/mpeg",
+        _ => "text/html",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_demo_knows_a_film_by_its_address() {
+    for (url, mime) in [
+        ("https://a.example/films/one.MP4?x=1", "video/mp4"),
+        ("https://a.example/live.m3u8", "application/vnd.apple.mpegurl"),
+        ("https://a.example/song.ogg#t=3", "audio/mpeg"),
+        ("https://a.example/", "text/html"),
+        ("https://mp4", "text/html"),
+        ("https://a.example/v1.mp4/page", "text/html"),
+        ("data:text/html,one.mp4", "text/html"),
+    ] {
+        assert_eq!(media_type(url), mime, "{url}");
+    }
 }
 
 /// `AURORA_DEMO_MEDIA=links`: the reproduction page of a `secondlife://`
@@ -8995,6 +9077,20 @@ pub fn sound_events(chime: Uuid) -> Vec<NetEvent> {
             gain: 0.8,
         },
     ]
+}
+
+/// AURORA_DEMO_SOUND=wolf: Violet Wolf's hat loops the chime by an
+/// AttachedSound packet alone, as a resident's worn music player does: the
+/// hat's own update names no owner, the packet names the wolf (`wolf`), so
+/// Block worn sounds on the wolf silences it (issue #6689).
+pub fn wolf_sound_events(chime: Uuid, wolf: Uuid) -> Vec<NetEvent> {
+    vec![NetEvent::AttachedSound {
+        object: wolf_hat(),
+        sound: chime,
+        owner: wolf,
+        gain: 0.6,
+        flags: 1,
+    }]
 }
 
 pub fn idle_animation() -> aurora_assets::Animation {
@@ -10973,6 +11069,17 @@ mod sun_tests {
     }
 
     #[test]
+    fn the_pond_reads_its_opacity() {
+        assert_eq!(pond_spec(None), None);
+        assert_eq!(pond_spec(Some("on")), Some((0.3, false)));
+        assert_eq!(pond_spec(Some("45%")), Some((0.45, false)));
+        assert_eq!(pond_spec(Some("0")), Some((0.01, false)));
+        assert_eq!(pond_spec(Some("nan")), Some((0.3, false)));
+        assert_eq!(pond_spec(Some("70, Metal")), Some((0.7, true)));
+        assert_eq!(pond_spec(Some("metal")), Some((0.3, false)));
+    }
+
+    #[test]
     fn the_glass_patch_reads_its_share_and_opacity() {
         assert_eq!(glass_patch_spec(None), None);
         assert_eq!(glass_patch_spec(Some("25")), Some((25.0, 0.5)));
@@ -11897,6 +12004,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     }
     list.extend(neon_room::materials());
     list.extend(neon_room::glitter_materials());
+    list.push(neon_room::mirror_material());
     list.extend(deck::materials());
     list.extend(dome::materials());
     list.extend(contact_shadows::materials());
@@ -11976,6 +12084,18 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     ));
     if bom_rezzed::pbr() {
         list.push((bom_rezzed::MATERIAL, bom_rezzed::material()));
+    }
+    if let Some((alpha, true)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
+        list.push((
+            MAT_PBR_POND,
+            aurora_assets::PbrMaterial {
+                base_color_factor: [0.32, 0.3, 0.27, alpha],
+                metallic_factor: 1.0,
+                roughness_factor: 1.0,
+                alpha_mode: aurora_assets::AlphaMode::Blend,
+                ..Default::default()
+            },
+        ));
     }
     list
 }

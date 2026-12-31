@@ -1046,7 +1046,8 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // a classic sky's `sh` is not lifted: `sun_shadow` leaves that to
         // `classic_shadowed`, so the caustics lift it here)
         let local = ll_local_diffuse(albedo, n, in.world_pos, in.clip.xy);
-        let hazed = ll_haze(ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, a) * ll_final_scale() + local + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh), a);
+        let lit = darkened(ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, a) * ll_final_scale() + local, vec3<f32>(0.0));
+        let hazed = ll_haze(lit + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh), a);
         var color=water_scene_lit(hazed,local*a.atten,in.world_pos);
         if(in_water){color=apply_fog_known(color,in.world_pos,true);}
         else{color=weather_fog(color,in.world_pos);}
@@ -1092,11 +1093,12 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
             var local: vec3<f32>;
             if (base_only) {
                 local = ll_local_diffuse(material.color.rgb, n, in.world_pos, in.clip.xy);
-                color = ll_classic_sun_ambient(material.color.rgb, n, sh, in.clip.xy, a) * ll_final_scale() + local;
+                color = darkened(ll_classic_sun_ambient(material.color.rgb, n, sh, in.clip.xy, a) * ll_final_scale() + local, vec3<f32>(0.0));
             } else {
                 local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
                 color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
                     + emissive) * ll_final_scale() + local;
+                color = darkened(color, emissive * ll_final_scale());
             }
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
@@ -1630,6 +1632,40 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
         glow+=frame.sun_color.rgb*frame.sun_dir.w*pow(max(dot(curve,h),0.0),80.0)*0.8;
     }
     return mix(color,glow,line*0.6);
+}
+
+// The picture under the water at `uv`, whose depth `depth` was read from one
+// pixel. The filter mixes four: at the edge of a seabed with nothing behind
+// it, one of them can be the bare sky, which the water then took for seabed
+// and laid no fog over: a dotted line of bright pixels along the region's
+// edge. There one pixel is read, a step from the edge on the depth's own
+// side, since with multisampling the edge's own pixel holds both. What stands
+// in front of the water (nearer than `surface`, the water's own depth) is not
+// stepped to: its color would show in the water beside it.
+fn water_scene_under(uv: vec2<f32>, depth: f32, surface: f32) -> vec3<f32> {
+    // (the same four the filter mixes)
+    let four = textureGather(depth_tex, point_clamp, uv) > vec4<f32>(0.0);
+    if (all(four == vec4<bool>(depth > 0.0))) {
+        return textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
+    }
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let last = size - vec2<i32>(1);
+    let own = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), last);
+    var inward = vec2<f32>(0.0);
+    for (var i = 0; i < 9; i++) {
+        let way = vec2<i32>(i % 3, i / 3) - vec2<i32>(1);
+        let beside = textureLoad(depth_tex, clamp(own + way, vec2<i32>(0), last), 0);
+        if ((beside > 0.0) == (depth > 0.0) && beside <= surface) {
+            inward += vec2<f32>(way);
+        }
+    }
+    let far = max(max(abs(inward.x), abs(inward.y)), 1.0);
+    var from_px = clamp(own + vec2<i32>(round(inward / far)), vec2<i32>(0), last);
+    let there = textureLoad(depth_tex, from_px, 0);
+    if ((there > 0.0) != (depth > 0.0) || there > surface) {
+        from_px = own; // (a thing a pixel wide: the step would leave it)
+    }
+    return textureLoad(scene_tex, from_px, 0).rgb;
 }
 
 // The sun glint under which its shadow is not looked up (water_pixel):
@@ -2215,7 +2251,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         d1 = d0;
         ref_pos = frame.camera_pos.xyz + view_vec * refr_dist;
     }
-    var fb = textureSampleLevel(scene_tex, lin_clamp, distort2, 0.0).rgb;
+    var fb = water_scene_under(distort2, d1, in.clip.z);
     // Fog of the water volume between the surface and the refracted point.
     if (water_fx_on(256u)) {
         let source_fog=water_source_fog(ref_pos);
@@ -3937,7 +3973,8 @@ fn rain_sheltered_slanted(world: vec3<f32>) -> f32 {
 
 // The light local lights give a drop: some all around it, much more when the
 // lamp is behind it seen from the camera (the halo of rain around a street
-// light). Point lights only; projectors are left out of the prototype.
+// light). Point lights only; projectors are left out of the prototype. One
+// below zero leaves the drops as they are.
 fn rain_lamps(world: vec3<f32>, frag: vec2<f32>, view: vec3<f32>) -> vec3<f32> {
     var lights = light_walk(world, frag);
     var sum = vec3<f32>(0.0);
@@ -3949,7 +3986,7 @@ fn rain_lamps(world: vec3<f32>, frag: vec2<f32>, view: vec3<f32>) -> vec3<f32> {
         if (dist >= radius) { continue; }
         let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
         let behind = max(dot(-view, to_l / max(dist, 1e-4)), 0.0);
-        sum += lt.color_falloff.rgb * atten * (0.06 + pow(behind, 8.0) * 1.1);
+        sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * atten * (0.06 + pow(behind, 8.0) * 1.1);
     }
     return sum;
 }
@@ -4322,7 +4359,7 @@ fn rain_wet_lamps(world: vec3<f32>, frag: vec2<f32>, n: vec3<f32>, view: vec3<f3
         let hn = max(dot(h, n), 1e-3);
         let sx = dot(h, b) / (across * hn);
         let sy = dot(h, t) / (along * hn);
-        sum += lt.color_falloff.rgb * atten * exp(-(sx * sx + sy * sy)) * peak;
+        sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * atten * exp(-(sx * sx + sy * sy)) * peak;
     }
     return sum;
 }
@@ -5938,28 +5975,30 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
 // The rain on the water (`water_pixel`), open to the sky: xy the puddles'
 // rings and chop (`rain_water_churn`) as a slope added to its waves, within
 // 45 m (past it the pixels are too coarse to show them); z how much a
-// downpour dulls its reflection (0..1), out to 200 m, standing for the
-// roughness too fine to draw there; w its splash mist (`rain_splash_mist`). Light rain draws rings on a clear surface; a
-// downpour roughens and greys it, as rain on a lake does.
+// downpour dulls its reflection (0..1), standing for the roughness too fine
+// to draw; w its splash mist (`rain_splash_mist`), half of a puddle's. Both
+// go on to the horizon: ending at 200 m, they drew a line across the open
+// sea; and go with the falling rain when the camera leaves the weather
+// (`fall_seen`). Light rain draws rings on a clear surface; a downpour
+// roughens and greys it, as rain on a lake does.
 fn rain_on_water(world: vec3<f32>, footprint: f32, view_up: f32) -> vec4<f32> {
     let heavy = rain_liquid();
     if (heavy <= 0.0) { return vec4<f32>(0.0); }
     let dist = distance(world, frame.camera_pos.xyz);
-    let far = 1.0 - smoothstep(120.0, 200.0, dist);
-    if (far <= 0.0) { return vec4<f32>(0.0); }
     // the shelter map is read near only (its lookup over all the water out
     // to 200 m cost a fifth of a millisecond): farther, water under a roof
     // is too small to tell from the open
-    var open = far;
+    var open = 1.0;
     if (dist < 60.0) {
-        open *= mix(1.0 - rain_sheltered_slanted(world + vec3<f32>(0.0, 0.0, 0.1)), 1.0, smoothstep(45.0, 60.0, dist));
+        open = mix(1.0 - rain_sheltered_slanted(world + vec3<f32>(0.0, 0.0, 0.1)), 1.0, smoothstep(45.0, 60.0, dist));
     }
     let reach = 1.0 - smoothstep(30.0, 45.0, dist);
     var slope = vec2<f32>(0.0);
     if (reach > 0.0) {
         slope = rain_water_churn(world.xy, frame.camera_pos.w, heavy, footprint) * (0.35 * sqrt(heavy) * reach * open);
     }
-    return vec4<f32>(slope, smoothstep(0.35, 1.0, heavy) * open, rain_splash_mist(heavy, view_up) * open);
+    let grey = 0.5 * open * fall_seen();
+    return vec4<f32>(slope, smoothstep(0.35, 1.0, heavy) * grey, rain_splash_mist(heavy, view_up) * grey);
 }
 
 
@@ -6322,14 +6361,15 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // and no further than the water drawn there: the scene's depth holds
     // what is under it, and the layers and the veil drew over the sea, the
     // waves' faces risen over the still water too (the human, 2026-12-01)
-    scene = min(scene, water_drawn_distance(uv, d));
+    let water = water_drawn_distance(uv, d);
+    let over_water = water < scene;
+    scene = min(scene, water);
     // Upper bound with open = 1: streak clamp max is 0.5 * fall_seen when
     // the streak fade still contributes, plus the veil at full openness.
     // Leave before the shelter taps and the streak loop when even that is
     // below the discard threshold (same idea as `rain_veiled`).
     let streak_cap = select(0.0, 0.5 * fall_seen(), streak_horizon > 0.001);
     if (streak_cap + rain_veil(scene, horizon) < 0.002) { discard; }
-    let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     let open = rain_far_open(cam, d, scene);
     if (open <= 0.01) { discard; }
 
@@ -6359,8 +6399,17 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // the camera leaves my avatar's weather)
     let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, horizon * open);
     if (a < 0.002) { discard; }
-    let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
-    return vec4<f32>(rain * a, a);
+    let fog_at = cam + d * min(scene, 80.0);
+    // Over water the scene's copy holds what is under it, not the water: its
+    // colour painted a sunken pillar or the seabed over the surface, more the
+    // harder it rained (#3611). The rain's colour is affine in what is behind
+    // it, so there the blend takes that part from what is drawn: `rain` is
+    // the rain's own light, `kept` what it leaves of the water's.
+    let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
+    let rain = rain_far_colour(select(behind, vec3<f32>(0.0), over_water), fog_at);
+    if (!over_water) { return vec4<f32>(rain * a, a); }
+    let kept = rain_far_colour(vec3<f32>(1.0), fog_at) - rain;
+    return vec4<f32>(rain * a, a * (1.0 - clamp(dot(kept, vec3<f32>(1.0 / 3.0)), 0.0, 1.0)));
 }
 
 // How open to the sky the air is along the view `d` from `cam`, up to the

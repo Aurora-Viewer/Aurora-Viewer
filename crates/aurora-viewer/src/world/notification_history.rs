@@ -109,6 +109,11 @@ pub struct Entry {
     /// (`Notifications::name_resident`): the entry keeps naming them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named: bool,
+    /// The setting the button of the notice opened, for one put back in "To
+    /// do" (`Data::GraphicsRoom`). Beside `follow`, whose older readers know no
+    /// other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::room_setting::RoomSetting>,
 }
 
 fn info() -> Look {
@@ -320,6 +325,7 @@ mod tests {
             outcome: Outcome::Read,
             follow: Follow::Restore,
             named: false,
+            room: None,
         }
     }
 

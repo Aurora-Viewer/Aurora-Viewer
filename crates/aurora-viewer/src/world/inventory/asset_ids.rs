@@ -97,10 +97,11 @@ impl Inventory {
 /// collision sounds and the built-in animations (gUserAnimStates).
 pub fn built_in(id: &Uuid) -> bool {
     use aurora_assets::material::OVERRIDE_NULL_UUID;
-    use aurora_prim::te::{BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE};
+    use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE};
     id.is_nil()
         || [
             BLANK_TEXTURE,
+            BLANK_NORMAL,
             DEFAULT_TEXTURE,
             TRANSPARENT_TEXTURE,
             crate::scene::meshes::BLANK_MATERIAL,

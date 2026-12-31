@@ -570,6 +570,13 @@ name = "aurora-build-gate"
 version = "0.1.0"
 
 [[package]]
+name = "aurora-child"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "aurora-cloth"
 version = "0.1.0"
 
@@ -619,6 +626,7 @@ dependencies = [
 name = "aurora-media"
 version = "0.1.0"
 dependencies = [
+ "aurora-child",
  "aurora-llsd",
  "env_logger",
  "getrandom 0.3.4",
@@ -709,6 +717,7 @@ dependencies = [
  "ash",
  "aurora-assets",
  "aurora-bc7",
+ "aurora-child",
  "aurora-llsd",
  "aurora-mesh",
  "aurora-version",
@@ -746,6 +755,7 @@ name = "aurora-updater"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aurora-child",
  "aurora-proxy",
  "aurora-version",
  "directories",
@@ -780,6 +790,7 @@ dependencies = [
  "async-io",
  "aurora-assets",
  "aurora-audio",
+ "aurora-child",
  "aurora-cloth",
  "aurora-editor-sync",
  "aurora-i18n",

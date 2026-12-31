@@ -533,6 +533,8 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// What the search under way says of each row (`Cx::hit`).
+    answers: cx::Answers,
     /// The next page of the round that counts one page at a time
     /// (`Counting::Next`), an index of `Page::ALL`.
     count_next: usize,
@@ -611,6 +613,9 @@ pub struct OptionsUi {
     pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
+    /// It is put aside while the video memory is full
+    /// (`RenderStats::ray_tracing_aside`), set by the app at each frame.
+    pub ray_tracing_aside: bool,
     /// Until when one more GPU loss closes the viewer, after a recovery on
     /// the safe graphics (app/gpu_recovery.rs `close_risk_until`): raising
     /// the graphics level asks first (#6169).
@@ -903,6 +908,33 @@ impl OptionsUi {
     pub fn open_title_bars(&mut self) {
         self.open(Page::Layout, 0);
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
+    }
+
+    /// Opens Preferences › Graphics › Light on the nearby lights, their
+    /// shadows under them (the studio lights' page).
+    pub fn open_lights(&mut self) {
+        self.open(Page::Graphics, 1);
+        self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
+    /// Opens Preferences › Graphics on a setting that makes room in the video
+    /// memory (the notice that ray tracing is paused), under the name its row
+    /// has now.
+    pub fn open_room_setting(&mut self, setting: crate::room_setting::RoomSetting, s: &Settings) {
+        use crate::room_setting::RoomSetting as Room;
+        let setting = setting.shown(self.dlss_mode_shown(s));
+        let tab = match setting {
+            Room::TextureMemory => pages::graphics::QUALITY_TAB,
+            Room::DlssMode | Room::FsrMode => pages::graphics::IMAGE_TAB,
+            Room::RenderScale => pages::graphics::SMOOTHNESS_TAB,
+        };
+        self.open(Page::Graphics, tab);
+        self.reveal = Some((Page::Graphics, tab, setting.name()));
+    }
+
+    /// Whether the mode that sizes the world is named DLSS's in Preferences.
+    pub fn dlss_mode_shown(&self, s: &Settings) -> bool {
+        pages::graphics::dlss_mode_shown(self.dlss, s)
     }
 
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
@@ -1401,6 +1433,7 @@ fn preset_choice(
     s: &mut Settings,
     rt: aurora_render::RayTracingSupport,
     close_risk: Option<std::time::Instant>,
+    room: f32,
 ) -> bool {
     use crate::graphics_presets::Preset;
     let current = Preset::matching(s);
@@ -1410,9 +1443,14 @@ fn preset_choice(
     let traced = deluxe_rt_blocked(rt);
     let disabled: Vec<Option<&str>> = Preset::ALL.iter().map(|l| traced.filter(|_| *l == Preset::Deluxe)).collect();
     let mut selected = current.and_then(|c| Preset::ALL.iter().position(|l| *l == c)).unwrap_or(usize::MAX);
-    let changed = super::widgets::segmented_with_disabled(ui, p, &mut selected, &options, &disabled);
-    if current.is_none() && !changed {
-        ui.label(RichText::new(preset_label(s)).size(12.0).color(p.violet_pale));
+    let custom = current.is_none().then(|| {
+        ui.painter()
+            .layout_no_wrap(preset_label(s).to_owned(), egui::FontId::proportional(12.0), p.violet_pale)
+    });
+    let beside = custom.as_ref().map_or(0.0, |label| label.size().x + ui.spacing().item_spacing.x);
+    let changed = super::widgets::segmented_in_room(ui, p, &mut selected, &options, &disabled, room - beside);
+    if let Some(label) = custom.filter(|_| !changed) {
+        ui.label(label);
     }
     let warning = egui::Id::unique("options_deluxe_rt_warning");
     let resets = egui::Id::unique("options_gpu_resets_warning");
@@ -1755,7 +1793,9 @@ fn binding_cell(
         .as_ref()
         .map(|b| kb.rivals(a, b).into_iter().map(crate::keybinds::label).collect())
         .unwrap_or_default();
-    let tip = if capturing {
+    let tip = if capturing && a == crate::keybinds::Action::CommandSearch {
+        aurora_i18n::tr!("common-press-a-key").to_owned()
+    } else if capturing {
         aurora_i18n::tr!("ui-options-key-combination-ctrl-shift-alt-or-mouse-button-wheel").to_owned()
     } else if others.is_empty() {
         aurora_i18n::tr!("ui-options-click-change-right-click-clear").to_owned()
@@ -1800,9 +1840,10 @@ fn run_page(cx: &mut Cx, page: Page, tab: Option<usize>) {
 }
 
 /// What Preferences says of each setting, in the interface's language: its
-/// path (`camera.fov`, with no space), the row's label and its hint. For the
-/// Debug Settings window, whose list is the settings themselves.
-pub fn describe_settings() -> Vec<(String, String, String)> {
+/// path (`camera.fov`, with no space), the row's label, its hint and the
+/// label's other names (lower case). For the Debug Settings window, whose
+/// list is the settings themselves.
+pub fn describe_settings() -> Vec<(String, String, String, Vec<String>)> {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut s = Settings::default();
@@ -1817,7 +1858,7 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
         }
         out = std::mem::take(&mut cx.described)
             .into_iter()
-            .map(|(path, label, hint)| (path.replace(' ', ""), label, hint))
+            .map(|(path, label, hint, keywords)| (path.replace(' ', ""), label, hint, keywords))
             .collect();
     });
     out
@@ -2165,7 +2206,8 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
-    let counts = std::mem::take(&mut cx.counts);
+    let mut counts = std::mem::take(&mut cx.counts);
+    counts.forgive_typos();
     st.counts = counts;
     if held.is_some() {
         st.pending_setting = held;

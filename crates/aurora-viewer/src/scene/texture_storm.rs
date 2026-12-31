@@ -312,6 +312,11 @@ impl SlotTable for Card {
         self.left.push(slot);
     }
 
+    fn show_loading(&mut self, slot: u32) -> bool {
+        self.stands.get_mut(&slot).expect("a slot in use").1 = false;
+        self.slots.get_mut(&slot).expect("a slot in use").take().is_some()
+    }
+
     fn show_missing(&mut self, slot: u32) -> bool {
         let loads = self.slots.get(&slot).expect("a slot in use").is_none();
         self.stands.get_mut(&slot).expect("a slot in use").1 |= loads;

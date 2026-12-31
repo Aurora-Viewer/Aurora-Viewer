@@ -173,10 +173,15 @@ fn made_menu(ui: &mut Ui, p: &Palette, found: usize) {
 
 /// What is wrong with the menu 60 frames after the query, if anything.
 fn wrong(case: Case, query: &str, pointer: Option<Pos2>) -> Option<String> {
-    let shots = shots(case, query, pointer);
+    faults(case, query, &shots(case, query, pointer), 3)
+}
+
+/// What is wrong with these frames of the menu, which shows at least
+/// `fewest` texts under its field.
+fn faults(case: Case, query: &str, shots: &[Shot], fewest: usize) -> Option<String> {
     let last = &shots[99];
     let steady = &shots[80..];
-    if last.texts.iter().filter(|(text, _)| text != query).count() < 3 {
+    if last.texts.iter().filter(|(text, _)| text != query).count() < fewest {
         return Some(format!("the menu shows nothing: {:?}", last.menu));
     }
     let moves = steady.windows(2).filter(|w| w[0].menu != w[1].menu).count();
@@ -305,6 +310,8 @@ fn a_broad_search_stands_still_beside_a_side_button() {
 #[test]
 fn the_aurora_menu_stands_still_for_every_letter() {
     let mut wrongs = Vec::new();
+    // the rows found with any letter, and the letters that found none
+    let (mut names, mut without) = (std::collections::HashSet::new(), Vec::new());
     for letter in 'a'..='z' {
         let case = Case {
             found: None,
@@ -312,8 +319,26 @@ fn the_aurora_menu_stands_still_for_every_letter() {
         };
         // the pointer on the list too: a row under it lights up
         for pointer in [None, Some(egui::pos2(120.0, 300.0))] {
-            wrongs.extend(wrong(case, &letter.to_string(), pointer).map(|why| format!("{letter} {pointer:?}: {why}")));
+            let query = letter.to_string();
+            let shots = shots(case, &query, pointer);
+            // some languages have a letter in one command, or in none: that
+            // row under its path, or the line that says so
+            let rows = listed();
+            if rows.is_empty() {
+                without.push(letter);
+                let none = aurora_i18n::tr!("ui-bars-menu-no-match", query = query.clone());
+                if !shots[99].texts.iter().any(|(text, _)| *text == none) {
+                    wrongs.push(format!("{letter} {pointer:?}: neither a row nor {none:?}"));
+                }
+            }
+            let fewest = (rows.len() + 1).min(3);
+            wrongs.extend(faults(case, &query, &shots, fewest).map(|why| format!("{letter} {pointer:?}: {why}")));
+            names.extend(rows.into_iter().flat_map(|(path, label)| path.into_iter().chain([label])));
         }
+    }
+    for letter in without {
+        let held = names.iter().find(|name| fold(name).contains(letter));
+        assert_eq!(held, None, "{letter} finds nothing");
     }
     assert!(wrongs.is_empty(), "{}", wrongs.join("\n"));
     let mut cases = Vec::new();
