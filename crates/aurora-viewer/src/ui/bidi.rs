@@ -974,9 +974,11 @@ mod tests {
         assert!(has_rtl("ن"));
         assert!(has_rtl("א ב ג"), "spaces between right-to-left initials");
         assert!(has_rtl("ו 123"), "a right-to-left initial beside numbers");
-        // combining marks and soft hyphens must not break a two-letter word
-        assert!(has_rtl("ب\u{0301}ت"), "U+0301 NSM below the Hebrew block");
-        assert!(has_rtl("ب\u{00AD}ت"), "U+00AD soft hyphen (BN)");
+        // combining marks and soft hyphens must not break a two-letter word.
+        // Prefix with a Latin letter so the check cannot fall through the
+        // pure right-to-left path (`saw_rtl && !saw_ltr`).
+        assert!(has_rtl("x ب\u{0301}ت"), "U+0301 NSM below the Hebrew block");
+        assert!(has_rtl("x ب\u{00AD}ت"), "U+00AD soft hyphen (BN)");
         // two letters make a word that needs reading order
         assert!(has_rtl("نن"));
         assert!(has_rtl("Hi مرحبا"));
