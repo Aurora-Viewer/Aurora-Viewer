@@ -111,7 +111,7 @@ $log = @("[t INFO  aurora_viewer::logging] Aurora Viewer $version starting (stan
     "[t INFO  aurora_viewer::frame_profile] perf settings: $env:AURORA_GRAPHICS_PRESET")
 if ($fault -eq 'graphics') { $log += '[t ERROR aurora_render] wgpu error: Validation Error' }
 if ($fault -ne 'no-log') { [IO.File]::WriteAllLines("$env:AURORA_UPDATE_TEST_ROOT/logs/aurora-demo-test.log", [string[]]$log) }
-if ($fault -eq 'hang') { Start-Sleep 60 }
+if ($fault -eq 'hang') { [IO.File]::WriteAllText($env:QA_PID, "$PID"); Start-Sleep 60 }
 if ($fault -eq 'crash') { [IO.File]::WriteAllText("$env:AURORA_DEMO_CRASH_DIR/panic.txt", "panic at $env:QA_HOME/x"); exit 101 }
 if ($fault -ne 'no-picture') { [IO.File]::WriteAllBytes($env:AURORA_CAPTURE, [Convert]::FromBase64String($env:QA_PICTURE)) }
 if ($fault -eq 'code') { exit 3 }
@@ -142,12 +142,23 @@ function Invoke-Qa([hashtable]$With) {
         Json = $(if ($made) { [IO.File]::ReadAllText("$($made.FullName)/results.json") | ConvertFrom-Json }) }
 }
 
+# What became of the stand-in that hangs; one still there is ended.
+function Test-Hang {
+    if (-not (Test-Path -LiteralPath $env:QA_PID)) { return 'never started' }
+    $id = [int][IO.File]::ReadAllText($env:QA_PID)
+    Remove-Item -LiteralPath $env:QA_PID
+    for ($i = 0; $i -lt 20; $i++) { if (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) { return 'stopped' }; Start-Sleep -Milliseconds 100 }
+    Stop-Process -Id $id -Force
+    'still running'
+}
+
 $keep = @{}
-foreach ($name in 'QA_STAND_IN', 'QA_HOME', 'QA_PICTURE', 'AURORA_STRAY') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
+foreach ($name in 'QA_STAND_IN', 'QA_HOME', 'QA_PICTURE', 'QA_PID', 'AURORA_STRAY') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
     New-Item -ItemType Directory -Force -Path $root | Out-Null
     [IO.File]::WriteAllText("$root/stand-in.ps1", $standIn)
     $env:QA_HOME = [Environment]::GetFolderPath('UserProfile')
+    $env:QA_PID = "$root/hang.pid"
     # a white square of 64 x 64: at least one point for each cell compared
     $env:QA_PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PMQ0AAAwDoPo33UrYvQQckD4XAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYHLAMpT0sIcNbcEAAAAAElFTkSuQmCC'
     # a variable of the user's: the viewer must not see it, and it must be back after
@@ -205,6 +216,28 @@ try {
     $run = Invoke-Qa @{ New = (New-StandIn 'ancient' '0.1.0' 'AURORA_UPDATE_TEST_ROOT'); Old = 'none'; Scenes = 'fog' }
     Test-Is 'a viewer that would open on the settings of the user never starts' "$($run.Code) $($run.Dir)" '2 '
     Test-Has 'and says so' $run.Said 'is too old for this routine'
+
+    # a launcher that ends when it is told to and leaves its viewer alone
+    $env:QA_STAND_IN = 'sea=hang'
+    Remove-Item -LiteralPath $env:QA_PID -ErrorAction SilentlyContinue
+    $launcher = Join-Path $root "launcher$(if ($system -eq 'windows') { '.cmd' })"
+    [IO.File]::WriteAllText($launcher, $(if ($system -eq 'windows') { "@call %*`r`n" } else { "#!/bin/sh`n`"`$@`" &`nwait `$!`n" }))
+    if ($system -ne 'windows') { chmod +x $launcher }
+    $run = Invoke-Qa @{ New = $new; Old = 'none'; Scenes = 'sea'; Limit = 6; Launcher = $launcher }
+    Test-Has 'a stuck viewer behind a launcher is reported' (@($run.Json.scenes[0].new.why) -join '|') 'it was still running after 6 seconds'
+    Test-Is 'and stopped' (Test-Hang) 'stopped'
+
+    # Ctrl+C in the middle of a scene: it stops the pipeline, as Stop does here
+    $inner = [PowerShell]::Create()
+    [void]$inner.AddCommand($qa).AddParameters(@{ Round = 'beta'; Folder = "$root/qa"; New = $new; Old = 'none'; Scenes = 'sea'; Limit = 50 })
+    $going = $inner.BeginInvoke()
+    for ($i = 0; $i -lt 300 -and -not (Test-Path -LiteralPath $env:QA_PID); $i++) { Start-Sleep -Milliseconds 100 }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $inner.Stop()
+    Test-Is 'Ctrl+C does not wait for the viewer' ($going.IsCompleted -and $watch.Elapsed.TotalSeconds -lt 20) 'True'
+    Test-Is 'Ctrl+C stops the viewer' (Test-Hang) 'stopped'
+    Test-Is 'and gives the variables back' "$env:AURORA_STRAY $(Test-Path Env:AURORA_UPDATE_TEST_ROOT)" 'mine False'
+    $inner.Dispose()
 
     # a viewer whose log names another version than it printed
     $env:QA_STAND_IN = 'sea=lies'

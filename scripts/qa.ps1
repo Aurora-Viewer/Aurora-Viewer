@@ -199,8 +199,8 @@ function Find-Name([string]$Exe, [string[]]$Names) {
 # says refuses to start, so a run cannot fall back on the user's settings.
 #
 # On a Mac the viewer is taken out of its app for that. If macOS refuses to
-# run it there, the app runs with the demo's own settings folder, and the
-# report says so.
+# run it there, the run stops: the app itself would use the demo's lasting
+# settings.
 function New-Place([string]$Side, [string]$Exe, [string]$Expected) {
     $dir = Join-Path $work $Side
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -211,12 +211,10 @@ function New-Place([string]$Side, [string]$Exe, [string]$Expected) {
     catch { Copy-Item -LiteralPath $Exe -Destination $copy -ErrorAction Stop }
     $marker = @{ schema = 1; feed = 'http://127.0.0.1:9/releases.json'; public_key = '0' * 64 } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $dir 'aurora-update-test.json'), $marker, $utf8)
-    $place = [pscustomobject]@{ Side = $Side; Dir = $dir; Exe = $copy; Apart = $true; Logs = (Join-Path $dir 'logs'); Version = $Expected; Known = @() }
+    $place = [pscustomobject]@{ Side = $Side; Dir = $dir; Exe = $copy; Version = $Expected; Known = @() }
     $found = Get-ExeVersion $copy
-    if (-not $found -and $system -eq 'macos') {
-        $place.Exe = $Exe; $place.Apart = $false
-        $place.Logs = Join-Path $homeFolder 'Library/Application Support/org.Aurora.AuroraViewer/logs'
-        $found = Get-ExeVersion $Exe
+    if (-not $found -and $system -eq 'macos' -and (Get-ExeVersion $Exe)) {
+        throw "macOS runs the $Side version only inside its app, where it cannot get fresh settings of its own. Nothing was tested. Tell the team, with your version of macOS; until it is solved, use another computer for this test."
     }
     if (-not $found) { throw "The $Side version does not start on this computer: it could not even say its version." }
     if (-not $Expected) { $place.Version = $found }
@@ -232,54 +230,71 @@ function New-Place([string]$Side, [string]$Exe, [string]$Expected) {
 
 # --- One scene ---
 
-# Stops a viewer that hangs, and what it started. First a request to end,
-# which a launcher can pass on, then for good.
-function Stop-Tree($Process) {
-    if ($system -eq 'windows') { taskkill /T /F /PID $Process.Id 2>&1 | Out-Null; return }
-    kill -TERM $Process.Id 2>$null
-    if (-not $Process.WaitForExit(8000)) { try { $Process.Kill($true) } catch { } }
+# Every process that $Id started, and those these started.
+function Get-Below([int]$Id) {
+    $all = @(if ($system -eq 'windows') { Get-CimInstance Win32_Process | ForEach-Object { , [int[]]($_.ProcessId, $_.ParentProcessId) } }
+        else { ps -A -o 'pid=,ppid=' | ForEach-Object { , [int[]]($_.Trim() -split '\s+') } })
+    $found = @($Id)
+    for ($i = 0; $i -lt $found.Count; $i++) { $found += @($all | Where-Object { $_[1] -eq $found[$i] -and $found -notcontains $_[0] } | ForEach-Object { $_[0] }) }
+    $found | Select-Object -Skip 1 | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }
 }
 
+# Stops a viewer that hangs, and what it started, and waits until all of it has
+# ended. Outside Windows first a request to end, then for good. What is below
+# is looked up before that: a launcher that ends without its viewer leaves it
+# nobody's child.
+function Stop-Tree($Process) {
+    $all = @($Process) + @(Get-Below $Process.Id)
+    if ($system -eq 'windows') { taskkill /T /F /PID $Process.Id 2>&1 | Out-Null } else { kill -TERM @($all | ForEach-Object { $_.Id }) 2>$null }
+    for ($i = 0; $i -lt 80 -and @($all | Where-Object { -not $_.HasExited }).Count; $i++) { Start-Sleep -Milliseconds 100 }
+    if ($system -ne 'windows') { foreach ($one in $all) { try { if (-not $one.HasExited) { $one.Kill() } } catch { } } }
+}
+
+# (also a file still open: Windows keeps the log of a viewer that was stopped
+# locked for a moment after it has ended)
 function Read-Text([string]$Path) {
-    if ($Path -and (Test-Path -LiteralPath $Path -PathType Leaf)) { [IO.File]::ReadAllText($Path) } else { '' }
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    $reader = New-Object IO.StreamReader ([IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete'))
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
 # Draws $Scene with the viewer of $Place and returns what came of it.
 function Invoke-Scene($Scene, $Place) {
     $dir = $Place.Dir
-    foreach ($name in @('crash', 'photo') + @(if ($Place.Apart) { 'profile', 'logs' })) {
+    foreach ($name in 'crash', 'photo', 'profile', 'logs') {
         Remove-Item -LiteralPath (Join-Path $dir $name) -Recurse -Force -ErrorAction SilentlyContinue
     }
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'crash'), (Join-Path $dir 'photo'), (Join-Path $results $Place.Side) | Out-Null
     $picture = Join-Path $results "$($Place.Side)/$($Scene.Name).png"
     $said = Join-Path $dir 'said.txt'; $complained = Join-Path $dir 'complained.txt'
     $set = Get-QaVariables $Scene $dir $picture
-    if ($Place.Apart) { $set.AURORA_UPDATE_TEST_ROOT = $dir }
+    $set.AURORA_UPDATE_TEST_ROOT = $dir
     foreach ($name in $set.Keys) { Set-Env $name $set[$name] }
     $program = $Place.Exe
     # one string, quoted here: Windows PowerShell 5.1 does not quote a list
     $arguments = "--language en --title `"Test QA $($Place.Side) $($Scene.Name) [AUTOMATION - DO NOT TOUCH]`""
     if ($Launcher) { $program = $Launcher; $arguments = "`"$($Place.Exe)`" $arguments" }
     $started = Get-Date
-    $hung = $false; $code = -1
+    $hung = $false; $code = -1; $process = $null
     try {
         $process = Start-Process -FilePath $program -ArgumentList $arguments -WorkingDirectory $dir -NoNewWindow -PassThru `
             -RedirectStandardOutput $said -RedirectStandardError $complained -ErrorAction Stop
         # Windows PowerShell 5.1 only keeps the exit code of a process whose
         # handle was asked for while it ran
         $null = $process.Handle
-        $script:running = $process
         # the yellow outline of an automated window (docs/TESTING.md); it ends with the viewer
         if ($program -like '*.exe' -and -not $Launcher) {
             $border = "-NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'automation-window-border.ps1')`" -ViewerProcessId $($process.Id)"
             Start-Process -FilePath powershell.exe -WindowStyle Hidden -ArgumentList $border -ErrorAction SilentlyContinue
         }
-        if (-not $process.WaitForExit($Limit * 1000)) { $hung = $true; Stop-Tree $process }
+        # a short wait at a time: Ctrl+C is only seen between two
+        while (-not $process.WaitForExit(250)) { if (((Get-Date) - $started).TotalSeconds -ge $Limit) { $hung = $true; Stop-Tree $process; break } }
         [void]$process.WaitForExit(10000)
         if ($process.HasExited) { $code = $process.ExitCode }
     } finally {
-        $script:running = $null
         foreach ($name in $set.Keys) { Set-Env $name $null }
+        # still running only after Ctrl+C or an error
+        if ($process -and -not $process.HasExited) { Stop-Tree $process }
     }
     $seconds = [int]((Get-Date) - $started).TotalSeconds
 
@@ -289,7 +304,7 @@ function Invoke-Scene($Scene, $Place) {
         if ($photo) { Move-Item -LiteralPath $photo.FullName -Destination $picture }
     }
     $taken = (Test-Path -LiteralPath $picture) -and (Get-Item -LiteralPath $picture).Length -gt 0
-    $log = Get-ChildItem -LiteralPath $Place.Logs -File -Filter 'aurora-demo-*.log' -ErrorAction SilentlyContinue |
+    $log = Get-ChildItem -LiteralPath (Join-Path $dir 'logs') -File -Filter 'aurora-demo-*.log' -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notlike '*.previous.log' -and $_.LastWriteTime -ge $started.AddSeconds(-2) } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $logText = if ($log) { Read-Text $log.FullName } else { '' }
@@ -404,7 +419,6 @@ function Write-Report {
 # --- The run ---
 
 $saved = @{}
-$running = $null
 $report = $null
 $code = 2
 try {
@@ -471,7 +485,6 @@ try {
         Computer = (Get-Computer); Cards = @(); Notes = @(); Pairs = @(); Stopped = ''
     }
     if ($report.New -ceq $report.Old) { $report.Notes += 'Both sides are the same version: a difference here is only what moves by itself.' }
-    if (@($places.Values | Where-Object { -not $_.Apart }).Count) { $report.Notes += "The viewer ran with the demo's own settings folder, not with fresh settings: macOS did not let it run outside its app." }
     if (@(Get-Process aurora-viewer -ErrorAction SilentlyContinue).Count) {
         $report.Notes += 'Another Aurora Viewer was open during the run: it can slow the scenes down.'
         Write-Say 'Another Aurora Viewer is open. Better close it: it can slow the scenes down.' Yellow
@@ -514,7 +527,6 @@ try {
         Write-Say "What was done before is in $(Join-Path $results 'report.html')"
     }
 } finally {
-    if ($running -and -not $running.HasExited) { Stop-Tree $running }
     foreach ($name in $saved.Keys) { Set-Env $name $saved[$name] }
 }
 exit $code
