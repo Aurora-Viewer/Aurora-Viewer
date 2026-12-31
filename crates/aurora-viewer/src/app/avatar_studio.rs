@@ -369,7 +369,8 @@ impl App {
             && !fp.cutout_alpha
         {
             fp.cutout = true;
-            fp.cutout_key = Some(key);
+            // (the Director's own key colour first, when it has one)
+            fp.cutout_key.get_or_insert(key);
         }
         let particle_floor = self.studio_root().with_z(view.floor.z);
         let lists = &mut self.scene.lists;

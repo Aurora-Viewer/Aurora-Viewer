@@ -123,17 +123,19 @@ pub(crate) fn decode(view: &[u8], layout: Layout) -> Option<Vec<u8>> {
     if view.len() < row * h.saturating_sub(1) + w * 4 {
         return None;
     }
-    let opaque = if layout.cutout { 0 } else { 255 };
-    let mut out = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        let line = &view[y * row..y * row + w * 4];
-        for px in line.as_chunks::<4>().0 {
-            let a = px[3] | opaque;
-            if layout.bgra {
-                out.extend_from_slice(&[px[2], px[1], px[0], a]);
+    let opaque = if layout.cutout { 0 } else { 0xff00_0000 };
+    let mut out = vec![0; w * h * 4];
+    for (y, to) in out.chunks_exact_mut((w * 4).max(1)).enumerate() {
+        let from = view[y * row..y * row + w * 4].as_chunks::<4>().0;
+        for (to, px) in to.as_chunks_mut::<4>().0.iter_mut().zip(from) {
+            let v = u32::from_le_bytes(*px) | opaque;
+            *to = if layout.bgra {
+                // (red and blue change places)
+                (v & 0xff00_ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16)
             } else {
-                out.extend_from_slice(&[px[0], px[1], px[2], a]);
+                v
             }
+            .to_le_bytes();
         }
     }
     Some(out)

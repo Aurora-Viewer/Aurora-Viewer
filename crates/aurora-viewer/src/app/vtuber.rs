@@ -31,6 +31,10 @@ impl App {
             }
             return;
         }
+        if !self.vtuber.running() && self.avatar_studio.active && self.vtuber_camera_on() {
+            // the camera alone: framed as the tracking would
+            self.vtuber_frame();
+        }
         if !self.vtuber.running() || !(self.avatar_studio.active || in_world) {
             return;
         }
@@ -57,13 +61,7 @@ impl App {
             return;
         }
         let id = self.world.agent_id;
-        if self.vtuber.framed != Some(settings.framing) {
-            let now = std::time::Instant::now();
-            if let Some(head) = self.scene.joint_world(&self.world, &id, "mHead", now) {
-                self.avatar_studio.frame_vtuber(head.z - self.studio_floor_z(), settings.framing);
-                self.vtuber.framed = Some(settings.framing);
-            }
-        }
+        self.vtuber_frame();
         if self.vtuber.base.is_none() {
             // the avatar's shape, read while it is drawn without our layer
             if self.vtuber.base_wait > 0 {
@@ -75,6 +73,20 @@ impl App {
         }
         if let Some(pose) = self.vtuber.pose(&self.world.avatar_lib.rig) {
             self.scene.poser.insert(id, pose);
+        }
+    }
+
+    /// The studio's camera on the framing chosen, once per choice: the user's
+    /// own orbit and zoom stay after it.
+    fn vtuber_frame(&mut self) {
+        let framing = self.settings.vtuber.framing;
+        if self.vtuber.framed == Some(framing) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if let Some(head) = self.scene.joint_world(&self.world, &self.world.agent_id, "mHead", now) {
+            self.avatar_studio.frame_vtuber(head.z - self.studio_floor_z(), framing);
+            self.vtuber.framed = Some(framing);
         }
     }
 
@@ -165,7 +177,13 @@ impl App {
                 }
                 Action::Voice => self.vtuber.open_voice(&self.settings.vtuber, &self.settings.audio.input_device),
                 Action::Recenter => self.vtuber.recenter(),
-                Action::Reframe => self.vtuber.framed = None,
+                Action::Reframe => {
+                    self.vtuber.framed = None;
+                    // (seen at once, with nothing tracked yet too)
+                    if self.avatar_studio.active && !self.avatar_studio.animation_editor {
+                        self.vtuber_frame();
+                    }
+                }
                 Action::HideInterface => self.interface.ui_off = true,
                 Action::Place(place) => {
                     self.vtuber.demo_place = None;
@@ -181,7 +199,11 @@ impl App {
                 Action::StopCamera => self.vtuber.camera_out.stop(),
             }
         }
-        if self.settings.vtuber != before && !ctx.input(|i| i.pointer.any_down()) {
+        // (a slider being dragged is saved once let go, when nothing changes
+        // any more)
+        self.vtuber.unsaved |= self.settings.vtuber != before;
+        if self.vtuber.unsaved && (!open || !ctx.input(|i| i.pointer.any_down())) {
+            self.vtuber.unsaved = false;
             self.settings.save();
         }
     }

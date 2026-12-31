@@ -345,6 +345,8 @@ pub struct Vtuber {
     reading: Option<(u64, std::time::Instant)>,
     /// The demo's video in place of the webcam.
     pub video: Option<PathBuf>,
+    /// The settings changed since they were last saved.
+    pub unsaved: bool,
     /// The demo's tracking source (AURORA_DEMO_VTUBER_SOURCE), in place of
     /// the setting and never saved.
     pub demo_source: Option<TrackingSource>,

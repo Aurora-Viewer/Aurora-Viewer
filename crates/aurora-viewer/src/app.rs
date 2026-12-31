@@ -17429,6 +17429,8 @@ impl App {
             timed,
             self.director_filming() || self.vtuber_camera_on(),
         );
+        let feeding = self.vtuber_camera_on() && !timed && !self.director_filming() && !gfx.renderer.vr_engaged();
+        let cap = obs_camera_cap(cap, &self.settings, self.in_front(), feeding);
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
@@ -31194,6 +31196,18 @@ fn shared_card_cap(cap: f32, s: &Settings, focused: bool, shared: bool, timed: b
     crate::instances::throttle(cap, focused, shared, timed || filming || !s.background_fps_cap)
 }
 
+/// `cap` behind another window while VTuber mode's camera feeds OBS
+/// (`feeding`). The background's own limit (15 by default) would starve the
+/// camera, and none at all draws the world as fast as the PC can for a
+/// picture sent 30 times a second: two frames for each keep its beat.
+fn obs_camera_cap(cap: f32, s: &Settings, focused: bool, feeding: bool) -> f32 {
+    if !feeding || focused || !s.background_fps_cap {
+        return cap;
+    }
+    let most = (s.background_fps_limit as f32).max(2.0 * aurora_vtuber::virtual_camera::RATE as f32);
+    if cap >= 1.0 { cap.min(most) } else { most }
+}
+
 /// The limits of this frame: [`frame_cap`], or [`render_cap`] while a film
 /// the Director renders has a frame to draw.
 fn frame_limits(rendering: bool) -> fn(&Settings, bool, bool, bool, f32, bool, Option<u32>) -> f32 {
@@ -31595,8 +31609,8 @@ fn nearer_along(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3) -> bool {
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, nearer_along, paced_by_vsync, presents_in_vsync, recheck_sound_blocks, render_cap,
-        restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
+        frame_generation_allowed, fullscreen_shortcut, nearer_along, obs_camera_cap, paced_by_vsync, presents_in_vsync,
+        recheck_sound_blocks, render_cap, restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -32795,6 +32809,27 @@ mod tests {
             }
         }
         assert_eq!(frame_cap(&capped, true, false, true, 144.0, false, Some(30)), 30.0);
+    }
+
+    #[test]
+    fn behind_obs_the_camera_gets_its_pictures_and_no_more() {
+        let s = |background_fps_cap, background_fps_limit| Settings {
+            background_fps_cap,
+            background_fps_limit,
+            ..Settings::default()
+        };
+        assert_eq!(obs_camera_cap(0.0, &s(true, 15), false, true), 60.0, "not starved, not free");
+        assert_eq!(obs_camera_cap(144.0, &s(true, 15), false, true), 60.0);
+        assert_eq!(
+            obs_camera_cap(0.0, &s(true, 100), false, true),
+            100.0,
+            "the user's own background limit"
+        );
+        assert_eq!(obs_camera_cap(30.0, &s(true, 15), false, true), 30.0, "a lower limit still holds");
+        // in front, with no camera, or with the background's limit off
+        assert_eq!(obs_camera_cap(0.0, &s(true, 15), true, true), 0.0);
+        assert_eq!(obs_camera_cap(15.0, &s(true, 15), false, false), 15.0);
+        assert_eq!(obs_camera_cap(0.0, &s(false, 15), false, true), 0.0);
     }
 
     #[test]

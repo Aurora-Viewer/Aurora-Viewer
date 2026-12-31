@@ -559,7 +559,7 @@ fn arms(v: &mut Vtuber, settings: &mut Settings, ui: &mut egui::Ui, p: &Palette)
     if let Some(until) = v.measuring_until {
         let left = until.saturating_duration_since(Instant::now()).as_secs_f32();
         let text = aurora_i18n::tr!("vtuber-arms-hold", seconds = format!("{:.0}", left.ceil()));
-        ui.label(RichText::new(text).strong().color(p.violet));
+        ui.label(RichText::new(text).strong().color(p.violet_light));
         return;
     }
     let measure = ui.add_enabled_ui(v.running(), |ui| {
@@ -792,7 +792,7 @@ fn teach(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egu
         4 => aurora_i18n::tr!("vtuber-teach-e"),
         _ => aurora_i18n::tr!("vtuber-teach-o"),
     };
-    ui.label(RichText::new(prompt).strong().color(if recording { p.violet } else { p.ink }));
+    ui.label(RichText::new(prompt).strong().color(if recording { p.violet_light } else { p.ink }));
     if t.step > 0 && !recording {
         note(ui, p, aurora_i18n::tr!("vtuber-teach-ready"));
     }

@@ -106,29 +106,73 @@ fn to_nv12(picture: &Picture, width: u32, height: u32, out: &mut Vec<u8>) -> boo
     }
     out.resize(w * h * 3 / 2, 0);
     let (luma, chroma) = out.split_at_mut(w * h);
-    let columns: Vec<usize> = (0..w).map(|x| x * sw / w * 4).collect();
     let row = |y: usize| {
         let at = y * sh / h * sw * 4;
         &picture.rgba[at..at + sw * 4]
     };
-    for (y, line) in luma.chunks_exact_mut(w).enumerate() {
-        let source = row(y);
-        for (value, &x) in line.iter_mut().zip(&columns) {
-            let (r, g, b) = (i32::from(source[x]), i32::from(source[x + 1]), i32::from(source[x + 2]));
-            *value = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8;
+    if (sw, sh) == (w, h) {
+        for (y, line) in luma.chunks_exact_mut(w).enumerate() {
+            luma_row(row(y).as_chunks().0, line);
         }
+        for (y, line) in chroma.chunks_exact_mut(w).enumerate() {
+            chroma_row(row(y * 2).as_chunks().0, row(y * 2 + 1).as_chunks().0, line.as_chunks_mut().0);
+        }
+        return true;
+    }
+    // (each row stretched first, then read as the others)
+    let stretched = |y: usize| -> Vec<[u8; 4]> {
+        let from = row(y).as_chunks::<4>().0;
+        (0..w).map(|x| from[x * sw / w]).collect()
+    };
+    for (y, line) in luma.chunks_exact_mut(w).enumerate() {
+        luma_row(&stretched(y), line);
     }
     for (y, line) in chroma.chunks_exact_mut(w).enumerate() {
-        let rows = [row(y * 2), row(y * 2 + 1)];
-        for (pair, xs) in line.as_chunks_mut::<2>().0.iter_mut().zip(columns.as_chunks::<2>().0) {
-            let sum = |c: usize| -> i32 { rows.iter().flat_map(|r| xs.iter().map(|&x| i32::from(r[x + c]))).sum() };
-            let (r, g, b) = (sum(0), sum(1), sum(2));
-            // (sums of four pixels: two more bits)
-            pair[0] = (((-26 * r - 86 * g + 112 * b + 512) >> 10) + 128) as u8;
-            pair[1] = (((112 * r - 102 * g - 10 * b + 512) >> 10) + 128) as u8;
-        }
+        let (above, below) = (stretched(y * 2), stretched(y * 2 + 1));
+        chroma_row(
+            above.as_flattened().as_chunks().0,
+            below.as_flattened().as_chunks().0,
+            line.as_chunks_mut().0,
+        );
     }
     true
+}
+
+// Two million pixels, thirty times a second: written flat, with no closure
+// nor iterator for each pixel. An incremental build without LTO (the `dev`
+// profile) leaves those as calls, and a picture took 20 ms instead of 3.
+
+/// The brightness of a row of RGBA pixels.
+fn luma_row(from: &[[u8; 4]], to: &mut [u8]) {
+    let n = to.len().min(from.len());
+    let (from, to) = (&from[..n], &mut to[..n]);
+    let mut i = 0;
+    while i < n {
+        let [r, g, b, _] = from[i];
+        // (at most 56 228: sixteen bits hold it)
+        to[i] = (((47 * r as u16 + 157 * g as u16 + 16 * b as u16 + 128) >> 8) + 16) as u8;
+        i += 1;
+    }
+}
+
+/// The colour of two rows of RGBA pixels, taken two by two across: a pair of
+/// values for four pixels.
+fn chroma_row(above: &[[u8; 8]], below: &[[u8; 8]], to: &mut [[u8; 2]]) {
+    let n = to.len().min(above.len()).min(below.len());
+    let (above, below, to) = (&above[..n], &below[..n], &mut to[..n]);
+    let mut i = 0;
+    while i < n {
+        let (p, q) = (above[i], below[i]);
+        let r = p[0] as i32 + p[4] as i32 + q[0] as i32 + q[4] as i32;
+        let g = p[1] as i32 + p[5] as i32 + q[1] as i32 + q[5] as i32;
+        let b = p[2] as i32 + p[6] as i32 + q[2] as i32 + q[6] as i32;
+        // (sums of four pixels: two more bits)
+        to[i] = [
+            (((-26 * r - 86 * g + 112 * b + 512) >> 10) + 128) as u8,
+            (((112 * r - 102 * g - 10 * b + 512) >> 10) + 128) as u8,
+        ];
+        i += 1;
+    }
 }
 
 #[cfg(windows)]
@@ -404,6 +448,36 @@ mod tests {
                 "{rgb:?}: {got:?}, not {yuv:?}"
             );
         }
+    }
+
+    /// The rows read straight, and pixel by pixel as another size is, give
+    /// the same picture.
+    #[test]
+    fn a_picture_of_the_camera_s_size_reads_as_any_other() {
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        let (w, h) = (6usize, 4usize);
+        let picture = Picture {
+            width: w as u32,
+            height: h as u32,
+            rgba: (0..w * h * 4).map(|_| noise()).collect(),
+        };
+        // the same picture, each pixel twice as wide and as high
+        let twice = Picture {
+            width: 12,
+            height: 8,
+            rgba: (0..8)
+                .flat_map(|y| (0..12).map(move |x| (y / 2 * w + x / 2) * 4))
+                .flat_map(|at| picture.rgba[at..at + 4].to_vec())
+                .collect(),
+        };
+        let (mut straight, mut stretched) = (Vec::new(), Vec::new());
+        assert!(to_nv12(&picture, 6, 4, &mut straight));
+        assert!(to_nv12(&twice, 6, 4, &mut stretched));
+        assert_eq!(straight, stretched);
     }
 
     #[test]

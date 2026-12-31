@@ -43,11 +43,12 @@ pub fn bgrx_to_frame(width: u32, height: u32, stride: i32, data: &[u8]) -> Optio
     if row < w * 4 || data.len() < row * h {
         return None;
     }
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
+    let mut rgb = vec![0; w * h * 3];
+    for (y, to) in rgb.chunks_exact_mut((w * 3).max(1)).enumerate() {
         let line = if stride < 0 { h - 1 - y } else { y };
-        for px in data[line * row..line * row + w * 4].as_chunks::<4>().0 {
-            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        let from = data[line * row..line * row + w * 4].as_chunks::<4>().0;
+        for (to, px) in to.as_chunks_mut::<3>().0.iter_mut().zip(from) {
+            *to = [px[2], px[1], px[0]];
         }
     }
     Frame::new(width, height, rgb)
@@ -72,17 +73,19 @@ fn format_cost(width: u32, height: u32, fps: u32, h264: bool) -> u32 {
 }
 
 /// The one webcam open at a time: the last one closes, its own settings put
-/// back, before the next one reads them.
-static OPEN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// back, before the next one reads them. How many are open: a driver slow to
+/// let go can still hold one when the next opens.
+static OPEN: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// Waits for the webcam to be closed, `longest` at most.
 pub fn wait_closed(longest: Duration) -> bool {
     let open = OPEN.0.lock().unwrap_or_else(|e| e.into_inner());
-    !*OPEN
+    *OPEN
         .1
-        .wait_timeout_while(open, longest, |open| *open)
+        .wait_timeout_while(open, longest, |open| *open > 0)
         .unwrap_or_else(|e| e.into_inner())
         .0
+        == 0
 }
 
 /// Holds `OPEN` while a webcam is read.
@@ -94,14 +97,14 @@ impl Turn {
     fn take() -> Self {
         // a driver that never lets go does not hold the next webcam back
         wait_closed(Duration::from_secs(2));
-        *OPEN.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *OPEN.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         Self
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        *OPEN.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        *OPEN.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
         OPEN.1.notify_all();
     }
 }
@@ -302,7 +305,13 @@ mod windows_capture {
         /// where it would expose each picture for longer (its exposure
         /// priority, which many webcams have on). Off: what it had before.
         pub fn set_full_speed(&mut self, on: bool) -> Result<(), String> {
-            let Some(controls) = &self.controls else { return Ok(()) };
+            let Some(controls) = &self.controls else {
+                // a file has no such setting to miss
+                return match self.source {
+                    Source::Camera(_) if on => Err("this webcam has no exposure control".into()),
+                    _ => Ok(()),
+                };
+            };
             if on == self.priority.is_some() {
                 return Ok(());
             }
@@ -313,11 +322,13 @@ mod windows_capture {
                 }
                 log::info!("vtuber: the webcam keeps its rate in dim light (exposure priority {before} to 0)");
                 self.priority = Some(before);
-            } else if let Some(before) = self.priority.take()
-                && before != 0
-            {
-                exposure_priority(controls, Some(before)).map_err(|e| e.to_string())?;
-                log::info!("vtuber: the webcam's exposure priority is back to {before}");
+            } else if let Some(before) = self.priority {
+                if before != 0 {
+                    exposure_priority(controls, Some(before)).map_err(|e| e.to_string())?;
+                    log::info!("vtuber: the webcam's exposure priority is back to {before}");
+                }
+                // (kept until it is back: closing the webcam tries again)
+                self.priority = None;
             }
             Ok(())
         }
@@ -540,8 +551,12 @@ mod tests {
         });
         let next = Turn::take();
         closing.join().expect("closed");
-        assert!(*OPEN.0.lock().expect("lock"));
+        // one slow to close, past the wait, does not hide the one after it
+        *OPEN.0.lock().expect("lock") += 1;
+        let after = Turn;
         drop(next);
+        assert!(!wait_closed(Duration::ZERO));
+        drop(after);
         assert!(wait_closed(Duration::ZERO));
     }
 }

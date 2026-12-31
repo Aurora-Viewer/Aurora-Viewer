@@ -28,13 +28,7 @@ impl Frame {
     pub fn mirror(&mut self) {
         let row = self.width as usize * 3;
         for line in self.rgb.chunks_exact_mut(row) {
-            let pixels = line.len() / 3;
-            for x in 0..pixels / 2 {
-                let (a, b) = (x * 3, (pixels - 1 - x) * 3);
-                for c in 0..3 {
-                    line.swap(a + c, b + c);
-                }
-            }
+            line.as_chunks_mut::<3>().0.reverse();
         }
     }
 
