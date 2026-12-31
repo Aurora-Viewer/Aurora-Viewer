@@ -11,6 +11,9 @@ struct Shown {
     // 1 with a dragged window
     moving: u32,
     pad: u32,
+    // where the real frame has it (left, top, right, bottom), outside the
+    // image too
+    at: vec4<i32>,
 };
 
 @group(0) @binding(0) var<uniform> shown: Shown;
@@ -42,8 +45,11 @@ fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     c = still.rgb + c * (1.0 - still.a);
     if shown.moving != 0u {
         let source = at + shown.shift;
-        if all(source >= vec2<i32>(0)) && all(source < vec2<i32>(textureDimensions(moving_layer))) {
-            let moved = textureLoad(moving_layer, source, 0);
+        // (the part of the window beyond the viewer's edge was not drawn: its
+        // pixels at the edge stand for it, a few on the way across)
+        let inside = clamp(source, vec2<i32>(0), vec2<i32>(textureDimensions(moving_layer)) - 1);
+        if all(source == inside) || (all(source >= shown.at.xy) && all(source < shown.at.zw)) {
+            let moved = textureLoad(moving_layer, inside, 0);
             c = moved.rgb + c * (1.0 - moved.a);
         }
     }

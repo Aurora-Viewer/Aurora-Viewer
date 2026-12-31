@@ -25284,7 +25284,9 @@ impl Backend {
         // interface)
         let fsr_generated =
             matches!(surface_tex, FrameTarget::Offscreen(_)) && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some());
-        if let Some(ui) = ui.as_ref().filter(|_| (fg_frame || fsr_generated) && self.ui_blur.is_none()) {
+        // (not while DLSS's frames wait for video memory: `runs_on_frame`)
+        let dlss_generated = fg_frame && crate::dlss_fg::running();
+        if let Some(ui) = ui.as_ref().filter(|_| (dlss_generated || fsr_generated) && self.ui_blur.is_none()) {
             let window = surface_tex.texture();
             // (a menu over glass, a softened view: drawn in parts, each
             // blurring what is under it, so the window keeps its place)
@@ -25970,7 +25972,8 @@ impl Backend {
         // (its labels' copies go with frame generation's own images)
         if window_frame && self.frame_gen.as_ref().is_none_or(|fg| !fg.presenting()) {
             self.fg_labels.free();
-            if self.fg.is_none() {
+            // (nor while DLSS's wait for video memory, nor with Reflex alone)
+            if !crate::dlss_fg::running() {
                 self.fg_interface.free();
             }
         }

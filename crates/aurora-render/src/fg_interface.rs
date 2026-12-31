@@ -59,6 +59,8 @@ struct Marker {
     start: bool,
     /// How far it went since the last frame, in points.
     went: egui::Vec2,
+    /// The window's place.
+    at: egui::Rect,
 }
 
 /// The window the pointer drags, from frame to frame.
@@ -139,19 +141,19 @@ impl DraggedWindow {
             };
             let by = now.min - last.min;
             if by != egui::Vec2::ZERO && (by - went).abs().max_elem() < pixel && same_size(*last, now) {
-                mark(ctx, layer, went);
+                mark(ctx, layer, went, now);
             }
         }
     }
 }
 
 /// `layer`'s shapes put between two markers.
-fn mark(ctx: &egui::Context, layer: egui::LayerId, went: egui::Vec2) {
+fn mark(ctx: &egui::Context, layer: egui::LayerId, went: egui::Vec2, at: egui::Rect) {
     let everywhere = egui::Rect::EVERYTHING;
     let marker = |start| {
         egui::Shape::Callback(egui::PaintCallback {
             rect: egui::Rect::ZERO,
-            callback: std::sync::Arc::new(Marker { start, went }),
+            callback: std::sync::Arc::new(Marker { start, went, at }),
         })
     };
     ctx.graphics_mut(|graphics| {
@@ -176,6 +178,9 @@ pub(crate) struct Moving {
     pub windows: Vec<Range<usize>>,
     /// How far they went since the last frame, in pixels.
     pub went: [i32; 2],
+    /// Where they are, all together, in pixels: left, top, right, bottom.
+    /// Outside the viewer's window too.
+    pub at: [i32; 4],
     /// The first primitive drawn over one of them, on its way: it and those
     /// that follow are drawn over the generated frame.
     pub over: Option<usize>,
@@ -193,6 +198,7 @@ impl Moving {
 /// another: they are shown where the real frame has them.
 pub(crate) fn take_moving(primitives: &mut [ClippedPrimitive], scale: f32) -> Option<Moving> {
     let (mut start, mut windows, mut went) = (None, Vec::new(), [0, 0]);
+    let mut at = egui::Rect::NOTHING;
     for (i, p) in primitives.iter_mut().enumerate() {
         let Primitive::Callback(c) = &p.primitive else { continue };
         let Some(marker) = c.callback.downcast_ref::<Marker>() else {
@@ -204,6 +210,7 @@ pub(crate) fn take_moving(primitives: &mut [ClippedPrimitive], scale: f32) -> Op
             let by = marker.went * scale;
             went = [by.x.round() as i32, by.y.round() as i32];
             windows.push(start..i);
+            at = at.union(marker.at * scale);
         }
         p.primitive = Primitive::Mesh(egui::Mesh::default());
         // (an empty clip only advances egui-wgpu's buffers: ui_glass.rs `skip`)
@@ -221,7 +228,12 @@ pub(crate) fn take_moving(primitives: &mut [ClippedPrimitive], scale: f32) -> Op
             (w.end, at.union(at.translate(back)))
         })
         .collect();
-    let mut moving = Moving { windows, went, over: None };
+    let mut moving = Moving {
+        windows,
+        went,
+        at: [at.min.x, at.min.y, at.max.x, at.max.y].map(|v| v.round() as i32),
+        over: None,
+    };
     moving.over = (ways.first()?.0..primitives.len()).find(|&i| {
         !moving.has(i)
             && ways
@@ -271,6 +283,7 @@ struct Shown {
     shift: [i32; 2],
     moving: u32,
     pad: u32,
+    at: [i32; 4],
 }
 
 /// The uniforms of the generated frames of one real frame, each at its own
@@ -560,6 +573,7 @@ impl FgInterface {
             shift: self.moving.as_ref().map_or([0, 0], |m| behind(m.went, nth)),
             moving: u32::from(self.moving.is_some()),
             pad: 0,
+            at: self.moving.as_ref().map_or([0; 4], |m| m.at),
         };
         queue.write_buffer(&images.shown, at, bytemuck::bytes_of(&shown));
         let view = |binding, view| wgpu::BindGroupEntry {
@@ -810,6 +824,8 @@ mod tests {
             let (primitives, moving) = desk.to(TITLE + vec2(36.0, 4.0));
             let moving = moving.expect("dragged");
             assert_eq!(moving.went, [16, 4], "two passes: {twice}");
+            assert_eq!(moving.at[..2], [336, 204], "where it is");
+            assert!(moving.at[2] > 450 && moving.at[2] < 500, "its own width: {:?}", moving.at);
             let drawn = |range: Range<usize>| primitives[range].iter().map(drawn_in).fold(Rect::NOTHING, Rect::union);
             let window = drawn(moving.windows[0].clone());
             assert!(window.min.x > 300.0 && window.max.x < 600.0, "{window:?}");
@@ -970,7 +986,8 @@ mod tests {
         egui.update_texture(&device, &queue, texture, &egui::epaint::ImageDelta::full(white, Default::default()));
         let quad = |at: Rect, color| {
             let mut mesh = egui::Mesh::with_texture(texture);
-            mesh.add_colored_rect(at, color);
+            let white = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            mesh.add_rect_with_uv(at, white, color);
             ClippedPrimitive {
                 clip_rect: Rect::EVERYTHING,
                 primitive: Primitive::Mesh(mesh),
@@ -982,6 +999,8 @@ mod tests {
             quad(square(20.0, 0.0, 16.0), shadow),
             quad(square(24.0, 4.0, 8.0), egui::Color32::WHITE),
             quad(square(40.0, 40.0, 10.0), egui::Color32::YELLOW),
+            // (glued to it, partly outside)
+            quad(square(58.0, 28.0, 10.0), egui::Color32::YELLOW),
             quad(square(38.0, 48.0, 4.0), egui::Color32::WHITE),
         ];
         let sd = egui_wgpu::ScreenDescriptor {
@@ -989,9 +1008,10 @@ mod tests {
             pixels_per_point: 1.0,
         };
         let moving = Moving {
-            windows: vec![2..3],
+            windows: vec![2..3, 3..4],
             went: [16, 0],
-            over: Some(3),
+            at: [40, 28, 68, 50],
+            over: Some(4),
         };
         let mut windows = FgInterface::default();
         assert!(windows.begin(&device, (size, FORMAT), false, Some(moving), false));
@@ -1075,6 +1095,13 @@ mod tests {
             near(39 - left, 44, generated, "the world before it");
             near(50 - left, 44, generated, "the world it left");
             near(40, 50, [255; 4], "what is over it stays");
+            // what the viewer's edge cuts off is not drawn: on its way the
+            // window still reaches its own side
+            near(58 - left, 32, yellow, "the window over the edge");
+            near((67 - left).min(SIDE - 1), 32, yellow, "its side over the edge");
+            if 68 - left < SIDE {
+                near(68 - left, 32, generated, "the world beside it");
+            }
         }
     }
 
@@ -1137,6 +1164,7 @@ mod tests {
         let moving = Moving {
             windows: vec![end - 1..end],
             went: [24, 8],
+            at: [0, 0, size.width as i32, size.height as i32],
             over: None,
         };
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
