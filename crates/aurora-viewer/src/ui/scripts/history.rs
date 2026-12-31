@@ -317,7 +317,8 @@ impl History {
     }
 
     /// A published clear-intent marker releases the clear queued behind
-    /// it; a failed publication records the failure and queues nothing.
+    /// it; a failed publication records the failure and queues the clear
+    /// anyway (as `finish_writes` does at exit).
     fn poll_marker(&mut self, ctx: &Context) {
         let outcome = self.marker_pending.as_ref().map(|(_, _, rx)| rx.try_recv());
         match outcome {
@@ -328,15 +329,22 @@ impl History {
                 }
             }
             Some(Ok(Err(_))) | Some(Err(TryRecvError::Disconnected)) => {
-                let (scope, _, _) = self.marker_pending.take().expect("marker pending was checked");
+                let (scope, token, _) = self.marker_pending.take().expect("marker pending was checked");
                 // Surface it like any other failed write (the app shows
                 // the notice even when Revisions is closed), and keep
                 // the per-scope failure for when it next opens.
                 if self.scope.as_ref() == Some(&scope) {
                     self.write_failed = true;
                 }
-                self.clear_failed_scope = Some(scope);
-                self.clear_after_marker = false;
+                self.clear_failed_scope = Some(scope.clone());
+                // Queue the confirmed clear anyway: `clear_grid`
+                // re-notes the marker on the writer thread if it fails,
+                // and a successful clear needs no marker. Dropping it
+                // here would leave the revisions in place with nothing
+                // owed on the next launch.
+                if std::mem::take(&mut self.clear_after_marker) {
+                    self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
+                }
             }
             _ => {}
         }

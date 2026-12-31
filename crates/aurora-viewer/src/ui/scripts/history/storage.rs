@@ -478,15 +478,20 @@ pub(super) fn note_clear_incomplete(scope: &Scope, token: &str) -> io::Result<()
 pub(super) fn spawn_clear_marker(scope: Scope, token: &str) -> crossbeam_channel::Receiver<io::Result<()>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let job_tx = tx.clone();
-    let token = token.to_owned();
+    let marker_scope = scope.clone();
+    let marker_token = token.to_owned();
     match std::thread::Builder::new()
         .name("aurora-script-history-marker".into())
         .spawn(move || {
-            let _ = job_tx.send(note_clear_incomplete(&scope, &token));
+            let _ = job_tx.send(note_clear_incomplete(&marker_scope, &marker_token));
         }) {
         Ok(_) => {}
         Err(_) => {
-            let _ = tx.send(Err(io::Error::other("script history marker thread unavailable")));
+            // The thread could not start: publish on this thread instead
+            // (one small write, only on this rare path), so a confirmed
+            // clear's intent is preserved either way; the caller learns
+            // the outcome from the receiver as usual.
+            let _ = tx.send(note_clear_incomplete(&scope, token));
         }
     }
     rx
