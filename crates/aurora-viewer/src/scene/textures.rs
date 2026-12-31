@@ -56,7 +56,7 @@ use super::texture_early::{self as early, FINISHED, Held, Moment, Picture};
 use super::texture_level;
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
 use super::texture_pack::{self, Kept, Missed, NotYet, Pack};
-use super::texture_share::{Seen, Share};
+use super::texture_share::{Look, Seen, Share};
 use super::texture_trace as trace;
 use super::texture_turn::{self as turn, Turn};
 use crate::ui::texture_library::texture_view::{Metadata, metadata};
@@ -2442,6 +2442,8 @@ pub struct TextureStreamer {
     target_ramp: texture_budget::TargetRamp,
     passing: texture_budget::Passing,
     last_budget: Instant,
+    /// A pass that takes some of the textures in each frame.
+    turns: Option<Turns>,
     /// Passes of `recompute_wants` since the step last changed.
     passes_at_step: u32,
     /// Loaded textures to lower to a discard level, listed by the last
@@ -2666,6 +2668,7 @@ fn legacy_bump_diagnostics() -> bool {
 mod arrival;
 #[path = "texture_fit.rs"]
 mod fit;
+use fit::{Found, Sizes, Turns};
 #[path = "legacy_bump_stream.rs"]
 mod legacy_bump_stream;
 #[cfg(test)]
@@ -2673,6 +2676,9 @@ mod legacy_bump_stream;
 mod storm;
 #[path = "texture_travel.rs"]
 mod travel;
+#[cfg(test)]
+#[path = "texture_turns.rs"]
+mod turns_tests;
 pub use arrival::{Arrived, Grows};
 use arrival::{LATE, OnItsWay, Reception, Shop, Ticket, View};
 pub use travel::Travel;
@@ -3066,6 +3072,7 @@ impl TextureStreamer {
             target_ramp: Default::default(),
             passing: Default::default(),
             last_budget: Instant::now(),
+            turns: None,
             passes_at_step: 0,
             reductions: VecDeque::new(),
             over_maximum: false,
@@ -3799,6 +3806,7 @@ impl TextureStreamer {
         // their staged data is in the old device's pool
         self.uploads = Default::default();
         self.share = self.share.take().map(|_| Share::default());
+        self.turns = None;
         self.guards = false;
         self.mesh_room = None;
         self.foreground = Foreground::default();
@@ -5075,6 +5083,37 @@ impl TextureStreamer {
         self.recompute_wants_with(true, Instant::now());
     }
 
+    /// `recompute_wants` for the frames of a scene, each of which calls this;
+    /// `begins`: a pass is due. With very many textures (a crowd in its
+    /// clothes) it takes some of them in each frame: 10,000 of them at once took
+    /// about 5 ms of a frame on a fast processor, up to 13, twice a second.
+    pub fn recompute_wants_in_turns(&mut self, begins: bool) {
+        if begins {
+            if !self.takes_turns() || self.entries.len() <= fit::IN_TURN {
+                self.recompute_wants();
+                return;
+            }
+            self.turns = Some(Turns::of(self.entries.keys().copied().collect()));
+        }
+        let Some(mut turns) = self.turns.take() else { return };
+        let now = Instant::now();
+        if !self.takes_turns() {
+            // (a photo, gaming mode: at once, from the sizes as they are)
+            self.recompute_wants_with(false, now);
+        } else if !turns.looked() {
+            self.look_in_turn(&mut turns, now);
+            self.turns = Some(turns);
+        } else if !self.give_levels(true, now, &[], Some(&mut turns)) {
+            self.turns = Some(turns);
+        }
+    }
+
+    /// Nothing asks for every texture at once.
+    fn takes_turns(&self) -> bool {
+        let rest = self.pressure.step() == 0 && self.foreground.stage == Recovery::Normal;
+        rest && self.share.is_some() && !self.full_resolution && !self.drops_all()
+    }
+
     /// Its first picture could be made, and nothing shows it: not now.
     fn wait(unseen: &mut VecDeque<Uuid>, load: &mut LoadTotals, id: Uuid, e: &mut Entry) {
         if !std::mem::replace(&mut e.waits, true) {
@@ -5203,8 +5242,16 @@ impl TextureStreamer {
     }
 
     fn recompute_wants_with(&mut self, decay: bool, now: Instant) {
+        // (one in turns that was under way is over)
+        self.turns = None;
         // (in the order of the table; none with the steps)
         let looks = self.share_out(decay, now);
+        self.give_levels(decay, now, &looks, None);
+    }
+
+    /// The second half of a pass: every texture has its level, those of this
+    /// frame alone with `turns`. True once the pass is over.
+    fn give_levels(&mut self, decay: bool, now: Instant, looks: &[Look], mut turns: Option<&mut Turns>) -> bool {
         let step = self.pressure.step();
         // (the 3D drawing paused behind, or gaming mode: nothing is drawn,
         // every texture down to its last level at once rather than as its
@@ -5226,8 +5273,14 @@ impl TextureStreamer {
         let max_resolution = self.max_resolution;
         // (loaded finer than the maximum resolution allows, and than what the
         // share leaves, with their turns)
-        let mut over_max = Vec::new();
-        let mut over_share = Vec::new();
+        let found = turns.as_mut().map(|turns| std::mem::take(&mut turns.found));
+        let Found {
+            mut over_max,
+            mut over_share,
+            mut bytes_below,
+            mut pending,
+            mut pending_scenery,
+        } = found.unwrap_or_default();
         let TextureStreamer {
             entries,
             share,
@@ -5240,17 +5293,13 @@ impl TextureStreamer {
             legacy_bump_entries,
             ..
         } = self;
-        let resume = reductions.back().filter(|_| self.reductions_blocked).copied();
-        reductions.clear();
-        let mut bytes_below = 0;
-        let mut pending = 0;
-        let mut pending_scenery = 0;
         let stage = self.foreground.stage;
         // (what follows is for thousands of textures in one frame: nothing is
         // worked out or looked up that is not used)
         let steps = step > 0 || stage != Recovery::Normal;
-        for (n, (id, e)) in entries.iter_mut().enumerate() {
-            let shared = share.as_ref().zip(looks.get(n));
+        let (alone, in_turns) = (share.as_ref(), turns.is_some());
+        let mut listed = Vec::new();
+        let mut give = |shared: Option<(&Share, &Look)>, id: &Uuid, e: &mut Entry| {
             let on_ui = ui_wanted.contains(id);
             if decay {
                 e.users.finish_pass();
@@ -5259,7 +5308,7 @@ impl TextureStreamer {
                 e.want = 0;
                 bytes_below += bytes_at(e, 0, self.bc7);
                 Self::settle(todo, counts, *id, e);
-                continue;
+                return;
             }
             // A budget change can revisit this frame's completed pass.
             // Keep its preview protection without consuming a new boost.
@@ -5386,7 +5435,7 @@ impl TextureStreamer {
                     && (recovering || (step > 0 && (e.source == TexSource::Asset || drops_all)))
                     && !on_ui
                 {
-                    reductions.push_back(Reduction {
+                    listed.push(Reduction {
                         id: *id,
                         keep,
                         held: bytes_at(e, d, self.bc7),
@@ -5420,7 +5469,9 @@ impl TextureStreamer {
             // decay so textures that shrank on screen can be lowered later
             if decay {
                 e.need_px *= 0.5;
-                e.away_px *= 0.5;
+                if !in_turns {
+                    e.away_px *= 0.5;
+                }
                 e.fixed_px *= 0.5;
                 e.waited_px *= 0.5;
             }
@@ -5430,7 +5481,37 @@ impl TextureStreamer {
             e.wake();
             // (a finer level wanted: `update` hears of it)
             Self::settle(todo, counts, *id, e);
+        };
+        if let Some(turns) = turns {
+            let sizes = Sizes {
+                drops_all,
+                short: alone.is_some_and(Share::short),
+                full: self.full_resolution,
+                uploads: &self.uploads,
+                adaptive: &self.adaptive,
+                ui_wanted,
+                decay,
+                now,
+            };
+            turns.next(entries, &sizes, |look, id, e| give(alone.map(|share| (share, look)), id, e));
+            if !turns.turned() {
+                turns.found = Found {
+                    over_max,
+                    over_share,
+                    bytes_below,
+                    pending,
+                    pending_scenery,
+                };
+                return false;
+            }
+        } else {
+            for (n, (id, e)) in entries.iter_mut().enumerate() {
+                give(alone.zip(looks.get(n)), id, e);
+            }
         }
+        let resume = reductions.back().filter(|_| self.reductions_blocked).copied();
+        reductions.clear();
+        reductions.extend(listed);
         if self.scene_priority {
             self.uploads.rerank(entries, now);
         }
@@ -5471,6 +5552,7 @@ impl TextureStreamer {
         if decay && !drops_all {
             self.look_around(now);
         }
+        true
     }
 
     /// The maximum texture resolution of Preferences, each frame; a change

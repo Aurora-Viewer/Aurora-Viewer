@@ -8459,8 +8459,8 @@ impl Scene {
                     self.textures.note_usage_fixed(id, px);
                 }
             }
-            self.textures.recompute_wants();
         }
+        self.textures.recompute_wants_in_turns(usage_phase == 0);
         self.stats.cull_ms = t0.elapsed().as_secs_f32() * 1000.0;
     }
 
