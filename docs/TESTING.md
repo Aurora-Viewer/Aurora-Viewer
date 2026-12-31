@@ -267,7 +267,8 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
 | `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
-| `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
+| `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces, the photo window's too: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
+| `AURORA_PHOTO_BLEND_ORDER=<0..5>` | The photo window's order alone, over `AURORA_BLEND_ORDER` (see Details) |
 | `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
@@ -478,6 +479,21 @@ with the switch off no object or avatar casts a shadow, whatever the
 quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
 switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
 too.
+
+`AURORA_PHOTO_BLEND_ORDER`: the photo window's own "Transparent surfaces"
+(0 Standard; 1 to 5 are all Exact, whose precision is Preferences', or the
+finest when Preferences are not on Exact: a photo is never drawn in the
+stochastic order). It holds while the window is open, over Preferences'
+order, and it is Exact by default. Under Exact, MSAA gives way to SMAA for as
+long, "Photo quality" included; a card that cannot draw the exact order keeps
+its MSAA and sorts.
+To see it, start with another order in Preferences and MSAA on:
+`AURORA_BLEND_ORDER=0`, `AURORA_PHOTO_BLEND_ORDER=4`, `AURORA_AA=3`,
+`AURORA_DEMO_VEILS=12,0` (curtains that cross) and
+`AURORA_DEMO_SNAPSHOT=viewfinder-drawer`: the crossings are right on both
+sides once the window is open. The log says
+`transparent surfaces: order 4, anti-aliasing 6 (photo window open)` as the
+window opens, and gives Preferences' own back as it closes.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -6043,7 +6059,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:bokeh=<highlights>[,<sides>[,<rim>]]][:debug]` | Depth of field at this aperture and focus distance, with this largest blur and the photo mode's bokeh |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
-| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
+| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences and the photo window would: the log gives the longest frame |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW=<0..1>` | Snow of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |

@@ -304,8 +304,11 @@ simulator's physics.
   drag. Some read the scene's depth: a haze that grows with distance, a true 3D
   miniature, a blurred background, the subject standing out. What you see in
   the viewfinder is what the photo gets, at full resolution.
-- **Photo quality**: a maximum-quality mode with 8× MSAA for the capture, a
-  keyboard free camera, and one Controls window for the camera and movement.
+- **Photo quality**: a maximum-quality mode, a keyboard free camera, and one
+  Controls window for the camera and movement.
+- **Hair, lace and glass in their true order**: transparent surfaces are drawn
+  in their Exact order in the photo mode, on every graphics level, with a
+  choice of Standard. A Mac cannot draw Exact and keeps Standard.
 
 [How to use the photo mode](PHOTO_MODE.md).
 

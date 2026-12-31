@@ -166,6 +166,8 @@ struct Job {
     /// job outlives its session, and its picture is no other session's.
     portrait: Option<Uuid>,
     size: (u32, u32),
+    /// The photo window was open as it began (`Snapshots::order_open`).
+    from_window: bool,
     tiles: Vec<TilePass>,
     next: usize,
     /// The current tile's frame is asked.
@@ -587,9 +589,10 @@ pub(super) struct Snapshots {
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
     /// The shadow quality, the ambient occlusion, the shader paths kept
-    /// (`photo_paths`) and the projectors' shadow maps last given to the
-    /// renderer (`photo_render_settings`).
-    pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
+    /// (`photo_paths`), the projectors' shadow maps and the order of the
+    /// transparent surfaces with its anti-aliasing (`drawn_order`) last given
+    /// to the renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool, u8, (u8, u8))>,
     /// The studio lights that lit the world last frame, by their
     /// `source_id` (`app::placed_lights`).
     pub(super) placed_lit: Vec<u32>,
@@ -661,6 +664,12 @@ impl Snapshots {
         self.job.is_some()
     }
 
+    /// Whether the photo's order of the transparent surfaces is drawn, the
+    /// photo window being open or not (`window`).
+    pub(super) fn order_open(&self, window: bool) -> bool {
+        order_open(self.job.as_ref().map(|job| job.from_window), window)
+    }
+
     /// The number of the photo begun last.
     pub(super) fn begun(&self) -> u64 {
         self.jobs
@@ -724,6 +733,21 @@ impl Snapshots {
     }
 }
 
+/// [`Snapshots::order_open`]: while the window is open; the `photo` under way
+/// (whether it began with the window open) keeps the order it began in to its
+/// last part, the window closed or opened meanwhile: they would not match.
+fn order_open(photo: Option<bool>, window: bool) -> bool {
+    photo.unwrap_or(window)
+}
+
+/// Photo quality comes on only once the `photo` under way is complete (begun
+/// with the window closed, and opened meanwhile): its parts would not match,
+/// and MSAA would end the exact order they began in. A preview is drawn
+/// again.
+fn quality_waits(photo: Option<&Purpose>) -> bool {
+    photo.is_some_and(|purpose| !purpose.quiet())
+}
+
 /// The photo quality's step for the video memory, and when it was read and
 /// changed (`App::photo_quality_fit`).
 struct QualityFit {
@@ -739,6 +763,9 @@ struct QualityFit {
     /// small (`quality_start`): the first step up is planned afresh, as a
     /// turn-on is, not one step at a time (`quality_fit_from`).
     held_start: bool,
+    /// The photo's order of the transparent surfaces it was planned for: the
+    /// anti-aliasing follows it (`quality::boosted`).
+    order: crate::graphics_presets::BlendMethod,
 }
 
 /// Whether the photo quality may step up now, `wait` after its last
@@ -1924,6 +1951,7 @@ impl App {
             purpose,
             portrait: self.outfit_portrait_stamp(),
             size,
+            from_window: self.panels.snapshot,
             tiles,
             next: 0,
             asked: false,
@@ -1956,7 +1984,7 @@ impl App {
     /// What costs most in a photo, as the crash report's effect words, with
     /// the upscaler its next step draws with.
     pub(super) fn photo_costly(&self, renderer: &Renderer) -> String {
-        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
+        let drawn = self.photo_choices_drawn();
         let dlss = self.settings.dlss && aurora_render::dlss_support() == aurora_render::DlssSupport::Ready;
         let rr_refused = dlss && aurora_render::dlss_rr_snapshot_refused();
         let upscaler = photo_upscaler(renderer.dlss_drawing(), rr_refused);
@@ -2185,7 +2213,7 @@ impl App {
     /// MSAA samples the frames are drawn with (the renderer takes the most
     /// the GPU supports up to the setting's).
     fn msaa_samples(&self, renderer: &Renderer) -> u32 {
-        match self.settings.render_settings().aa {
+        match self.photo_render_settings().aa {
             aurora_render::AntiAliasing::Msaa(n) => renderer.msaa_supported().iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
             _ => 1,
         }
@@ -2733,8 +2761,14 @@ impl App {
             self.photo_ambient_occlusion(),
             snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
             snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+            self.photo_order(),
         );
         if self.snapshots.quality_drawn != Some(drawn) {
+            let (order, antialiasing) = drawn.4;
+            if self.snapshots.quality_drawn.is_some_and(|before| before.4 != drawn.4) {
+                let window = if self.panels.snapshot { "open" } else { "closed" };
+                log::info!("transparent surfaces: order {order}, anti-aliasing {antialiasing} (photo window {window})");
+            }
             self.snapshots.quality_drawn = Some(drawn);
             renderer.apply_settings(self.photo_render_settings());
         }
@@ -4045,6 +4079,21 @@ LUT_3D_SIZE {n}
         snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).1
     }
 
+    /// The order of the transparent surfaces and the anti-aliasing the world
+    /// is drawn with (`snapshot::light::drawn_order`).
+    pub(super) fn photo_order(&self) -> (u8, u8) {
+        snapshot::light::drawn_order(&self.settings, self.snapshots.order_open(self.panels.snapshot))
+    }
+
+    /// What the photo window's own choices change in the crash report's
+    /// effect words.
+    pub(super) fn photo_choices_drawn(&self) -> super::crash_state::Drawn {
+        super::crash_state::Drawn {
+            levels: (self.photo_shadow_quality(), self.photo_ambient_occlusion()),
+            order: self.photo_order(),
+        }
+    }
+
     /// Whether a photo in tiles draws the whole of it first, small: for the
     /// ambient occlusion (GTAO may be forced over its method) and for the
     /// local exposure, which measures the whole picture.
@@ -4054,7 +4103,8 @@ LUT_3D_SIZE {n}
 
     /// The render settings with the photo's levels (`snapshot::light::render_settings`).
     pub(super) fn photo_render_settings(&self) -> aurora_render::RenderSettings {
-        snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot)
+        let open = self.panels.snapshot;
+        snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, open, self.snapshots.order_open(open))
     }
 
     /// The exposure the frame is drawn with: the photo's, else Preferences'.
@@ -4109,6 +4159,7 @@ LUT_3D_SIZE {n}
         }
         let want = self.panels.snapshot && self.settings.snapshot.quality;
         match (&self.settings.photo_held, want) {
+            (None, true) if quality_waits(self.snapshots.job.as_ref().map(|job| &job.purpose)) => {}
             (None, true) => {
                 // marked before the boost: a crash while it is drawn turns
                 // the switch off at the next start
@@ -4123,7 +4174,7 @@ LUT_3D_SIZE {n}
                 // settings, climbing once the targets are back,
                 // `quality_start`)
                 let start = quality_start(self.snapshots.targets_small_at.map(|at| now.duration_since(at)));
-                let plan = self.photo_quality_plan(renderer, held.user(), start, false);
+                let plan = self.photo_quality_plan(renderer, held.photo(&self.settings), start, false);
                 if plan.reduced() {
                     held.retarget(&mut self.settings, plan.values);
                 }
@@ -4135,7 +4186,9 @@ LUT_3D_SIZE {n}
                     self.settings.lod_factor,
                     if plan.reduced() {
                         ", climbing as the video memory allows"
-                    } else if samples < 8 {
+                    } else if (2..8).contains(&samples) {
+                        // (1: the exact order of the transparent surfaces,
+                        // drawn without MSAA)
                         ", the most this GPU supports"
                     } else {
                         ""
@@ -4150,6 +4203,7 @@ LUT_3D_SIZE {n}
                     changed: now,
                     climbing: plan.reduced(),
                     held_start: start.is_some(),
+                    order: self.settings.snapshot.blend_order,
                 });
                 // (said once the climb stops short of the whole boost)
                 self.snapshots.fit_note = false;
@@ -4241,7 +4295,19 @@ LUT_3D_SIZE {n}
         let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
-        if self.snapshots.job.is_some() || now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE {
+        if self.snapshots.job.is_some() {
+            return;
+        }
+        // another order of the transparent surfaces takes its anti-aliasing
+        // at once: waiting for the next reading would make the targets twice
+        let order = self.settings.snapshot.blend_order;
+        let before = std::mem::replace(&mut fit.order, order);
+        if before != order {
+            let whole = fit.step == 0;
+            self.photo_quality_reorder(renderer, held, before, whole, since_small);
+            return;
+        }
+        if now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE {
             return;
         }
         // climbing, the next step once this one settled; then only with
@@ -4252,7 +4318,7 @@ LUT_3D_SIZE {n}
         let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.photo_ready();
         let current = fit.step;
         let from = quality_fit_from(current, fit.held_start, may_raise);
-        let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);
+        let plan = self.photo_quality_plan(renderer, held.photo(&self.settings), from, may_raise);
         let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
@@ -4267,12 +4333,10 @@ LUT_3D_SIZE {n}
                 self.photo_quality_log(renderer, &plan);
             }
             // The step held, but the user's values may have changed
-            // meanwhile (a blend order switched in Preferences): the plan
-            // is rebuilt from them, so its values must be reconciled even
-            // at the same step, or a change that only alters the boost's
-            // anti-aliasing (the exact order keeping the user's, the sorted
-            // order taking MSAA 8x) never reaches the settings. `retarget`
-            // keeps the settings the user changed themselves.
+            // meanwhile (Preferences): the plan is rebuilt from them, so its
+            // values must be reconciled even at the same step, or a change
+            // that only alters the boost's never reaches the settings.
+            // `retarget` keeps the settings the user changed themselves.
             let before = crate::graphics_presets::Values::read(&self.settings);
             held.retarget(&mut self.settings, plan.values);
             if crate::graphics_presets::Values::read(&self.settings) != before {
@@ -4296,6 +4360,52 @@ LUT_3D_SIZE {n}
         self.photo_quality_log(renderer, &plan);
     }
 
+    /// The photo's order of the transparent surfaces changed from `before`
+    /// while the photo quality is on, the whole of it or not (`whole`): its
+    /// step for the new one, within the video memory
+    /// (`snapshot::quality::replan`), then a climb from there as at a turn-on.
+    /// With the 3D targets small, or just back, from the user's own settings
+    /// (`quality_start`).
+    fn photo_quality_reorder(
+        &mut self,
+        renderer: &Renderer,
+        held: &mut snapshot::quality::Held,
+        before: crate::graphics_presets::BlendMethod,
+        whole: bool,
+        since_small: Option<Duration>,
+    ) {
+        let user = held.photo(&self.settings);
+        let start = quality_start(since_small);
+        let plan = if start.is_some() {
+            self.photo_quality_plan(renderer, user, start, false)
+        } else {
+            let asked = snapshot::quality::in_order(crate::graphics_presets::Values::read(&self.settings), before);
+            let drawn = snapshot::quality::drawn_yet(asked, renderer.photo_ready());
+            let (memory, screen) = (self.photo_memory(renderer), self.photo_quality_screen(renderer));
+            snapshot::quality::replan(memory, user, drawn, screen, whole)
+        };
+        held.retarget(&mut self.settings, plan.values);
+        self.snapshots.settings_changed = true;
+        self.snapshots.fit_note = false;
+        let now = Instant::now();
+        self.snapshots.fit = Some(QualityFit {
+            step: plan.step,
+            checked: now,
+            changed: now,
+            climbing: plan.reduced(),
+            held_start: start.is_some(),
+            order: self.settings.snapshot.blend_order,
+        });
+        log::info!(
+            "photo quality: another order of the transparent surfaces, step {} of {} (draw distance {} m, MSAA {}x)",
+            plan.step,
+            plan.steps - 1,
+            self.settings.draw_distance,
+            self.msaa_samples(renderer),
+        );
+        self.photo_quality_log(renderer, &plan);
+    }
+
     /// The step of the photo quality for the video memory of the moment.
     fn photo_quality_plan(
         &mut self,
@@ -4304,17 +4414,21 @@ LUT_3D_SIZE {n}
         current: Option<usize>,
         may_raise: bool,
     ) -> snapshot::quality::Plan {
+        let (memory, screen) = (self.photo_memory(renderer), self.photo_quality_screen(renderer));
+        snapshot::quality::plan(memory, user, screen, current, may_raise)
+    }
+
+    /// The window the photo quality is planned for.
+    fn photo_quality_screen(&self, renderer: &Renderer) -> snapshot::quality::Screen {
         let (w, h) = renderer.size();
         let samples = self.msaa_samples(renderer);
-        let screen = snapshot::quality::Screen {
+        snapshot::quality::Screen {
             pixels: u64::from(w) * u64::from(h),
             max_samples: renderer.msaa_supported().iter().copied().filter(|&n| n <= 8).max().unwrap_or(1),
             // (the renderer's measure, else the photo plan's fallback)
             target_bytes: snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, samples) - snapshot::PASS_OUTPUT_BYTES,
             wide_normals: self.settings.normals_high(),
-        };
-        let memory = self.photo_memory(renderer);
-        snapshot::quality::plan(memory, user, screen, current, may_raise)
+        }
     }
 
     /// The video memory as the photo quality reads it: the driver's
@@ -4883,6 +4997,20 @@ mod tests {
         assert_eq!(photo_upscaler(Some(Rr), true), Some(Dlaa));
         assert_eq!(photo_upscaler(None, true), Some(Dlaa), "after the frame it was refused in");
         assert_eq!(photo_upscaler(Some(MetalFx), false), None);
+    }
+
+    /// The parts of a photo must match: the window closed, or opened, while
+    /// it is drawn changes the order of the next photo only.
+    #[test]
+    fn a_photo_keeps_the_order_it_began_in() {
+        // no photo under way: the window's
+        assert!(order_open(None, true) && !order_open(None, false));
+        assert!(order_open(Some(true), false), "closed under it");
+        assert!(!order_open(Some(false), true), "opened under it");
+        // nor does Photo quality come on under it, with its MSAA
+        assert!(quality_waits(Some(&Purpose::Save(None))));
+        // (a preview is drawn again)
+        assert!(!quality_waits(Some(&Purpose::Preview)) && !quality_waits(None));
     }
 
     /// After two GPU losses within minutes, one more closes the viewer:
