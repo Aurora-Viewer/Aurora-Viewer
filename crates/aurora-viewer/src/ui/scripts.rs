@@ -1383,11 +1383,12 @@ impl Editors {
         let alive = |t: &ScriptTarget| self.documents.iter().any(|e| e.target == *t && !e.closed);
         if self.windows[wi].tabs.is_empty() {
             if let Some(pick) = right_tabs.iter().copied().find(|t| alive(t)) {
+                // The whole surviving right list becomes the window's
+                // tabs: moving only the shown document would orphan
+                // every other right-pane tab (its document would
+                // have no tab in any window).
                 let w = &mut self.windows[wi];
-                if let Some(split) = w.split.as_mut() {
-                    split.tabs.retain(|t| *t != pick);
-                }
-                w.tabs.push(pick);
+                w.tabs = right_tabs.iter().copied().filter(|t| alive(t)).collect();
                 w.selected = Some(pick);
                 w.split = None;
             }
@@ -8499,7 +8500,7 @@ print(\"bye\")"
         assert!(texts.contains(&"(1, 1) Syntax error"), "the first error: {texts:?}");
         assert!(texts.contains(&"2: Second error"), "the second error: {texts:?}");
         assert!(
-            texts.iter().any(|t| t.contains("Compilation failed")),
+            texts.contains(&aurora_i18n::tr!("script-saved-compile-failed")),
             "the save word too: {texts:?}"
         );
         let first = editors
