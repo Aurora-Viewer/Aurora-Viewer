@@ -1238,6 +1238,11 @@ the behind of what stands in a spot's way lighter than what is around it. In the
 fog (`AURORA_FOG=1`, `AURORA_FOG_TIER=lights`) the beam is a dark one by day, and
 not there where the fog has no light. `:shade:panel` shows the slider's mark at
 0, the black tile and the colour's rows greyed out.
+`spot:shade:kept` with `AURORA_DEMO_GLOSSY_BUMPS=1`: the polished panel mirrors
+nothing in the shade, with `AURORA_RT_REFLECTIONS=1` as with the screen-space
+reflections, but on the slopes turned away from the light. `new:shade:kept` with
+`AURORA_DEMO_WATER=high:caustics` and `AURORA_DEMO_TOD=5`: the caustics darken
+with the bed they play on.
 With `AURORA_DEMO_AVATAR_STUDIO` (`1`, or `environment` for the light of the
 place) the same scenarios light the Avatar Studio, from frame 720, with no photo
 mode: capture after frame 900. `:panel` opens its window there, `:only` with the
@@ -3372,7 +3377,7 @@ same colour, intensity, range and falloff, and its projector controls become
 disabled. Cancel instead restores its texture and projector settings. Use
 `features` without the suffix to inspect the light before or after editing.
 
-`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]`:
+`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]|sit[-plain][-ctrl]`:
 install the fixture at frame 600, issue a real left press at 700 and release
 at 701, with the asynchronous GPU pick and input queue. Capture at frame 780
 or later. Add `-seated` to a `worn-*` mode (before any `-moving` / `-held`
@@ -3407,7 +3412,10 @@ texture instead of alpha 0, as a slapper's mesh does: the press must touch
 it too. Add `-held` to a `worn-*` mode to hold the touch and slide the
 cursor over the attachment from 710 to 760, released at 761 (capture at 840): every `demo touch / grab update` line must give a new
 `st` (none repeats the `touch_start` one), which a script reading the touch
-position sees. `photo-touch[-ctrl]` and `photo-hud[-ctrl]` open the photo viewfinder:
+position sees. `sit` sets a scripted cube to sit on a click: the plain
+press must log `demo click action: Sit`, and `sit-ctrl` (Ctrl held)
+`demo touch_start: prim=971` with no Sit. `sit-plain-ctrl`, the same cube
+without a script, must log neither. `photo-touch[-ctrl]` and `photo-hud[-ctrl]` open the photo viewfinder:
 Ctrl + left click touches the scripted cube or the HUD without moving the AF
 point, then releases the touch even if Ctrl is released before the GPU pick
 returns. The plain cube click moves the AF point instead; a visible HUD also
@@ -16082,9 +16090,11 @@ separate searches enabled and disabled; that preference controls only the text.
   Trash); the explorer and the breadcrumb stop at the folder; a search stays
   inside it.
 - `aurora-single-folder-window`: "Open in a new window" on the same folder,
-  beside the narrow main window: the whole inventory at the explorer's width
-  (800 px), on that folder and named after it; the column and the
-  breadcrumb go above it, and its folders' menu has "Open".
+  beside the narrow main window: the explorer on that folder, named after
+  it, without the column; the breadcrumb goes above it, and its folders'
+  menu has "Open". The demo places it at 800 px; opened by hand, it opens
+  narrow (540 px) from a narrow window, and at the explorer's width from any
+  other.
 - `aurora-additional`: the narrow main window, its "Additional inventory
   window" button (a second briefcase, right of CMT) lit, and the additional
   window on its left: the whole inventory with its tabs but no Received
@@ -20003,9 +20013,10 @@ What the inventory must show with these scenarios:
   Viewer's `materialF.glsl`: its reflections show on its empty texels (the
   wet and shine layers of mesh bodies, #1420). `0` turns the glare off: the
   texture alpha only, and the empty texels discarded before the lighting,
-  as before #3259. For a tester whose card shows squares on blended leaves
-  or streaks in hair: the same place with and without it tells whether the
-  glare is the cause.
+  as before #3259. It tells whether the glare is the cause of a fault. It
+  never told anything of the squares on the leaves and in the hair of AMD
+  cards: those came from their shader compiler (object.wgsl
+  `BLEND_WRITES_DEPTH`).
 - **`AURORA_BLEND_FACE_RANK=0`**: a blended face of an object that is
   neither rigged nor a HUD takes the layer rank of its face number
   (`stacked_layer_rank`, scene/mod.rs), so that blended faces given the

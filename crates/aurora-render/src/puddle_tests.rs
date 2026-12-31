@@ -117,6 +117,7 @@ fn puddles(shapes: &[Shape], from: Vec3, at: Vec3, outline: bool) -> Option<Seen
         "rain_sides",
         "rain_area_shape",
         "rain_oct_decode",
+        "rain_cleared",
         "rain_build_level",
     ]
     .map(|name| crate::terrain_tests::wgsl_function(env, name))
@@ -149,6 +150,8 @@ fn world_from_depth(uv: vec2<f32>, depth: f32) -> vec3<f32> {{
     let ray = frame.forward + frame.right * (uv.x * 2.0 - 1.0) + frame.up * (1.0 - uv.y * 2.0);
     return frame.camera_pos.xyz + ray.xyz * select(1e6, depth, depth > 0.0);
 }}
+// (no light below zero shines: the channel is the metallic alone)
+fn metal_left_of(held: f32) -> vec2<f32> {{ return vec2<f32>(held, 1.0); }}
 {sides}
 {functions}
 @compute @workgroup_size(8, 8)
