@@ -74,6 +74,7 @@ impl TrackLights {
             light: was.slot,
             strength: (strength != Strength::of(was)).then_some(strength),
             tint: (tint != was.tint).then_some(tint),
+            under_way: false,
         };
         // (its sides are those of the Start, whatever the desk shows)
         *light = PlacedLight {
@@ -98,7 +99,9 @@ impl TrackLights {
         match change.sets.iter_mut().find(|set| set.light == more.light) {
             Some(set) => {
                 set.strength = more.strength.or(set.strength);
-                set.tint = more.tint.or(set.tint);
+                if more.tint.is_some() {
+                    (set.tint, set.under_way) = (more.tint, more.under_way);
+                }
             }
             None => change.sets.push(more),
         }
@@ -133,6 +136,7 @@ impl TrackLights {
                     light: new.slot,
                     strength: Some(Strength::of(new)),
                     tint: None,
+                    under_way: false,
                 },
             );
         }
@@ -146,7 +150,7 @@ impl TrackLights {
         for set in change.sets.iter_mut().filter(|set| set.light == slot) {
             match side {
                 Side::Strength => set.strength = None,
-                Side::Color => set.tint = None,
+                Side::Color => (set.tint, set.under_way) = (None, false),
             }
         }
         change.sets.retain(|set| set.strength.is_some() || set.tint.is_some());

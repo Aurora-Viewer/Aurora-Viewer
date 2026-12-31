@@ -15,13 +15,16 @@
 //! renderer tells what it drew under them (`Renderer::request_drawn`, the
 //! pass that lets a click designate a rigged mesh): the front face there,
 //! followed up to its avatar or linkset (`snapshot::isolate::root_of`).
+//! In the photo mode our worn HUDs, drawn over the scene, answer first
+//! (`Scene::hud_seen_pick`): a click there chooses the HUD and presses
+//! nothing of it.
 //! The names the panel lists come from the avatars' name-values or the
 //! objects' properties, asked as a hover tip asks them. The rule is
 //! `snapshot::isolate`, the panel `ui::viewfinder::isolate`.
 
 use super::App;
 use crate::snapshot::isolate;
-use crate::ui::viewfinder::{Isolate, IsolateRow};
+use crate::ui::viewfinder::{Isolate, IsolateRow, RowKind};
 use aurora_render::{DrawnMode, Renderer};
 use uuid::Uuid;
 
@@ -35,6 +38,21 @@ pub(super) enum Pick {
     /// A click choosing the object a camera preset holds the camera by
     /// (`ui::viewfinder::presets`).
     Anchor,
+}
+
+/// Which HUDs a photo shows, and how, as its shutter found them: every part
+/// of it is drawn with these, whatever changes in the panel meanwhile (an 8K
+/// photo in parts takes seconds).
+#[derive(Debug, Clone)]
+pub(super) struct HudChoice {
+    /// They show at all (`App::huds_shown`).
+    pub shown: bool,
+    /// Those kept (`World::kept_huds`).
+    pub kept: Option<Vec<Uuid>>,
+    /// They fill the photo's frame (`World::hud_fill`).
+    pub fill: bool,
+    /// The view in which its first part drew them (`World::hud_fill_view`).
+    pub view: Option<aurora_render::HudView>,
 }
 
 /// Points waiting for their answer: past this, the oldest are given up.
@@ -98,8 +116,25 @@ impl App {
                 }
             }
         }
-        // this frame's point (a click before the pointer's hover)
-        if let Some(((x, y), pick)) = self.snapshots.isolate_point.take()
+        // this frame's point (a click before the pointer's hover): a HUD
+        // there answers at once, over what the scene has under it
+        let point = self.snapshots.isolate_point.take();
+        let hud = point.and_then(|(at, pick)| Some((self.photo_hud_at(at).filter(|_| pick != Pick::Anchor)?, pick)));
+        if let Some((id, pick)) = hud {
+            self.snapshots.isolate_picks.retain(|(ticket, pick)| {
+                let stale = *pick == Pick::Hover;
+                if stale {
+                    renderer.forget_drawn(*ticket);
+                }
+                !stale
+            });
+            if pick == Pick::Hover {
+                self.snapshots.isolate_hover = Some(id);
+            } else {
+                let added = self.world.photo_isolation.toggle_hud(id);
+                log::info!("photo isolation: HUD {id} {}", if added { "chosen" } else { "removed" });
+            }
+        } else if let Some(((x, y), pick)) = point
             && (pick != Pick::Hover || !self.snapshots.isolate_picks.iter().any(|(_, p)| *p == Pick::Hover))
         {
             let picks = &mut self.snapshots.isolate_picks;
@@ -115,6 +150,7 @@ impl App {
             .photo_isolation
             .chosen()
             .iter()
+            .chain(self.world.photo_isolation.huds())
             .copied()
             .chain(self.snapshots.isolate_hover)
             .collect();
@@ -137,17 +173,94 @@ impl App {
         }
     }
 
-    /// The name the panel gives an avatar or a linkset, and whether it is
-    /// an avatar.
-    pub(super) fn photo_isolate_name(&self, id: &Uuid) -> (String, bool) {
-        let object = self.world.objects.index_of_uuid(id).and_then(|i| self.world.objects.get(i));
+    /// HUDs can be chosen for the photo now, and show for it: in the photo
+    /// mode, but not in a 360° picture nor an outfit's, which leave
+    /// them out, nor in the local studio, which leaves the choices aside.
+    pub(super) fn photo_picks_huds(&self) -> bool {
+        self.panels.snapshot
+            && self.world.photo_isolation.picking
+            && !self.snapshots.ui.pano
+            && !self.outfit_photo_mode()
+            && !self.world.avatar_studio
+    }
+
+    /// The HUDs chosen are the only ones shown, on screen and in the photo,
+    /// whatever the HUDs switch says.
+    pub(super) fn photo_isolates_huds(&self) -> bool {
+        self.panels.snapshot && isolate::huds_isolated(&self.world) && !self.snapshots.ui.pano && !self.outfit_photo_mode()
+    }
+
+    /// The HUDs are the photo's for now: chosen, or being chosen.
+    pub(super) fn photo_frames_huds(&self) -> bool {
+        self.photo_isolates_huds() || self.photo_picks_huds()
+    }
+
+    /// The HUDs as a photo starting now shows them.
+    pub(super) fn hud_choice(&self) -> HudChoice {
+        HudChoice {
+            shown: self.huds_shown_live(),
+            kept: self.huds_kept_live(),
+            fill: self.huds_fill_live(),
+            view: None,
+        }
+    }
+
+    /// The HUDs that stay on screen while the others are hidden
+    /// (`World::kept_huds`), or in the part of a photo this frame draws.
+    pub(super) fn huds_kept(&self) -> Option<Vec<Uuid>> {
+        self.snapshots
+            .part_huds()
+            .map_or_else(|| self.huds_kept_live(), |huds| huds.kept.clone())
+    }
+
+    /// The HUDs shown fill the photo's frame (`World::hud_fill`).
+    pub(super) fn huds_fill(&self) -> bool {
+        self.snapshots.part_huds().map_or_else(|| self.huds_fill_live(), |huds| huds.fill)
+    }
+
+    fn huds_fill_live(&self) -> bool {
+        self.photo_isolates_huds() && isolate::huds_fill_frame(&self.world)
+    }
+
+    /// One that RLVa locks is no exception to the photo's choice, as it is
+    /// none to its HUDs switch (`huds_shown`).
+    fn huds_kept_live(&self) -> Option<Vec<Uuid>> {
+        if self.photo_picks_huds() {
+            None
+        } else if self.photo_isolates_huds() {
+            Some(self.world.photo_isolation.huds().to_vec())
+        } else {
+            (!self.huds_wanted()).then(|| self.world.rlva_locked_huds())
+        }
+    }
+
+    /// The HUD seen at a point of the window (pixels) while choosing, by
+    /// the id of its root.
+    fn photo_hud_at(&self, at: (f32, f32)) -> Option<Uuid> {
+        if !self.photo_picks_huds() {
+            return None;
+        }
+        let root = self.world.hud_root(self.scene.hud_seen_pick(&self.world, at)?)?;
+        self.world.objects.get(root).map(|o| o.full_id)
+    }
+
+    /// The name the panel gives an avatar, a linkset or a HUD, and which of
+    /// them it is.
+    pub(super) fn photo_isolate_name(&self, id: &Uuid) -> (String, RowKind) {
+        let index = self.world.objects.index_of_uuid(id);
+        let object = index.and_then(|i| self.world.objects.get(i));
         if object.is_some_and(|o| o.is_avatar()) {
             let name = self
                 .world
                 .avatar_name(id)
                 .unwrap_or_else(|| aurora_i18n::tr!("photo-isolate-avatar").to_owned());
-            return (name, true);
+            return (name, RowKind::Avatar);
         }
+        let (kind, unnamed) = if index.is_some_and(|i| self.world.hud_root(i).is_some()) {
+            (RowKind::Hud, aurora_i18n::tr!("photo-isolate-hud"))
+        } else {
+            (RowKind::Object, aurora_i18n::tr!("photo-isolate-object"))
+        };
         let name = self
             .interactions
             .props
@@ -157,20 +270,23 @@ impl App {
             // the floating text as it is shown: none under @showhovertext*,
             // the names and places hidden (LLHUDText::setString, llhudtext.cpp)
             .or_else(|| crate::ui::hud::hover_text_title(&self.world, *id))
-            .unwrap_or_else(|| aurora_i18n::tr!("photo-isolate-object").to_owned());
-        (name, false)
+            .unwrap_or_else(|| unnamed.to_owned());
+        (name, kind)
     }
 
-    /// The panel's rows (what is chosen) and the name under the pointer
+    /// The panel's rows (what is chosen; the HUDs in the photo mode only,
+    /// the Director films without them) and the name under the pointer
     /// (with whether it is chosen).
     pub(super) fn photo_isolate_rows(&self) -> (Vec<IsolateRow>, Option<(String, bool)>) {
         let iso = &self.world.photo_isolation;
+        let huds = if self.panels.snapshot { iso.huds() } else { &[] };
         let rows = iso
             .chosen()
             .iter()
+            .chain(huds)
             .map(|id| {
-                let (name, avatar) = self.photo_isolate_name(id);
-                IsolateRow { id: *id, name, avatar }
+                let (name, kind) = self.photo_isolate_name(id);
+                IsolateRow { id: *id, name, kind }
             })
             .collect();
         let hover = self
@@ -180,12 +296,17 @@ impl App {
         (rows, hover)
     }
 
-    /// AURORA_DEMO_ISOLATE=<own|pick>[-panel][-opaque][-back], with the
+    /// AURORA_DEMO_ISOLATE=<own|pick|hud>[-panel][-opaque][-keep][-back]
+    /// [-place][-avatar][-square], with the
     /// photo mode open (AURORA_DEMO_SNAPSHOT): at frame 640 `own` shows our
     /// avatar alone on an empty background (`-opaque` keeping the sky and
     /// the ground); `pick` chooses in the scene instead, the pointer at the
     /// middle of the window, 70 % down (our avatar in the viewfinder) from
     /// frame 640 and a click there at 650, then stops choosing at 680;
+    /// `hud` (with AURORA_DEMO_HUDS) does the same over the HUD worn at the
+    /// centre, on its card, which then fills the frame (`-place`: stays
+    /// where it sits); `-avatar` adds our avatar to it, `-square` gives the
+    /// photo a square frame;
     /// `panel` opens the panel; `back` returns to the entire scene at frame
     /// [`DEMO_BACK`], once the memory pressure has had time to lower what
     /// the isolation left out (issue #1374).
@@ -207,12 +328,34 @@ impl App {
             return;
         }
         let (w, h) = renderer.size();
-        let at = (w as f32 / 2.0, h as f32 * 0.7);
+        let picks = matches!(words[0], "pick" | "hud");
+        let at = if words[0] == "hud" {
+            // where the HUD of the point Center 2 is drawn, or with
+            // AURORA_DEMO_HUDS=faces the see-through panel
+            let ids = [crate::demo::hud::object(31, false).full_id, crate::demo::hud::see_through()];
+            let root = ids.iter().find_map(|id| self.world.objects.index_of_uuid(id));
+            let place = root.and_then(|root| {
+                let view = self.scene.lists.hud_view?;
+                let [l, t, r, b] = self.scene.hud_rect(&self.world, root, view)?;
+                Some(((l + r) / 2.0, (t + b) / 2.0))
+            });
+            place.unwrap_or_default()
+        } else {
+            (w as f32 / 2.0, h as f32 * 0.7)
+        };
+        let agent = self.world.agent_id;
+        if frame == 640 && words.contains(&"square") {
+            self.settings.snapshot.aspect = crate::snapshot::Aspect::R1x1;
+        }
         let iso = &mut self.world.photo_isolation;
         if frame == 640 {
             self.snapshots.vf.isolate = words.contains(&"panel");
             iso.set_transparent(!words.contains(&"opaque"));
-            if words[0] == "pick" {
+            iso.fill_huds = !words.contains(&"place");
+            if words.contains(&"avatar") {
+                iso.toggle(agent);
+            }
+            if picks {
                 iso.set_mode(isolate::Mode::Chosen);
                 iso.set_picking(true);
             } else {
@@ -220,27 +363,31 @@ impl App {
                 log::info!("isolation demo: our avatar alone");
             }
         }
-        if words[0] == "pick" {
+        if picks {
             if frame == 650 {
                 self.snapshots.isolate_point = Some((at, Pick::Toggle));
             } else if frame < 670 {
                 self.snapshots.isolate_point = Some((at, Pick::Hover));
             } else if frame == 680 && !words.contains(&"keep") {
                 iso.set_picking(false);
-                log::info!("isolation demo: choosing stopped, {} chosen", iso.chosen().len());
+                log::info!("isolation demo: choosing stopped, {} chosen", iso.chosen().len() + iso.huds().len());
             }
         }
     }
 
     /// What the viewfinder's panel asks (`ppp`: pixels per point).
     pub(super) fn photo_isolate_out(&mut self, o: Isolate, ppp: f32) {
+        // (the HUDs are the photo mode's: the Director shows none of them)
+        let photo = self.panels.snapshot;
         let iso = &mut self.world.photo_isolation;
         match o {
             Isolate::Mode(mode) => {
                 iso.set_mode(mode);
                 // nothing chosen yet: straight to choosing
-                iso.set_picking(mode == isolate::Mode::Chosen && iso.chosen().is_empty());
+                let nothing = iso.chosen().is_empty() && !(photo && iso.huds_alone());
+                iso.set_picking(mode == isolate::Mode::Chosen && nothing);
             }
+            Isolate::FillFrame(on) => iso.fill_huds = on,
             Isolate::Picking(on) => iso.set_picking(on),
             Isolate::Remove(id) => iso.remove(&id),
             Isolate::Transparent(on) => iso.set_transparent(on),

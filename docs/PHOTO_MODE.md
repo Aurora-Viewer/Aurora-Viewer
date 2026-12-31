@@ -35,11 +35,21 @@ offers a caption and an optional location.
 
 ## Photo quality
 
-**Photo quality** temporarily raises graphics settings and uses 8× MSAA
-for the capture. The window also offers depth of field (aperture, largest
-blur, quality, focus), exposure, time of day, cloud pause and worn-light
-controls. Closing it restores your ordinary
-graphics and lighting settings.
+**Photo quality** temporarily raises graphics settings and draws the photo
+at twice its size (up to a photo in 4K). The window also offers depth of
+field (aperture, largest blur, quality, focus), exposure, time of day, cloud
+pause and worn-light controls. Closing it restores your ordinary graphics and
+lighting settings.
+
+**Transparent surfaces** (hair, lashes, lace, glass) are drawn in their
+**Exact** order while the photo mode is open, whatever Preferences › Graphics
+say: overlapping surfaces are in their true order, even where several cross.
+**Standard** sorts them object by object, which is lighter on the graphics
+card. The Stochastic order of Preferences is for the view only, so it is not
+offered here. Exact cannot be drawn with MSAA: SMAA replaces it for as long.
+With Standard, Photo quality uses MSAA, up to 8×. If the video memory has no
+room for Exact, the photo is taken in Standard and the viewer says so. A Mac
+cannot draw Exact: photos there are sorted as in Standard and keep their MSAA.
 
 ## Filters and effects
 
@@ -67,6 +77,19 @@ add or remove them (a whole avatar with its attachments, a whole linkset),
 listed by name with a cross each. With a transparent background (the
 default) the photo has no sky, ground or water and is saved as a PNG whose
 transparency follows the real edges, soft hair included.
+
+**My choice** also takes the HUDs you wear: they all show while you choose,
+and a click on one adds or removes it without pressing its buttons. Once you
+have chosen a HUD, only the HUDs you chose are on the screen and in the photo,
+whatever the **HUDs** switch says. Choose HUDs alone, with no avatar or
+object, for a picture of the HUD itself:
+
+- **Fill the frame** (on by default) fits the HUDs to the photo's frame.
+  Panels that a HUD keeps beyond the edge of the screen are left out.
+- With the switch off, the HUDs stay where they sit on your screen.
+
+The buttons of a HUD still work once you have stopped choosing, to open the
+page you want in the picture.
 
 ## Free camera
 

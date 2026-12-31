@@ -105,6 +105,8 @@ pub(crate) struct Frame {
     pub far: f32,
     /// vertical field of view, radians
     pub fov_y: f32,
+    /// the steps of the G-buffer's fourth channel (renderer.rs `gbuf_steps`)
+    pub gbuf_steps: [u32; 2],
 }
 
 /// Streamline's render sizes already asked, of one start of Streamline: a new start (a
@@ -5990,6 +5992,7 @@ mod imp {
     struct GuidesU {
         inv_view_proj: [[f32; 4]; 4],
         eye: [f32; 4],
+        gbuf_steps: [u32; 4],
     }
 
     /// Ray Reconstruction's guides (`RenderSettings::rr_guides`), at
@@ -7009,6 +7012,7 @@ mod imp {
                 let u = GuidesU {
                     inv_view_proj: (f.proj * f.view).inverse().to_cols_array_2d(),
                     eye: f.camera_pos.extend(1.0).to_array(),
+                    gbuf_steps: [f.gbuf_steps[0], f.gbuf_steps[1], 0, 0],
                 };
                 queue.write_buffer(&rr.buffer, 0, bytemuck::bytes_of(&u));
                 let target = |view| {
