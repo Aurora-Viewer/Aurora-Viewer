@@ -4,13 +4,16 @@ Blind and low-vision residents use a screen reader to read and operate
 applications: NVDA or Narrator on Windows, VoiceOver on macOS, Orca on
 Linux. Aurora builds an AccessKit accessibility tree through egui and
 hands it to the system through `egui-winit`'s AccessKit adapter on the
-main window, the splash window and the crash window.
+main window, the splash window and the crash window. On macOS the splash
+uses a native window and discards the card's platform output, so
+VoiceOver does not receive that AccessKit tree there.
 
 ## When the tree is built
 
 Preferences › Accessibility › Screen reader covers the main window only.
 Splash and crash windows do not follow this setting: they enable as soon
-as they are asked (short-lived windows with their own egui contexts).
+as they are asked (short-lived windows with their own egui contexts),
+except the macOS splash, which has no AccessKit path.
 
 | Setting | Behaviour |
 |---|---|
@@ -54,6 +57,10 @@ and one when it turns off (`AccessKit tree off`).
   adapter: they share the main egui context but do not call
   `init_accesskit`, so a screen reader does not get a dedicated tree for
   those native windows.
+- The macOS splash (`splash/mac.rs`) draws into a Core Animation layer of
+  a native window and discards the card's AccessKit platform output:
+  VoiceOver does not get the tree described for the splash on Windows
+  and Linux.
 
 ## Checklist
 
@@ -74,10 +81,11 @@ type, change a slider or switch).
 | Modal dialog | Confirm / Cancel (or equivalent) |
 
 Demo mode (`AURORA_DEMO=1`) covers most of the list once you are in the
-world. For the Login row, start with `AURORA_DEMO_LOGIN=cards` or
-`AURORA_DEMO_LOGIN=empty` instead: plain `AURORA_DEMO=1` opens the demo
-world and skips the login screen. Nearby chat, an IM and a notification
-on the grid still need a human session.
+world. For the Login row, keep `AURORA_DEMO=1` and add
+`AURORA_DEMO_LOGIN=cards` or `AURORA_DEMO_LOGIN=empty` with it: the login
+scenario is read only inside the demo branch, and plain `AURORA_DEMO=1`
+alone opens the demo world and skips the login screen. Nearby chat, an
+IM and a notification on the grid still need a human session.
 
 ## Results
 
@@ -106,11 +114,21 @@ been checked on a build that includes the AccessKit adapter. Use:
 With `AURORA_PROFILE=1`, compare a busy window (inventory, chat) in three
 runs: no assistive tool attached, a screen reader attached, and an
 inspection tool attached with no screen reader running (for example
-Accessibility Insights or Accerciser). Without a screen reader, and with
-Automatic or Never, the frame cost must stay unchanged against the
-no-tool baseline: AccessKit must not keep a tree built when no reader
-needs it. The inspection-tool run still requests the accessibility tree,
-so Automatic must serve it without the cost of a live reader.
+Accessibility Insights or Accerciser).
+
+For the inspection-tool run under Automatic, outcomes differ by platform:
+
+- **Windows and macOS:** Automatic builds no tree without a detected
+  reader, so the tool's activation request alone does not turn the tree
+  on. Expect no `AccessKit tree on` line and an unchanged frame cost
+  against the no-tool baseline.
+- **Linux:** Automatic builds the tree on the activation request alone.
+  If Accerciser triggers that request, expect the tree and its frame
+  cost; that is not a failure.
+
+Under Never, the frame cost must stay unchanged against the no-tool
+baseline on every platform: AccessKit must not keep a tree built when
+the setting forbids it.
 
 ## Follow-up
 
