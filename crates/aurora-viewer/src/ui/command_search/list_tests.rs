@@ -8,6 +8,8 @@ use crate::ui::options::{self, OptionsUi};
 use aurora_i18n::UiUpper;
 use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, pos2};
 
+mod answers;
+
 struct Bench {
     ctx: egui::Context,
     p: Palette,

@@ -23252,6 +23252,7 @@ impl App {
                     }
                     a.command_search = action;
                 }
+                ui::command_search::copied(&ctx, &p);
                 self.toolbar_ui.command_search_active = self.command_search.is_open();
                 // the chat bar it was opened from, which "Shown when typing"
                 // puts away while it has no keyboard, takes the keyboard back
