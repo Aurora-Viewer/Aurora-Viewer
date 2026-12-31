@@ -806,7 +806,6 @@ impl Editor {
             .sessions
             .get(&self.poser.subject)
             .is_some_and(|s| s.pose.locks.contains_key(&bone));
-        let enabled = self.poser.sessions.get(&self.poser.subject).is_some_and(|s| s.pose.enabled[bone]);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
