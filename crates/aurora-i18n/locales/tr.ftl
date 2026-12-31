@@ -7954,7 +7954,6 @@ photo-isolate-off-tip = Tüm sahne fotoğrafta
 photo-isolate-own = Avatarım
 photo-isolate-own-tip = Fotoğrafta yalnızca avatarınız, giydikleriyle birlikte
 photo-isolate-remove = Fotoğraftan çıkar
-photo-isolate-pick-done = Etkinleştir
 photo-isolate-hover-add = + { $name }
 photo-isolate-hover-remove = − { $name }
 photo-isolate-avatar = Avatar

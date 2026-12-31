@@ -7926,7 +7926,6 @@ photo-isolate-off-tip = 整个场景都在照片中
 photo-isolate-own = 我的化身
 photo-isolate-own-tip = 照片中仅您的化身及其穿戴
 photo-isolate-remove = 从照片中移除
-photo-isolate-pick-done = 启用
 photo-isolate-hover-add = + { $name }
 photo-isolate-hover-remove = − { $name }
 photo-isolate-avatar = 化身

@@ -1048,6 +1048,9 @@ impl Scene {
             }
             self.write_rez(renderer, &cand.members, value, true);
             for &m in &cand.members {
+                for f in self.lod_fade.old_faces(m) {
+                    renderer.records.set_rez(f.record, value);
+                }
                 self.iso_fades.values.insert(m, value);
             }
             self.iso_fades.active.push(IsolateFade {

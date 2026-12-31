@@ -669,6 +669,10 @@ impl Snapshots {
         self.job.is_some()
     }
 
+    pub(super) fn capturing_photo(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| !job.purpose.quiet())
+    }
+
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
     }
@@ -1946,6 +1950,10 @@ impl App {
         // photo's frame is drawn)
         if !purpose.quiet() {
             self.world.photo_isolation.set_picking(false);
+            self.snapshots.isolate_gen = self.snapshots.isolate_gen.wrapping_add(1);
+            if matches!(self.snapshots.isolate_point, Some((_, super::photo_isolate::Pick::Toggle(_, _)))) {
+                self.snapshots.isolate_point = None;
+            }
         }
         self.world.photo_isolation.list_hover = None;
         self.snapshots.gpu_cost.new_photo();

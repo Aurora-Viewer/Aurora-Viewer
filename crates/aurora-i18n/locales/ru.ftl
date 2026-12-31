@@ -8134,7 +8134,6 @@ photo-isolate-off-tip = В кадр попадает вся сцена
 photo-isolate-own = Мой аватар
 photo-isolate-own-tip = Только ваш аватар с надетыми предметами
 photo-isolate-remove = Убрать из снимка
-photo-isolate-pick-done = Активировать
 photo-isolate-hover-add = + { $name }
 photo-isolate-hover-remove = − { $name }
 photo-isolate-avatar = Аватар

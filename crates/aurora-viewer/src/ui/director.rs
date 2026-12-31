@@ -868,7 +868,7 @@ fn isolate_section(
             out.push(Isolate::ListHover(hovered));
         }
         let (glyph, label, kind) = if iso.picking {
-            ("check", aurora_i18n::tr!("photo-isolate-pick-done"), ActionKind::Primary)
+            ("check", aurora_i18n::tr!("photo-isolate-activate"), ActionKind::Primary)
         } else if excluded {
             ("", aurora_i18n::tr!("photo-isolate-excluded-pick"), ActionKind::Flat)
         } else {

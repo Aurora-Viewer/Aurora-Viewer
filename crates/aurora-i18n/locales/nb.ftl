@@ -7942,7 +7942,6 @@ photo-isolate-off-tip = Hele scenen er med på fotoet
 photo-isolate-own = Min avatar
 photo-isolate-own-tip = Bare avataren din på fotoet, med det den har på seg
 photo-isolate-remove = Fjern fra fotoet
-photo-isolate-pick-done = Aktiver
 photo-isolate-hover-add = + { $name }
 photo-isolate-hover-remove = − { $name }
 photo-isolate-avatar = Avatar

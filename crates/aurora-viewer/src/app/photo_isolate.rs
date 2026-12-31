@@ -427,7 +427,8 @@ impl App {
 
     /// What the viewfinder's panel asks (`ppp`: pixels per point).
     pub(super) fn photo_isolate_out(&mut self, o: Isolate, ppp: f32) {
-        let busy = self.director_filming() || self.snapshots.has_job() || self.capture_360.capturing();
+        let busy = self.director_filming() || self.snapshots.capturing_photo() || self.capture_360.capturing();
+        let suppress_hover = self.director_filming() || self.snapshots.has_job() || self.capture_360.capturing();
         // (the HUDs are the photo mode's: the Director shows none of them)
         let photo = self.panels.snapshot;
         let iso = &mut self.world.photo_isolation;
@@ -476,7 +477,7 @@ impl App {
                 iso.hover = None;
             }
             Isolate::ListHover(id) => {
-                iso.list_hover = if !busy && iso.open && iso.mode.uses_list() {
+                iso.list_hover = if !suppress_hover && iso.open && iso.mode.uses_list() {
                     id.filter(|id| iso.listed().contains(id))
                 } else {
                     None

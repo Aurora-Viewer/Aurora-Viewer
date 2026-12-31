@@ -8005,7 +8005,6 @@ photo-isolate-off-tip = Die ganze Szene ist auf dem Foto
 photo-isolate-own = Mein Avatar
 photo-isolate-own-tip = Ihr Avatar allein auf dem Foto, mit dem, was er trägt
 photo-isolate-remove = Vom Foto entfernen
-photo-isolate-pick-done = Aktivieren
 photo-isolate-hover-add = + { $name }
 photo-isolate-hover-remove = − { $name }
 photo-isolate-avatar = Avatar

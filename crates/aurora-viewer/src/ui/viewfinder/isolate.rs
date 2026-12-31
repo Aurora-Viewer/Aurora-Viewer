@@ -107,7 +107,7 @@ impl Viewfinder {
                     self.isolate_list(ui, p, f, out);
                     ui.add_space(6.0);
                     let (glyph, label) = if iso.picking {
-                        ("check", aurora_i18n::tr!("photo-isolate-pick-done"))
+                        ("check", aurora_i18n::tr!("photo-isolate-activate"))
                     } else if iso.mode == Mode::Excluded {
                         ("", aurora_i18n::tr!("photo-isolate-excluded-pick"))
                     } else {

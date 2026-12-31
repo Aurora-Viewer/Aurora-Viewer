@@ -8075,7 +8075,6 @@ photo-isolate-off-tip = Cała scena jest na zdjęciu
 photo-isolate-own = Mój awatar
 photo-isolate-own-tip = Sam awatar na zdjęciu, z tym, co ma na sobie
 photo-isolate-remove = Usuń ze zdjęcia
-photo-isolate-pick-done = Aktywuj
 photo-isolate-hover-add = + { $name }
 photo-isolate-hover-remove = − { $name }
 photo-isolate-avatar = Awatar
