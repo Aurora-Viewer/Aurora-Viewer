@@ -1855,6 +1855,9 @@ struct Pipelines {
     hud_debug_red: wgpu::RenderPipeline,
     hud_debug_blue: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
+    /// The real stars after the anti-aliasing (env.wgsl `fs_star_composite`,
+    /// star_composite.rs).
+    star_composite: wgpu::RenderPipeline,
     /// The volumetric clouds' weather map (env.wgsl `fs_cloud_weather`).
     clouds_weather: wgpu::RenderPipeline,
     terrain: wgpu::RenderPipeline,
@@ -3825,6 +3828,9 @@ pub(crate) struct Backend {
     blur_now: bool,
     /// The sun's and the moon's shafts, made the first time they are on.
     sun_shafts: Option<crate::sun_shafts::SunShafts>,
+    /// The real stars drawn after the anti-aliasing (star_composite.rs); its
+    /// target only while they are.
+    star_composite: crate::star_composite::StarComposite,
     /// The photo's look, made the first time one is on.
     looks: Option<crate::looks::Looks>,
     /// The photo filters' catalogue pictures, while the catalogue asks for
@@ -6605,6 +6611,30 @@ fn shafts_targets(
     true
 }
 
+/// The stars' target after the anti-aliasing for `size`, made if needed,
+/// checked as `dof_targets`: refused, the frame draws them in the sky pass.
+fn star_targets(
+    oom: &mut crate::gpu_alloc::Refusals,
+    stars: &mut crate::star_composite::StarComposite,
+    device: &wgpu::Device,
+    post: &crate::dof::PostInputs,
+    size: (u32, u32),
+    lost: bool,
+) -> bool {
+    if stars.has_targets(size) {
+        return true;
+    }
+    if !oom.extras_ready(Instant::now()) {
+        return false;
+    }
+    let (_, refused) = crate::gpu_alloc::scoped(device, || stars.ensure_targets(device, size, HDR_FORMAT, post));
+    if first_use(oom, "stars after the anti-aliasing", false, refused && !lost) {
+        stars.release();
+        return false;
+    }
+    true
+}
+
 pub(crate) fn make_view(
     device: &wgpu::Device,
     label: &str,
@@ -8435,6 +8465,7 @@ impl Backend {
             start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
         let impostor_layout = Impostors::layout(&device);
         let water_gate = crate::water_gate::WaterGate::new(&device);
+        let star_composite = crate::star_composite::StarComposite::new(&device, &queue, crate::star_composite::layout(&device));
         let make = |paths| {
             Self::make_pipelines(
                 &device,
@@ -8446,6 +8477,7 @@ impl Backend {
                 &gbuf_layout,
                 &impostor_layout,
                 water_gate.layout(),
+                star_composite.layout(),
                 msaa_samples,
                 format,
                 gbuf_drawn(gbuf_pipelines, rr),
@@ -8782,6 +8814,7 @@ impl Backend {
             fg_depth: None,
             blur_now: false,
             sun_shafts: None,
+            star_composite,
             looks: None,
             look_thumbs: None,
             rlva_spheres: None,
@@ -9348,6 +9381,7 @@ impl Backend {
         gbuf_layout: &wgpu::BindGroupLayout,
         impostor_layout: &wgpu::BindGroupLayout,
         gate_layout: &wgpu::BindGroupLayout,
+        star_layout: &wgpu::BindGroupLayout,
         samples: u32,
         surface_format: wgpu::TextureFormat,
         gbuf: Option<wgpu::TextureFormat>,
@@ -9375,6 +9409,13 @@ impl Backend {
         let gate_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water reflection gate"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(gate_layout)],
+            immediate_size: 0,
+        });
+        // the stars after the anti-aliasing (star_composite.rs): the frame,
+        // the textures (sun and moon) and the pass's own group
+        let star_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("star composite"),
+            bind_group_layouts: &[Some(frame_layout), None, Some(tex_layout), Some(star_layout)],
             immediate_size: 0,
         });
         let shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -9480,6 +9521,22 @@ impl Backend {
                 gbuf,
                 albedo,
                 ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
+            },
+        );
+        // over the resolved image, at its size: no depth, one sample, the
+        // glow amount in alpha carried over
+        let star_composite = batch.add(
+            &module,
+            &star_pl,
+            PipeDesc {
+                vb: Vb::None,
+                cull: None,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                samples: 1,
+                depth_format: None,
+                write_mask: wgpu::ColorWrites::ALL,
+                ..base("star composite", "vs_sky", "fs_star_composite")
             },
         );
         let clouds_weather = pipe(PipeDesc {
@@ -11134,6 +11191,7 @@ impl Backend {
             hud_debug_red: hud_debug_red.resolve(&mut done),
             hud_debug_blue: hud_debug_blue.resolve(&mut done),
             sky: sky.resolve(&mut done),
+            star_composite: star_composite.resolve(&mut done),
             clouds_weather: clouds_weather.resolve(&mut done),
             terrain: terrain.resolve(&mut done),
             terrain_pbr: terrain_pbr.resolve(&mut done),
@@ -12636,6 +12694,7 @@ impl Backend {
             &self.gbuf_layout,
             &self.impostors.layout,
             self.water_gate.layout(),
+            self.star_composite.layout(),
             samples,
             self.config.format,
             gbuf,
@@ -13361,6 +13420,7 @@ impl Backend {
                     &self.gbuf_layout,
                     &self.impostors.layout,
                     self.water_gate.layout(),
+                    self.star_composite.layout(),
                     samples,
                     self.config.format,
                     gbuf_drawn(gbuf, albedo),
@@ -13425,6 +13485,7 @@ impl Backend {
             self.gbuf_layout.clone(),
             self.impostors.layout.clone(),
             self.water_gate.layout().clone(),
+            self.star_composite.layout().clone(),
         ];
         let format = self.config.format;
         // this renderer's cache, kept by the worker: one that outlives it (a
@@ -13436,7 +13497,7 @@ impl Backend {
             let schedule = pipeline_batch::Schedule::Settings(&waiting);
             let _lowered = schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
-            let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate] = &layouts;
+            let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate, stars] = &layouts;
             let failed_before = pipelines_failed();
             let Some((scene, impostors)) = Self::make_pipelines(
                 &device,
@@ -13448,6 +13509,7 @@ impl Backend {
                 gbuf_layout,
                 impostor,
                 gate,
+                stars,
                 samples,
                 format,
                 gbuf_drawn(gbuf, albedo),
@@ -13602,6 +13664,7 @@ impl Backend {
             self.gbuf_layout.clone(),
             self.impostors.layout.clone(),
             self.water_gate.layout().clone(),
+            self.star_composite.layout().clone(),
         ];
         let format = self.config.format;
         let (samples, gbuf, albedo, paths) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
@@ -13641,7 +13704,7 @@ impl Backend {
                     // binding the layouts lack, an output of another type,
                     // Metal's compiler), on this thread and on the batch's
                     // workers (pipeline_batch.rs), or memory
-                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate] = &layouts;
+                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate, stars] = &layouts;
                     let drawn = gbuf_drawn(gbuf, albedo);
                     let (made, refused) = crate::gpu_alloc::scoped_error(&device, || {
                         let (scene, impostors) = Self::make_pipelines(
@@ -13654,6 +13717,7 @@ impl Backend {
                             gbuf_layout,
                             impostor,
                             gate,
+                            stars,
                             samples,
                             format,
                             drawn,
@@ -18673,8 +18737,38 @@ impl Backend {
         };
         self.clouds_now = cloud_params.is_some() && cloud_targets_ok;
         if self.clouds_now {
-            // (env.wgsl, features.w: the sky pass leaves the clouds to clouds.rs)
-            main.features[3] = 1;
+            // (env.wgsl, features.w bit 0: the sky pass leaves the clouds to
+            // clouds.rs)
+            main.features[3] |= 1;
+        }
+        // The real stars drawn after the anti-aliasing (star_composite.rs)
+        // while the sky shows any (its star brightness: none by day); the
+        // Legacy Viewer's stars keep the sky pass. Its target refused, the
+        // sky pass draws them, as before.
+        let stars_after = crate::star_composite::enabled()
+            && f.sky.stars.catalogue == Some(crate::stars::REAL)
+            && f.sky.star_brightness > 0.0
+            && !f.cutout
+            && !f.hide_sky
+            && star_targets(
+                &mut self.oom,
+                &mut self.star_composite,
+                &self.device,
+                &crate::dof::PostInputs {
+                    layout: &self.post_layout,
+                    sampler: &self.post_sampler,
+                    buffer: &self.post_buffer,
+                    glow: &self.glow.views[1],
+                },
+                post_size,
+                self.lost.get(),
+            );
+        if stars_after {
+            // (env.wgsl, features.w bit 1: the sky pass leaves the real
+            // stars' points to `fs_star_composite`)
+            main.features[3] |= 2;
+        } else {
+            self.star_composite.release();
         }
         paths |= paths_used(&main);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
@@ -24007,6 +24101,38 @@ impl Backend {
             } else if let Some(w) = taa_written {
                 post_bg = &taa.post_bgs[w];
                 post_src = &taa.history[w];
+            }
+        }
+        // ---- the real stars, sharp over the resolved image (TAA and FSR
+        // smear a point of a pixel), before the depth of field blurs them
+        // with the rest and the glow, the bloom and the tone mapping
+        if stars_after {
+            let lines = snapshot.as_ref().map_or(post_size.1, |s| s.photo.1);
+            let inputs = crate::star_composite::Inputs {
+                color: post_src,
+                depth: &self.targets.depth_ss,
+                before: &self.targets.scene_copy,
+                after: &self.targets.color,
+                clouds: if self.clouds_now {
+                    self.clouds.as_ref().and_then(|c| c.composited_image())
+                } else {
+                    None
+                },
+                frame: &self.groups.a,
+                textures: &scene.textures,
+                inv_view_proj_rot: inv_view_proj_rot(f.proj, f.view),
+                scale: crate::star_composite::star_scale(lines),
+            };
+            if let Some((src, bg)) = self.star_composite.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &self.pipelines.star_composite,
+                post_size,
+                &inputs,
+            ) {
+                post_src = src;
+                post_bg = bg;
             }
         }
         // ---- depth of field, on the resolved (and TAA-steady) image,

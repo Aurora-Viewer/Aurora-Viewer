@@ -255,6 +255,7 @@ mod specular_aa;
 pub mod spirv_fix;
 #[cfg(test)]
 mod staging_bench;
+mod star_composite;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
