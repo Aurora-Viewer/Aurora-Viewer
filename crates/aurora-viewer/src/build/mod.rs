@@ -62,10 +62,14 @@
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
 //     preferences of new objects)
-//   [Second Life viewer] newview/llselectmgr.cpp, newview/llviewerobject.cpp
+//   [Second Life viewer] newview/llmaniprotate.cpp, newview/llmanipscale.cpp,
+//   newview/llmaniptranslate.cpp, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Alchemy] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//   [Alchemy] newview/llmaniprotate.cpp, newview/llmanipscale.cpp,
+//   newview/llmaniptranslate.cpp, newview/llpanelobject.cpp,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
