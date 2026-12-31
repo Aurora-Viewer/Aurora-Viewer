@@ -251,7 +251,7 @@ fn demo_arrows() -> Option<String> {
 
 /// AURORA_DEMO_BUILD_HANDLES: the edit handle size, in percent; and
 /// AURORA_DEMO_BUILD_ARROWS.
-pub fn apply_handle_size(s: &mut BuildSettings) {
+pub fn apply_handles(s: &mut BuildSettings) {
     if let Some(percent) = std::env::var("AURORA_DEMO_BUILD_HANDLES")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())

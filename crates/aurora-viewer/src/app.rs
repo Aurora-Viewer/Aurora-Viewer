@@ -19123,7 +19123,7 @@ impl App {
                         crate::build::demo::apply_tab(&mut self.build);
                         crate::build::demo::alpha_pictures(&mut self.world);
                         crate::build::demo::late_material(&mut self.world, &v);
-                        crate::build::demo::apply_handle_size(&mut self.settings.build);
+                        crate::build::demo::apply_handles(&mut self.settings.build);
                         crate::build::demo::apply_object_snap(&mut self.settings.build);
                         self.settings.build.land_action = land;
                     }

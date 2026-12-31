@@ -115,7 +115,8 @@ fn unit(i: usize) -> Vec3 {
 /// arrow in the grid's frame: the positive ends, then the negative ones when
 /// both sides are shown, as the six arrow handles of
 /// LLManipTranslate::highlightManipulators and renderTranslationHandles
-/// (the same in the Second Life viewer, Firestorm and Alchemy). Both arrows
+/// (indra/newview/llmaniptranslate.cpp, the same in the Second Life viewer,
+/// Firestorm and Alchemy). Both arrows
 /// of an axis are the same `Part`: they move, light up and grow together.
 fn arrow_ends(both_sides: bool) -> impl Iterator<Item = (usize, Vec3)> {
     let signs: &[f32] = if both_sides { &[1.0, -1.0] } else { &[1.0] };
@@ -2940,13 +2941,14 @@ mod tests {
         assert_eq!(arrow_ends(false).count(), 3);
         assert_eq!(arrow_ends(true).count(), 6);
         for size in [0.5, 1.0, 3.0] {
-            for rotation in [Quat::IDENTITY, Quat::from_euler(EulerRot::XYZ, 0.4, 0.7, -0.2)] {
+            // Two grids whose six heads this camera sees apart from the
+            // other arrows: where two overlap, the nearest is picked.
+            for rotation in [Quat::IDENTITY, Quat::from_euler(EulerRot::XYZ, 0.3, -0.2, 0.5)] {
                 let (piv, cam, mut one) = translate_view(size);
                 one.grid.rotation = rotation;
                 let both = Frame { both_sides: true, ..one };
                 let len = arrow_length(&cam, &one, piv);
                 for i in 0..3 {
-                    // the arrow's head, clear of the other axes' shafts
                     let tip = |sign: f32| cam.project(piv + rotation * unit(i) * len * 1.1 * sign).unwrap();
                     assert_eq!(pick_translate(&cam, &one, tip(1.0)), Some(Part::Arrow(i)));
                     assert_ne!(pick_translate(&cam, &one, tip(-1.0)), Some(Part::Arrow(i)));
@@ -2956,6 +2958,70 @@ mod tests {
                 }
                 assert_plane_anchors_outside_arrows(&cam, &both);
             }
+        }
+    }
+
+    /// The negative arrow is a handle only with the option on, and drags the
+    /// object along its axis the way the pointer goes.
+    #[test]
+    fn a_drag_by_the_negative_arrow_moves_the_object_along_its_axis() {
+        let mut world = hud_world();
+        for event in crate::demo::face_selection_events(false) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(99622)).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        for axis in 0..3 {
+            let now = Instant::now();
+            let pivot = bounds_of(&world, &[key], false, now).unwrap().center;
+            let eye = pivot + Vec3::new(4.0, -6.0, 3.0);
+            let fov = 60f32.to_radians();
+            let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
+            let cam = Cam::new(
+                eye,
+                pivot,
+                projection * glam::camera::rh::view::look_at_mat4(eye, pivot, Vec3::Z),
+                fov,
+                1280.0,
+                720.0,
+                1.0,
+            );
+            let at = |px: f32| cam.project_px(pivot - unit(axis) * cam.meters_for_pixels(pivot, px)).unwrap();
+            let (start, cursor) = (at(45.0), at(85.0));
+            let mut settings = BuildSettings {
+                snap: false,
+                actual_root: false,
+                ..Default::default()
+            };
+            let mut manip = Manip::default();
+            manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, start, now);
+            assert_ne!(manip.drag.as_ref().map(|d| d.part), Some(Part::Arrow(axis)), "off: no handle there");
+
+            settings.move_arrows_both_sides = true;
+            let before = world.objects.get(idx).unwrap().position;
+            let mut manip = Manip::default();
+            assert!(manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, start, now));
+            assert_eq!(manip.drag.as_ref().unwrap().part, Part::Arrow(axis));
+            assert_eq!(world.objects.get(idx).unwrap().position, before, "a press moves nothing");
+            let mut out = Vec::new();
+            manip.update(
+                &mut world,
+                &settings,
+                &cam,
+                &[key],
+                false,
+                EditMode::Move,
+                cursor,
+                false,
+                Mods::default(),
+                now,
+                &mut out,
+                None,
+            );
+            let moved = world.objects.get(idx).unwrap().position - before;
+            assert!(moved[axis] < -1e-3, "axis {axis}: {moved}");
+            assert!((moved - unit(axis) * moved[axis]).length() < 1e-4, "axis {axis}: {moved}");
+            manip.release(&mut world, &settings, false, &mut out);
         }
     }
 
@@ -3051,7 +3117,9 @@ mod tests {
                                 720.0 * ppp,
                                 ppp,
                             );
-                            assert_plane_anchors_outside_arrows(&cam, &f);
+                            for both_sides in [false, true] {
+                                assert_plane_anchors_outside_arrows(&cam, &Frame { both_sides, ..f });
+                            }
                         }
                     }
                 }
@@ -3062,7 +3130,9 @@ mod tests {
                     );
                     let (_, _, mut f) = translate_view(size);
                     f.pivot = Vec3::ZERO;
-                    assert_plane_anchors_outside_arrows(&cam, &f);
+                    for both_sides in [false, true] {
+                        assert_plane_anchors_outside_arrows(&cam, &Frame { both_sides, ..f });
+                    }
                 }
             }
         }
