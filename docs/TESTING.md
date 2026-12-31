@@ -803,7 +803,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
-| `AURORA_DEMO_ISOLATE=own\|pick[-panel][-opaque][-keep][-back]` | The photo's isolation: our avatar alone on an empty background, or chosen with a click |
+| `AURORA_DEMO_ISOLATE=own\|pick\|hud[-panel][-opaque][-keep][-back][-place][-avatar][-square]` | The photo's isolation: our avatar alone on an empty background, or an avatar or a HUD chosen with a click |
 | `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
@@ -1316,8 +1316,8 @@ takes more at its peak than half of what the budget leaves free. A size goes
 up to 15360 a side and 15360 x 8640 pixels in all: `save:15360x15360` saves
 11520 x 11520. While the window shows the exact order of the transparent
 surfaces, no part is larger than the card has its lists for (54 Mpx with
-bindings of 4 GB), except a photo with the interface or the HUDs that one
-pass draws: it stays whole, as parts leave them out. With
+bindings of 4 GB), except a photo with the interface that one pass draws: it
+stays whole, as parts leave it out (each draws its share of the HUDs). With
 `AURORA_DEMO_SNAPSHOT_TILE=2048`, an 8K photo is drawn in 15 tiles: compare
 it with the same photo in one pass, the tiles must not show (the demo's
 particles and animations make a few levels of difference everywhere). Each
@@ -1508,8 +1508,20 @@ chooses in the scene instead (My choice): the pointer at the middle of the
 window, 70 % down (our avatar in the viewfinder), from frame 640, its name
 beside it, a click there at 650 (outlined from then on), and the choosing
 stopped at 680, unless `-keep`: the log gives `photo isolation: <id>
-chosen` and `isolation demo: choosing stopped, 1 chosen`. `-panel` opens
-the viewfinder's isolation panel. Use `AURORA_FPS_LIMIT=60`
+chosen` and `isolation demo: choosing stopped, 1 chosen`. `hud`, with
+`AURORA_DEMO_HUDS=1`, does the same with the pointer on the HUD left of the
+middle (the log: `photo isolation: HUD <id> chosen`): the eight HUDs show
+while choosing, the chosen one outlined; from 680 it is alone and fills the
+frame, `-place` leaves it where it sits, `-avatar` keeps our avatar with it
+(then it stays in its place). A square photo of it
+(`save:1080x1080:png:<folder>`) must not squeeze it. With
+`AURORA_DEMO_HUDS=faces` the HUD chosen is a see-through blue panel with
+nothing behind it: in the PNG its light tiles must be the blue of the
+viewfinder at 45 % opacity, not a darker one. With
+`AURORA_DEMO_SNAPSHOT_TILE=512` the same photo is drawn in parts and must be
+the same picture. `-square` gives the viewfinder a square frame: while
+choosing, the eight HUDs must sit inside it. `-panel` opens the
+viewfinder's isolation panel. Use `AURORA_FPS_LIMIT=60`
 and capture from frame 700 (`AURORA_AA=3` and `6` for the two edge paths,
 MSAA and SMAA). `-back` returns to the entire scene at frame 1500: with
 `AURORA_DEMO_STREAM=3000,3000`, `AURORA_VRAM_BUDGET_MB=2048` and

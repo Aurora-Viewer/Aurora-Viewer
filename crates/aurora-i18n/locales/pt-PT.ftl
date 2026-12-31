@@ -7972,7 +7972,6 @@ photo-isolate-off-tip = Toda a cena está na foto
 photo-isolate-own = O meu avatar
 photo-isolate-own-tip = Só o seu avatar na foto, com o que tem vestido
 photo-isolate-chosen = A minha escolha
-photo-isolate-chosen-tip = Só os avatares e objetos que escolher na cena
 photo-isolate-none = Nada escolhido ainda
 photo-isolate-remove = Remover da foto
 photo-isolate-pick = Escolher na cena

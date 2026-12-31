@@ -8008,7 +8008,6 @@ photo-isolate-off-tip = Die ganze Szene ist auf dem Foto
 photo-isolate-own = Mein Avatar
 photo-isolate-own-tip = Ihr Avatar allein auf dem Foto, mit dem, was er trägt
 photo-isolate-chosen = Meine Wahl
-photo-isolate-chosen-tip = Nur die Avatare und Objekte, die Sie in der Szene auswählen
 photo-isolate-none = Noch nichts ausgewählt
 photo-isolate-remove = Vom Foto entfernen
 photo-isolate-pick = In der Szene auswählen

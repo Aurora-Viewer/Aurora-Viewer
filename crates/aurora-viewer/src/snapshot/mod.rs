@@ -624,8 +624,8 @@ pub fn blank(rgba: &[u8]) -> bool {
 /// Whether a pass is drawn again in smaller parts: it read back black
 /// ([`blank`]), or no frame came back for it. A cut-out photo is black where
 /// nothing is drawn: its black is not checked. A single pass with the
-/// interface or the HUDs (`overlaid`) that has no frame is not split: parts
-/// leave them out.
+/// interface (`overlaid`) that has no frame is not split: parts leave it
+/// out.
 pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
     match frame {
         Some(rgba) => !cutout && blank(rgba),
@@ -642,8 +642,8 @@ pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
 /// estimate (`GpuCost`), which scales a frame of the window to the photo.
 pub const PASS_GPU_MS: f32 = 500.0;
 
-/// The GPU time of a photo that shows the interface or the HUDs (ms):
-/// they are drawn in a single pass only (the window places them on its own
+/// The GPU time of a photo that shows the interface (ms):
+/// it is drawn in a single pass only (the window places it on its own
 /// screen), so such a photo is split only past three times
 /// [`PASS_GPU_MS`], still within the driver's limit, the estimate erring
 /// slow.
@@ -826,9 +826,8 @@ pub fn plan(size: (u32, u32), max_side: u32, max_pixels: u64, guard: u32) -> Vec
 }
 
 /// The parts of a photo ([`plan`]), none larger than `ordered` pixels
-/// ([`ordered_pixels`]). One that shows the interface or the HUDs
-/// (`overlaid`) and that a single pass draws stays whole: its parts would
-/// leave them out.
+/// ([`ordered_pixels`]). One that shows the interface (`overlaid`) and that
+/// a single pass draws stays whole: its parts would leave it out.
 pub fn plan_ordered(size: (u32, u32), max_side: u32, max_pixels: u64, ordered: u64, overlaid: bool, guard: u32) -> Vec<TilePass> {
     if overlaid {
         let tiles = plan(size, max_side, max_pixels, guard);

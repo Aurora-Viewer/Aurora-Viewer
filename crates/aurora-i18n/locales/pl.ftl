@@ -8078,7 +8078,6 @@ photo-isolate-off-tip = Cała scena jest na zdjęciu
 photo-isolate-own = Mój awatar
 photo-isolate-own-tip = Sam awatar na zdjęciu, z tym, co ma na sobie
 photo-isolate-chosen = Mój wybór
-photo-isolate-chosen-tip = Tylko awatary i obiekty wybrane w scenie
 photo-isolate-none = Jeszcze nic nie wybrano
 photo-isolate-remove = Usuń ze zdjęcia
 photo-isolate-pick = Wybierz w scenie

@@ -7957,7 +7957,6 @@ photo-isolate-off-tip = Tüm sahne fotoğrafta
 photo-isolate-own = Avatarım
 photo-isolate-own-tip = Fotoğrafta yalnızca avatarınız, giydikleriyle birlikte
 photo-isolate-chosen = Benim seçimim
-photo-isolate-chosen-tip = Yalnızca sahnede seçtiğiniz avatarlar ve nesneler
 photo-isolate-none = Henüz bir şey seçilmedi
 photo-isolate-remove = Fotoğraftan çıkar
 photo-isolate-pick = Sahnede seç

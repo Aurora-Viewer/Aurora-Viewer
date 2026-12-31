@@ -78,6 +78,19 @@ listed by name with a cross each. With a transparent background (the
 default) the photo has no sky, ground or water and is saved as a PNG whose
 transparency follows the real edges, soft hair included.
 
+**My choice** also takes the HUDs you wear: they all show while you choose,
+and a click on one adds or removes it without pressing its buttons. Once you
+have chosen a HUD, only the HUDs you chose are on the screen and in the photo,
+whatever the **HUDs** switch says. Choose HUDs alone, with no avatar or
+object, for a picture of the HUD itself:
+
+- **Fill the frame** (on by default) fits the HUDs to the photo's frame.
+  Panels that a HUD keeps beyond the edge of the screen are left out.
+- With the switch off, the HUDs stay where they sit on your screen.
+
+The buttons of a HUD still work once you have stopped choosing, to open the
+page you want in the picture.
+
 ## Free camera
 
 Enable **Free camera** to move the camera with the movement keys while your
