@@ -9064,7 +9064,10 @@ impl App {
             self.net_profile.event_applied(sent, now);
             // (more per frame in gaming mode's slow loop, app/gaming_mode.rs;
             // less while everything around arrives, app/interest_list.rs)
-            let usual = gaming_mode::event_budget(self.gaming_mode_rests(), self.outside.focused());
+            let usual = gaming_mode::event_budget(
+                self.gaming_mode_rests(),
+                self.outside.focused() || ui_wants_smooth_rate(&self.egui_ctx),
+            );
             let lag = now.saturating_duration_since(sent);
             if now.duration_since(t_ev) > self.interest_list.event_budget(usual, lag, covered, now) {
                 break;
@@ -17396,6 +17399,7 @@ impl App {
         // the Director's render is not held to the user's limit while the
         // film has a frame to draw
         let rendering = self.director.films.frame_due(Instant::now());
+        let ui_rate = ui_wants_smooth_rate(&self.egui_ctx);
         let cap = frame_limits(rendering)(
             &self.settings,
             self.in_front(),
@@ -17405,6 +17409,10 @@ impl App {
             timed || self.director_filming(),
             crate::cli::get().fps_limit,
         );
+        // background frame limit: raise while the window is behind and the
+        // user is on the interface, before another viewer on the card
+        // throttles a window behind (instances.rs)
+        let cap = raise_background_for_ui(cap, ui_rate && !self.in_front(), &self.settings);
         // another viewer in front on this card: a window behind draws slowly
         // (instances.rs)
         let cap = shared_card_cap(
@@ -17416,10 +17424,12 @@ impl App {
             self.director_filming(),
         );
         // gaming mode: the loop crawls, slower still out of sight; not
-        // while a photo is drawn (app/gaming_mode.rs)
+        // while a photo is drawn (app/gaming_mode.rs). On the interface
+        // (pointer, typing or a drag) it uses the same rate as a window
+        // outside, so the UI stays smooth while the world stays paused.
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
         crate::window_show::tell_cover(&gfx.window);
-        let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
+        let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused(), ui_rate);
         // the mode the window presents in, not the setting: Windows' DLSS
         // frame generation presents in the vsync-off mode whatever it says
         let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
@@ -31149,6 +31159,21 @@ fn effective_window_state(window_focused: bool, minimized: bool, headset_present
     (window_focused || headset_presenting, minimized && !headset_presenting)
 }
 
+/// Whether the interface needs a smooth frame rate this turn: the pointer
+/// is on it, a text field has the keyboard, or a drag of it is under way.
+fn ui_wants_smooth_rate(ctx: &egui::Context) -> bool {
+    ctx.egui_wants_keyboard_input() || ctx.is_pointer_over_egui() || ctx.dragged_id().is_some()
+}
+
+/// Raise a background-held frame rate while the user is on the interface.
+/// The user's own limit still holds; an absent or higher cap is left alone.
+fn raise_background_for_ui(cap: f32, ui_behind: bool, s: &Settings) -> f32 {
+    if !ui_behind || cap < 1.0 {
+        return cap;
+    }
+    under_user_cap(cap.max(gaming_mode::OUTSIDE_FPS), s)
+}
+
 fn frame_cap(
     s: &Settings,
     focused: bool,
@@ -31577,8 +31602,9 @@ fn nearer_along(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3) -> bool {
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, nearer_along, paced_by_vsync, presents_in_vsync, recheck_sound_blocks, render_cap,
-        restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
+        frame_generation_allowed, fullscreen_shortcut, gaming_mode, nearer_along, paced_by_vsync, presents_in_vsync,
+        raise_background_for_ui, recheck_sound_blocks, render_cap, restore_suppressed_sounds, shown_per_drawn, shown_rate,
+        store_packet_sound, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -32777,6 +32803,36 @@ mod tests {
             }
         }
         assert_eq!(frame_cap(&capped, true, false, true, 144.0, false, Some(30)), 30.0);
+    }
+
+    #[test]
+    fn the_background_cap_rises_for_the_interface() {
+        let capped = Settings {
+            fps_cap: true,
+            fps_limit: 90,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        let behind = frame_cap(&capped, false, false, true, 144.0, false, None);
+        assert_eq!(behind, 15.0);
+        assert_eq!(
+            raise_background_for_ui(behind, true, &capped),
+            gaming_mode::OUTSIDE_FPS,
+            "UI behind lifts to the outside typing rate"
+        );
+        assert_eq!(raise_background_for_ui(behind, false, &capped), behind);
+        let low = Settings {
+            fps_cap: true,
+            fps_limit: 10,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        let held = frame_cap(&low, false, false, true, 144.0, false, None);
+        assert_eq!(held, 10.0);
+        assert_eq!(raise_background_for_ui(held, true, &low), 10.0, "a lower cap of the user stays");
+        assert_eq!(raise_background_for_ui(0.0, true, &capped), 0.0, "uncapped stays uncapped");
     }
 
     #[test]
