@@ -1006,6 +1006,7 @@ pub struct World {
     pub mutes: mutes::MuteList,
     /// The residents whose particles a local filter hides (`partial_blocks`).
     pub particle_owners: partial_blocks::ParticleOwners,
+    pub gesture_sounds_friends_only: bool,
     pub poser_consent: poser_consent::State,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
@@ -1610,6 +1611,7 @@ impl World {
             aliases_synced: 0,
             mutes: mutes::MuteList::default(),
             particle_owners: Default::default(),
+            gesture_sounds_friends_only: false,
             poser_consent: poser_consent::State::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),

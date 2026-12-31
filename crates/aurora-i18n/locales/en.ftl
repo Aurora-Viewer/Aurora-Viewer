@@ -19152,3 +19152,6 @@ page-keywords-joystick-gamepad = gamepad, joypad, xbox, playstation
 page-keywords-game-control-title = gamepad, controller, joypad, xbox, playstation
 page-keywords-ui-options-aurora-notifications = popups, pop-ups, toasts
 page-keywords-ui-options-tab-ray-tracing = rtx, path tracing
+
+ui-options-friends-sounds = Gesture and attachment sounds from friends only
+ui-options-friends-sounds-help = Hear your own and friends’ gesture and attachment sounds. Ordinary rezzed objects are unaffected. Saved separately for each account.

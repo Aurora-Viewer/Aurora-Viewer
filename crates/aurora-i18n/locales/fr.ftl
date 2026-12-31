@@ -19163,3 +19163,6 @@ page-keywords-joystick-gamepad = gamepad, xbox, playstation
 page-keywords-game-control-title = manette, gamepad, xbox, playstation
 page-keywords-ui-options-aurora-notifications = pop-up, alertes
 page-keywords-ui-options-tab-ray-tracing = rtx, path tracing, tracé de rayons
+
+ui-options-friends-sounds = Sons des gestes et accessoires des amis uniquement
+ui-options-friends-sounds-help = Entendre vos sons de gestes et accessoires et ceux de vos amis. Les objets posés dans le monde ne sont pas concernés. Réglage enregistré séparément pour chaque compte.

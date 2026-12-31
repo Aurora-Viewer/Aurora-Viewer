@@ -176,7 +176,16 @@ impl Backup {
                 true
             });
         }
+        let mut accounts = BTreeMap::new();
+        // Snapshot the active choice even if its asynchronous save is pending.
+        if let Some(binding) = &settings.friend_sounds_account
+            && let Some(name) = binding.path.file_name().and_then(|s| s.to_str())
+        {
+            let value = settings.friend_sounds_demo.unwrap_or(settings.audio.gesture_sounds_friends_only);
+            accounts.insert(binding.account, BTreeMap::from([(name.to_owned(), value.to_string())]));
+        }
         Backup {
+            accounts,
             format: FORMAT.into(),
             version: VERSION,
             viewer: aurora_version::version().to_string(),
@@ -206,7 +215,7 @@ impl Backup {
             let Ok(names) = std::fs::read_dir(entry.path()) else {
                 continue;
             };
-            let files: BTreeMap<String, String> = names
+            let mut files: BTreeMap<String, String> = names
                 .flatten()
                 .filter_map(|file| file.file_name().into_string().ok())
                 .filter(|name| is_account_file(name))
@@ -220,8 +229,21 @@ impl Backup {
                     Some((name, text?))
                 })
                 .collect();
+            if let Ok(entries) = std::fs::read_dir(entry.path()) {
+                for file in entries.flatten() {
+                    if let Some(name) = file.file_name().to_str()
+                        && super::friend_sounds::is_file(name)
+                        && let Ok(Some(value)) = super::friend_sounds::read(&file.path())
+                    {
+                        files.insert(name.to_owned(), value.to_string());
+                    }
+                }
+            }
             if !files.is_empty() {
-                self.accounts.insert(id, files);
+                let account = self.accounts.entry(id).or_default();
+                for (name, text) in files {
+                    account.entry(name).or_insert(text);
+                }
             }
         }
     }
@@ -336,6 +358,9 @@ impl Backup {
                     crate::atomic_file::write(&path, text.as_bytes())?;
                 }
             }
+            for (name, text) in files.iter().filter(|(name, _)| super::friend_sounds::is_file(name)) {
+                super::friend_sounds::restore(dir.join(name), text)?;
+            }
             written += 1;
         }
         Ok(written)
@@ -410,6 +435,15 @@ impl Settings {
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.remember_chat_log_account();
+        // As with other account files, restore skips the signed-in account.
+        if let Some(mut binding) = current.friend_sounds_account.clone() {
+            binding.shared = self.audio.gesture_sounds_friends_only;
+            self.friend_sounds_account = Some(binding);
+            self.audio.gesture_sounds_friends_only = current.audio.gesture_sounds_friends_only;
+        }
+        if current.friend_sounds_demo.is_some() {
+            self.demo_friend_sounds();
+        }
     }
 }
 

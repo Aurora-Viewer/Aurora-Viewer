@@ -72,6 +72,7 @@ pub mod autotune;
 pub mod backup;
 mod chat_log;
 pub mod draw_stepping;
+pub(crate) mod friend_sounds;
 mod hover_height;
 pub mod interface_account;
 pub mod registry;
@@ -2565,6 +2566,15 @@ pub struct Settings {
     pub(crate) legacy_toolbars: std::collections::HashMap<uuid::Uuid, crate::ui::toolbar::ToolbarSettings>,
     /// Volumes and toggles (Firestorm volume panel).
     pub audio: AudioSettings,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub(crate) friend_sounds_accounts: std::collections::HashMap<uuid::Uuid, bool>,
+    #[serde(skip)]
+    pub(crate) friend_sounds_account: Option<friend_sounds::Binding>,
+    #[serde(skip)]
+    pub(crate) friend_sounds_demo: Option<bool>,
+    /// Shared fallback before the first Reset everything since login started.
+    #[serde(skip)]
+    pub(crate) friend_sounds_reset: Option<bool>,
     /// Parcel media and media on a prim.
     pub media: crate::media::MediaSettings,
     /// Name tag, minimap and chat colors (Firestorm color preferences).
@@ -2971,6 +2981,8 @@ pub struct AudioSettings {
     /// Doppler shift of moving world sounds, 0 (off) to 2: the Legacy
     /// Viewer's is a fixed 1 (AUDIO_LEVEL_DOPPLER, llvieweraudio.cpp).
     pub doppler: f32,
+    /// Gesture and attachment sounds from ourselves and friends only (off).
+    pub gesture_sounds_friends_only: bool,
     /// World sounds muffled behind walls and objects (Aurora's own, on;
     /// off: heard unobstructed, as in the Legacy Viewer).
     pub sound_occlusion: bool,
@@ -3039,6 +3051,7 @@ impl Default for AudioSettings {
             gesture_sounds: true,
             media_sounds_ear: VoiceEar::Camera,
             doppler: 1.0,
+            gesture_sounds_friends_only: false,
             sound_occlusion: true,
             sound_hrtf: false,
             sound_reverb: false,
@@ -3130,6 +3143,10 @@ impl Default for Settings {
             auto_hover_offset: 0.0,
             crouch_hover_glide: crate::world::hover_height::DEFAULT_CROUCH_GLIDE,
             hover_height_accounts: None,
+            friend_sounds_accounts: Default::default(),
+            friend_sounds_account: None,
+            friend_sounds_demo: None,
+            friend_sounds_reset: None,
             hover_height_account: None,
             contacts: Default::default(),
             radar: Default::default(),
@@ -3818,6 +3835,7 @@ const EXIT_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// the process, settings.json left as it was (atomic_file.rs).
 pub fn save_before_exit() {
     finish_owed(&OWED, EXIT_RETRY_WAIT);
+    finish_owed(&friend_sounds::OWED, EXIT_RETRY_WAIT);
 }
 
 /// [`save_before_exit`] for the writes kept in `owed`, waiting `timeout` at
@@ -5011,6 +5029,10 @@ impl Settings {
             graphics_saved: old.graphics_saved,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
+            friend_sounds_accounts: old.friend_sounds_accounts,
+            friend_sounds_account: old.friend_sounds_account,
+            friend_sounds_demo: old.friend_sounds_demo,
+            friend_sounds_reset: old.friend_sounds_reset.or(Some(old.audio.gesture_sounds_friends_only)),
             hover_height_account: old.hover_height_account,
             autoresponse_imported: old.autoresponse_imported,
             chat_log_accounts: old.chat_log_accounts,
@@ -5041,6 +5063,7 @@ impl Settings {
     /// the frame thread does not wait for the disk, and a save not started
     /// yet is replaced by the newer one.
     pub fn save(&self) {
+        self.save_friend_sounds();
         self.save_autoresponse_account();
         let copy = self.to_saved();
         copy.save_interface_account();
@@ -5056,6 +5079,7 @@ impl Settings {
     /// later), so that what `then` would let go of stays (safe_graphics.rs:
     /// the settings kept aside go once the ones they gave back are saved).
     pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
+        self.save_friend_sounds();
         self.save_autoresponse_account();
         let copy = self.to_saved();
         copy.save_interface_account();
@@ -5085,6 +5109,7 @@ impl Settings {
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
+        copy.shared_friend_sounds();
         copy.end_passing_holds();
         // the demo's scripted cache folder is never written (cache_location.rs)
         if let Some(hold) = hold {
