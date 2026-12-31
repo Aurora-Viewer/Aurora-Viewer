@@ -24783,9 +24783,7 @@ impl App {
                     ui::shape::show(&ctx, &p, &mut self.world, &mut self.shape_ui, (&self.settings).into())
                 );
                 timed!("demo_shape_drag", self.demo_shape_drag());
-                if shape_preferences != (self.shape_ui.hints, self.shape_ui.feet) {
-                    self.settings.shape_show_hints = self.shape_ui.hints;
-                    self.settings.shape_height_feet = self.shape_ui.feet;
+                if shape_editor::update_preferences(&mut self.settings, shape_preferences, (self.shape_ui.hints, self.shape_ui.feet)) {
                     timed!("settings.save", self.settings.save());
                 }
                 timed!(
