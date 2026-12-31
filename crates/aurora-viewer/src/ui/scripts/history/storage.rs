@@ -490,6 +490,8 @@ fn note_clear_incomplete_locked(scope: &Scope, token: &str) -> io::Result<()> {
 pub(super) fn spawn_clear_marker(scope: Scope, token: &str) -> crossbeam_channel::Receiver<io::Result<()>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let job_tx = tx.clone();
+    let fallback_tx = tx.clone();
+    let fallback_token = token.to_owned();
     let marker_scope = scope.clone();
     let marker_token = token.to_owned();
     match std::thread::Builder::new()
@@ -499,11 +501,26 @@ pub(super) fn spawn_clear_marker(scope: Scope, token: &str) -> crossbeam_channel
         }) {
         Ok(_) => {}
         Err(_) => {
-            // The thread could not start: publish on this thread instead
-            // (one small write, only on this rare path), so a confirmed
-            // clear's intent is preserved either way; the caller learns
-            // the outcome from the receiver as usual.
-            let _ = tx.send(note_clear_incomplete(&scope, token));
+            // The marker thread could not start: publish on the already-
+            // running writer thread instead of this caller (the frame
+            // thread), so a confirmed clear's intent is preserved off-
+            // frame and the caller learns the outcome as usual. With no
+            // writer thread either, report the failure: the caller queues
+            // the clear anyway, and its worker-side note is then the last
+            // chance to publish.
+            match write_worker() {
+                Some(worker) => {
+                    let sent = worker.send(Box::new(move || {
+                        let _ = fallback_tx.send(note_clear_incomplete(&scope, &fallback_token));
+                    }));
+                    if sent.is_err() {
+                        let _ = tx.send(Err(io::Error::other("script history marker thread unavailable")));
+                    }
+                }
+                None => {
+                    let _ = tx.send(Err(io::Error::other("script history marker thread unavailable")));
+                }
+            }
         }
     }
     rx

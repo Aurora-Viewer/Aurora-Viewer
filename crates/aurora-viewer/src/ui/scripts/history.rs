@@ -357,7 +357,10 @@ impl History {
             let relevant = Some(scope) == self.scope.as_ref();
             match rx.try_recv() {
                 Ok(Ok(())) => {
-                    if relevant && target.is_none() && self.clear_failed_scope.as_ref() == Some(scope) {
+                    // Retire the failure notice for this scope even when
+                    // another scope is on show now: the scope equality
+                    // check is what scopes the retirement.
+                    if target.is_none() && self.clear_failed_scope.as_ref() == Some(scope) {
                         self.clear_failed_scope = None;
                     }
                     refresh |= relevant && (target.is_none() || *target == self.target);
