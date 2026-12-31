@@ -4134,7 +4134,7 @@ impl Scene {
             }
             if !id.is_nil() {
                 self.textures.note_usage_fixed(id, 2048.0);
-                if self.textures.is_loaded(id) || self.textures.is_local(id) {
+                if self.textures.is_ready(id) {
                     out[i] = self.env_tex[i].1;
                 }
             }

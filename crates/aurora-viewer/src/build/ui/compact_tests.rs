@@ -12,6 +12,9 @@
 //   newview/skins/default/xui/en/panel_tools_texture.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -2485,6 +2488,13 @@ fn material_previews_are_larger_above_their_options_and_open_the_correct_picker(
         }
         assert!(inspector.tool.ui.picker.open);
         assert_eq!(inspector.tool.ui.pick_target, Some(targets[1]));
+        // "Blank": the base colour's is white, the normal map's flat
+        let blank = if pbr {
+            aurora_prim::te::BLANK_TEXTURE
+        } else {
+            aurora_prim::te::BLANK_NORMAL
+        };
+        assert_eq!(inspector.tool.ui.picker.blank, blank);
         let (_, labels) = inspector.show(vec![]);
         assert!(
             labels.iter().any(|(label, _)| label == aurora_i18n::tr!("picker-bom")),

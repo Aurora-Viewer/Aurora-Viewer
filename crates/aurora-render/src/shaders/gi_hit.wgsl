@@ -42,7 +42,8 @@
 // `ray`: from the ray's origin to the hit. `snow`: how much of it lying
 // snow covers (rt_snow.wgsl `snow_on_hit`; `base` has its colour already):
 // no mirror, no metal and no glow under it, as the view draws the snow over
-// them.
+// them. What the lights below zero take dims all it sends but its glow
+// (rt_light.wgsl `hit_left`), as the view's.
 fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, snow: f32, energy: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
     let open = gi_sky_share(r);
@@ -74,8 +75,9 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
         let mirrored = sky_mirrored(lit, along, packed.y) * open * gain + around * less;
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * (1.0 - snow);
-        return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, reach, bounced)
-            + fresnel * mirrored + glow;
+        let sent = hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, reach, bounced)
+            + fresnel * mirrored;
+        return sent * hit_left(sent) + glow;
     }
     var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, reach, bounced);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
@@ -84,9 +86,12 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
         // more of it, as object.wgsl `legacy_light`)
         let sky_gain = select(vec3<f32>(less), vec3<f32>(gain), m.xyz > vec3<f32>(0.0));
         let mirrored = sky_along(lit, along) * open * sky_gain + around * less;
-        diffuse = diffuse * mix(mix(1.0, m.w, less), 1.0, snow) + m.xyz * (1.0 - snow) * mirrored;
+        let kept = mix(mix(1.0, m.w, less), 1.0, snow);
+        diffuse = diffuse * kept + m.xyz * (1.0 - snow) * mirrored;
+        // (by the share that a lamp gives it)
+        hit_taken *= kept;
     }
-    return diffuse + glow;
+    return diffuse * hit_left(diffuse) + glow;
 }
 
 // The light the faces around bounce onto the face of the volume's read `r`

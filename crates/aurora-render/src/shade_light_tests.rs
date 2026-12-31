@@ -176,10 +176,11 @@ fn surface(which: f32, lamp: vec3<f32>, light: f32, base: vec3<f32>) -> vec3<f32
     frame.lights[1].color_falloff = vec4<f32>(vec3<f32>(light), 0.5);
     let n = normal_at(0.0);
     let at = vec2<f32>(0.0);
-    if (which < 0.5) { return shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, n, vec3<f32>(0.0), 1.0, at, false); }
-    if (which < 1.5) { return shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, n, vec3<f32>(0.0), 1.0, at, true); }
+    let none = vec3<f32>(0.0);
+    if (which < 0.5) { return darkened(shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, n, none, 1.0, at, false), none); }
+    if (which < 1.5) { return darkened(shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, n, none, 1.0, at, true), none); }
     let a = LLAtmos(vec3<f32>(1.2, 1.1, 0.9), vec3<f32>(0.3, 0.35, 0.5), vec3<f32>(0.01), vec3<f32>(0.9));
-    return ll_classic_diffuse(base, n, vec3<f32>(0.0), 1.0, at, a);
+    return darkened(ll_classic_diffuse(base, n, none, 1.0, at, a), none);
 }
 // v: which surface, the light's strength, the grey, 1 for an orange lamp
 fn rule(v: vec4<f32>) -> f32 {
@@ -222,10 +223,77 @@ fn rule(v: vec4<f32>) -> f32 {
         assert_ne!(result & 64, 0, "the sky's part is dimmed as the rest: {case:?}");
         assert_eq!(result & 32 != 0, case[1] > -300.0, "black under the strongest alone: {case:?}");
     }
-    // the surfaces that add the lights themselves go through it
-    let (object, env) = (object(), include_str!("shaders/env.wgsl").replace("\r\n", "\n"));
-    assert_eq!(env.matches("= darkened(").count(), 3);
-    assert_eq!(object.matches("col = face_shown(").count(), 1);
+}
+
+/// Under water a light below zero leaves a surface as much of its light as out
+/// of it: the depth dims what comes down from the surface, not the lamps' share,
+/// which is dimmed with the rest first (`water_scene_lit`).
+#[test]
+fn a_light_below_zero_darkens_as_much_under_water_gpu() {
+    let common = common();
+    let source = surroundings(&common)
+        + &shader_function(&common, "water_scene_lit", &[])
+        + "
+var<private> depth: vec3<f32> = vec3<f32>(1.0);
+fn water_scene_light(p: vec3<f32>) -> vec3<f32> { return depth; }
+fn shown(sky: vec3<f32>, lamp: vec3<f32>, taken: f32) -> vec3<f32> {
+    lamps_taken = vec3<f32>(taken);
+    let lit = darkened(sky + lamp, vec3<f32>(0.0));
+    return water_scene_lit(lit, lamp * lamps_left, vec3<f32>(0.0));
+}
+// v: what the light takes, the lamp's strength, the channel
+fn rule(v: vec4<f32>) -> f32 {
+    let sky = vec3<f32>(0.3, 0.4, 0.5);
+    let lamp = vec3<f32>(0.6, 0.3, 0.1) * v.y;
+    let out = shown(sky, lamp, v.x) / shown(sky, lamp, 0.0);
+    depth = vec3<f32>(0.2, 0.6, 0.8);
+    let under = shown(sky, lamp, v.x) / shown(sky, lamp, 0.0);
+    let apart = abs(under - out);
+    return max(apart.r, max(apart.g, apart.b));
+}";
+    let cases: Vec<[f32; 4]> = [0.0, 0.1, 0.3, 9.0]
+        .iter()
+        .flat_map(|taken| [0.0, 0.5, 2.0].map(|lamp| [*taken, lamp, 0.0, 0.0]))
+        .collect();
+    let Some(apart) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, apart) in cases.iter().zip(apart) {
+        assert!(apart < 1e-4, "{apart} more or less left under water: {case:?}");
+    }
+}
+
+/// All that a surface shows is summed before a light below zero dims it: the
+/// sun's caustics under water, the wet ground's sheen and the snow's with it,
+/// and what a shiny legacy face mirrors under either sky.
+#[test]
+fn a_surface_is_darkened_once_all_it_shows_is_summed() {
+    let (common, object, env) = (common(), object(), include_str!("shaders/env.wgsl").replace("\r\n", "\n"));
+    let far = include_str!("shaders/far_terrain.wgsl").replace("\r\n", "\n");
+    // (the shared shading leaves it to the surface's own)
+    for name in ["shade_pbr", "ll_classic_diffuse"] {
+        let shading = shader_function(&common, name, &[]);
+        assert!(!shading.contains("darkened(") && !shading.contains("lamps_leave("), "{name}");
+    }
+    for (name, source) in [("object", &object), ("env", &env)] {
+        let calls = source.matches(" = darkened(").count();
+        assert_eq!(calls, if name == "object" { 2 } else { 6 }, "{name}.wgsl");
+        for (at, _) in source.match_indices("ll_haze(") {
+            let rest = &source[at..at + source[at..].find(';').expect("the call's end")];
+            assert!(!rest.contains("caustic"), "{name}.wgsl adds the caustics past the dimming: {rest}");
+        }
+        // the lamps' share, which the depth leaves alone, is dimmed too
+        for line in source.lines().filter(|l| l.contains("water_scene_lit(")) {
+            assert!(line.contains("lamps_left") || line.contains(" own,"), "{name}.wgsl: {line}");
+        }
+        for line in source
+            .lines()
+            .filter(|l| l.contains("own = ") && (l.contains("local") || l.contains("lamps")))
+        {
+            assert!(line.contains("lamps_left"), "{name}.wgsl: {line}");
+        }
+    }
+    assert!(far.contains("darkened(shade_pbr("));
 }
 
 /// At a hit of ray tracing, a light below zero takes its light as it is and
@@ -245,7 +313,7 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 var<private> beams: array<f32, 3>;
 fn hit_uses_pbr(record: u32, flags: u32) -> bool { return true; }
 fn record_vec(record: u32, i: u32) -> vec4<u32> { return vec4<u32>(0u); }
-fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLight { return LampLight(vec3<f32>(beams[i]), vec3<f32>(0.0)); }
+fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLight { return LampLight(beams[i] * vec3<f32>(1.0, 0.5, 0.0), vec3<f32>(0.0)); }
 // (w: which light the ray goes to, from 1)
 fn lamp_ray(i: u32, start: vec3<f32>) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 1.0, f32(i) + 1.0); }
 ",
@@ -257,7 +325,8 @@ fn lamp_ray(i: u32, start: vec3<f32>) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 
         "
 // v: the first light, 0 for no shadows, 1 for a ray drawn by chance, 2 for a
 // ray each; that chance; 0 for what the hit is lit by in all, 1 for how many
-// rays there are, 2 for how many of them go to the first light
+// rays there are, 2 for how many of them go to the first light, 3 for the
+// share of the green in what it takes
 fn rule(v: vec4<f32>) -> f32 {{
     beams = array<f32, 3>(v.x, 1.0, 0.5);
     let lit = HitLight(vec4<f32>(0.0));
@@ -267,31 +336,33 @@ fn rule(v: vec4<f32>) -> f32 {{
     let reach = 100.0;
     let lamps = Lamps(3u, v.y > 0.5, select(v.z, -1.0, v.y > 1.5));
 {plan}
-    var light = d.lamps.x - d.taken;
+    var light = d.lamps.x - d.taken.x;
     var first = 0.0;
     for (var k = 0u; k < rays; k++) {{
         light += brings[k].x;
         if (to[k].w == 1.0) {{ first += 1.0; }}
     }}
     if (v.w < 0.5) {{ return light; }}
+    if (v.w > 2.5) {{ return d.taken.y / d.taken.x; }}
     return select(first, f32(rays), v.w < 1.5);
 }}"
     );
     // (a quarter of what the others give, then more than all of it)
     for first in [-0.375, -4.0] {
         for (mode, chance, rays) in [(0.0, 0.0, 0.0), (1.0, 0.2, 1.0), (1.0, 0.9, 1.0), (2.0, 0.0, 2.0)] {
-            let cases = [0.0, 1.0, 2.0].map(|what| [first, mode, chance, what]);
+            let cases = [0.0, 1.0, 2.0, 3.0].map(|what| [first, mode, chance, what]);
             let Some(found) = evaluate(&source, &cases) else {
                 return;
             };
             assert!((found[0] - (first + 1.5)).abs() < 1e-5, "{first}, {mode}, {chance}: {found:?}");
             assert_eq!((found[1], found[2]), (rays, 0.0), "{first}, {mode}, {chance}");
+            assert_eq!(found[3], 0.5, "it takes its own colour, {first}, {mode}, {chance}");
         }
     }
 }
 
-/// `hit`, a face hit by a ray under the sky of `model`, of the colour `base`,
-/// lit by `lamps`, with `taken` by the lights below zero.
+/// `hit`, a matt face hit by a ray under the sky of `model`, of the colour
+/// `base`, lit by `lamps`, with `taken` by the lights below zero.
 fn hits() -> String {
     let light = include_str!("shaders/rt_light.wgsl").replace("\r\n", "\n");
     let shared = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
@@ -305,10 +376,11 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
     let from = if light.contains("fn srgb_to_linear(") { &light } else { &shared };
     source += &shader_function(from, "srgb_to_linear", &[]);
     source += &shader_function(&light, "ll_linear_to_srgb", &[]);
-    source += &shader_function(&light, "hit_darkened", &[]);
+    source += "var<private> hit_taken: f32 = 0.0;\n";
+    source += &shader_function(&light, "hit_left", &[]);
     source += &shader_function(&light, "hit_diffuse", &[]);
     source += "
-fn hit(model: f32, pbr: bool, base: vec3<f32>, lamps: vec3<f32>, taken: f32) -> vec3<f32> {
+fn hit(model: f32, pbr: bool, base: vec3<f32>, lamps: vec3<f32>, taken: vec3<f32>) -> vec3<f32> {
     var lit: HitLight;
     let up = vec3<f32>(0.0, 0.0, 1.0);
     lit.light = vec4<f32>(up, 1.0);
@@ -316,7 +388,8 @@ fn hit(model: f32, pbr: bool, base: vec3<f32>, lamps: vec3<f32>, taken: f32) -> 
     lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, model);
     lit.amblit = vec4<f32>(0.3, 0.35, 0.5, 1.0);
     let d = Direct(1.0, 1.0, lamps, taken);
-    return hit_diffuse(lit, base, 0.0, pbr, up, up, d, vec3<f32>(0.2), 1.0, vec3<f32>(0.1));
+    let sent = hit_diffuse(lit, base, 0.0, pbr, up, up, d, vec3<f32>(0.2), 1.0, vec3<f32>(0.1));
+    return sent * hit_left(sent);
 }
 ";
     source
@@ -330,7 +403,7 @@ fn a_hit_is_black_at_most_under_a_light_below_zero_gpu() {
         + "
 // v: the sky's model, 1 for a PBR face, what the lamps take, which channel
 fn rule(v: vec4<f32>) -> f32 {
-    let c = hit(v.x, v.y > 0.5, vec3<f32>(0.5, 0.4, 0.3), vec3<f32>(0.3, 0.1, 0.0), v.z);
+    let c = hit(v.x, v.y > 0.5, vec3<f32>(0.5, 0.4, 0.3), vec3<f32>(0.3, 0.1, 0.0), vec3<f32>(v.z));
     return select(select(c.g, c.b, v.w > 1.5), c.r, v.w < 0.5);
 }";
     let faces: Vec<(f32, f32)> = (0..3).flat_map(|sky| [(sky as f32, 0.0), (sky as f32, 1.0)]).collect();
@@ -352,35 +425,172 @@ fn rule(v: vec4<f32>) -> f32 {
 }
 
 /// A hit is dimmed as the view dims the same face (common.wgsl `darkened`), a
-/// red one under a blue lamp too: what is taken and what there is are weighed
+/// red one under a blue lamp too, by a light below zero that shines through a
+/// blue picture as by a plain one: what is taken and what there is are weighed
 /// as the face sends them back.
 #[test]
 fn a_hit_is_dimmed_as_the_view_dims_it_gpu() {
-    let mut source = hits() + "var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);\n";
+    let mut source = hits()
+        + "var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
+var<private> lamps_left: f32 = 1.0;
+var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
+";
     for name in ["lamps_leave", "darkened"] {
         source += &shader_function(&common(), name, &[]);
     }
     source += "
-// v: the sky's model, 1 for a PBR face, what the lamps take
+// v: the sky's model, 1 for a PBR face, what the lamps take, 1 through a
+// blue picture
 fn rule(v: vec4<f32>) -> f32 {
     let pbr = v.y > 0.5;
+    let taken = v.z * select(vec3<f32>(1.0), vec3<f32>(0.1, 0.3, 1.0), v.w > 0.5);
     let base = vec3<f32>(0.9, 0.1, 0.05);
     let lamps = vec3<f32>(0.0, 0.2, 4.0);
-    let whole = hit(v.x, pbr, base, lamps, 0.0);
+    let whole = hit(v.x, pbr, base, lamps, vec3<f32>(0.0));
     // (`ll_pbr_diffuse_color` and `ll_local_scale`)
     let color = base * select(1.0, 0.96, pbr && v.x > 0.5);
-    lamps_taken = color * v.z * select(1.0, 0.9, v.x == 1.0);
-    return distance(hit(v.x, pbr, base, lamps, v.z), darkened(whole, vec3<f32>(0.0))) / length(whole);
+    lamps_taken = color * taken * select(1.0, 0.9, v.x == 1.0);
+    return distance(hit(v.x, pbr, base, lamps, taken), darkened(whole, vec3<f32>(0.0))) / length(whole);
 }";
     let cases: Vec<[f32; 4]> = (0..3)
         .flat_map(|sky| [0.0, 1.0].map(|pbr| [sky as f32, pbr]))
-        .flat_map(|[sky, pbr]| [0.1, 0.4].map(|taken| [sky, pbr, taken, 0.0]))
+        .flat_map(|[sky, pbr]| [0.1, 0.4].map(|taken| [sky, pbr, taken]))
+        .flat_map(|[sky, pbr, taken]| [0.0, 1.0].map(|picture| [sky, pbr, taken, picture]))
         .collect();
     let Some(apart) = evaluate(&source, &cases) else {
         return;
     };
     for (case, apart) in cases.iter().zip(apart) {
         assert!(apart < 1e-4, "{apart}: {case:?}");
+    }
+}
+
+/// What stands around the two functions that say what a hit sends on
+/// (gi_hit.wgsl `gi_shade_hit`, rt_reflect.wgsl `hit_sent`): a face that
+/// mirrors `AROUND`, PBR or legacy (`pbr`), with `taken` by the lights below
+/// zero, and glows by `GLOW`.
+fn mirroring() -> String {
+    let shared = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    let sample = include_str!("shaders/gi_sample.wgsl").replace("\r\n", "\n");
+    let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+    let hit = include_str!("shaders/gi_hit.wgsl").replace("\r\n", "\n");
+    let mut source = hits() + &shader_struct(&shared, "Surface") + &shader_struct(&sample, "GiRead");
+    source += "
+const RECORD_FLAGS: u32 = 0u;
+const FLAG_FULLBRIGHT: u32 = 1u;
+const FLAG_LEGACY_MAT: u32 = 2u;
+const SNOW_HIT_ROUGHNESS: f32 = 0.9;
+const TRACED_ROUGH_FADE: f32 = 0.1;
+const TRACED_ROUGH_MAX: f32 = 0.15;
+const AROUND: vec3<f32> = vec3<f32>(0.6, 0.7, 0.9);
+const GLOW: vec3<f32> = vec3<f32>(0.05, 0.02, 0.01);
+var<private> pbr: bool = true;
+var<private> rough: f32 = 0.05;
+var<private> taken: f32 = 0.0;
+struct Ambient { rgb: vec3<f32>, lit: vec3<f32> };
+struct Lamps { count: u32, shadowed: bool, chance: f32 };
+struct HitParams { lit: HitLight, mode: vec4<f32>, indirect: vec4<f32> };
+var<private> params: HitParams;
+fn record_vec(record: u32, i: u32) -> vec4<u32> { return vec4<u32>(FLAG_LEGACY_MAT); }
+fn hit_uses_pbr(record: u32, flags: u32) -> bool { return pbr; }
+fn emissive_color(record: u32, uv: vec2<f32>, lod: f32, plain: bool) -> vec3<f32> { return GLOW; }
+fn base_color(record: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> { return vec4<f32>(0.1, 0.2, 0.05, 1.0); }
+fn snow_hit_albedo(lit: HitLight) -> vec3<f32> { return vec3<f32>(0.9); }
+fn pbr_packed(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> { return vec3<f32>(1.0, rough, 0.0); }
+fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> { return vec3<f32>(1.0, rough, 0.0); }
+fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> vec4<f32> { return vec4<f32>(vec3<f32>(0.2), 0.6); }
+fn sky_mirrored(lit: HitLight, r: vec3<f32>, roughness: f32) -> vec3<f32> { return AROUND; }
+fn sky_along(lit: HitLight, dir: vec3<f32>) -> vec3<f32> { return AROUND; }
+fn mirrored_at(lit: HitLight, p: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> { return AROUND; }
+fn ambient_at(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> Ambient { return Ambient(vec3<f32>(0.2), vec3<f32>(0.0)); }
+fn gi_read(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, lift: f32) -> GiRead { return GiRead(); }
+fn gi_sky_share(r: GiRead) -> f32 { return 1.0; }
+fn gi_bounced(r: GiRead) -> vec3<f32> { return vec3<f32>(0.0); }
+fn hit_reach(lit: HitLight, open: f32) -> f32 { return open; }
+fn sky_reach(lit: HitLight, open: f32) -> f32 { return open; }
+fn bounced_share(lit: HitLight) -> f32 { return 1.0; }
+fn larger_of(p: vec3<f32>, t: vec3<f32>, sent: vec3<f32>) -> vec3<f32> { return p; }
+fn direct() -> Direct { return Direct(1.0, 1.0, vec3<f32>(0.3, 0.1, 0.0), vec3<f32>(taken)); }
+fn hit_direct(lit: HitLight, s: Surface, hit: vec3<f32>, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> Direct { return direct(); }
+";
+    source += &shader_struct(&reflect, "Beside");
+    source += &shader_struct(&reflect, "Sent");
+    source += &shader_function(&reflect, "hit_color", &[]);
+    source += &shader_function(&reflect, "mirroring_left", &[]);
+    source += &shader_function(&reflect, "hit_sent", &[]);
+    source += &shader_function(&hit, "gi_shade_hit", &[]);
+    source += "
+// all a hit shows without its glow: of the indirect light, then of a
+// reflection, what it mirrors met by the next ray or not
+fn all_of(which: f32, by: f32) -> vec3<f32> {
+    taken = by;
+    var s: Surface;
+    s.normal = vec3<f32>(0.0, 0.0, 1.0);
+    let down = normalize(vec3<f32>(0.5, 0.0, -1.0));
+    if (which < 0.5) {
+        let base = base_color(0u, vec2<f32>(0.0), 0.0).rgb;
+        return gi_shade_hit(params.lit, s, down, base, 0.0, 1.0, GiRead(), 1.0, vec3<f32>(0.2), direct()) - GLOW;
+    }
+    let sent = hit_sent(s, vec3<f32>(0.0), down, 1.0, 0.0, 0.01, 0.0, Beside(vec4<f32>(0.0), 1.0, 0.0));
+    let classic = params.lit.sunlit.w > 0.5 && params.lit.sunlit.w < 1.5;
+    return sent.body - GLOW * select(1.0, 1.1, classic) + sent.mirror * AROUND;
+}
+";
+    source
+}
+
+/// What a hit mirrors is dimmed with the light it scatters, in the bounced
+/// light as in a reflection, as the view dims both: no more is taken of a face
+/// that mirrors than of a matt one, its hue stays, and it ends black.
+#[test]
+fn a_hit_that_mirrors_is_dimmed_whole_gpu() {
+    let source = mirroring()
+        + "
+// v: 0 for the indirect light and 1 for a reflection, the sky's model, the
+// face (0 legacy, 1 a PBR mirror, 2 a rough PBR one), what the lamps take
+fn rule(v: vec4<f32>) -> f32 {
+    params.lit.light = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    params.lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
+    params.lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, v.y);
+    params.lit.amblit = vec4<f32>(0.3, 0.35, 0.5, 1.0);
+    pbr = v.z > 0.5;
+    rough = select(0.05, 0.5, v.z > 1.5);
+    let whole = all_of(v.x, 0.0);
+    let left = all_of(v.x, v.w) / whole;
+    // (the hue: each channel keeps the same share)
+    if (max(left.r, max(left.g, left.b)) - min(left.r, min(left.g, left.b)) > 1e-3) { return -1.0; }
+    // the luminance that went, over what the face takes of it
+    let base = base_color(0u, vec2<f32>(0.0), 0.0).rgb;
+    let color = base * select(1.0, 0.96, pbr && v.y > 0.5) * select(1.0, 0.9, v.y > 0.5 && v.y < 1.5);
+    // (a legacy face keeps of its own light what its environment leaves)
+    let own = select(0.6, 1.0, pbr);
+    return dot(whole, LUMA) * (1.0 - left.g) / (dot(color, LUMA) * own * min(v.w, 1e3));
+}";
+    let faces: Vec<[f32; 3]> = [0.0, 1.0]
+        .iter()
+        .flat_map(|which| [0.0, 1.0, 2.0].map(|sky| [*which, sky]))
+        .flat_map(|[which, sky]| [0.0, 1.0, 2.0].map(|face| [which, sky, face]))
+        .collect();
+    let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 0.4]).collect();
+    let Some(shares) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, share) in cases.iter().zip(shares) {
+        assert!(
+            (share - 1.0).abs() < 2e-3,
+            "{share} of what the light takes went (-1: its hue changed): {case:?}"
+        );
+    }
+    let dark = source.replace("fn rule(", "fn before(")
+        + "
+fn rule(v: vec4<f32>) -> f32 {
+    before(v);
+    let c = all_of(v.x, v.w);
+    return max(abs(c.r), max(abs(c.g), abs(c.b)));
+}";
+    let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 1e4]).collect();
+    for (case, left) in cases.iter().zip(evaluate(&dark, &cases).expect("the GPU of the first")) {
+        assert!(left < 1e-5, "{left} left under the strongest light: {case:?}");
     }
 }
 
@@ -457,29 +667,37 @@ fn rule(v: vec4<f32>) -> f32 {
 fn a_glowing_mask_keeps_its_glow_under_a_light_below_zero_gpu() {
     let (common, object) = (common(), object());
     let mut source = surroundings(&common) + &shader_function(&common, "ll_final_scale", &[]);
-    for name in ["ll_light_func", "ll_spec", "legacy_light", "face_shown"] {
+    for name in ["ll_light_func", "ll_spec", "legacy_light", "face_glow", "env_covers"] {
         source += &shader_function(&object, name, &[]);
     }
     source += "
 var<private> legacy_glare: f32 = 0.0;
 fn legacy_finite(x: f32) -> f32 { return x; }
 fn legacy_finite3(c: vec3<f32>) -> vec3<f32> { return c; }
+fn face(lit: vec3<f32>, emissive: vec3<f32>, base: vec3<f32>, v: vec4<f32>) -> vec3<f32> {
+    return darkened((lit + emissive) * ll_final_scale(), face_glow(emissive, base, v.x, v.y) * ll_final_scale());
+}
 // v: the mask, the environment, what the light takes, the emissive
 fn rule(v: vec4<f32>) -> f32 {
     frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    frame.sky_horizon.w = GAIN;
     let n = normal_at(0.0);
     let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
     let base = vec3<f32>(0.8, 0.5, 0.2);
     let lit = legacy_light(base * 0.4, base, v.x, vec4<f32>(0.0), v.y, n, view, vec3<f32>(0.0), vec2<f32>(0.0), 1.0, vec3<f32>(1.0), 1.0);
     lamps_taken = vec3<f32>(0.0);
-    let without = face_shown(lit, vec3<f32>(0.0), vec3<f32>(v.w), base, v.x, v.y);
+    let without = face(lit, vec3<f32>(v.w), base, v);
     lamps_taken = base * v.z;
-    let dark = face_shown(lit, vec3<f32>(0.0), vec3<f32>(v.w), base, v.x, v.y);
+    let dark = face(lit, vec3<f32>(v.w), base, v);
     var out = 0u;
     if (all(abs(dark - without) < vec3<f32>(1e-4))) { out |= 1u; }
     if (all(dark <= without + vec3<f32>(1e-5)) && all(dark >= vec3<f32>(0.0))) { out |= 2u; }
     let glow = (base * v.x + vec3<f32>(v.w)) * ll_final_scale();
     if (all(dark >= glow - vec3<f32>(1e-4))) { out |= 4u; }
+    // what a reflection gain leaves of the mask's glow: below 1 the
+    // environment covers that much less of the face
+    let kept = (base * v.x * (1.0 - v.y * min(GAIN, 1.0)) + vec3<f32>(v.w)) * ll_final_scale();
+    if (all(dark >= kept - vec3<f32>(1e-4))) { out |= 8u; }
     return f32(out);
 }";
     let mut cases = Vec::new();
@@ -492,15 +710,21 @@ fn rule(v: vec4<f32>) -> f32 {
             }
         }
     }
-    let Some(results) = evaluate(&source, &cases) else {
-        return;
-    };
-    for (case, result) in cases.iter().zip(results) {
-        let result = result as u32;
-        assert_ne!(result & 2, 0, "neither brighter nor below black: {case:?}");
-        if case[1] == 0.0 {
-            assert_eq!(result & 1 != 0, case[0] == 1.0, "a sign that is all glow stays as it is: {case:?}");
-            assert_ne!(result & 4, 0, "what glows of it stays: {case:?}");
+    // (and the lamps' share of a face goes by the same cover)
+    assert!(object.contains("* (1.0 - env_covers(m.legacy_env));"));
+    // Light balance's reflection gain: at 1, and below it
+    for gain in [1.0_f32, 0.5, 0.0] {
+        let Some(results) = evaluate(&source.replace("GAIN", &format!("{gain:?}")), &cases) else {
+            return;
+        };
+        for (case, result) in cases.iter().zip(results) {
+            let result = result as u32;
+            assert_ne!(result & 2, 0, "neither brighter nor below black: {case:?} at {gain}");
+            assert_ne!(result & 8, 0, "what the gain leaves of the mask glows on: {case:?} at {gain}");
+            if case[1] == 0.0 {
+                assert_eq!(result & 1 != 0, case[0] == 1.0, "a sign that is all glow stays as it is: {case:?}");
+                assert_ne!(result & 4, 0, "what glows of it stays: {case:?}");
+            }
         }
     }
 }
@@ -510,13 +734,225 @@ fn rule(v: vec4<f32>) -> f32 {
 #[test]
 fn nothing_taken_leaves_a_hit_as_it_is_gpu() {
     let light = include_str!("shaders/rt_light.wgsl").replace("\r\n", "\n");
-    let source = String::from("const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);\n")
-        + &shader_function(&light, "hit_darkened", &[])
+    let source = String::from("const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);\nvar<private> hit_taken: f32 = 0.0;\n")
+        + &shader_function(&light, "hit_left", &[])
         + "
-fn rule(v: vec4<f32>) -> f32 { return hit_darkened(v.xyz, v.w).y; }";
+fn rule(v: vec4<f32>) -> f32 { hit_taken = v.w; return (v.xyz * hit_left(v.xyz)).y; }";
     let Some(green) = evaluate(&source, &[[f32::NAN, 0.5, 0.2, 0.0], [1.0, 0.5, 0.2, 0.0], [0.4, 0.4, 0.4, 0.1]]) else {
         return;
     };
     assert_eq!((green[0], green[1]), (0.5, 0.5));
     assert!((green[2] - 0.3).abs() < 1e-5, "{green:?}");
+}
+
+/// The G-buffer's formats, as the shader rounds a channel's value to each, and
+/// the steps of the metallic and of what is left there (`gbuf_steps`).
+fn channels() -> [(&'static str, [u32; 2]); 3] {
+    use wgpu::TextureFormat as F;
+    let steps = |format| crate::renderer::gbuf_steps(format, true, true);
+    [
+        ("unpack2x16unorm(pack2x16unorm(vec2<f32>(x, 0.0))).x", steps(F::Rgba16Unorm)),
+        ("unpack4x8unorm(pack4x8unorm(vec4<f32>(x, 0.0, 0.0, 0.0))).x", steps(F::Rgba8Unorm)),
+        ("unpack2x16float(pack2x16float(vec2<f32>(x, 0.0))).x", steps(F::Rgba16Float)),
+    ]
+}
+
+/// The production functions of that channel, `held` rounding a value to it.
+fn channel(rounded: &str, [metal, left]: [u32; 2]) -> String {
+    let common = common();
+    format!(
+        "struct Frame {{ light_projectors: vec4<u32> }};
+var<private> frame: Frame;
+const STEPS: vec2<u32> = vec2<u32>({metal}u, {left}u);
+fn held(x: f32) -> f32 {{ return {rounded}; }}
+"
+    ) + &shader_function(&common, "metal_and_left", &[])
+        + &shader_function(&common, "metal_left_of", &[])
+}
+
+/// The G-buffer's one channel gives back the metallic and what the lights below
+/// zero leave, at each of its formats; without such a light, the very metallic
+/// it was given. The passes that read the metallic alone find the same.
+#[test]
+fn the_metallic_and_what_is_left_share_a_channel_gpu() {
+    let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+    let guides = include_str!("shaders/dlss_guides.wgsl").replace("\r\n", "\n");
+    let levels = [0.0, 0.1, 0.33, 0.5, 0.71, 0.98, 1.0];
+    for (rounded, steps) in channels() {
+        let source = channel(rounded, steps)
+            + &shader_function(&reflect, "metal_of", &[])
+            + &shader_function(&guides, "metal_of", &[]).replace("metal_of", "metal_of_guides")
+            + "
+// v: the metallic, what is left, 0 with no light below zero, and what is read:
+// the metallic, what is left, then how far off the two passes' metallic is
+fn rule(v: vec4<f32>) -> f32 {
+    let steps = select(vec2<u32>(0u), STEPS, v.z > 0.5);
+    frame.light_projectors = vec4<u32>(0u, 0u, steps);
+    let kept = held(metal_and_left(v.x, v.y));
+    let back = metal_left_of(kept);
+    if (v.w < 0.5) { return back.x; }
+    if (v.w < 1.5) { return back.y; }
+    return max(abs(metal_of(kept, steps) - back.x), abs(metal_of_guides(kept, steps) - back.x));
+}";
+        for on in [0.0, 1.0] {
+            let pairs: Vec<[f32; 2]> = levels.iter().flat_map(|metal| levels.map(|left| [*metal, left])).collect();
+            let read = |what: f32| {
+                let cases: Vec<[f32; 4]> = pairs.iter().map(|[m, l]| [*m, *l, on, what]).collect();
+                evaluate(&source, &cases)
+            };
+            let (Some(metals), Some(lefts), Some(apart)) = (read(0.0), read(1.0), read(2.0)) else {
+                return;
+            };
+            for (i, [metal, left]) in pairs.into_iter().enumerate() {
+                let case = format!("{steps:?}, {on}, {metal} and {left}: {} and {}", metals[i], lefts[i]);
+                // (undimmed, the metallic is as fine as half the channel)
+                let coarse = on > 0.5 && left < 1.0;
+                let metal_step = if coarse { 1.0 / (steps[0] - 1) as f32 } else { 1.0 / 127.0 };
+                assert!((metals[i] - metal).abs() <= metal_step * 0.51, "{case}");
+                let expected = if on > 0.5 { left } else { 1.0 };
+                assert!((lefts[i] - expected).abs() <= 0.51 / steps[1] as f32, "{case}");
+                assert_eq!(apart[i], 0.0, "{case}");
+                // a metal and what is none are exact, dimmed or not
+                assert!(metal.fract() != 0.0 || metals[i] == metal, "{case}");
+                assert!(left < 1.0 || lefts[i] == 1.0, "{case}");
+            }
+        }
+        // what the channel is cleared to is what a matte face writes
+        let matte = "
+fn rule(v: vec4<f32>) -> f32 {
+    frame.light_projectors = vec4<u32>(0u, 0u, STEPS);
+    let back = metal_left_of(held(v.x));
+    return select(back.x, back.y, v.y > 0.5);
+}";
+        let clear = crate::renderer::gbuf_matte(steps) as f32;
+        let found = evaluate(
+            &(channel(rounded, steps) + matte),
+            &[[clear, 0.0, 0.0, 0.0], [clear, 1.0, 0.0, 0.0]],
+        );
+        assert_eq!(found, Some(vec![0.0, 1.0]), "{steps:?}");
+        assert_eq!(crate::renderer::gbuf_matte([0, 0]), 0.0);
+    }
+    use wgpu::TextureFormat as F;
+    for format in [F::Rgba16Unorm, F::Rgba8Unorm, F::Rgba16Float] {
+        for (ssr, takes) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(crate::renderer::gbuf_steps(format, ssr, takes), [0, 0], "the channel as it was");
+        }
+    }
+}
+
+/// Every pass that writes that channel lays it out so, the matte faces' and the
+/// sky's too, and what clears it: a plain 0 there is a metal wholly dimmed. And
+/// every pass that reads it finds the metallic by its layout.
+#[test]
+fn no_pass_writes_or_reads_the_channel_as_a_plain_metallic() {
+    let read = |source: &str| source.replace("\r\n", "\n");
+    let (object, env) = (object(), read(include_str!("shaders/env.wgsl")));
+    let far = read(include_str!("shaders/far_terrain.wgsl"));
+    let mut writes = 0;
+    for source in [&object, &env, &far] {
+        for line in source.lines().filter(|line| line.contains(".gbuf = ")) {
+            let laid_out = ["gbuffer(", "gbuffer_matte(", "metal_and_left("].iter().any(|by| line.contains(by));
+            assert!(laid_out, "{line}");
+            writes += 1;
+        }
+    }
+    assert!(writes >= 11, "{writes} found");
+    // (the clouds' and the fog's have an empty mask there)
+    for (name, source) in [("clouds", include_str!("clouds.rs")), ("fog", include_str!("fog.rs"))] {
+        let gbuf = &source[source.find("if let Some(format) = gbuf {").expect(name)..];
+        assert!(gbuf[..300].contains("write_mask: wgpu::ColorWrites::empty()"), "{name}");
+    }
+    let renderer = read(include_str!("renderer.rs"));
+    assert!(renderer.contains("a: gbuf_matte([main.light_projectors[2], main.light_projectors[3]]),"));
+    let ssr = read(include_str!("shaders/ssr.wgsl"));
+    let reflect = read(include_str!("shaders/rt_reflect.wgsl"));
+    let guides = read(include_str!("shaders/dlss_guides.wgsl"));
+    let passes = [
+        shader_function(&ssr, "fs_ssr", &[]),
+        shader_function(&ssr, "fs_ssr_rt", &[]),
+        shader_function(&reflect, "cs_reflect", &[]),
+        shader_function(&guides, "fs_main", &[]),
+        shader_function(&env, "rain_build_level", &[]),
+        shader_function(&env, "fs_rain_wet_g", &[]),
+        shader_function(&env, "rain_cleared", &[]),
+    ];
+    for pass in passes {
+        let name = pass.lines().next().unwrap_or_default().to_owned();
+        assert!(
+            pass.contains("metal_of(g.w,") || pass.contains("metal_left_of(g.w)") || pass.contains("rain_cleared(g)"),
+            "{name}"
+        );
+        let left = pass.replace("metal_of(g.w,", "").replace("metal_left_of(g.w)", "");
+        assert!(!left.contains("g.w"), "{name} reads it as it is");
+    }
+}
+
+/// With multisampling, a pixel on an edge holds the mean of its samples: of two
+/// surfaces no light below zero reaches, one a metal, it is none that is dimmed;
+/// and on the edge of a shade, over what is no metal, it is dimmed by half as
+/// much.
+#[test]
+fn an_edge_between_two_surfaces_is_dimmed_as_both_are_gpu() {
+    for (rounded, steps) in channels() {
+        let source = channel(rounded, steps)
+            + "
+// v: the metallic and what is left of each of the two; how far the mean of the
+// two is from the mean read
+fn rule(v: vec4<f32>) -> f32 {
+    frame.light_projectors = vec4<u32>(0u, 0u, STEPS);
+    let mean = held(mix(held(metal_and_left(v.x, v.y)), held(metal_and_left(v.z, v.w)), 0.5));
+    return distance(metal_left_of(mean), (v.xy + v.zw) * 0.5);
+}";
+        let cases = [
+            [0.0, 1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.4, 1.0],
+            [0.0, 1.0, 0.0, 0.5],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.2, 0.0, 0.8],
+        ];
+        let Some(apart) = evaluate(&source, &cases) else {
+            return;
+        };
+        for (case, apart) in cases.iter().zip(apart) {
+            assert!(apart <= 1.1 / steps[1] as f32, "{steps:?}: {apart} off, {case:?}");
+        }
+    }
+}
+
+/// A traced reflection comes in as dark as the one it takes the place of: what
+/// shows is what would, had the shading mirrored it.
+#[test]
+fn a_traced_reflection_is_dimmed_as_the_face_it_is_laid_on_gpu() {
+    let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
+    let source = shader_function(&ssr, "traced_over", &[])
+        + "
+// v: what the lights below zero leave, the face's own light, the reflection
+// its shading gave, the share of it that is traced
+fn rule(v: vec4<f32>) -> f32 {
+    let brought = vec3<f32>(0.9);
+    let lit = vec3<f32>((v.y + v.z) * v.x);
+    let laid = traced_over(lit, vec3<f32>(v.z), brought * v.w, v.w, v.x);
+    let shown = laid.rgb + lit * (1.0 - laid.a);
+    let expected = (v.y + mix(v.z, brought.x, v.w)) * v.x;
+    return abs(shown.x - expected);
+}";
+    let mut cases = Vec::new();
+    for left in [1.0, 0.6, 0.05] {
+        for own in [0.0, 0.2, 1.5] {
+            for given in [0.05, 0.4] {
+                for traced in [0.3, 1.0] {
+                    cases.push([left, own, given, traced]);
+                }
+            }
+        }
+    }
+    let Some(apart) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, apart) in cases.iter().zip(apart) {
+        assert!(apart < 1e-5, "{apart} off: {case:?}");
+    }
+    // (the screen-space ones too)
+    assert!(shader_function(&ssr, "fs_ssr", &[]).contains("hit.rgb * (k * held.y)"));
+    assert!(!ssr.contains(", g.w"), "the metallic is read with what is left");
 }
