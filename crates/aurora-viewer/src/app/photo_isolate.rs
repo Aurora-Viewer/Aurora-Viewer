@@ -22,7 +22,7 @@
 use super::App;
 use crate::snapshot::isolate;
 use crate::ui::viewfinder::{Isolate, IsolateRow};
-use aurora_render::{DrawnMode, Renderer};
+use aurora_render::{DrawnFace, DrawnMode, Renderer};
 use uuid::Uuid;
 
 /// What a point asked of the renderer is for.
@@ -74,16 +74,20 @@ impl App {
             };
             self.snapshots.isolate_picks.remove(i);
             // the face in front: a strand of hair before the head
-            let (root, avatar) = drawn
-                .blend
-                .or(drawn.opaque)
-                .and_then(|f| self.scene.record_object(f.record))
-                .and_then(|(idx, _)| isolate::root_of(&self.world, idx))
-                .map(|(idx, id)| (Some(id), self.world.objects.get(idx).is_some_and(|o| o.is_avatar())))
-                .unwrap_or_default();
+            let root = |face: Option<DrawnFace>| {
+                let (idx, _) = self.scene.record_object(face?.record)?;
+                let (idx, id) = isolate::root_of(&self.world, idx)?;
+                Some((id, self.world.objects.get(idx).is_some_and(|o| o.is_avatar())))
+            };
+            let mut under = root(drawn.blend.or(drawn.opaque));
+            if pick != Pick::Anchor {
+                under = self.world.photo_isolation.reached(under, root(drawn.opaque));
+            }
+            let (root, avatar) = under.map(|(id, avatar)| (Some(id), avatar)).unwrap_or_default();
             let pickable = self.world.photo_isolation.pickable(avatar);
+            let named = self.world.photo_isolation.names(avatar);
             match pick {
-                Pick::Hover => self.snapshots.isolate_hover = root.filter(|_| pickable),
+                Pick::Hover => self.snapshots.isolate_hover = root.filter(|_| named),
                 Pick::Toggle => {
                     if let Some(id) = root.filter(|_| pickable) {
                         let added = self.world.photo_isolation.toggle(id);

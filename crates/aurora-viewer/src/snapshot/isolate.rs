@@ -126,6 +126,11 @@ impl Isolation {
         }
     }
 
+    /// Nothing but avatars, with what they wear, is left out now.
+    pub fn scene_whole(&self) -> bool {
+        !self.applied() || self.mode.keeps_scene()
+    }
+
     /// The background is left empty now (and the photo keeps its alpha).
     pub fn empty_background(&self) -> bool {
         self.applied() && self.transparent && !self.mode.keeps_scene()
@@ -177,6 +182,22 @@ impl Isolation {
     /// `Mode::Avatars` lists avatars alone.
     pub fn pickable(&self, avatar: bool) -> bool {
         avatar || self.mode != Mode::Avatars
+    }
+
+    /// Whether the pointer names the root it is over: what a click would
+    /// pick while choosing. A camera preset looking for its anchor object
+    /// uses the same pointer, whatever the mode.
+    pub fn names(&self, avatar: bool) -> bool {
+        !self.picking || self.pickable(avatar)
+    }
+
+    /// What the pointer is on, of the root of the face in `front` and of
+    /// the one of the solid face `behind` it, each with whether it is an
+    /// avatar: the front one, but where avatars alone are picked, one behind
+    /// a pane of glass or a light beam is reached through it.
+    pub fn reached<T>(&self, front: Option<(T, bool)>, behind: Option<(T, bool)>) -> Option<(T, bool)> {
+        let through = self.picking && self.mode == Mode::Avatars && !front.as_ref().is_some_and(|(_, avatar)| *avatar);
+        if through { behind } else { front }
     }
 
     /// A click on `root` while choosing: added to the mode's list, or
@@ -633,6 +654,7 @@ mod tests {
         assert!(iso.transparent, "the default of the other modes");
         iso.set_mode(Mode::Avatars);
         assert!(!iso.empty_background(), "the sky and the ground stay");
+        assert!(iso.scene_whole(), "the portals and the far land too");
         assert!(iso.root_visible(&id(2), false), "an object of the scene");
         assert!(!iso.root_visible(&id(9), true), "nobody picked: not even us");
         assert!(!iso.root_visible(&id(1), true));
@@ -647,6 +669,35 @@ mod tests {
         iso.retain(|root| *root != id(1));
         assert!(iso.listed().is_empty(), "gone from the region");
         assert!(iso.pickable(true) && !iso.pickable(false), "avatars alone are picked");
+        assert!(iso.names(false), "a camera preset's anchor may be an object");
+        iso.set_picking(true);
+        assert!(iso.names(true) && !iso.names(false), "while choosing, what a click picks");
+    }
+
+    #[test]
+    fn an_avatar_is_picked_through_the_glass_in_front_of_it() {
+        let (glass, hair, avatar) = (Some((1, false)), Some((2, true)), Some((3, true)));
+        let mut iso = opened();
+        iso.set_mode(Mode::Avatars);
+        assert_eq!(iso.reached(glass, avatar), glass, "not choosing: a camera preset's anchor");
+        iso.set_picking(true);
+        assert_eq!(iso.reached(glass, avatar), avatar);
+        assert_eq!(iso.reached(hair, avatar), hair, "a strand of hair before someone else");
+        assert_eq!(iso.reached(None, avatar), avatar);
+        iso.set_mode(Mode::Chosen);
+        iso.set_picking(true);
+        assert_eq!(iso.reached(glass, avatar), glass, "an object can be picked itself");
+    }
+
+    #[test]
+    fn my_choice_leaves_out_more_than_avatars() {
+        let mut iso = opened();
+        assert!(iso.scene_whole());
+        for mode in [Mode::Own, Mode::Chosen] {
+            iso.set_mode(mode);
+            iso.set_picking(false);
+            assert!(!iso.scene_whole(), "{mode:?}");
+        }
     }
 
     #[test]

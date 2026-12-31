@@ -191,7 +191,7 @@ impl State {
     /// unless it keeps the scene and picks its avatars alone.
     /// The portals, their crossing guards and the posed body cuts remain.
     pub fn visible<'a>(&'a self, world: &'a World) -> impl Iterator<Item = &'a Entry> {
-        let shown = !world.photo_isolation.applied() || world.photo_isolation.mode.keeps_scene();
+        let shown = world.photo_isolation.scene_whole();
         self.entries.iter().filter(move |_| shown)
     }
 

@@ -818,15 +818,22 @@ fn isolate_section(
     key: &mut Option<[u8; 3]>,
 ) {
     let modes = [Shown::Off, Shown::Own, Shown::Chosen, Shown::Avatars];
-    let mut mode = modes.iter().position(|shown| *shown == iso.mode).unwrap_or(0);
+    let mode = modes.iter().position(|shown| *shown == iso.mode).unwrap_or(0);
     let options = [
         (aurora_i18n::tr!("photo-isolate-off"), true),
         (aurora_i18n::tr!("photo-isolate-own"), true),
         (aurora_i18n::tr!("photo-isolate-chosen"), true),
         (aurora_i18n::tr!("photo-isolate-avatars"), true),
     ];
-    if widgets::segmented(ui, p, &mut mode, &options) {
-        out.push(Isolate::Mode(modes[mode]));
+    let needed = widgets::segmented_size(ui, &options).x;
+    let per_row = super::viewfinder::a_row(needed, ui.available_width(), options.len());
+    for (row, part) in options.chunks(per_row).enumerate() {
+        // (past the row's end where the mode is in the other one)
+        let first = row * per_row;
+        let mut at = mode.checked_sub(first).unwrap_or(usize::MAX);
+        if widgets::segmented(ui, p, &mut at, part) {
+            out.push(Isolate::Mode(modes[first + at]));
+        }
     }
     if iso.mode.uses_list() {
         if rows.is_empty() {
