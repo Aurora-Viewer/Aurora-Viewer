@@ -702,6 +702,13 @@ pub struct World {
     /// Where the HUDs are laid out in the window (left, top, right, bottom
     /// pixels; `None`: the whole window). `hud_aspect` is its aspect.
     pub hud_area: Option<[f32; 4]>,
+    /// The HUDs shown are the photo's only subject: they are enlarged and
+    /// centred in `hud_area`, the photo's frame (`Scene::hud_fill`). Set at
+    /// each frame (`snapshot::isolate::huds_fill_frame`).
+    pub hud_fill: bool,
+    /// The view they fill it in, for the parts of a photo after its first:
+    /// a panel that turns or loads meanwhile does not frame them anew.
+    pub hud_fill_view: Option<aurora_render::HudView>,
     /// HUD zoom is local to the current session (LLAgentCamera).
     pub hud_zoom: f32,
     pub hud_scales: hud_scale::HudScales,
@@ -1092,8 +1099,9 @@ pub struct World {
     /// HUD pass leaves it out (`concealed`, `Scene::build_huds`).
     pub concealed_attachment: Uuid,
     /// The HUDs that stay on screen, by the id of their root, while the
-    /// others are hidden (Show HUDs off: the ones RLVa locks); None while
-    /// every HUD shows. Set at each frame, read through `hud_put_away`.
+    /// others are hidden (Show HUDs off: the ones RLVa locks; the photo's
+    /// isolation: the ones chosen); None while every HUD shows. Set at each
+    /// frame, read through `hud_put_away`.
     pub kept_huds: Option<Vec<Uuid>>,
     /// Local dressing-room visibility; independent of photo choices.
     pub avatar_studio: bool,
@@ -1470,6 +1478,8 @@ impl World {
             second_life: false,
             hud_aspect: 1.0,
             hud_area: None,
+            hud_fill: false,
+            hud_fill_view: None,
             hud_zoom: 1.0,
             hud_scales: Default::default(),
             hud_locks: Default::default(),

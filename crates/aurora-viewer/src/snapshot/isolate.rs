@@ -28,6 +28,14 @@
 //! (`object_flags::HIDDEN`); the particles, name plates and water effects
 //! read [`object_visible`]. While choosing in the scene everything
 //! is drawn, the chosen ones outlined, so that anything can be clicked.
+//!
+//! Our worn HUDs are chosen the same way in the photo mode (AV-5673; the
+//! Second Life viewer, Firestorm and Alchemy only have every HUD or none in
+//! a snapshot). They are listed apart ([`Isolation::huds`]): the interface
+//! draws them, not the scene, and the Director, which shares the isolation,
+//! films without them. Once one is chosen the chosen ones alone show
+//! ([`huds_isolated`]); with no avatar nor object beside them they fill the
+//! photo's frame, unless `fill_huds` is off.
 
 use uuid::Uuid;
 
@@ -71,6 +79,12 @@ pub struct Isolation {
     chosen: Vec<Uuid>,
     /// The avatars shown in `Mode::Avatars`, in the order they were picked.
     avatars: Vec<Uuid>,
+    /// The worn HUDs chosen (their root prims), in the order they were
+    /// chosen.
+    huds: Vec<Uuid>,
+    /// HUDs chosen alone are enlarged and centred in the photo's frame;
+    /// off, they stay where they sit on the screen.
+    pub fill_huds: bool,
     /// Our own avatar (`Mode::Own`).
     own: Uuid,
     /// The background is left empty: no sky, terrain, water or clouds,
@@ -97,6 +111,8 @@ impl Default for Isolation {
             mode: Mode::Off,
             chosen: Vec::new(),
             avatars: Vec::new(),
+            huds: Vec::new(),
+            fill_huds: true,
             own: Uuid::nil(),
             transparent: true,
             picking: false,
@@ -157,9 +173,9 @@ impl Isolation {
         }
     }
 
-    /// Whether `root` is in the mode's list.
+    /// Whether `root` is in the mode's list, or a HUD chosen beside it.
     pub fn is_listed(&self, root: &Uuid) -> bool {
-        self.listed().contains(root)
+        self.listed().contains(root) || (self.mode != Mode::Avatars && self.huds.contains(root))
     }
 
     /// The mode's list: the avatars shown in `Mode::Avatars`, else the
@@ -200,6 +216,38 @@ impl Isolation {
         if through { behind } else { front }
     }
 
+    /// The HUDs chosen.
+    pub fn huds(&self) -> &[Uuid] {
+        &self.huds
+    }
+
+    /// A click chooses HUDs too: not where avatars alone are picked.
+    pub fn picks_huds(&self) -> bool {
+        self.picking && self.mode == Mode::Chosen
+    }
+
+    /// The HUDs chosen are the only ones shown now.
+    fn isolates_huds(&self) -> bool {
+        self.applied() && self.mode == Mode::Chosen && !self.huds.is_empty()
+    }
+
+    /// HUDs are chosen, with no avatar nor object beside them.
+    pub fn huds_alone(&self) -> bool {
+        self.mode == Mode::Chosen && self.chosen.is_empty() && !self.huds.is_empty()
+    }
+
+    /// A click on the HUD whose root is `root` while choosing: as
+    /// [`Self::toggle`]. No object of the scene changes.
+    pub fn toggle_hud(&mut self, root: Uuid) -> bool {
+        if let Some(i) = self.huds.iter().position(|id| *id == root) {
+            self.huds.remove(i);
+            false
+        } else {
+            self.huds.push(root);
+            true
+        }
+    }
+
     /// A click on `root` while choosing: added to the mode's list, or
     /// removed when it was in it. True when added.
     pub fn toggle(&mut self, root: Uuid) -> bool {
@@ -216,6 +264,7 @@ impl Isolation {
     }
 
     pub fn remove(&mut self, root: &Uuid) {
+        self.huds.retain(|id| id != root);
         let list = self.listed_mut();
         if let Some(i) = list.iter().position(|id| id == root) {
             list.remove(i);
@@ -223,8 +272,10 @@ impl Isolation {
         }
     }
 
-    /// Forget the roots that left the scene (a teleport, an avatar gone).
+    /// Forget the roots that left the scene (a teleport, an avatar gone, a
+    /// HUD taken off).
     pub fn retain(&mut self, mut present: impl FnMut(&Uuid) -> bool) {
+        self.huds.retain(|id| present(id));
         let before = self.listed().len();
         self.chosen.retain(|id| present(id));
         self.avatars.retain(|id| present(id));
@@ -319,6 +370,17 @@ fn root_including_huds(world: &crate::world::World, index: usize, huds: bool) ->
         index = world.objects.parent_of(object)?;
     }
     None
+}
+
+/// The HUDs chosen are the only ones shown, on screen and in the photo. Not
+/// in the local studio, a stage of its own that leaves the choices aside.
+pub fn huds_isolated(world: &crate::world::World) -> bool {
+    !world.avatar_studio && world.photo_isolation.isolates_huds()
+}
+
+/// The HUDs chosen are the photo's only subject and fill its frame.
+pub fn huds_fill_frame(world: &crate::world::World) -> bool {
+    huds_isolated(world) && world.photo_isolation.huds_alone() && world.photo_isolation.fill_huds
 }
 
 fn seat_root(world: &crate::world::World, avatar: usize) -> Option<(usize, Uuid)> {
@@ -429,6 +491,73 @@ mod tests {
         iso.set_open(true);
         iso.set_own(id(9));
         iso
+    }
+
+    #[test]
+    fn a_hud_chosen_is_listed_apart_and_changes_no_object_of_the_scene() {
+        let mut iso = opened();
+        iso.set_mode(Mode::Chosen);
+        let version = iso.version;
+        assert!(iso.toggle_hud(id(31)));
+        assert!(iso.toggle_hud(id(32)));
+        assert_eq!((iso.huds(), iso.listed()), (&[id(31), id(32)][..], &[][..]));
+        assert!(iso.is_listed(&id(31)) && iso.isolates_huds() && iso.huds_alone());
+        assert!(!iso.toggle_hud(id(32)), "a second click takes it off");
+        assert_eq!(iso.version, version, "the scene is not flagged again for a HUD");
+        // beside an avatar it is no longer alone
+        iso.toggle(id(5));
+        assert!(iso.isolates_huds() && !iso.huds_alone());
+        // the list's cross, and a HUD taken off
+        iso.remove(&id(31));
+        assert!(!iso.isolates_huds() && iso.is_listed(&id(5)));
+        iso.toggle_hud(id(33));
+        iso.retain(|root| *root != id(33));
+        assert!(iso.huds().is_empty() && iso.is_listed(&id(5)));
+    }
+
+    /// "Avatars" picks avatars alone: the HUDs chosen in "My choice" are
+    /// neither listed nor outlined there, and the HUDs switch decides.
+    #[test]
+    fn picking_avatars_leaves_the_huds_chosen_aside() {
+        let mut iso = opened();
+        iso.set_mode(Mode::Chosen);
+        iso.set_picking(true);
+        iso.toggle_hud(id(31));
+        assert!(iso.picks_huds() && iso.is_listed(&id(31)));
+        iso.set_mode(Mode::Avatars);
+        assert!(!iso.picks_huds() && !iso.is_listed(&id(31)));
+        iso.set_picking(false);
+        assert!(!iso.isolates_huds() && !iso.huds_alone());
+        iso.set_mode(Mode::Chosen);
+        assert!(iso.isolates_huds() && iso.is_listed(&id(31)), "back to My choice");
+    }
+
+    #[test]
+    fn the_huds_chosen_show_alone_only_while_the_choice_applies() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.photo_isolation = opened();
+        world.photo_isolation.toggle_hud(id(31));
+        assert!(!huds_isolated(&world), "the entire scene");
+        world.photo_isolation.set_mode(Mode::Own);
+        assert!(!huds_isolated(&world), "My avatar keeps the HUDs switch");
+        world.photo_isolation.set_mode(Mode::Chosen);
+        assert!(huds_isolated(&world) && huds_fill_frame(&world), "the frame filled by default");
+        world.photo_isolation.fill_huds = false;
+        assert!(huds_isolated(&world) && !huds_fill_frame(&world));
+        world.photo_isolation.fill_huds = true;
+        world.photo_isolation.set_picking(true);
+        assert!(!huds_isolated(&world), "every HUD shows while choosing");
+        world.photo_isolation.set_picking(false);
+        world.avatar_studio = true;
+        assert!(!huds_isolated(&world), "the studio leaves the choices aside");
+        world.avatar_studio = false;
+        world.photo_isolation.toggle(id(5));
+        assert!(
+            huds_isolated(&world) && !huds_fill_frame(&world),
+            "beside an avatar they keep their place"
+        );
+        world.photo_isolation.set_open(false);
+        assert!(!huds_isolated(&world), "the photo mode closed");
     }
 
     #[test]

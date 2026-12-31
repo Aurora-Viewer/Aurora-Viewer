@@ -3,8 +3,9 @@
 //! whole scene with only the avatars picked), the list of the chosen with a
 //! cross each, the button that chooses in the scene, and the transparent
 //! background. While choosing, the pointer over the photo's frame names what
-//! is under it, and a click adds or removes it (`app::photo_isolate`). The
-//! rule is `snapshot::isolate`.
+//! is under it, and a click adds or removes it (`app::photo_isolate`). HUDs
+//! are chosen like the objects; alone, they fill the frame unless the switch
+//! says otherwise. The rule is `snapshot::isolate`.
 
 use super::controls::segmented;
 use super::{Frame, Out, Viewfinder, bold, dock_left, icon, keep_keys, shadow_text, side_panel, widgets};
@@ -41,9 +42,30 @@ pub enum Isolate {
     /// A cross of the list.
     Remove(uuid::Uuid),
     Transparent(bool),
+    /// HUDs chosen alone fill the photo's frame, or stay in their place.
+    FillFrame(bool),
     /// A click while choosing, and the pointer over the frame (points).
     Click(Pos2),
     Hover(Pos2),
+}
+
+/// What a row of the list is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Avatar,
+    Object,
+    Hud,
+}
+
+impl RowKind {
+    /// Its icon, the one the rest of the interface gives it.
+    fn icon(self) -> &'static str {
+        match self {
+            RowKind::Avatar => "user",
+            RowKind::Object => "cube",
+            RowKind::Hud => "device-desktop-filled",
+        }
+    }
 }
 
 /// A row of the list: what is chosen.
@@ -51,10 +73,11 @@ pub enum Isolate {
 pub struct IsolateRow {
     pub id: uuid::Uuid,
     pub name: String,
-    pub avatar: bool,
+    pub kind: RowKind,
 }
 
-/// What an empty list says (the Director's section too).
+/// What an empty list says in the Director, which has no HUDs; the photo
+/// mode's "My choice" has its own words.
 pub(in crate::ui) fn none_listed(mode: Mode) -> &'static str {
     match mode {
         Mode::Avatars => aurora_i18n::tr!("photo-isolate-avatars-none"),
@@ -87,7 +110,7 @@ impl Viewfinder {
                     (
                         Mode::Chosen,
                         aurora_i18n::tr!("photo-isolate-chosen"),
-                        aurora_i18n::tr!("photo-isolate-chosen-tip"),
+                        aurora_i18n::tr!("photo-isolate-chosen-huds-tip"),
                     ),
                     (
                         Mode::Avatars,
@@ -124,6 +147,14 @@ impl Viewfinder {
                         out.push(Out::Isolate(Isolate::Picking(!iso.picking)));
                     }
                 }
+                if iso.huds_alone() {
+                    ui.add_space(8.0);
+                    let mut on = iso.fill_huds;
+                    let fill = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-fill"));
+                    if fill.on_hover_text(aurora_i18n::tr!("photo-isolate-fill-tip")).changed() {
+                        out.push(Out::Isolate(Isolate::FillFrame(on)));
+                    }
+                }
                 if !iso.mode.keeps_scene() {
                     ui.add_space(8.0);
                     let mut on = iso.transparent;
@@ -134,7 +165,7 @@ impl Viewfinder {
                 let hint = match (iso.mode, iso.picking) {
                     (Mode::Avatars, true) => Some(aurora_i18n::tr!("photo-isolate-avatars-pick-hint")),
                     (Mode::Avatars, false) => Some(aurora_i18n::tr!("photo-isolate-avatars-hint")),
-                    (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-hint")),
+                    (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-huds-hint")),
                     (Mode::Off, _) => Some(aurora_i18n::tr!("photo-isolate-hint")),
                     _ if iso.transparent => Some(aurora_i18n::tr!("photo-isolate-png-hint")),
                     _ => None,
@@ -150,7 +181,11 @@ impl Viewfinder {
     /// What is chosen, a row each with its cross.
     fn isolate_list(&mut self, ui: &mut egui::Ui, p: &Palette, f: &Frame, out: &mut Vec<Out>) {
         if f.isolate_rows.is_empty() {
-            ui.label(egui::RichText::new(none_listed(f.isolation.mode)).size(12.0).color(p.muted));
+            let nothing = match f.isolation.mode {
+                Mode::Chosen => aurora_i18n::tr!("photo-isolate-nothing"),
+                mode => none_listed(mode),
+            };
+            ui.label(egui::RichText::new(nothing).size(12.0).color(p.muted));
             return;
         }
         crate::ui::scroll_area::ScrollArea::vertical()
@@ -161,7 +196,7 @@ impl Viewfinder {
                 for row in f.isolate_rows {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        icon(ui.painter(), if row.avatar { "user" } else { "cube" }, r, p.muted);
+                        icon(ui.painter(), row.kind.icon(), r, p.muted);
                         let cross = 26.0;
                         let room = ui.available_width() - cross - ui.spacing().item_spacing.x;
                         ui.allocate_ui_with_layout(Vec2::new(room, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {

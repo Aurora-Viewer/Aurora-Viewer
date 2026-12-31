@@ -899,10 +899,12 @@ fn blend_order_full() -> u8 {
 
 /// The method behind a `Settings::blend_order`, as the preferences show it:
 /// one choice for the exact order, whose precision (1 fast to 4 full) is
-/// set beside it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum BlendMethod {
+/// set beside it. Also the photo window's own choice
+/// (`snapshot::Settings::blend_order`), exact by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum BlendMethod {
     Standard,
+    #[default]
     Exact,
     Stochastic,
 }
@@ -924,6 +926,17 @@ impl BlendMethod {
             Self::Exact if (1..=BLEND_ORDER_FULL).contains(&precision) => precision,
             Self::Exact => BLEND_ORDER_FULL,
             Self::Stochastic => BLEND_ORDER_STOCHASTIC,
+        }
+    }
+
+    /// The method as a photo has it: the stochastic order is drawn in the
+    /// window only (aurora-render `Renderer::begin_snapshot`), a photo would
+    /// come out sorted under a view that is not. It is not offered there, and
+    /// reads as the exact one.
+    pub(crate) fn for_photo(self) -> Self {
+        match self {
+            Self::Standard => Self::Standard,
+            Self::Exact | Self::Stochastic => Self::Exact,
         }
     }
 }

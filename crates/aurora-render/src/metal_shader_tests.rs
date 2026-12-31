@@ -242,6 +242,7 @@ fn modules() -> Vec<Module> {
         plain!("looks.wgsl"),
         plain!("look_thumbs.wgsl"),
         plain!("cutout.wgsl"),
+        plain!("hud_layer.wgsl"),
         plain!("fit_clip.wgsl"),
         plain!("clouds.wgsl"),
         plain!("aurora_map.wgsl"),
