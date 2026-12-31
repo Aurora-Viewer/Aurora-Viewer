@@ -131,6 +131,18 @@ pub fn drawn_levels(settings: &crate::settings::Settings, light: &PhotoLight, op
     )
 }
 
+/// The order of the transparent surfaces and the anti-aliasing the world is
+/// drawn with (`Settings::blend_order`, `antialiasing`): the photo's while
+/// its window is `open`, else Preferences'.
+pub fn drawn_order(settings: &crate::settings::Settings, open: bool) -> (u8, u8) {
+    let own = (settings.blend_order, settings.antialiasing);
+    if open {
+        crate::snapshot::quality::photo_order(settings.snapshot.blend_order, own, crate::scene::blend_order::exact_supported())
+    } else {
+        own
+    }
+}
+
 /// The softness and the intensity of the sun's shadows the world is drawn
 /// with: the photo's while its window is `open`, else Preferences'. The
 /// photo's light is reset as the window closes, but not while the Director
@@ -162,8 +174,8 @@ pub fn projector_budget(settings: &crate::settings::Settings, light: &PhotoLight
     }
 }
 
-/// Preferences' render settings with the photo's shadow quality and
-/// ambient occlusion over them. Every `apply_settings` goes through it: a
+/// Preferences' render settings with the photo's shadow quality, ambient
+/// occlusion and order of the transparent surfaces over them. Every `apply_settings` goes through it: a
 /// change made elsewhere while the photo window is open (Preferences, a
 /// resize, a recovered GPU) keeps the photo's. The contact shadows keep
 /// their setting: the renderer draws them only with the shadows.
@@ -174,6 +186,12 @@ pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight,
     out.ssao = ssao;
     out.projector_shadow_limit = projector_budget(settings, light, open);
     out.photo_paths = photo_paths(settings, light, open);
+    let (order, antialiasing) = drawn_order(settings, open);
+    out.oit = order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC;
+    if antialiasing != settings.antialiasing {
+        // (the one change the photo makes to it: `quality::photo_order`)
+        out.aa = aurora_render::AntiAliasing::Smaa;
+    }
     out
 }
 
@@ -187,7 +205,7 @@ pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight,
 /// its path already.
 pub fn photo_paths(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> bool {
     let same_set = || {
-        let user = crate::graphics_presets::Values::read(settings);
+        let user = crate::snapshot::quality::in_photo_order(crate::graphics_presets::Values::read(settings), settings);
         let quality = crate::snapshot::quality::boosted(user);
         let same = |chosen, now, then| (photo_level(true, chosen, now, false) > 0) == (photo_level(true, chosen, then, true) > 0);
         quality.antialiasing == user.antialiasing
@@ -282,6 +300,32 @@ mod tests {
     }
 
     #[test]
+    fn the_photos_order_holds_while_the_window_is_open() {
+        use crate::graphics_presets::BlendMethod;
+        use aurora_render::AntiAliasing;
+        // Preferences on the sorted order with MSAA 4x: the photo is exact
+        let mut settings = crate::settings::Settings {
+            blend_order: 0,
+            antialiasing: 3,
+            ..Default::default()
+        };
+        let light = PhotoLight::default();
+        let drawn = |s: &crate::settings::Settings, open: bool| {
+            let r = render_settings(s, &light, open);
+            (drawn_order(s, open), r.aa, r.oit)
+        };
+        assert_eq!(drawn(&settings, true), ((4, 6), AntiAliasing::Smaa, false));
+        assert_eq!(drawn(&settings, false), ((0, 3), AntiAliasing::Msaa(4), false));
+        // the two others are drawn under MSAA
+        settings.snapshot.blend_order = BlendMethod::Stochastic;
+        assert_eq!(drawn(&settings, true), ((5, 3), AntiAliasing::Msaa(4), true));
+        settings.blend_order = 5;
+        settings.snapshot.blend_order = BlendMethod::Standard;
+        assert_eq!(drawn(&settings, true), ((0, 3), AntiAliasing::Msaa(4), false));
+        assert_eq!(drawn(&settings, false), ((5, 3), AntiAliasing::Msaa(4), true));
+    }
+
+    #[test]
     fn the_studio_spots_get_their_shadow_maps() {
         let budget = |on: bool, limit: u8, spots: u8, quality: u8, open: bool| {
             let settings = crate::settings::Settings {
@@ -352,8 +396,14 @@ mod tests {
             ("Medium has no sun shadows", level(Preset::Medium)),
             ("High, the shadows off by hand", by_hand(|s| s.shadow_quality = 0)),
             ("High, the ambient occlusion off by hand", by_hand(|s| s.ssao = 0)),
-            ("High, the sorted order: the quality's MSAA 8x", by_hand(|s| s.blend_order = 0)),
-            ("the same with mirrors", by_hand(|s| (s.blend_order, s.mirrors) = (0, 1))),
+            (
+                "High, the photo in the sorted order: the quality's MSAA 8x",
+                by_hand(|s| s.snapshot.blend_order = crate::graphics_presets::BlendMethod::Standard),
+            ),
+            (
+                "the same with mirrors",
+                by_hand(|s| (s.snapshot.blend_order, s.mirrors) = (crate::graphics_presets::BlendMethod::Standard, 1)),
+            ),
         ] {
             assert!(!render_settings(&settings, &light, true).photo_paths, "{what}");
             let mut raised = settings.clone();

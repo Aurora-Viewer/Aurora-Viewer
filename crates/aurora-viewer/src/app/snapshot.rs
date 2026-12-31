@@ -587,9 +587,10 @@ pub(super) struct Snapshots {
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
     /// The shadow quality, the ambient occlusion, the shader paths kept
-    /// (`photo_paths`) and the projectors' shadow maps last given to the
-    /// renderer (`photo_render_settings`).
-    pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
+    /// (`photo_paths`), the projectors' shadow maps and the order of the
+    /// transparent surfaces with its anti-aliasing (`drawn_order`) last given
+    /// to the renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool, u8, (u8, u8))>,
     /// The studio lights that lit the world last frame, by their
     /// `source_id` (`app::placed_lights`).
     pub(super) placed_lit: Vec<u32>,
@@ -739,6 +740,9 @@ struct QualityFit {
     /// small (`quality_start`): the first step up is planned afresh, as a
     /// turn-on is, not one step at a time (`quality_fit_from`).
     held_start: bool,
+    /// The photo's order of the transparent surfaces it was planned for: the
+    /// anti-aliasing follows it (`quality::boosted`).
+    order: crate::graphics_presets::BlendMethod,
 }
 
 /// Whether the photo quality may step up now, `wait` after its last
@@ -1956,7 +1960,7 @@ impl App {
     /// What costs most in a photo, as the crash report's effect words, with
     /// the upscaler its next step draws with.
     pub(super) fn photo_costly(&self, renderer: &Renderer) -> String {
-        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
+        let drawn = self.photo_choices_drawn();
         let dlss = self.settings.dlss && aurora_render::dlss_support() == aurora_render::DlssSupport::Ready;
         let rr_refused = dlss && aurora_render::dlss_rr_snapshot_refused();
         let upscaler = photo_upscaler(renderer.dlss_drawing(), rr_refused);
@@ -2185,7 +2189,7 @@ impl App {
     /// MSAA samples the frames are drawn with (the renderer takes the most
     /// the GPU supports up to the setting's).
     fn msaa_samples(&self, renderer: &Renderer) -> u32 {
-        match self.settings.render_settings().aa {
+        match self.photo_render_settings().aa {
             aurora_render::AntiAliasing::Msaa(n) => renderer.msaa_supported().iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
             _ => 1,
         }
@@ -2733,8 +2737,14 @@ impl App {
             self.photo_ambient_occlusion(),
             snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
             snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+            self.photo_order(),
         );
         if self.snapshots.quality_drawn != Some(drawn) {
+            let (order, antialiasing) = drawn.4;
+            if self.snapshots.quality_drawn.is_some_and(|before| before.4 != drawn.4) {
+                let window = if self.panels.snapshot { "open" } else { "closed" };
+                log::info!("transparent surfaces: order {order}, anti-aliasing {antialiasing} (photo window {window})");
+            }
             self.snapshots.quality_drawn = Some(drawn);
             renderer.apply_settings(self.photo_render_settings());
         }
@@ -4045,6 +4055,21 @@ LUT_3D_SIZE {n}
         snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).1
     }
 
+    /// The order of the transparent surfaces and the anti-aliasing the world
+    /// is drawn with (`snapshot::light::drawn_order`).
+    pub(super) fn photo_order(&self) -> (u8, u8) {
+        snapshot::light::drawn_order(&self.settings, self.panels.snapshot)
+    }
+
+    /// What the photo window's own choices change in the crash report's
+    /// effect words.
+    pub(super) fn photo_choices_drawn(&self) -> super::crash_state::Drawn {
+        super::crash_state::Drawn {
+            levels: (self.photo_shadow_quality(), self.photo_ambient_occlusion()),
+            order: self.photo_order(),
+        }
+    }
+
     /// Whether a photo in tiles draws the whole of it first, small: for the
     /// ambient occlusion (GTAO may be forced over its method) and for the
     /// local exposure, which measures the whole picture.
@@ -4123,7 +4148,7 @@ LUT_3D_SIZE {n}
                 // settings, climbing once the targets are back,
                 // `quality_start`)
                 let start = quality_start(self.snapshots.targets_small_at.map(|at| now.duration_since(at)));
-                let plan = self.photo_quality_plan(renderer, held.user(), start, false);
+                let plan = self.photo_quality_plan(renderer, held.photo(&self.settings), start, false);
                 if plan.reduced() {
                     held.retarget(&mut self.settings, plan.values);
                 }
@@ -4135,7 +4160,9 @@ LUT_3D_SIZE {n}
                     self.settings.lod_factor,
                     if plan.reduced() {
                         ", climbing as the video memory allows"
-                    } else if samples < 8 {
+                    } else if (2..8).contains(&samples) {
+                        // (1: the exact order of the transparent surfaces,
+                        // drawn without MSAA)
                         ", the most this GPU supports"
                     } else {
                         ""
@@ -4150,6 +4177,7 @@ LUT_3D_SIZE {n}
                     changed: now,
                     climbing: plan.reduced(),
                     held_start: start.is_some(),
+                    order: self.settings.snapshot.blend_order,
                 });
                 // (said once the climb stops short of the whole boost)
                 self.snapshots.fit_note = false;
@@ -4241,7 +4269,14 @@ LUT_3D_SIZE {n}
         let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
-        if self.snapshots.job.is_some() || now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE {
+        if self.snapshots.job.is_some() {
+            return;
+        }
+        // another order of the transparent surfaces takes its anti-aliasing
+        // at once: waiting for the next reading would make the targets twice
+        let order = self.settings.snapshot.blend_order;
+        let reordered = std::mem::replace(&mut fit.order, order) != order;
+        if !reordered && (now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE) {
             return;
         }
         // climbing, the next step once this one settled; then only with
@@ -4252,7 +4287,7 @@ LUT_3D_SIZE {n}
         let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.photo_ready();
         let current = fit.step;
         let from = quality_fit_from(current, fit.held_start, may_raise);
-        let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);
+        let plan = self.photo_quality_plan(renderer, held.photo(&self.settings), from, may_raise);
         let Some(fit) = &mut self.snapshots.fit else {
             return;
         };

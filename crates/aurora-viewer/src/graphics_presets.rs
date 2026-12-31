@@ -899,10 +899,12 @@ fn blend_order_full() -> u8 {
 
 /// The method behind a `Settings::blend_order`, as the preferences show it:
 /// one choice for the exact order, whose precision (1 fast to 4 full) is
-/// set beside it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum BlendMethod {
+/// set beside it. Also the photo window's own choice
+/// (`snapshot::Settings::blend_order`), exact by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum BlendMethod {
     Standard,
+    #[default]
     Exact,
     Stochastic,
 }

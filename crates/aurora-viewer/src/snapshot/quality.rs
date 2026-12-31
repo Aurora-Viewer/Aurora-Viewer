@@ -15,7 +15,7 @@
 //! 6 / 7; MSAA 8x at 3440 x 1369 and the rest of the boost wanted about
 //! 1.4 GB more, and the GPU was lost 1.4 s later). See [`plan`].
 
-use crate::graphics_presets::Values;
+use crate::graphics_presets::{BlendMethod, Values};
 use crate::scene::texture_budget::MAX_PRESSURE;
 use crate::settings::Settings;
 use std::collections::BTreeSet;
@@ -120,17 +120,25 @@ impl Held {
     }
 
     /// The user's own values (with what they changed meanwhile, once
-    /// `sync` has run).
-    pub fn user(&self) -> Values {
-        self.values
+    /// `sync` has run) as the photo draws them, in the order of the
+    /// transparent surfaces of its window: what the boost and its steps start
+    /// from ([`ladder`]).
+    pub fn photo(&self, s: &Settings) -> Values {
+        in_photo_order(self.values, s)
     }
 
     /// Write `to` (a step of [`ladder`] of the user's values) in `s`, for
     /// every setting still the boost's: one the user changed meanwhile
-    /// stays theirs.
+    /// stays theirs. The order of the transparent surfaces is never the
+    /// boost's: `to` holds the photo's, which is drawn over Preferences'
+    /// (`light::drawn_order`).
     pub fn retarget(&mut self, s: &mut Settings, to: Values) {
         self.sync(s);
         let mut next = Values::read(s);
+        let to = Values {
+            blend_order: next.blend_order,
+            ..to
+        };
         each_value!(steer, self, next, to);
         let shadows = s.shadows;
         next.write(s);
@@ -187,13 +195,43 @@ fn photo_maxima() -> Values {
 /// samples the GPU supports up to 8).
 pub const MSAA_8X: u8 = 4;
 
+/// `Settings::antialiasing` for SMAA.
+pub const SMAA: u8 = 6;
+
+/// The order of the transparent surfaces and the anti-aliasing a photo is
+/// drawn with (`Settings::blend_order`, `antialiasing`), from the window's
+/// own choice and the `user`'s two. The exact order keeps the precision
+/// chosen in Preferences, the finest without one, and takes SMAA in place of
+/// MSAA, under which it cannot be drawn (#4543). `exact`: the device can
+/// draw it (`blend_order::exact_supported`); without it the photo is sorted
+/// and keeps its MSAA.
+pub fn photo_order(method: BlendMethod, user: (u8, u8), exact: bool) -> (u8, u8) {
+    let (order, antialiasing) = user;
+    match method {
+        BlendMethod::Exact if !exact => (BlendMethod::Standard.order(order), antialiasing),
+        BlendMethod::Exact if samples(antialiasing) > 1 => (method.order(order), SMAA),
+        _ => (method.order(order), antialiasing),
+    }
+}
+
+/// The `user`'s values in the order of the photo of `s`. Their MSAA stays,
+/// even where the photo is drawn with SMAA in its place: that is done as it
+/// is drawn (`light::drawn_order`), and written in the settings, a choice of
+/// SMAA made meanwhile in Preferences would not be seen as theirs.
+pub(super) fn in_photo_order(user: Values, s: &Settings) -> Values {
+    let own = (user.blend_order, user.antialiasing);
+    let (blend_order, _) = photo_order(s.snapshot.blend_order, own, crate::scene::blend_order::exact_supported());
+    Values { blend_order, ..user }
+}
+
 /// The boosted values: each one at the photo maxima, never lower than the
 /// user's (an unlimited complexity stays unlimited), the anti-aliasing at
-/// MSAA 8x. The particles, the screen-space reflections, the sharpening, the
+/// MSAA 8x. `user`: their values in the photo's order ([`Held::photo`]). The
+/// particles, the screen-space reflections, the sharpening, the
 /// glow and Aurora's effects (bloom, contact shadows, indirect light) stay
 /// the user's own choices.
 ///
-/// The exact blend order (1 to 4) keeps the user's anti-aliasing instead:
+/// The exact blend order (1 to 4) keeps their anti-aliasing instead:
 /// the renderer only runs the exact pass without multisampled targets, so
 /// MSAA would silently fall back to the sorted order (#4543). The sorted
 /// order (0) and the stochastic transparency (5, drawn under MSAA) take
@@ -238,7 +276,12 @@ pub fn boost(s: &mut Settings) -> Held {
     let values = Values::read(s);
     let shadows = s.shadows;
     crate::settings::autotune::Hold::rest(s);
-    boosted(values).write(s);
+    Values {
+        // (the photo's is drawn over it: `light::drawn_order`)
+        blend_order: values.blend_order,
+        ..boosted(in_photo_order(values, s))
+    }
+    .write(s);
     Held {
         values,
         shadows,
@@ -512,6 +555,14 @@ pub fn plan(memory: Option<Memory>, user: Values, screen: Screen, current: Optio
 mod tests {
     use super::*;
 
+    /// The photo window's settings with the photo in the Standard order.
+    fn sorted_photo() -> crate::snapshot::Settings {
+        crate::snapshot::Settings {
+            blend_order: BlendMethod::Standard,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn the_boost_raises_without_lowering_and_restores_exactly() {
         let mut s = Settings {
@@ -520,8 +571,8 @@ mod tests {
             shadow_quality: 0,
             shadows: false,
             antialiasing: 3,
-            // the sorted order: the boost raises the anti-aliasing to MSAA 8x
-            blend_order: 0,
+            // the photo in the sorted order: MSAA 8x
+            snapshot: sorted_photo(),
             max_complexity: 80_000,
             ..Settings::default()
         };
@@ -535,6 +586,64 @@ mod tests {
         held.restore(&mut s);
         assert_eq!(Values::read(&s), Values::read(&before));
         assert_eq!(s.shadows, before.shadows);
+    }
+
+    #[test]
+    fn the_photo_has_its_own_order_exact_by_default() {
+        use BlendMethod::{Exact, Standard, Stochastic};
+        assert_eq!(crate::snapshot::Settings::default().blend_order, Exact);
+        let order = |method, user| photo_order(method, user, true);
+        // Standard or Stochastic in Preferences: the exact order at its
+        // finest; a precision chosen there stays
+        assert_eq!(order(Exact, (0, SMAA)), (4, SMAA));
+        assert_eq!(order(Exact, (5, SMAA)), (4, SMAA));
+        assert_eq!(order(Exact, (2, SMAA)), (2, SMAA));
+        // the exact order is never drawn under MSAA, every other
+        // anti-aliasing is the user's
+        for msaa in [MSAA_2X, MSAA_4X, MSAA_8X] {
+            assert_eq!(order(Exact, (4, msaa)), (4, SMAA));
+        }
+        for other in [0, 1, 5, 6, 7] {
+            assert_eq!(order(Exact, (4, other)), (4, other));
+        }
+        // the two others are, whatever Preferences say
+        assert_eq!(order(Standard, (4, MSAA_4X)), (0, MSAA_4X));
+        assert_eq!(order(Stochastic, (4, MSAA_4X)), (5, MSAA_4X));
+        // a card that cannot draw the exact order sorts: MSAA is not lost
+        assert_eq!(photo_order(Exact, (4, MSAA_4X), false), (0, MSAA_4X));
+        assert_eq!(photo_order(Stochastic, (4, MSAA_4X), false), (5, MSAA_4X));
+    }
+
+    /// The boost takes MSAA 8x or not after the photo's order, which never
+    /// reaches Preferences'.
+    #[test]
+    fn the_boost_follows_the_photos_order_and_leaves_preferences_theirs() {
+        let own = Settings {
+            antialiasing: MSAA_4X,
+            blend_order: 0,
+            ..Settings::default()
+        };
+        let mut s = own.clone();
+        let mut held = boost(&mut s);
+        let drawn = |s: &Settings| crate::snapshot::light::drawn_order(s, true);
+        assert_eq!((s.antialiasing, s.blend_order), (MSAA_4X, 0), "exact: MSAA not raised");
+        assert_eq!(drawn(&s), (4, SMAA));
+        for (method, antialiasing, shown) in [
+            (BlendMethod::Standard, MSAA_8X, (0, MSAA_8X)),
+            (BlendMethod::Exact, MSAA_4X, (4, SMAA)),
+            (BlendMethod::Stochastic, MSAA_8X, (5, MSAA_8X)),
+        ] {
+            s.snapshot.blend_order = method;
+            let p = plan(None, held.photo(&s), screen(1920, 1080), Some(0), false);
+            held.retarget(&mut s, p.values);
+            assert_eq!((s.antialiasing, s.blend_order), (antialiasing, 0), "{method:?}");
+            assert_eq!(drawn(&s), shown, "{method:?}");
+            // no memory for the boost: the last step is the user's own
+            let steps = ladder(held.photo(&s));
+            assert_eq!(steps[steps.len() - 1].antialiasing, MSAA_4X, "{method:?}");
+        }
+        held.restore(&mut s);
+        assert_eq!(Values::read(&s), Values::read(&own));
     }
 
     #[test]
@@ -729,7 +838,7 @@ mod tests {
     }
 
     /// The memory plan (`photo_quality_fit` in `app/snapshot.rs`) retargets
-    /// through `ladder(held.user())`: with the exact order, a lowered step
+    /// through `ladder(held.photo(&s))`: with the exact order, a lowered step
     /// must not re-force MSAA 8x over the user's anti-aliasing.
     #[test]
     fn a_retargeted_step_keeps_the_exact_orders_anti_aliasing() {
@@ -742,7 +851,7 @@ mod tests {
         };
         let mut held = boost(&mut s);
         assert_eq!((s.antialiasing, s.blend_order), (6, 4));
-        let steps = ladder(held.user());
+        let steps = ladder(held.photo(&s));
         // every step, whole boost and lowered alike, keeps the user's AA
         for step in &steps {
             held.retarget(&mut s, *step);
@@ -750,7 +859,7 @@ mod tests {
         }
         // and the plan over the same user never proposes MSAA 8x either
         for memory in [memory(23_370, 9_000, 0), memory(5_280, 4_431, 6), None] {
-            let p = plan(memory, held.user(), screen(2560, 1368), None, false);
+            let p = plan(memory, held.photo(&s), screen(2560, 1368), None, false);
             assert_eq!(p.values.antialiasing, 6, "plan {p:?}");
             assert_eq!(p.values.blend_order, 4);
         }
@@ -951,7 +1060,7 @@ mod tests {
         s.antialiasing = MSAA_4X;
         held.sync(&s);
         // the memory lowers the boost to its last step
-        let steps = ladder(held.user());
+        let steps = ladder(held.photo(&s));
         held.retarget(&mut s, *steps.last().expect("steps"));
         assert_eq!((s.draw_distance, s.shadow_quality, s.antialiasing), (96.0, 2, MSAA_4X));
         assert!(s.shadows);
@@ -971,32 +1080,37 @@ mod tests {
         };
         let mut held = boost(&mut s);
         assert!(s.shadows);
-        held.retarget(&mut s, held.user());
+        let own = held.photo(&s);
+        held.retarget(&mut s, own);
         assert!(!s.shadows);
     }
 
-    /// A blend order switched while the boost is on changes what the boost
-    /// must do with the anti-aliasing, even at the same step: sorted to
+    /// The photo's order switched while the boost is on changes what the
+    /// boost must do with the anti-aliasing, even at the same step: sorted to
     /// exact restores the user's anti-aliasing, exact to sorted forces
-    /// MSAA 8x. `photo_quality_fit` retargets at the same step for this.
+    /// MSAA 8x. `photo_quality_fit` retargets at the same step for this. The
+    /// order chosen in Preferences changes nothing of it.
     #[test]
     fn a_blend_order_change_at_the_same_step_reconciles_the_anti_aliasing() {
         let mut s = Settings {
             antialiasing: 6,
             blend_order: 0,
+            snapshot: sorted_photo(),
             ..Settings::default()
         };
         let mut held = boost(&mut s);
         assert_eq!(s.antialiasing, MSAA_8X, "sorted: MSAA 8x");
+        s.snapshot.blend_order = BlendMethod::Exact;
         s.blend_order = 1;
         held.sync(&s);
-        let step_plan = plan(None, held.user(), screen(1920, 1080), Some(0), false);
+        let step_plan = plan(None, held.photo(&s), screen(1920, 1080), Some(0), false);
         assert_eq!(step_plan.step, 0);
         held.retarget(&mut s, step_plan.values);
         assert_eq!((s.blend_order, s.antialiasing), (1, 6), "exact: the user's anti-aliasing back");
+        s.snapshot.blend_order = BlendMethod::Standard;
         s.blend_order = 0;
         held.sync(&s);
-        let step_plan = plan(None, held.user(), screen(1920, 1080), Some(0), false);
+        let step_plan = plan(None, held.photo(&s), screen(1920, 1080), Some(0), false);
         assert_eq!(step_plan.step, 0);
         held.retarget(&mut s, step_plan.values);
         assert_eq!((s.blend_order, s.antialiasing), (0, MSAA_8X), "sorted: MSAA 8x again");
