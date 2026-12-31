@@ -306,9 +306,10 @@ pub struct Settings {
     /// (app/safe_graphics.rs `end_photo_quality`).
     pub quality_off_after_crash: bool,
     /// The order of the transparent surfaces while the window is open, over
-    /// Preferences' own (`quality::photo_order`): the exact one by default,
-    /// on every graphics level. Beyond the reference viewers, which sort
-    /// object by object.
+    /// Preferences' own (`quality::photo_order`): Standard or Exact
+    /// (`BlendMethod::for_photo`), the exact one by default, on every
+    /// graphics level. Beyond the reference viewers, which sort object by
+    /// object.
     pub blend_order: crate::graphics_presets::BlendMethod,
     /// The viewfinder's display, AF area, peaking and beep.
     pub viewfinder: viewfinder::Prefs,

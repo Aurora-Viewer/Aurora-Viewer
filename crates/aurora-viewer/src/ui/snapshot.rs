@@ -2383,8 +2383,9 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
 }
 
 /// The photo's order of the transparent surfaces, over Preferences' own
-/// while the window is open (`snapshot::quality::photo_order`). Held while a
-/// photo is made (`busy`): its parts would not match.
+/// while the window is open (`snapshot::quality::photo_order`): the ones a
+/// photo is drawn in (`BlendMethod::for_photo`). Held while a photo is made
+/// (`busy`): its parts would not match.
 fn order_row(ui: &mut egui::Ui, p: &Palette, look: Look, order: &mut crate::graphics_presets::BlendMethod, busy: bool) {
     use aurora_i18n::tr;
     use widgets::ChoiceList as _;
@@ -2395,14 +2396,19 @@ fn order_row(ui: &mut egui::Ui, p: &Palette, look: Look, order: &mut crate::grap
     setting(ui, p, look, tr!("photo-blend-order"), Some(hint), |ui| {
         ui.add_enabled_ui(!busy, |ui| {
             let methods = super::options::blend_methods();
-            let shown = methods.iter().find(|(method, _)| method == order).map_or("", |(_, label)| *label);
+            let methods = methods.iter().filter(|(method, _)| method.for_photo() == *method);
+            let chosen = order.for_photo();
+            let shown = methods
+                .clone()
+                .find(|(method, _)| *method == chosen)
+                .map_or("", |(_, label)| *label);
             egui::ComboBox::from_id_salt("photo blend order")
                 .width(ORDER_WIDTH)
                 .selected_text(shown)
                 .truncate()
                 .show_choices(ui, |ui| {
                     for (method, label) in methods {
-                        widgets::choice_value(ui, order, method, label);
+                        widgets::choice_value(ui, order, *method, *label);
                     }
                 });
         });
@@ -3757,7 +3763,10 @@ mod tests {
                 if let Some(text) = texts.iter().find(|t| t.source == choice) {
                     frames.click(text.rect.center(), &mut draw);
                     // (the list opens on a layout nobody sees first)
-                    frames.run(Vec::new(), &mut draw);
+                    let texts = frames.run(Vec::new(), &mut draw);
+                    // a photo is never drawn in it: not offered
+                    let stochastic = tr!("ui-options-blend-order-stochastic");
+                    assert!(!texts.iter().any(|t| t.source == stochastic), "360: {pano}");
                 }
             }
             let (order, told) = if busy {

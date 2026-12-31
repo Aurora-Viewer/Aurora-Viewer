@@ -308,7 +308,7 @@ simulator's physics.
   Controls window for the camera and movement.
 - **Hair, lace and glass in their true order**: transparent surfaces are drawn
   in their Exact order in the photo mode, on every graphics level, with a
-  choice of Standard or Stochastic. A Mac cannot draw Exact and keeps Standard.
+  choice of Standard. A Mac cannot draw Exact and keeps Standard.
 
 [How to use the photo mode](PHOTO_MODE.md).
 

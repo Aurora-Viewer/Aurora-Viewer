@@ -928,6 +928,17 @@ impl BlendMethod {
             Self::Stochastic => BLEND_ORDER_STOCHASTIC,
         }
     }
+
+    /// The method as a photo has it: the stochastic order is drawn in the
+    /// window only (aurora-render `Renderer::begin_snapshot`), a photo would
+    /// come out sorted under a view that is not. It is not offered there, and
+    /// reads as the exact one.
+    pub(crate) fn for_photo(self) -> Self {
+        match self {
+            Self::Standard => Self::Standard,
+            Self::Exact | Self::Stochastic => Self::Exact,
+        }
+    }
 }
 
 fn default_projector_shadow_limit() -> u8 {

@@ -481,11 +481,12 @@ switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
 too.
 
 `AURORA_PHOTO_BLEND_ORDER`: the photo window's own "Transparent surfaces"
-(Standard, Exact or Stochastic: 1 to 4 are all Exact, whose precision is
-Preferences', or the finest when Preferences are not on Exact). It holds
-while the window is open, over Preferences' order, and it is Exact by
-default. Under Exact, MSAA gives way to SMAA for as long, "Photo quality"
-included; a card that cannot draw the exact order keeps its MSAA and sorts.
+(0 Standard; 1 to 5 are all Exact, whose precision is Preferences', or the
+finest when Preferences are not on Exact: a photo is never drawn in the
+stochastic order). It holds while the window is open, over Preferences'
+order, and it is Exact by default. Under Exact, MSAA gives way to SMAA for as
+long, "Photo quality" included; a card that cannot draw the exact order keeps
+its MSAA and sorts.
 To see it, start with another order in Preferences and MSAA on:
 `AURORA_BLEND_ORDER=0`, `AURORA_PHOTO_BLEND_ORDER=4`, `AURORA_AA=3`,
 `AURORA_DEMO_VEILS=12,0` (curtains that cross) and
@@ -6053,7 +6054,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:bokeh=<highlights>[,<sides>[,<rim>]]][:debug]` | Depth of field at this aperture and focus distance, with this largest blur and the photo mode's bokeh |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
-| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
+| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences and the photo window would: the log gives the longest frame |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW=<0..1>` | Snow of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |

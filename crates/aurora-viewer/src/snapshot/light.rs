@@ -175,18 +175,24 @@ pub fn projector_budget(settings: &crate::settings::Settings, light: &PhotoLight
 }
 
 /// Preferences' render settings with the photo's shadow quality, ambient
-/// occlusion and order of the transparent surfaces over them. Every `apply_settings` goes through it: a
-/// change made elsewhere while the photo window is open (Preferences, a
-/// resize, a recovered GPU) keeps the photo's. The contact shadows keep
-/// their setting: the renderer draws them only with the shadows.
-pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> aurora_render::RenderSettings {
+/// occlusion and order of the transparent surfaces over them, the order while
+/// `order_open` (`Snapshots::order_open`). Every `apply_settings` goes
+/// through it: a change made elsewhere while the photo window is open
+/// (Preferences, a resize, a recovered GPU) keeps the photo's. The contact
+/// shadows keep their setting: the renderer draws them only with the shadows.
+pub fn render_settings(
+    settings: &crate::settings::Settings,
+    light: &PhotoLight,
+    open: bool,
+    order_open: bool,
+) -> aurora_render::RenderSettings {
     let (shadow_quality, ssao) = drawn_levels(settings, light, open);
     let mut out = settings.render_settings();
     out.shadow_resolution = crate::settings::Settings::shadow_params_of(shadow_quality).0;
     out.ssao = ssao;
     out.projector_shadow_limit = projector_budget(settings, light, open);
     out.photo_paths = photo_paths(settings, light, open);
-    let (order, antialiasing) = drawn_order(settings, open);
+    let (order, antialiasing) = drawn_order(settings, order_open);
     out.oit = order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC;
     if antialiasing != settings.antialiasing {
         // (the one change the photo makes to it: `quality::photo_order`)
@@ -292,10 +298,10 @@ mod tests {
             ambient_occlusion: Some(0),
             ..Default::default()
         };
-        let open = render_settings(&settings, &light, true);
+        let open = render_settings(&settings, &light, true, true);
         assert_eq!((open.shadow_resolution, open.ssao), (0, 0));
         assert_eq!(open.contact_shadows, settings.contact_shadows, "kept: drawn only with the shadows");
-        let closed = render_settings(&settings, &light, false);
+        let closed = render_settings(&settings, &light, false, false);
         assert_eq!(closed, settings.render_settings());
     }
 
@@ -311,15 +317,15 @@ mod tests {
         };
         let light = PhotoLight::default();
         let drawn = |s: &crate::settings::Settings, open: bool| {
-            let r = render_settings(s, &light, open);
+            let r = render_settings(s, &light, open, open);
             (drawn_order(s, open), r.aa, r.oit)
         };
         assert_eq!(drawn(&settings, true), ((4, 6), AntiAliasing::Smaa, false));
         assert_eq!(drawn(&settings, false), ((0, 3), AntiAliasing::Msaa(4), false));
-        // the two others are drawn under MSAA
-        settings.snapshot.blend_order = BlendMethod::Stochastic;
-        assert_eq!(drawn(&settings, true), ((5, 3), AntiAliasing::Msaa(4), true));
+        // the stochastic order of Preferences is not a photo's
         settings.blend_order = 5;
+        assert_eq!(drawn(&settings, true), ((4, 6), AntiAliasing::Smaa, false));
+        // the sorted one is drawn under MSAA
         settings.snapshot.blend_order = BlendMethod::Standard;
         assert_eq!(drawn(&settings, true), ((0, 3), AntiAliasing::Msaa(4), false));
         assert_eq!(drawn(&settings, false), ((5, 3), AntiAliasing::Msaa(4), true));
@@ -338,7 +344,7 @@ mod tests {
                 placed_spots: spots,
                 ..Default::default()
             };
-            let given = render_settings(&settings, &light, open).projector_shadow_limit;
+            let given = render_settings(&settings, &light, open, open).projector_shadow_limit;
             assert_eq!(given, projector_budget(&settings, &light, open));
             given
         };
@@ -366,18 +372,21 @@ mod tests {
         let high = level(crate::graphics_presets::Preset::High);
         assert_eq!(high.mirrors, 0);
         let light = PhotoLight::default();
-        assert!(render_settings(&high, &light, true).photo_paths, "the switch off: ahead of it");
-        assert!(!render_settings(&high, &light, false).photo_paths);
+        assert!(
+            render_settings(&high, &light, true, true).photo_paths,
+            "the switch off: ahead of it"
+        );
+        assert!(!render_settings(&high, &light, false, false).photo_paths);
         let mut raised = high.clone();
         raised.photo_held = Some(crate::snapshot::quality::boost(&mut raised));
-        assert!(render_settings(&raised, &light, true).photo_paths, "the switch on");
+        assert!(render_settings(&raised, &light, true, true).photo_paths, "the switch on");
         // the photo's own shadows off stay off under the quality: its set
         let unlit = PhotoLight {
             shadow_quality: Some(0),
             ..light
         };
-        assert!(render_settings(&high, &unlit, true).photo_paths);
-        assert!(render_settings(&raised, &unlit, true).photo_paths);
+        assert!(render_settings(&high, &unlit, true, true).photo_paths);
+        assert!(render_settings(&raised, &unlit, true, true).photo_paths);
     }
 
     /// Where the quality raises the samples, the sun shadows or the ambient
@@ -405,17 +414,17 @@ mod tests {
                 by_hand(|s| (s.snapshot.blend_order, s.mirrors) = (crate::graphics_presets::BlendMethod::Standard, 1)),
             ),
         ] {
-            assert!(!render_settings(&settings, &light, true).photo_paths, "{what}");
+            assert!(!render_settings(&settings, &light, true, true).photo_paths, "{what}");
             let mut raised = settings.clone();
             raised.photo_held = Some(crate::snapshot::quality::boost(&mut raised));
-            assert!(render_settings(&raised, &light, true).photo_paths, "{what}, the switch on");
+            assert!(render_settings(&raised, &light, true, true).photo_paths, "{what}, the switch on");
         }
         // on a card short of video memory the quality starts without shadows
         let mut tight = level(Preset::Medium);
         tight.photo_held = Some(crate::snapshot::quality::boost(&mut tight));
         tight.shadow_quality = 0;
         assert!(
-            render_settings(&tight, &light, true).photo_paths,
+            render_settings(&tight, &light, true, true).photo_paths,
             "the switch on, no room for shadows"
         );
         // the photo's own shadows on Medium: now the quality's set
@@ -423,6 +432,6 @@ mod tests {
             shadow_quality: Some(3),
             ..light
         };
-        assert!(render_settings(&level(Preset::Medium), &lit, true).photo_paths);
+        assert!(render_settings(&level(Preset::Medium), &lit, true, true).photo_paths);
     }
 }

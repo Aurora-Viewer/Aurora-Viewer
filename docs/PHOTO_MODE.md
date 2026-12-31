@@ -36,20 +36,20 @@ offers a caption and an optional location.
 ## Photo quality
 
 **Photo quality** temporarily raises graphics settings and draws the photo
-at twice its size. The window also offers depth of field (aperture, largest
-blur, quality, focus), exposure, time of day, cloud pause and worn-light
-controls. Closing it restores your ordinary
-graphics and lighting settings.
+at twice its size (up to a photo in 4K). The window also offers depth of
+field (aperture, largest blur, quality, focus), exposure, time of day, cloud
+pause and worn-light controls. Closing it restores your ordinary graphics and
+lighting settings.
 
 **Transparent surfaces** (hair, lashes, lace, glass) are drawn in their
 **Exact** order while the photo mode is open, whatever Preferences › Graphics
-say: each surface is in its true place, even where several cross. **Standard**
-sorts them object by object, which is lighter on the graphics card;
-**Stochastic** comes close to Exact. Exact cannot be drawn with MSAA: SMAA
-replaces it for as long. With Standard or Stochastic, Photo quality uses
-8× MSAA. If the video memory has no room for Exact, the photo is taken in
-Standard and the viewer says so. A Mac cannot draw Exact: photos there are
-sorted as in Standard and keep their MSAA.
+say: overlapping surfaces are in their true order, even where several cross.
+**Standard** sorts them object by object, which is lighter on the graphics
+card. The Stochastic order of Preferences is for the view only, so it is not
+offered here. Exact cannot be drawn with MSAA: SMAA replaces it for as long.
+With Standard, Photo quality uses MSAA, up to 8×. If the video memory has no
+room for Exact, the photo is taken in Standard and the viewer says so. A Mac
+cannot draw Exact: photos there are sorted as in Standard and keep their MSAA.
 
 ## Filters and effects
 
