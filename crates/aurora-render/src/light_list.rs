@@ -1153,7 +1153,10 @@ fn rule(v: vec4<f32>) -> f32 {
     let words = u32(v.y);
     let spots = v.z == 1.0;
     frame.light_mode.x = 2u;
-    for (var k = 0u; k < words; k++) {
+    // (a fixed number of turns: to write into these arrays, Direct3D's FXC, on
+    // the merge queue's Windows machine, has to unroll the loop)
+    for (var k = 0u; k < 8u; k++) {
+        if (k >= words) { break; }
         light_list.words[k].projectors = mixed(k, 11u) & mixed(k, 12u);
         if (k < 2u) { frame.light_projectors[k] = light_list.words[k].projectors; }
         for (var c = 0u; c < 4u; c++) {
