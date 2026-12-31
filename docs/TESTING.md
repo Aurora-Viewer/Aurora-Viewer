@@ -16090,9 +16090,11 @@ separate searches enabled and disabled; that preference controls only the text.
   Trash); the explorer and the breadcrumb stop at the folder; a search stays
   inside it.
 - `aurora-single-folder-window`: "Open in a new window" on the same folder,
-  beside the narrow main window: the whole inventory at the explorer's width
-  (800 px), on that folder and named after it; the column and the
-  breadcrumb go above it, and its folders' menu has "Open".
+  beside the narrow main window: the explorer on that folder, named after
+  it, without the column; the breadcrumb goes above it, and its folders'
+  menu has "Open". The demo places it at 800 px; opened by hand, it opens
+  narrow (540 px) from a narrow window, and at the explorer's width from any
+  other.
 - `aurora-additional`: the narrow main window, its "Additional inventory
   window" button (a second briefcase, right of CMT) lit, and the additional
   window on its left: the whole inventory with its tabs but no Received
