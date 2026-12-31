@@ -14,7 +14,7 @@
 // Must match gpu_cull.rs.
 const BIN_SHADOW: u32 = 4u;
 const BIN_SHADOW_ALPHA: u32 = 10u;
-const COUNT_SHADOW_LEFT: u32 = 53u;
+const COUNT_SHADOW_LEFT: u32 = 57u;
 const OBJ_POSED: u32 = 32u;
 const OBJ_BOUNDED: u32 = 1024u;
 const FACE_OLD_LEVEL: u32 = 32u;
@@ -267,6 +267,10 @@ fn seen_by_light(k: u32, s: vec4<f32>) -> bool {
     return false;
 }
 
+fn abs_radius(s: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(s.xyz, abs(s.w));
+}
+
 @compute @workgroup_size(64)
 fn cs_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
     let k = group.y % 3u;
@@ -280,7 +284,8 @@ fn cs_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) 
     let face = faces[rec];
     var seen = true;
     if (face.object < params.sizes.z) {
-        let s = spheres[face.object];
+        // (its radius's sign says something else: cull.wgsl WEATHER_SIGN)
+        let s = abs_radius(spheres[face.object]);
         seen = !bounded(face, s) || seen_by_light(k, s);
     }
     if (alpha) {

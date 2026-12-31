@@ -283,7 +283,8 @@ mod tests {
         let prefs = Prefs::default();
         let ctx = egui::Context::default();
         let mut lines = Vec::new();
-        for depth in [1.1, 1.7, 8.8, 28.8, 888.8, 888_888.0, 8_888_888_888.0] {
+        // (the last one too long for its place in every language)
+        for depth in [1.1, 1.7, 8.8, 28.8, 888.8, 888_888.0, 8.888_888e18] {
             let view = View {
                 mode: Mode::Boating,
                 prefs: &prefs,

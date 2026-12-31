@@ -21,8 +21,13 @@ instead of asking for a whole log.
 3. Press the tool you were asked for. Its text appears in **Send a
    diagnostic** on the right.
 4. Keep **Hide residents’ names** on (it is on by default): the names and
-   ids of the residents in the text become "Avatar 1", "Avatar 2"…, yours
-   "Me".
+   ids of the residents the viewer knows become "Avatar 1", "Avatar 2"…,
+   yours "Me". That is every avatar of the regions loaded, and also a
+   friend, an IM or group chat partner, a blocked resident or someone met
+   earlier, even when they are not in the scene: a copy is meant for a
+   public issue. A name shorter than three characters stays, and so can a
+   resident only seen in a group's member list: read the copy before
+   pasting it.
    Asset ids (textures, materials, meshes, animations) are written in full
    only for the assets your inventory holds with copy, modify and transfer
    permissions, the built-in ones and your local textures. Any other reads
@@ -61,7 +66,7 @@ English.
 | Disconnects or rubber-banding | Open N1, reproduce, press N2 then J3 | N1, N2, J3 | The region summary, the warnings | losses, last packet, simulator version |
 | The inventory stops loading (the count stops rising, "loading folders…" stays) | Wait a minute, press N4, then J3 | N4, J3 | The loader's state, the warnings | `reading` and `not read yet` folders, reads in flight and the oldest's age, last answer, retries |
 | Media or sound does not play | Turn M1 on, retry, press J3 | M1, J3 | The media lines and warnings | plugin and media state |
-| Voice does not connect or drops ("voice connection timed out", "voice connection lost") | Wait until voice gives up (about 30 s), press J3 | J3 | The warnings | the `voice: not connected` / `connection failed` / `connection lost` line: the ICE state and whether DTLS connected, the kinds of local addresses offered, the address pair ICE selected (none when no check got through), and its verdict |
+| Voice does not connect or drops ("voice connection timed out", "voice connection lost") | Wait until voice gives up (about 35 s), press J3 | J3 | The warnings | the `voice: not connected` / `connection failed` / `connection lost` line: the ICE state and whether DTLS connected, the kinds of local addresses offered, the address pair ICE selected (none when no check got through), and its verdict; `our addresses were not taken`: the region refused them, with its HTTP status; then `no connection with …, next try with …`: whether our addresses went after the answer or in the offer |
 | Any report, first message | Press J4 once | J4 | Version, hardware, settings | build, GPU vendor and driver, settings |
 | A worn animesh, or a rigged attachment that should move, is bent, stretched, misplaced or stays still | Stand within 3 m of the wearer, or choose My avatar when you wear it (or select the item), press J9, then Copy | J9, J2 | The worn animesh's skin joints, overrides, control skeleton and animations | joints `unknown to the skeleton`, an override that wins over the expected mesh, `rest` vs `now` on keyed joints, position keys far from the rest, animations `signalled, not playing` |
 | The viewer crashed | In the crash window, press Copy trace | — | The crash trace | top frames, panic message |

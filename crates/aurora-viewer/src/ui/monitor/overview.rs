@@ -217,7 +217,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "device-desktop-analytics",
         label: tr!("monitor-tile-gpu"),
-        right_tag: s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+        right_tag: s.fg_shown_fps.map(|_| super::fps_color(p, s)),
         right: super::fps_text(s),
         value: gpu.map_or("–".into(), |v| aurora_i18n::number(f64::from(v), 1)),
         unit: tr!("monitor-unit-ms-frame").to_owned(),
@@ -487,7 +487,7 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
             p,
             tr!("monitor-frame-time"),
             &super::fps_text(s),
-            s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+            s.fg_shown_fps.map(|_| super::fps_color(p, s)),
             &format!("{limit}{thread} ·"),
         );
         let names = crate::ui::perf::cpu_part_names();

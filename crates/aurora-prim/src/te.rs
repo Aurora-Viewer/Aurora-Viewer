@@ -30,6 +30,10 @@ pub const TRANSPARENT_TEXTURE: Uuid = Uuid::from_u128(0x8dcd4a48_2d37_4909_9f78_
 pub const WATER_EXCLUSION_TEXTURE: Uuid = Uuid::from_u128(0xe97cf410_8e61_7005_ec06_629eba4cd1fb);
 /// Blank (white) texture.
 pub const BLANK_TEXTURE: Uuid = Uuid::from_u128(0x5748decc_f629_461c_9a36_a35a221fe21f);
+/// Flat normal map (Firestorm's `BLANK_OBJECT_NORMAL`,
+/// indra/llcommon/indra_constants.cpp): the "Blank" of the normal maps. White
+/// read as a normal map leans the surface to a side.
+pub const BLANK_NORMAL: Uuid = Uuid::from_u128(0x5b53359e_59dd_d8a2_04c3_9e65134da47a);
 /// Flat grey the Legacy Viewer paints locally (`IMG_DEFAULT`,
 /// `indra_constants.cpp`). `@setcam_textures` with an empty value uses this
 /// id (`rlvhelper.cpp`), not the plywood `DEFAULT_TEXTURE`.

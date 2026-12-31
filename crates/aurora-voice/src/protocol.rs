@@ -116,6 +116,26 @@ pub fn mangle_offer_sdp(sdp: &str) -> String {
     out
 }
 
+/// The offer without the candidates it may hold: they are sent on their own,
+/// which `a=ice-options:trickle` says after each password, as in libwebrtc's
+/// offers (RFC 8840).
+pub(crate) fn trickle_offer(sdp: &str) -> String {
+    let mut out = String::with_capacity(sdp.len() + 60);
+    for line in sdp.lines().map(str::trim_end) {
+        if ["a=candidate:", "a=end-of-candidates", "a=ice-options:"]
+            .iter()
+            .any(|p| line.starts_with(p))
+        {
+            continue;
+        }
+        let _ = write!(out, "{line}\r\n");
+        if line.starts_with("a=ice-pwd:") {
+            out.push_str("a=ice-options:trickle\r\n");
+        }
+    }
+    out
+}
+
 /// Matches `a=rtpmap:<pt> opus/<rate>/2` (case-insensitive codec name) and
 /// returns the payload type.
 fn parse_opus_rtpmap(line: &str) -> Option<String> {
@@ -493,6 +513,14 @@ a=sctp-port:5000\r\n";
         // Only opus/…/2 is touched.
         let other = "a=rtpmap:0 PCMU/8000\r\na=fmtp:0 x=1\r\n";
         assert_eq!(mangle_offer_sdp(other), other);
+    }
+
+    #[test]
+    fn a_trickle_offer_has_no_candidate_and_says_so() {
+        let sdp = "m=audio 9 X 111\r\na=ice-pwd:p\r\na=candidate:1 1 udp 5 192.0.2.1 9 typ host\r\na=end-of-candidates\r\na=mid:0\r\n";
+        let out = trickle_offer(sdp);
+        assert_eq!(out, "m=audio 9 X 111\r\na=ice-pwd:p\r\na=ice-options:trickle\r\na=mid:0\r\n");
+        assert_eq!(trickle_offer(&out), out);
     }
 
     #[test]

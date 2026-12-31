@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsmaniprotatejoint.cpp
+//     Copyright (c) 2025 Beq Janus @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 fn geometry(tool: Tool, basis: Quat, ppp: f32, edge_on: bool) -> Geometry {
@@ -36,6 +47,24 @@ fn rolled_geometry(basis: Quat, roll: f32, aside: Vec3) -> Geometry {
         ppp: 1.5,
     };
     Geometry::new(&proj, pivot, basis, Tool::Rotate).expect("rolled perspective geometry")
+}
+
+/// Handles in front of what they are for look nearer than it, at any size of
+/// the interface, and never smaller than the others.
+#[test]
+fn handles_before_their_subject_are_larger() {
+    for ppp in [1.0, 2.0] {
+        let g = geometry(Tool::Move, Quat::IDENTITY, ppp, false);
+        let at = |depths: f32| g.cam.eye + (g.pivot - g.cam.eye) * depths;
+        let grown = |depths: f32| g.larger_before(at(depths), 2.0).length / g.length;
+        for (depths, times) in [(1.0, 1.0), (1.5, 1.5), (2.0, 2.0), (10.0, 2.0), (0.5, 1.0), (-1.0, 1.0)] {
+            assert!((grown(depths) - times).abs() < 1e-3, "{depths}: {}", grown(depths));
+        }
+        // what is drawn is what is held
+        let g = g.larger_before(at(10.0), 2.0);
+        let tip = g.cam.project(g.pivot + g.axis(0) * g.length).expect("in view");
+        assert!(g.pick(tip) == Some(Part::Axis(0)));
+    }
 }
 
 #[test]

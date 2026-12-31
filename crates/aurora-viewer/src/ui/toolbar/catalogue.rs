@@ -6,6 +6,10 @@
 //   newview/app_settings/commands.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Chanayane (the two avatar alignment commands)
+//     with changes by Ansariel Hiller, Whirly Fizzle, Cinder Roxley, Drake
+//     Arconis (region tracker, with Cinder Roxley), Zi Ree, Angeldark Raymaker,
+//     Beq Janus and Liny Odell (the other commands Firestorm adds)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -63,6 +67,9 @@ pub const COMMANDS: &[Command] = commands![
     "bar_conversations", "messages-filled", "toolbar-block-conversations", true;
     "bar_chat", "message-filled", "toolbar-block-chat", true;
     "report_bug", "bug-filled", "bug-title", true;
+    // Command Search on a button, where no keyboard brings it up (a touch
+    // screen): `BarAction::CommandSearch`, ui/command_search.rs
+    "command_search", "bolt-filled", "command-search-title", true;
     "import_texture", "photo-filled", "toolbar-import-textures", true;
     "import_sound", "file-music-filled", "toolbar-import-sounds", true;
     "import_animation", "run", "toolbar-import-animations", true;
@@ -157,6 +164,8 @@ pub const COMMANDS: &[Command] = commands![
     "director", "movie", "toolbar-command-director", true;
     // Aurora's own: our avatar seen by a camera of its own
     "second_camera", "device-cctv-filled", "second-camera-title", true;
+    // Aurora's own: the studio lights, outside the photo mode too
+    "studio_lights", "bulb-filled", "photo-placed-title", true;
     // Aurora's own: the viewer steps back for a game (app/gaming_mode.rs)
     "gaming_mode", "device-gamepad-2-filled", "toolbar-command-gaming-mode", true;
     // Firestorm's, not in Aurora yet

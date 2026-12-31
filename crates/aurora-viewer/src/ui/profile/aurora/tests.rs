@@ -156,7 +156,7 @@ fn a_friends_profile_reads_in_the_order_of_the_mockup() {
             tr("ui-profile-aurora-tab-first-life"),
             tr("ui-profile-aurora-tab-web"),
             tr("common-notes"),
-            &tr("ui-profile-aurora-about").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-about")),
             "Musicienne du dimanche",
         ],
     );
@@ -165,14 +165,14 @@ fn a_friends_profile_reads_in_the_order_of_the_mockup() {
         &texts,
         &[
             tr("common-notes"),
-            &tr("ui-profile-aurora-infos").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-infos")),
             tr("ui-profile-aurora-account"),
             tr("ui-profile-aurora-partner"),
             tr("ui-profile-aurora-permissions"),
             tr("ui-profile-aurora-key"),
-            &aurora_i18n::tr!("ui-profile-aurora-groups", count = 1).to_uppercase(),
+            &aurora_i18n::upper(&aurora_i18n::tr!("ui-profile-aurora-groups", count = 1)),
             "Aurora Builders",
-            &tr("ui-profile-aurora-private-notes").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-private-notes")),
             "Rencontrée à la plage",
         ],
     );
@@ -615,6 +615,57 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
             matches!(&click(&mut f, save)[..], [ProfileAction::Net(NetCommand::PickUpdate(p))] if p.parcel == parcel && p.desc == "My newer description")
         );
         assert!(f.profiles.windows.is_empty());
+    }
+}
+
+/// The server's list comes back without the pick being edited, and the next
+/// one's details are not here yet: the draft, the delete question and the
+/// image picker of the first pick go with it, in both styles, instead of
+/// staying up over the second. The same with another tab shown.
+#[test]
+fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
+    use aurora_net::profile::PickInfo;
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let one = vec![(second, "Workshop".to_owned())];
+    for classic in [false, true] {
+        for (left, tab) in [(one.clone(), TAB_PICKS), (Vec::new(), TAB_PICKS), (one.clone(), TAB_NOTES)] {
+            let mut f = PhotoFixture::new(classic, false);
+            f.world.agent_id = f.id;
+            let pick = PickInfo {
+                id: first,
+                creator: f.id,
+                parcel: Uuid::from_u128(3),
+                name: "Beach".into(),
+                ..Default::default()
+            };
+            f.world
+                .profiles
+                .merge_picks(f.id, vec![(first, "Beach".into()), (second, "Workshop".into())]);
+            f.world.profiles.picks.insert(first, pick.clone());
+            f.world.profiles.parcels.insert(pick.parcel, Default::default());
+            let w = &mut f.profiles.windows[0];
+            w.tab = TAB_PICKS;
+            w.editing = true;
+            w.pick_sel = Some(first);
+            w.follow_pick(&pick);
+            w.pick_edit.as_mut().unwrap().0.name = "Sunny beach".into();
+            w.confirm_delete = Some(first);
+            f.profiles.open_picker(super::super::PictureSlot::Pick(f.id), pick.snapshot);
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert!(w.confirm_delete == Some(first) && w.pick_edit.as_ref().is_some_and(|(e, _)| e.name == "Sunny beach"));
+            assert!(f.profiles.picker.open, "still listed: nothing changes");
+
+            let next = left.first().map(|(id, _)| *id);
+            f.world.profiles.merge_picks(f.id, left);
+            f.profiles.windows[0].tab = tab;
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert_eq!(w.pick_sel, next, "classic {classic}");
+            assert!(w.pick_edit.is_none(), "classic {classic}: the draft of the pick that left");
+            assert!(w.confirm_delete.is_none(), "classic {classic}: a question about the pick that left");
+            assert!(!f.profiles.picker.open, "classic {classic}: a picker for the pick that left");
+        }
     }
 }
 

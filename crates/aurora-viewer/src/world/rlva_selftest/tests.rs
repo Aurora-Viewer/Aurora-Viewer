@@ -181,6 +181,8 @@ impl Host {
                         self.send(command, outfit.actor);
                     }
                 }
+            } else if !outfit.actor.is_nil() {
+                self.world.rlva_force_failed();
             }
             return;
         }
