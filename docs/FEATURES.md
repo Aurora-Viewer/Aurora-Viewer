@@ -397,6 +397,9 @@ simulator's physics.
   out of the list; nearby chat can live in its own window too. The
   Conversations button flashes when something new arrives, and a right click
   keeps it quiet for nearby chat.
+- **Panels that don't get lost** (Windows, off by default): Preferences can
+  bring the panels popped out of the viewer back in front, above the viewer,
+  each time you return to Aurora, without keeping them over other programs.
 - **Links that show what they point to**: pictures from Gyazo, Flickr,
   Imgur, Lightshot and Reddit pages, Bluesky and X posts, and your own cloud
   or gallery (Nextcloud, Immich…) once listed in Preferences › Chat; short

@@ -142,6 +142,18 @@ pub fn raise(window: &Window) {
     window.focus_window();
 }
 
+/// Brings `windows` in front of the other programs' without taking the
+/// keyboard, keeping their order among themselves; a minimized one stays so.
+/// None becomes topmost, so another program covers them again. Not through
+/// owned windows (Windows' own way to keep a window above another): those
+/// are hidden when the viewer is minimized. Windows only.
+pub fn raise_together(windows: &[std::sync::Arc<Window>]) {
+    #[cfg(windows)]
+    imp::raise_together(windows);
+    #[cfg(not(windows))]
+    let _ = windows;
+}
+
 /// Moves the cursor within `window`; not while it [`stays_behind`], where the
 /// cursor is the user's, in another program.
 pub fn move_cursor(window: &Window, to: impl Into<winit::dpi::Position>) -> Result<(), ExternalError> {
@@ -280,8 +292,9 @@ mod imp {
         UI::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
-                GetForegroundWindow, GetWindowThreadProcessId, HWND_BOTTOM, IsIconic, SHOW_WINDOW_CMD, SW_SHOW, SW_SHOWMAXIMIZED,
-                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+                GW_HWNDNEXT, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOP, IsIconic,
+                SHOW_WINDOW_CMD, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+                SetForegroundWindow, SetWindowPos, ShowWindow,
             },
         },
     };
@@ -321,6 +334,30 @@ mod imp {
         // window in front the process stays 0, which is not ours.
         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
         process == std::process::id()
+    }
+
+    pub fn raise_together(windows: &[std::sync::Arc<winit::window::Window>]) {
+        let mut wanted: Vec<HWND> = windows.iter().filter_map(|window| hwnd(window)).collect();
+        // SAFETY: a read-only query on a window of this thread.
+        wanted.retain(|&hwnd| unsafe { IsIconic(hwnd) } == 0);
+        // their order now, front to back, read before any of them moves
+        let mut order = Vec::with_capacity(wanted.len());
+        // SAFETY: a read-only query with no window to be wrong about.
+        let mut at = unsafe { GetTopWindow(std::ptr::null_mut()) };
+        while !at.is_null() && order.len() < wanted.len() {
+            if wanted.contains(&at) {
+                order.push(at);
+            }
+            // SAFETY: a read-only query; a window gone meanwhile ends the walk.
+            at = unsafe { GetWindow(at, GW_HWNDNEXT) };
+        }
+        let mut after = HWND_TOP;
+        for hwnd in order {
+            // SAFETY: a window of this thread, restacked only: not moved,
+            // sized or activated.
+            unsafe { SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            after = hwnd;
+        }
     }
 
     pub fn put_behind(window: &winit::window::Window) {

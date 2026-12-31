@@ -65,6 +65,7 @@ impl App {
                 self.outside_demo = None;
             }
         }
+        self.outside.keep_above(self.settings.popouts_above, false);
         let zoom = self.egui_ctx.zoom_factor();
         let icon = self.window_icon.clone();
         let display_recovery = self.settings.window_display_recovery;
@@ -455,6 +456,7 @@ impl App {
             // the keyboard is where the focus is: a field of the viewer's
             // own window lets go of it, as when a window inside is clicked
             WindowEvent::Focused(true) => {
+                self.outside.keep_above(self.settings.popouts_above, true);
                 self.focused = own_focus_after(event, self.focused);
                 self.egui_ctx.memory_mut(|m| {
                     if let Some(field) = m.focused() {
