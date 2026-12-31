@@ -1341,6 +1341,35 @@ mod tests {
         assert!(combined[1_000..].iter().all(|sample| (*sample - 0.5).abs() < 0.02));
     }
 
+    /// Issue #7567: a sound started and the one it replaces stopped before
+    /// the same buffer leave no silence between them, wherever that buffer
+    /// falls; the stop a buffer ahead of the start does.
+    #[test]
+    fn a_sound_replaced_within_one_buffer_leaves_no_gap() {
+        let data: Arc<[f32]> = vec![0.5f32; 96_000].into();
+        let voice = |id| Command::PlayWorld(WorldVoice::new(id, Channel::Sfx, data.clone(), true, (1.0, 1.0)));
+        for together in [true, false] {
+            let (mut m, _p, tx) = mixer();
+            settle(&mut m);
+            tx.send(voice(1)).unwrap();
+            let mut heard = vec![0.0; 1_024 * 8];
+            for (i, buffer) in heard.chunks_mut(1_024).enumerate() {
+                if i == 3 {
+                    if together {
+                        tx.send(voice(2)).unwrap();
+                    }
+                    tx.send(Command::StopWorld(1)).unwrap();
+                }
+                if i == 5 && !together {
+                    tx.send(voice(2)).unwrap();
+                }
+                m.render(buffer);
+            }
+            let quietest = heard[2_048..].iter().fold(f32::MAX, |least, s| least.min(s.abs()));
+            assert_eq!(quietest > 0.4, together, "quietest sample {quietest}");
+        }
+    }
+
     /// Issue #6248: a looped voice its producer no longer owns (its stop
     /// lost) is faded out by the next retain list of its channel, which
     /// leaves the voices it names, the one-shots (they end by themselves)
