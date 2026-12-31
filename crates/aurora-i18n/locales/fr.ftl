@@ -18911,6 +18911,29 @@ command-search-menus = Afficher les menus tant que rien n’est saisi
 command-search-often-used = Souvent utilisés
 command-search-calc-copy = Appuyez sur Entrée pour copier le résultat
 command-search-copied = Copié : { $text }
+command-search-timer-start = Lancer un minuteur : { $time }
+command-search-timer-start-named = Lancer un minuteur : { $time } · { $name }
+command-search-timer-start-help = Appuyez sur Entrée pour le lancer
+command-search-timer-started = Minuteur lancé : { $timer }
+command-search-timer-unnamed = Minuteur · { $time }
+command-search-timer-left = reste { $time }
+command-search-timer-stop-help = Appuyez sur Entrée pour arrêter ce minuteur
+command-search-timer-stopped = Minuteur arrêté : { $timer }
+command-search-timer-ended = Minuteur terminé
+command-search-timer-ended-named = Minuteur terminé : { $name }
+command-search-timer-hours = { $count ->
+    [one] { $count } heure
+   *[other] { $count } heures
+}
+command-search-timer-minutes = { $count ->
+    [one] { $count } minute
+   *[other] { $count } minutes
+}
+command-search-timer-seconds = { $count ->
+    [one] { $count } seconde
+   *[other] { $count } secondes
+}
+command-search-timer-and = { $first } { $then }
 command-search-usage = Placer en premier ce que vous utilisez souvent
 command-search-usage-hint = La recherche éclair compte ce que vous y choisissez, pour chaque compte et sur cet ordinateur seulement. Ce que vous tapez n’est jamais conservé.
 command-search-forget = Oublier ce que j’utilise souvent

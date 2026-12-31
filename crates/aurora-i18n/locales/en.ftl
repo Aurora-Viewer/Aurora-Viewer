@@ -18898,6 +18898,29 @@ command-search-menus = Show the menus while nothing is typed
 command-search-often-used = Used often
 command-search-calc-copy = Press Enter to copy the result
 command-search-copied = Copied: { $text }
+command-search-timer-start = Start a timer: { $time }
+command-search-timer-start-named = Start a timer: { $time } · { $name }
+command-search-timer-start-help = Press Enter to start it
+command-search-timer-started = Timer started: { $timer }
+command-search-timer-unnamed = Timer · { $time }
+command-search-timer-left = { $time } left
+command-search-timer-stop-help = Press Enter to stop this timer
+command-search-timer-stopped = Timer stopped: { $timer }
+command-search-timer-ended = Timer ended
+command-search-timer-ended-named = Timer ended: { $name }
+command-search-timer-hours = { $count ->
+    [one] { $count } hour
+   *[other] { $count } hours
+}
+command-search-timer-minutes = { $count ->
+    [one] { $count } minute
+   *[other] { $count } minutes
+}
+command-search-timer-seconds = { $count ->
+    [one] { $count } second
+   *[other] { $count } seconds
+}
+command-search-timer-and = { $first } { $then }
 command-search-usage = Put what you use often first
 command-search-usage-hint = Quick Find counts what you choose in it, for each account and on this computer only. What you type is never kept.
 command-search-forget = Forget what I use often

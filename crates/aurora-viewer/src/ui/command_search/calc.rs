@@ -55,8 +55,8 @@ fn in_separators(typed: &str, decimal: &str, thousands: &str) -> Option<f64> {
 }
 
 /// The signs a keyboard, a Japanese input method or a copied text writes in
-/// another way.
-fn ascii(typed: &str) -> String {
+/// another way, one for one.
+pub(super) fn ascii(typed: &str) -> String {
     let sign = |c: char| match c {
         '×' => '*',
         '÷' => '/',
