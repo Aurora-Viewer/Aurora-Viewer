@@ -2730,7 +2730,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 62;
+const SETTINGS_VERSION: u32 = 63;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4673,6 +4673,7 @@ impl Settings {
             self.conversation_options.plain_text = false;
         }
         // version 62 (`command_search_usage`) migrates nothing, as version 60
+        // Version 63 lets older builds keep the four graphics switches on save.
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -6474,11 +6475,12 @@ mod tests {
         assert!(def.shader_f16);
         assert!(def.hover_pick_throttle);
 
-        // Version 61 only preserves unknown fields on save for newer files.
-        const _: () = assert!(SETTINGS_VERSION > 61);
-        let old: Settings = serde_json::from_str(r#"{"settings_version":61}"#).expect("older preferences");
+        // Version 62 only preserves unknown fields on save for newer files.
+        const _: () = assert!(SETTINGS_VERSION > 62);
+        let old: Settings = serde_json::from_str(r#"{"settings_version":62,"command_search_usage":false}"#).expect("older preferences");
         let old = old.sanitized();
         assert_eq!(old.settings_version, SETTINGS_VERSION);
+        assert!(!old.command_search_usage);
         assert_eq!(
             (
                 old.rt_half_res_shadows,
@@ -6502,8 +6504,8 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(saved["settings_version"], SETTINGS_VERSION);
         // An older build knows the draw distance, but none of the new switches.
-        let loaded = serde_json::json!({"settings_version": 61, "draw_distance": 128});
-        let edited = serde_json::json!({"settings_version": 61, "draw_distance": 192});
+        let loaded = serde_json::json!({"settings_version": 62, "draw_distance": 128});
+        let edited = serde_json::json!({"settings_version": 62, "draw_distance": 192});
         let merged = crate::tolerant::merge_over_newer(&saved, edited, &loaded, &["settings_version".into()]);
         let custom: Settings = serde_json::from_value(merged).expect("reloaded preferences");
         assert_eq!(custom.settings_version, SETTINGS_VERSION);
