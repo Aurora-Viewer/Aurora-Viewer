@@ -2717,7 +2717,11 @@ when unfocused") is ignored during a screenshot.
   keyboard when the menu opens). Capture frame
   620: the matching entries of every sub-menu under their path heading
   (`home`: Teleport home under Me, Set home to here under World), or the "No
-  entry matches" line. A broad query (`e`) scrolls under the field, and a
+  entry matches" line. The entry closest to the query stands first and is
+  lit, by Quick Find's rules (`map`: World map above the entries that only
+  have the word further on), and the others follow in the menus' order. With
+  nothing found as typed, a letter off (`proprty`: Property lines) and a few
+  letters in order (`wmap`: World map) find entries too. A broad query (`e`) scrolls under the field, and a
   path met again (Me after Me › Avatar health) gets a divider, not its
   heading a second time. With `AURORA_DEMO_TOOLBAR=aurora-menu-bottom`
   (`aurora-menu-left`, `aurora-menu-right`) the button is in that bar, for

@@ -2901,7 +2901,11 @@ high as the 16 rows a long sub-menu shows at most.
 `ui/command_search/rank.rs` says how an entry fits what is typed: the whole name,
 the whole of another name of it, the start of its name, its words, the start of
 another name, inside its name, where it lives, its help or choices, and when next
-to nothing fits, a few letters in order. The other names
+to nothing fits, a few letters in order. The search of the Aurora menu
+(`ui/menu.rs`, `searchable`) asks it too which of its entries is the closest:
+that one is drawn above the others, which keep the menus' order, and is the
+one lit; the letters are tried there, with one letter off, once nothing is
+found as typed. The other names
 are words of the catalogues (`ui/search_words.rs`: `menu-keywords-<command key>`,
 `prefs-keywords-<label key>`, `page-keywords-<label key>`), looked up in the
 interface's language and in English; a row found by one says which.

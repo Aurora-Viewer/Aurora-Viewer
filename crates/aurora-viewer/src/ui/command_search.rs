@@ -17,6 +17,7 @@ pub(crate) mod rank;
 mod timer;
 pub(crate) mod usage;
 
+pub(crate) use entries::called;
 pub(crate) use list::Preferences;
 
 use super::bars::{self, BarAction, StatusInfo};
