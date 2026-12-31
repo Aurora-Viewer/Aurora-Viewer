@@ -530,6 +530,9 @@ pub enum Action {
     Performance,
     Preferences,
     CommandSearch,
+    /// Open or close the main menu (Wolf menu, first top-bar group menu, or
+    /// fallback popup): default F10, avoiding bare Alt (camera orbit/zoom).
+    MainMenu,
     /// Hide or show the interface (Firestorm's View › Show User Interface,
     /// Alt+Shift+U, `View.ToggleUI`).
     ToggleInterface,
@@ -957,6 +960,7 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::Performance, aurora_i18n::tr!("common-performance")),
                     (Action::Preferences, aurora_i18n::tr!("common-preferences")),
                     (Action::CommandSearch, aurora_i18n::tr!("command-search-title")),
+                    (Action::MainMenu, aurora_i18n::tr!("ui-bars-aurora-menu")),
                     (Action::ToggleInterface, aurora_i18n::tr!("keybinds-hide-interface")),
                     (Action::ToggleUiFeature, aurora_i18n::tr!("keybinds-ui-feature")),
                     (Action::HoverTips, aurora_i18n::tr!("ui-options-hover-tips")),
@@ -1484,6 +1488,7 @@ impl KeyBindings {
             (Action::Performance, [kmod(K::Digit1, true, true), None]),
             (Action::Preferences, [kmod(K::KeyP, true, false), None]),
             (Action::CommandSearch, [kmod(K::KeyP, true, true), None]),
+            (Action::MainMenu, [kmod(K::F10, false, false), None]),
             // menu_viewer.xml: Show User Interface, shortcut="alt|shift|U"
             (Action::ToggleInterface, [kalt(K::KeyU, false, true), None]),
             // menu_viewer.xml: Rendering Features › UI, shortcut="control|alt|F1",
@@ -2335,6 +2340,7 @@ impl KeyBindings {
             .iter()
             .find(|(a, bs)| {
                 *a != Action::CommandSearch
+                    && *a != Action::MainMenu
                     && !is_held(*a)
                     && !is_chat(*a)
                     && !is_inventory(*a)
@@ -4060,5 +4066,16 @@ mod passage_tests {
         };
         assert!(keys.pass_wall_triggered(&Input::key(KeyCode::KeyJ), ctrl));
         assert!(!keys.pass_wall_triggered(&Input::key(KeyCode::KeyE), ctrl));
+    }
+    #[test]
+    fn main_menu_f10_does_not_steal_shift_f10_context_menu() {
+        let kb = KeyBindings::default();
+        let f10 = Input::key(KeyCode::F10);
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(kb.triggered(&f10, Mods::default()), Some(Action::MainMenu));
+        assert_eq!(kb.triggered(&f10, shift), None);
     }
 }

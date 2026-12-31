@@ -763,7 +763,7 @@ pub fn show(
                 top,
             ),
             "aurora_menu" => {
-                let response = super::top::native_styled(
+                let mut response = super::top::native_styled(
                     &mut child,
                     p,
                     icons,
@@ -772,6 +772,7 @@ pub fn show(
                     Id::unique(if intercepting { "bars_preview_menu" } else { "bars_island_menu" }),
                     slot.style.mode,
                 );
+                super::wire_wolf_menu_button(&child, &mut response, intercepting);
                 islands::menu_options(&response, p, st, &mut action, toolbar, settings.locked);
                 toolbar.bar_source(&response, &slot.button, slot.bar, settings.locked);
                 crate::ui::menu::dropdown_placed(

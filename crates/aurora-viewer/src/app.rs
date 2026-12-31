@@ -7165,6 +7165,11 @@ impl App {
                 ui::widgets::toggle_floater(&self.egui_ctx, ui::debug_settings::WINDOW, &mut self.panels.debug_settings)
             }
             Action::Preferences => ui::widgets::toggle_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings),
+            Action::MainMenu if self.in_world() && self.windows_drawn() => {
+                ui::bars::toggle_main_menu(&self.egui_ctx);
+                self.egui_ctx.request_repaint();
+            }
+            Action::MainMenu => {}
             Action::ToggleInterface => self.toggle_interface(),
             Action::ToggleUiFeature => self.toggle_ui_feature(),
             Action::HoverTips => self.toggle_hover_tips(),
@@ -23862,6 +23867,7 @@ impl App {
                 }
                 self.toolbar_ui
                     .show(ui.ctx(), &p, bar_layout, toolbar_settings, self.settings.toolbar_selection.as_ref());
+                ui::bars::finish_main_menu_bar(ui.ctx(), &p, &mut self.toolbar_ui, toolbar_settings);
                 let conversation_slot =
                     |settings: &ui::toolbar::ToolbarSettings| settings.command_placement("bar_conversations", bar_layout);
                 let previous_conversations = conversation_slot(toolbar_settings);
@@ -30830,6 +30836,9 @@ impl ApplicationHandler for App {
                         self.gesture_play(id, Some(key));
                         return;
                     }
+                    let main_menu_fn_key = self.settings.keybinds.triggered(&input, mods) == Some(Action::MainMenu)
+                        && toolbar_function_key(&input, mods, true);
+                    let main_menu_reserved = pressed && !ke.repeat && main_menu_fn_key && self.in_world() && self.windows_drawn();
                     let web_mods = aurora_media::Modifiers {
                         control: self.ctrl,
                         alt: self.alt,
@@ -30841,7 +30850,8 @@ impl ApplicationHandler for App {
                     let web_focused = web.is_some();
                     // (a press sent to the page counts as a click on it for
                     // the new windows it may open, `WebView::key_sent`)
-                    if let Some(w) = web
+                    if !main_menu_reserved
+                        && let Some(w) = web
                         && let Some(p) = w.key_target(typing, code, pressed)
                     {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
@@ -30856,7 +30866,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     // a focused media page gets the keyboard (LLViewerMediaFocus)
-                    if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed) {
+                    if !main_menu_reserved && self.media.focus.is_some() && !typing && (!resp.consumed || !pressed) {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
                         let scancode = ke.physical_key.to_scancode().unwrap_or(0);
                         let mods = aurora_media::Modifiers {
@@ -30914,7 +30924,8 @@ impl ApplicationHandler for App {
                             code,
                             Some(&ke.logical_key),
                             self.settings.keybinds.triggered(&input, mods).is_some() || toolbar_bound,
-                        ) || toolbar_function_key(&input, mods, toolbar_bound));
+                        ) || toolbar_function_key(&input, mods, toolbar_bound)
+                            || main_menu_fn_key);
                     // Ctrl+F belongs to the window with its own find when the
                     // script editor is active, the keyboard is in a conversation, or the
                     // pointer over a conversation with the keyboard nowhere:

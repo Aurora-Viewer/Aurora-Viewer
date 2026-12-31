@@ -418,7 +418,8 @@ pub fn top(
         let back = ui.interact(menu_rect, Id::unique("bars_island_menu_back"), Sense::click());
         menu_options(&back, p, st, &mut action, toolbar, settings.locked);
         let wolf = menu_rect.shrink(PAD);
-        let resp = super::top::native(ui, p, icons, settings, &main_button, wolf, Id::unique("bars_island_menu"));
+        let mut resp = super::top::native(ui, p, icons, settings, &main_button, wolf, Id::unique("bars_island_menu"));
+        super::wire_wolf_menu_button(ui, &mut resp, crate::ui::toolbar::ToolbarUi::editing(ui.ctx()));
         menu_options(&resp, p, st, &mut action, toolbar, settings.locked);
         toolbar.source(&resp, p, &main_button, settings.locked);
         menu::dropdown_placed(
