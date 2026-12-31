@@ -4717,11 +4717,17 @@ fn tabs_row(
                 ui.painter().galley_with_override_text_color(pos, galley, col);
             }
             let resp = resp.on_hover_text(*label);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, *enabled, sel, *label));
-            if resp.clicked() && !sel {
+            // Apply the click before the accessibility metadata:
+            // widget_info records the click event with the selection
+            // it is given, so a newly clicked tab must already read
+            // as selected there.
+            let clicked = resp.clicked() && !sel;
+            if clicked {
                 *selected = i;
                 changed = true;
             }
+            let now_sel = sel || clicked;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, *enabled, now_sel, *label));
         }
     });
     (changed, rects)
