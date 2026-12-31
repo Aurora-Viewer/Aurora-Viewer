@@ -73,9 +73,11 @@ type, change a slider or switch).
 | Build | Inspector tabs and a few property controls |
 | Modal dialog | Confirm / Cancel (or equivalent) |
 
-Demo mode is enough for most of the list (`AURORA_DEMO=1`). Logging in,
-nearby chat, an IM and a notification on the grid still need a human
-session.
+Demo mode (`AURORA_DEMO=1`) covers most of the list once you are in the
+world. For the Login row, start with `AURORA_DEMO_LOGIN=cards` or
+`AURORA_DEMO_LOGIN=empty` instead: plain `AURORA_DEMO=1` opens the demo
+world and skips the login screen. Nearby chat, an IM and a notification
+on the grid still need a human session.
 
 ## Results
 
@@ -101,10 +103,14 @@ been checked on a build that includes the AccessKit adapter. Use:
 
 ## Performance
 
-With `AURORA_PROFILE=1`, compare a busy window (inventory, chat) with and
-without a screen reader attached. Without one, and with Automatic or
-Never, the frame cost must stay unchanged: AccessKit must not keep a
-tree built when no reader needs it.
+With `AURORA_PROFILE=1`, compare a busy window (inventory, chat) in three
+runs: no assistive tool attached, a screen reader attached, and an
+inspection tool attached with no screen reader running (for example
+Accessibility Insights or Accerciser). Without a screen reader, and with
+Automatic or Never, the frame cost must stay unchanged against the
+no-tool baseline: AccessKit must not keep a tree built when no reader
+needs it. The inspection-tool run still requests the accessibility tree,
+so Automatic must serve it without the cost of a live reader.
 
 ## Follow-up
 
