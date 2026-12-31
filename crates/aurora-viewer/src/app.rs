@@ -17388,8 +17388,11 @@ impl App {
         // (after it: frame generation rests while it holds the rate)
         gfx.renderer
             .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
-        // (DLSS makes no more frames than leave enough drawn under the cap)
-        gfx.renderer.set_frame_generation_rate(cap, monitor_hz);
+        // (DLSS makes no more frames than leave enough drawn under the cap
+        // and the screen's rate: the one the system reports, never the 60 Hz
+        // the limiter takes for one it does not)
+        gfx.renderer
+            .set_frame_generation_rate(cap, self.screen_rate.reported_hz().unwrap_or(0.0));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
         // not the frames shown, so it paces the loop only when the drawn

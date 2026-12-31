@@ -1785,8 +1785,9 @@ impl Renderer {
 
     /// What holds the rate frame generation's frames are shown at on the next
     /// frames: the frame rate limit (`limit`, 0: none) and the rate of the
-    /// window's screen. DLSS makes no more frames for each one drawn than
-    /// leave enough drawn under it (fg_count.rs).
+    /// window's screen (0: not reported, which holds nothing). DLSS makes no
+    /// more frames for each one drawn than leave enough drawn under it
+    /// (fg_count.rs).
     pub fn set_frame_generation_rate(&mut self, limit: f32, screen_hz: f32) {
         self.fg_rate = crate::fg_count::FgRate { limit, screen_hz };
     }

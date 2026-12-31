@@ -274,10 +274,16 @@ fn window_image(device: &wgpu::Device, label: &str, size: (u32, u32), format: wg
     })
 }
 
-/// The bytes of `images` of [`window_image`] in every slot of the ring: the
-/// three slots grow in three frames in a row, and the first asks for all.
+/// The bytes of `images` of [`window_image`].
 fn generated_bytes(size: (u32, u32), images: usize) -> i64 {
-    i64::from(size.0) * i64::from(size.1) * 4 * images as i64 * RING as i64
+    i64::from(size.0) * i64::from(size.1) * 4 * images as i64
+}
+
+/// The images still to make for `count` in every slot of the ring, which
+/// have `have`: the slots grow in frames in a row, and the first asks for
+/// all, so that none is made where the last would find no room.
+fn still_missing(have: impl IntoIterator<Item = usize>, count: usize) -> usize {
+    have.into_iter().map(|have| count.saturating_sub(have)).sum()
 }
 
 /// frames dumped in a row
@@ -518,7 +524,10 @@ impl FrameGen {
             // (nothing refused: asked again on the next frame)
             crate::dlss::FgRoom::Waiting => return have,
             crate::dlss::FgRoom::Unknown => false,
-            crate::dlss::FgRoom::Free(free) => free < generated_bytes(self.size, missing),
+            crate::dlss::FgRoom::Free(free) => {
+                let ring = still_missing(self.slots.iter().map(|slot| slot.shown.len()), count);
+                free < generated_bytes(self.size, ring)
+            }
         };
         let refused = short || {
             let (made, refused) = crate::gpu_alloc::scoped(device, || {
@@ -1586,9 +1595,23 @@ impl Backlog {
 mod tests {
     use super::{
         BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, Meter, RING,
-        STALLED_AFTER, Turn, WARY_FOR, WARY_WAIT, next_slot, runs_on_frame,
+        STALLED_AFTER, Turn, WARY_FOR, WARY_WAIT, generated_bytes, next_slot, runs_on_frame, still_missing,
     };
     use std::time::{Duration, Instant};
+
+    /// The room asked for is that of the images the whole ring still lacks:
+    /// all of them for the first slot, what is left for the next ones, whose
+    /// room the images just made have already been taken from.
+    #[test]
+    fn the_ring_asks_room_for_what_it_still_lacks() {
+        assert_eq!(still_missing([1; RING], 5), 4 * RING, "the first slot of three");
+        assert_eq!(still_missing([5, 1, 1], 5), 8, "the second");
+        assert_eq!(still_missing([5, 5, 1], 5), 4, "the last: not twelve");
+        assert_eq!(still_missing([5; RING], 5), 0);
+        // (one with more, let go in its turn, makes up for no other)
+        assert_eq!(still_missing([5, 1, 2], 3), 3);
+        assert_eq!(generated_bytes((1920, 1080), 4), 4 * 1920 * 1080 * 4);
+    }
 
     /// The Meter's `per_drawn` is the ratio of the shown and real
     /// totals over its second: 120 shown for 60 real is 2, the value

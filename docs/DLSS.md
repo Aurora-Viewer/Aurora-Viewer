@@ -418,20 +418,21 @@ behind`) and when it ends (`keeps up again`, with the frames skipped).
 
 **How many frames.** *Frames shown per frame drawn*, under the switch, on
 Linux and Windows: 2x (the default) to 6x, one to five frames generated for
-each one drawn. Those the card, or an older sl-ngx, cannot make are
-greyed, with the reason on hover. What runs can be fewer than chosen, and a
+each one drawn. Those the card, or the installed sl-ngx, cannot make
+are greyed, with the reason on hover. What runs can be fewer than chosen, and a
 line under the list then says why (`crates/aurora-render/src/fg_count.rs`):
 
 - the card makes no more: an RTX 40 makes 2x, an RTX 50 up to 6x, as the
   driver and NVIDIA's library say: on Linux when DLSS starts, on Windows
   once frame generation runs (until then nothing is greyed);
-- on Linux, an sl-ngx from before multi frame generation, or the fallback's
-  two presents: 2x;
+- on Linux, an sl-ngx from before multi frame generation or one that did not
+  say how many frames the card makes, or the fallback's two presents: 2x;
 - the rate shown leaves too few drawn frames. The frame rate limit counts
   the frames shown, and on Linux the screen shows no more than its refresh
   rate, so at 4x on a 120 Hz screen the viewer draws 30 a second. The
   count is the largest that leaves about 30 (29.5) drawn a second under
-  those two; 2x is never refused. A limit of 60 therefore gives 2x whatever
+  those two (a screen whose rate the system does not report holds nothing);
+  2x is never refused. A limit of 60 therefore gives 2x whatever
   is chosen. The rate the card reaches plays no part: a heavy place does not
   change the count. Where the limit is what holds the count and the screen's
   rate leaves room for more, a button under the line, *Set the limit to

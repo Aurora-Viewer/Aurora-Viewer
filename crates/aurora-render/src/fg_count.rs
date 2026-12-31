@@ -49,7 +49,7 @@ pub struct FgCount {
 }
 
 /// What holds the rate the frames are shown at: the frame rate limit (0:
-/// none) and the rate of the window's screen.
+/// none) and the rate of the window's screen (0: the system does not say).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FgRate {
     pub limit: f32,
@@ -272,6 +272,21 @@ mod tests {
         assert_eq!(at(200.0, 120.0).ceiling(false), 200.0);
         assert_eq!(at(0.0, 120.0).ceiling(false), 0.0, "none");
         assert_eq!(FgRate::default().ceiling(true), 0.0, "not told yet");
+    }
+
+    /// A screen whose rate the system does not report holds nothing: at 4x
+    /// under a limit of 120, a guessed 60 Hz made it 2x.
+    #[test]
+    fn a_screen_of_unknown_rate_does_not_hold_the_count() {
+        let runs = |screen_hz| count(3, ANY, ALL, FgRate { limit: 120.0, screen_hz }.ceiling(true));
+        assert_eq!((runs(0.0).frames, runs(0.0).fewer), (3, None));
+        assert_eq!((runs(60.0).frames, runs(60.0).fewer), (1, Some(FgFewer::Rate)), "reported");
+        // (the limit still holds it)
+        let limited = FgRate {
+            limit: 60.0,
+            screen_hz: 0.0,
+        };
+        assert_eq!(count(3, ANY, ALL, limited.ceiling(true)).fewer, Some(FgFewer::Rate));
     }
 
     /// The limit offered for a card that makes `card`, with the count that

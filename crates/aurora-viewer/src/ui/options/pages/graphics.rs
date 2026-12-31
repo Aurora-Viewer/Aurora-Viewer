@@ -2639,7 +2639,7 @@ fn fg_frames_blocked_text(why: aurora_render::DlssFgFewer) -> String {
     use aurora_i18n::tr;
     match why {
         aurora_render::DlssFgFewer::Card => tr!("ui-options-dlss-fg-frames-card").to_owned(),
-        _ => tr!("ui-options-dlss-fg-frames-presenter").to_owned(),
+        _ => tr!("ui-options-dlss-fg-frames-most-unknown").to_owned(),
     }
 }
 

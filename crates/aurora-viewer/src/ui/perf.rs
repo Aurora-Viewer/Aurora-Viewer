@@ -133,12 +133,14 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     // same pacing thread shows MetalFX's frames)
     resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
         if cfg!(target_os = "macos") {
-            aurora_i18n::tr!("fg-tag-tip-metalfx")
+            aurora_i18n::tr!("fg-tag-tip-metalfx").to_owned()
         } else {
-            aurora_i18n::tr!("fg-tag-tip-fsr")
+            aurora_i18n::tr!("fg-tag-tip-fsr").to_owned()
         }
     } else {
-        aurora_i18n::tr!("fg-tag-tip")
+        // (what it makes now: fewer than chosen, at times)
+        let made = aurora_render::dlss_fg_count().map_or(1, |count| count.frames);
+        aurora_i18n::tr!("fg-tag-tip-dlss", made = made)
     })
 }
 
