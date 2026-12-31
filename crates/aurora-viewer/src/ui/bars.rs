@@ -2738,6 +2738,24 @@ pub(crate) fn quick_places_consent_card(ctx: &egui::Context, p: &Palette) -> Opt
     answer
 }
 
+/// Record the caret before the permission modal can move the keyboard focus.
+pub(crate) fn remember_quick_places_caret(ctx: &egui::Context) {
+    let id = egui::Id::unique("nav_location_edit");
+    let key = id.with("consent-caret");
+    if ctx.data(|d| d.get_temp::<Option<egui::text::CCursorRange>>(key)).is_none() {
+        let cursor = egui::text_edit::TextEditState::load(ctx, id).and_then(|state| state.cursor.char_range());
+        ctx.data_mut(|d| d.insert_temp(key, cursor));
+    }
+}
+
+/// Resume the same edit after either consent answer, without selecting all.
+pub(crate) fn resume_quick_places_edit(ctx: &egui::Context, panels: &mut Panels) {
+    panels.nav_edit_new = false;
+    if panels.nav_edit.is_some() {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("nav_location_edit").with("consent-resume"), true));
+    }
+}
+
 /// Location of the navigation bar (LLLocationInputCtrl): shows "Parcel,
 /// Region (x, y, z)"; a click turns it into the SLURL of the position,
 /// selected and ready to copy; typing or pasting a place then Enter
@@ -2847,6 +2865,12 @@ fn location_field_scoped(
     let integrated = id == egui::Id::unique("nav_location_edit") && !st.location_hidden;
     let online = integrated && st.quick_places.enabled;
     let ask_consent = integrated && st.quick_places.ask_consent;
+    let resume = integrated
+        && !ask_consent
+        && ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<bool>(id.with("consent-resume")))
+            .unwrap_or(false);
     if integrated {
         picker.refresh_with_places(
             &st.landmarks,
@@ -2861,7 +2885,7 @@ fn location_field_scoped(
         picker.refresh(&st.landmarks, st.tp_session.items, text, *text != slurl);
     }
     // the arrows and Enter go to the list before the field takes them
-    let (mut take, moved) = if !ask_consent && !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
+    let (mut take, moved) = if !ask_consent && !resume && !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
         picker.keys(ui, id)
     } else {
         (None, false)
@@ -2886,6 +2910,21 @@ fn location_field_scoped(
     // The modal answer restores editing; it never submits the destination.
     if ask_consent {
         picker.store(ui.ctx(), picker_key);
+        return None;
+    }
+    if resume {
+        let range = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<Option<egui::text::CCursorRange>>(id.with("consent-caret")))
+            .flatten();
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        let end = egui::text::CCursor::new(text.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(range.unwrap_or_else(|| egui::text::CCursorRange::two(end, end))));
+        state.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+        ui.ctx().request_repaint();
         return None;
     }
     if panels.nav_edit_new {
@@ -5203,7 +5242,11 @@ mod tests {
     fn quick_places_enter_does_not_take_a_row_for_the_previous_text() {
         let mut status = islands::tests::status(true, false);
         status.quick_places = crate::world::search::QuickPlacesView::demo();
-        let (ctx, mut panels) = quick_places_edit(&status, "Aur");
+        status.quick_places.query = "Aurora Demo".into();
+        let mut exact = status.quick_places.places[0].clone();
+        exact.name = "Aurora Demo".into();
+        status.quick_places.places = vec![exact].into();
+        let (ctx, mut panels) = quick_places_edit(&status, "Aurora Demo");
         let action = quick_places_frame(
             &ctx,
             &mut panels,
@@ -5212,7 +5255,7 @@ mod tests {
         );
         assert!(action.is_none(), "must not teleport to the old online match");
         let edited = panels.nav_edit.clone().expect("keep the edited destination");
-        assert_ne!(edited, "Aur");
+        assert_ne!(edited, "Aurora Demo");
         // A subsequent Enter submits the edited text, not the old suggestion.
         let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
         assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == &edited));
@@ -5224,7 +5267,7 @@ mod tests {
         status.quick_places = crate::world::search::QuickPlacesView::demo();
         status.quick_places.query = "Example".into();
         let mut unrelated = status.quick_places.places[0].clone();
-        unrelated.name = "Harbor".into();
+        unrelated.name = "Example Harbor".into();
         let teleport = unrelated.teleport.clone();
         status.quick_places.places = vec![unrelated].into();
 
@@ -5294,10 +5337,46 @@ mod tests {
     }
 
     #[test]
+    fn quick_places_consent_resumes_caret_and_selection_after_both_answers() {
+        for allow in [true, false] {
+            for (primary, secondary) in [(3, 3), (2, 5), (5, 2)] {
+                let mut status = islands::tests::status(true, false);
+                let (ctx, mut panels) = quick_places_edit(&status, "Example");
+                let id = egui::Id::unique("nav_location_edit");
+                let mut state = egui::text_edit::TextEditState::load(&ctx, id).expect("field state");
+                let mut original = egui::text::CCursorRange::two(egui::text::CCursor::new(primary), egui::text::CCursor::new(secondary));
+                original.primary = egui::text::CCursor::new(primary);
+                original.secondary = egui::text::CCursor::new(secondary);
+                state.cursor.set_char_range(Some(original));
+                state.store(&ctx, id);
+                remember_quick_places_caret(&ctx);
+                status.quick_places.ask_consent = true;
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                assert!(quick_places_frame(&ctx, &mut panels, &status, vec![]).is_none());
+                status.quick_places.ask_consent = false;
+                status.quick_places.enabled = allow;
+                resume_quick_places_edit(&ctx, &mut panels);
+                assert!(quick_places_frame(&ctx, &mut panels, &status, vec![]).is_none());
+                assert!(quick_places_frame(&ctx, &mut panels, &status, vec![]).is_none());
+                let range = egui::text_edit::TextEditState::load(&ctx, id)
+                    .and_then(|state| state.cursor.char_range())
+                    .expect("resumed selection");
+                assert_eq!((range.primary.index, range.secondary.index), (primary, secondary));
+                assert_eq!(panels.nav_edit.as_deref(), Some("Example"));
+                assert!(ctx.memory(|m| m.has_focus(id)));
+            }
+        }
+    }
+
+    #[test]
     fn quick_places_enter_still_accepts_matching_results_and_direct_navigation() {
         let mut status = islands::tests::status(true, false);
         status.quick_places = crate::world::search::QuickPlacesView::demo();
-        let (ctx, mut panels) = quick_places_edit(&status, "Aur");
+        status.quick_places.query = "Aurora Demo".into();
+        let mut exact = status.quick_places.places[0].clone();
+        exact.name = "Aurora Demo".into();
+        status.quick_places.places = vec![exact].into();
+        let (ctx, mut panels) = quick_places_edit(&status, "Aurora Demo");
         let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
         assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == &status.quick_places.places[0].teleport));
 

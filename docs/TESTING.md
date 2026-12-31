@@ -13899,11 +13899,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the bell's red counter.
 - **Quick Places regression and grid checks (not the fixed offline demo):**
   run the `quick_places` and `location_suggest` test filters with
-  `cargo test -p aurora-viewer <filter>` for relevance ordering, higher-traffic
+  `cargo test --workspace <filter>` for relevance ordering, higher-traffic
   leading-name promotion, exact and distinct rows, debounce, retries, consent
   and keyboard selection. The tests use controlled query snapshots and cover
-  simultaneous text editing and Enter, unrelated online rows, approximate local
-  names, direct navigation, no requests without permission and clearing on revoke.
+  simultaneous text editing and Enter, online names pointing to another region,
+  caret/selection after either consent answer, short local history matches,
+  approximate local names, direct navigation, no requests without permission
+  and clearing on revoke.
   On the grid, a human using a fresh preference should type one or two
   characters of a name, then a third: the consent modal appears only for an
   eligible integrated-field name. Decline; check local suggestions, raw Enter

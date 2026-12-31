@@ -22342,19 +22342,21 @@ impl App {
                 && matches!(self.screen, Screen::World)
                 && !self.updater.open
                 && !self.exit_prompt.open
-                && let Some(allow) = ui::bars::quick_places_consent_card(&ctx, &p)
             {
-                if demo_consent {
-                    // An offline illustration never changes the resident's saved choice.
-                    ctx.data_mut(|d| d.insert_temp(demo_consent_id, true));
-                } else {
-                    self.settings.search.quick_places_consent = Some(allow);
-                    self.settings.save();
-                    self.world.search.clear_quick_places();
+                ui::bars::remember_quick_places_caret(&ctx);
+                if let Some(allow) = ui::bars::quick_places_consent_card(&ctx, &p) {
+                    if demo_consent {
+                        // An offline illustration never changes the resident's saved choice.
+                        ctx.data_mut(|d| d.insert_temp(demo_consent_id, true));
+                    } else {
+                        self.settings.search.quick_places_consent = Some(allow);
+                        self.settings.save();
+                        self.world.search.clear_quick_places();
+                    }
+                    // Modal focus must not discard the typed text.
+                    ui::bars::resume_quick_places_edit(&ctx, &mut self.panels);
+                    ctx.request_repaint();
                 }
-                // Modal focus must not discard the typed text.
-                self.panels.nav_edit_new = self.panels.nav_edit.is_some();
-                ctx.request_repaint();
             }
         }
         // the far avatars posed for Inspect's 3D view, named again while it

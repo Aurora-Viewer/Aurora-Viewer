@@ -296,7 +296,8 @@ impl Picker {
             place.teleport.hash(&mut h);
             place.traffic.hash(&mut h);
         }
-        let history = if online && !local_fallback { &[][..] } else { history };
+        let online_query = online && crate::world::search::quick_query(text).is_some();
+        let history = if online_query && !local_fallback { &[][..] } else { history };
         let key = (
             if enabled { text.to_owned() } else { String::new() },
             std::sync::Arc::as_ptr(landmarks).cast::<u8>() as usize,
@@ -350,8 +351,8 @@ impl Picker {
         self.chosen
     }
 
-    /// A matching row can be accepted by Enter; an unrelated online result,
-    /// an approximate local match needs a deliberate
+    /// An exact online region destination or matching local row can be accepted
+    /// by Enter. Other online results and approximate local matches need a deliberate
     /// arrow choice (or a click). Otherwise let the field submit the text.
     fn enter_target(&self) -> Option<&Suggestion> {
         let row = self.list.get(self.chosen)?;
@@ -359,9 +360,9 @@ impl Picker {
             return Some(row);
         }
         let eligible = match &row.target {
-            Target::Online { .. } => self.key.as_ref().is_some_and(|key| {
+            Target::Online { region, .. } => self.key.as_ref().is_some_and(|key| {
                 let query = key.0.trim().to_lowercase();
-                !query.is_empty() && row.label.to_lowercase().contains(&query)
+                !query.is_empty() && row.label.to_lowercase() == query && region.to_lowercase() == query
             }),
             _ => self.chosen < self.fuzzy_start,
         };
@@ -589,6 +590,17 @@ mod tests {
         assert!(picker.list().is_empty(), "Legacy matching is unchanged");
         picker.refresh_with_places(&lms, &history, "Demo Plaec", true, &[], true, true);
         assert!(picker.list().iter().any(|s| s.label.contains("Demo Place")));
+    }
+
+    #[test]
+    fn short_queries_keep_local_history_when_online_is_enabled() {
+        let lms = Vec::<Named>::new().into();
+        let history = [place("Demo Place", "Demo", 7)];
+        let mut picker = Picker::default();
+        for query in ["D", "De"] {
+            picker.refresh_with_places(&lms, &history, query, true, &[], true, false);
+            assert_eq!(labels(picker.list()), ["Demo Place, Demo"]);
+        }
     }
 
     #[test]

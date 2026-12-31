@@ -167,8 +167,9 @@ the query and with higher known traffic; a separate exact or close match
 remains visible. After an empty response, or with online suggestions disabled,
 similar landmark and history names may appear locally. No name from a
 landmark or history is automatically sent as a corrected search query.
-Choose an unrelated online result or approximate local suggestion explicitly,
-or enter a region or SLURL yourself. Other location pickers and the separate
+Choose an online result explicitly unless its exact name and destination region
+both match the input; approximate local suggestions also require explicit choice.
+Otherwise Enter submits the typed region or SLURL. Other location pickers and the separate
 Search window retain their original behaviour.
 
 Buttons, menu order, presentation and lock are shared by all accounts in the same
