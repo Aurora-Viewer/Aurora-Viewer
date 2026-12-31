@@ -11809,6 +11809,7 @@ impl App {
             || i.down
             || self.joystick.motion.player_movement_input()
             || (self.mouse_mode == MouseMode::Steer && self.right_drag);
+        let crouch_key = i.down;
         i.down |= self.joystick.motion.crouch;
         i.down = self.crouch_toggle.apply(
             self.settings.crouch_toggle,
@@ -11818,8 +11819,10 @@ impl App {
             i.down,
             i.up || joystick_up,
         );
+        let mut keys = i;
+        keys.down &= crouch_key || !self.joystick.motion.crouch;
         self.joystick_avatar(&mut i);
-        self.game_control_keyboard(&i);
+        self.game_control_keyboard(&keys, &i);
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();
