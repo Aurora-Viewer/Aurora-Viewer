@@ -4,6 +4,9 @@
 //   newview/llfloaterscriptedprefs.h
 //     Copyright (C) 2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llmaniptranslate.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/llpanelface.cpp, newview/llpanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
