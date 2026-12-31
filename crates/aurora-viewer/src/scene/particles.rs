@@ -121,11 +121,17 @@ impl Covered {
         }
     }
 
-    /// What the texture asks for (`TextureStreamer::note_usage`, or
-    /// `note_usage_unseen` while no camera sees any of them). Never 0,
-    /// which means out of use: a particle can start from nothing and grow.
+    /// What the texture is loaded for (`TextureStreamer::note_usage_unseen`).
+    /// Never 0, which means out of use: a particle can start from nothing
+    /// and grow.
     fn wanted(&self) -> f32 {
         self.seen.max(self.away.min(UNSEEN_PIXELS)).max(1.0)
+    }
+
+    /// What shows of it (`TextureStreamer::note_usage`), for its share of
+    /// the memory: not the size of a larger one that no camera sees.
+    fn shown(&self) -> Option<f32> {
+        (self.seen > 0.0).then_some(self.seen)
     }
 }
 
@@ -715,10 +721,9 @@ impl ParticleManager {
         // view keeps what it has for a while (as the faces behind the
         // camera)
         for (texture, covered) in &self.covered {
-            if covered.seen > 0.0 {
-                textures.note_usage(texture, covered.wanted());
-            } else {
-                textures.note_usage_unseen(texture, covered.wanted());
+            textures.note_usage_unseen(texture, covered.wanted());
+            if let Some(px) = covered.shown() {
+                textures.note_usage(texture, px);
             }
             textures.note_usage_away(texture, covered.away);
         }
@@ -1205,6 +1210,30 @@ mod tests {
         // hidden particles show nowhere
         cameras.drawn = false;
         assert_eq!(covered(&cameras, &behind).0.wanted(), UNSEEN_PIXELS);
+    }
+
+    #[test]
+    fn a_360_photo_sees_the_particles_behind_the_camera() {
+        let mut cameras = cameras();
+        cameras.views[0] = Some(camera(Vec3::X).all_round());
+        for side in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Z] {
+            let size = covered(&cameras, &[(0.5, side * 2.0)]).0;
+            assert_eq!(discard(size.wanted()), 0, "{side}: {size:?}");
+            assert_eq!(size.shown(), Some(size.wanted()));
+        }
+    }
+
+    /// The memory shares itself out by what shows: a large particle behind
+    /// the camera has its texture loaded ahead, no more.
+    #[test]
+    fn a_larger_particle_out_of_view_is_not_what_shows() {
+        let small = (0.03, Vec3::X * 5.0);
+        let alone = covered(&cameras(), &[small]).0;
+        let both = covered(&cameras(), &[small, (0.5, Vec3::X * -2.0)]).0;
+        assert!(alone.seen > 0.0 && alone.seen < UNSEEN_PIXELS, "{alone:?}");
+        assert_eq!(both.wanted(), UNSEEN_PIXELS);
+        assert_eq!(both.shown(), Some(alone.seen));
+        assert_eq!(covered(&cameras(), &[(0.5, Vec3::X * -2.0)]).0.shown(), None);
     }
 
     #[test]

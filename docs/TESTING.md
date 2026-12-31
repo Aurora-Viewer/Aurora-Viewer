@@ -536,10 +536,10 @@ pictures on three still particles (4, 2 and 0.25 m wide) instead: from
 particle's texture loaded for 128 pixels whatever its size on screen.
 `particles,<n>` adds n fountains (about 125 particles
 each) sharing eight more textures: with `AURORA_PROFILE=1`, `p_part_list` is
-the time spent on the particles' list and `texture_mb` what their textures
-take. With the textures of a cache instead,
-`AURORA_DEMO_STREAM=60,60,j2k=<folder>,size=4` (2048 px files) shows the
-same on real pictures, softer under 512.
+the time spent on the particles' list and `texture_mb` what all the textures
+take (compare with the same launch without the fountains). With the textures
+of a cache instead, `AURORA_DEMO_STREAM=60,60,j2k=<folder>,size=4` (2048 px
+files) shows the same on real pictures, softer under 512.
 
 To check **Adaptive texture loading** (Graphics › Quality › Distance and
 detail), use separate demo profiles on a cold cache with the same

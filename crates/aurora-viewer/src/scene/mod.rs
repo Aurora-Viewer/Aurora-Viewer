@@ -1767,6 +1767,14 @@ impl CullView {
         }
     }
 
+    /// The same camera with every direction in view, as a 360° photo takes
+    /// them all: straight behind too, where a cosine is no lower than -1.
+    pub fn all_round(mut self) -> CullView {
+        self.planes = [Vec4::W; 6];
+        self.cos_half_fov = -2.0;
+        self
+    }
+
     /// The camera as `texture_importance` reads it: view direction, window
     /// aspect (the widest half field, cos(0.5 x fov x max(1, aspect)) as
     /// LLViewerCamera::updateCameraLocation) and whether it moves fast.

@@ -15624,9 +15624,12 @@ impl App {
             let pixel_meter_ratio = crate::scene::particles::pixel_meter_ratio(gfx.renderer.size().1 as f32, self.settings.camera.fov);
             let mut out = std::mem::take(&mut self.scene.lists.particles);
             // what the detail of their textures is measured from: each
-            // camera with its own frustum
+            // camera with its own frustum, and every direction in view for
+            // the photo window in 360° (as `texture_aspect` for the faces)
+            let main = CullView { second: None, ..cull };
+            let main = if self.pano_open() { main.all_round() } else { main };
             let cameras = crate::scene::particles::ParticleViews {
-                views: [Some(CullView { second: None, ..cull }), self.second_camera_view()],
+                views: [Some(main), self.second_camera_view()],
                 drawn: !self.settings.world_overlays.hide_particles,
                 boost: self.scene.textures.boosts(),
             };
