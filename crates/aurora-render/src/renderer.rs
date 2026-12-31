@@ -4251,11 +4251,11 @@ impl std::ops::DerefMut for EguiSlot {
 enum SecondAsked {
     /// No second view in this frame.
     Not,
-    /// Its renderer is not there yet; `preparing`: a worker makes it.
-    Waits { preparing: bool },
-    /// Drawn after the window's frame; `first`: its renderer has just come,
-    /// so the window's frame shows no picture of it yet.
-    Draws { packet: Box<FramePacket>, first: bool },
+    /// Its renderer is not there yet: a worker makes it, or will once the
+    /// video memory may let it through.
+    Waits,
+    /// Drawn after the window's frame.
+    Draws(Box<FramePacket>),
 }
 
 /// The second camera's renderer (second_view.rs): an external backend, as
@@ -16262,6 +16262,7 @@ impl Backend {
             packet
         };
         let mut packet = packet;
+        let second_wanted = packet.second_view.is_some_and(|job| !job.size.contains(&0));
         let second = self.ask_second_view(&mut packet);
         let mut result = self.render_view(packet);
         // (a frame the headset skipped between those it draws: its session
@@ -16270,13 +16271,21 @@ impl Backend {
         if let Some(world) = self.xr_world.as_ref().filter(|world| world.drew) {
             result.stats = with_eye_probes(result.stats, &world.backends);
         }
-        result.stats.second_view_preparing = self.render_second_view(second);
+        // (before this frame's picture: the window's frame shows the one
+        // drawn before it)
+        result.stats.second_view_preparing = crate::second_view::still_to_come(
+            second_wanted,
+            self.second_seed.is_some() && !self.lost.get(),
+            self.second_view_texture().is_some(),
+        );
+        self.render_second_view(second);
         result
     }
 
-    /// The egui texture of the second camera's last picture.
+    /// The egui texture of the second camera's last picture, once one is
+    /// drawn.
     fn second_view_texture(&self) -> Option<egui::TextureId> {
-        self.second.as_ref().and_then(|s| s.target.as_ref()).map(|t| t.id)
+        self.second.as_ref().and_then(|s| s.target.as_ref()).and_then(|t| t.shown())
     }
 
     /// The second camera's copy of this frame (second_view.rs), when the
@@ -16326,9 +16335,6 @@ impl Backend {
             self.withdraw_second_build();
             return SecondAsked::Not;
         }
-        // (the window's frame shows the picture drawn before it: with the
-        // renderer just come, there is none yet)
-        let waited = self.second_build.is_some();
         self.take_second_build();
         let Some(job) = self.second_view_job(packet) else {
             return SecondAsked::Not;
@@ -16341,29 +16347,24 @@ impl Backend {
                 self.start_second_build(job.size, settings, packet.scene.clone());
             }
             // (the lists are copied and sorted for a frame that draws them)
-            return SecondAsked::Waits {
-                preparing: self.second_build.is_some(),
-            };
+            return SecondAsked::Waits;
         }
-        SecondAsked::Draws {
-            packet: Box::new(crate::second_view::packet(packet, &job)),
-            first: waited,
-        }
+        SecondAsked::Draws(Box::new(crate::second_view::packet(packet, &job)))
     }
 
     /// Draw the second camera's view after the window's frame, into its
     /// texture, or let its renderer go once the view is no longer asked
-    /// for. Returns whether the window waits for its first picture.
-    fn render_second_view(&mut self, asked: SecondAsked) -> bool {
+    /// for.
+    fn render_second_view(&mut self, asked: SecondAsked) {
         // (lost by the window's own frame: nothing more is drawn or made on
         // the device)
         if self.lost.get() {
             self.withdraw_second_build();
-            return false;
+            return;
         }
-        let (packet, first) = match asked {
-            SecondAsked::Waits { preparing } => return preparing,
-            SecondAsked::Draws { packet, first } => (*packet, first),
+        let packet = match asked {
+            SecondAsked::Waits => return,
+            SecondAsked::Draws(packet) => *packet,
             SecondAsked::Not => {
                 self.second_idle = self.second_idle.saturating_add(1);
                 if self.second_idle == crate::second_view::IDLE_FRAMES {
@@ -16377,7 +16378,7 @@ impl Backend {
                         self.second_backoff = Default::default();
                     }
                 }
-                return false;
+                return;
             }
         };
         let size = [packet.surface.width, packet.surface.height];
@@ -16391,7 +16392,6 @@ impl Backend {
         } else {
             self.second_backoff.settle();
         }
-        first
     }
 
     /// Starts the second camera's renderer on a worker, for a picture of
@@ -16566,6 +16566,10 @@ impl Backend {
             second.backend.remake_frame_groups();
         }
         let _ = second.backend.render_view(packet);
+        // (without its targets it only cleared the texture)
+        if let Some(target) = &mut second.target {
+            target.drawn = !second.backend.oom.targets;
+        }
         // (a renderer waiting to be made again has tried nothing: its
         // refusal is not one more of this size)
         if second.backend.oom.targets && !second.backend.remake {

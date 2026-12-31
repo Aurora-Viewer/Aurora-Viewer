@@ -6,6 +6,35 @@ use super::*;
 use crate::camera::second::Subject;
 use crate::ui::second_camera::Unavailable;
 
+/// An automated capture's wait (AURORA_CAPTURE) for the second camera's
+/// first picture. A full video memory can refuse it for as long as it stays
+/// full: after [`Self::LONGEST`] the capture is taken without it, or
+/// AURORA_CAPTURE_EXIT would never close the viewer.
+#[derive(Debug, Default)]
+pub(super) struct CaptureWait(Option<Instant>);
+
+impl CaptureWait {
+    /// Longer than the renderer takes with empty shader caches, a refusal
+    /// and its tries again (30 s apart at most) included.
+    const LONGEST: Duration = Duration::from_secs(120);
+
+    /// Whether a capture due `now` is taken; `preparing`: the picture is
+    /// still to come. The wait starts with the first one held.
+    pub fn over(&mut self, preparing: bool, now: Instant) -> bool {
+        if !preparing {
+            self.0 = None;
+            return true;
+        }
+        self.0.get_or_insert(now);
+        self.given_up(now)
+    }
+
+    /// The picture did not come in time.
+    pub fn given_up(&self, now: Instant) -> bool {
+        self.0.is_some_and(|since| now.duration_since(since) >= Self::LONGEST)
+    }
+}
+
 impl App {
     /// Why the second camera cannot show our avatar now.
     fn second_camera_unavailable(&self) -> Option<Unavailable> {
@@ -107,7 +136,7 @@ impl App {
         log::info!("second camera demo: {framing:?} {size:?}");
     }
 
-    /// `preparing`: the renderer is still making what draws the picture.
+    /// `preparing`: the picture is still to come.
     pub(super) fn second_camera_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette, preparing: bool) {
         self.second_camera_demo();
         if !self.panels.second_camera {
@@ -129,5 +158,33 @@ impl App {
             self.settings.second_camera_framing = self.second_camera.framing;
             self.settings.save();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capture_waits_for_the_second_camera_but_not_for_ever() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut wait = CaptureWait::default();
+        // nothing to wait for
+        assert!(wait.over(false, at(0)));
+        assert!(!wait.given_up(at(1000)));
+        // still to come: held, from the first capture due on
+        assert!(!wait.over(true, at(1000)));
+        assert!(!wait.over(true, at(1119)));
+        assert!(!wait.given_up(at(1119)));
+        // the video memory never let it through: taken without it, and the
+        // captures after it at once
+        assert!(wait.over(true, at(1120)));
+        assert!(wait.given_up(at(1120)));
+        assert!(wait.over(true, at(1121)));
+        // the picture came: the next wait starts afresh
+        assert!(wait.over(false, at(1130)));
+        assert!(!wait.over(true, at(1200)));
+        assert!(!wait.given_up(at(1200)));
     }
 }

@@ -60,7 +60,7 @@ fn held_size(held: Option<[u32; 2]>, wanted: [u32; 2], button_down: bool) -> [u3
 
 impl SecondCameraUi {
     /// Show the window, when `open`; returns the picture to draw, if any.
-    /// `preparing`: the renderer is still making what draws it.
+    /// `preparing`: that picture is still to come.
     pub fn show(
         &mut self,
         ctx: &egui::Context,

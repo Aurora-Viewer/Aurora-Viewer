@@ -337,9 +337,26 @@ pub(crate) struct Target {
     pub texture: wgpu::Texture,
     pub id: egui::TextureId,
     pub size: [u32; 2],
+    /// The last frame drew the view into it.
+    pub drawn: bool,
+}
+
+/// Whether the second camera's window still waits for a picture: it asks
+/// for one (`wanted`), its renderer is there or can be made (`possible`:
+/// refused by the video memory, it is tried again), and the window's frame
+/// had none to show (`shown`). True between two tries as well, and while the
+/// renderer is there but the memory refuses the picture's own texture or
+/// targets.
+pub(crate) fn still_to_come(wanted: bool, possible: bool, shown: bool) -> bool {
+    wanted && possible && !shown
 }
 
 impl Target {
+    /// What egui shows of it: nothing until the view is drawn into it.
+    pub fn shown(&self) -> Option<egui::TextureId> {
+        self.drawn.then_some(self.id)
+    }
+
     /// A texture of the renderer's output `format` that the second backend
     /// draws into, shown by egui through its plain view, as the previews
     /// are (preview.rs): the post pass writes display-encoded values, which
@@ -372,7 +389,12 @@ impl Target {
         let bytes = u64::from(size[0]) * u64::from(size[1]) * u64::from(format.block_copy_size(None).unwrap_or(4));
         let (texture, view) = crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false)?;
         let id = egui.register_native_texture(device, &view, wgpu::FilterMode::Linear);
-        Ok(Target { texture, id, size })
+        Ok(Target {
+            texture,
+            id,
+            size,
+            drawn: false,
+        })
     }
 }
 
@@ -553,6 +575,33 @@ mod tests {
         let (mut making, worker) = Making::<u32>::start(1 << 20, |_| std::panic::resume_unwind(Box::new("down")), |_| {}).expect("worker");
         assert!(worker.join().is_err());
         assert_eq!(making.take(), Made::Nothing);
+    }
+
+    /// #7076: the window waits from its first request until a picture is
+    /// there, whatever holds it up: the worker, the time between two tries
+    /// with the video memory full, the picture's own texture refused.
+    #[test]
+    fn a_picture_is_still_to_come_until_one_can_be_shown() {
+        assert!(still_to_come(true, true, false));
+        assert!(!still_to_come(true, true, true), "it is there");
+        assert!(!still_to_come(true, false, false), "it never comes: the renderer cannot be made");
+        assert!(!still_to_come(false, true, false), "the window is closed or paused");
+    }
+
+    /// The picture's texture is there before anything is drawn into it: the
+    /// window shows none of it until then.
+    #[test]
+    fn a_picture_not_drawn_yet_is_not_shown() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut egui = egui_wgpu::Renderer::new(&device, format, Default::default());
+        let mut target = Target::new(&device, &mut egui, format, [8, 8]).expect("texture");
+        assert_eq!(target.shown(), None);
+        target.drawn = true;
+        assert_eq!(target.shown(), Some(target.id));
     }
 
     fn cmd(record: u32, x: f32, radius: f32) -> DrawCmd {

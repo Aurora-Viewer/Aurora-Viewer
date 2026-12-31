@@ -1027,6 +1027,9 @@ then of a later frame than `AURORA_CAPTURE_FRAMES` says, the scene having gone
 on. With warm shader caches there is next to nothing to wait for. When the
 driver refuses the stochastic order's pipelines, the screenshot is taken in
 the sorted order, and the log says so (`oit stochastic: no pipelines for …`).
+It waits for the second camera's first picture too, when its window is open, for
+120 s at most: with a video memory that stays full, the screenshot is then taken
+without it, and the log says so (`captured without the second camera's picture`).
 A photo (`AURORA_DEMO_SNAPSHOT`) does not wait for that order.
 
 `AURORA_CAPTURE` with a sky scenario (`AURORA_DEMO_CLOUDS`,
@@ -1723,7 +1726,9 @@ when unfocused") is ignored during a screenshot.
   window says "Preparing the preview…", the 3D view goes on, no `slow
   frame:` line comes with `AURORA_PROFILE=1`, and `AURORA_CAPTURE` waits.
   To see it for long, `AURORA_RT_SHADOWS=1` with empty shader caches: the
-  second camera's pipelines are not the window's then. Closed meanwhile,
+  second camera's pipelines are not the window's then. It says so until a
+  picture is there: between two tries with the video memory full too, and
+  while that memory refuses the picture's own texture. Closed meanwhile,
   the log says `second camera: renderer not wanted any more` about two
   seconds later. Look
   for the face, the whole body or the back in the window, with the colours

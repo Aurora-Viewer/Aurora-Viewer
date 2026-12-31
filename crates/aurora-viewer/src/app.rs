@@ -1718,6 +1718,8 @@ pub struct App {
     /// AURORA_CAPTURE: file, frames to capture (several: one file each,
     /// `<name>-<frame>.png`), quit after the last one.
     capture: Option<(Vec<(u64, std::path::PathBuf)>, bool)>,
+    /// Its wait for the second camera's picture.
+    capture_second_camera: second_camera::CaptureWait,
     /// The camera of a sky scenario (AURORA_DEMO_CLOUDS, _SKY_OPTICS,
     /// _NIGHT_SKY) in an automated capture, held until its last frame
     /// (`hold_demo_sky_view`): eye and target.
@@ -3211,6 +3213,7 @@ impl App {
                     std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
                 )
             }),
+            capture_second_camera: Default::default(),
             demo_sky_view: None,
         }))
     }
@@ -18094,7 +18097,9 @@ impl App {
                 && gfx.renderer.settings_applied()
                 && !gfx.renderer.order_pending()
                 // (nor a second camera's window still without its picture)
-                && !gfx.renderer.second_view_preparing()
+                && self
+                    .capture_second_camera
+                    .over(gfx.renderer.second_view_preparing(), Instant::now())
             {
                 gfx.renderer.capture_request = true;
                 self.inventory_images.auto_capture_pending = true;
@@ -18107,11 +18112,15 @@ impl App {
             if picture.is_some() {
                 self.inventory_images.auto_capture_pending = false;
             }
-            if let Some((w, h, px)) =
-                picture.filter(|_| !gfx.renderer.captured_order_pending() && !gfx.renderer.captured_second_preparing())
-                && !files.is_empty()
+            let second_missing = gfx.renderer.captured_second_preparing();
+            if let Some((w, h, px)) = picture.filter(|_| {
+                !gfx.renderer.captured_order_pending() && (!second_missing || self.capture_second_camera.given_up(Instant::now()))
+            }) && !files.is_empty()
             {
                 let (at, file) = files.remove(0);
+                if second_missing {
+                    log::warn!("frame {at} captured without the second camera's picture: it did not come in time");
+                }
                 match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
                     Err(e) => log::warn!("capture failed: {e}"),

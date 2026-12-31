@@ -3413,8 +3413,10 @@ pub struct RenderStats {
     /// pipelines being made or waiting for others to compile first. False
     /// again once they are there, or cannot be made.
     pub order_pending: bool,
-    /// The second camera's renderer is being made on a worker
-    /// (second_view.rs): its window has no picture yet.
+    /// The second camera's window asks for a picture and has none to show
+    /// yet: its renderer is being made on a worker, or what it needs waits
+    /// for video memory (`second_view::still_to_come`). False once its
+    /// renderer cannot be made at all.
     pub second_view_preparing: bool,
     /// The video memory refused the targets of the exact order
     /// (`RiggedBlendDepth::Exact`): the blended faces are to come sorted, as

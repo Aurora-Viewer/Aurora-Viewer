@@ -1868,7 +1868,8 @@ impl Renderer {
     }
 
     /// The second camera's picture is still to come: its renderer is being
-    /// made on a worker (second_view.rs).
+    /// made on a worker, or waits for video memory (second_view.rs). For as
+    /// long as that memory stays full.
     pub fn second_view_preparing(&self) -> bool {
         self.last_stats.second_view_preparing
     }
