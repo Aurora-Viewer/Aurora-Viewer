@@ -541,7 +541,8 @@ fn all_of(which: f32, by: f32) -> vec3<f32> {
 
 /// What a hit mirrors is dimmed with the light it scatters, in the bounced
 /// light as in a reflection, as the view dims both: no more is taken of a face
-/// that mirrors than of a matt one, its hue stays, and it ends black.
+/// that mirrors than of a matt one, its hue stays, and it ends black. At any
+/// reflection gain.
 #[test]
 fn a_hit_that_mirrors_is_dimmed_whole_gpu() {
     let source = mirroring()
@@ -549,6 +550,7 @@ fn a_hit_that_mirrors_is_dimmed_whole_gpu() {
 // v: 0 for the indirect light and 1 for a reflection, the sky's model, the
 // face (0 legacy, 1 a PBR mirror, 2 a rough PBR one), what the lamps take
 fn rule(v: vec4<f32>) -> f32 {
+    params.lit.clouds.z = GAIN;
     params.lit.light = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     params.lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
     params.lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, v.y);
@@ -562,8 +564,9 @@ fn rule(v: vec4<f32>) -> f32 {
     // the luminance that went, over what the face takes of it
     let base = base_color(0u, vec2<f32>(0.0), 0.0).rgb;
     let color = base * select(1.0, 0.96, pbr && v.y > 0.5) * select(1.0, 0.9, v.y > 0.5 && v.y < 1.5);
-    // (a legacy face keeps of its own light what its environment leaves)
-    let own = select(0.6, 1.0, pbr);
+    // (a legacy face keeps of its own light what its environment leaves,
+    // and below a reflection gain of 1 that much more)
+    let own = select(1.0 - 0.4 * min(GAIN, 1.0), 1.0, pbr);
     return dot(whole, LUMA) * (1.0 - left.g) / (dot(color, LUMA) * own * min(v.w, 1e3));
 }";
     let faces: Vec<[f32; 3]> = [0.0, 1.0]
@@ -571,26 +574,29 @@ fn rule(v: vec4<f32>) -> f32 {
         .flat_map(|which| [0.0, 1.0, 2.0].map(|sky| [*which, sky]))
         .flat_map(|[which, sky]| [0.0, 1.0, 2.0].map(|face| [which, sky, face]))
         .collect();
-    let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 0.4]).collect();
-    let Some(shares) = evaluate(&source, &cases) else {
-        return;
-    };
-    for (case, share) in cases.iter().zip(shares) {
-        assert!(
-            (share - 1.0).abs() < 2e-3,
-            "{share} of what the light takes went (-1: its hue changed): {case:?}"
-        );
-    }
-    let dark = source.replace("fn rule(", "fn before(")
-        + "
-fn rule(v: vec4<f32>) -> f32 {
-    before(v);
-    let c = all_of(v.x, v.w);
-    return max(abs(c.r), max(abs(c.g), abs(c.b)));
-}";
-    let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 1e4]).collect();
-    for (case, left) in cases.iter().zip(evaluate(&dark, &cases).expect("the GPU of the first")) {
-        assert!(left < 1e-5, "{left} left under the strongest light: {case:?}");
+    // Light balance's reflection gain: at 1, below it and above it
+    for gain in [1.0_f32, 0.5, 0.0, 3.0] {
+        let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 0.4]).collect();
+        let Some(shares) = evaluate(&source.replace("GAIN", &format!("{gain:?}")), &cases) else {
+            return;
+        };
+        for (case, share) in cases.iter().zip(shares) {
+            assert!(
+                (share - 1.0).abs() < 2e-3,
+                "{share} of what the light takes went (-1: its hue changed): {case:?} at {gain}"
+            );
+        }
+        let dark = source.replace("GAIN", &format!("{gain:?}")).replace("fn rule(", "fn before(")
+            + "
+    fn rule(v: vec4<f32>) -> f32 {
+        before(v);
+        let c = all_of(v.x, v.w);
+        return max(abs(c.r), max(abs(c.g), abs(c.b)));
+    }";
+        let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 1e4]).collect();
+        for (case, left) in cases.iter().zip(evaluate(&dark, &cases).expect("the GPU of the first")) {
+            assert!(left < 1e-5, "{left} left under the strongest light: {case:?} at {gain}");
+        }
     }
 }
 
@@ -953,6 +959,6 @@ fn rule(v: vec4<f32>) -> f32 {
         assert!(apart < 1e-5, "{apart} off: {case:?}");
     }
     // (the screen-space ones too)
-    assert!(shader_function(&ssr, "fs_ssr", &[]).contains("hit.rgb * (k * held.y)"));
+    assert!(shader_function(&ssr, "fs_ssr", &[]).contains("hit.rgb * (gain * k * held.y)"));
     assert!(!ssr.contains(", g.w"), "the metallic is read with what is left");
 }
