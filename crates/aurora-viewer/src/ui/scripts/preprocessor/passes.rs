@@ -1431,6 +1431,15 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
         }
         let mut body_edits: Vec<Edit> = Vec::new();
         let body_start = tokens[body.open].end;
+        // Loop spans in this body (for/while/do statements), for
+        // the loop-carried write check below.
+        let loop_spans: Vec<(usize, usize)> = (body.open + 1..body.close)
+            .filter(|index| tokens[*index].kind == Kind::Word && matches!(tokens[*index].text.as_str(), "for" | "while" | "do"))
+            .map(|index| {
+                let end = statement_end(tokens, index, &analysis.brace_match, &analysis.paren_match, 0).unwrap_or(body.close);
+                (index, end)
+            })
+            .collect();
         for (param_pos, param_id) in body.params.iter().enumerate() {
             let param = &analysis.decls[*param_id];
             let (arg_start, arg_end) = args[param_pos];
@@ -1506,7 +1515,7 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     while stmt_start > body.open + 1 && !matches!(tokens[stmt_start - 1].text.as_str(), ";" | "{" | "}") {
                         stmt_start -= 1;
                     }
-                    let stmt_end = statement_semi(tokens, stmt_start).unwrap_or(*reference + 1);
+                    let stmt_end = statement_semi(tokens, stmt_start).unwrap_or(body.close);
                     // An assignment to the argument variable at or
                     // before the use would change what the inlined
                     // read sees; a component or index write counts
@@ -1539,6 +1548,18 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                             }
                         }
                     }
+                    // A read inside a loop whose body writes the
+                    // argument variable sees later iterations' writes,
+                    // not the snapshot taken at the call.
+                    if loop_spans.iter().any(|(start, end)| *start <= *reference && *reference < *end)
+                        && (body.open + 1..body.close).any(|index| {
+                            tokens[index].kind == Kind::Word
+                                && tokens[index].text == *var
+                                && (is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index))
+                        })
+                    {
+                        disqualified = true;
+                    }
                 }
                 if disqualified {
                     break;
@@ -1553,10 +1574,22 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     disqualified = true;
                     break;
                 }
+                // A cast directly on the parameter
+                // (`(integer)p`) wraps the substituted argument:
+                // adjacent casts are invalid LSL, `(integer)(string)k`
+                // is not, and the extra parens are harmless elsewhere.
+                let cast_wrapped = *reference >= 3
+                    && tokens[*reference - 1].text == ")"
+                    && is_type(&tokens[*reference - 2].text)
+                    && tokens[*reference - 3].text == "(";
                 body_edits.push((
                     tokens[*reference].start - body_start,
                     tokens[*reference].end - body_start,
-                    arg_text.to_owned(),
+                    if cast_wrapped {
+                        format!("({arg_text})")
+                    } else {
+                        arg_text.to_owned()
+                    },
                 ));
             }
             if disqualified {
@@ -1783,7 +1816,7 @@ enum Val {
 impl Val {
     fn numeric(&self) -> Option<f64> {
         match self {
-            Val::Int(v) => Some(*v as f64),
+            Val::Int(v) => Some(lsl_f32(*v as f64)),
             Val::Float(v) => Some(*v),
             _ => None,
         }
@@ -1836,7 +1869,7 @@ fn emit_val(value: &Val) -> Option<String> {
         Val::Str(s) => lex::quoted(s),
         // A key in a list is not a string: keep the conversion so
         // the entry stays a key.
-        Val::Key(s) => format!("(key){}", lex::quoted(s)),
+        Val::Key(s) => format!("((key){})", lex::quoted(s)),
         Val::Vector(parts) => {
             let parts: Option<Vec<_>> = parts.iter().map(|p| float_token(*p)).collect();
             format!("<{}>", parts?.join(","))
@@ -2383,9 +2416,12 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
                     reads.push(index);
                 }
             }
-            // Literal propagation.
+            // Literal propagation. A label after the declaration can
+            // be jumped to from before it, skipping the initializer:
+            // reads after the label must keep the variable.
             if assignments.is_empty()
                 && !reads.iter().any(|reference| postfix_assignment(&tokens, &analysis, *reference))
+                && !(decl.stmt_end_tok + 1..decl.scope_end.min(tokens.len())).any(|k| tokens[k].text == "@")
                 && let Some(init) = &decl.init
                 && is_literal_for(&decl.ty, &tokens[init.first..init.last])
             {
@@ -3415,6 +3451,35 @@ mod tests {
         assert!(result.contains("a_value = 1;"), "{result}");
         assert!(result.contains("b_value = 2;"), "{result}");
         assert!(!result.contains("a_value = 1, b_value = 2;"), "{result}");
+    }
+
+    #[test]
+    fn inlining_keeps_a_helper_that_reads_a_global_inside_a_loop_that_writes_it() {
+        let source =
+            "integer g = 1;\nshow(integer p) { do { llOwnerSay((string)p); ++g; } while (g < 3); }\ndefault { state_entry() { show(g); } }";
+        assert_eq!(inline_helpers(source), source);
+    }
+
+    #[test]
+    fn inlining_parenthesizes_a_substituted_cast_argument() {
+        let source = "helper(string p) { llSay(0, (string)((integer)p)); }\ndefault { state_entry() { key k; helper((string)k); } }";
+        let result = inline_helpers(source);
+        assert!(result.contains("(integer)((string)k)"), "{result}");
+    }
+
+    #[test]
+    fn literal_propagation_skips_locals_a_jump_can_skip() {
+        let source = "default { state_entry() { jump use; integer x = 7; @use; llOwnerSay((string)x); } }";
+        let result = local_constants(source);
+        assert!(result.contains("@use;"), "{result}");
+        assert!(result.contains("(string)x"), "{result}");
+    }
+
+    #[test]
+    fn mixed_integer_float_folds_convert_the_integer_through_binary32() {
+        let source = "default { state_entry() { llSay(0, (string)(16777217 - 16777216.0)); } }";
+        let result = fold_constants(source);
+        assert!(result.contains("(string)(0.0)"), "{result}");
     }
 
     #[test]
