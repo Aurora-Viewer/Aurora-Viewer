@@ -4389,7 +4389,9 @@ fn darkened(lit: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
 // no metal, then for each step of the metallic. So with multisampling, whose
 // resolve averages the channel over a pixel's samples, the edge between two
 // undimmed surfaces is not dimmed, and the edge of a shade over what is no metal
-// is by half: a pure metal, at the far ends, is never dimmed.
+// is by half: a pure metal, at the far ends, is never dimmed. (Between two
+// surfaces partly metal, one of them dimmed, the mean may read as no metal.) So
+// a plain 0 is no matte face's: `gbuffer_matte`, and what clears the G-buffer.
 fn metal_and_left(metallic: f32, left: f32) -> f32 {
     let steps = frame.light_projectors.zw;
     if (steps.x == 0u) { return metallic; }

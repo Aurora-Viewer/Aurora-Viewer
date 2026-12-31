@@ -668,7 +668,8 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
 fn fs_sky_g(in: SkyOut) -> GOut {
     var o: GOut;
     o.color = sky_pixel(in);
-    o.gbuf = vec4<f32>(0.5, 0.5, 1.0, 0.0);
+    // (as the G-buffer is cleared: renderer.rs `gbuf_matte`)
+    o.gbuf = vec4<f32>(0.5, 0.5, 1.0, metal_and_left(0.0, 1.0));
     o.albedo = vec4<f32>(0.0);
     return o;
 }
@@ -1149,7 +1150,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
 fn fs_terrain_g(in: TerrainOut) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(terrain_color(in), 1.0);
-    o.gbuf = vec4<f32>(oct_encode(normalize(in.normal)), 1.0, 0.0);
+    o.gbuf = gbuffer_matte(normalize(in.normal));
     o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
@@ -5870,6 +5871,12 @@ fn rain_oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
+// Whether the G-buffer holds no facing there: what it is cleared to, and what a
+// matte face that is dead level writes too.
+fn rain_cleared(g: vec4<f32>) -> bool {
+    return abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && metal_left_of(g.w).x < 0.004;
+}
+
 // How level a build is all around a point: the least upward of the smooth
 // facings (G-buffer) at the point and at eight points about 15 and 30 cm
 // around it. A floor faces up everywhere; a log, a rock's top or a mound
@@ -5899,7 +5906,7 @@ fn rain_build_level(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
         let p = world_from_depth(at, d);
         if (rain_off_ground(world, p) || p.z - world.z > 0.03 + 0.08 * distance(p, world)) { continue; }
         let g = textureLoad(rain_gbuf, vec2<i32>(at * frame.screen.xy), 0);
-        if (abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && g.w < 0.004) { continue; }
+        if (rain_cleared(g)) { continue; }
         var gn = rain_oct_decode(g.xy);
         if (dot(gn, frame.camera_pos.xyz - p) < 0.0) { gn = -gn; }
         // insert, keeping them sorted
@@ -5922,7 +5929,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
     let world = world_from_depth(uv, depth);
     if (world.z < frame.params.y) { discard; }
     let g = textureLoad(rain_gbuf, vec2<i32>(in.clip.xy), 0);
-    let cleared = abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && g.w < 0.004;
+    let cleared = rain_cleared(g);
     if (rain_debug > 1.5 && rain_debug < 2.5) {
         // the facing the snow is judged by below, the G-buffer's where it has one
         var dn = rain_depth_normal(uv, world);
@@ -5949,7 +5956,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
         var n = rain_oct_decode(g.xy);
         if (dot(n, frame.camera_pos.xyz - world) < 0.0) { n = -n; }
         // rough reads as porous; metal never soaks anything up
-        let porosity = clamp((g.z - 0.15) / 0.7, 0.0, 1.0) * (1.0 - g.w);
+        let porosity = clamp((g.z - 0.15) / 0.7, 0.0, 1.0) * (1.0 - metal_left_of(g.w).x);
         // the median around says whether a surface is level, but only one
         // that is itself near level: a leg in front of the ground is mostly
         // ground around it. Its own facing is the G-buffer's, smooth across
@@ -8123,7 +8130,7 @@ fn fs_snow_fill_g(in: SnowMeshOut) -> GOut {
     let c = snow_mesh_lit(in, snow_mesh_marked(in));
     var o: GOut;
     o.color = vec4<f32>(c.rgb / max(c.a, 0.001) * snow_mesh_tint(in), 1.0);
-    o.gbuf = vec4<f32>(oct_encode(normalize(in.n)), 1.0, 0.0);
+    o.gbuf = gbuffer_matte(normalize(in.n));
     o.albedo = vec4<f32>(vec3<f32>(0.92) * snow_tint().rgb, 1.0);
     return o;
 }

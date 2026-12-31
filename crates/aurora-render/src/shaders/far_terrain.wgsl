@@ -170,7 +170,7 @@ fn fs_far_g(in: FarOut) -> GOut {
         let s = far_shade(in, dx, dy);
         o.color = vec4<f32>(s.color, 1.0);
         // matte, not metallic: no screen-space reflection on it
-        o.gbuf = vec4<f32>(oct_encode(s.normal), 1.0, 0.0);
+        o.gbuf = gbuffer_matte(s.normal);
         o.albedo = vec4<f32>(s.albedo, 1.0);
     } else {
         discard;
@@ -252,7 +252,7 @@ fn fs_far_block_g(in: FarOut) -> GOut {
     if (far_block_kept(in)) {
         let s = far_shade(in, dx, dy);
         o.color = vec4<f32>(s.color, 1.0);
-        o.gbuf = vec4<f32>(oct_encode(s.normal), 1.0, 0.0);
+        o.gbuf = gbuffer_matte(s.normal);
         o.albedo = vec4<f32>(s.albedo, 1.0);
     } else {
         discard;
@@ -349,7 +349,7 @@ fn fs_far_model_g(in: FarModelOut) -> GOut {
     if (far_model_kept(in)) {
         let s = far_model_shade(in, dx, dy);
         o.color = vec4<f32>(s.color, 1.0);
-        o.gbuf = vec4<f32>(oct_encode(s.normal), 1.0, 0.0);
+        o.gbuf = gbuffer_matte(s.normal);
         o.albedo = vec4<f32>(s.albedo, 1.0);
     } else {
         discard;

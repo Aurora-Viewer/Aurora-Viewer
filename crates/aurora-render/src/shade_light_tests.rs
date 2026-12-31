@@ -806,12 +806,73 @@ fn rule(v: vec4<f32>) -> f32 {
                 assert!(left < 1.0 || lefts[i] == 1.0, "{case}");
             }
         }
+        // what the channel is cleared to is what a matte face writes
+        let matte = "
+fn rule(v: vec4<f32>) -> f32 {
+    frame.light_projectors = vec4<u32>(0u, 0u, STEPS);
+    let back = metal_left_of(held(v.x));
+    return select(back.x, back.y, v.y > 0.5);
+}";
+        let clear = crate::renderer::gbuf_matte(steps) as f32;
+        let found = evaluate(
+            &(channel(rounded, steps) + matte),
+            &[[clear, 0.0, 0.0, 0.0], [clear, 1.0, 0.0, 0.0]],
+        );
+        assert_eq!(found, Some(vec![0.0, 1.0]), "{steps:?}");
+        assert_eq!(crate::renderer::gbuf_matte([0, 0]), 0.0);
     }
     use wgpu::TextureFormat as F;
     for format in [F::Rgba16Unorm, F::Rgba8Unorm, F::Rgba16Float] {
         for (ssr, takes) in [(true, false), (false, true), (false, false)] {
             assert_eq!(crate::renderer::gbuf_steps(format, ssr, takes), [0, 0], "the channel as it was");
         }
+    }
+}
+
+/// Every pass that writes that channel lays it out so, the matte faces' and the
+/// sky's too, and what clears it: a plain 0 there is a metal wholly dimmed. And
+/// every pass that reads it finds the metallic by its layout.
+#[test]
+fn no_pass_writes_or_reads_the_channel_as_a_plain_metallic() {
+    let read = |source: &str| source.replace("\r\n", "\n");
+    let (object, env) = (object(), read(include_str!("shaders/env.wgsl")));
+    let far = read(include_str!("shaders/far_terrain.wgsl"));
+    let mut writes = 0;
+    for source in [&object, &env, &far] {
+        for line in source.lines().filter(|line| line.contains(".gbuf = ")) {
+            let laid_out = ["gbuffer(", "gbuffer_matte(", "metal_and_left("].iter().any(|by| line.contains(by));
+            assert!(laid_out, "{line}");
+            writes += 1;
+        }
+    }
+    assert!(writes >= 11, "{writes} found");
+    // (the clouds' and the fog's have an empty mask there)
+    for (name, source) in [("clouds", include_str!("clouds.rs")), ("fog", include_str!("fog.rs"))] {
+        let gbuf = &source[source.find("if let Some(format) = gbuf {").expect(name)..];
+        assert!(gbuf[..300].contains("write_mask: wgpu::ColorWrites::empty()"), "{name}");
+    }
+    let renderer = read(include_str!("renderer.rs"));
+    assert!(renderer.contains("a: gbuf_matte([main.light_projectors[2], main.light_projectors[3]]),"));
+    let ssr = read(include_str!("shaders/ssr.wgsl"));
+    let reflect = read(include_str!("shaders/rt_reflect.wgsl"));
+    let guides = read(include_str!("shaders/dlss_guides.wgsl"));
+    let passes = [
+        shader_function(&ssr, "fs_ssr", &[]),
+        shader_function(&ssr, "fs_ssr_rt", &[]),
+        shader_function(&reflect, "cs_reflect", &[]),
+        shader_function(&guides, "fs_main", &[]),
+        shader_function(&env, "rain_build_level", &[]),
+        shader_function(&env, "fs_rain_wet_g", &[]),
+        shader_function(&env, "rain_cleared", &[]),
+    ];
+    for pass in passes {
+        let name = pass.lines().next().unwrap_or_default().to_owned();
+        assert!(
+            pass.contains("metal_of(g.w,") || pass.contains("metal_left_of(g.w)") || pass.contains("rain_cleared(g)"),
+            "{name}"
+        );
+        let left = pass.replace("metal_of(g.w,", "").replace("metal_left_of(g.w)", "");
+        assert!(!left.contains("g.w"), "{name} reads it as it is");
     }
 }
 

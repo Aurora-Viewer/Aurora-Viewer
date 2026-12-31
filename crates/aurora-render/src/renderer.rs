@@ -195,6 +195,13 @@ pub(crate) fn gbuf_steps(format: wgpu::TextureFormat, ssr: bool, takes: bool) ->
     }
 }
 
+/// What a channel of these `steps` ([`gbuf_steps`]) holds of a face that is no
+/// metal and is not dimmed: what the G-buffer is cleared to.
+pub(crate) fn gbuf_matte([metal, left]: [u32; 2]) -> f64 {
+    let half = f64::from(metal * left);
+    if half > 0.0 { half / (2.0 * half - 1.0) } else { 0.0 }
+}
+
 /// The base colour beside the G-buffer, for DLSS Ray Reconstruction's guides.
 pub(crate) const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -22118,7 +22125,7 @@ impl Backend {
                             r: 0.5,
                             g: 0.5,
                             b: 1.0,
-                            a: 0.0,
+                            a: gbuf_matte([main.light_projectors[2], main.light_projectors[3]]),
                         }),
                         store: if gr.is_some() {
                             wgpu::StoreOp::Discard

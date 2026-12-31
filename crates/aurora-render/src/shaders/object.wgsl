@@ -3763,6 +3763,11 @@ fn gbuffer(s: Shaded) -> vec4<f32> {
     return vec4<f32>(oct_encode(normalize(s.n)), s.roughness, metal_and_left(s.metallic, lamps_left));
 }
 
+// The same of a matte surface that is no metal, facing `n`.
+fn gbuffer_matte(n: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(oct_encode(n), 1.0, metal_and_left(0.0, lamps_left));
+}
+
 // The alpha tests of masked faces keep every texel at or above the cutoff,
 // as LL's materialF.glsl and pbropaqueF.glsl (`alpha < minimum_alpha`): a
 // cutoff of 0 draws the whole face, which creators use to show opaque a
@@ -6345,7 +6350,7 @@ fn fs_impostor_g(in: SpriteOut) -> GOut {
     var o: GOut;
     o.color = impostor_color(in);
     // matte, not metallic: no screen-space reflection on the card
-    o.gbuf = vec4<f32>(oct_encode(in.normal), 1.0, 0.0);
+    o.gbuf = gbuffer_matte(in.normal);
     // (the picture was taken lit: its colour stands for the albedo)
     o.albedo = vec4<f32>(min(o.color.rgb, vec3<f32>(1.0)), 1.0);
     return o;
