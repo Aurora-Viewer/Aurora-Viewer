@@ -90,7 +90,9 @@ pub(super) fn show(
             Tool::Create => 2.0,
             _ => 3.0,
         };
-        let mut floater = Floater::new(id, title, egui::pos2(beside, 40.0 + 36.0 * slot), default_size(which)).silent();
+        let mut floater = Floater::new(id, title, egui::pos2(beside, 40.0 + 36.0 * slot), default_size(which))
+            .help(aurora_i18n::tr!("floater-quick-jump-help"))
+            .silent();
         floater.min_size = Vec2::new(240.0, 140.0);
         // The Create window as tall as what it shows (human request,
         // 2026-11-24): no scroll bar, its height following its shapes and

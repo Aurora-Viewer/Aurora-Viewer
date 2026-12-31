@@ -16293,6 +16293,20 @@ impl App {
             raw.events.splice(..0, [release, egui::Event::PointerGone]);
         }
         raw.events.extend(self.alt_text.drain(..).map(egui::Event::Text));
+        if raw.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::PointerButton { pressed: true, .. }
+                    | egui::Event::Touch {
+                        phase: egui::TouchPhase::Start,
+                        ..
+                    }
+            )
+        }) {
+            ui::widgets::clear_pending_context_click(&self.egui_ctx);
+        } else {
+            raw.events.extend(ui::widgets::take_synthetic_context_click(&self.egui_ctx));
+        }
         self.carry_own_input(&mut raw);
         self.demo_script_input(&mut raw);
         // Synthetic preedit uses the ordinary focused Conversations editor.
@@ -16696,6 +16710,7 @@ impl App {
         // Director and Photo) lets go of it.
         self.controls_held.clear();
         self.controls_pad_yaw = 0.0;
+        ui::widgets::sync_frame_keyboard_trigger(&ctx, &raw.events);
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
             // before any field reads its keys: Ctrl+W is the frontmost window's
@@ -17130,6 +17145,7 @@ impl App {
             self.net.set_asset_connections(crate::net_adapters::mode(&self.settings));
         }
         self.handle_actions(actions, event_loop);
+        ui::widgets::clear_keyboard_trigger(&self.egui_ctx);
         if self.vr_at_start && self.in_world() {
             // the scene around has a moment to arrive before the headset
             let since = *self.vr_world_since.get_or_insert_with(Instant::now);
@@ -26301,6 +26317,7 @@ impl App {
         } else if self.oiia.playing() && ui::spinning_cat::stop(&ctx, &p) {
             self.oiia.stop();
         }
+        ui::widgets::finish_floater_navigation(&ctx);
         self.ui_parts.lap(Part::UiRest, t);
         a
     }
@@ -30569,6 +30586,7 @@ impl ApplicationHandler for App {
                     // and Page keys, as in the Legacy Viewer (keybinds.rs)
                     let code = crate::keybinds::binding_code(code, &ke.logical_key);
                     let pressed = ke.state == ElementState::Pressed;
+                    let _keyboard_trigger = pressed.then(|| ui::widgets::scope_keyboard_trigger(&self.egui_ctx));
                     let mods = self.key_mods(ke);
                     let altgr_text = self.altgr_text_input(ke);
                     // The spinning cat watches for its code (crate::oiia):
@@ -30917,6 +30935,17 @@ impl ApplicationHandler for App {
                     }
                     // Ctrl / Alt shortcuts of the viewer still work while a text
                     // field has the focus (chat bar, login fields...)
+                    if pressed
+                        && !ke.repeat
+                        && code == KeyCode::ContextMenu
+                        && mods == Mods::default()
+                        && self.in_world()
+                        && self.windows_drawn()
+                        && !self.exit_prompt.open
+                        && self.options_ui.capture.is_none()
+                    {
+                        ui::widgets::request_context_menu_for_focused(&self.egui_ctx);
+                    }
                     let shortcut = pressed
                         && (shortcut_while_typing(
                             typing,
@@ -30973,6 +31002,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.last_input = Instant::now();
+                if *state == ElementState::Pressed {
+                    ui::widgets::clear_keyboard_trigger(&self.egui_ctx);
+                }
                 // (AURORA_DEMO_BUSY_PAUSE: a click ends the demo's busy card,
                 // as the focus does a real one; busy_pause.rs)
                 if *state == ElementState::Pressed && self.busy_pause.paused() {

@@ -198,7 +198,9 @@ fn new_conversation(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut Chat
         egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0)),
         if resp.hovered() || open { p.ink } else { p.muted },
     );
-    let resp = resp.on_hover_text(aurora_i18n::tr!("ui-chat-new-conversation"));
+    let new_conv_tip = aurora_i18n::tr!("ui-chat-new-conversation");
+    crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, new_conv_tip);
+    let resp = resp.on_hover_text(new_conv_tip);
     if std::mem::take(&mut st.demo_new_menu) {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
     }
@@ -731,6 +733,9 @@ fn column_toggle(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi, actions: &mut 
             p.muted
         },
     );
+    if !off {
+        crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, tip);
+    }
     if resp.on_hover_text(tip).clicked() {
         let was = st.column.collapsed;
         st.column = st.column.toggled(narrow);
@@ -1322,7 +1327,9 @@ fn voice_panel(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut ChatUi, a
             egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0)),
             p.on_accent,
         );
-        if resp.on_hover_text(aurora_i18n::tr!("ui-call-hang-up")).clicked() {
+        let hang_up_tip = aurora_i18n::tr!("ui-call-hang-up");
+        crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, hang_up_tip);
+        if resp.on_hover_text(hang_up_tip).clicked() {
             actions.push(ConvAction::HangUp);
         }
     });
@@ -1353,6 +1360,7 @@ pub(super) fn square_button(
         egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0)),
         if off { p.danger } else { p.ink },
     );
+    crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, tip);
     resp.on_hover_text(tip)
 }
 

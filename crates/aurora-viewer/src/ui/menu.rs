@@ -1065,6 +1065,7 @@ fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut
             });
             if escape_pressed && !row_chosen(&ctx) && ctx.memory(|m| m.focused()).is_none() && owner_alive {
                 ctx.memory_mut(|m| m.request_focus(owner));
+                super::keyboard_focus::show_for_viewport(&ctx);
                 ctx.request_repaint();
             }
         }
@@ -3380,6 +3381,9 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     // (an Enter with the keys that changed the query waits for its rows,
     // even when the query before had none)
     let activate = ((enter && state.count > 0) || state.enter_pending) && !query_changed;
+    if activate && state.enter_pending {
+        super::widgets::note_keyboard_trigger(ui.ctx());
+    }
     let scroll = down || up || state.reveal;
     state.enter_pending = enter && query_changed;
     state.reveal = query_changed;

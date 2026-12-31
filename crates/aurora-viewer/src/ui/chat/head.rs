@@ -457,6 +457,9 @@ fn tool(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, icon: &str, tip: &str,
         egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)),
         color,
     );
+    if tone != Tone::Off {
+        crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, tip);
+    }
     resp.on_hover_text(tip)
 }
 

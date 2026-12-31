@@ -77,6 +77,17 @@ pub fn editor_focused(ctx: &egui::Context) -> bool {
     state.frame + 1 >= ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) && resolve(ctx, &state).is_some()
 }
 
+/// Whether an open script editor's source text box currently holds keyboard
+/// focus (so `Ctrl+/` stays with its line-comment command, not Quick-Jump).
+pub(crate) fn source_focused(ctx: &egui::Context) -> bool {
+    let Some(focused) = ctx.memory(|m| m.focused()) else {
+        return false;
+    };
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<State>(state_id()))
+        .is_some_and(|state| state.claims.iter().any(|c| c.owner == focused && c.frame + 1 >= frame))
+}
+
 /// Run once after all editors handled clicks, before drawing the shared find.
 pub(super) fn find(ctx: &egui::Context, editors: &mut [Editor], search: &mut Search) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);

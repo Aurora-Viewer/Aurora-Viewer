@@ -167,6 +167,9 @@ fn icon_button_glyph(
             },
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title));
+        if enabled {
+            crate::ui::widgets::quick_jump_label(ui.ctx(), response.id, title);
+        }
         response.on_hover_text(title)
     })
     .inner
@@ -384,6 +387,7 @@ pub(super) fn navigation_button_marked(
         painter.galley(egui::pos2(left + lead, rect.center().y - galley.size().y / 2.0), galley, color);
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, title));
+    crate::ui::widgets::quick_jump_label(ui.ctx(), response.id, title);
     #[cfg(test)]
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("build-rail", title)), rect));
     response.on_hover_text(title)
@@ -412,6 +416,7 @@ fn grid_mode_button(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world:
         if active { p.on_accent } else { p.muted },
     );
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+    crate::ui::widgets::quick_jump_label(ui.ctx(), response.id, label);
     if response.on_hover_text(label).clicked() {
         s.grid_mode = mode;
         if mode == 2 && tool.grid_objects.is_empty() {

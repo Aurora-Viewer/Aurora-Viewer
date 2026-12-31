@@ -75,6 +75,13 @@ mod modal_keys;
 pub(crate) mod pills;
 #[cfg(test)]
 mod pointer_over_ui_tests;
+mod quick_jump;
+#[cfg(test)]
+mod quick_jump_tests;
+pub use quick_jump::{
+    clear_pending_context_click, finish_floater_navigation, label as quick_jump_label, request_context_menu_for_focused,
+    take_synthetic_context_click,
+};
 pub(crate) mod reorder;
 mod resize;
 mod restricted_text;
@@ -1546,8 +1553,30 @@ impl<'a> Floater<'a> {
             .and_then(|s| s.size)
             .filter(|s| resizable && !self.width_only && resize_drag.is_none() && (s.x > work.width() + 0.5 || s.y > work.height() + 0.5))
             .map(|s| s.min(work.size()));
+        let layer = egui::LayerId::new(self.order, window_id);
+        let (auto_focus_asked, is_quiet) = ctx.data_mut(|d| {
+            let quiet = d.get_temp::<bool>(window_id.with(QUIET)).unwrap_or(false);
+            let asked = if minimized {
+                false
+            } else {
+                d.remove_temp::<bool>(window_id.with(AUTO_FOCUS)).unwrap_or(false)
+            };
+            (asked, quiet)
+        });
+        let wants_auto_focus = !minimized && !self.headless && !is_quiet && auto_focus_asked;
+        let mut qj_state = if !minimized && !self.headless {
+            quick_jump::load(ctx, window_id)
+        } else {
+            quick_jump::State::default()
+        };
+        if !minimized && !self.headless {
+            quick_jump::handle_toggle(ctx, window_id, layer, &mut qj_state);
+            if qj_state.open {
+                quick_jump::handle_keys(ctx, window_id, &mut qj_state);
+            }
+        }
         // a window is never the bars' (`bar_scale`), whatever they paint on it
-        crate::ui::bar_scale::window_layer(ctx, egui::LayerId::new(self.order, window_id));
+        crate::ui::bar_scale::window_layer(ctx, layer);
         // Our handles clamp both geometry and position at the minimum, while
         // Window retains its normal movement and persisted layout.
         let mut w = egui::Window::new(&self.title)
@@ -1865,7 +1894,7 @@ impl<'a> Floater<'a> {
                             }
                         }
                         if let Some(h) = self.help.filter(|_| !bar && shows(title_buttons::HELP)) {
-                            let response = title_button(ui, p, "help-circle-filled").on_hover_text(h);
+                            let response = title_button(ui, p, "help-circle-filled").on_hover_text(quick_jump::help_text(h));
                             #[cfg(test)]
                             ui.ctx()
                                 .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_help", self.id)), response.rect));
@@ -2044,6 +2073,17 @@ impl<'a> Floater<'a> {
                     title_response.with_new_rect(rect).on_hover_text(tooltip);
                 }
             }
+            let header_focusables =
+                if wants_auto_focus || qj_state.open || (!minimized && !self.headless && self.order == egui::Order::Middle) {
+                    ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).filter(|w| is_focusable_widget(w)).count())
+                } else {
+                    0
+                };
+            let header_shapes = if qj_state.open {
+                ctx.graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().count()))
+            } else {
+                0
+            };
             if compact {
                 divider(ui, p);
                 ui.add_space(UNDER_DIVIDER);
@@ -2075,11 +2115,70 @@ impl<'a> Floater<'a> {
                     body(ui);
                 }
             }
+            if !minimized && !self.headless && qj_state.open && !ui.is_sizing_pass() {
+                quick_jump::finish(ui, p, layer, header_focusables, header_shapes, &mut qj_state);
+            }
+            if wants_auto_focus && !qj_state.open {
+                if ui.is_sizing_pass() {
+                    ctx.data_mut(|d| d.insert_temp(window_id.with(AUTO_FOCUS), true));
+                } else {
+                    let body_focusables: Vec<(egui::Id, egui::Sense, bool)> = ctx.viewport(|v| {
+                        v.this_pass
+                            .widgets
+                            .get_layer(layer)
+                            .filter(|w| is_focusable_widget(w))
+                            .skip(header_focusables)
+                            .map(|w| (w.id, w.sense, w.interact_rect.is_positive()))
+                            .collect()
+                    });
+                    let already_here = ctx
+                        .memory(|m| m.focused())
+                        .is_some_and(|f| body_focusables.iter().any(|(id, _, _)| *id == f));
+                    if already_here {
+                        quick_jump::clear_last_cycle(ctx, layer);
+                    } else {
+                        let visible_focusables: Vec<(egui::Id, egui::Sense)> = body_focusables
+                            .into_iter()
+                            .filter_map(|(id, sense, visible)| visible.then_some((id, sense)))
+                            .collect();
+                        if let Some(target) = pick_floater_focus_target(ctx, &visible_focusables, false) {
+                            ctx.memory_mut(|m| m.request_focus(target));
+                            quick_jump::clear_last_cycle(ctx, layer);
+                            crate::ui::keyboard_focus::show_for_viewport(ctx);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            }
+            if !minimized && !self.headless && self.order == egui::Order::Middle {
+                let first_target = (!ui.is_sizing_pass())
+                    .then(|| {
+                        let visible_focusables: Vec<(egui::Id, egui::Sense)> = ctx.viewport(|v| {
+                            v.this_pass
+                                .widgets
+                                .get_layer(layer)
+                                .filter(|w| is_focusable_widget(w))
+                                .skip(header_focusables)
+                                .filter(|w| w.interact_rect.is_positive())
+                                .map(|w| (w.id, w.sense))
+                                .collect()
+                        });
+                        pick_floater_focus_target(ctx, &visible_focusables, true)
+                    })
+                    .flatten();
+                quick_jump::note_open_floater(ctx, window_id, layer, first_target);
+            }
             if let Some(rect) = held {
                 outer.advance_cursor_after_rect(rect);
             }
         });
         if let Some(response) = response {
+            if !minimized && !self.headless {
+                if qj_state.open {
+                    quick_jump::show_area(ctx, p, window_id, layer, response.response.rect, work, &mut qj_state);
+                }
+                quick_jump::save(ctx, window_id, qj_state);
+            }
             window_click_tolerance(&response.response);
             let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
             let can_tear_off = tearoff_origin.is_some() && slot.limits.is_none();
@@ -2160,6 +2259,7 @@ impl<'a> Floater<'a> {
         title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
         if close {
             *open = false;
+            quick_jump::clear(ctx, window_id);
             // LLFloater::closeFloater: "Always unminimize before trying to
             // close", the window opens again expanded
             unminimize_quietly(ctx, self.id);
@@ -2167,6 +2267,7 @@ impl<'a> Floater<'a> {
                 cascade::hidden(ctx, window_id);
             }
         } else if go_outside || drag_outside.is_some() {
+            quick_jump::remove_open_floater(ctx, window_id);
             // (it comes back expanded, where and as large as it was; a
             // compact view stays the view it has, outside too)
             if self.compact_minimized.is_none() {
@@ -2182,6 +2283,9 @@ impl<'a> Floater<'a> {
             // Preferences' "Reset windows…"
             reset_window(ctx, self.id);
         } else if toggle_min {
+            if !minimized {
+                quick_jump::remove_open_floater(ctx, window_id);
+            }
             ctx.data_mut(|d| d.insert_persisted(min_id, !minimized));
             if self.cascade.is_some() {
                 cascade::minimized(ctx, window_id, !minimized);
@@ -3602,8 +3706,29 @@ pub fn bring_floater_front(ctx: &egui::Context, id: &str) {
 /// drawn. A button in a window outside the viewer's runs in that window's
 /// pass, where `move_to_top` orders that window's layers, not the viewer's.
 fn to_front(ctx: &egui::Context, id: &str) {
-    ctx.move_to_top(egui::LayerId::new(window_order(ctx), egui::Id::unique(id)));
-    queue_floater_front(ctx, id);
+    let window_id = egui::Id::unique(id);
+    to_front_id(ctx, window_id, egui::LayerId::new(window_order(ctx), window_id));
+}
+
+pub(super) fn to_front_id(ctx: &egui::Context, window_id: egui::Id, layer: egui::LayerId) {
+    ctx.move_to_top(layer);
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let key = front_activation_id();
+        let competing = d.get_temp::<FrontActivation>(key).is_some_and(|previous| {
+            d.get_temp::<u64>(previous.window.with(FRONT)).is_some_and(|at| at + 1 >= frame)
+                && (previous.window != window_id || previous.competing)
+        });
+        d.insert_temp(window_id.with(FRONT), frame);
+        d.insert_temp(
+            key,
+            FrontActivation {
+                window: window_id,
+                drawn_at: None,
+                competing,
+            },
+        );
+    });
 }
 
 /// Only the latest helper-driven activation may correct the order in a
@@ -3959,6 +4084,7 @@ pub fn show_floater_quietly(ctx: &egui::Context, id: &str, open: &mut bool) {
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique(id).with(SHOWN), true);
         d.insert_temp(egui::Id::unique(id).with(QUIET), true);
+        d.remove_temp::<bool>(egui::Id::unique(id).with(AUTO_FOCUS));
     });
 }
 
@@ -3975,19 +4101,88 @@ pub fn floater_shown_quietly(ctx: &egui::Context, id: &str) -> bool {
     ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with(QUIET))).unwrap_or(false)
 }
 
+const KEYBOARD_TRIGGER: &str = "floater_keyboard_trigger";
+
+fn latest_input_is_keyboard(events: &[egui::Event]) -> Option<bool> {
+    events.iter().rev().find_map(|e| match e {
+        egui::Event::Key { pressed: true, .. } => Some(true),
+        egui::Event::PointerButton { .. }
+        | egui::Event::Touch {
+            phase: egui::TouchPhase::Start | egui::TouchPhase::End,
+            ..
+        } => Some(false),
+        _ => None,
+    })
+}
+
+/// Record that the active input or deferred action came from the keyboard, so
+/// floater open/toggle helpers know whether to auto-focus a body control.
+pub(crate) fn note_keyboard_trigger(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(KEYBOARD_TRIGGER), true));
+}
+
+/// Clear keyboard-open intent explicitly (`Some(false)`) so neither delayed
+/// background opens nor stale `ctx.input().events` auto-focus a floater.
+pub(crate) fn clear_keyboard_trigger(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(KEYBOARD_TRIGGER), false));
+}
+
+pub(crate) struct KeyboardTriggerGuard(egui::Context);
+
+impl Drop for KeyboardTriggerGuard {
+    fn drop(&mut self) {
+        clear_keyboard_trigger(&self.0);
+    }
+}
+
+/// Mark keyboard-open intent for the duration of a synchronous key handler and
+/// clear it automatically on every return path.
+pub(crate) fn scope_keyboard_trigger(ctx: &egui::Context) -> KeyboardTriggerGuard {
+    note_keyboard_trigger(ctx);
+    KeyboardTriggerGuard(ctx.clone())
+}
+
+/// Sync keyboard-open intent from the current frame's input events.
+pub(crate) fn sync_frame_keyboard_trigger(ctx: &egui::Context, events: &[egui::Event]) {
+    let keyboard = latest_input_is_keyboard(events).unwrap_or(false);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(KEYBOARD_TRIGGER), keyboard));
+}
+
+fn opened_by_keyboard(ctx: &egui::Context) -> bool {
+    if let Some(keyboard) = ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(KEYBOARD_TRIGGER))) {
+        return keyboard;
+    }
+    ctx.input(|i| latest_input_is_keyboard(&i.events).unwrap_or(false))
+}
+
 /// A show, open or toggle that may take the keyboard replaces a quiet one,
-/// and its own code learns of it ([`take_floater_keyboard`]).
+/// and its own code learns of it ([`take_floater_keyboard`]). Auto-focus
+/// onto the first non-text body control only runs when opened from the
+/// keyboard so mouse toolbar clicks and delayed opens leave unmodified
+/// movement keys working.
 fn shown_with_keyboard(ctx: &egui::Context, id: &str) {
+    let window_id = egui::Id::unique(id);
+    let keyboard = opened_by_keyboard(ctx);
     ctx.data_mut(|d| {
-        d.remove_temp::<bool>(egui::Id::unique(id).with(QUIET));
-        d.insert_temp(egui::Id::unique(id).with(KEYBOARD), true);
+        d.remove_temp::<bool>(window_id.with(QUIET));
+        d.insert_temp(window_id.with(KEYBOARD), true);
+        if keyboard {
+            d.insert_temp(window_id.with(AUTO_FOCUS), true);
+        } else {
+            d.remove_temp::<bool>(window_id.with(AUTO_FOCUS));
+        }
     });
 }
 
 /// A toggle that closes the floater gives it no keyboard: a quiet show
 /// after it stays quiet.
 fn forget_keyboard(ctx: &egui::Context, id: &str) {
-    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(KEYBOARD)));
+    let window_id = egui::Id::unique(id);
+    quick_jump::clear(ctx, window_id);
+    ctx.data_mut(|d| {
+        d.remove_temp::<bool>(window_id.with(KEYBOARD));
+        d.remove_temp::<bool>(window_id.with(AUTO_FOCUS));
+    });
 }
 
 /// A show, open or toggle of the floater `id` that may take the keyboard
@@ -4031,9 +4226,53 @@ const TOGGLED_CLOSED: &str = "toggled_closed";
 /// Temporary flag of a floater shown by a button or a link (`show_floater`).
 const SHOWN: &str = "shown";
 
+/// Request auto-focus onto the first non-text control in floater `id` on its
+/// next non-sizing pass (unless its body explicitly focuses something itself).
+pub fn focus_floater(ctx: &egui::Context, id: &str) {
+    focus_floater_id(ctx, egui::Id::unique(id));
+}
+
+/// Request auto-focus only when the active input or deferred action came from
+/// the keyboard, so mouse clicks and delayed opens leave movement keys working.
+pub(crate) fn focus_floater_if_keyboard(ctx: &egui::Context, id: &str) {
+    if opened_by_keyboard(ctx) {
+        focus_floater(ctx, id);
+    }
+}
+
+pub(super) fn focus_floater_id(ctx: &egui::Context, window_id: egui::Id) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<bool>(window_id.with(QUIET));
+        d.insert_temp(window_id.with(AUTO_FOCUS), true);
+    });
+}
+
+pub(super) fn is_focusable_widget(w: &egui::WidgetRect) -> bool {
+    w.enabled && w.visible && w.sense.is_focusable()
+}
+
+fn pick_floater_focus_target(
+    ctx: &egui::Context,
+    visible_focusables: &[(egui::Id, egui::Sense)],
+    allow_editing_fallback: bool,
+) -> Option<egui::Id> {
+    visible_focusables
+        .iter()
+        .find(|(id, sense)| !(sense.senses_click() && sense.senses_drag()) && egui::text_edit::TextEditState::load(ctx, *id).is_none())
+        .map(|(id, _)| *id)
+        .or_else(|| {
+            allow_editing_fallback
+                .then(|| visible_focusables.first().map(|(id, _)| *id))
+                .flatten()
+        })
+}
+
 /// Temporary flag of a floater shown without the keyboard
 /// (`show_floater_quietly`).
 const QUIET: &str = "quiet";
+
+/// Temporary flag requesting auto-focus on the floater's next non-sizing pass.
+const AUTO_FOCUS: &str = "auto_focus";
 
 /// Temporary flag of a floater shown, opened or toggled by the user
 /// (`shown_with_keyboard`).
@@ -5060,6 +5299,9 @@ fn sized_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enab
             );
         }
     }
+    if enabled {
+        quick_jump_label(ui.ctx(), resp.id, tip);
+    }
     resp.on_hover_text(tip).clicked() && enabled
 }
 
@@ -5935,6 +6177,7 @@ pub fn dialog_buttons(ui: &mut egui::Ui, p: &Palette, buttons: &[DialogButton<'_
 pub fn glass_action_icon(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, size: Vec2, icon_color: Color32) -> egui::Response {
     let response = ui.add_sized(size, egui::Button::new("").frame(false));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    quick_jump_label(ui.ctx(), response.id, label);
     if ui.is_rect_visible(response.rect) {
         let rect = response.rect;
         let pressed = response.is_pointer_button_down_on();
@@ -6707,7 +6950,8 @@ pub fn icon_menu(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, content:
         }
         None => egui::Button::new(tip),
     };
-    super::menu::button(ui, p, button, content).on_hover_text(tip);
+    let resp = super::menu::button(ui, p, button, content).on_hover_text(tip);
+    quick_jump_label(ui.ctx(), resp.id, tip);
 }
 
 #[cfg(test)]
@@ -7167,5 +7411,249 @@ mod keep_edit_tests {
             assert_eq!(draw(&mut frames, events, false), (after, after != 250.0));
             assert_eq!(draw(&mut frames, Vec::new(), false), (after, false));
         }
+    }
+
+    #[test]
+    fn floater_auto_focuses_first_non_text_control_on_open_and_respects_quiet_and_explicit_focus() {
+        use super::{Floater, Vec2, show_floater, show_floater_quietly};
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let text_id = egui::Id::unique("floater_af_text");
+        let first_btn = Cell::new(egui::Id::NULL);
+        let second_btn = Cell::new(egui::Id::NULL);
+        let other_btn = Cell::new(egui::Id::NULL);
+        let mut text = String::new();
+        let mut show_plain = false;
+        let mut show_normal = false;
+        let mut show_quiet = false;
+        let mut show_explicit = false;
+
+        let mut frame = |events: Vec<egui::Event>, show_plain: bool, show_normal: bool, show_quiet: bool, show_explicit: bool| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    other_btn.set(ui.button("Outside").id);
+                    if show_plain {
+                        let mut open = true;
+                        Floater::new("af_plain", "Plain", egui::pos2(300.0, 220.0), Vec2::new(260.0, 180.0)).show(
+                            ui.ctx(),
+                            &p,
+                            &mut open,
+                            |ui| {
+                                let _ = ui.button("Plain action");
+                            },
+                        );
+                    }
+                    if show_normal {
+                        let mut open = true;
+                        Floater::new("af_normal", "Normal", egui::pos2(20.0, 20.0), Vec2::new(260.0, 180.0)).show(
+                            ui.ctx(),
+                            &p,
+                            &mut open,
+                            |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut text).id(text_id));
+                                first_btn.set(ui.button("First action").id);
+                                second_btn.set(ui.button("Second action").id);
+                            },
+                        );
+                    }
+                    if show_quiet {
+                        let mut open = true;
+                        Floater::new("af_quiet", "Quiet", egui::pos2(300.0, 20.0), Vec2::new(260.0, 180.0)).show(
+                            ui.ctx(),
+                            &p,
+                            &mut open,
+                            |ui| {
+                                let _ = ui.button("Quiet action");
+                            },
+                        );
+                    }
+                    if show_explicit {
+                        let mut open = true;
+                        Floater::new("af_explicit", "Explicit", egui::pos2(20.0, 220.0), Vec2::new(260.0, 180.0)).show(
+                            ui.ctx(),
+                            &p,
+                            &mut open,
+                            |ui| {
+                                let resp = ui.add(egui::TextEdit::singleline(&mut text).id(text_id));
+                                resp.request_focus();
+                                let _ = ui.button("Ignored");
+                            },
+                        );
+                    }
+                },
+            );
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        // 0. Plain open without show_floater/focus_floater does not steal focus.
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        show_plain = true;
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+
+        // 1. User-opened Floater (show_floater) auto-focuses the first non-text control
+        //    (skipping TextEdit), so Tab moves straight to the second button inside it.
+        {
+            let _kb = super::scope_keyboard_trigger(&ctx);
+            show_floater(&ctx, "af_normal", &mut show_normal);
+        }
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(first_btn.get()));
+        frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            show_plain,
+            show_normal,
+            show_quiet,
+            show_explicit,
+        );
+        assert_eq!(ctx.memory(|m| m.focused()), Some(second_btn.get()));
+
+        // 2. Quiet Floater (show_floater_quietly) does not steal focus.
+        {
+            let _kb = super::scope_keyboard_trigger(&ctx);
+            show_floater_quietly(&ctx, "af_quiet", &mut show_quiet);
+        }
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(second_btn.get()));
+
+        // 3. Explicit body request_focus wins over auto-focus.
+        show_plain = false;
+        show_normal = false;
+        show_quiet = false;
+        {
+            let _kb = super::scope_keyboard_trigger(&ctx);
+            show_floater(&ctx, "af_explicit", &mut show_explicit);
+        }
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(text_id));
+
+        // 4. Delayed open after keyboard guard drops, pointer trigger, and touch trigger
+        //    do not steal focus; a frame-synced key press does.
+        show_explicit = false;
+        ctx.memory_mut(|m| m.surrender_focus(text_id));
+        show_floater(&ctx, "af_normal", &mut show_normal);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            None,
+            "delayed open after key drops leaves keyboard with the world"
+        );
+
+        show_normal = false;
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        super::note_keyboard_trigger(&ctx);
+        super::sync_frame_keyboard_trigger(
+            &ctx,
+            &[egui::Event::Touch {
+                device_id: egui::TouchDeviceId(0),
+                id: egui::TouchId(1),
+                phase: egui::TouchPhase::Start,
+                pos: egui::pos2(10.0, 10.0),
+                force: None,
+            }],
+        );
+        show_floater(&ctx, "af_normal", &mut show_normal);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(ctx.memory(|m| m.focused()), None, "touch open leaves keyboard with the world");
+
+        show_normal = false;
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        super::sync_frame_keyboard_trigger(
+            &ctx,
+            &[egui::Event::PointerButton {
+                pos: egui::pos2(10.0, 10.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        show_floater(&ctx, "af_normal", &mut show_normal);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(ctx.memory(|m| m.focused()), None, "pointer open leaves keyboard with the world");
+
+        show_normal = false;
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        super::sync_frame_keyboard_trigger(
+            &ctx,
+            &[egui::Event::Key {
+                key: egui::Key::I,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        show_floater(&ctx, "af_normal", &mut show_normal);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(first_btn.get()),
+            "frame-synced key press auto-focuses"
+        );
+
+        show_normal = false;
+        ctx.memory_mut(|m| m.surrender_focus(first_btn.get()));
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        super::sync_frame_keyboard_trigger(&ctx, &[]);
+        crate::ui::toolbar::shortcuts::press_all(&ctx, vec!["people".into()]);
+        assert!(crate::ui::toolbar::shortcuts::claim(&ctx, "people"));
+        show_floater(&ctx, "af_normal", &mut show_normal);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(first_btn.get()),
+            "queued toolbar shortcut claim preserves keyboard origin for auto-focus"
+        );
+
+        // 5. Closing a floater via toggle_floater clears Quick-Jump state so reopening auto-focuses.
+        frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Slash,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            show_plain,
+            show_normal,
+            show_quiet,
+            show_explicit,
+        );
+        {
+            let _kb = super::scope_keyboard_trigger(&ctx);
+            super::toggle_floater(&ctx, "af_normal", &mut show_normal);
+            assert!(!show_normal);
+            super::toggle_floater(&ctx, "af_normal", &mut show_normal);
+            assert!(show_normal);
+        }
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        frame(Vec::new(), show_plain, show_normal, show_quiet, show_explicit);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(first_btn.get()),
+            "reopening after close with Quick-Jump auto-focuses"
+        );
     }
 }

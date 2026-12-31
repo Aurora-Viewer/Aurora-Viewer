@@ -39,6 +39,7 @@ pub mod settings;
 mod syntax;
 mod view;
 pub use focus::editor_focused;
+pub(crate) use focus::source_focused;
 pub(crate) use graphemes::align as align_to_character;
 pub(crate) use indent::{edit_scoped as edit_code, read_only as show_code};
 pub(crate) use syntax::highlight as highlight_lsl;
@@ -3852,5 +3853,45 @@ print(\"bye\")"
             panic!("save retained draft in the new session")
         };
         assert!(!options.running, "the new session's status replaces prior recovery intent");
+    }
+
+    #[test]
+    fn ctrl_slash_comments_in_source_and_opens_quick_jump_elsewhere_in_script_editor() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let target = target(97);
+        let load = editors.open(target, "Quick-Jump test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("integer x = 1;".into()));
+        for _ in 0..3 {
+            frame(&ctx, &mut editors, vec![]);
+        }
+
+        // Focus the script source box: Ctrl+/ toggles a line comment instead of Quick-Jump.
+        let source = source_id(target);
+        editing::select(&ctx, source, 0..0, true);
+        frame(&ctx, &mut editors, vec![]);
+        frame(&ctx, &mut editors, vec![key(egui::Key::Slash, egui::Modifiers::COMMAND)]);
+        frame(&ctx, &mut editors, vec![]);
+        assert_eq!(editors.documents[0].source, "// integer x = 1;");
+        assert!(ctx.memory(|m| m.has_focus(source)), "Ctrl+/ keeps focus in the script source");
+
+        // Move focus off the source box onto another control in the script editor floater.
+        frame(&ctx, &mut editors, vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        frame(&ctx, &mut editors, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        let before = ctx.memory(|m| m.focused());
+        assert_ne!(before, Some(source));
+        assert!(
+            before.is_some_and(|id| ctx
+                .read_response(id)
+                .is_some_and(|r| r.layer_id.id == egui::Id::unique(window(target)))),
+            "Tab focused a non-source control inside the script editor floater: {before:?}"
+        );
+
+        // Now Ctrl+/ opens Quick-Jump and leaves the script source untouched.
+        frame(&ctx, &mut editors, vec![key(egui::Key::Slash, egui::Modifiers::COMMAND)]);
+        frame(&ctx, &mut editors, vec![]);
+        assert_eq!(editors.documents[0].source, "// integer x = 1;");
+        assert_ne!(ctx.memory(|m| m.focused()), before, "Quick-Jump search box took focus");
+        assert!(ctx.memory(|m| m.focused()).is_some());
     }
 }

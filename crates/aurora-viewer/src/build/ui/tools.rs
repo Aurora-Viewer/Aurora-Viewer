@@ -292,6 +292,7 @@ fn create_shapes(
                 aurora_i18n::tr!("build-capture-shape-tooltip", kind = kind)
             }
         };
+        crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, &name);
         if resp.on_hover_text(name).clicked() {
             // LLFloaterTools::setObjectType also unticks "Copy selection"
             s.create_shape = i;
@@ -341,6 +342,7 @@ fn capture_button(ui: &mut egui::Ui, p: &Palette, s: &BuildSettings, rect: egui:
     } else {
         aurora_i18n::tr!("build-capture-shape-button")
     };
+    crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, tip);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !full || armed, tip));
     resp.on_hover_text(tip).clicked()
 }
