@@ -62,7 +62,8 @@ const UPDATE_PERIOD: Duration = Duration::from_millis(100);
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
 /// `DISCONNECT_RENEGOTIATE_DELAY` (llwebrtc.cpp).
 const DISCONNECT_RENEGOTIATE_DELAY: Duration = Duration::from_secs(10);
-/// How long to wait for ICE gathering before sending the offer anyway.
+/// How long to wait for ICE gathering before sending the offer that holds the
+/// candidates anyway ([`OfferOrder::CandidatesFirst`]).
 const GATHER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the peer connection may take to come up after the answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -255,8 +256,9 @@ pub(crate) async fn run(
         if outcome == Outcome::Shutdown {
             break;
         }
-        order = used.after(&outcome, refused, was_down(link.as_ref()));
-        refused = outcome == Outcome::Refused;
+        let down = was_down(link.as_ref());
+        order = used.after(&outcome, refused, down);
+        refused = outcome == Outcome::Refused && !down;
         let next = order.usable(params.signaling_cap_url.as_deref());
         if next != used {
             log::warn!("voice: no connection with {}, next try with {}", used.name(), next.name());
@@ -588,13 +590,15 @@ async fn post_llsd_here(http: &reqwest::Client, url: &str, body: &Llsd, timeout:
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(Llsd::Undef);
     }
-    aurora_llsd::from_xml(&bytes).map_err(|_| PostError::Transport("bad LLSD".into()))
+    aurora_llsd::from_xml(&bytes).map_err(|_| PostError::Reply)
 }
 
 #[derive(Debug)]
 enum PostError {
     Status(u16),
     Transport(String),
+    /// Accepted, with an answer that is not LLSD.
+    Reply,
 }
 
 fn status_for_provision_error(e: &PostError) -> VoiceStatus {
@@ -604,6 +608,7 @@ fn status_for_provision_error(e: &PostError) -> VoiceStatus {
         PostError::Status(401) => VoiceStatus::ChannelLocked,
         PostError::Status(s) => VoiceStatus::Error(format!("voice provisioning failed: HTTP {s}")),
         PostError::Transport(t) => VoiceStatus::Error(format!("voice provisioning failed: {t}")),
+        PostError::Reply => VoiceStatus::Error("voice provisioning failed: bad LLSD".into()),
     }
 }
 
@@ -942,7 +947,7 @@ async fn negotiate_and_run(
         return fail(format!("cannot set local description: {e}"));
     }
     let offer_sdp = if let Some(sdp) = bare_offer {
-        log::info!("voice: offer without our addresses, sent after the answer");
+        log::info!("voice: offer sent without our addresses, which follow the answer");
         protocol::mangle_offer_sdp(&protocol::trickle_offer(&sdp))
     } else {
         tokio::select! {
@@ -999,13 +1004,14 @@ async fn negotiate_and_run(
 
         // Trickle our candidates through VoiceSignalingRequest, then mark
         // gathering complete (processIceUpdatesCoro). When they are also in
-        // the offer SDP, failures here are not fatal. A quit gives them up:
-        // the thread must have ended before the process exits.
+        // the offer SDP, failures here are not fatal. A leave or a quit gives
+        // them up: nothing more is sent for a session that logs out, and the
+        // thread must have ended before the process exits.
         let signaling_url = params.signaling_cap_url.as_deref().filter(|u| !u.is_empty());
-        if handler.order == OfferOrder::OfferFirst {
-            let url = signaling_url.unwrap_or_default().to_owned();
-            handler.spawn(send_candidates(http.clone(), url, viewer_session.clone(), handler.clone()));
-        } else if let Some(url) = signaling_url {
+        let late_url = signaling_url.filter(|_| handler.order == OfferOrder::OfferFirst);
+        if late_url.is_none()
+            && let Some(url) = signaling_url
+        {
             let list = std::mem::take(&mut *handler.candidates.lock());
             let trickle = async {
                 if let Some(body) = protocol::build_ice_request(&list, false, &viewer_session)
@@ -1034,7 +1040,14 @@ async fn negotiate_and_run(
             handler.stats.clone(),
             stop_rx.clone(),
         ));
-        session_loop(params, shared, cmd_rx, &mut ev_rx, pc, &handler.stats).await
+        let mut session = std::pin::pin!(session_loop(params, shared, cmd_rx, &mut ev_rx, pc, &handler.stats));
+        if let Some(url) = late_url {
+            tokio::select! {
+                outcome = &mut session => return outcome,
+                _ = send_candidates(http, url, &viewer_session, handler) => {}
+            }
+        }
+        session.await
     }
     .await;
 
@@ -1062,14 +1075,10 @@ async fn negotiate_and_run(
 /// offer is answered, then the end of them. Port of
 /// LLVoiceWebRTCConnection::processIceUpdatesCoro (Second Life viewer and
 /// Firestorm, indra/newview/llvoicewebrtc.cpp, originally LGPL 2.1), which
-/// also restarts the session when the region does not take them.
-async fn send_candidates(http: VoiceHttp, url: String, viewer_session: Llsd, handler: Arc<Handler>) {
-    let mut gathered = std::pin::pin!(async {
-        tokio::select! {
-            _ = handler.gathered.notified() => {}
-            _ = tokio::time::sleep(GATHER_TIMEOUT) => {}
-        }
-    });
+/// also restarts the session when the region does not take them. A failure to
+/// send their end is only logged: the addresses are there.
+async fn send_candidates(http: &VoiceHttp, url: &str, viewer_session: &Llsd, handler: &Handler) {
+    let mut gathered = std::pin::pin!(handler.gathered.notified());
     let mut sent = Vec::new();
     loop {
         let done = tokio::select! {
@@ -1077,8 +1086,9 @@ async fn send_candidates(http: VoiceHttp, url: String, viewer_session: Llsd, han
             _ = tokio::time::sleep(UPDATE_PERIOD) => false,
         };
         let list = std::mem::take(&mut *handler.candidates.lock());
-        if let Some(body) = protocol::build_ice_request(&list, false, &viewer_session)
-            && let Err(e) = post_llsd(&http, &url, &body, HTTP_TIMEOUT).await
+        if let Some(body) = protocol::build_ice_request(&list, false, viewer_session)
+            && let Err(e) = post_llsd(http, url, &body, HTTP_TIMEOUT).await
+            && !matches!(e, PostError::Reply)
         {
             log::warn!("voice: our addresses were not taken: {e:?}");
             let _ = handler.events.send(Event::CandidatesRefused);
@@ -1090,8 +1100,8 @@ async fn send_candidates(http: VoiceHttp, url: String, viewer_session: Llsd, han
         }
     }
     log::info!("voice: sent after the answer: {}", ice_report::offered_kinds(&sent));
-    if let Some(body) = protocol::build_ice_request(&[], true, &viewer_session)
-        && let Err(e) = post_llsd(&http, &url, &body, HTTP_TIMEOUT).await
+    if let Some(body) = protocol::build_ice_request(&[], true, viewer_session)
+        && let Err(e) = post_llsd(http, url, &body, HTTP_TIMEOUT).await
     {
         log::debug!("voice: ICE completion failed: {e:?}");
     }
@@ -1203,7 +1213,8 @@ async fn session_loop(
                 // them and goes on, where the reference viewers restart it.
                 Some(Event::CandidatesRefused) => {
                     if connected_at.is_none() {
-                        shared.set_status(VoiceStatus::Error("voice connection lost".into()));
+                        log_end(pc, End::Failed, started).await;
+                        shared.set_status(VoiceStatus::Error("voice signaling failed".into()));
                         return Outcome::Refused;
                     }
                 }

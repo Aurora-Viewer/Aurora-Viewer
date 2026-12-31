@@ -36,8 +36,8 @@ struct ServerState {
     /// back while `hold_ice` is set.
     ice: Mutex<Vec<Llsd>>,
     hold_ice: std::sync::atomic::AtomicBool,
-    /// The signaling capability answers with HTTP 500.
-    refuse_ice: std::sync::atomic::AtomicBool,
+    /// Posts of candidates still to answer with HTTP 500.
+    refuse_ice: std::sync::atomic::AtomicUsize,
     /// Answers still to give without the server's address, so that nothing
     /// connects.
     unreachable: std::sync::atomic::AtomicUsize,
@@ -217,7 +217,9 @@ fn start_fake_server(rt: tokio::runtime::Handle, state: Arc<ServerState>, other:
                 while state.hold_ice.load(std::sync::atomic::Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                if state.refuse_ice.load(std::sync::atomic::Ordering::Relaxed) {
+                let left = &state.refuse_ice;
+                if left.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                    left.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                     status = "500 Internal Server Error";
                 }
                 "<llsd><undef /></llsd>".to_string()
@@ -394,7 +396,9 @@ fn loopback_webrtc_session() {
         },
         OfferOrder::CandidatesFirst,
     );
-    check_other_order_after(true);
+    check_order_after(1);
+    check_order_after(2);
+    check_leave_while_signaling();
     check_quit_without_logout();
     check_quit_while_logging_out();
     check_quit_while_signaling();
@@ -557,19 +561,58 @@ fn check_quit_while_signaling() {
     }
 }
 
+/// A channel left while its candidates are on their way: none is sent for the
+/// session once it logs out.
+fn check_leave_while_signaling() {
+    let server_rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let state = Arc::new(ServerState::default());
+    let url = start_fake_server(server_rt.handle().clone(), state.clone(), Uuid::from_u128(0x43));
+    let params = VoiceConnectParams {
+        provision_cap_url: url.clone(),
+        signaling_cap_url: Some(url),
+        agent_id: Uuid::from_u128(0x42),
+        voice_server_type: "webrtc".into(),
+        channel: ChannelKind::Local { parcel_local_id: Some(5) },
+        grid: "agni".into(),
+        stun_servers: Some(vec![]),
+    };
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
+    let (sink, _tap) = PcmSink::loopback(48_000);
+    state.hold_ice.store(true, Ordering::Relaxed);
+    state.hold_logout.store(true, Ordering::Relaxed);
+    let session = VoiceSession::connect(http, params, sink);
+    wait_for("candidates", Duration::from_secs(30), || !state.ice.lock().is_empty());
+    let closing = session.disconnect();
+    // the server takes one request at a time: the candidates' answer, then
+    // the logout, then whatever was sent meanwhile
+    std::thread::sleep(Duration::from_millis(200));
+    state.hold_ice.store(false, Ordering::Relaxed);
+    wait_for("logout", Duration::from_secs(10), || !state.logouts.lock().is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    state.hold_logout.store(false, Ordering::Relaxed);
+    wait_for("the end", Duration::from_secs(10), || closing.is_finished());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(state.ice.lock().len(), 1, "candidates sent for a session already left");
+    for pc in state.peers.lock().drain(..).collect::<Vec<_>>() {
+        let _ = server_rt.block_on(pc.close());
+    }
+}
+
 fn has_candidates(body: &Llsd) -> bool {
     body.get("jsep").get("sdp").as_str().contains("a=candidate:")
 }
 
 /// Our candidates sent after the answer do not connect: the region refuses
-/// them at two attempts in a row, or the voice server never answers our
-/// checks at the first. The next attempt gives them in the offer, in a
-/// session of its own, and connects.
-fn check_other_order_after(refused: bool) {
+/// them `refusals` times, or, for 0, its answer names no voice server address
+/// that could be reached. The next attempt is a session of its own and
+/// connects: in the same order after one refusal, with the candidates in the
+/// offer otherwise.
+fn check_order_after(refusals: usize) {
     let server_rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let state = Arc::new(ServerState::default());
-    state.refuse_ice.store(refused, Ordering::Relaxed);
-    let failed = if refused { 2 } else { 1 };
+    state.refuse_ice.store(refusals, Ordering::Relaxed);
+    let refused = refusals > 0;
+    let failed = refusals.max(1);
     state.unreachable.store(failed, Ordering::Relaxed);
     let url = start_fake_server(server_rt.handle().clone(), state.clone(), Uuid::from_u128(0x43));
     let params = VoiceConnectParams {
@@ -587,11 +630,12 @@ fn check_other_order_after(refused: bool) {
     let session = VoiceSession::connect(http, params, sink);
     // a refusal is not waited on like a silent server
     let limit = if refused { CONNECT_TIMEOUT / 2 } else { CONNECT_TIMEOUT * 2 };
-    wait_for("the other order", limit, || session.status() == crate::VoiceStatus::Connected);
+    wait_for("the next attempts", limit, || session.status() == crate::VoiceStatus::Connected);
     assert_eq!(started.elapsed() < CONNECT_TIMEOUT, refused);
     let offers: Vec<_> = state.provision_bodies.lock().iter().map(has_candidates).collect();
     assert_eq!(offers.len(), failed + 1);
-    assert!(offers[failed] && !offers[..failed].contains(&true), "{offers:?}");
+    assert!(!offers[..failed].contains(&true), "{offers:?}");
+    assert_eq!(offers[failed], refusals != 1, "{offers:?}");
     assert_eq!(state.logouts.lock().len(), failed, "the failed sessions are left");
     drop(session);
     wait_for("logout", Duration::from_secs(10), || state.logouts.lock().len() == failed + 1);
@@ -600,12 +644,13 @@ fn check_other_order_after(refused: bool) {
     }
 }
 
-/// The case of issue #3364, at the length of a real connection timeout.
+/// Like issue #3364, no connection comes up: at the length of a real
+/// connection timeout.
 #[test]
 #[ignore = "waits out the 30 s connection timeout, loopback only, alone"]
 fn a_silent_voice_server_is_tried_with_the_other_order() {
     LOOPBACK_ONLY.store(true, Ordering::Relaxed);
-    check_other_order_after(false);
+    check_order_after(0);
     LOOPBACK_ONLY.store(false, Ordering::Relaxed);
 }
 
