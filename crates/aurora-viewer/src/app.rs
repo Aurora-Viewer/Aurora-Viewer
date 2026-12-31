@@ -15623,6 +15623,13 @@ impl App {
             // default field of view (CameraAngle), not a zoomed one
             let pixel_meter_ratio = crate::scene::particles::pixel_meter_ratio(gfx.renderer.size().1 as f32, self.settings.camera.fov);
             let mut out = std::mem::take(&mut self.scene.lists.particles);
+            // what the detail of their textures is measured from: each
+            // camera with its own frustum
+            let cameras = crate::scene::particles::ParticleViews {
+                views: [Some(CullView { second: None, ..cull }), self.second_camera_view()],
+                drawn: !self.settings.world_overlays.hide_particles,
+                boost: self.scene.textures.boosts(),
+            };
             let scene = &mut self.scene;
             scene.particles.set_preview(self.particle_editor.preview());
             scene.particles.update(
@@ -15635,6 +15642,7 @@ impl App {
                 self.camera.position,
                 self.second_camera_job
                     .map(|job| (job.eye, crate::scene::particles::pixel_meter_ratio(job.size[1] as f32, job.fov_y))),
+                &cameras,
                 pixel_meter_ratio,
                 max_particles,
                 self.settings.draw_distance,

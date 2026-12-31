@@ -2015,7 +2015,7 @@ pub struct DemoSource {
 
 /// Discard level of a texture of `full` pixels (its largest side) to cover
 /// `px` pixels on screen, among the `levels` its file holds.
-fn discard_for(full: f32, px: f32, levels: Option<u8>) -> u8 {
+pub(super) fn discard_for(full: f32, px: f32, levels: Option<u8>) -> u8 {
     let d = (full / px.max(8.0)).log2().floor().clamp(0.0, 5.0) as u8;
     levels.map_or(d, |l| d.min(l.min(5)))
 }

@@ -90,6 +90,16 @@ pub fn texture_pixels(view: &CullView, c: Vec3, r: f32, in_view: bool) -> f32 {
     area.sqrt()
 }
 
+/// Never less than [`texture_pixels`], in view or not, and much cheaper: a
+/// caller that keeps the largest of thousands of sizes measures only those
+/// that can exceed it (scene/particles.rs). An arc tangent is below its
+/// argument, and the whole boost is taken.
+pub fn texture_pixels_bound(view: &CullView, c: Vec3, r: f32) -> f32 {
+    /// sqrt(8 pi), rounded up.
+    const SCALE: f32 = 5.02;
+    r / ((c - view.eye).length() - r).max(0.001) * view.pixel_angle * SCALE
+}
+
 /// The size of [`texture_pixels`] for a face repeating its texture
 /// `repeats` times (the smaller of the texture entry's two scales): the
 /// area is divided by the repeats squared, within the Legacy Viewer's
@@ -197,6 +207,27 @@ mod tests {
         // far away: the screen size alone
         let far = Vec3::new(120.0, 0.0, 0.0);
         assert_eq!(texture_pixels(&v, far, r, true), texture_pixels(&v, far, r, false));
+    }
+
+    #[test]
+    fn the_bound_is_never_below_the_size() {
+        let v = view();
+        for at in [0.0, 0.01, 0.4, 0.5, 0.6, 1.0, 3.0, 16.0, 40.0, 95.0, 300.0] {
+            for r in [0.0, 0.02, 0.5, 2.0, 5.7, 40.0] {
+                for dir in [Vec3::X, Vec3::new(1.0, 0.3, 0.1).normalize(), Vec3::NEG_X] {
+                    let bound = texture_pixels_bound(&v, dir * at, r);
+                    let sizes = [true, false].map(|in_view| texture_pixels(&v, dir * at, r, in_view));
+                    assert!(
+                        bound.is_finite() && sizes.iter().all(|px| *px <= bound),
+                        "{at} m, radius {r}: {sizes:?} over {bound}"
+                    );
+                    assert!(
+                        v.pixel_size(dir * at, r) <= bound,
+                        "AURORA_TEXTURE_SIZING=screen, {at} m, radius {r}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

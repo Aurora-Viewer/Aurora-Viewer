@@ -72,6 +72,14 @@ impl App {
             .map(|job| crate::scene::CullView::frustum_planes(job.proj * job.view))
     }
 
+    /// This frame's second view, for the detail of the textures it shows.
+    /// Its camera follows our avatar: it asks for no boost, which is for
+    /// what the user looks at in the main view.
+    pub(super) fn second_camera_view(&self) -> Option<crate::scene::CullView> {
+        self.second_camera_job
+            .map(|job| crate::scene::CullView::new(job.proj * job.view, job.eye, job.size[1] as f32, job.fov_y))
+    }
+
     /// AURORA_DEMO_SECOND_CAMERA=face|body|back[,width,height]: at frame
     /// 300 of the demo, the window opens on that framing (the main camera
     /// stays behind the avatar: the picture shows what it does not), at

@@ -3,12 +3,14 @@
 //   newview/app_settings/cloud.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llface.cpp,
 //   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
 //   newview/llviewercamera.cpp,
 //   newview/llviewerobject.cpp, newview/llviewerobject.h,
 //   newview/llviewerpartsim.cpp, newview/llviewerpartsim.h,
 //   newview/llviewerpartsource.h, newview/llviewerregion.cpp,
-//   newview/llviewerregion.h, newview/llvopartgroup.cpp,
+//   newview/llviewerregion.h, newview/llviewertexturelist.cpp,
+//   newview/llvopartgroup.cpp,
 //   newview/llvopartgroup.h, newview/llwind.cpp, newview/llwind.h,
 //   newview/llworld.cpp, newview/llworld.h, newview/pipeline.h
 //     Copyright (C) 2010-2013, Linden Research, Inc.
@@ -28,8 +30,9 @@
 //! Particle sources attached to objects: simulation (aurora_prim::particles)
 //! and per-frame instance lists for the renderer.
 
-use super::Scene;
+use super::texture_importance::{texture_pixels, texture_pixels_bound};
 use super::textures::{TexSource, TextureStreamer};
+use super::{CullView, Scene};
 use crate::frame_profile::{Part, Parts};
 use crate::world::World;
 use aurora_net::objects::ParticleUpdate;
@@ -51,9 +54,75 @@ struct Source {
     emitter: Uuid,
 }
 
+#[derive(Default)]
 struct ParticleImage {
-    slot: u32,
-    drawn_slot: Option<u32>,
+    /// The streamer's, once acquired.
+    slot: Option<u32>,
+    /// While this frame's particles use it: the slot they draw (0 until it
+    /// is ready) and its place in `ParticleManager::covered`.
+    drawn: Option<(u32, usize)>,
+}
+
+/// The cameras that show the particles, for the sizes of their textures.
+pub struct ParticleViews {
+    /// The main camera, then the second one while its window shows our
+    /// avatar (app/second_camera.rs): each with its own frustum alone
+    /// (`CullView::second` is None).
+    pub views: [Option<CullView>; 2],
+    /// False while the particles are hidden (World overlays): simulated, but
+    /// nothing of them shows.
+    pub drawn: bool,
+    /// The streamer lets what is near the camera ask for more than its size
+    /// on screen (`TextureStreamer::boosts`).
+    pub boost: bool,
+}
+
+/// The most a texture that no camera sees asks for: behind the camera it is
+/// already there when the camera turns round, not sharp yet.
+const UNSEEN_PIXELS: f32 = 128.0;
+
+/// How large the particles of one texture are, for the detail it is loaded
+/// at: the largest of them all, whatever source they come from.
+///
+/// Each particle is measured as LLViewerTextureList::updateImageDecodePriority
+/// and LLFace::calcPixelArea measure a face (`texture_importance`), on the
+/// sphere around the particle itself. The Second Life viewer takes the box of
+/// the whole group of particles there, for want of a size per particle
+/// ("over approximates size", its comment says): a wide cloud of small
+/// particles asks for more than any of them shows. (The size that
+/// LLVOPartGroup::updateGeometry gives the texture itself, area / distance²
+/// x 10, is not the one its detail follows.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Covered {
+    /// Pixels of the largest one in view.
+    seen: f32,
+    /// Pixels the largest one out of view would cover.
+    away: f32,
+}
+
+impl Covered {
+    /// A particle within the sphere (`c`, `r`). Thousands each frame: most
+    /// are left out by the bound, once a larger one was measured.
+    #[inline]
+    fn add(&mut self, cameras: &ParticleViews, (c, r): (Vec3, f32)) {
+        for view in cameras.views.iter().flatten() {
+            let bound = texture_pixels_bound(view, c, r);
+            if bound <= self.seen {
+                continue;
+            }
+            if cameras.drawn && view.sphere_visible(c, r) {
+                self.seen = self.seen.max(texture_pixels(view, c, r, cameras.boost));
+            } else if bound > self.away {
+                self.away = self.away.max(texture_pixels(view, c, r, false));
+            }
+        }
+    }
+
+    /// What the texture asks for (`TextureStreamer::note_usage`). Never 0,
+    /// which means out of use: a particle can start from nothing and grow.
+    fn wanted(&self) -> f32 {
+        self.seen.max(self.away.min(UNSEEN_PIXELS)).max(1.0)
+    }
 }
 
 /// Key of the particle editor's preview source of `object`, beside the
@@ -137,6 +206,8 @@ pub struct ParticleManager {
     sources: HashMap<Uuid, Source>,
     /// One streamer reference per image used by the current particle list.
     images: HashMap<Uuid, ParticleImage>,
+    /// The size of each of those images this frame (reused).
+    covered: Vec<(Uuid, Covered)>,
     property_owners: HashMap<Uuid, Uuid>,
     seed: u64,
     /// The limit shared between the sources: their walk order and their
@@ -446,7 +517,7 @@ impl ParticleManager {
     /// `pixel_meter_ratio`: the camera's ([`pixel_meter_ratio`]), for the
     /// sources' throttle by distance; `second`: the second camera's position
     /// and ratio, while its window shows our avatar (it draws the same
-    /// particles).
+    /// particles). `cameras`: the same two, for the detail of the textures.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -458,6 +529,7 @@ impl ParticleManager {
         paused: bool,
         eye: Vec3,
         second: Option<(Vec3, f32)>,
+        cameras: &ParticleViews,
         pixel_meter_ratio: f32,
         max_particles: usize,
         draw_distance: f32,
@@ -630,14 +702,50 @@ impl ParticleManager {
         let t = parts.lap(Part::ParamsPartSim, t);
 
         // ---- instances, back to front
+        self.list(eye, cameras, world.rlva.camera_texture(), |texture, held| {
+            let slot = held.unwrap_or_else(|| textures.acquire(renderer, *texture, TexSource::Asset));
+            (slot, textures.is_ready(texture))
+        });
+        // each texture at the size of its largest particle, within the
+        // maximum resolution and what memory pressure leaves; one out of
+        // view only keeps what it has (as the faces behind the camera)
+        for (texture, covered) in &self.covered {
+            textures.note_usage(texture, covered.wanted());
+            textures.note_usage_away(texture, covered.away);
+        }
+        self.images.retain(|texture, image| {
+            if image.drawn.is_none() {
+                textures.release(texture);
+            }
+            image.drawn.is_some()
+        });
+        self.live = self.inst_tmp.len();
+        // the order is sorted as plain integers (8 bytes each, not the
+        // 48-byte instances), then the instances are gathered
+        self.order_tmp.sort_unstable();
+        out.extend(self.order_tmp.iter().map(|k| self.inst_tmp[(k & 0xFFFF_FFFF) as usize]));
+        parts.lap(Part::ParamsPartList, t);
+    }
+
+    /// The instances of the live particles in source order, their back to
+    /// front order, and how large each texture is on them (`covered`).
+    /// `image` gives a texture's slot, acquired unless it is already held,
+    /// and whether it can be drawn: asked once per texture.
+    fn list(
+        &mut self,
+        eye: Vec3,
+        cameras: &ParticleViews,
+        forced_image: Option<Uuid>,
+        mut image: impl FnMut(&Uuid, Option<u32>) -> (u32, bool),
+    ) {
         self.inst_tmp.clear();
         self.order_tmp.clear();
-        for image in self.images.values_mut() {
-            image.drawn_slot = None;
+        self.covered.clear();
+        for held in self.images.values_mut() {
+            held.drawn = None;
         }
-        let forced_image = world.rlva.camera_texture();
         for s in self.sources.values() {
-            let (mut last_texture, mut slot) = (Uuid::nil(), 0);
+            let (mut last_texture, mut slot, mut place) = (Uuid::nil(), 0, None);
             for p in s.ps.particles() {
                 if p.flags & ps::LL_PART_HUD != 0 {
                     continue;
@@ -655,18 +763,21 @@ impl ParticleManager {
                 let texture = forced_image.unwrap_or(p.texture);
                 if texture != last_texture {
                     last_texture = texture;
-                    slot = if texture.is_nil() {
-                        0
+                    (slot, place) = if texture.is_nil() {
+                        (0, None)
                     } else {
-                        let image = self.images.entry(texture).or_insert_with(|| ParticleImage {
-                            slot: textures.acquire(renderer, texture, TexSource::Asset),
-                            drawn_slot: None,
+                        let held = self.images.entry(texture).or_default();
+                        let (slot, place) = *held.drawn.get_or_insert_with(|| {
+                            let (slot, ready) = image(&texture, held.slot);
+                            held.slot = Some(slot);
+                            self.covered.push((texture, Covered::default()));
+                            (if ready { slot } else { 0 }, self.covered.len() - 1)
                         });
-                        *image.drawn_slot.get_or_insert_with(|| {
-                            textures.note_usage(&texture, 128.0);
-                            if textures.is_ready(&texture) { image.slot } else { 0 }
-                        })
+                        (slot, Some(place))
                     };
+                }
+                if let Some(place) = place {
+                    self.covered[place].1.add(cameras, quad.bounds());
                 }
                 flags |= quad.shape;
                 let inst = ParticleInstance {
@@ -687,18 +798,6 @@ impl ParticleManager {
                 self.inst_tmp.push(inst);
             }
         }
-        self.images.retain(|texture, image| {
-            if image.drawn_slot.is_none() {
-                textures.release(texture);
-            }
-            image.drawn_slot.is_some()
-        });
-        self.live = self.inst_tmp.len();
-        // the order is sorted as plain integers (8 bytes each, not the
-        // 48-byte instances), then the instances are gathered
-        self.order_tmp.sort_unstable();
-        out.extend(self.order_tmp.iter().map(|k| self.inst_tmp[(k & 0xFFFF_FFFF) as usize]));
-        parts.lap(Part::ParamsPartList, t);
     }
 }
 
@@ -727,6 +826,17 @@ impl Quad {
         } else {
             self.pos
         }
+    }
+
+    /// The sphere around it, however it turns to the camera.
+    fn bounds(&self) -> (Vec3, f32) {
+        let radius = if self.shape == particle_flags::RIBBON {
+            // half its length, then half its wider end
+            (self.size[1] + self.axis.length().max(self.prev_axis.length())) * 0.5
+        } else {
+            self.size[0].hypot(self.size[1]) * 0.5
+        };
+        (self.centre(), radius)
     }
 
     /// A ribbon segment's two triangles, as LLVOPartGroup lays them: the
@@ -976,6 +1086,157 @@ mod tests {
             hits.iter().map(|h| h.object).collect::<Vec<_>>(),
             [Uuid::from_u128(11), Uuid::from_u128(22)]
         );
+    }
+
+    /// A camera at the origin, in a window 1000 px tall and twice as wide.
+    fn camera(forward: Vec3) -> CullView {
+        let fov = 60f32.to_radians();
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 2.0, 0.1);
+        let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, forward, Vec3::Z);
+        CullView::new(proj * view, Vec3::ZERO, 1000.0, fov).with_texture_camera(forward, 2.0, false)
+    }
+
+    /// The main camera alone, looking along +X.
+    fn cameras() -> ParticleViews {
+        ParticleViews {
+            views: [Some(camera(Vec3::X)), None],
+            drawn: true,
+            boost: true,
+        }
+    }
+
+    const PICTURE: Uuid = Uuid::from_u128(0x7e1);
+
+    /// A source with one still particle showing `PICTURE`.
+    fn pictured(size: f32, at: Vec3) -> Source {
+        let mut data = ps::PartSysData {
+            pattern: ps::LL_PART_SRC_PATTERN_DROP,
+            burst_rate: 100.0,
+            burst_part_count: 1,
+            part_image_id: PICTURE,
+            ..Default::default()
+        };
+        data.part.start_scale = glam::Vec2::splat(size);
+        data.part.end_scale = data.part.start_scale;
+        let mut source = pick_source(0, glam::Vec2::ONE, Vec3::ZERO);
+        source.ps = ParticleSource::new(data, 1);
+        let ctx = SourceContext {
+            pos: at,
+            ..Default::default()
+        };
+        source.ps.update_with_wind(0.0, &ctx, &mut 1, |_| Vec3::ZERO);
+        source
+    }
+
+    /// What the sources ask of `PICTURE`, and how often it was looked up.
+    fn covered(cameras: &ParticleViews, sources: &[(f32, Vec3)]) -> (Covered, usize) {
+        let mut manager = ParticleManager::default();
+        for (i, (size, at)) in sources.iter().enumerate() {
+            manager.sources.insert(Uuid::from_u128(i as u128 + 1), pictured(*size, *at));
+        }
+        let mut asked = 0;
+        manager.list(Vec3::ZERO, cameras, None, |texture, held| {
+            assert_eq!((*texture, held), (PICTURE, None));
+            asked += 1;
+            (7, true)
+        });
+        assert_eq!(manager.inst_tmp.len(), sources.len());
+        assert!(manager.inst_tmp.iter().all(|i| i.texture == 7));
+        assert_eq!(manager.covered.len(), 1, "one size for the texture");
+        (manager.covered[0].1, asked)
+    }
+
+    /// The discard level a 1024 px texture is loaded at for that size.
+    fn discard(px: f32) -> u8 {
+        crate::scene::textures::discard_for(1024.0, px, None)
+    }
+
+    #[test]
+    fn a_large_near_particle_asks_for_the_whole_texture() {
+        // the report: a card of half a metre, seen from 2 m, was loaded at
+        // 128 px whatever its size
+        let near = covered(&cameras(), &[(0.5, Vec3::X * 2.0)]).0.wanted();
+        assert_eq!(discard(near), 0, "{near} px");
+        assert_eq!(discard(128.0), 3);
+    }
+
+    #[test]
+    fn a_tiny_or_far_particle_asks_for_no_more_than_before() {
+        for (size, at) in [(0.03, 5.0), (0.5, 100.0), (0.1, 20.0)] {
+            let px = covered(&cameras(), &[(size, Vec3::X * at)]).0.wanted();
+            assert!(px <= UNSEEN_PIXELS, "{size} m at {at} m: {px} px");
+        }
+        // one that starts from nothing is still in use
+        assert_eq!(covered(&cameras(), &[(0.0, Vec3::X * 5.0)]).0.wanted(), 1.0);
+    }
+
+    #[test]
+    fn the_largest_particle_of_a_texture_decides_whatever_its_source() {
+        let cameras = cameras();
+        let (large, small, far) = ((0.5, Vec3::X * 2.0), (0.05, Vec3::X * 2.0), (0.5, Vec3::X * 60.0));
+        let alone = covered(&cameras, &[large]).0;
+        assert!(alone.seen > covered(&cameras, &[small]).0.seen);
+        for sources in [[large, small, far], [far, large, small], [small, far, large]] {
+            assert_eq!(covered(&cameras, &sources), (alone, 1));
+        }
+    }
+
+    #[test]
+    fn particles_out_of_every_view_ask_for_no_more_than_before() {
+        let mut cameras = cameras();
+        let behind = [(0.5, Vec3::X * -2.0)];
+        let size = covered(&cameras, &behind).0;
+        assert_eq!(size.seen, 0.0);
+        assert_eq!(size.wanted(), UNSEEN_PIXELS);
+        // under memory pressure it still keeps what turning round will show
+        assert!(size.away > 256.0);
+        // the second camera's window sees it: as sharp as it needs
+        cameras.views[1] = Some(camera(Vec3::NEG_X));
+        assert_eq!(discard(covered(&cameras, &behind).0.wanted()), 0);
+        // hidden particles show nowhere
+        cameras.drawn = false;
+        assert_eq!(covered(&cameras, &behind).0.wanted(), UNSEEN_PIXELS);
+    }
+
+    #[test]
+    fn a_camera_within_a_particle_asks_for_a_finite_size() {
+        for at in [Vec3::ZERO, Vec3::X * 0.3, Vec3::X * -0.3] {
+            let px = covered(&cameras(), &[(4.0, at)]).0.wanted();
+            assert!(px.is_finite() && discard(px) == 0, "{px} px");
+        }
+    }
+
+    #[test]
+    fn bounds_hold_every_corner_of_a_particle() {
+        let ribbon = Quad {
+            pos: Vec3::new(4.0, 0.0, 1.0),
+            axis: Vec3::new(0.3, 0.0, 0.9),
+            size: [1.0, 5.0],
+            shape: particle_flags::RIBBON,
+            prev_pos: Vec3::new(1.0, 4.0, 1.0),
+            prev_axis: Vec3::Z * 2.0,
+        };
+        let (c, r) = ribbon.bounds();
+        for corner in ribbon.ribbon_triangles().into_iter().flatten() {
+            assert!(corner.distance(c) <= r + 1e-5, "{corner} outside {c}, {r}");
+        }
+        // a quad along its velocity keeps its size: half its diagonal
+        let quad = Quad {
+            size: [3.0, 4.0],
+            shape: particle_flags::FOLLOW_VELOCITY,
+            ..ribbon
+        };
+        assert_eq!(quad.bounds(), (quad.pos, 2.5));
+    }
+
+    #[test]
+    fn hud_particles_ask_for_nothing() {
+        let mut manager = ParticleManager::default();
+        manager
+            .sources
+            .insert(PICTURE, pick_source(ps::LL_PART_HUD, glam::Vec2::ONE, Vec3::ZERO));
+        manager.list(Vec3::ZERO, &cameras(), Some(PICTURE), |_, _| panic!("no particle to draw"));
+        assert!(manager.covered.is_empty() && manager.inst_tmp.is_empty());
     }
 
     #[test]
