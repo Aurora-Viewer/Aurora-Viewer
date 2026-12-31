@@ -3895,6 +3895,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `demo_sprite.rs` | the sprite panel of `AURORA_DEMO_TEXANIM`: a script that moves its texture itself, over an animation left on at rate 0 |
 | `demo_mask_255.rs` | `AURORA_DEMO_MASK_255` scenario: a real `.j2c` of flat alpha 250-254 in the disk cache, on a panel with no material and on one with a Mask of cutoff 255, hidden; 255: no alpha channel, shown whole |
 | `demo_mirror.rs` | The plaza's mirror, and the `AURORA_DEMO_MIRROR` scenario: a closed room with a mirror, our avatar facing it, blended lace and glass and a black shiny ball between them (#3479) |
+| `demo_shallow_water.rs` | `AURORA_DEMO_BLEND_AO=water` scenario: a tabletop harbor, thin opaque posts in a see-through sheet of water 2.6 cm over its bed: the water should not show the posts' own shadow mask |
 | `demo_skin_layer.rs` | `AURORA_DEMO_BLEND_AO=layer` scenario: two skin spheres in niches, one under a layer of the same colour that fades in soft patches: the patches should not show with the ambient occlusion on |
 | `demo_wet_layer.rs` | `AURORA_DEMO_WET_LAYER` scenario: spheres under transparent shells, two with a shiny blended legacy material whose glare shows drips (#1420), one control without |
 | `demo_window_size.rs` | `AURORA_DEMO_WINDOW_SIZE_SWITCH`: the window resized at given frames, the surface reconfigured at each (frame generation's pacing thread presents on the swapchain itself) |

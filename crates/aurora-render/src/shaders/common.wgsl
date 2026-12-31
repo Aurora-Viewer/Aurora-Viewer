@@ -3177,6 +3177,93 @@ fn on_occlusion_surface(frag: vec2<f32>, world_pos: vec3<f32>) -> f32 {
     return layer_on_surface(distance(world_pos, frame.camera_pos.xyz), length(seen.xyz / seen.w));
 }
 
+// The cosines between which a face turned from the solid surface behind it
+// stops lying on it. Wider than those of the lighting depth (object.wgsl
+// LYING_TURN), where a layer left out by mistake costs nothing: here it
+// would show as a pixel lit back up, and the smooth normal of a layer
+// strays by tens of degrees from the triangles it is worn on.
+const SURFACE_TURN_CLEAR: f32 = 0.5;
+const SURFACE_TURN: f32 = 0.7;
+
+// How far off the line of its two neighbours a pixel may lie and still be
+// on their surface: this share of the step to the first one, or this many
+// pixels' widths of depth where that is more. A round thing strays by a
+// quarter of the step in the last pixel before its outline, and the
+// triangles of a coarse one by more; across the edge of a post the whole
+// step is off the line.
+const SURFACE_BEND: f32 = 0.5;
+const SURFACE_BEND_PIXELS: f32 = 1.0;
+
+fn solid_depth_at(px: vec2<i32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(solid_depth));
+    return textureLoad(solid_depth, clamp(px, vec2<i32>(0), size - vec2<i32>(1)), 0);
+}
+
+// Where the solid surface of depth `depth` in the pixel `px` stands, from
+// the camera (as `on_occlusion_surface`).
+fn solid_point(px: vec2<i32>, depth: f32) -> vec3<f32> {
+    let uv = (vec2<f32>(px) + 0.5) / vec2<f32>(textureDimensions(solid_depth));
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let seen = frame.inv_view_proj_rot * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
+    return seen.xyz / seen.w;
+}
+
+// The step along the solid surface of the pixel `px` to the next pixel
+// `way`, and 1 where the depths tell one: on the side whose two neighbours
+// carry their line on to the pixel (rt_view.wgsl `normal_at` says why not
+// the neighbour nearer in depth). `width`: a pixel's, as a difference of
+// depths.
+fn solid_step(px: vec2<i32>, depth: f32, here: vec3<f32>, way: vec2<i32>, width: f32) -> vec4<f32> {
+    let b1 = solid_depth_at(px - way);
+    let a1 = solid_depth_at(px + way);
+    // (reversed depth: 0 is the sky)
+    let before = select(abs(2.0 * b1 - solid_depth_at(px - 2 * way) - depth), 1e10, b1 <= 0.0);
+    let after = select(abs(2.0 * a1 - solid_depth_at(px + 2 * way) - depth), 1e10, a1 <= 0.0);
+    let back = before < after;
+    let side = select(a1, b1, back);
+    if (min(before, after) > max(SURFACE_BEND_PIXELS * width, SURFACE_BEND * abs(side - depth))) {
+        return vec4<f32>(0.0);
+    }
+    let to = solid_point(px + select(way, -way, back), side) - here;
+    return vec4<f32>(select(to, -to, back), 1.0);
+}
+
+// The cosine between a face of the normal `n` (the geometry's, not the
+// normal map's) and the solid surface in the pixel `px`, of depth `depth`;
+// 0 where the depths tell no surface there: a post one or two pixels wide,
+// or its side seen edge-on, whose one slope left would pass for the
+// water's.
+fn solid_turn(px: vec2<i32>, depth: f32, n: vec3<f32>) -> f32 {
+    let here = solid_point(px, depth);
+    let width = depth * distance(solid_point(px + vec2<i32>(1, 0), depth), here) / length(here);
+    let x = solid_step(px, depth, here, vec2<i32>(1, 0), width);
+    let y = solid_step(px, depth, here, vec2<i32>(0, 1), width);
+    let across = cross(x.xyz, y.xyz);
+    let size = dot(across, across);
+    if (x.w * y.w < 0.5 || size <= 0.0) {
+        return 0.0;
+    }
+    return abs(dot(normalize(n), across)) / sqrt(size);
+}
+
+// How much a face of the normal `n` lies on the solid surface in its
+// pixel: near it (`on_occlusion_surface`) and turned the same way. The
+// distance alone held a sheet of shallow water to lie on the thin posts
+// that stand in it, for the few centimetres of each just behind the sheet:
+// it took their occlusion and their shadows, dark dots before every post
+// that changed with each pixel the camera moved, since a post a few pixels
+// wide has no steady mask of its own, where its sides turned from the sun
+// hide it.
+fn lies_on_solid(frag: vec2<f32>, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    let near = on_occlusion_surface(frag, world_pos);
+    if (near <= 0.0) {
+        return 0.0;
+    }
+    let size = vec2<i32>(textureDimensions(solid_depth));
+    let px = clamp(vec2<i32>(screen_uv(frag) * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
+    return near * smoothstep(SURFACE_TURN_CLEAR, SURFACE_TURN, solid_turn(px, solid_depth_at(px), n));
+}
+
 // The opacities from which a blended texel is opaque to the eye, and
 // solid (the constants of these names in renderer.rs).
 const SCREEN_BLEND_ALPHA: f32 = 0.88;

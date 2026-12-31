@@ -408,6 +408,10 @@ pub mod seat_kill;
 /// (AURORA_DEMO_SET_NOTICES).
 #[path = "demo_set_notices.rs"]
 pub mod set_notices;
+/// Shallow see-through water with thin posts standing in it
+/// (AURORA_DEMO_BLEND_AO=water).
+#[path = "demo_shallow_water.rs"]
+pub mod shallow_water;
 /// The Wolf and the crowd changing shape every few seconds, for the
 /// progressive shape changes (AURORA_DEMO_SHAPE_MORPH).
 #[path = "demo_shape_morph.rs"]
@@ -7866,6 +7870,19 @@ pub fn events() -> Vec<NetEvent> {
         }
         id += skin_layer::COUNT;
     }
+    if shallow_water::enabled() {
+        let (sx, sy) = std::env::var("AURORA_DEMO_POS")
+            .ok()
+            .and_then(|v| {
+                let p: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                (p.len() >= 2).then(|| (p[0], p[1]))
+            })
+            .unwrap_or((132.0, 126.0));
+        for o in shallow_water::objects(id, sx, sy) {
+            add(o);
+        }
+        id += shallow_water::COUNT;
+    }
     if mirror::enabled() {
         for o in mirror::objects(id) {
             add(o);
@@ -8016,7 +8033,7 @@ pub fn events() -> Vec<NetEvent> {
     // eye), with a nose across the middle, under a wide hat brim and
     // between two curtains of hair that occlude it (issue #882: the blended
     // half took no ambient occlusion, a line down the middle of the head)
-    if std::env::var_os("AURORA_DEMO_BLEND_AO").is_some() && !skin_layer::enabled() {
+    if std::env::var_os("AURORA_DEMO_BLEND_AO").is_some() && !skin_layer::enabled() && !shallow_water::enabled() {
         let (sx, sy) = std::env::var("AURORA_DEMO_POS")
             .ok()
             .and_then(|v| {
@@ -12007,6 +12024,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     list.extend(contact_shadows::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
+    list.extend(shallow_water::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {
         list.push((
             mat,
