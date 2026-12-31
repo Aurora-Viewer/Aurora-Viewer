@@ -1927,6 +1927,17 @@ impl Camera {
         }
     }
 
+    /// Imported slots without zoom change position and roll only. Keep
+    /// the lens handed back by the joystick, or take it from a live pose
+    /// when no joystick owns the flight. Do not change the preference.
+    pub(crate) fn finish_preset_flycam(&mut self, shot: &CameraShot, preference: f32) {
+        let lens = self.flycam.as_ref().map(|pose| (preference, pose.fov)).or(self.flycam_lens);
+        self.clear_flycam();
+        if shot.quick_slot.is_some() && shot.quick_fov.is_none() {
+            self.flycam_lens = lens;
+        }
+    }
+
     pub fn clear_flycam(&mut self) {
         let pose = self.flycam.take().is_some();
         let lens = self.flycam_lens.take().is_some();
@@ -5667,6 +5678,35 @@ mod tests {
             assert!(!cam.photo_framing_has_object_zoom());
             assert!((cam.fov_y - saved_fov).abs() < 1e-6);
             assert!(cam.position.distance(eye) < 0.01);
+        }
+    }
+
+    #[test]
+    fn imported_view_keeps_zoom_when_ending_flycam() {
+        let s = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut shot = CameraShot::at_avatar("Imported".into(), [0.0; 3], [0.0; 3]);
+        shot.quick_slot = Some(0);
+        shot.roll = Some(0.25);
+        for handback in [true, false] {
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut world, &s);
+            cam.start_flycam(&s, false);
+            cam.flycam.as_mut().unwrap().set_fov(0.6);
+            if handback {
+                cam.retain_flycam_view(&mut world.agent, &s);
+            }
+            cam.finish_preset_flycam(&shot, s.fov);
+            cam.set_view(cam.position, cam.target, &mut world.agent, &s);
+            cam.roll = presets::position_roll(&shot, true).unwrap();
+            settle(&mut cam, &mut world, &s);
+            assert!(cam.flycam.is_none());
+            assert!((cam.fov_y - 0.6).abs() < 1e-6);
+            assert!((cam.roll - 0.25).abs() < 1e-6);
+            let mut ordinary = shot.clone();
+            ordinary.quick_slot = None;
+            cam.finish_preset_flycam(&ordinary, s.fov);
+            assert!(cam.flycam_lens.is_none());
         }
     }
 

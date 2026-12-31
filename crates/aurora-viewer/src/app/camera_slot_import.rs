@@ -235,7 +235,7 @@ impl App {
                 ui.label(egui::RichText::new(aurora_i18n::tr!("camera-legacy-failed")).color(p.warn));
             }
             if let Some(preview) = preview {
-                if preview.slots.is_empty() {
+                if preview.slots.is_empty() && preview.invalid.is_empty() {
                     ui.label(aurora_i18n::tr!("camera-aperture-none"));
                 }
                 if !preview.invalid.is_empty() {

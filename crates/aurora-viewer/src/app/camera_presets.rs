@@ -491,7 +491,7 @@ impl App {
     fn apply_preset_anchor(&mut self, shot: &CameraShot, anchor: &Anchor) -> Result<(), String> {
         match anchor {
             Anchor::Avatar => {
-                self.end_preset_flycam();
+                self.end_preset_flycam(shot);
                 self.end_preset_free_camera();
                 // LLFloaterCamera::switchToPreset with the preset's offsets
                 self.settings.camera.apply_shot(shot);
@@ -512,7 +512,7 @@ impl App {
                         name = shot.name.as_str()
                     ));
                 }
-                self.end_preset_flycam();
+                self.end_preset_flycam(shot);
                 // loadCameraPosition resolves the optional focus object at
                 // load time. The saved global pose remains the fallback when
                 // that object is no longer in the scene.
@@ -531,7 +531,7 @@ impl App {
             Anchor::Object { id, name, camera, focus } => {
                 let g = crate::camera::focus_object_geom(&self.world, id, Instant::now())
                     .ok_or_else(|| aurora_i18n::tr!("camera-preset-object-away", name = name.as_str()))?;
-                self.end_preset_flycam();
+                self.end_preset_flycam(shot);
                 self.end_preset_free_camera();
                 let eye = presets::out_of_frame(g.position, g.rotation, *camera);
                 let at = presets::out_of_frame(g.position, g.rotation, *focus);
@@ -544,12 +544,12 @@ impl App {
 
     /// Validate the destination first, then stop hardware flycam before it
     /// can overwrite the restored position and roll on the next frame.
-    fn end_preset_flycam(&mut self) {
+    fn end_preset_flycam(&mut self, shot: &CameraShot) {
         if self.joystick.active || self.camera.flycam.is_some() {
             if self.joystick.active {
                 self.toggle_joystick_flycam();
             }
-            self.camera.clear_flycam();
+            self.camera.finish_preset_flycam(shot, self.settings.camera.fov);
         }
     }
 

@@ -46,7 +46,10 @@ fn point(value: &Llsd) -> Option<[f64; 3]> {
     if values.len() != 3 {
         return None;
     }
-    Some([real(&values[0])?, real(&values[1])?, real(&values[2])?])
+    let point = [real(&values[0])?, real(&values[1])?, real(&values[2])?];
+    // Global region origins use u32 metres. Allow signed offsets and a full
+    // grid of headroom while keeping f32 differences and squared distances finite.
+    point.iter().all(|v| v.abs() <= 2.0 * f64::from(u32::MAX)).then_some(point)
 }
 
 fn value<'a>(root: &'a Llsd, key: &str) -> &'a Llsd {
@@ -127,6 +130,24 @@ mod tests {
         let mut map = Llsd::new_map();
         map.insert("Value", item);
         root.insert(key, map);
+    }
+
+    #[test]
+    fn rejects_unrenderable_positions_and_focus_without_dropping_valid_slots() {
+        let mut root = Llsd::new_map();
+        for (slot, eye, focus) in [(1, 1e100, 10.0), (2, 10.0, -1e100), (3, 10.0, 11.0), (4, 10.0, 1e30)] {
+            for (key, x) in [("Pos", eye), ("Focus", focus)] {
+                entry(
+                    &mut root,
+                    &format!("APStoredCamera{key}_{slot:02}"),
+                    Llsd::Array(vec![Llsd::Real(x); 3]),
+                );
+            }
+        }
+        let imported = parse(&aurora_llsd::to_xml(&root)).unwrap();
+        assert_eq!(imported.invalid, [1, 2, 4]);
+        assert_eq!(imported.slots.len(), 1);
+        assert_eq!(imported.slots[0].quick_slot, Some(2));
     }
 
     #[test]
