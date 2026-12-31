@@ -74,8 +74,12 @@ impl Imports {
         }
         // files that waited load into the window as the user left it
         let closed = std::mem::take(&mut self.dropped.shown) && !self.open;
-        self.open_folder_import(ctx);
-        self.open &= !closed;
+        self.select_folder_batch();
+        // a closed window is left alone, not opened and shut again: that would
+        // forget its minimized state and queue it for the front and keyboard
+        if !closed {
+            self.open_window(ctx);
+        }
         let paths = std::mem::take(&mut self.dropped.paths);
         self.dropped.waiting.clear();
         log::info!("dropped files to import: {}", paths.len());
@@ -170,5 +174,6 @@ mod tests {
         imports.load_dropped(&jobs, &ctx, Default::default());
         assert!(!imports.open);
         assert!(imports.pending_files.is_some(), "the files still load");
+        assert_eq!((imports.choice, imports.tab), (Choice::Bulk, ui::Tab::Batch), "into the batch");
     }
 }

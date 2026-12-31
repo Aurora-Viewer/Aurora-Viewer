@@ -1288,12 +1288,17 @@ impl Imports {
     pub fn open_folder_import(&mut self, ctx: &egui::Context) -> bool {
         let free = !self.busy() && self.pending_files.is_none() && !self.confirm;
         if free {
-            self.select_type(Choice::Bulk);
-            self.type_filters = [true; 5];
-            self.tab = ui::Tab::Batch;
+            self.select_folder_batch();
         }
         self.open_window(ctx);
         free
+    }
+
+    /// The window's batch of every type, without opening the window.
+    pub(in crate::imports) fn select_folder_batch(&mut self) {
+        self.select_type(Choice::Bulk);
+        self.type_filters = [true; 5];
+        self.tab = ui::Tab::Batch;
     }
 
     /// "Advanced import" (the toolbar, the import menu): every type at once,
