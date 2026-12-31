@@ -83,7 +83,7 @@ pub struct VoiceConnectParams {
     /// The region's `ProvisionVoiceAccountRequest` capability URL.
     pub provision_cap_url: String,
     /// The region's `VoiceSignalingRequest` capability URL (ICE trickle).
-    /// Optional: local candidates are also embedded in the offer SDP.
+    /// Without it, the local candidates go in the offer SDP.
     pub signaling_cap_url: Option<String>,
     /// Our agent id (never removed from the participant list on "leave").
     pub agent_id: Uuid,

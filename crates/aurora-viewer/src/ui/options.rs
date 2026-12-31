@@ -533,6 +533,8 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// What the search under way says of each row (`Cx::hit`).
+    answers: cx::Answers,
     /// The next page of the round that counts one page at a time
     /// (`Counting::Next`), an index of `Page::ALL`.
     count_next: usize,
@@ -1389,19 +1391,13 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
 /// precision comes back as it was left when the exact order is chosen again.
 fn blend_order_choice(ui: &mut egui::Ui, p: &Palette, order: &mut u8) -> bool {
     use crate::graphics_presets::BlendMethod;
-    use aurora_i18n::tr;
     let before = *order;
     let kept = egui::Id::unique("preferences blend order precision");
     let mut method = BlendMethod::of(*order);
     if method == BlendMethod::Exact {
         ui.data_mut(|d| d.insert_temp(kept, *order));
     }
-    let methods = [
-        (BlendMethod::Standard, tr!("ui-options-blend-order-standard")),
-        (BlendMethod::Exact, tr!("ui-options-blend-order-exact")),
-        (BlendMethod::Stochastic, tr!("ui-options-blend-order-stochastic")),
-    ];
-    if combo(ui, &mut method, &methods) {
+    if combo(ui, &mut method, &blend_methods()) {
         let precision = ui.data(|d| d.get_temp::<u8>(kept)).unwrap_or(0);
         *order = method.order(precision);
     }
@@ -1409,6 +1405,18 @@ fn blend_order_choice(ui: &mut egui::Ui, p: &Palette, order: &mut u8) -> bool {
         segmented(ui, p, order, &blend_precisions().map(|(v, label)| (v, label, true)));
     }
     *order != before
+}
+
+/// The methods of the order of the transparent surfaces, here and in the
+/// photo window.
+pub(super) fn blend_methods() -> [(crate::graphics_presets::BlendMethod, &'static str); 3] {
+    use crate::graphics_presets::BlendMethod;
+    use aurora_i18n::tr;
+    [
+        (BlendMethod::Standard, tr!("ui-options-blend-order-standard")),
+        (BlendMethod::Exact, tr!("ui-options-blend-order-exact")),
+        (BlendMethod::Stochastic, tr!("ui-options-blend-order-stochastic")),
+    ]
 }
 
 /// The precisions of the exact order, lightest first.
@@ -1838,9 +1846,10 @@ fn run_page(cx: &mut Cx, page: Page, tab: Option<usize>) {
 }
 
 /// What Preferences says of each setting, in the interface's language: its
-/// path (`camera.fov`, with no space), the row's label and its hint. For the
-/// Debug Settings window, whose list is the settings themselves.
-pub fn describe_settings() -> Vec<(String, String, String)> {
+/// path (`camera.fov`, with no space), the row's label, its hint and the
+/// label's other names (lower case). For the Debug Settings window, whose
+/// list is the settings themselves.
+pub fn describe_settings() -> Vec<(String, String, String, Vec<String>)> {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut s = Settings::default();
@@ -1855,7 +1864,7 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
         }
         out = std::mem::take(&mut cx.described)
             .into_iter()
-            .map(|(path, label, hint)| (path.replace(' ', ""), label, hint))
+            .map(|(path, label, hint, keywords)| (path.replace(' ', ""), label, hint, keywords))
             .collect();
     });
     out
@@ -2203,7 +2212,8 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
-    let counts = std::mem::take(&mut cx.counts);
+    let mut counts = std::mem::take(&mut cx.counts);
+    counts.forgive_typos();
     st.counts = counts;
     if held.is_some() {
         st.pending_setting = held;

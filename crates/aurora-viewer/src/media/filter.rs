@@ -47,8 +47,7 @@
 //!   `about:blank` loads without a question;
 //! * media from the world comes from the web: any other address (a script, a
 //!   file, a page of the browser's own, a program's link...) never loads,
-//!   whatever the list says and with the filter off too; `rtsp:` only where a
-//!   video plugin plays it (macOS, Linux);
+//!   whatever the list says and with the filter off too;
 //! * one question that offers to remember the answer, instead of two in a
 //!   row, with the first use's explanation in it (FirstMediaFilter) instead
 //!   of a dialog before it.
@@ -226,7 +225,6 @@ pub fn refused_scheme(url: &str) -> Option<String> {
             let page = url["about:".len()..].split(['?', '#']).next().unwrap_or("");
             page.eq_ignore_ascii_case("blank")
         }
-        "rtsp" => !aurora_media::browser_plays_video(),
         scheme => ACCEPTED.contains(&scheme),
     };
     (!accepted).then_some(scheme)
@@ -863,11 +861,8 @@ mod tests {
         ] {
             assert_eq!(refused_scheme(url), None, "{url:?}");
         }
-        // only a video plugin plays it
-        assert_eq!(
-            refused_scheme("rtsp://stream.example.net:554").is_some(),
-            aurora_media::browser_plays_video()
-        );
+        // the browser does not play it
+        assert_eq!(refused_scheme("rtsp://stream.example.net:554").as_deref(), Some("rtsp"));
     }
 
     #[test]

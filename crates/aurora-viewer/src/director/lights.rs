@@ -19,7 +19,7 @@ pub mod desk;
 use super::{Director, Mode};
 use crate::snapshot::placed_lights::cloud::Glow;
 use crate::snapshot::placed_lights::{
-    FrameLight, LightTexture, MAX, PlacedLight, PlacedLights, Stage, Stays, TRACK_IDS, Tint, mend_brightness, mend_tint, mend_track,
+    FrameLight, Kind, LightTexture, MAX, PlacedLight, PlacedLights, Stage, Stays, TRACK_IDS, Tint, mend_brightness, mend_tint, mend_track,
     tint_linear, tint_of,
 };
 use glam::Vec3;
@@ -65,21 +65,24 @@ impl Strength {
         }
     }
 
-    /// The light it gives: none when it is off.
-    pub fn level(self) -> f32 {
-        if self.on { self.brightness } else { 0.0 }
+    /// The light one of type `kind` gives: none when it is off, below 0 for
+    /// what it takes.
+    pub fn level(self, kind: Kind) -> f32 {
+        if self.on { kind.strength(self.brightness) } else { 0.0 }
     }
 
-    /// `share` of the way to `to`, even to the eye.
-    fn towards(self, to: Strength, share: f32) -> Strength {
-        let (from, level) = (self.level(), to.level());
+    /// `share` of the way to `to` for a light of type `kind`, even to the eye
+    /// on either side of 0.
+    fn towards(self, to: Strength, share: f32, kind: Kind) -> Strength {
+        let (from, level) = (self.level(kind), to.level(kind));
         if from == level {
             return to;
         }
-        let eye = |level: f32| level.max(0.0).powf(1.0 / EVEN);
-        let level = (eye(from) + (eye(level) - eye(from)) * share).powf(EVEN);
+        let signed = |level: f32, power: f32| level.signum() * level.abs().powf(power);
+        let eye = |level: f32| signed(level, 1.0 / EVEN);
+        let level = signed(eye(from) + (eye(level) - eye(from)) * share, EVEN);
         Strength {
-            on: level > 0.0,
+            on: level != 0.0,
             brightness: level,
         }
     }
@@ -153,16 +156,17 @@ impl<S: Copy> Way<S> {
     }
 }
 
-/// The two sides of a light.
+/// The two sides of a light of type `kind`.
 #[derive(Debug, Clone, Copy)]
 struct Sides {
+    kind: Kind,
     strength: Way<Strength>,
     hue: Way<Hue>,
 }
 
 impl Sides {
     fn strength(&self, time: f64) -> Strength {
-        self.strength.at(time, Strength::towards)
+        self.strength.at(time, |from, to, share| from.towards(to, share, self.kind))
     }
 
     fn hue(&self, time: f64) -> Hue {
@@ -180,6 +184,11 @@ pub struct LightSet {
     pub strength: Option<Strength>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<Tint>,
+    /// Its colour was on its way before the track began (`begins_at`): it goes
+    /// on turning in a light that is dark by then, where a new colour is had at
+    /// once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub under_way: bool,
 }
 
 impl LightSet {
@@ -279,6 +288,7 @@ impl TrackLights {
     /// The two sides of `light` after the changes `begun`.
     fn sides(light: &PlacedLight, begun: &[LightChange]) -> Sides {
         let mut sides = Sides {
+            kind: light.kind,
             strength: Way::still(Strength::of(light)),
             hue: Way::still(Hue::of(light.tint)),
         };
@@ -294,8 +304,13 @@ impl TrackLights {
                     to: Hue::of(tint),
                     change: i,
                     start,
-                    // (a dark light has its new colour at once: it comes on in it)
-                    seconds: if strength.level() > 0.0 { seconds } else { 0.0 },
+                    // (a dark light has its new colour at once, and one that
+                    // darkens, which shows none: it comes on in it)
+                    seconds: if set.under_way || strength.level(light.kind) > 0.0 {
+                        seconds
+                    } else {
+                        0.0
+                    },
                 };
             }
             if let Some(to) = set.strength {
@@ -349,7 +364,10 @@ impl TrackLights {
             let white = PlacedLight { tint: WHITE, ..light };
             let space = stage.space(light.stays)?;
             let mut frame = white.frame_light(&space, beam, light.texture.and_then(texture))?;
-            frame.light.color *= color;
+            // (one that darkens has no colour)
+            if !light.darkens() {
+                frame.light.color *= color;
+            }
             frame.light.source_id += TRACK_IDS;
             Some(frame)
         };
@@ -522,6 +540,10 @@ impl TrackLights {
                 tint: set.tint.filter(|_| sides.hue.change == i && sides.hue.goes_on(time)),
                 ..*set
             };
+            let set = LightSet {
+                under_way: set.tint.is_some(),
+                ..set
+            };
             (set.strength.is_some() || set.tint.is_some()).then_some(set)
         };
         let mut going: Vec<LightChange> = Vec::new();
@@ -671,6 +693,7 @@ impl TrackLights {
                     strength.brightness = mend_brightness(strength.brightness);
                 }
                 set.tint = set.tint.map(mend_tint);
+                set.under_way &= set.tint.is_some();
                 let there = self.lights.iter().any(|l| l.slot == set.light);
                 let new = said
                     .get_mut(usize::from(set.light))

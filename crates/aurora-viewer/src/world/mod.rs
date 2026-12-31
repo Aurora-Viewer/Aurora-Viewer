@@ -4710,6 +4710,7 @@ impl World {
                     self.map
                         .agent_found(a.id, ox as f64 + pos.x as f64, oy as f64 + pos.y as f64, Some(pos.z));
                 }
+                self.objects.note_coarse_avatars(positions.iter().map(|(id, _)| *id));
                 self.coarse.insert(handle, positions);
                 None
             }
@@ -6157,7 +6158,7 @@ impl World {
             self.rlva_sync_environment_lock();
             self.inventory.rlva_preview_mask = self.rlva.preview_mask();
             self.refresh_rlva_privacy();
-            self.rlva_watchdog_tick(Instant::now());
+            self.rlva_watchdog_command(Instant::now());
             // RestrainedLoveDebug: process_chat_from_simulator shows what
             // ran, failed or was retained as the object's chat line
             let Some(line) = self.rlva.take_debug_line() else {

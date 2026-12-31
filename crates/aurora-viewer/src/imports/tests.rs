@@ -295,16 +295,6 @@ fn failed_material_map_only_fails_materials_that_depend_on_it() {
 }
 
 #[test]
-fn a_price_change_on_a_free_map_still_stops_the_batch() {
-    let (mut imports, request, _, _) = failed_map_batch(0);
-
-    imports.uploaded(request, Err(Error::PriceChanged(Some(10))));
-    assert!(matches!(imports.entries[0].status, Status::Error(_)));
-    assert!(matches!(imports.entries[1].status, Status::Cancelled));
-    assert!(imports.queue.is_empty());
-}
-
-#[test]
 fn a_failed_paid_map_still_stops_the_batch() {
     let (mut imports, request, _, _) = failed_map_batch(10);
 

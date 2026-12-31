@@ -46,6 +46,22 @@ impl PoolSize {
     /// Those of a GPU: `vram_mb` its video memory, `mappable_mb` the
     /// part of it the CPU can map (`vram::mappable_mb`), None when unknown.
     pub fn choose(integrated: bool, vram_mb: Option<u64>, mappable_mb: Option<u64>) -> Self {
+        Self::choose_for(integrated, false, vram_mb, mappable_mb)
+    }
+
+    /// A unified Mac can stage a full 2048² mip chain even on the 64 MiB
+    /// budget (Window). Reserve 256 MiB only with an 8 GiB working set.
+    pub fn choose_for(integrated: bool, unified: bool, vram_mb: Option<u64>, mappable_mb: Option<u64>) -> Self {
+        if unified {
+            let budget = vram_mb.unwrap_or(0).min(mappable_mb.unwrap_or(u64::MAX));
+            return if vram_mb.unwrap_or(0) < crate::vram::SMALL_CARD_MB {
+                Self::Small
+            } else if budget < 8192 {
+                Self::Window
+            } else {
+                Self::Large
+            };
+        }
         if integrated || vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB) {
             PoolSize::Small
         } else if mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB) {
@@ -540,6 +556,19 @@ fn closes((used, size, frames): (u64, u64, u32), busy: bool, starved: bool, larg
 mod tests {
     use super::*;
     use crate::upload::TexelFormat;
+
+    #[test]
+    fn unified_mac_staging_follows_the_working_set() {
+        for (budget, size) in [
+            (None, PoolSize::Small),
+            (Some(2048), PoolSize::Small),
+            (Some(4096), PoolSize::Window),
+            (Some(8192), PoolSize::Large),
+        ] {
+            assert_eq!(PoolSize::choose_for(true, true, budget, budget), size);
+        }
+        assert_eq!(PoolSize::choose_for(true, true, Some(36864), Some(246)), PoolSize::Window);
+    }
 
     #[test]
     fn the_open_chunk_is_closed_for_what_nothing_else_can_replace() {

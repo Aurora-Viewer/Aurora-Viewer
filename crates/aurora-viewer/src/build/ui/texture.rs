@@ -301,6 +301,10 @@ impl BuildTool {
         {
             return m.clone();
         }
+        // two edits, and the region has given the face the first one's so far
+        if let Some(sent) = self.newer_than_loaded(id, face, te.material_id) {
+            return sent.clone();
+        }
         let current = if te.material_id.is_nil() {
             None
         } else {
@@ -822,6 +826,9 @@ fn material_map(
                     None,
                     true,
                 ),
+            }
+            if target.is_normal_map() {
+                tool.ui.picker.blank_is_flat_normal();
             }
             tool.ui.pick_target = Some(target);
         }
@@ -1792,6 +1799,22 @@ fn is_hide_water(te: &TextureFace, m: Option<&LegacyMaterial>) -> bool {
 #[cfg(test)]
 mod empty_map_tests {
     use super::*;
+
+    #[test]
+    fn only_the_normal_maps_have_a_flat_blank() {
+        for target in [PickTarget::Normal, PickTarget::PbrMap(1)] {
+            assert!(target.is_normal_map(), "{target:?}");
+        }
+        for target in [
+            PickTarget::Diffuse,
+            PickTarget::Specular,
+            PickTarget::PbrMap(0),
+            PickTarget::PbrMap(2),
+            PickTarget::PbrMap(3),
+        ] {
+            assert!(!target.is_normal_map(), "{target:?}");
+        }
+    }
 
     #[test]
     fn empty_map_uvs_survive_material_submission_and_later_texture_assignment() {

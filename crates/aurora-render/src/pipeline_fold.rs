@@ -963,8 +963,8 @@ fn color_only_source(mut s: String) -> Option<String> {
         "fs_blend",
         &[
             ("(records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u", "false"),
-            ("(rec.flags.x & FLAG_ALPHA_MASK) != 0u", "false"),
-            ("legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)", "false"),
+            ("(rec.flags.x & FLAG_ALPHA_MASK) == 0u", "true"),
+            ("legacy_may_glare(rec, m, in.world_pos, in.clip.xy)", "false"),
         ],
     )?;
     Some(s)

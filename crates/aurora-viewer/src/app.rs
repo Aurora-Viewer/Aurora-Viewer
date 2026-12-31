@@ -1405,7 +1405,7 @@ pub struct App {
     music_error_said: std::collections::HashSet<String>,
     /// Stations played under a failed certificate, told this session.
     music_certificate_said: std::collections::HashSet<String>,
-    /// Parcel media and media on a prim (web / video plugins).
+    /// Parcel media and media on a prim (web pages, video, sound).
     media: crate::media::MediaManager,
     /// Textures the renderer could not stage, waiting to be sent again.
     lost_textures: lost_textures::LostTextures,
@@ -2233,6 +2233,14 @@ fn apply_test_overrides(settings: &mut Settings) {
     }
     if let Some(v) = std::env::var("AURORA_BLEND_ORDER").ok().and_then(|v| v.parse::<u8>().ok()) {
         settings.blend_order = v.min(crate::graphics_presets::BLEND_ORDER_STOCHASTIC);
+    }
+    // (a scenario's photo is drawn in the order it asks for, or in its own)
+    if let Some(v) = ["AURORA_PHOTO_BLEND_ORDER", "AURORA_BLEND_ORDER"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok()?.trim().parse::<u8>().ok())
+    {
+        settings.snapshot.blend_order =
+            crate::graphics_presets::BlendMethod::of(v.min(crate::graphics_presets::BLEND_ORDER_STOCHASTIC)).for_photo();
     }
     if let Ok(v) = std::env::var("AURORA_PROJECTOR_SHADOWS") {
         settings.projector_shadows = v != "0";
@@ -7457,16 +7465,16 @@ impl App {
         // any object: also one we wear, like the scripted attachments the
         // Legacy Viewer lets us touch (its rigged ones are out of the left
         // click's reach); one without an action is not designated, the
-        // click went on behind
+        // click went on behind. Ctrl touches instead of the click action
+        // (`press_target`); Ctrl + Shift and Shift do nothing here
         if !alt
-            && !self.ctrl
             && !self.shift
             && !self.build.open
             && !self.camera.mouselook()
             && let Some(d) = shown
-            && let Some(target) = crate::interaction::target(&self.world, d.idx, &self.interactions.props)
+            && let Some(target) = self.press_target(d.idx)
         {
-            if self.scripted_double_click(double, d.idx, &target, d.hit.point, on_avatar) {
+            if !self.ctrl && self.scripted_double_click(double, d.idx, &target, d.hit.point, on_avatar) {
                 // as the ground path below: the press may still become a
                 // both-buttons walk
                 if picked.tag.is_none() {
@@ -7485,7 +7493,6 @@ impl App {
         // (LLToolPie::handleLeftClickPick: touchable first, then the avatar)
         if shown.is_none()
             && !alt
-            && !self.ctrl
             && !self.shift
             && !self.build.open
             && !self.camera.mouselook()
@@ -7493,9 +7500,9 @@ impl App {
             && let Some(pick_ray) = ray
             && let Some(idx) = self.scene.left_interaction_at_ray(&self.world, point, pick_ray, true)
             && (!on_avatar || self.own_attachment(idx))
-            && let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
+            && let Some(target) = self.press_target(idx)
         {
-            if self.scripted_double_click(double, idx, &target, point, on_avatar) {
+            if !self.ctrl && self.scripted_double_click(double, idx, &target, point, on_avatar) {
                 if picked.tag.is_none() {
                     self.arm_world_mouse_walk();
                 }
@@ -14233,16 +14240,19 @@ impl App {
             .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.stalled_for()))
         {
             self.settings.blend_order = order;
+            self.settings.snapshot.blend_order = crate::graphics_presets::BlendMethod::of(order).for_photo();
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
-        // the order of the blended faces: the user's, the exact one only
-        // where the renderer draws it (not under MSAA, scene/blend_order.rs),
-        // nor while the video memory has no room for it
-        let msaa = match self.settings.antialiasing {
+        // the order of the blended faces: the user's (the photo's while its
+        // window is open), the exact one only where the renderer draws it
+        // (not under MSAA, scene/blend_order.rs), nor while the video memory
+        // has no room for it
+        let (order, antialiasing) = self.photo_order();
+        let msaa = match antialiasing {
             aa @ 2..=4 => gfx.renderer.msaa_supported().iter().any(|&m| m <= 1 << (aa - 1)),
             _ => false,
         };
-        crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
+        crate::scene::blend_order::set_user(order, gfx.renderer.blend_exact_supported(), msaa);
         // (as it was at its start for the parts of a photo, the faces of a 360°
         // picture and the frames of a film rendered to files: they would not
         // match otherwise)
@@ -16761,7 +16771,6 @@ impl App {
         if matches!(self.screen, Screen::World)
             && !self.build.open
             && !self.alt
-            && !self.ctrl
             && !self.shift
             && self.mouse_mode == MouseMode::None
             && !self.camera.mouselook()
@@ -19195,8 +19204,11 @@ impl App {
                             None,
                             true,
                         );
-                        self.build.ui.pick_target =
-                            Some(channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap));
+                        let target = channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap);
+                        if target.is_normal_map() {
+                            self.build.ui.picker.blank_is_flat_normal();
+                        }
+                        self.build.ui.pick_target = Some(target);
                     }
                     crate::build::demo::Step::TexturePicker(target, local) => {
                         let current = self
@@ -19220,6 +19232,9 @@ impl App {
                                 Some(aurora_prim::te::DEFAULT_TEXTURE),
                                 false,
                             );
+                            if target.is_normal_map() {
+                                self.build.ui.picker.blank_is_flat_normal();
+                            }
                             self.build.ui.pick_target = Some(target);
                         }
                         if local {
@@ -22953,6 +22968,7 @@ impl App {
                 if let Some(after) = self.balance_gains.repaint_after(still, now) {
                     self.egui_ctx.request_repaint_after(after);
                 }
+                self.perf.fps_target = self.fps_target(renderer);
                 let status = ui::bars::StatusInfo {
                     location_hidden: self.world.rlva.has("showloc"),
                     show_bug_report: if self.demo {
@@ -23078,22 +23094,7 @@ impl App {
                     graphics_saved: crate::graphics_presets::saved::choices(&self.settings),
                     fps_cap: self.settings.fps_cap,
                     fps_limit: self.settings.fps_limit,
-                    // vsync as the window presents, like the frame limiter:
-                    // DLSS frame generation can present without it while the
-                    // setting is on (`presents_in_vsync`), and with a headset on
-                    // the mode is the desktop mirror's, unpaced where the
-                    // surface offers it (`vr_mirror::Mirror`); the saved cap is
-                    // no target while the headset paces the frames (`frame_cap`)
-                    fps_target: ui::bars::fps_target(
-                        self.settings.fps_cap && !renderer.vr_engaged(),
-                        self.settings.fps_limit,
-                        presents_in_vsync(renderer.present_mode(), renderer.vsync()),
-                        // a screen with no reported rate gives no vsync target
-                        self.screen_rate.reported_hz().unwrap_or(0.0),
-                        // Low Power Mode or the computer's heat, while it
-                        // lowers the rate (app/power_saving.rs)
-                        self.options_ui.power_limit.map(|held| held.fps),
-                    ),
+                    fps_target: self.perf.fps_target,
                     camera_preset: self.settings.camera.preset,
                     interface_hidden: self.interface.hidden,
                     interface_keys: self.interface_keys(),
@@ -23197,6 +23198,7 @@ impl App {
                     }
                     a.command_search = action;
                 }
+                self.toolbar_ui.command_search_active = self.command_search.is_open();
                 // the chat bar it was opened from, which "Shown when typing"
                 // puts away while it has no keyboard, takes the keyboard back
                 // itself (a bar always shown has it back by its id, caret
@@ -25640,19 +25642,8 @@ impl App {
                             self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Share(items, vec![to]));
                             self.inventory_ui.share_in_session = None;
                         }
-                        // shown and in front, as the conversation's "Give an
-                        // inventory item…"; RLVa @share refuses it first
-                        // (LLAvatarActions::share)
-                        ui::profile::ProfileAction::Share(id) => {
-                            if self.world.rlva.allows("share", &id.to_string()) {
-                                ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
-                                self.egui_ctx
-                                    .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inventory")));
-                            } else {
-                                self.world
-                                    .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
-                            }
-                        }
+                        // the profile takes the drop itself
+                        ui::profile::ProfileAction::Share(id) => self.share_with(id, false),
                         ui::profile::ProfileAction::Save { target, data } => {
                             let cmd = self.world.save_profile(target, data);
                             self.send(cmd);
@@ -30338,6 +30329,7 @@ impl ApplicationHandler for App {
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.snapshots.order_open(self.panels.snapshot),
                     ));
                 }
                 g.renderer.resize(s.width, s.height);
@@ -30353,6 +30345,7 @@ impl ApplicationHandler for App {
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.snapshots.order_open(self.panels.snapshot),
                     ));
                 }
             }

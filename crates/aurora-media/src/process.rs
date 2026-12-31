@@ -41,10 +41,10 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 const LOCKUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// GOODBYE_SECONDS of the child is 12 s: give it a little more.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(14);
-/// Bytes read from the plugin per `idle` at most. The CEF and LibVLC
-/// plugins send small LLSD messages (the pixels go through shared memory),
-/// a few KB per frame; 256 KiB parses in a few milliseconds and still lets
-/// about 15 MB/s through at 60 fps.
+/// Bytes read from the plugin per `idle` at most. The CEF plugin sends small
+/// LLSD messages (the pixels go through shared memory), a few KB per frame;
+/// 256 KiB parses in a few milliseconds and still lets about 15 MB/s through
+/// at 60 fps.
 const INPUT_BUDGET: usize = 256 * 1024;
 /// Size of one socket read.
 const READ_CHUNK: usize = 16 * 1024;
@@ -911,9 +911,9 @@ pub struct PluginPaths {
 }
 
 impl PluginPaths {
-    /// Path of a plugin library (`media_plugin_cef`, `media_plugin_libvlc`,
-    /// `media_plugin_gstreamer`): `<name>.dll` on Windows, `<name>.dylib` on
-    /// macOS (LLDir_Mac::getLLPluginFilename), `lib<name>.so` elsewhere.
+    /// Path of a plugin library (`media_plugin_cef`): `<name>.dll` on
+    /// Windows, `<name>.dylib` on macOS (LLDir_Mac::getLLPluginFilename),
+    /// `lib<name>.so` elsewhere.
     pub fn plugin_file(&self, basename: &str) -> PathBuf {
         let file = if cfg!(windows) {
             format!("{basename}.dll")
@@ -956,8 +956,8 @@ impl PluginPaths {
 
     /// macOS: SLPlugin.app laid out as in the Legacy Viewer's application
     /// (indra/llfilesystem/lldir_mac.cpp: the launcher in its Contents/MacOS,
-    /// the plugins, CEF's framework and helpers and LibVLC in its
-    /// Contents/Frameworks, the folder SLPlugin runs in). Found in
+    /// the plugins, CEF's framework and helpers in its Contents/Frameworks,
+    /// the folder SLPlugin runs in). Found in
     /// `llplugin/` (Aurora's pack), in the folder itself, or in the
     /// Contents/Resources of an application chosen as the folder (an
     /// installed Legacy Viewer's .app).
@@ -1168,7 +1168,7 @@ mod tests {
             args("media_plugin_cef.dll", true),
             ["50123", "--optimization-guide-performance-class=8"]
         );
-        assert_eq!(args("media_plugin_libvlc.dll", true), ["50123"]);
+        assert_eq!(args("media_plugin_example.dll", true), ["50123"]);
         for file in ["media_plugin_cef.dll", "libmedia_plugin_cef.so", "media_plugin_cef.dylib"] {
             assert_eq!(args(file, false), ["50123"], "{file}");
         }
@@ -1202,8 +1202,8 @@ mod tests {
             assert!(is_web_page_plugin(Path::new(web)), "{web}");
         }
         for other in [
-            "libmedia_plugin_gstreamer.so",
-            "media_plugin_libvlc.dll",
+            "libmedia_plugin_example.so",
+            "media_plugin_example.dll",
             "media_plugin_cef_extra.dll",
         ] {
             assert!(!is_web_page_plugin(Path::new(other)), "{other}");

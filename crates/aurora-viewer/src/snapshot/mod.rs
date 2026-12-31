@@ -305,6 +305,12 @@ pub struct Settings {
     /// Two GPU losses within minutes turn it off at once, whatever this says
     /// (app/safe_graphics.rs `end_photo_quality`).
     pub quality_off_after_crash: bool,
+    /// The order of the transparent surfaces while the window is open, over
+    /// Preferences' own (`quality::photo_order`): Standard or Exact
+    /// (`BlendMethod::for_photo`), the exact one by default, on every
+    /// graphics level. Beyond the reference viewers, which sort object by
+    /// object.
+    pub blend_order: crate::graphics_presets::BlendMethod,
     /// The viewfinder's display, AF area, peaking and beep.
     pub viewfinder: viewfinder::Prefs,
     /// The photo's looks, the first one drawn first (`looks`); none: the
@@ -350,6 +356,7 @@ impl Default for Settings {
             quality: false,
             quality_warned: false,
             quality_off_after_crash: true,
+            blend_order: Default::default(),
             viewfinder: Default::default(),
             looks: Vec::new(),
             look_settings: Default::default(),

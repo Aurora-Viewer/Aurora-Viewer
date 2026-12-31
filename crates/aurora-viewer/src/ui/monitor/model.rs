@@ -197,8 +197,7 @@ pub struct MediaProcess {
     /// What it shows (a parcel's media, a face's page, a profile's web
     /// page).
     pub label: String,
-    /// What runs in it: the web browser (CEF), or the video plugin of macOS
-    /// (libvlc) or Linux (GStreamer).
+    /// What runs in it: the web browser (CEF).
     pub engine: &'static str,
 }
 
@@ -741,7 +740,7 @@ mod tests {
             MediaProcess {
                 pid: 78,
                 label: "ended".into(),
-                engine: "libvlc",
+                engine: "CEF",
             },
         ];
         let a = attribute(&Inputs {

@@ -18,14 +18,43 @@ use crate::world::World;
 use aurora_net::{NetCommand, build::BuildCmd};
 use aurora_prim::te::TextureFace;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// The last request that sent a face's material.
+/// Updates of the object with the material of an edit before the last one can
+/// still arrive this long after the region answered the last one.
+const LATE_UPDATE: Duration = Duration::from_secs(10);
+
+/// What the region answered to the materials sent for a face.
 #[derive(Clone, Default)]
 pub(in crate::build) struct SentMaterials {
-    pub tag: u64,
-    /// It failed: refused, or its answer was lost.
+    /// The requests, the last one at the end; those answered or given up are
+    /// no longer in `BuildTool::caps`.
+    pub tags: Vec<u64>,
+    /// The material ids the region gave the face for them.
+    pub ids: Vec<Uuid>,
+    /// The answer to the last request: the id is not known when the answer
+    /// does not name it.
+    pub answered: Option<(Instant, Option<Uuid>)>,
+    /// The last request failed: refused, or its answer was lost.
     pub failed: bool,
+}
+
+impl SentMaterials {
+    /// The answer to one of the requests, with the material id it names for
+    /// the face. Whether it was the first answer to the last one.
+    pub fn answer(&mut self, tag: u64, new_id: Option<Uuid>, stored: bool) -> bool {
+        self.ids.extend(new_id);
+        if self.tags.last() != Some(&tag) || self.answered.is_some() || self.failed {
+            return false;
+        }
+        if stored {
+            self.answered = Some((Instant::now(), new_id));
+        } else {
+            self.failed = true;
+        }
+        true
+    }
 }
 
 /// Whether a face's material is one sent from here.
@@ -41,25 +70,75 @@ enum SentHere {
 impl BuildTool {
     fn sent_here(&self, object: Uuid, face: u8, material: Uuid) -> SentHere {
         let key = (object, face);
-        let Some((sent_for, _)) = self.ui.legacy_pending.get(&key) else {
+        let Some((sent_for, sent)) = self.ui.legacy_pending.get(&key) else {
             return SentHere::No;
         };
         if *sent_for == material {
             return SentHere::Yes;
         }
-        let request = match self.ui.legacy_requests.get(&key) {
-            // a colour still being tried was not sent: the new material can
-            // only be the one sent before it
-            Some(request) if self.preview_queued(request.tag) => match self.ui.before_preview.get(&key) {
-                Some((Some(_), request)) => request.as_ref(),
+        // a colour still being tried was not sent: the new material can only
+        // be one sent before it
+        let (sent, requests) = match self.ui.legacy_requests.get(&key) {
+            Some(requests) if self.is_queued(requests) => match self.ui.before_preview.get(&key) {
+                Some((Some((_, sent)), requests)) => (sent, requests.as_ref()),
                 _ => return SentHere::No,
             },
-            request => request,
+            requests => (sent, requests),
         };
-        match request {
-            Some(request) if request.failed => SentHere::No,
-            _ => SentHere::Likely,
+        let Some(requests) = requests else {
+            return SentHere::Likely;
+        };
+        if requests.failed {
+            return SentHere::No;
         }
+        let open = requests.tags.iter().filter(|tag| self.caps.contains_key(tag)).count();
+        match requests.answered {
+            Some((_, last)) if last == Some(material) => SentHere::Yes,
+            Some((at, _)) if requests.ids.contains(&material) && at.elapsed() < LATE_UPDATE => SentHere::Yes,
+            // answers can arrive in another order than the edits were sent
+            Some(_) if open > 0 => SentHere::Yes,
+            Some((_, last)) if last.is_some() || sent.is_none() => SentHere::No,
+            Some(_) => SentHere::Likely,
+            // the last one is not answered: an earlier one's material, when
+            // the region named it or has not answered that one either
+            None if open > 1 || requests.ids.contains(&material) => SentHere::Yes,
+            None => SentHere::Likely,
+        }
+    }
+
+    /// The material last sent for a face, while it still counts although the
+    /// face has another material id, loaded or not: one of an earlier edit.
+    pub(super) fn newer_than_loaded(&self, object: Uuid, face: u8, material: Uuid) -> Option<&Option<LegacyMaterial>> {
+        let key = (object, face);
+        let last = self.ui.legacy_requests.get(&key).and_then(|requests| requests.answered?.1);
+        if last == Some(material) || self.sent_here(object, face, material) != SentHere::Yes {
+            return None;
+        }
+        self.ui.legacy_pending.get(&key).map(|(_, sent)| sent)
+    }
+
+    /// The material a resize starts from: the last one sent from here while it
+    /// counts, else the region's. One that only may be sent from here does not
+    /// count, also when the region does not know the one the face has now.
+    pub(in crate::build) fn material_to_resize(
+        &self,
+        scene: Option<&Scene>,
+        object: Uuid,
+        face: u8,
+        material: Uuid,
+    ) -> Option<LegacyMaterial> {
+        let sent = self.ui.legacy_pending.get(&(object, face));
+        if let Some((_, sent)) = sent.filter(|(sent_for, _)| *sent_for == material) {
+            return sent.clone();
+        }
+        if let Some(sent) = self.newer_than_loaded(object, face, material) {
+            return sent.clone();
+        }
+        if let Some(loaded) = scene.and_then(|scene| scene.legacy_mats.peek(&material)) {
+            return Some((*loaded).clone());
+        }
+        let own = self.sent_here(object, face, material) == SentHere::Yes;
+        sent.filter(|_| own).and_then(|(_, sent)| sent.clone())
     }
 
     /// The face's own material is not known yet: it is neither loaded nor
@@ -142,11 +221,12 @@ impl BuildTool {
         self.sent_here(object, face, material) == SentHere::No
     }
 
-    /// The request of a colour still being tried, not sent yet.
-    fn preview_queued(&self, tag: u64) -> bool {
+    /// The last request is that of a colour still being tried, not sent yet.
+    fn is_queued(&self, requests: &SentMaterials) -> bool {
+        let last = requests.tags.last();
         self.color_preview
             .iter()
-            .any(|command| matches!(command, NetCommand::Build(BuildCmd::Cap { tag: queued, .. }) if *queued == tag))
+            .any(|command| matches!(command, NetCommand::Build(BuildCmd::Cap { tag, .. }) if Some(tag) == last))
     }
 
     /// Before a specular colour is tried on a face: what counts as sent from
@@ -154,7 +234,7 @@ impl BuildTool {
     pub(super) fn note_before_preview(&mut self, object: Uuid, face: u8) {
         let key = (object, face);
         let request = self.ui.legacy_requests.get(&key);
-        if request.is_some_and(|request| self.preview_queued(request.tag)) {
+        if request.is_some_and(|request| self.is_queued(request)) {
             return;
         }
         let before = (self.ui.legacy_pending.get(&key).cloned(), request.cloned());
@@ -168,7 +248,7 @@ impl BuildTool {
             .ui
             .legacy_requests
             .iter()
-            .filter(|(_, request)| self.preview_queued(request.tag))
+            .filter(|(_, request)| self.is_queued(request))
             .map(|(key, _)| *key)
             .collect();
         for key in faces {

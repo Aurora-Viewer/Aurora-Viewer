@@ -4340,7 +4340,8 @@ struct ReflectU {
     /// The same without either's: the mirror rays' memory.
     still_clip_from_clip: [[f32; 4]; 4],
     /// x: 1 for the history read at its old place (`ab_off`), y: 1 for the
-    /// mirror rays without their memory (`ab_steady_off`).
+    /// mirror rays without their memory (`ab_steady_off`), z, w: the steps of
+    /// the G-buffer's fourth channel (`TraceLight::gbuf_steps`).
     ab: [f32; 4],
     prev_camera: [f32; 4],
     half: [f32; 4],
@@ -4428,6 +4429,9 @@ pub(crate) struct TraceLight<'a> {
     /// `RtTuning::larger_bounce`: those reflected faces take the larger of
     /// that light and the reflection probes', as the view's pixels do.
     pub larger_bounce: bool,
+    /// The steps of the G-buffer's fourth channel, for the metallic in it
+    /// (renderer.rs `gbuf_steps`; rt_reflect.wgsl `metal_of`).
+    pub gbuf_steps: [u32; 2],
     /// How much of a face's ambient the traced global illumination gives
     /// ([`traced_ambient`]).
     pub traced_ambient: f32,
@@ -5852,7 +5856,7 @@ impl Targets {
                 2 * half.1,
                 wgpu::TextureFormat::Depth32Float,
                 1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
             )
             .1,
             direct: crate::renderer::make_view(
@@ -9677,8 +9681,8 @@ impl RtShadows {
             ab: [
                 if ab_off().0 { 1.0 } else { 0.0 },
                 if ab_steady_off() { 1.0 } else { 0.0 },
-                0.0,
-                0.0,
+                light.gbuf_steps[0] as f32,
+                light.gbuf_steps[1] as f32,
             ],
             prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
             half: [
@@ -11900,7 +11904,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             "texture_entry(26, unfiltered),",
             "view(6, &rt.sharp[write]),",
             "view(26, &rt.sharp[read]),",
-            "ab: [if ab_off().0 { 1.0 } else { 0.0 }, if ab_steady_off() { 1.0 } else { 0.0 }, 0.0, 0.0],",
+            "if ab_steady_off() { 1.0 } else { 0.0 },",
         ] {
             assert!(rust.contains(line), "{line}");
         }
@@ -14487,7 +14491,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let all = traced_lights(&[light(None), light(None)], &mut HashMap::new(), few);
         assert_eq!(all.len(), 2);
         let mut casters = crate::lamp_casters::LampCasters::default();
-        casters.still(2, traced_count(few));
+        casters.still(&[light(None), light(None)], traced_count(few));
         assert!(shadow_casters(&all, &casters) == all[..1]);
         let crowd: Vec<_> = (0..MAX_TRACED_LIGHTS + 6).map(|_| light(None)).collect();
         assert_eq!(traced_lights(&crowd, &mut HashMap::new(), few).len(), MAX_TRACED_LIGHTS);
