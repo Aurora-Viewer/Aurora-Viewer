@@ -296,11 +296,25 @@ fn spi_screen_reader() -> bool {
 }
 
 /// Narrator does not set SPI_GETSCREENREADER (Microsoft's note on that flag).
+/// Only a Narrator process in this Windows session counts: another signed-in
+/// session's Narrator must not enable the tree for this viewer.
 #[cfg(windows)]
 fn narrator_running() -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+    // SAFETY: a valid pointer to a u32 the call fills; on failure we keep None.
+    let our_session = unsafe {
+        let mut session = 0u32;
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut session) != 0 {
+            Some(session)
+        } else {
+            None
+        }
     };
     // SAFETY: the snapshot is checked and closed; the entry is sized as the
     // Tool Help calls expect.
@@ -314,7 +328,15 @@ fn narrator_running() -> bool {
         let mut more = Process32FirstW(snapshot, &mut entry) != 0;
         let mut found = false;
         while more {
-            if exe_is_narrator(&entry.szExeFile) {
+            let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            let mut process_session = 0u32;
+            let process_session = if ProcessIdToSessionId(entry.th32ProcessID, &mut process_session) != 0 {
+                Some(process_session)
+            } else {
+                None
+            };
+            if narrator_same_session(&name, process_session, our_session) {
                 found = true;
                 break;
             }
@@ -325,11 +347,10 @@ fn narrator_running() -> bool {
     }
 }
 
-#[cfg(windows)]
-fn exe_is_narrator(exe: &[u16]) -> bool {
-    let end = exe.iter().position(|&c| c == 0).unwrap_or(exe.len());
-    let name = String::from_utf16_lossy(&exe[..end]);
-    name.eq_ignore_ascii_case("Narrator.exe")
+/// Whether a process name and session pair counts as Narrator in our session.
+/// A failed session lookup (`None`) never matches.
+fn narrator_same_session(exe_name: &str, process_session: Option<u32>, our_session: Option<u32>) -> bool {
+    exe_name.eq_ignore_ascii_case("Narrator.exe") && matches!((process_session, our_session), (Some(a), Some(b)) if a == b)
 }
 
 #[cfg(target_os = "macos")]
@@ -561,5 +582,17 @@ mod tests {
             panic!("must not spawn again");
         }));
         assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn narrator_counts_only_in_our_session() {
+        assert!(narrator_same_session("Narrator.exe", Some(2), Some(2)));
+        assert!(narrator_same_session("narrator.exe", Some(0), Some(0)));
+        assert!(!narrator_same_session("Narrator.exe", Some(1), Some(2)));
+        assert!(!narrator_same_session("Narrator.exe", None, Some(1)));
+        assert!(!narrator_same_session("Narrator.exe", Some(1), None));
+        assert!(!narrator_same_session("Narrator.exe", None, None));
+        assert!(!narrator_same_session("nvda.exe", Some(1), Some(1)));
+        assert!(!narrator_same_session("chrome.exe", Some(1), Some(1)));
     }
 }

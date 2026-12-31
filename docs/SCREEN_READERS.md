@@ -28,9 +28,9 @@ before any request. Up to about two seconds can pass before the tree
 turns on after a reader appears.
 
 - **Windows:** `SystemParametersInfo` `SPI_GETSCREENREADER`, plus a check
-  for a running `Narrator.exe` process (Microsoft notes that Narrator
-  does not set that flag). Both run on a background thread so the main
-  thread is not blocked.
+  for a running `Narrator.exe` process in this Windows session only
+  (Microsoft notes that Narrator does not set that flag). Both run on a
+  background thread so the main thread is not blocked.
 - **macOS:** `NSWorkspace` `isVoiceOverEnabled` (cheap enough on the main
   thread).
 - **Linux:** the platform already sends deactivate when the reader
