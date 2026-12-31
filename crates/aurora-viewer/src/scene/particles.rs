@@ -86,13 +86,15 @@ const UNSEEN_PIXELS: f32 = 128.0;
 /// at: the largest of them all, whatever source they come from.
 ///
 /// Each particle is measured as LLViewerTextureList::updateImageDecodePriority
-/// and LLFace::calcPixelArea measure a face (`texture_importance`), on the
-/// sphere around the particle itself. The Second Life viewer takes the box of
-/// the whole group of particles there, for want of a size per particle
-/// ("over approximates size", its comment says): a wide cloud of small
-/// particles asks for more than any of them shows. (The size that
-/// LLVOPartGroup::updateGeometry gives the texture itself, area / distance²
-/// x 10, is not the one its detail follows.)
+/// (indra/newview/llviewertexturelist.cpp) and LLFace::calcPixelArea
+/// (indra/newview/llface.cpp) of the Second Life viewer measure a face
+/// (`texture_importance`), on the sphere around the particle itself. That
+/// viewer takes the box of the whole group of particles there, for want of a
+/// size per particle ("over approximates size", its comment says), and the
+/// largest size of all for a texture on more than 1024 faces: a wide cloud of
+/// small particles asks for more than any of them shows. (The virtual size
+/// that LLVOPartGroup::updateGeometry, indra/newview/llvopartgroup.cpp, gives
+/// each face, area / distance² x 10, is not the one the detail follows.)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Covered {
     /// Pixels of the largest one in view.
@@ -119,7 +121,8 @@ impl Covered {
         }
     }
 
-    /// What the texture asks for (`TextureStreamer::note_usage`). Never 0,
+    /// What the texture asks for (`TextureStreamer::note_usage`, or
+    /// `note_usage_unseen` while no camera sees any of them). Never 0,
     /// which means out of use: a particle can start from nothing and grow.
     fn wanted(&self) -> f32 {
         self.seen.max(self.away.min(UNSEEN_PIXELS)).max(1.0)
@@ -709,9 +712,14 @@ impl ParticleManager {
         });
         // each texture at the size of its largest particle, within the
         // maximum resolution and what memory pressure leaves; one out of
-        // view only keeps what it has (as the faces behind the camera)
+        // view keeps what it has for a while (as the faces behind the
+        // camera)
         for (texture, covered) in &self.covered {
-            textures.note_usage(texture, covered.wanted());
+            if covered.seen > 0.0 {
+                textures.note_usage(texture, covered.wanted());
+            } else {
+                textures.note_usage_unseen(texture, covered.wanted());
+            }
             textures.note_usage_away(texture, covered.away);
         }
         self.images.retain(|texture, image| {
@@ -1189,7 +1197,7 @@ mod tests {
         let size = covered(&cameras, &behind).0;
         assert_eq!(size.seen, 0.0);
         assert_eq!(size.wanted(), UNSEEN_PIXELS);
-        // under memory pressure it still keeps what turning round will show
+        // what turning round will show, for the memory to spare it a while
         assert!(size.away > 256.0);
         // the second camera's window sees it: as sharp as it needs
         cameras.views[1] = Some(camera(Vec3::NEG_X));

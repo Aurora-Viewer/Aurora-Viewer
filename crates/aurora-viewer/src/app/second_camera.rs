@@ -73,8 +73,8 @@ impl App {
     }
 
     /// This frame's second view, for the detail of the textures it shows.
-    /// Its camera follows our avatar: it asks for no boost, which is for
-    /// what the user looks at in the main view.
+    /// Its camera follows our avatar: what it shows gets no boost for being
+    /// near its centre, which is for what the user looks at in the main view.
     pub(super) fn second_camera_view(&self) -> Option<crate::scene::CullView> {
         self.second_camera_job
             .map(|job| crate::scene::CullView::new(job.proj * job.view, job.eye, job.size[1] as f32, job.fov_y))
