@@ -333,9 +333,8 @@ fn ray_tracing(cx: &mut Cx) {
         let off = blocked.is_some() || !cx.s.ray_tracing.enabled;
         cx.subs(off, |cx| {
             use crate::settings::{RT_QUALITY_HIGH, RT_SHADOW_LAMPS_MAX, RT_SOFTNESS_MAX, Settings};
-            // (Aurora's own, as the games that trace rays have it: every
-            // traced effect stays on, with fewer samples; choosing one sets
-            // its lamps' count, which the slider below still moves)
+            // Choosing a level resets the lamp count and both shadow switches.
+            // The user can then adjust them independently.
             let levels = [
                 (0, tr!("ui-options-preset-low"), false),
                 (1, tr!("ui-options-preset-medium"), false),
@@ -343,7 +342,7 @@ fn ray_tracing(cx: &mut Cx) {
             ];
             if cx.keywords("RT raytracing").choice(
                 tr!("ui-options-rt-quality"),
-                tr!("ui-options-rt-quality-help"),
+                tr!("ui-options-rt-quality-presets-help"),
                 &field!(rt_quality),
                 &levels,
             ) {

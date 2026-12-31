@@ -2487,11 +2487,10 @@ pub struct Settings {
     /// default: a place keeps the ambient it has without ray tracing, as the
     /// Second Life viewer lights it; read only with the probes.
     pub rt_gi_sky_kept: f32,
-    /// The ray tracing quality, 0 Low, 1 Medium, 2 High (`RT_QUALITY_HIGH`,
-    /// the default and Deluxe (RT)'s image): every traced effect stays on,
-    /// traced with fewer samples, at a coarser grid for the indirect light
-    /// (aurora-render `LampQuality` and `RtTuning::with_gi_quality`). Apart
-    /// from the graphics levels, like the softness.
+    /// Ray tracing quality, independent of the graphics level. Lower levels
+    /// use fewer samples and a coarser grid for indirect light. Choosing a
+    /// level in Preferences also sets the lamp count and the two shadow
+    /// switches below. Loading saved settings keeps their individual values.
     pub rt_quality: u8,
     /// Trace sharp sun-only ray-traced shadows at half resolution (skipping
     /// colored glass transmission) and reconstruct full resolution with a
