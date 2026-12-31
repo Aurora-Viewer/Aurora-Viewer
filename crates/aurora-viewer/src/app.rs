@@ -12997,8 +12997,9 @@ impl App {
         // (`accesskit_tree.rs`).
         {
             let mode = self.settings.screen_reader;
-            let reader = self.accesskit_tree.refresh_reader(mode);
-            if self.accesskit_tree.poll(mode, &self.egui_ctx, Instant::now(), reader)
+            let now = Instant::now();
+            let reader = self.accesskit_tree.refresh_reader(mode, now);
+            if self.accesskit_tree.poll(mode, &self.egui_ctx, now, reader)
                 && let Some(g) = &self.gfx
             {
                 g.window.request_redraw();
@@ -26357,9 +26358,9 @@ impl ApplicationHandler<AppEvent> for App {
         let redraw = match route {
             crate::accesskit_events::Route::Enable => {
                 // remember the request first so refresh_reader can start the
-                // Windows detector; up to ~2 s before the tree turns on is fine
+                // Windows detector; macOS about two seconds, Windows about four
                 self.accesskit_tree.mark_requested();
-                let reader = self.accesskit_tree.refresh_reader(mode);
+                let reader = self.accesskit_tree.refresh_reader(mode, Instant::now());
                 self.accesskit_tree.on_requested(mode, &ctx, reader)
             }
             crate::accesskit_events::Route::Action(request) => {

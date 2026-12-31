@@ -24,15 +24,24 @@ the first request alone: only after a request, and only while the
 setting is Automatic, the viewer checks about every two seconds whether
 a reader is present, enables while it is, and disables when it goes
 away. Always and Never do not run that check, and there is no check
-before any request. Up to about two seconds can pass before the tree
-turns on after a reader appears.
+before any request.
 
-- **Windows:** `SystemParametersInfo` `SPI_GETSCREENREADER`, plus a check
-  for a running `Narrator.exe` process in this Windows session only
-  (Microsoft notes that Narrator does not set that flag). Both run on a
-  background thread so the main thread is not blocked.
-- **macOS:** `NSWorkspace` `isVoiceOverEnabled` (cheap enough on the main
-  thread).
+How long after a reader appears before the tree turns on:
+
+- **Windows:** up to about four seconds. The SPI / Narrator check runs on
+  a background thread every two seconds, and the main thread applies the
+  result on its own two-second interval. If a reader appears just after a
+  background check, both intervals can stack.
+- **macOS:** up to about two seconds (`NSWorkspace` `isVoiceOverEnabled`
+  on the main thread, polled at that interval).
+- **Linux:** follows activate / deactivate events; there is no timed poll.
+
+- **Windows detection:** `SystemParametersInfo` `SPI_GETSCREENREADER`,
+  plus a check for a running `Narrator.exe` process in this Windows
+  session only (Microsoft notes that Narrator does not set that flag).
+  Both run on a background thread so the main thread is not blocked.
+- **macOS detection:** `NSWorkspace` `isVoiceOverEnabled` (on the main
+  thread, throttled to the poll interval).
 - **Linux:** the platform already sends deactivate when the reader
   leaves; Automatic follows those activate / deactivate events.
 

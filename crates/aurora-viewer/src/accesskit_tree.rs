@@ -21,6 +21,9 @@ pub(crate) struct Tree {
     /// Whether we last called `enable_accesskit` (for log lines).
     active: bool,
     last_poll: Instant,
+    /// Last live reader check while Automatic is polling (VoiceOver or the
+    /// Windows detector). Returned between [`POLL`] intervals.
+    reader_cached: bool,
     /// Windows: SPI + Narrator walk runs off the main thread.
     #[cfg(windows)]
     detector: Option<WinReader>,
@@ -34,7 +37,9 @@ impl Default for Tree {
         Self {
             requested: false,
             active: false,
+            // Primed so the first Automatic check after a request runs at once.
             last_poll: Instant::now().checked_sub(POLL).unwrap_or_else(Instant::now),
+            reader_cached: false,
             #[cfg(windows)]
             detector: None,
             #[cfg(windows)]
@@ -163,13 +168,26 @@ impl Tree {
     /// Latest Windows detector result, or a direct macOS VoiceOver check.
     ///
     /// Starts the Windows background thread when Automatic has a request.
-    /// Returns false when no reader poll is needed.
-    pub(crate) fn refresh_reader(&mut self, mode: ScreenReader) -> bool {
+    /// Live work (VoiceOver, failed spawn retries) follows the same [`POLL`]
+    /// cadence as [`poll`]: the first check is immediate, then cached results
+    /// are returned until the interval elapses. Returns false when no reader
+    /// poll is needed.
+    pub(crate) fn refresh_reader(&mut self, mode: ScreenReader, now: Instant) -> bool {
         if !Self::needs_reader_poll(mode, self.requested) {
             self.idle_detector();
             return false;
         }
+        // Share `last_poll` with `poll`: do not advance it here, or the apply
+        // step in the same frame would skip. Between due checks, reuse cache.
+        if !reader_check_due(self.last_poll, now) {
+            return self.reader_cached;
+        }
         self.ensure_detector();
+        self.reader_cached = self.live_reader();
+        self.reader_cached
+    }
+
+    fn live_reader(&self) -> bool {
         #[cfg(windows)]
         {
             self.detector.as_ref().is_some_and(|d| d.running())
@@ -357,6 +375,14 @@ fn narrator_same_session(exe_name: &str, process_session: Option<u32>, our_sessi
 fn voice_over_enabled() -> bool {
     use objc2_app_kit::NSWorkspace;
     NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+}
+
+/// Whether a live reader check should run at `now`.
+///
+/// `last_poll` is primed to about `now - POLL` on a new tree, so the first
+/// check after a request is due immediately; later checks wait for [`POLL`].
+fn reader_check_due(last_poll: Instant, now: Instant) -> bool {
+    now.duration_since(last_poll) >= POLL
 }
 
 /// Pure helper for the Windows detector slot: start, or keep retrying after a
@@ -556,6 +582,38 @@ mod tests {
         ctx.enable_accesskit();
         assert!(tree.on_deactivated(ScreenReader::Never, &ctx));
         assert!(!tree.active);
+    }
+
+    #[test]
+    fn reader_check_is_immediate_then_throttled() {
+        let start = Instant::now();
+        // Just polled: not due again until POLL.
+        assert!(!reader_check_due(start, start));
+        assert!(!reader_check_due(start, start + POLL - Duration::from_millis(1)));
+        assert!(reader_check_due(start, start + POLL));
+        // Default tree primes last_poll to about now - POLL.
+        let primed = start.checked_sub(POLL).expect("POLL fits under Instant");
+        assert!(reader_check_due(primed, start));
+    }
+
+    #[test]
+    fn refresh_reader_returns_cache_between_polls() {
+        if !Tree::uses_detection() {
+            return;
+        }
+        let start = Instant::now();
+        // Pretend we just applied a poll: live work must not run; cache wins.
+        let mut tree = Tree {
+            requested: true,
+            reader_cached: true,
+            last_poll: start,
+            ..Default::default()
+        };
+        assert!(tree.refresh_reader(ScreenReader::Automatic, start));
+        assert!(tree.refresh_reader(ScreenReader::Automatic, start + Duration::from_millis(500)));
+        // Still the cache, not a cleared value.
+        tree.reader_cached = false;
+        assert!(!tree.refresh_reader(ScreenReader::Automatic, start + Duration::from_secs(1)));
     }
 
     #[test]
