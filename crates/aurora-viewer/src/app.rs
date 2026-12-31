@@ -19193,8 +19193,11 @@ impl App {
                             None,
                             true,
                         );
-                        self.build.ui.pick_target =
-                            Some(channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap));
+                        let target = channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap);
+                        if target.is_normal_map() {
+                            self.build.ui.picker.blank_is_flat_normal();
+                        }
+                        self.build.ui.pick_target = Some(target);
                     }
                     crate::build::demo::Step::TexturePicker(target, local) => {
                         let current = self
@@ -19218,6 +19221,9 @@ impl App {
                                 Some(aurora_prim::te::DEFAULT_TEXTURE),
                                 false,
                             );
+                            if target.is_normal_map() {
+                                self.build.ui.picker.blank_is_flat_normal();
+                            }
                             self.build.ui.pick_target = Some(target);
                         }
                         if local {
