@@ -1814,7 +1814,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         for entry in ["fs_mask", "fs_mask_g"] {
             let lines = fn_lines(src, entry);
             has_line(&lines, "let m = eval_material(in, front);", entry);
-            has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
+            has_line(&lines, "var alpha = mask_color(rec, m.color).a;", entry);
         }
         let mask = fn_lines(src, "mask_color");
         has_line(&mask, "let cutoff = mask_cutoff(rec);", "mask_color cutoff");
