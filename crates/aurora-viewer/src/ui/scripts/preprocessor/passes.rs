@@ -20,7 +20,10 @@
 //! development its transformations were informed by Sekkmer's lsl-lsp
 //! project (https://github.com/Sekkmer/lsl-lsp, MIT) and checked
 //! against its offline CLI output; no code, comments or structure
-//! from that project is included.
+//! from that project is included. The pass option names follow the
+//! labels of Firestorm's script-preprocessor optimizer (Settings in
+//! the script editor); the names are labels only — no code, text or
+//! structure is taken from Firestorm.
 
 use super::lex::{self, Kind, Token};
 use std::collections::{HashMap, HashSet};
@@ -752,13 +755,17 @@ fn is_ref(tokens: &[Token], index: usize) -> bool {
 fn is_assignment(tokens: &[Token], index: usize) -> bool {
     let next = tokens.get(index + 1).map(|t| t.text.as_str());
     let prev = tokens.get(index.wrapping_sub(1)).map(|t| t.text.as_str());
-    matches!(next, Some("=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=" | "++" | "--")) || matches!(prev, Some("++" | "--"))
+    matches!(next, Some("=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=" | "++" | "--"))
+        // The lexer splits `%=`, so it arrives as two tokens.
+        || (next == Some("%") && tokens.get(index + 2).is_some_and(|t| t.text == "="))
+        || matches!(prev, Some("++" | "--"))
 }
 
 fn int_value(text: &str) -> Option<i64> {
     let text = text.strip_suffix(['u', 'U', 'l', 'L']).unwrap_or(text);
     if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        i64::from_str_radix(hex, 16).ok()
+        // LSL integers are signed 32-bit: 0xffffffff is -1.
+        u32::from_str_radix(hex, 16).ok().map(|v| v as i32 as i64)
     } else if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
         text.parse().ok()
     } else {
@@ -837,8 +844,8 @@ fn builtin_ret(name: &str) -> Option<&'static str> {
         "llGetPos" | "llGetAgentSize" => "vector",
         "llGetRot" | "llList2Rot" => "rotation",
         "llGetOwner" | "llGetOwnerKey" | "llList2Key" => "key",
-        "llGetName" | "llGetObjectName" | "llList2String" => "string",
-        "llGetTimestamp" | "llGetUnixTime" | "llGetListLength" | "llGetNumberOfPrims" | "llList2Integer" => "integer",
+        "llGetName" | "llGetObjectName" | "llList2String" | "llGetTimestamp" => "string",
+        "llGetUnixTime" | "llGetListLength" | "llGetNumberOfPrims" | "llList2Integer" => "integer",
         "llGetTimeOfDay" | "llList2Float" => "float",
         "llList2Vector" => "vector",
         "llList2List" => "list",
@@ -1007,7 +1014,11 @@ fn is_literal_for(ty: &str, tokens: &[Token]) -> bool {
                     .first()
                     .is_some_and(|t| t.kind == Kind::Number || matches!(t.text.as_str(), "-" | "+"))
         }
-        "string" | "key" => tokens.len() == 1 && tokens[0].kind == Kind::String,
+        // A key's literal is a string token: substituting it into a
+        // list would change the entry from key to string, which
+        // llGetListEntryType can tell apart. Only strings propagate.
+        "string" => tokens.len() == 1 && tokens[0].kind == Kind::String,
+        "key" => false,
         "vector" | "rotation" | "quaternion" => {
             let Some(parts) = vector_parts(tokens) else { return false };
             let wanted = if ty == "vector" { 3 } else { 4 };
@@ -1055,7 +1066,7 @@ fn is_any_literal(tokens: &[Token]) -> bool {
         return true;
     }
     if let Some(parts) = vector_parts(tokens) {
-        return parts.len() == 3 || parts.len() == 4;
+        return (parts.len() == 3 || parts.len() == 4) && parts.iter().all(|part| signed_number(part).is_some());
     }
     is_list_literal(tokens)
 }
@@ -1088,9 +1099,11 @@ fn postfix_assignment(tokens: &[Token], analysis: &Analysis, reference: usize) -
         }
     }
     at > reference + 1
-        && tokens
+        && (tokens
             .get(at)
             .is_some_and(|t| matches!(t.text.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=" | "++" | "--"))
+            // The lexer splits `%=`, so it arrives as two tokens.
+            || (tokens.get(at).is_some_and(|t| t.text == "%") && tokens.get(at + 1).is_some_and(|t| t.text == "=")))
 }
 
 /// Replace references to globals that are never reassigned by their
@@ -1484,11 +1497,22 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     {
                         disqualified = true;
                     }
-                    // An assignment to the argument variable before
-                    // the use would change what the inlined read sees;
-                    // a component or index write counts too, for the
-                    // same reason as on the parameter itself above.
-                    for index in body.open + 1..*reference {
+                    // LSL evaluates binary operands right to left, so
+                    // a write or call *after* the use within the same
+                    // statement still runs before the substituted
+                    // read: scan to the statement's end, not only to
+                    // the use.
+                    let mut stmt_start = *reference;
+                    while stmt_start > body.open + 1 && !matches!(tokens[stmt_start - 1].text.as_str(), ";" | "{" | "}") {
+                        stmt_start -= 1;
+                    }
+                    let stmt_end = statement_semi(tokens, stmt_start).unwrap_or(*reference + 1);
+                    // An assignment to the argument variable at or
+                    // before the use would change what the inlined
+                    // read sees; a component or index write counts
+                    // too, for the same reason as on the parameter
+                    // itself above.
+                    for index in body.open + 1..stmt_end {
                         if tokens[index].kind == Kind::Word
                             && tokens[index].text == *var
                             && (is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index))
@@ -1496,14 +1520,16 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                             disqualified = true;
                         }
                     }
-                    // A call before the use could change a global
-                    // argument variable (the enclosing call itself,
-                    // whose argument is being filled, does not count).
+                    // A call in the same statement could change a
+                    // global argument variable before the substituted
+                    // read (the enclosing call itself, whose argument
+                    // is being filled, does not count); calls in
+                    // earlier statements count as before.
                     if let Resolution::Decl(id) = resolve_var(analysis, call, var)
                         && analysis.decls[id].kind == DeclKind::Global
                     {
                         let enclosing = enclosing_call_name(tokens, *reference);
-                        for index in body.open + 1..*reference {
+                        for index in body.open + 1..stmt_end {
                             if index != enclosing.unwrap_or(usize::MAX)
                                 && tokens[index].kind == Kind::Word
                                 && tokens.get(index + 1).is_some_and(|t| t.text == "(")
@@ -1795,12 +1821,22 @@ fn float_token(value: f64) -> Option<String> {
     })
 }
 
+/// LSL floats are binary32: every folded float is rounded through
+/// f32, so a fold agrees with the simulator's own arithmetic
+/// (`(16777216.0 + 1.0) - 16777216.0` is 0.0 there, not 1.0).
+fn lsl_f32(value: f64) -> f64 {
+    value as f32 as f64
+}
+
 fn emit_val(value: &Val) -> Option<String> {
     Some(match value {
         Val::Int(v) if in_i32(*v) => v.to_string(),
         Val::Int(_) => return None,
         Val::Float(v) => float_token(*v)?,
-        Val::Str(s) | Val::Key(s) => lex::quoted(s),
+        Val::Str(s) => lex::quoted(s),
+        // A key in a list is not a string: keep the conversion so
+        // the entry stays a key.
+        Val::Key(s) => format!("(key){}", lex::quoted(s)),
         Val::Vector(parts) => {
             let parts: Option<Vec<_>> = parts.iter().map(|p| float_token(*p)).collect();
             format!("<{}>", parts?.join(","))
@@ -1883,7 +1919,7 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
             };
             let mut out = [0.0; 3];
             for i in 0..3 {
-                out[i] = if op == "+" { a[i] + b[i] } else { a[i] - b[i] };
+                out[i] = lsl_f32(if op == "+" { a[i] + b[i] } else { a[i] - b[i] });
                 if !out[i].is_finite() {
                     return None;
                 }
@@ -1908,6 +1944,7 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
                 "*" => a * b,
                 _ => a / b,
             };
+            let value = lsl_f32(value);
             value.is_finite().then_some(Val::Float(value))
         }
         "*" | "/" => {
@@ -1918,7 +1955,7 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
             };
             let mut out = [0.0; 3];
             for i in 0..3 {
-                out[i] = if op == "*" { vector[i] * scalar } else { vector[i] / scalar };
+                out[i] = lsl_f32(if op == "*" { vector[i] * scalar } else { vector[i] / scalar });
                 if !out[i].is_finite() {
                     return None;
                 }
@@ -1953,7 +1990,7 @@ fn apply_cast(ty: &str, value: Val) -> Option<Val> {
         ("integer", Val::Int(v)) if in_i32(*v) => value,
         ("integer", Val::Float(v)) if v.is_finite() && *v >= i32::MIN as f64 && *v <= i32::MAX as f64 => Val::Int(*v as i64),
         ("float", Val::Float(_)) => value,
-        ("float", Val::Int(v)) if in_i32(*v) => Val::Float(*v as f64),
+        ("float", Val::Int(v)) if in_i32(*v) => Val::Float(lsl_f32(*v as f64)),
         ("string", Val::Str(_)) | ("string", Val::Key(_)) => Val::Str(match value {
             Val::Str(s) | Val::Key(s) => s,
             _ => unreachable!(),
@@ -2007,8 +2044,9 @@ impl<'a> ConstParser<'a> {
         }
     }
 
-    binary_level!(parse_or, parse_and, ["||"]);
-    binary_level!(parse_and, parse_bitor, ["&&"]);
+    // LSL gives && and || the same precedence, left-associative:
+    // `1 || 1 && 0` groups as `(1 || 1) && 0`.
+    binary_level!(parse_logical, parse_bitor, ["||", "&&"]);
     binary_level!(parse_bitor, parse_xor, ["|"]);
     binary_level!(parse_xor, parse_bitand, ["^"]);
     binary_level!(parse_bitand, parse_equality, ["&"]);
@@ -2019,7 +2057,7 @@ impl<'a> ConstParser<'a> {
     binary_level!(parse_multiplicative, parse_unary, ["*", "/", "%"]);
 
     fn parse_expr(&mut self) -> Option<Val> {
-        self.parse_or()
+        self.parse_logical()
     }
 
     fn parse_unary(&mut self) -> Option<Val> {
@@ -2084,13 +2122,13 @@ impl<'a> ConstParser<'a> {
         {
             let text = format!("{}{}{}", first, self.toks[self.pos + 1].text, self.toks[self.pos + 2].text);
             self.pos += 3;
-            return text.parse::<f64>().ok().filter(|v| v.is_finite()).map(Val::Float);
+            return text.parse::<f64>().ok().map(lsl_f32).filter(|v| v.is_finite()).map(Val::Float);
         }
         self.pos += 1;
         if let Some(v) = int_value(&first) {
             Some(Val::Int(v))
         } else {
-            first.parse::<f64>().ok().filter(|v| v.is_finite()).map(Val::Float)
+            first.parse::<f64>().ok().map(lsl_f32).filter(|v| v.is_finite()).map(Val::Float)
         }
     }
 
@@ -2906,7 +2944,20 @@ pub(super) fn fold_constants_by(source: &str, deadline: Option<Instant>) -> Stri
                 let replacement = if init_start == init_end {
                     ";".to_owned()
                 } else {
-                    format!("{};", &current[tokens[init_start].start..tokens[init_end - 1].end])
+                    // A comma list is only valid inside a for header,
+                    // so each initializer becomes its own statement,
+                    // braced together when there are several (the
+                    // loop may be an unbraced body).
+                    let parts: Vec<String> = split_commas(&tokens, init_start, init_end)
+                        .into_iter()
+                        .filter(|(start, end)| start < end)
+                        .map(|(start, end)| format!("{};", &current[tokens[start].start..tokens[end - 1].end]))
+                        .collect();
+                    if parts.len() == 1 {
+                        parts[0].clone()
+                    } else {
+                        format!("{{{}}}", parts.concat())
+                    }
                 };
                 edits.push((tokens[index].start, tokens[stmt_end - 1].end, replacement));
             }
@@ -3283,6 +3334,85 @@ mod tests {
         let result = local_constants(source);
         assert!(result.contains("for (;;) ;"), "{result}");
         assert!(!result.contains("counter_value++"), "{result}");
+    }
+
+    #[test]
+    fn remainder_assignment_counts_as_a_write_for_constant_globals() {
+        // The lexer splits %= into % and =, so the write guards must
+        // recognize the pair or the mutable global is propagated.
+        let source = "integer value = 5;\ndefault { state_entry() { value %= 2; llOwnerSay((string)value); } }";
+        let result = const_globals(source);
+        assert!(result.contains("value %= 2;"), "{result}");
+        assert!(result.contains("(string)value"), "{result}");
+    }
+
+    #[test]
+    fn hex_literals_wrap_to_signed_32_bit_when_folded() {
+        let source = "default { state_entry() { llSay(0, (string)(0xffffffff + 1.0)); } }";
+        let result = fold_constants(source);
+        assert!(result.contains("(string)(0.0)"), "{result}");
+        assert!(!result.contains("4294967296"), "{result}");
+    }
+
+    #[test]
+    fn ll_get_timestamp_keeps_its_integer_cast() {
+        let source = "default { state_entry() { integer t = (integer)llGetTimestamp(); llSay(0, (string)t); } }";
+        let result = remove_casts(source);
+        assert!(result.contains("(integer)llGetTimestamp()"), "{result}");
+    }
+
+    #[test]
+    fn key_literals_do_not_propagate_into_lists() {
+        let source = "default { state_entry() { key k = \"\"; list l = [k]; llOwnerSay((string)llGetListEntryType(l, 0)); } }";
+        let result = local_constants(source);
+        assert!(result.contains("[k]"), "{result}");
+        assert!(!result.contains("[\"\"]"), "{result}");
+    }
+
+    #[test]
+    fn list_literals_need_literal_vector_components_to_propagate() {
+        let source = "default { state_entry() { integer x = 1; list l = [<x, 0, 0>]; x = 2; llOwnerSay((string)l); } }";
+        let result = local_constants(source);
+        assert!(!result.contains("llOwnerSay((string)[<x, 0, 0>])"), "{result}");
+    }
+
+    #[test]
+    fn key_values_fold_with_an_explicit_key_cast() {
+        let source = "default { state_entry() { list l = [(key)\"\"]; llOwnerSay((string)llGetListEntryType(l, 0)); } }";
+        let result = fold_constants(source);
+        assert!(result.contains("(key)\"\""), "{result}");
+    }
+
+    #[test]
+    fn float_folding_rounds_through_binary32() {
+        let source = "default { state_entry() { llSay(0, (string)((16777216.0 + 1.0) - 16777216.0)); } }";
+        let result = fold_constants(source);
+        assert!(result.contains("(string)(0.0)"), "{result}");
+    }
+
+    #[test]
+    fn logical_operators_share_one_precedence_level() {
+        let source = "default { state_entry() { llSay(0, (string)(1 || 1 && 0)); } }";
+        let result = fold_constants(source);
+        assert!(result.contains("llSay(0, \"0\")"), "{result}");
+        assert!(!result.contains("llSay(0, \"1\")"), "{result}");
+    }
+
+    #[test]
+    fn inlining_keeps_a_helper_whose_call_follows_the_parameter_use() {
+        // LSL evaluates right to left: mutate() runs before p is
+        // read, so substituting the global g would read its new value.
+        let source = "integer g = 1;\ninteger mutate() { g = 2; return 0; }\nshow(integer p) { integer z = p + mutate(); llOwnerSay((string)z); }\ndefault { state_entry() { show(g); } }";
+        assert_eq!(inline_helpers(source), source);
+    }
+
+    #[test]
+    fn a_folded_for_init_becomes_separate_statements() {
+        let source = "integer a_value = 0;\ninteger b_value = 0;\ndefault { state_entry() { for (a_value = 1, b_value = 2; 0; ) { llSay(0, \"never\"); } llSay(0, \"yes\"); } }";
+        let result = fold_constants(source);
+        assert!(result.contains("a_value = 1;"), "{result}");
+        assert!(result.contains("b_value = 2;"), "{result}");
+        assert!(!result.contains("a_value = 1, b_value = 2;"), "{result}");
     }
 
     #[test]
