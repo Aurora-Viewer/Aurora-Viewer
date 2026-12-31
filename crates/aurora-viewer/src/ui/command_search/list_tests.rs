@@ -1399,6 +1399,8 @@ fn set_home_to_here_asks_in_its_row() {
     let mut b = Bench::new();
     b.can_set_home = true;
     b.type_in(name);
+    // (until the row is not greyed any more)
+    b.wait();
     // (its name is in the field too)
     let row = b.text_at(tr!("common-world")).expect("where it lives, in its row");
     b.click(row);
