@@ -1130,11 +1130,18 @@ pub(super) fn paint_tags(
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         small.hash(&mut hasher);
+        // Two installed editor fonts can share this FontId at the
+        // same size; the generation tells them apart.
+        crate::ui::fonts::editor_generation(ui.ctx()).hash(&mut hasher);
         ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
         hasher.finish()
     };
+    // On the frame the editor face was (re)installed, a measurement
+    // can still come from the previous face: paint fresh but do
+    // not retain it (the same freshness rule the galley cache uses).
+    let fresh = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) != crate::ui::fonts::editor_generation_frame(ui.ctx());
     let painter = ui.painter().with_clip_rect(output.text_clip_rect);
-    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let radius = ui.visuals().window_corner_radius;
     let fill = p.raised.gamma_multiply(0.22);
     let starts = row_starts(&output.galley);
     let mut swatches: Vec<usize> = colors.iter().map(|literal| literal.bytes.start).collect();
@@ -1172,10 +1179,21 @@ pub(super) fn paint_tags(
             continue;
         }
         painter.rect_filled(rect, radius, fill);
-        let glyph = glyphs
-            .entry((tag.name.to_string(), font_key))
-            .or_insert_with(|| painter.layout_no_wrap(tag.name.to_string(), small.clone(), p.muted))
-            .clone();
+        // PLACEHOLDER ink: the cached galley must not bake this
+        // palette's muted into it, or a palette change would keep
+        // painting the previous color (`paint_row_text` supplies
+        // the current one).
+        let glyph_key = (tag.name.to_string(), font_key);
+        let glyph = match glyphs.get(&glyph_key) {
+            Some(glyph) => glyph.clone(),
+            None => {
+                let glyph = painter.layout_no_wrap(tag.name.to_string(), small.clone(), egui::Color32::PLACEHOLDER);
+                if fresh {
+                    glyphs.insert(glyph_key, glyph.clone());
+                }
+                glyph
+            }
+        };
         // Centred by its ink on the pill's centre, which is the code
         // row's centre: the pill text rides the same baseline metric
         // as the code around it instead of the galley's box.
