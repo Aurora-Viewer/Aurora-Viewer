@@ -5,9 +5,15 @@
 //!
 //! What counts is what the photographer sees: a HUD often parks the panels
 //! it is not showing beyond the edges of the screen (#626). Those neither
-//! widen the framing nor come into view in the frame's empty sides.
+//! widen the framing nor come into view in the frame's empty sides, even
+//! once the HUD has made itself invisible: the photo is then empty, as the
+//! screen is.
 use super::*;
 use aurora_render::HudView;
+
+/// A panel that overlaps the screen by no more than this share of its height
+/// is beyond it (a pixel or two of a window).
+const SLIVER: f32 = 0.0015;
 
 /// How the HUDs shown fill the photo's frame.
 pub(super) struct HudFill {
@@ -16,18 +22,32 @@ pub(super) struct HudFill {
     pub parked: Vec<usize>,
 }
 
-/// Of `prims` (bounds in pixels), the bounds of those on `screen`, and those
-/// beyond it; when none is on it (a HUD dragged away), all of them count.
-fn on_screen(prims: &[(usize, [f32; 4])], screen: [f32; 4]) -> Option<([f32; 4], Vec<usize>)> {
-    // (a pixel of a panel that shows at the edge is not a panel shown)
-    let seen = |r: &[f32; 4]| r[2].min(screen[2]) - r[0].max(screen[0]) > 1.0 && r[3].min(screen[3]) - r[1].max(screen[1]) > 1.0;
-    let any = prims.iter().any(|(_, r)| seen(r));
-    let (shown, parked): (Vec<_>, Vec<_>) = prims.iter().copied().partition(|(_, r)| !any || seen(r));
-    let bounds = shown.iter().fold(hud::NO_BOUNDS, |all, (_, r)| hud::joined(all, *r));
+/// A prim of the HUDs chosen.
+#[derive(Debug, Clone, Copy)]
+struct Prim {
+    idx: usize,
+    /// Its bounds, in pixels.
+    rect: [f32; 4],
+    /// It has a face to see.
+    seen: bool,
+}
+
+/// Of `prims`, the bounds of those seen on `screen`, and those seen beyond
+/// it. When none is on it at all (a HUD dragged away), those beyond count;
+/// a HUD that is there but invisible has nothing to frame.
+fn on_screen(prims: &[Prim], screen: [f32; 4]) -> Option<([f32; 4], Vec<usize>)> {
+    // (the sliver of a panel that shows at the edge is not a panel shown;
+    // measured on the screen, not in pixels: the photo is larger than the
+    // viewfinder's frame, and holds the same panels)
+    let sliver = (screen[3] - screen[1]) * SLIVER;
+    let on = |r: &[f32; 4]| r[2].min(screen[2]) - r[0].max(screen[0]) > sliver && r[3].min(screen[3]) - r[1].max(screen[1]) > sliver;
+    let any = prims.iter().any(|p| on(&p.rect));
+    let (shown, parked): (Vec<&Prim>, Vec<&Prim>) = prims.iter().filter(|p| p.seen).partition(|p| !any || on(&p.rect));
+    let bounds = shown.iter().fold(hud::NO_BOUNDS, |all, p| hud::joined(all, p.rect));
     bounds
         .iter()
         .all(|v| v.is_finite())
-        .then(|| (bounds, parked.into_iter().map(|(idx, _)| idx).collect()))
+        .then(|| (bounds, parked.into_iter().map(|p| p.idx).collect()))
 }
 
 impl Scene {
@@ -35,14 +55,20 @@ impl Scene {
     /// the area they are laid out in; None while nothing of them shows.
     pub(super) fn hud_fill(&self, world: &World, size: [u32; 2]) -> Option<HudFill> {
         let view = world.hud_view(size, -1.0, 1.0);
-        let prims: Vec<(usize, [f32; 4])> = world
+        let prims: Vec<Prim> = world
             .kept_huds
             .iter()
             .flatten()
             .filter_map(|id| world.objects.index_of_uuid(id))
             .flat_map(|root| crate::build::family(world, root))
-            .filter(|&idx| self.hud_prim_seen(idx))
-            .filter_map(|idx| Some((idx, self.hud_prim_rect(world, idx, view)?)))
+            .filter(|&idx| self.gpu.get(idx).is_some_and(|g| g.hud && g.geom.is_some()))
+            .filter_map(|idx| {
+                Some(Prim {
+                    idx,
+                    rect: self.hud_prim_rect(world, idx, view)?,
+                    seen: self.hud_prim_seen(idx),
+                })
+            })
             .collect();
         let (bounds, parked) = on_screen(&prims, view.screen_bounds())?;
         Some(HudFill {
@@ -56,21 +82,46 @@ impl Scene {
 mod tests {
     use super::*;
 
+    const SCREEN: [f32; 4] = [0.0, 0.0, 1000.0, 800.0];
+
+    fn prim(idx: usize, rect: [f32; 4]) -> Prim {
+        Prim { idx, rect, seen: true }
+    }
+
     #[test]
     fn panels_parked_beyond_the_screen_do_not_count() {
-        let screen = [0.0, 0.0, 1000.0, 800.0];
         let (shown, half, touching, away) = (
-            (1, [100.0, 100.0, 300.0, 200.0]),
-            (2, [900.0, 700.0, 1100.0, 900.0]),
-            (3, [999.5, 0.0, 1500.0, 800.0]),
-            (4, [-900.0, 100.0, -100.0, 200.0]),
+            prim(1, [100.0, 100.0, 300.0, 200.0]),
+            prim(2, [900.0, 700.0, 1100.0, 900.0]),
+            prim(3, [999.5, 0.0, 1500.0, 800.0]),
+            prim(4, [-900.0, 100.0, -100.0, 200.0]),
         );
-        let (bounds, parked) = on_screen(&[shown, half, touching, away], screen).unwrap();
+        let (bounds, parked) = on_screen(&[shown, half, touching, away], SCREEN).unwrap();
         assert_eq!(bounds, [100.0, 100.0, 1100.0, 900.0]);
         assert_eq!(parked, [3, 4]);
+        // the photo, five times the viewfinder's frame, holds the same panels
+        let large = |r: [f32; 4]| r.map(|v| v * 5.0);
+        let prims = [shown, half, touching, away].map(|p| prim(p.idx, large(p.rect)));
+        assert_eq!(on_screen(&prims, large(SCREEN)), Some((large(bounds), parked)));
         // a HUD dragged off the screen is framed all the same
-        assert_eq!(on_screen(&[away], screen), Some((away.1, Vec::new())));
-        assert_eq!(on_screen(&[], screen), None);
+        assert_eq!(on_screen(&[away], SCREEN), Some((away.rect, Vec::new())));
+        assert_eq!(on_screen(&[], SCREEN), None);
+    }
+
+    /// The panels a HUD parks do not come into view once what it had on the
+    /// screen is invisible.
+    #[test]
+    fn a_hud_that_made_itself_invisible_frames_nothing() {
+        let away = prim(4, [-900.0, 100.0, -100.0, 200.0]);
+        let mut root = prim(1, [100.0, 100.0, 300.0, 200.0]);
+        root.seen = false;
+        assert_eq!(on_screen(&[root, away], SCREEN), None);
+        // an invisible root does not widen what is framed
+        let button = prim(2, [120.0, 120.0, 160.0, 140.0]);
+        assert_eq!(on_screen(&[root, button, away], SCREEN), Some((button.rect, vec![4])));
+        // nor does it count once the whole HUD is beyond the screen
+        root.rect = [-900.0, 0.0, -100.0, 700.0];
+        assert_eq!(on_screen(&[root, away], SCREEN), Some((away.rect, Vec::new())));
     }
 
     /// The HUD chosen fills the frame, its parked panel is neither drawn nor

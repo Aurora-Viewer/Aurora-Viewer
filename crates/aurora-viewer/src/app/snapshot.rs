@@ -39,6 +39,7 @@
 //! LLWebProfile::uploadImage).
 
 use super::App;
+use super::photo_isolate::HudChoice;
 use crate::crash::photo as crash_photo;
 use crate::snapshot::looks::{self, Placement, Resolved};
 use crate::snapshot::luts::{Imported, LutLibrary};
@@ -179,6 +180,8 @@ struct Job {
     pixels: Vec<u8>,
     interface: bool,
     huds: bool,
+    /// Which of them, and how, for all its parts.
+    hud_choice: HudChoice,
     started: Instant,
     /// Drawn at this many times the photo's size, reduced once complete
     /// (the photo quality's supersampling).
@@ -668,6 +671,13 @@ impl Snapshots {
     /// photo window being open or not (`window`).
     pub(super) fn order_open(&self, window: bool) -> bool {
         order_open(self.job.as_ref().map(|job| job.from_window), window)
+    }
+
+    /// The HUDs of the photo whose part this frame draws (a 360° picture's
+    /// face is no part of one); None for a frame of the screen alone.
+    pub(super) fn part_huds(&self) -> Option<&HudChoice> {
+        self.capturing.filter(|spec| spec.cube.is_none())?;
+        self.job.as_ref().map(|job| &job.hud_choice)
     }
 
     /// The number of the photo begun last.
@@ -1254,6 +1264,11 @@ impl App {
             return Some(frame);
         }
         let job = s.job.as_mut()?;
+        if !job.purpose.quiet() {
+            // (choosing began again while its parts are drawn: it waits, or
+            // the parts left would show what is not chosen, and outlines)
+            self.world.photo_isolation.set_picking(false);
+        }
         if let Some(costly) = costly {
             job.noted.effects = costly;
         }
@@ -1960,6 +1975,7 @@ impl App {
             pixels: Vec::new(),
             interface,
             huds,
+            hud_choice: self.hud_choice(),
             started: Instant::now(),
             supersample,
             cutout: self.world.photo_isolation.empty_background(),

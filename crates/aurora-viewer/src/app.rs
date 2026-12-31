@@ -14636,7 +14636,7 @@ impl App {
                 (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
             };
             self.world.kept_huds = self.huds_kept();
-            self.world.hud_fill = self.photo_isolates_huds() && crate::snapshot::isolate::huds_fill_frame(&self.world);
+            self.world.hud_fill = self.huds_fill();
             if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }

@@ -122,8 +122,13 @@ impl App {
     /// what the photo will hold: its HUDs switch, or the HUDs its isolation
     /// keeps, and all of them while they are being chosen
     /// (`app::photo_isolate`); none while the Director's track plays
-    /// with "Hide HUDs" (a HUD locked by RLVa still shows).
+    /// with "Hide HUDs" (a HUD locked by RLVa still shows). A part of a
+    /// photo keeps the answer its photo began with.
     pub(super) fn huds_shown(&self) -> bool {
+        self.snapshots.part_huds().map_or_else(|| self.huds_shown_live(), |huds| huds.shown)
+    }
+
+    pub(super) fn huds_shown_live(&self) -> bool {
         let shown = (self.huds_wanted() || self.world.rlva_has_locked_hud()) && (!self.viewfinder_on() || self.settings.snapshot.huds);
         (shown || self.photo_frames_huds()) && !self.director_hides_huds()
     }

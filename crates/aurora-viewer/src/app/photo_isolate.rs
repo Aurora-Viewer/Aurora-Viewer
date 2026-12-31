@@ -40,6 +40,19 @@ pub(super) enum Pick {
     Anchor,
 }
 
+/// Which HUDs a photo shows, and how, as its shutter found them: every part
+/// of it is drawn with these, whatever changes in the panel meanwhile (an 8K
+/// photo in parts takes seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HudChoice {
+    /// They show at all (`App::huds_shown`).
+    pub shown: bool,
+    /// Those kept (`World::kept_huds`).
+    pub kept: Option<Vec<Uuid>>,
+    /// They fill the photo's frame (`World::hud_fill`).
+    pub fill: bool,
+}
+
 /// Points waiting for their answer: past this, the oldest are given up.
 const PENDING: usize = 6;
 
@@ -180,10 +193,35 @@ impl App {
         self.photo_isolates_huds() || self.photo_picks_huds()
     }
 
+    /// The HUDs as a photo starting now shows them.
+    pub(super) fn hud_choice(&self) -> HudChoice {
+        HudChoice {
+            shown: self.huds_shown_live(),
+            kept: self.huds_kept_live(),
+            fill: self.huds_fill_live(),
+        }
+    }
+
     /// The HUDs that stay on screen while the others are hidden
-    /// (`World::kept_huds`). One that RLVa locks is no exception to the
-    /// photo's choice, as it is none to its HUDs switch (`huds_shown`).
+    /// (`World::kept_huds`), or in the part of a photo this frame draws.
     pub(super) fn huds_kept(&self) -> Option<Vec<Uuid>> {
+        self.snapshots
+            .part_huds()
+            .map_or_else(|| self.huds_kept_live(), |huds| huds.kept.clone())
+    }
+
+    /// The HUDs shown fill the photo's frame (`World::hud_fill`).
+    pub(super) fn huds_fill(&self) -> bool {
+        self.snapshots.part_huds().map_or_else(|| self.huds_fill_live(), |huds| huds.fill)
+    }
+
+    fn huds_fill_live(&self) -> bool {
+        self.photo_isolates_huds() && isolate::huds_fill_frame(&self.world)
+    }
+
+    /// One that RLVa locks is no exception to the photo's choice, as it is
+    /// none to its HUDs switch (`huds_shown`).
+    fn huds_kept_live(&self) -> Option<Vec<Uuid>> {
         if self.photo_picks_huds() {
             None
         } else if self.photo_isolates_huds() {
