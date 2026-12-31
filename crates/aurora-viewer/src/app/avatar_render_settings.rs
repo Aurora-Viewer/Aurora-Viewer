@@ -29,6 +29,17 @@ fn apply(settings: &mut Settings, agent: Uuid, ids: &[Uuid], mode: u8) -> bool {
     changed
 }
 
+/// Drop a "Never fully render" exception after Unblock. Blocked residents and
+/// Never fully render both draw as the same grey silhouette, so a leftover
+/// exception looks like the block never lifted and stays on this PC only.
+pub(super) fn clear_never_fully_render(settings: &mut Settings, id: Uuid) -> bool {
+    if id.is_nil() || settings.render_exception(&id) != 1 {
+        return false;
+    }
+    settings.set_render_exception(id, 0);
+    true
+}
+
 impl App {
     pub(super) fn set_avatar_render_settings(&mut self, ids: &[Uuid], mode: u8) {
         if apply(&mut self.settings, self.world.agent_id, ids, mode) {
@@ -118,6 +129,30 @@ mod tests {
             ..rules
         };
         assert!(!rules.too_complex(&a, false, u32::MAX, 100_000.0));
+    }
+
+    /// Unblock must clear Never fully render: same grey silhouette as Block,
+    /// kept in settings across logins on this PC only.
+    #[test]
+    fn unblocking_clears_never_fully_render_so_the_silhouette_does_not_stick() {
+        let mut settings = Settings::default();
+        let (agent, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        settings.set_render_exception(other, 1);
+        settings.set_render_exception(agent, 1);
+        assert!(!clear_never_fully_render(&mut settings, Uuid::nil()));
+        assert!(clear_never_fully_render(&mut settings, other));
+        assert!(!clear_never_fully_render(&mut settings, other));
+        assert_eq!(settings.render_exception(&other), 0);
+        assert_eq!(settings.render_exception(&agent), 1, "other residents untouched");
+        let exceptions = settings.render_exceptions_map();
+        let rules = crate::scene::complexity::Rules {
+            max: 0,
+            max_area: 0.0,
+            mode: 0,
+            exceptions: &exceptions,
+            friends: &Default::default(),
+        };
+        assert!(!rules.too_complex(&other, false, u32::MAX, 100_000.0));
     }
     /// LLFloaterAvatarRenderSettings has no RLVa test: under `@shownames`
     /// its list still names every resident.

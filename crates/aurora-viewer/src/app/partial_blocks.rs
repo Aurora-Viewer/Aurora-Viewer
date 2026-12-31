@@ -75,7 +75,9 @@ impl App {
     /// "Unblock" in People › Blocked, or the unblock that sending an IM
     /// makes: nothing of the resident stays blocked on this PC either.
     pub(super) fn clear_local_blocks(&mut self, id: Uuid) {
-        if self.world.clear_local_blocks(&mut self.settings.particle_filters, id) {
+        let local = self.world.clear_local_blocks(&mut self.settings.particle_filters, id);
+        let ghost = self.clear_never_fully_render(id);
+        if local || ghost {
             self.settings.save();
         }
     }
@@ -84,11 +86,21 @@ impl App {
     /// conversation or a link (`World::toggle_block_resident`).
     pub(super) fn toggle_block_resident(&mut self, id: Uuid) {
         let name = self.world.legacy_name(&id).unwrap_or_else(|| self.world.social.name_of(&id));
+        let was_blocked = self.world.mutes.is_muted_id(&id);
         match self.world.toggle_block_resident(&mut self.settings.particle_filters, id, &name) {
-            Ok(true) => self.settings.save(),
-            Ok(false) => {}
+            Ok(local) => {
+                let unblocked = was_blocked && !self.world.mutes.is_muted_id(&id);
+                let ghost = unblocked && self.clear_never_fully_render(id);
+                if local || ghost {
+                    self.settings.save();
+                }
+            }
             Err(e) => self.world.system_message(e),
         }
+    }
+
+    fn clear_never_fully_render(&mut self, id: Uuid) -> bool {
+        super::avatar_render_settings::clear_never_fully_render(&mut self.settings, id)
     }
 
     /// AURORA_DEMO_PEOPLE=blocked-parts: a resident blocked in part on this

@@ -338,7 +338,13 @@ impl MuteList {
             let flags = |m: Option<&Mute>| m.map_or(flag::ALL, |m| m.flags);
             m.flags = (flags(theirs) & !chosen) | (flags(ours) & chosen);
             let whole = m.flags & flag::ALL == flag::ALL;
-            if m.flags != flags(ours) {
+            // A full early remove leaves `ours` as None, so flags(ours) is ALL
+            // and equals the merged flags: still tell the server when its list
+            // still has the entry (the RemoveMute from `remove` may have been
+            // lost before this answer). Same for a flag change that differs
+            // from what we held.
+            let tell = m.flags != flags(ours) || (whole && theirs.is_some() && ours.is_none());
+            if tell {
                 told.push(if whole {
                     NetCommand::RemoveMute { id, name: m.name.clone() }
                 } else {
@@ -359,8 +365,9 @@ impl MuteList {
         for name in names {
             if legacy.contains(&name) {
                 self.legacy.insert(name);
-            } else {
-                self.legacy.remove(&name);
+            } else if self.legacy.remove(&name) {
+                // early by-name remove of an entry the server's list still has
+                told.push(NetCommand::RemoveMute { id: Uuid::nil(), name });
             }
         }
         told
@@ -1090,8 +1097,50 @@ mod tests {
         m.request(None);
         m.add(resident(), 0).unwrap();
         m.remove(&a, "", 0);
-        assert!(m.on_server(served(0), None).is_empty());
+        let told = m.on_server(served(0), None);
+        assert!(
+            matches!(told.as_slice(), [NetCommand::RemoveMute { id, .. }] if *id == a),
+            "early full remove must tell the server when its list still has them: {told:?}"
+        );
         assert!(!m.is_muted(&a, "", 0));
+    }
+
+    /// An unblock before the server's list arrives must restate RemoveMute when
+    /// that list still has the resident, so a grey silhouette (FIRE-11783) does
+    /// not come back on the next login from a mute the server never dropped.
+    #[test]
+    fn an_early_unblock_retells_remove_when_the_server_still_has_them() {
+        let a = Uuid::from_u128(1);
+        let mut m = list();
+        m.request(None);
+        m.add(
+            Mute {
+                id: a,
+                name: "Jane Doe".into(),
+                kind: MuteType::Agent,
+                flags: 0,
+            },
+            0,
+        )
+        .unwrap();
+        assert!(m.remove(&a, "Jane Doe", 0).is_some());
+        assert!(m.blocked_ids().next().is_none());
+        let told = m.on_server(aurora_net::MuteListSource::File(format!("1 {a} Jane Doe|0\n")), None);
+        assert!(matches!(told.as_slice(), [NetCommand::RemoveMute { id, name }] if *id == a && name == "Jane Doe"));
+        assert!(!m.is_muted_id(&a));
+        assert!(m.blocked_ids().next().is_none());
+        let mut exceptions = std::collections::HashMap::new();
+        for id in m.blocked_ids() {
+            exceptions.insert(id, 3u8);
+        }
+        let rules = crate::scene::complexity::Rules {
+            max: 0,
+            max_area: 0.0,
+            mode: 0,
+            exceptions: &exceptions,
+            friends: &Default::default(),
+        };
+        assert!(!rules.too_complex(&a, false, 0, 0.0), "unblocked: no silhouette");
     }
 
     #[test]
