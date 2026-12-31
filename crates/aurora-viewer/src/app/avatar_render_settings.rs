@@ -29,17 +29,6 @@ fn apply(settings: &mut Settings, agent: Uuid, ids: &[Uuid], mode: u8) -> bool {
     changed
 }
 
-/// Drop a "Never fully render" exception after Unblock. Blocked residents and
-/// Never fully render both draw as the same grey silhouette, so a leftover
-/// exception looks like the block never lifted and stays on this PC only.
-pub(super) fn clear_never_fully_render(settings: &mut Settings, id: Uuid) -> bool {
-    if id.is_nil() || settings.render_exception(&id) != 1 {
-        return false;
-    }
-    settings.set_render_exception(id, 0);
-    true
-}
-
 impl App {
     pub(super) fn set_avatar_render_settings(&mut self, ids: &[Uuid], mode: u8) {
         if apply(&mut self.settings, self.world.agent_id, ids, mode) {
@@ -131,20 +120,19 @@ mod tests {
         assert!(!rules.too_complex(&a, false, u32::MAX, 100_000.0));
     }
 
-    /// Unblock must clear Never fully render: same grey silhouette as Block,
-    /// kept in settings across logins on this PC only.
+    /// Mute list and Avatar Render Settings stay apart, as in the Second Life
+    /// viewer (`LLMuteList` vs `LLRenderMuteList`) and Firestorm (FIRE-11783
+    /// only forces a silhouette while the mute entry exists). Unblock must
+    /// not clear a hand-set Never fully render; the block silhouette is mode
+    /// 3 from `blocked_ids`, gone when the mute entry is gone.
     #[test]
-    fn unblocking_clears_never_fully_render_so_the_silhouette_does_not_stick() {
+    fn unblock_leaves_hand_set_never_fully_render_and_drops_block_silhouette() {
         let mut settings = Settings::default();
-        let (agent, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let other = Uuid::from_u128(2);
         settings.set_render_exception(other, 1);
-        settings.set_render_exception(agent, 1);
-        assert!(!clear_never_fully_render(&mut settings, Uuid::nil()));
-        assert!(clear_never_fully_render(&mut settings, other));
-        assert!(!clear_never_fully_render(&mut settings, other));
-        assert_eq!(settings.render_exception(&other), 0);
-        assert_eq!(settings.render_exception(&agent), 1, "other residents untouched");
-        let exceptions = settings.render_exceptions_map();
+        // Frame loop: saved exceptions, then mode 3 for each blocked resident.
+        let mut exceptions = settings.render_exceptions_map();
+        exceptions.insert(other, 3);
         let rules = crate::scene::complexity::Rules {
             max: 0,
             max_area: 0.0,
@@ -152,7 +140,22 @@ mod tests {
             exceptions: &exceptions,
             friends: &Default::default(),
         };
-        assert!(!rules.too_complex(&other, false, u32::MAX, 100_000.0));
+        assert!(rules.too_complex(&other, false, u32::MAX, 100_000.0), "blocked: silhouette");
+        // After Unblock the mute entry is gone: no mode 3 overlay. Mode 1 stays.
+        assert_eq!(settings.render_exception(&other), 1, "hand-set Never fully render stays");
+        let after = settings.render_exceptions_map();
+        let rules = crate::scene::complexity::Rules {
+            exceptions: &after,
+            ..rules
+        };
+        assert!(rules.too_complex(&other, false, u32::MAX, 100_000.0), "mode 1 still silhouettes");
+        settings.set_render_exception(other, 0);
+        let clear = settings.render_exceptions_map();
+        let rules = crate::scene::complexity::Rules {
+            exceptions: &clear,
+            ..rules
+        };
+        assert!(!rules.too_complex(&other, false, 0, 0.0), "block alone: no leftover silhouette");
     }
     /// LLFloaterAvatarRenderSettings has no RLVa test: under `@shownames`
     /// its list still names every resident.

@@ -1143,6 +1143,57 @@ mod tests {
         assert!(!rules.too_complex(&a, false, 0, 0.0), "unblocked: no silhouette");
     }
 
+    /// Lifting blocked parts one by one (People › Blocked) matches full
+    /// Unblock for drawing: while any mute entry remains, mode 3 keeps the
+    /// silhouette; the last flag drops the entry and that silhouette. A
+    /// hand-set Never fully render (mode 1) is untouched either way, as in
+    /// the Second Life viewer and Firestorm.
+    #[test]
+    fn lifting_the_last_block_flag_drops_the_block_silhouette_not_mode_one() {
+        let a = Uuid::from_u128(1);
+        let mut m = list();
+        m.add(
+            Mute {
+                id: a,
+                name: "Jane Doe".into(),
+                kind: MuteType::Agent,
+                flags: 0,
+            },
+            0,
+        )
+        .unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.set_render_exception(a, 1);
+        let silhouette = |m: &MuteList, settings: &crate::settings::Settings| {
+            let mut exceptions = settings.render_exceptions_map();
+            for id in m.blocked_ids() {
+                exceptions.insert(id, 3u8);
+            }
+            crate::scene::complexity::Rules {
+                max: 0,
+                max_area: 0.0,
+                mode: 0,
+                exceptions: &exceptions,
+                friends: &Default::default(),
+            }
+            .too_complex(&a, false, u32::MAX, 100_000.0)
+        };
+        assert!(silhouette(&m, &settings), "full block: silhouette");
+        m.remove(&a, "", flag::TEXT_CHAT).expect("chat");
+        m.remove(&a, "", flag::VOICE_CHAT).expect("voice");
+        m.remove(&a, "", flag::PARTICLES).expect("particles");
+        assert!(m.is_muted_id(&a), "sounds part still blocked");
+        assert!(silhouette(&m, &settings), "a remaining part keeps the block silhouette");
+        assert_eq!(settings.render_exception(&a), 1);
+        m.remove(&a, "", flag::OBJECT_SOUNDS).expect("last part");
+        assert!(!m.is_muted_id(&a));
+        assert!(m.blocked_ids().next().is_none());
+        assert_eq!(settings.render_exception(&a), 1, "hand-set mode 1 stays");
+        assert!(silhouette(&m, &settings), "mode 1 still silhouettes after the entry is gone");
+        settings.set_render_exception(a, 0);
+        assert!(!silhouette(&m, &settings), "block alone: no leftover silhouette");
+    }
+
     #[test]
     fn server_empty_keeps_what_the_user_blocked_meanwhile() {
         let a = Uuid::from_u128(1);
