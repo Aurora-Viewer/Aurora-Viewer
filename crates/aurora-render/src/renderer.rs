@@ -4591,7 +4591,10 @@ impl ProbeFaces {
     // The main thread can skip a packet before we see it, including
     // the final face. Once the scene enables the sky, check it again
     // between captures, never partway through a new sky.
-    fn check_sky(enabled: bool, capture: Option<crate::types::ProbeCapture>) -> bool {
+    fn check_sky(drew: bool, enabled: bool, capture: Option<crate::types::ProbeCapture>) -> bool {
+        if !drew {
+            return false;
+        }
         match capture {
             Some(c) if c.slot == 0 => c.finish,
             _ => enabled,
@@ -13318,16 +13321,18 @@ impl Backend {
                 log::warn!("reflection probes: {slots} slot(s) refused, keeping {}: {error}", self.probes.slots);
             }
         } else {
-            self.aside = None;
-            let device = self.device.clone();
-            let (_, refused) = crate::gpu_alloc::scoped(&device, || self.remake_frame_groups());
-            first_use(
-                &mut self.oom,
-                "frame groups after growing the probe array",
-                true,
-                refused && !self.lost.get(),
-            );
+            self.bind_probe_groups("frame groups after growing the probe array");
         }
+    }
+
+    /// Once the cube views change, the old groups cannot be reused. A
+    /// refusal must go through the target retry even in the second camera,
+    /// which will see the same shared views on its next frame.
+    fn bind_probe_groups(&mut self, what: &str) {
+        self.aside = None;
+        let device = self.device.clone();
+        let (_, refused) = crate::gpu_alloc::scoped(&device, || self.remake_frame_groups());
+        first_use(&mut self.oom, what, true, refused && !self.lost.get());
     }
 
     /// The shadow atlas and the merge's scratch map for `s`, where they
@@ -17158,6 +17163,9 @@ impl Backend {
         let mut first = world.backends[0].render_view(packet);
         let second = world.backends[1].render_view(other);
         world.drew = true;
+        // A missing eye cannot complete its sky. Wait for a drawn pair
+        // before asking the scene to restart captures for both eyes.
+        first.drew &= second.drew;
         first.stats = with_eye_probes(first.stats, &world.backends);
         // (one eye without memory for the exact order: both come sorted, so
         // that they show the same)
@@ -17240,12 +17248,12 @@ impl Backend {
                 }
             }
         }
-        let check_sky = ProbeFaces::check_sky(packet.params.probes.enabled, capture);
+        let sky_enabled = packet.params.probes.enabled;
         let (mut result, probes_active) = self.render_frame(packet);
         // The scene counts every face it sent. If a view missed one on
         // the first sky, ask for a new cycle even when photo time is frozen.
-        if check_sky
-            && probes_active
+        if probes_active
+            && ProbeFaces::check_sky(result.drew, sky_enabled, capture)
             && result.stats.probe_slots != 0
             && let Some(set) = self.restart_missing_sky()
         {
@@ -17677,7 +17685,7 @@ impl Backend {
         // second one's own stay empty, and without them the ambient light
         // of everything in shade is black
         if second.backend.probes.share_cubes(&self.probes) {
-            second.backend.remake_frame_groups();
+            second.backend.bind_probe_groups("second camera frame groups after sharing probes");
         }
         second.backend.probe_faces = ProbeFaces {
             sky_ready: self.probe_faces.sky_ready,
@@ -27977,10 +27985,14 @@ mod tests {
         };
         // The sixth packet may never reach the render thread. A frozen
         // photo will keep sending enabled frames without a new capture.
-        assert!(!ProbeFaces::check_sky(false, None));
-        assert!(ProbeFaces::check_sky(true, None));
+        assert!(!ProbeFaces::check_sky(true, false, None));
+        // A missing eye must not restart the other eye's captures on every
+        // enabled frame. Check for the lost face when the pair draws again.
+        assert!(!ProbeFaces::check_sky(false, true, face(5)));
+        assert!(!ProbeFaces::check_sky(false, true, None));
+        assert!(ProbeFaces::check_sky(true, true, None));
         for i in 0..6 {
-            assert_eq!(ProbeFaces::check_sky(true, face(i)), i == 5);
+            assert_eq!(ProbeFaces::check_sky(true, true, face(i)), i == 5);
         }
         let mut sky = ProbeFaces::default();
         assert!(!sky.after(None).sky_ready);
@@ -28045,8 +28057,8 @@ mod tests {
         let mut local = face(5).unwrap();
         local.slot = 1;
         local.sky_only = false;
-        assert!(ProbeFaces::check_sky(true, Some(local)));
-        assert!(!ProbeFaces::check_sky(false, Some(local)));
+        assert!(ProbeFaces::check_sky(true, true, Some(local)));
+        assert!(!ProbeFaces::check_sky(true, false, Some(local)));
         sky.begin(local);
         assert!(sky.can_filter(&local));
         assert!(!sky.can_filter(&face(5).unwrap()));

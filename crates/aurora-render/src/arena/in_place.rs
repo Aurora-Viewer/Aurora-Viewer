@@ -433,6 +433,9 @@ pub(super) struct InPlace<M> {
     short: bool,
     /// The driver gave no memory: when to ask again.
     backoff: Backoff,
+    /// Another request already in flight can succeed after a refusal.
+    /// Let that success unblock uploads without restarting prefetch.
+    mesh_first: bool,
     /// Someone waited for it in vain: nobody does again until it has
     /// answered, or each mesh of a frame would in its turn.
     silent: bool,
@@ -466,6 +469,7 @@ impl<M: Memory> InPlace<M> {
             pressure: 0,
             short: false,
             backoff: Backoff::default(),
+            mesh_first: false,
             silent: false,
             full: false,
             squeeze: Squeeze::Rest(now),
@@ -506,6 +510,9 @@ impl<M: Memory> InPlace<M> {
     /// As [`super::GeometryArena::set_pressure`].
     pub fn set_pressure(&mut self, pressure: u8) {
         self.pressure = pressure;
+        if pressure < 2 {
+            self.mesh_first = false;
+        }
     }
 
     /// As [`super::GeometryArena::set_short`].
@@ -710,6 +717,9 @@ impl<M: Memory> InPlace<M> {
         if !self.backoff.ready(now) {
             return false;
         }
+        if len != 0 {
+            self.mesh_first = false;
+        }
         let space = self.of(kind);
         let minimum = self.minimum(space, len == 0);
         let step = if self.pressure() < 2 { UNITS } else { minimum };
@@ -774,6 +784,7 @@ impl<M: Memory> InPlace<M> {
                 log::debug!("geometry memory: {} MB, {} of them more in {run:?}", self.bytes >> 20, more >> 20);
             }
             Answer::Refused(run, why) => {
+                self.mesh_first = true;
                 if self.space(run.kind).answered(run) {
                     self.space(run.kind).mark(run, false);
                 } else {
@@ -832,7 +843,7 @@ impl<M: Memory> InPlace<M> {
             let arriving = self.arriving(kind, now);
             let ahead = self.ahead(kind);
             // Once refused, let an actual mesh use the next try.
-            let prefetch = arriving && ahead != 0 && !(self.pressure() >= 2 && self.backoff.waiting());
+            let prefetch = arriving && ahead != 0 && !(self.pressure() >= 2 && (self.mesh_first || self.backoff.waiting()));
             while prefetch && self.space(kind).room(kind) < ahead && self.ask(kind, 0, now) {}
             let keep = match self.pressure() {
                 _ if arriving => ahead,

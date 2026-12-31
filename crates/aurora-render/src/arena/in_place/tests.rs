@@ -760,6 +760,26 @@ fn after_a_refusal_the_next_try_is_for_a_mesh() {
 }
 
 #[test]
+fn an_index_grant_does_not_retry_a_refused_vertex_prefetch() {
+    let mut a = arena();
+    a.set_pressure(2);
+    a.reserve(VERTEX_BLOCK, true, INDEX_BLOCK, true).unwrap();
+    // Of two requests in flight, 4.5 MiB of vertices fail and 2 MiB of indices fit.
+    a.memory.left = Some(3 * MB);
+    let now = Instant::now();
+    a.frame(now);
+    a.frame(now);
+    assert_eq!(a.memory.left, Some(MB));
+    assert!(a.vertices.asked.is_empty(), "another prefetch would delay the smaller mesh");
+    // Its 576 KiB of vertices can use the remaining space without waiting.
+    assert!(a.reserve(Kind::Skinned.unit(), true, 2, true).is_some());
+    a.memory.left = Some(8 * MB);
+    a.frame(Instant::now());
+    assert_eq!(a.vertices.asked.len(), 1, "prefetch resumes after the mesh");
+    assert_eq!(a.vertices.asked[0].units, QUARTER);
+}
+
+#[test]
 fn a_full_card_is_asked_again_after_a_while() {
     let mut a = arena();
     a.memory.left = Some(20 * MB);
