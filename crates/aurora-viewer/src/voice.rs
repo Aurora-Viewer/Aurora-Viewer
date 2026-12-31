@@ -280,9 +280,14 @@ impl Voice {
         self.session.iter().map(|(_, link)| link).chain(self.neighbours.values())
     }
 
-    /// The participants of every connection, each listed once.
+    /// The participants of every connected connection, each listed once.
+    /// A neighbour (or the primary) that is reconnecting keeps its last
+    /// table until the retry clears it; listing those entries would keep
+    /// people who left on the nearby list (issue 5589). The Second Life
+    /// viewer drops a region's participants when that connection shuts
+    /// down (`OnConnectionShutDown` → `removeAllParticipants`).
     fn participants(&self) -> Vec<aurora_voice::Participant> {
-        merge_participants(self.links().map(|link| link.session.participants()))
+        merge_participants(self.links().filter(|link| link.connected()).map(|link| link.session.participants()))
     }
 
     /// The viewer quits: the session closes without its logout, the ones
@@ -647,16 +652,21 @@ impl Voice {
             VoiceStatus::ChannelFull | VoiceStatus::ChannelLocked => ChannelStatus::Full,
             VoiceStatus::Unsupported(_) => ChannelStatus::Failed,
         };
-        let members = s
-            .participants()
-            .into_iter()
-            .map(|p| CallMember {
-                id: p.agent_id,
-                level: p.level,
-                speaking: p.speaking,
-                muted: p.moderator_muted,
-            })
-            .collect();
+        // a reconnecting call keeps its last table until the retry clears
+        // it: list nobody until the channel is connected again
+        let members = if matches!(s.status(), VoiceStatus::Connected) {
+            s.participants()
+                .into_iter()
+                .map(|p| CallMember {
+                    id: p.agent_id,
+                    level: p.level,
+                    speaking: p.speaking,
+                    muted: p.moderator_muted,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some((status, members))
     }
 
@@ -1238,6 +1248,23 @@ mod tests {
         let neighbour = vec![p(2, 0.6, true, false), p(4, 0.3, true, false)];
         let merged = merge_participants([primary, neighbour].into_iter());
         assert_eq!(merged, vec![p(2, 0.6, true, true), p(3, 0.0, false, false), p(4, 0.3, true, false)]);
+        // someone who left every connection is gone from the merge
+        let after_leave = merge_participants([vec![p(3, 0.0, false, false)], vec![p(4, 0.3, true, false)]].into_iter());
+        assert_eq!(after_leave, vec![p(3, 0.0, false, false), p(4, 0.3, true, false)]);
+        assert!(!after_leave.iter().any(|p| p.agent_id == Uuid::from_u128(2)));
+    }
+
+    #[test]
+    fn a_disconnected_connection_lists_nobody() {
+        // participants() of Voice keeps only connected links: a neighbour
+        // whose session is reconnecting must not keep people who left.
+        let mut voice = Voice {
+            session: Some((ChannelKey::Local { region: 1, parcel: None }, Link::new(vivox_session()))),
+            connected: true,
+            ..Default::default()
+        };
+        voice.neighbours.insert(2, Link::new(vivox_session()));
+        assert!(voice.participants().is_empty(), "vivox sessions never connect");
     }
 
     fn vivox_session() -> VoiceSession {

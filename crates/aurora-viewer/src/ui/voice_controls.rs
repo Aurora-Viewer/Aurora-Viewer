@@ -167,11 +167,33 @@ pub struct Entry {
 }
 
 /// Which channel a roster belongs to: the states of one are forgotten when
-/// another becomes the current one (reset).
+/// another becomes the current one (reset). Nearby includes the region and
+/// the parcel channel so a crossing, a teleport or a parcel with its own
+/// voice channel starts a fresh list, as leaving the channel does in
+/// FSFloaterVoiceControls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    Nearby,
+    Nearby {
+        region: u64,
+        /// Parcel local id when the parcel has its own channel; `None` for
+        /// the estate (region-wide) channel.
+        channel: Option<i32>,
+    },
     Call(Uuid),
+}
+
+impl Key {
+    /// The nearby channel of `world` this frame.
+    fn nearby(world: &World) -> Key {
+        let channel = world
+            .parcel
+            .as_ref()
+            .and_then(|parcel| (parcel.flags & aurora_net::parcel_flags::USE_ESTATE_VOICE_CHAN == 0).then_some(parcel.local_id));
+        Key::Nearby {
+            region: world.main_region.unwrap_or(0),
+            channel,
+        }
+    }
 }
 
 /// The participants of the channel with their states
@@ -374,7 +396,7 @@ fn gather(world: &World, levels: &HashMap<Uuid, (f32, bool)>) -> Gathered {
     });
     Gathered {
         channel: Channel::Nearby,
-        key: Key::Nearby,
+        key: Key::nearby(world),
         connected: true,
         calling: false,
         in_voice,
@@ -678,6 +700,10 @@ mod tests {
         }
     }
 
+    fn nearby() -> Key {
+        Key::Nearby { region: 1, channel: None }
+    }
+
     #[test]
     fn the_title_follows_the_channel() {
         // the catalogue's text, whatever the language of the PC
@@ -774,22 +800,16 @@ mod tests {
         let t0 = Instant::now();
         let at = |s| t0 + Duration::from_secs(s);
         let mut r = Roster::default();
-        r.update(
-            t0,
-            Key::Nearby,
-            &[(id(1), voice(false)), (id(2), voice(true))],
-            &[],
-            LEFT_REMOVE_DELAY,
-        );
+        r.update(t0, nearby(), &[(id(1), voice(false)), (id(2), voice(true))], &[], LEFT_REMOVE_DELAY);
         assert_eq!(r.len(), 2);
         // 2 leaves: still listed, as left
-        r.update(at(1), Key::Nearby, &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
+        r.update(at(1), nearby(), &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
         let rows = r.sorted(SortOrder::Name, name_of);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows.iter().find(|e| e.id == id(2)).map(|e| e.state), Some(State::Left));
-        r.update(at(10), Key::Nearby, &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
+        r.update(at(10), nearby(), &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
         assert_eq!(r.len(), 2, "9 s after they left");
-        r.update(at(11), Key::Nearby, &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
+        r.update(at(11), nearby(), &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
         assert_eq!(r.len(), 1, "10 s after they left");
     }
 
@@ -797,11 +817,11 @@ mod tests {
     fn someone_who_comes_back_is_joined_again() {
         let t0 = Instant::now();
         let mut r = Roster::default();
-        r.update(t0, Key::Nearby, &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
-        r.update(t0 + Duration::from_secs(1), Key::Nearby, &[], &[], LEFT_REMOVE_DELAY);
+        r.update(t0, nearby(), &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
+        r.update(t0 + Duration::from_secs(1), nearby(), &[], &[], LEFT_REMOVE_DELAY);
         r.update(
             t0 + Duration::from_secs(3),
-            Key::Nearby,
+            nearby(),
             &[(id(1), voice(false))],
             &[],
             LEFT_REMOVE_DELAY,
@@ -810,7 +830,7 @@ mod tests {
         assert_eq!(rows[0].state, State::Joined);
         r.update(
             t0 + Duration::from_secs(30),
-            Key::Nearby,
+            nearby(),
             &[(id(1), voice(false))],
             &[],
             LEFT_REMOVE_DELAY,
@@ -868,9 +888,38 @@ mod tests {
     fn another_channel_starts_a_fresh_list() {
         let t0 = Instant::now();
         let mut r = Roster::default();
-        r.update(t0, Key::Nearby, &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
+        r.update(t0, nearby(), &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
         r.update(t0, Key::Call(id(9)), &[(id(2), voice(false))], &[], LEFT_REMOVE_DELAY);
         assert_eq!(names(&r.sorted(SortOrder::Name, name_of)), [id(2)]);
+    }
+
+    #[test]
+    fn a_region_or_parcel_channel_change_starts_a_fresh_list() {
+        let t0 = Instant::now();
+        let mut r = Roster::default();
+        r.update(t0, nearby(), &[(id(1), voice(false))], &[], LEFT_REMOVE_DELAY);
+        assert_eq!(r.len(), 1);
+        // teleport / crossing: the previous region's speakers are gone at once
+        r.update(
+            t0,
+            Key::Nearby { region: 2, channel: None },
+            &[(id(2), voice(false))],
+            &[],
+            LEFT_REMOVE_DELAY,
+        );
+        assert_eq!(names(&r.sorted(SortOrder::Name, name_of)), [id(2)]);
+        // a parcel with its own voice channel is a new list too
+        r.update(
+            t0,
+            Key::Nearby {
+                region: 2,
+                channel: Some(7),
+            },
+            &[(id(3), voice(false))],
+            &[],
+            LEFT_REMOVE_DELAY,
+        );
+        assert_eq!(names(&r.sorted(SortOrder::Name, name_of)), [id(3)]);
     }
 
     #[test]
@@ -878,7 +927,7 @@ mod tests {
         let mut r = Roster::default();
         r.update(
             Instant::now(),
-            Key::Nearby,
+            nearby(),
             &[(id(1), voice(false)), (id(2), voice(false)), (id(3), voice(false))],
             &[],
             LEFT_REMOVE_DELAY,
@@ -893,14 +942,14 @@ mod tests {
         let at = |s| t0 + Duration::from_secs(s);
         let mut r = Roster::default();
         let all = |a: bool, b: bool| [(id(1), voice(a)), (id(2), voice(b)), (id(3), voice(false))];
-        r.update(at(0), Key::Nearby, &all(true, false), &[], LEFT_REMOVE_DELAY);
-        r.update(at(1), Key::Nearby, &all(false, true), &[], LEFT_REMOVE_DELAY);
-        r.update(at(2), Key::Nearby, &all(false, false), &[], LEFT_REMOVE_DELAY);
+        r.update(at(0), nearby(), &all(true, false), &[], LEFT_REMOVE_DELAY);
+        r.update(at(1), nearby(), &all(false, true), &[], LEFT_REMOVE_DELAY);
+        r.update(at(2), nearby(), &all(false, false), &[], LEFT_REMOVE_DELAY);
         // amy spoke last, then Zed; Bob never spoke
         assert_eq!(names(&r.sorted(SortOrder::Recent, name_of)), [id(2), id(1), id(3)]);
         // and by name when nobody spoke
         let mut quiet = Roster::default();
-        quiet.update(at(0), Key::Nearby, &all(false, false), &[], LEFT_REMOVE_DELAY);
+        quiet.update(at(0), nearby(), &all(false, false), &[], LEFT_REMOVE_DELAY);
         assert_eq!(names(&quiet.sorted(SortOrder::Recent, name_of)), [id(2), id(3), id(1)]);
     }
 }

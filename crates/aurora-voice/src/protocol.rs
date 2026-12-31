@@ -445,6 +445,8 @@ pub fn parse_data_message(text: &str) -> Result<Vec<ParticipantUpdate>, DataMess
         if let Some(j) = entry.get("j").and_then(|j| j.as_object()) {
             up.joined = Some(j.get("p").and_then(|p| p.as_bool()).unwrap_or(false));
         }
+        // `'l' - boolean, always true if exists` (llvoicewebrtc.cpp). A
+        // missing or false flag is not a leave; a true flag drops them.
         up.left = entry.get("l").and_then(|l| l.as_bool()).unwrap_or(false);
         up.level = entry.get("p").and_then(|p| {
             p.as_i64()
@@ -656,6 +658,10 @@ o=- 1 2 IN IP4 127.0.0.1
         assert!(!a.left);
         let l = ups.iter().find(|u| u.left).unwrap();
         assert_eq!(l.joined, None);
+        assert_eq!(l.agent_id, Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap());
+        // `"l": false` is not a leave
+        let not_left = parse_data_message(&format!(r#"{{"{AGENT}":{{"l":false}}}}"#)).unwrap();
+        assert!(!not_left[0].left);
         let m = ups.iter().find(|u| u.moderator_muted == Some(true)).unwrap();
         assert_eq!(m.level, Some(12.0 / 128.0));
 
