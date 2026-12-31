@@ -124,7 +124,13 @@ impl Messages {
     }
 
     /// Keeps a line for the script editors' console, dropping the
-    /// oldest once the store is full.
+    /// oldest once the store is full. Unlike the debug window's
+    /// routing above (which drops other residents' run-time errors,
+    /// EXT-7762, as the Second Life viewer does), the console is the
+    /// user's own opt-in surface inside their editor: it keeps those
+    /// lines too, shown only under its "all objects" scope and
+    /// never navigable to a script, while the debug window's
+    /// behaviour is unchanged.
     fn keep_for_console(&mut self, line: ChatLine) {
         if self.console.len() == CONSOLE_KEEP {
             self.console.pop_front();
