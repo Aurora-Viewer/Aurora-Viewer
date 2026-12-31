@@ -2672,10 +2672,10 @@ impl Editors {
             // The window list was rebuilt: a drag's source index is stale.
             self.drag_tab = None;
         }
-        self.reap_closed(ctx);
-        self.repair_selection();
-        // The editors' own words join the console store, each with
-        // its script as its target.
+        // The editors' own words join the console store first, each
+        // with its script as its target: a document closed-and-saved
+        // last frame queues its outcome and marks itself closed, and
+        // reaping it before this drain would discard that message.
         {
             let mut drained: Vec<ConsoleEntry> = Vec::new();
             for e in &mut self.documents {
@@ -2697,6 +2697,8 @@ impl Editors {
                 self.push_console(entry);
             }
         }
+        self.reap_closed(ctx);
+        self.repair_selection();
         let mut raised: Vec<ScriptTarget> = Vec::new();
         let mut close_failed = false;
         for e in &mut self.documents {
