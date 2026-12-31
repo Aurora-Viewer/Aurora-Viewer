@@ -697,13 +697,6 @@ fn script_dialog_body_limit(data: &Data, height: f32) -> f32 {
     (height - 48.0 - script_dialog_controls_height(data)).clamp(1.0, 300.0)
 }
 
-/// Text-box prompts have an uncapped body. Keep them in the same auto-shrinking
-/// scroll area even when they fit, so the measured viewport height cannot switch
-/// the layout back to an overflowing card on the next frame.
-fn script_dialog_scroll_card(data: &Data, minimized: bool, estimated: f32, measured: Option<f32>, room: f32) -> bool {
-    !minimized && (matches!(data, Data::TextBox { .. }) || estimated > room || measured.is_some_and(|height| height > room))
-}
-
 /// Ordinary script menus and text boxes get their own local, movable floater.
 /// Permission, URL, inventory and other notices keep their existing presentation.
 /// In mouselook the original compact overlay remains available.
@@ -803,16 +796,8 @@ fn show_script_dialogs(
                 if cards::close_script_prompt(ui.ctx(), n, true) {
                     return Some(Response::Dismiss);
                 }
-                // On an extremely short work area the controls themselves
-                // may not fit. Give the whole card a bounded scroll area as
-                // a fallback, rather than clipping inaccessible buttons.
-                let scroll_card = script_dialog_scroll_card(
-                    &n.data,
-                    minimized,
-                    full_height,
-                    ctx.memory(|m| m.area_rect(id)).map(|r| r.height()),
-                    room.height(),
-                );
+
+                let scroll_card = !minimized;
                 let mut draw = |ui: &mut egui::Ui| {
                     let inner = ui.scope(|ui| {
                         cards::movable_script_card(
@@ -840,6 +825,9 @@ fn show_script_dialogs(
                     inner.inner
                 };
                 if scroll_card {
+                    // Keep expanded prompts in one auto-shrinking layout. A
+                    // measured viewport is not the natural content height;
+                    // switching layouts on that measurement makes them flicker.
                     // The Area starts with its last measured size. Supply the
                     // current room as the parent's height limit too, otherwise
                     // the scroll viewport cannot grow again after a resize.

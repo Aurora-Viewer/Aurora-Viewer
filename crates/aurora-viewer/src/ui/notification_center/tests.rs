@@ -829,16 +829,97 @@ fn script_dialog_body_makes_room_for_all_four_response_rows() {
 }
 
 #[test]
-fn text_box_scroll_layout_stays_stable_at_the_room_height() {
-    let data = Data::TextBox {
-        sender: ([127, 0, 0, 1], 13000).into(),
-        object: Uuid::from_u128(99),
-        channel: -7,
+fn script_menu_scroll_viewport_stays_stable_below_its_natural_height() {
+    let theme = crate::theme::Theme::default();
+    let p = theme.palette();
+    let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut frames = super::super::widgets::elide_tests::Frames::new();
+    theme.apply(&frames.ctx, 1.0);
+    let ctx = frames.ctx.clone();
+    let icons = Icons::default();
+    let pics = std::collections::HashMap::new();
+    let images = std::collections::HashMap::new();
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    let mut list = Notifications::default();
+    let id = list.push(
+        Kind::Script,
+        "A long title with no body wraps across several rows. ".repeat(12),
+        "",
+        Data::Dialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object: Uuid::from_u128(99),
+            object_name: "Menu".into(),
+            own_object: false,
+            channel: -7,
+            buttons: vec!["Choice".into(); 12],
+        },
+    );
+    let mut nui = NotifUi::default();
+    update(&list, &mut nui.center, at(0.0), 30.0);
+    let window = egui::Id::unique(format!("script_dialog_{id}"));
+    let mut frame = |height| {
+        let room = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, height));
+        let mut estimate = 0.0;
+        let mut answers = Vec::new();
+        frames.run(vec![], |ui| {
+            estimate = script_dialog_initial_height(ui.ctx(), &list.list[0], 360.0);
+            let mut env = ToastEnv {
+                pics: &pics,
+                images: &images,
+                emoji: &mut emoji,
+                hidden: false,
+                scripts_in_view: false,
+                message_seconds: 30.0,
+                tip_seconds: 10.0,
+                restart: None,
+                presence_at: Default::default(),
+                classic_bars: false,
+                toast_gap: crate::settings::TOAST_GAP,
+            };
+            show_script_dialogs(
+                ui.ctx(),
+                &p,
+                &icons,
+                &world,
+                &mut list,
+                &mut nui,
+                &mut env,
+                Rect::from_min_size(egui::pos2(906.0, 200.0), egui::vec2(30.0, 30.0)),
+                room,
+                360.0,
+                &mut answers,
+            );
+        });
+        assert!(answers.is_empty(), "Resizing must not answer a script");
+        let measured = ctx.memory(|m| m.area_rect(window).expect("script menu window")).height();
+        (estimate, measured)
     };
-    assert!(script_dialog_scroll_card(&data, false, 200.0, Some(360.0), 300.0));
-    assert!(script_dialog_scroll_card(&data, false, 200.0, Some(300.0), 300.0));
-    assert!(script_dialog_scroll_card(&data, false, 200.0, Some(299.0), 300.0));
-    assert!(!script_dialog_scroll_card(&data, true, 200.0, Some(300.0), 300.0));
+    for _ in 0..8 {
+        frame(700.0);
+    }
+    let (estimate, natural) = frame(700.0);
+    // The title wraps when there is no body; the initial estimate counts
+    // only the body and controls. Exercise the gap that used to oscillate.
+    assert!(
+        estimate + 8.0 < natural && natural < 700.0,
+        "estimate: {estimate}, natural: {natural}"
+    );
+    let short = (estimate + natural) / 2.0;
+    for _ in 0..8 {
+        frame(short);
+    }
+    for _ in 0..12 {
+        let (_, measured) = frame(short);
+        assert!((measured - short).abs() < 2.0, "unstable short room: {short}, measured: {measured}");
+    }
+    for _ in 0..8 {
+        frame(700.0);
+    }
+    let (_, grown) = frame(700.0);
+    assert!(
+        (grown - natural).abs() < 2.0,
+        "height must recover: {natural} -> {short} -> {grown}"
+    );
 }
 
 #[test]
