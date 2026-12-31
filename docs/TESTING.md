@@ -1714,6 +1714,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
 | `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
+| `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` | Then presses `enter`, `page`, `up`, `down`, `left`, `right`, `tab`, `escape` or `clear` in it, one every 20 frames |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -2616,17 +2617,30 @@ when unfocused") is ignored during a screenshot.
   `AURORA_DEMO_OPTIONS="shortcuts:search=command search"` lists four rows, all
   called Quick Find. In French the former name is "recherche de commandes", in
   Japanese "コマンド検索".
-  "Enable Quick Find" turns the shortcut off, not the button. The palette
-  does not open while the interface is hidden (Ctrl+Alt+F1) and closes when it
-  is hidden.
-  The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
+  "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
+  interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
+  The palette also lists every row of Preferences with its own control, and
+  finds a name by a few of its letters in order (`drdist`). `gamepad`,
+  `hotkeys`, `gpu` and `backup` find rows by another name, which stands
+  behind the name of the row, lit.
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` presses one key every 20 frames
+  from frame 660: `enter`, `page` (Ctrl+Enter), `up`, `down`, `left`, `right`,
+  `tab`, `escape`, or `clear` (empties the field). In English, `snap windows`
+  with `enter` flips the switch, `draw distance` with `enter,left,left`
+  moves the slider, `anti-aliasing` with `enter,down` opens the list, and
+  `snap windows,menus` with `enter,clear` shows what is used often, above the
+  menus. The window
+  counts as focused for the run, so that a slider follows its keys. A demo
+  neither reads nor writes `command_search_usage.json`; its changes to the
+  settings follow the demo's own rules.
+  The palette is 640 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
   gives it its own opacity for the run (Preferences › Appearance › Skin,
   "Override Quick Find's opacity"), while the other menus keep theirs.
   It opens as its field alone; the toggle at the field's right end shows the
-  menus under it, and is remembered (`command_search_menus`). For this run
+  menus under it, what is used often first, and is remembered (`command_search_menus`). For this run
   only, `AURORA_DEMO_COMMAND_SEARCH=,menus` shows them. With
   `AURORA_DEMO_MAP=landmarks`, 204 more landmarks fill Landmarks and the
-  lists of a search, which end after 16 rows.
+  list of a search, which ends after 9 rows.
   Sky environment, Water environment and Day/Night also search the Environment
   selector's presets. After its background inventory scan completes, search a
   preset name and press Enter. Check the local sky, water or cycle changes and

@@ -2704,6 +2704,7 @@ impl App {
             render_info: Default::default(),
             startup_windows: ui::StartupWindows::new(&panels),
             panels,
+            // (a demo neither reads nor writes what the user uses often)
             command_search: Default::default(),
             chat_ui,
             toolbar_ui: Default::default(),
@@ -4623,6 +4624,7 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.command_search.close();
+        self.command_search.account(None);
         self.vf_end_session();
         self.director.session_ended();
         self.attention.title.set_account(None);
@@ -5764,6 +5766,8 @@ impl App {
                 } else {
                     ui::emoji::recent::Recent::load(crate::settings::account_dir(&l.agent_id))
                 };
+                let folder = crate::settings::account_dir(&l.agent_id);
+                self.command_search.account((!self.demo).then_some(folder.as_path()));
                 // the bars drawn before this frame's copy of the choice
                 // find it already (no arrow flashing in or out at login)
                 self.chat_ui.recent_emojis.control = self.recent_emojis_control();
@@ -9214,6 +9218,7 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::snapshot::kept_lights::save_before_exit();
         crate::autoreplace::save_before_exit();
+        crate::ui::command_search::usage::save_before_exit();
         crate::tolerant::save_before_exit();
         // once everything is saved: an encoder may need a while, and a quit
         // over a stalled graphics card ends the process after 10 s
@@ -17022,7 +17027,8 @@ impl App {
         // not (Loading, interface hidden), and the cross of their window
         // outside while their code does not run (`outside::keep`)
         let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
-        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
+        let palette_changed = self.command_search.take_unsaved();
+        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) || palette_changed {
             self.settings.save();
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
@@ -21925,10 +21931,13 @@ impl App {
             }
         }
         self.options_ui.maturity = self.world.login.is_some().then(|| self.world.agent_access());
-        // the account settings the grid keeps, asked at each opening
+        // the account settings the grid keeps, asked at each opening, and
+        // when the command palette lists one of them
         // (AURORA_DEMO_USERINFO=opensim: another grid's)
         let second_life = self.second_life();
-        self.world.follow_preferences(self.panels.settings, second_life);
+        let looked_at = self.panels.settings || self.command_search.shows_account();
+        self.world.follow_preferences(looked_at, second_life);
+        self.options_ui.logged_out = self.world.login.is_none();
         self.options_ui.account = self.world.login.is_some().then(|| ui::options::privacy::Account {
             info: self.world.user_info.info.clone(),
             show_in_search: self.world.show_in_search(),
@@ -22027,6 +22036,9 @@ impl App {
                 res.changed = true;
                 log::info!("demo text size: frame={} scale={scale:.1}", self.frame_count);
             }
+        }
+        if res.clear_command_search {
+            self.command_search.forget_usage();
         }
         if res.reset_anti_spam {
             self.world.anti_spam.reset();
@@ -23202,7 +23214,22 @@ impl App {
                         generation: self.world.inventory.generation,
                         menus: self.settings.command_search_menus,
                     };
-                    let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
+                    let time_of_day = self.settings.time_of_day;
+                    // (`draw_options` comes later in the frame)
+                    self.options_ui.rlva_camera_preset_locked = self.world.rlva.camera_preset_locked(uuid::Uuid::nil());
+                    self.options_ui.rlva_sendim_locked = self.world.rlva.has("sendim");
+                    // the palette draws controls of Preferences: what
+                    // `draw_options` does around its window for the settings
+                    // another place holds too
+                    let (bar, action) = command_search::edit_as_preferences(&mut self.settings, &mut self.world.rlva, |settings| {
+                        let state = &mut self.options_ui;
+                        let preferences = ui::command_search::Preferences { settings, state };
+                        self.command_search
+                            .show_with(&ctx, &p, &mut self.panels, &status, sources, Some(preferences))
+                    });
+                    if self.settings.time_of_day != time_of_day {
+                        self.panels.time_of_day = self.settings.time_of_day;
+                    }
                     if !self.command_search.is_open() {
                         self.command_search.mark_closed(self.frame_count);
                     }
@@ -30412,12 +30439,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                // back where it was opened from, as Escape leaves it: egui
-                // keeps the focus while the window is away; left open with
-                // the interface hidden (`command_search_input`), no focus to
-                // give back until it shows again
+                // the palette stays as it is; one left open with the
+                // interface hidden (`command_search_input`) does not come
+                // back with it
                 if self.windows_drawn() {
-                    self.command_search.dismiss(&self.egui_ctx);
+                    self.command_search.window_left(&self.egui_ctx);
                 } else {
                     self.command_search.close();
                 }
@@ -30489,11 +30515,14 @@ impl ApplicationHandler for App {
                     // The color dialog and an emoji picker own Escape before
                     // camera shortcuts. egui already received the event above.
                     // The palette, drawn over them all, closes first: it
-                    // gives the focus back (`command_search_input` below).
+                    // gives the focus back (`command_search_input` below). Open
+                    // while the keys come from a window outside, it leaves
+                    // them alone.
+                    let palette_hears = self.command_search.is_open() && !from_outside;
                     let eyedropper = ui::widgets::color::pipette::armed(&self.egui_ctx);
                     if pressed
                         && code == KeyCode::Escape
-                        && !self.command_search.is_open()
+                        && !palette_hears
                         && (self.build.ui.color_picker.is_open()
                             || self.script_editors.color_open()
                             || eyedropper
@@ -30507,9 +30536,7 @@ impl ApplicationHandler for App {
                     }
                     // Escape ends the spinning cat's show, and nothing else;
                     // the palette over it closes first, giving the focus back.
-                    if pressed
-                        && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), self.command_search.is_open())
-                    {
+                    if pressed && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), palette_hears) {
                         self.oiia.stop();
                         return;
                     }
@@ -30564,13 +30591,13 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
-                    if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
-                        // the Escape that dismissed the palette is not also the
-                        // window's below it on the next frame (the shape
-                        // editor would close, or ask to)
+                    if palette_hears && self.command_search_input(code, ke, mods) {
+                        // the palette's Escape, whether it closed it or only
+                        // took a step back in it, is not also the window's
+                        // below it on the next frame (the shape editor would
+                        // close, or ask to)
                         if pressed
-                            && code == KeyCode::Escape
-                            && !self.command_search.is_open()
+                            && command_search::dismisses(code, &ke.logical_key)
                             && let Some(g) = self.gfx.as_mut()
                         {
                             g.egui_state.egui_input_mut().events.truncate(first_event);

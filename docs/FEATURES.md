@@ -511,7 +511,10 @@ simulator's physics.
   gets its own zoom controls.
 - **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
-  Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
+  Landmarks, Preferences pages, and sky, water and day-cycle presets, or any
+  setting of Preferences, and change it right there. A few letters in order
+  are enough (`drdist`), other words people use find it too (`hotkeys`), and
+  what you use often comes first. Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
   its field shows the menus under it, to browse them. Without a keyboard

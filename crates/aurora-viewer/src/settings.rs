@@ -1815,6 +1815,9 @@ pub struct Settings {
     /// Its menus stand under the empty field, to browse them; off by
     /// default, it opens as the field alone. The toggle in the field.
     pub command_search_menus: bool,
+    /// What is used often in Command Search comes first there
+    /// (`ui/command_search/usage.rs`, kept in a file of its own).
+    pub command_search_usage: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2706,7 +2709,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 61;
+const SETTINGS_VERSION: u32 = 62;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3455,6 +3458,7 @@ impl Default for Settings {
             classic_bars: false,
             command_search: true,
             command_search_menus: false,
+            command_search_usage: true,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -4642,6 +4646,7 @@ impl Settings {
             // never had them, so it takes the new default
             self.conversation_options.plain_text = false;
         }
+        // version 62 (`command_search_usage`) migrates nothing, as version 60
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -7758,6 +7763,8 @@ mod tests {
         // version 58 build would read this file as its own and drop the
         // palette's values on save
         const _: () = assert!(SETTINGS_VERSION > 58);
+        // 61 is the last without `command_search_usage`
+        const _: () = assert!(SETTINGS_VERSION > 61);
         use crate::keybinds::Action::ShowHuds;
         let mut saved = Settings {
             settings_version: 58,
