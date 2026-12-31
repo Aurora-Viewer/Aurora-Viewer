@@ -27,9 +27,9 @@
 //! that need the place of a character (links, selection) ask [`Visual`],
 //! which keeps the box of each character of the original text.
 //!
-//! The Legacy Viewer has neither shaping nor bidi (no HarfBuzz nor FriBidi in
-//! its sources, LLFontGL draws characters in memory order): this goes beyond
-//! it.
+//! The Second Life viewer has neither shaping nor bidi (no HarfBuzz nor
+//! FriBidi in its sources, LLFontGL draws characters in memory order): this
+//! goes beyond it.
 
 use egui::epaint::text::{ByteIndex, FontsView, Galley, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Pos2, Rect, Vec2};
@@ -51,11 +51,33 @@ pub enum Base {
     Sender(Range<usize>),
 }
 
-/// Whether egui would misplace part of `text`: a right-to-left letter or an
-/// Arabic-Indic digit. The other texts are laid out as they are.
+/// Whether egui would misplace part of `text`: a right-to-left word (two or
+/// more letters) or an Arabic-Indic digit. A lone right-to-left letter among
+/// left-to-right text is left in memory order, as the Second Life viewer and
+/// Firestorm draw it: decorative chat and gestures often drop one Arabic
+/// letter among Latin letters and signs, and reordering that run makes the
+/// line look reversed to the sender.
 pub fn has_rtl(text: &str) -> bool {
-    text.chars()
-        .any(|c| c >= '\u{0590}' && matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN))
+    let mut letters = 0usize;
+    for c in text.chars() {
+        if c < '\u{0590}' {
+            letters = 0;
+            continue;
+        }
+        match bidi_class(c) {
+            BidiClass::AN => return true,
+            BidiClass::R | BidiClass::AL => {
+                letters += 1;
+                if letters >= 2 {
+                    return true;
+                }
+            }
+            // marks and boundary neutrals stay on the letter they follow
+            BidiClass::NSM | BidiClass::BN => {}
+            _ => letters = 0,
+        }
+    }
+    false
 }
 
 /// Whether a paragraph of `text` reads from right to left: its first
@@ -940,6 +962,36 @@ mod tests {
         assert!(has_rtl("مرحبا"));
         assert!(has_rtl("שלום"));
         assert!(has_rtl("١٢٣"), "Arabic-Indic digits are reversed by the shaper");
+        // one Arabic letter among Latin letters and signs: memory order
+        assert!(!has_rtl("♫ †نeN! ♫"));
+        assert!(!has_rtl("ن"));
+        // two letters make a word that needs reading order
+        assert!(has_rtl("نن"));
+        assert!(has_rtl("Hi مرحبا"));
+    }
+
+    /// Decorative gestures that drop one Arabic letter into Latin text must
+    /// keep the characters in the order they were typed. The Unicode
+    /// Bidirectional Algorithm would otherwise reverse the signs around that
+    /// letter (`†نeN!` becomes `!eNن†`), which matches neither the Second
+    /// Life viewer nor Firestorm, and which other residents on those viewers
+    /// do not see.
+    #[test]
+    fn a_lone_right_to_left_letter_in_latin_text_stays_in_memory_order() {
+        let text = "♫ †نeN! ♫ †نeN! ♫ †نeN! ♫";
+        assert!(!has_rtl(text));
+        // without the gate, visual rows would reorder each ornament
+        assert_ne!(
+            shown(&job(text), Base::Auto),
+            vec![format!("[{text}]")],
+            "sanity: the algorithm alone would reorder this line"
+        );
+        let ctx = fonts_ctx();
+        let visual = ctx.fonts_mut(|f| layout(f, job(text), Base::Auto));
+        assert!(!visual.reordered());
+        assert_eq!(visual.galley.job.text.as_str(), text);
+        // a real Arabic word in an English line still goes through bidi
+        assert_eq!(shown(&job("Hi مرحبا"), Base::Auto), ["[Hi ][*مرحبا]"]);
     }
 
     #[test]
