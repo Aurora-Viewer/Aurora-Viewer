@@ -564,7 +564,7 @@ fn text(e: &Editor) -> &str {
 
 /// Drop the popup and snippet state tied to text a whole-source
 /// replacement (undo, revert, file open) supersedes.
-fn clear_transient(e: &mut Editor) {
+pub(super) fn clear_transient(e: &mut Editor) {
     e.tools.snippet = None;
     e.tools.popup = None;
     e.tools.popup_dismissed = None;

@@ -9,7 +9,7 @@ use storage::{List, Outcome, Revision};
 use super::{
     Editor, editing,
     settings::{ColorRole, MAX_HISTORY_REVISIONS, ScriptSettings},
-    syntax,
+    syntax, view,
 };
 use crate::theme::Palette;
 use crate::ui::fonts;
@@ -102,6 +102,10 @@ pub(super) struct History {
     restore_confirmation: Option<Uuid>,
     clear_confirmation: bool,
     preview: Preview,
+    /// A document just restored into: the `Editors` selects its tab,
+    /// which `History` cannot reach (`raise` alone only expands a
+    /// window whose document is already displayed).
+    pub(super) restored_target: Option<ScriptTarget>,
 }
 
 #[derive(Clone, Copy)]
@@ -603,7 +607,11 @@ impl History {
         let id = Id::unique((&window, "source_text"));
         let len = e.source.chars().count();
         editing::replace_text(ctx, id, &mut e.source, 0..len, &revision.source);
+        // The whole source is replaced: a snippet session (or popup)
+        // tied to the old text must not survive into the restored one.
+        view::clear_transient(e);
         e.tools.processed = false;
+        self.restored_target = Some(e.target);
         e.raise = true;
         e.status = tr!("script-history-restored").into();
         ctx.memory_mut(|memory| memory.request_focus(id));

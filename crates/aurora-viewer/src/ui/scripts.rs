@@ -2545,7 +2545,14 @@ impl Editors {
     }
 
     pub fn show_history(&mut self, ctx: &egui::Context, p: &Palette, settings: &settings::ScriptSettings, demo_capture: bool) -> bool {
-        self.history.show(ctx, p, &mut self.documents, settings, demo_capture)
+        let shown = self.history.show(ctx, p, &mut self.documents, settings, demo_capture);
+        // A revision was just restored into a document that may sit in a
+        // hidden tab: select it (and raise its window) before the focus
+        // request `restore` already queued for its source text.
+        if let Some(target) = self.history.restored_target.take() {
+            self.select_tab(target);
+        }
+        shown
     }
 
     pub fn saved_with_history(
