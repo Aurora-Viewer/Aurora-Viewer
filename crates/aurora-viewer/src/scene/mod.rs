@@ -45,6 +45,12 @@
 //   [Alchemy] newview/llfetchedgltfmaterial.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/lltoolfocus.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/lltoolfocus.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -4078,8 +4084,10 @@ impl Scene {
     /// drawn-face answer skip the impostor's picture, so an Alt click went
     /// through to whatever stood behind; the Second Life viewer and Firestorm
     /// test the click against the avatar's body shape, impostor or not
-    /// (LLToolCamera::pickCallback on an LLVOAvatar). Full avatars keep the
-    /// depth pick.
+    /// (LLToolCamera::pickCallback in newview/lltoolfocus.cpp on an
+    /// LLVOAvatar). Full avatars keep the depth pick. Hidden avatars and
+    /// those past the impostor draw distance are left out, as build_lists
+    /// does when it builds the picture list.
     pub fn impostor_on_ray(&self, world: &World, (origin, dir): (Vec3, Vec3), limit: f32) -> Option<(usize, Vec3)> {
         let mut best: Option<(f32, usize)> = None;
         for (idx, o) in world.objects.avatars() {
@@ -4089,6 +4097,11 @@ impl Scene {
             let Some(g) = self.gpu.get(idx).filter(|g| g.is_avatar && is_impostor_state(g.cull_state)) else {
                 continue;
             };
+            // same readiness as clicking a pictured resident, and the same
+            // distance bound as the impostor draw list (`d < draw_distance`)
+            if !self.ready_for_focus(idx) || g.center.distance(origin) >= self.draw_distance {
+                continue;
+            }
             let Some(t) = ray_capsule(origin, dir, g.center, 0.3, -1.1, 0.95) else {
                 continue;
             };
@@ -10206,6 +10219,41 @@ mod tests {
         assert!(!is_impostor_state(avatar_state::FULL));
         assert!(!is_impostor_state(avatar_state::LOADING));
         assert!(!is_impostor_state(avatar_state::TOO_COMPLEX));
+    }
+
+    /// Photo isolation and the impostor draw distance leave a pictured
+    /// resident out of the frame; Alt-click must not focus their leftover
+    /// capsule either.
+    #[test]
+    fn impostor_on_ray_skips_hidden_and_out_of_range_avatars() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for ev in crate::demo::events() {
+            world.apply(ev);
+        }
+        let other = world
+            .objects
+            .index_of_uuid(&Uuid::from_u128(0xA0E0_A6E1_0000_0000_0000_0000_0000_0002))
+            .expect("another resident");
+        let mut scene = Scene::new(Default::default(), lib);
+        scene.draw_distance = 96.0;
+        scene.gpu.resize_with(other + 1, ObjGpu::default);
+        scene.gpu[other] = ObjGpu {
+            is_avatar: true,
+            cull_state: 0,
+            center: Vec3::new(0.0, 10.0, 0.0),
+            faces: vec![test_face(Pass::Opaque, false)],
+            ..Default::default()
+        };
+        let ray = (Vec3::ZERO, Vec3::Y);
+        let hit = scene.impostor_on_ray(&world, ray, f32::INFINITY);
+        assert_eq!(hit.map(|(i, _)| i), Some(other));
+        scene.gpu[other].hidden = true;
+        assert!(scene.impostor_on_ray(&world, ray, f32::INFINITY).is_none());
+        scene.gpu[other].hidden = false;
+        scene.gpu[other].center = Vec3::new(0.0, 200.0, 0.0);
+        assert!(scene.impostor_on_ray(&world, ray, f32::INFINITY).is_none());
     }
 
     /// The generated levels of a mesh are given the error that is

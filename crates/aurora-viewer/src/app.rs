@@ -7520,7 +7520,7 @@ impl App {
             // an impostor's picture is not in the depth nor the drawn faces:
             // its body shape in front of what was hit takes the click
             let impostor = ray.and_then(|r| {
-                let limit = hit.map_or(f32::INFINITY, |p| (p - r.0).dot(r.1));
+                let limit = impostor_pick_limit(invisible.map(|(p, _)| p), hit, r.0, r.1);
                 self.scene.impostor_on_ray(&self.world, r, limit)
             });
             if let (Some((i, p)), Some(ray)) = (impostor, ray) {
@@ -31495,12 +31495,19 @@ fn nearer_along(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3) -> bool {
     (a - origin).dot(dir) + 0.001 < (b - origin).dot(dir)
 }
 
+/// How far along the Alt-click ray an impostor's body may sit: a transparent
+/// focus point (Build with Select invisible objects) beats the drawn depth
+/// hit, and infinity only when both are absent.
+fn impostor_pick_limit(invisible: Option<Vec3>, hit: Option<Vec3>, origin: Vec3, dir: Vec3) -> f32 {
+    invisible.or(hit).map_or(f32::INFINITY, |p| (p - origin).dot(dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, nearer_along, paced_by_vsync, presents_in_vsync, recheck_sound_blocks, render_cap,
-        restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
+        frame_generation_allowed, fullscreen_shortcut, impostor_pick_limit, nearer_along, paced_by_vsync, presents_in_vsync,
+        recheck_sound_blocks, render_cap, restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -31519,6 +31526,20 @@ mod tests {
         assert!(nearer_along(eye, dir, hair, wall));
         assert!(!nearer_along(eye, dir, wall, hair));
         assert!(!nearer_along(eye, dir, wall, wall + Vec3::new(0.0, 0.0005, 0.0)));
+    }
+
+    /// With Build open and Select invisible objects, a clear face nearer than
+    /// the drawn depth must also bound which impostor body may take the
+    /// Alt-click, so the camera does not focus past that face.
+    #[test]
+    fn the_impostor_limit_follows_the_transparent_focus_before_the_drawn_hit() {
+        use glam::Vec3;
+        let (origin, dir) = (Vec3::ZERO, Vec3::Y);
+        let clear = Vec3::new(0.0, 2.0, 0.0);
+        let drawn = Vec3::new(0.0, 20.0, 0.0);
+        assert_eq!(impostor_pick_limit(Some(clear), Some(drawn), origin, dir), 2.0);
+        assert_eq!(impostor_pick_limit(None, Some(drawn), origin, dir), 20.0);
+        assert!(impostor_pick_limit(None, None, origin, dir).is_infinite());
     }
 
     /// A sound suppressed while its object's ancestry was unresolved
