@@ -27,7 +27,7 @@
 
 use super::super::cx::{Custom, Cx, Nothing, field};
 use super::super::{SLIDER_W, binding_cell, device_combo, named_combo, parse_uuid_text, uuid_text};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use egui::Vec2;
 
 pub(crate) fn ear_choice(ui: &mut egui::Ui, value: &mut crate::settings::VoiceEar) -> bool {
@@ -50,9 +50,9 @@ pub(crate) fn noise_choice(ui: &mut egui::Ui, id: &str, value: &mut u8, width: f
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .selected_text(labels[usize::from((*value).min(4))])
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (i, label) in labels.iter().enumerate() {
-                changed |= ui.selectable_value(value, i as u8, *label).changed();
+                changed |= widgets::choice_value(ui, value, i as u8, *label).changed();
             }
         });
     changed
@@ -88,7 +88,7 @@ fn volumes(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("ui-options-devices"), |cx| {
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-audio-output"),
             tr!("ui-options-speakers-or-headset-used-by-the-viewer"),
             &field!(audio.output_device),
@@ -104,7 +104,7 @@ fn volumes(cx: &mut Cx) {
                 .0
             },
         );
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-voice-output"),
             tr!("ui-options-voice-output-used-for-voice-chat"),
             &field!(audio.voice_output_device),
@@ -121,7 +121,7 @@ fn volumes(cx: &mut Cx) {
                 .0
             },
         );
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-microphone"),
             tr!("ui-options-input-used-for-voice"),
             &field!(audio.input_device),
@@ -435,9 +435,9 @@ fn interface_sounds(cx: &mut Cx) {
                 egui::ComboBox::from_id_salt(ui.scope_id().with("mode"))
                     .width(SLIDER_W + 90.0)
                     .selected_text(mode.label())
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for m in ImSoundMode::ALL {
-                            ch |= ui.selectable_value(mode, m, m.label()).changed();
+                            ch |= widgets::choice_value(ui, mode, m, m.label()).changed();
                         }
                     });
                 if widgets::flat_button(ui, &p, tr!("ui-options-listen")).clicked()
@@ -477,6 +477,7 @@ fn interface_sounds(cx: &mut Cx) {
                     },
                 };
                 cx.link_as(format_args!("audio.ui.{}", e.name))
+                    .series()
                     .wide()
                     .keywords(e.name)
                     .row_with((e.label)(), &hint, &t, |ui, s, st, _| {
@@ -523,7 +524,7 @@ fn voice(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("common-voice"), |cx| {
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-enable-voice"),
             tr!("ui-options-connect-to-regional-voice-chat-webrtc"),
             &field!(audio.voice_enabled),

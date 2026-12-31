@@ -44,7 +44,9 @@ use glam::{Mat4, Vec3, Vec3A, Vec4};
 
 use crate::gpu_alloc::{Backoff, fallback_capacities, grow_upload_buffer, try_buffer};
 use crate::shadow_cull::{SHADOW_PLANES, casts_into, merged_from_finer};
-use crate::types::{DrawIndexedIndirect, SKELETON_ANCHOR, SkinBind};
+use crate::types::{
+    AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, AVATAR_WET_JOINTS, DrawIndexedIndirect, PALETTE_STRIDE, SKELETON_ANCHOR, SkinBind,
+};
 use crate::writes::GpuWrites;
 
 /// `CullFace::object` / `CullObject::avatar` of nothing.
@@ -67,6 +69,9 @@ pub mod pass {
 pub const FACE_FIRST: u32 = 8;
 /// System head, eyes, hair or eyelashes: hidden only in the main first-person view.
 pub const FACE_FIRST_PERSON_HIDDEN: u32 = 16;
+/// A face of the level an object is fading out of: the object's sphere is
+/// that of its new level already.
+pub const FACE_OLD_LEVEL: u32 = 32;
 
 /// `CullObject::flags`.
 pub mod object_flags {
@@ -94,6 +99,12 @@ pub mod object_flags {
     /// casting its shadow and in the reflections and probe captures, so
     /// that the subject keeps the scene's light (#2316).
     pub const UNSEEN: u32 = 512;
+    /// Its sphere holds every vertex it draws. Not said of what moves its vertices or stands for more
+    /// than it measured: an avatar's own body, flexible prims, plants, a mesh
+    /// that a skeleton's bind shape shears. A posed mesh's holds them only
+    /// while it is posed, not where `world_sphere` fell back on `sphere`.
+    /// The sun's cascades leave out no other caster (shadow_occlusion.rs).
+    pub const BOUNDED: u32 = 1024;
 }
 
 /// `CullObject::state` of an avatar entry, set every frame by the scene.
@@ -106,7 +117,7 @@ pub mod avatar_state {
     pub const LOADING: u32 = 4;
 }
 
-pub const BINS: usize = 31;
+pub const BINS: usize = 35;
 pub const BIN_WATER_EXCLUSION: usize = 29;
 /// Shadow casters of the probe being captured, drawn with the alpha test.
 pub const BIN_PROBE_SHADOW: usize = 30;
@@ -123,6 +134,11 @@ pub const BIN_SHADOW_ALPHA: usize = 10;
 /// Shadow casters of the projectors within the configured budget, drawn with the
 /// alpha test.
 pub const BIN_SPOT: usize = 13;
+/// The main bins again, of the faces that show water or snow on an avatar:
+/// they alone are drawn with the code for it. In a face's mask, its main bin
+/// with `MASK_WEATHER` beside it.
+pub const BIN_WEATHER: usize = 31;
+pub const MASK_WEATHER: u32 = 1 << 31;
 /// Projector shadow maps of a frame.
 pub const SPOT_SHADOWS: usize = crate::projector_shadows::MAX_PROJECTOR_SHADOWS;
 /// Argument regions: the bins, then the occlusion's phase 1 and phase 2
@@ -141,13 +157,21 @@ pub const COUNT_PRE2: usize = COUNT_PRE1 + MAIN_BINS;
 /// casters, then its rigged casters, then their triangles.
 const COUNT_SHADOW: usize = COUNT_PRE2 + MAIN_BINS;
 /// After the shadow statistics (`COUNT_SHADOW` .. `+ SHADOW_STATS`).
-const COUNT_CLAMPED: usize = 51;
+const COUNT_CLAMPED: usize = 55;
 /// Profile (`frame_flags::SHADOW_STATS`): triangles drawn into the probe
 /// capture.
-const COUNT_PROBE_TRIS: usize = 52;
+const COUNT_PROBE_TRIS: usize = 56;
 #[cfg(test)]
 const SHADOW_STATS: usize = 9;
-const COUNTS: usize = 53;
+/// Per cascade: the casters of its bins that the frame did not draw, the
+/// light being hidden from them, then their triangles (written by
+/// shadow_occlusion.wgsl, after this shader).
+pub(crate) const COUNT_SHADOW_LEFT: usize = 57;
+/// Triangles of the main draws the occlusion hides.
+const COUNT_HIDDEN_TRIS: usize = 63;
+/// Triangles of the main draws from `BIN_WEATHER`, those hidden taken off.
+const COUNT_WEATHER_TRIS: usize = 64;
+const COUNTS: usize = 65;
 
 /// Keep the whole indirect index range inside the bound u16 index buffer.
 /// Invalid face metadata skips the draw rather than exposing an out-of-range
@@ -217,6 +241,10 @@ pub mod frame_flags {
     /// moves (avatars, rigged meshes, physical objects) is left out of it,
     /// so that it leaves no dry patch following it.
     pub const SPOT_SHELTER: u32 = 16384;
+    /// The sun's cascades were drawn without the casters the light does not
+    /// reach (shadow_occlusion.rs): for the readback alone, set after the
+    /// frame's uniform was written, never read by the shader.
+    pub const SHADOWS_TESTED: u32 = 32768;
 }
 
 const CLASSIFY_GROUP: u32 = 128;
@@ -290,7 +318,8 @@ pub struct CullObject {
     /// its skeleton's (`SKELETON_ANCHOR` after the palette's first joint).
     pub anchor: u32,
     /// Posed objects: first joint box of its geometry, their count, and
-    /// the first skin binding of its mesh.
+    /// the first skin binding of its mesh. `binds` of an avatar: the first
+    /// entry of its palette, plus one (0: not known), for its own body.
     pub boxes: u32,
     pub box_count: u32,
     pub binds: u32,
@@ -448,6 +477,151 @@ pub fn world_spheres(objects: &[CullObject], palettes: &[[[f32; 4]; 4]], binds: 
     objects.iter().map(|o| o.world_sphere(palettes, binds, boxes)).collect()
 }
 
+/// What a vertex may stand below its object's bounds, then below the sphere
+/// of an avatar's own body (m; cull.wgsl).
+pub const WATER_MARGIN: f32 = 0.05;
+pub const BODY_MARGIN: f32 = 0.25;
+
+/// What `weathered` reads besides the object.
+#[derive(Clone, Copy)]
+pub struct WeatherTables<'a> {
+    pub palettes: &'a [[[f32; 4]; 4]],
+    pub binds: &'a [SkinBind],
+    pub boxes: &'a [JointBox],
+    /// The avatars' wet memory (scene/avatar_wet.rs).
+    pub memory: &'a [[u32; 4]],
+}
+
+fn snorm16(bits: u32) -> f32 {
+    (f32::from(bits as u16 as i16) / 32767.0).max(-1.0)
+}
+
+fn above_water(line: Vec4, c: Vec3, r: f32) -> bool {
+    let tilt = Vec3::new(line.y, line.z, 0.0);
+    c.z - line.x - tilt.dot(c) - r * (1.0 + tilt.length_squared()).sqrt() > line.w + WATER_MARGIN
+}
+
+fn cells_wet(d: [u32; 4], lo: f32, hi: f32) -> bool {
+    if !(lo.abs() < POSED_COORD_MAX && hi.abs() < POSED_COORD_MAX) {
+        return true;
+    }
+    let reach = (snorm16(d[3] >> 16) * 2.0).max(0.05);
+    let cell = |at: f32| ((at / (2.0 * reach) + 0.5).clamp(0.0, 1.0) * 8.0 - 0.5).floor();
+    let (first, last) = ((cell(lo) - 1.0).clamp(0.0, 7.0) as u32, (cell(hi) + 2.0).clamp(0.0, 7.0) as u32);
+    (first..=last).any(|i| (d[(i / 4) as usize] >> ((i % 4) * 8)) & 0xff != 0)
+}
+
+impl WeatherTables<'_> {
+    fn joint(&self, block: usize, joint: u32) -> [u32; 4] {
+        let i = block * AVATAR_WET_JOINTS + (joint as usize).min(AVATAR_WET_JOINTS - 1);
+        self.memory.get(i).copied().unwrap_or_default()
+    }
+
+    fn matrix(&self, i: usize) -> Option<Mat4> {
+        self.palettes.get(i).map(Mat4::from_cols_array_2d)
+    }
+
+    /// Reference of `weathered` in cull.wgsl (`CullFrame::edge` z at 1):
+    /// whether `o` may show water or snow. It errs by saying it does.
+    pub fn weathered(&self, o: &CullObject) -> bool {
+        let is = |bit| o.flags & bit != 0;
+        let (body, rigged) = (is(object_flags::AVATAR), is(object_flags::RIGGED));
+        if o.anchor == 0 && !body && !rigged {
+            return false;
+        }
+        let Some(entry) = (if body { o.binds } else { o.anchor }).checked_sub(1) else {
+            return true;
+        };
+        let first = (entry - entry % PALETTE_STRIDE) as usize;
+        let marked = |m: &Mat4| m.w_axis.w == AVATAR_SNOW_MARK;
+        let (Some(snow), Some(water)) = (
+            self.matrix(first + AVATAR_SNOW as usize),
+            self.matrix(first + AVATAR_WATER as usize),
+        ) else {
+            return true;
+        };
+        if marked(&snow) && snow.x_axis.w > 0.0 {
+            return true;
+        }
+        if !marked(&water) {
+            return false;
+        }
+        let line = water.y_axis;
+        let block = ((water.z_axis.x.max(0.0) + 0.5) as usize).checked_sub(1);
+        let c = Vec3::new(o.sphere[0], o.sphere[1], o.sphere[2]);
+        if body {
+            return line.w > 0.0 && !above_water(line, c, o.sphere[3] + BODY_MARGIN)
+                || block.is_some_and(|b| (0..AVATAR_WET_JOINTS as u32).any(|j| self.joint(b, j)[..2] != [0, 0]));
+        }
+        let shown = line.w > 0.0 || block.is_some();
+        if rigged {
+            if !is(object_flags::POSED) || o.box_count == 0 {
+                return shown;
+            }
+            return self.posed_wet(o, first, line, block).unwrap_or(true);
+        }
+        if !is(object_flags::BOUNDED) {
+            return shown;
+        }
+        let Some(point) = self.matrix(entry as usize) else {
+            return true;
+        };
+        if line.w > 0.0 && !above_water(line, point.transform_point3(c), o.sphere[3]) {
+            return true;
+        }
+        let Some(d) = block.map(|b| self.joint(b, entry % PALETTE_STRIDE)).filter(|d| d[..2] != [0, 0]) else {
+            return false;
+        };
+        let along = cells_along(d, point);
+        let at = point.transform_vector3(c).dot(along);
+        let r = point.transpose().transform_vector3(along).length() * o.sphere[3] + WATER_MARGIN;
+        cells_wet(d, at - r, at + r)
+    }
+
+    /// None: what it needs is not in the tables.
+    fn posed_wet(&self, o: &CullObject, first: usize, line: Vec4, block: Option<usize>) -> Option<bool> {
+        let anchor = self.matrix(o.anchor as usize - 1)?;
+        for b in self.boxes.get(o.boxes as usize..)?.get(..o.box_count as usize)? {
+            let bind = self.binds.get(o.binds as usize..)?.get(b.joint as usize)?;
+            let joint = self.matrix(first + bind.joint[0] as usize)?;
+            let memory = block.map_or([0; 4], |k| self.joint(k, bind.joint[0]));
+            let along = cells_along(memory, joint);
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for corner in 0..8u32 {
+                let pick = |k: usize| if corner & (1 << k) != 0 { b.max[k] } else { b.min[k] };
+                let at = Mat4::from_cols_array_2d(&bind.inverse_bind).transform_point3(Vec3::new(pick(0), pick(1), pick(2)));
+                if line.w > 0.0 && !above_water(line, (anchor * joint).transform_point3(at), 0.0) {
+                    return Some(true);
+                }
+                let d = joint.transform_vector3(at).dot(along);
+                if d.is_nan() || d.abs() >= POSED_COORD_MAX {
+                    return Some(true);
+                }
+                (lo, hi) = (lo.min(d), hi.max(d));
+            }
+            if memory[..2] != [0, 0] && cells_wet(memory, lo, hi) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+}
+
+fn cells_along(d: [u32; 4], linear: Mat4) -> Vec3 {
+    let along = linear.transform_vector3(Vec3::new(snorm16(d[2]), snorm16(d[2] >> 16), snorm16(d[3])));
+    along / along.length().max(1e-6)
+}
+
+/// The mask of a face (`face_bins`) whose object shows water or snow
+/// (`WeatherTables::weathered`), as `face_mask` of cull.wgsl marks it.
+pub fn with_weather(m: u32, weathered: bool) -> u32 {
+    if weathered && m & ((1 << MAIN_BINS) - 1) != 0 {
+        m | MASK_WEATHER
+    } else {
+        m
+    }
+}
+
 /// Per-frame culling parameters (must match `CullFrame` in cull.wgsl).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -482,7 +656,9 @@ pub struct CullFrame {
     /// the rain's shelter (`frame_flags::SPOT_SHELTER`).
     pub groups: [u32; 4],
     /// The fade at the draw distance: how far inside it an object starts to
-    /// go (m; 0: none fades), how much of one a frame adds or takes.
+    /// go (m; 0: none fades), how much of one a frame adds or takes. z: 1
+    /// when some avatar is marked with water or snow, 2 to take every object
+    /// as if it showed some (pipeline_fold.rs `Apart`).
     pub edge: [f32; 4],
     /// Side planes of the widened camera frustum. The receiver check
     /// works relative to the eye, so only their inward normals are used.
@@ -782,6 +958,13 @@ pub fn face_bins_from(
         && o.flags & object_flags::NO_PROBE == 0
         && (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length() - r < frame.probe_eye[3]
         && sphere_in(&frame.probe, c, r);
+    // the capture's shadow map too (cull.wgsl)
+    let probe_caster = !hidden
+        && fl & frame_flags::REFLECTIONS != 0
+        && fl & frame_flags::PROBE_SHADOW != 0
+        && o.flags & object_flags::NO_PROBE == 0
+        && r >= crate::probes::CASTER_MIN
+        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r);
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
@@ -789,12 +972,12 @@ pub fn face_bins_from(
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
-    if !viewed && !shadow_reach && !reflect_reach && !captured && !shelters {
+    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters {
         return (0, false);
     }
     // small object culling is the camera's too
     let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
-    if !large && !captured {
+    if !large && !captured && !probe_caster {
         return (0, false);
     }
     let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
@@ -838,12 +1021,7 @@ pub fn face_bins_from(
             }
         }
     }
-    if reflects
-        && fl & frame_flags::PROBE_SHADOW != 0
-        && o.flags & object_flags::NO_PROBE == 0
-        && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0)
-        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r)
-    {
+    if probe_caster && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0) {
         m |= 1 << BIN_PROBE_SHADOW;
     }
     let solid = (pass::OPAQUE..=pass::MASK_2S).contains(&p);
@@ -868,11 +1046,23 @@ pub fn face_bins_from(
     (m, visible)
 }
 
+/// `in_bin` of cull.wgsl: bin `b` holds a face of mask `m`.
+pub fn in_bin(m: u32, b: usize) -> bool {
+    let weather = m & MASK_WEATHER != 0;
+    if b >= BIN_WEATHER {
+        return weather && (m >> (b - BIN_WEATHER)) & 1 != 0;
+    }
+    (m >> b) & 1 != 0 && !(weather && b < MAIN_BINS)
+}
+
+/// Lanes of `pack_bins`.
+const PACK_LANES: usize = BINS.div_ceil(4);
+
 /// `pack_bins` of cull.wgsl: one 8-bit counter per bin, four per lane.
-pub fn pack_bins(m: u32) -> [u32; 8] {
-    let mut v = [0u32; 8];
+pub fn pack_bins(m: u32) -> [u32; PACK_LANES] {
+    let mut v = [0u32; PACK_LANES];
     for b in 0..BINS {
-        if (m >> b) & 1 != 0 {
+        if in_bin(m, b) {
             v[b >> 2] += 1 << ((b & 3) * 8);
         }
     }
@@ -883,13 +1073,13 @@ pub fn pack_bins(m: u32) -> [u32; 8] {
 /// scatter pass, as cull.wgsl computes it (inclusive prefix sum of the
 /// packed counters minus the face's own): reference for the tests.
 pub fn workgroup_ranks(masks: &[u32]) -> Vec<[u32; BINS]> {
-    let mut acc = [0u32; 8];
+    let mut acc = [0u32; PACK_LANES];
     masks
         .iter()
         .map(|&m| {
             let own = pack_bins(m);
-            for k in 0..8 {
-                acc[k] += own[k];
+            for (a, o) in acc.iter_mut().zip(own) {
+                *a += o;
             }
             let mut r = [0u32; BINS];
             for (b, rb) in r.iter_mut().enumerate() {
@@ -1134,6 +1324,11 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         self.mirror.get(i)
     }
 
+    /// Every entry, in order.
+    pub fn entries(&self) -> &[T] {
+        &self.mirror
+    }
+
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }
@@ -1242,11 +1437,18 @@ impl<T: Pod + PartialEq> GpuTable<T> {
 /// Bin sizes and statistics of a frame, read back a frame or two later.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CullCounts {
-    pub bins: [u32; BINS],
+    pub bins: [u32; BIN_WEATHER],
+    /// The bins from `BIN_WEATHER`.
+    pub weather: [u32; MAIN_BINS],
     pub visible_objects: u32,
     pub triangles: u32,
     /// Main-bin draws hidden by the occlusion.
     pub hidden: u32,
+    /// Their triangles, all in `triangles`.
+    pub hidden_triangles: u32,
+    /// Triangles with water or snow on them, in view and not hidden, all in
+    /// `triangles`.
+    pub weather_triangles: u32,
     /// Faces drawn this frame whose index range was past the index buffer
     /// (drawn with no index, each counted once).
     pub clamped_faces: u32,
@@ -1256,6 +1458,10 @@ pub struct CullCounts {
     pub shadow_triangles: [u32; 3],
     pub shadow_rigged: [u32; 3],
     pub shadow_rigged_triangles: [u32; 3],
+    /// Per cascade: casters of its bins left out of the map, which the light
+    /// does not reach (shadow_occlusion.rs), and their triangles.
+    pub shadow_left: [u32; 3],
+    pub shadow_left_triangles: [u32; 3],
     /// With `frame_flags::SHADOW_STATS`: triangles drawn into the probe
     /// capture.
     pub probe_triangles: u32,
@@ -1267,13 +1473,25 @@ pub struct CullCounts {
 }
 
 impl CullCounts {
+    /// Triangles of the solid faces in view and not hidden, but for those
+    /// with water or snow on them, which the shade-once pass does not light.
+    pub fn solid_triangles(&self) -> u64 {
+        let shown = self.triangles.saturating_sub(self.hidden_triangles);
+        u64::from(shown.saturating_sub(self.weather_triangles))
+    }
+
+    /// The draws of the main view with water or snow on them.
+    pub fn weather_draws(&self) -> u32 {
+        self.weather.iter().sum()
+    }
+
     pub fn main_draws(&self) -> u32 {
-        self.bins[..MAIN_BINS].iter().sum()
+        self.bins[..MAIN_BINS].iter().sum::<u32>() + self.weather_draws()
     }
 
     /// Casters drawn in cascade `k`, depth only and alpha tested.
     pub fn cascade_draws(&self, k: usize) -> u32 {
-        self.bins[BIN_SHADOW + k] + self.bins[BIN_SHADOW_ALPHA + k]
+        (self.bins[BIN_SHADOW + k] + self.bins[BIN_SHADOW_ALPHA + k]).saturating_sub(self.shadow_left[k])
     }
 
     pub fn shadow_draws(&self) -> u32 {
@@ -1342,6 +1560,8 @@ pub struct CullInputs<'a> {
     pub palettes: &'a wgpu::Buffer,
     pub skin_binds: &'a wgpu::Buffer,
     pub boxes: &'a wgpu::Buffer,
+    /// The avatars' wet memory (`AVATAR_WET_BLOCKS` blocks).
+    pub wet_memory: wgpu::BindingResource<'a>,
 }
 
 pub struct GpuCull {
@@ -1422,6 +1642,7 @@ impl GpuCull {
                 storage(11, true),
                 storage(12, true),
                 storage(13, false),
+                storage(14, true),
             ],
         });
         let lists_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1695,6 +1916,10 @@ impl GpuCull {
                 entry(11, scene.skin_binds),
                 entry(12, scene.boxes),
                 entry(13, &self.spheres),
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: scene.wet_memory.clone(),
+                },
             ],
         });
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1765,7 +1990,7 @@ impl GpuCull {
         });
         pass.set_pipeline(&self.occlude);
         pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(self.cap.div_ceil(64).min(self.max_groups), MAIN_BINS as u32, 1);
+        pass.dispatch_workgroups(self.cap.div_ceil(64).min(self.max_groups), 2 * MAIN_BINS as u32, 1);
     }
 
     /// Copy this frame's counts for the statistics (mapped after the submit).
@@ -1800,15 +2025,20 @@ impl GpuCull {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let n = crate::readback::u32_array::<COUNTS>(&view[..COUNTS * 4]);
                     let mut c = CullCounts::default();
-                    c.bins.copy_from_slice(&n[..BINS]);
+                    c.bins.copy_from_slice(&n[..BIN_WEATHER]);
+                    c.weather.copy_from_slice(&n[BIN_WEATHER..BINS]);
                     c.visible_objects = n[COUNT_VISIBLE];
                     c.triangles = n[COUNT_TRIANGLES];
                     c.hidden = n[COUNT_HIDDEN];
+                    c.hidden_triangles = n[COUNT_HIDDEN_TRIS];
+                    c.weather_triangles = n[COUNT_WEATHER_TRIS];
                     c.clamped_faces = n[COUNT_CLAMPED];
                     let stat = |i: usize| std::array::from_fn(|k| n[COUNT_SHADOW + i * 3 + k]);
                     c.shadow_triangles = stat(0);
                     c.shadow_rigged = stat(1);
                     c.shadow_rigged_triangles = stat(2);
+                    c.shadow_left = std::array::from_fn(|k| n[COUNT_SHADOW_LEFT + k]);
+                    c.shadow_left_triangles = std::array::from_fn(|k| n[COUNT_SHADOW_LEFT + 3 + k]);
                     c.probe_triangles = n[COUNT_PROBE_TRIS];
                     c.flags = self.slot_flags.get(slot).map_or(0, std::cell::Cell::get);
                     c.seq = self.last.seq + 1;
@@ -1840,6 +2070,28 @@ impl GpuCull {
         self.cap
     }
 
+    /// The bins and the spheres of the frame, for the lists of the sun's
+    /// casters (shadow_occlusion.rs). `faces`, `table`: the scene's faces and
+    /// objects.
+    pub(crate) fn casters<'a>(&'a self, faces: &'a wgpu::Buffer, table: &'a wgpu::Buffer) -> crate::shadow_occlusion::Casters<'a> {
+        crate::shadow_occlusion::Casters {
+            faces,
+            table,
+            bins: &self.args,
+            counts: &self.counts,
+            cap: self.cap,
+            slots: self.faces,
+            spheres: &self.spheres,
+            objects: self.objects,
+        }
+    }
+
+    /// This frame's cascades leave out the casters the light does not reach:
+    /// its counts say how many.
+    pub(crate) fn shadows_tested(&mut self) {
+        self.frame_flags |= frame_flags::SHADOWS_TESTED;
+    }
+
     /// Byte offset of argument region `r` (a bin or a prepass copy).
     pub fn region_offset(&self, r: usize) -> u64 {
         r as u64 * self.cap as u64 * std::mem::size_of::<DrawIndexedIndirect>() as u64
@@ -1864,6 +2116,21 @@ mod tests {
             .collect();
         assert_eq!(seen, [false, true, false, false, false, false, true, false, false, false]);
         assert_eq!(logged, 2);
+    }
+
+    #[test]
+    fn hidden_triangles_and_wet_ones_leave_those_lit_once() {
+        let counts = |triangles, hidden_triangles, weather_triangles| CullCounts {
+            triangles,
+            hidden_triangles,
+            weather_triangles,
+            ..Default::default()
+        };
+        assert_eq!(counts(500, 200, 0).solid_triangles(), 300);
+        assert_eq!(counts(500, 500, 0).solid_triangles(), 0);
+        assert_eq!(counts(0, 7, 0).solid_triangles(), 0);
+        assert_eq!(counts(500, 200, 100).solid_triangles(), 200);
+        assert_eq!(counts(500, 200, 400).solid_triangles(), 0);
     }
 
     #[test]
@@ -1906,10 +2173,10 @@ mod tests {
             max_storage_buffer_binding_size: 2 << 20,
             ..Default::default()
         };
-        assert_eq!(face_capacity(&limits), 2688);
+        assert_eq!(face_capacity(&limits), 2432);
         assert_eq!(sphere_capacity(&limits), 32768);
         limits.max_storage_buffer_binding_size = 1 << 20;
-        assert_eq!(face_capacity(&limits), 1280);
+        assert_eq!(face_capacity(&limits), 1152);
         assert_eq!(sphere_capacity(&limits), 16384);
         limits.max_compute_workgroups_per_dimension = 16;
         assert_eq!(face_capacity(&limits), 1024);
@@ -1990,6 +2257,13 @@ mod tests {
         const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
+        const {
+            assert!(
+                COUNT_PROBE_TRIS < COUNT_SHADOW_LEFT
+                    && COUNT_SHADOW_LEFT + 6 == COUNT_HIDDEN_TRIS
+                    && COUNT_HIDDEN_TRIS < COUNT_WEATHER_TRIS
+            )
+        };
     }
 
     #[test]
@@ -2082,7 +2356,14 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 54] = [
+        let pairs: [(&str, u32); 62] = [
+            ("COUNT_WEATHER_TRIS", COUNT_WEATHER_TRIS as u32),
+            ("BIN_WEATHER", BIN_WEATHER as u32),
+            ("OBJ_BOUNDED", object_flags::BOUNDED),
+            ("PALETTE_STRIDE", PALETTE_STRIDE),
+            ("AVATAR_SNOW", AVATAR_SNOW),
+            ("AVATAR_WATER", AVATAR_WATER),
+            ("AVATAR_WET_JOINTS", AVATAR_WET_JOINTS as u32),
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -2137,6 +2418,7 @@ mod tests {
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
             ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
+            ("COUNT_HIDDEN_TRIS", COUNT_HIDDEN_TRIS as u32),
         ];
         for (name, v) in pairs {
             assert_eq!(value(name), v, "{name}");
@@ -2151,6 +2433,15 @@ mod tests {
         ] {
             assert_eq!(value(name), v, "{name}");
         }
+        assert!(src.contains(&format!("const MASK_WEATHER: u32 = {MASK_WEATHER:#x}u;")));
+        for (name, v) in [
+            ("AVATAR_SNOW_MARK", AVATAR_SNOW_MARK),
+            ("WATER_MARGIN", WATER_MARGIN),
+            ("BODY_MARGIN", BODY_MARGIN),
+        ] {
+            assert!(src.contains(&format!("const {name}: f32 = {v:?};")), "{name}");
+        }
+        assert!(src.contains(&format!("const PROBE_CASTER_MIN: f32 = {:?};", crate::probes::CASTER_MIN)));
         const { assert!(REGION_PRE2 + MAIN_BINS == REGIONS && REGION_PRE1 == BINS) };
     }
 
@@ -2285,25 +2576,92 @@ mod tests {
         };
         for round in 0..20 {
             let masks: Vec<u32> = (0..CLASSIFY_GROUP)
-                .map(|_| {
-                    if round == 0 {
-                        (1 << BINS) - 1
-                    } else {
-                        (rand() as u32) & ((1 << BINS) - 1)
-                    }
-                })
+                .map(|_| if round == 0 { u32::MAX } else { rand() as u32 })
                 .collect();
             let ranks = workgroup_ranks(&masks);
             let mut seen = [0u32; BINS];
             for (m, r) in masks.iter().zip(&ranks) {
                 for b in 0..BINS {
-                    if (m >> b) & 1 != 0 {
+                    if in_bin(*m, b) {
                         assert_eq!(r[b], seen[b]);
                         seen[b] += 1;
                     }
                 }
             }
         }
+    }
+
+    /// What each kind of object on an avatar shows of the water its wearer
+    /// stands in and of the wet it keeps.
+    #[test]
+    fn only_what_is_in_the_water_wet_or_snowed_on_is_drawn_apart() {
+        let stride = PALETTE_STRIDE as usize;
+        let joint = 7u32;
+        let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); 2 * stride];
+        // worn at a joint of the second skeleton, 3 m up
+        palettes[stride + joint as usize] = Mat4::from_translation(Vec3::new(5.0, 0.0, 3.0)).to_cols_array_2d();
+        let binds = [SkinBind {
+            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+            joint: [joint, 0, 0, 0],
+        }];
+        let boxes = [JointBox {
+            min: [-0.1; 3],
+            joint: 0,
+            max: [0.1; 3],
+            _pad: 0,
+        }];
+        let entry = |j: u32| 1 + stride as u32 + j;
+        let object = |flags, sphere, anchor, binds, box_count| CullObject {
+            sphere,
+            flags: object_flags::ACTIVE | flags,
+            anchor,
+            binds,
+            box_count,
+            ..CullObject::NONE
+        };
+        let prim = object(object_flags::BOUNDED, [0.0, 0.0, 0.0, 0.1], entry(joint), 0, 0);
+        let unbounded = object(0, prim.sphere, prim.anchor, 0, 0);
+        let mesh = object(object_flags::RIGGED | object_flags::POSED, [0.0; 4], entry(SKELETON_ANCHOR), 0, 1);
+        let body = object(object_flags::AVATAR, [5.0, 0.0, 3.0, 1.0], 0, entry(0), 0);
+        let ground = object(object_flags::BOUNDED, [5.0, 0.0, 3.0, 9.0], 0, 0, 0);
+        let all = [prim, unbounded, mesh, body, ground];
+        let corner = [0.0, 0.0, 0.0, AVATAR_SNOW_MARK];
+        let shown = |snow: f32, line: Option<[f32; 4]>, d: [u32; 4]| -> Vec<bool> {
+            let mut palettes = palettes.clone();
+            palettes[stride + AVATAR_SNOW as usize] = [[0.0, 0.0, 0.0, snow], [0.0; 4], [0.0; 4], corner];
+            if let Some(line) = line {
+                let block = if d == [0; 4] { 0.0 } else { 1.0 };
+                palettes[stride + AVATAR_WATER as usize] = [[0.0; 4], line, [block, 0.0, 0.0, 0.0], corner];
+            }
+            let mut memory = vec![[0; 4]; AVATAR_WET_JOINTS];
+            memory[joint as usize] = d;
+            let tables = WeatherTables {
+                palettes: &palettes,
+                binds: &binds,
+                boxes: &boxes,
+                memory: &memory,
+            };
+            all.iter().map(|o| tables.weathered(o)).collect()
+        };
+        assert_eq!(shown(0.0, None, [0; 4]), [false; 5]);
+        assert_eq!(shown(1.0, None, [0; 4]), [true, true, true, true, false], "snowed on");
+        // the water 2 m up: under them all but what says no bounds, then at
+        // them, then a slope that reaches them
+        let at = |z| Some([z, 0.0, 0.0, 0.1]);
+        assert_eq!(shown(0.0, at(1.0), [0; 4]), [false, true, false, false, false]);
+        assert_eq!(shown(0.0, at(2.0), [0; 4]), [false, true, false, true, false]);
+        assert_eq!(shown(0.0, at(2.8), [0; 4]), [true, true, true, true, false]);
+        assert_eq!(shown(0.0, Some([0.0, 0.6, 0.0, 0.1]), [0; 4]), [true, true, true, true, false]);
+        // out of the water: the wet kept in cells along the joint's z, half a
+        // metre each way; the first is 0.4 m under it, the fifth at it
+        let wet = |cell: u32| {
+            let mut d = [0, 0, 0, 0x7fff | (8192 << 16)];
+            d[(cell / 4) as usize] = 0xff << ((cell % 4) * 8);
+            d
+        };
+        let dry_line = Some([0.0; 4]);
+        assert_eq!(shown(0.0, dry_line, wet(4)), [true, true, true, true, false]);
+        assert_eq!(shown(0.0, dry_line, wet(0)), [false, true, false, true, false]);
     }
 
     fn frame_for_tests() -> CullFrame {
@@ -2667,6 +3025,44 @@ mod tests {
         // and no capture this frame: not drawn at all
         frame.sizes[3] &= !frame_flags::PROBE;
         assert_eq!(bins(&frame, 0.01), (0, false));
+    }
+
+    /// A wall drawn in a probe's capture casts its shadow there, however far
+    /// or small the camera sees it.
+    #[test]
+    fn what_a_probe_captures_casts_in_its_shadow_map() {
+        let mut frame = frame_for_tests();
+        frame.sizes[3] |= frame_flags::PROBE | frame_flags::PROBE_SHADOW;
+        frame.probe_eye = [45.0, 0.0, 0.0, 64.0];
+        frame.probe_shadow = crate::probes::shadow_matrix(Vec3::new(45.0, 0.0, 0.0), Vec3::Z).to_cols_array_2d();
+        let bin = 1 << BIN_PROBE_SHADOW;
+        let faces = [CullFace {
+            index_count: 30,
+            object: 0,
+            bits: pass::OPAQUE | FACE_FIRST,
+            ..CullFace::NONE
+        }];
+        let casts = |frame: &CullFrame, x: f32, radius: f32, flags: u32| {
+            let objects = [CullObject {
+                sphere: [x, 0.0, 0.0, radius],
+                flags: object_flags::ACTIVE | flags,
+                ..CullObject::NONE
+            }];
+            let spheres = world_spheres(&objects, &[], &[], &[]);
+            face_bins(frame, &faces, &objects, &spheres, 0).0 & bin != 0
+        };
+        // past the camera's reflection distance (32 m)
+        assert!(casts(&frame, 50.0, 1.0, 0));
+        // too small for the camera, not for the map
+        assert!(casts(&frame, 50.0, 0.1, 0));
+        assert!(!casts(&frame, 50.0, crate::probes::CASTER_MIN * 0.9, 0), "under half a texel");
+        // by the camera, out of the map
+        assert!(!casts(&frame, -25.0, 1.0, 0));
+        // an avatar is in no capture
+        assert!(!casts(&frame, 50.0, 1.0, object_flags::NO_PROBE));
+        // the map is not drawn this frame
+        frame.sizes[3] &= !frame_flags::PROBE_SHADOW;
+        assert!(!casts(&frame, 50.0, 1.0, 0));
     }
 
     #[test]
@@ -3140,16 +3536,45 @@ mod tests {
         let mut cull = GpuCull::new(&device);
         let mut tables = CullTables::new(&device);
         let n_obj = 3000u32;
-        // two skeletons: joints, then anchors. Whole-metre translations,
+        // six skeletons: joints, then anchors. Whole-metre translations,
         // which the GPU and the reference apply to the same bit
-        let per = SKELETON_ANCHOR as usize + 48;
-        let palettes: Vec<[[f32; 4]; 4]> = (0..2 * per)
+        const SKELETONS: u32 = 6;
+        let per = PALETTE_STRIDE as usize;
+        let mut palettes: Vec<[[f32; 4]; 4]> = (0..SKELETONS as usize * per)
             .map(|k| {
                 let range = if k % per < SKELETON_ANCHOR as usize { 3 } else { 60 };
                 let mut at = |n: u32| rand(n) as f32 - (n / 2) as f32;
                 Mat4::from_translation(Vec3::new(at(range), at(range), at(range.min(10)))).to_cols_array_2d()
             })
             .collect();
+        // the first dry, the second snowed on, then: at the water, the same
+        // with a wet memory, out of it and still wet, high over it and dried
+        let mut mark = |skeleton: usize, entry: u32, m: [[f32; 4]; 4]| palettes[skeleton * per + entry as usize] = m;
+        let corner = [0.0, 0.0, 0.0, AVATAR_SNOW_MARK];
+        mark(1, AVATAR_SNOW, [[0.0, 0.0, 0.0, 1.0], [0.0; 4], [0.0; 4], corner]);
+        for (skeleton, line, block) in [
+            (2, [0.0, 0.0, 0.0, 0.5], 0.0),
+            (3, [1.0, 0.25, 0.0, 0.5], 1.0),
+            (4, [0.0; 4], 1.0),
+            (5, [-500.0, 0.0, 0.0, 0.5], 2.0),
+        ] {
+            mark(skeleton, AVATAR_WATER, [[0.0; 4], line, [block, 0.0, 0.0, 0.0], corner]);
+        }
+        // (cells along an axis, which both sides turn to the same bit)
+        let mut memory = vec![[0u32; 4]; 2 * AVATAR_WET_JOINTS];
+        for d in &mut memory[..AVATAR_WET_JOINTS] {
+            if rand(3) != 0 {
+                let axis = [[0x7fff, 0], [0x7fff_0000, 0], [0, 0x7fff]][rand(3) as usize];
+                *d = [0x80 << (rand(4) * 8), 0, axis[0], axis[1] | (4000 + rand(20_000)) << 16];
+            }
+        }
+        let memory_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: std::mem::size_of_val(&memory[..]) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&memory_buffer, 0, bytemuck::cast_slice(&memory));
         let binds: Vec<SkinBind> = (0..200)
             .map(|_| SkinBind {
                 inverse_bind: Mat4::from_translation(Vec3::new(rand(3) as f32 - 1.0, rand(3) as f32 - 1.0, rand(3) as f32 - 1.0))
@@ -3199,7 +3624,8 @@ mod tests {
                     | if avatar { object_flags::AVATAR } else { 0 }
                     | if rand(8) == 0 { object_flags::RIGGED } else { 0 }
                     | if rand(30) == 0 { object_flags::HUD } else { 0 }
-                    | if rand(5) == 0 { object_flags::NO_PROBE } else { 0 },
+                    | if rand(5) == 0 { object_flags::NO_PROBE } else { 0 }
+                    | if rand(3) != 0 { object_flags::BOUNDED } else { 0 },
                 avatar: if avatar {
                     i
                 } else if rand(6) == 0 {
@@ -3208,7 +3634,12 @@ mod tests {
                     NO_OBJECT
                 },
                 state: rand(8),
-                anchor: if !avatar && rand(4) == 0 { 1 + rand(2 * per as u32) } else { 0 },
+                anchor: if !avatar && rand(4) == 0 {
+                    1 + rand(SKELETONS) * per as u32 + rand(AVATAR_SNOW)
+                } else {
+                    0
+                },
+                binds: if avatar { 1 + rand(SKELETONS) * per as u32 } else { 0 },
                 ..CullObject::NONE
             };
             // a rigged mesh posed by one of the skeletons: a few joint
@@ -3218,7 +3649,7 @@ mod tests {
                 CullObject {
                     sphere: [0.0, 0.0, 1.0, 3.0],
                     flags: o.flags | object_flags::RIGGED | object_flags::POSED,
-                    anchor: 1 + rand(2) * per as u32 + SKELETON_ANCHOR,
+                    anchor: 1 + rand(SKELETONS) * per as u32 + SKELETON_ANCHOR,
                     boxes: rand(290),
                     box_count: rand(7),
                     binds: rand(bind_range),
@@ -3301,7 +3732,7 @@ mod tests {
         queue.write_buffer(&visibility, 0, bytemuck::cast_slice(&was));
         let mut frame = frame_for_tests();
         // (some of the objects are at the edge of the draw distance)
-        frame.edge = [frame.eye[3] * 0.2, 9000.0, 0.0, 0.0];
+        frame.edge = [frame.eye[3] * 0.2, 9000.0, 1.0, 0.0];
         frame.groups[1] = 1;
         frame.sizes[3] = frame_flags::FIRST_PERSON
             | frame_flags::SHOW_SELF
@@ -3310,6 +3741,7 @@ mod tests {
             | frame_flags::WATER
             | frame_flags::WATER_AIR
             | frame_flags::PROBE
+            | frame_flags::PROBE_SHADOW
             | frame_flags::OCCLUSION
             | frame_flags::SHADOW_STATS
             | frame_flags::BLEND_CASTS;
@@ -3365,6 +3797,7 @@ mod tests {
                 palettes: &palette_buffer,
                 skin_binds: &bind_buffer,
                 boxes: tables.boxes.buffer(),
+                wet_memory: memory_buffer.as_entire_binding(),
             },
             &visibility,
             None,
@@ -3396,20 +3829,49 @@ mod tests {
         // a face past the index buffer is counted once and its triangles left out
         let fits = |i: usize| !bound_index_range(faces[i].first_index, faces[i].index_count, 200_000).2;
         let mut expect: Vec<Vec<u32>> = vec![Vec::new(); BINS];
-        let (mut visible, mut tris, mut clamped_faces) = (0, 0, 0);
+        let mut wanted = Vec::with_capacity(n_faces);
+        let (mut visible, mut tris, mut weather_tris, mut clamped_faces) = (0, 0, 0, 0);
         let mut all_receivers = f;
         all_receivers.shadow_reach = [0.0; 4];
         let mut rejected = false;
+        let weather = WeatherTables {
+            palettes: &palettes,
+            binds: &binds,
+            boxes: &boxes,
+            memory: &memory,
+        };
+        let weathered: Vec<bool> = objects.iter().map(|o| weather.weathered(o)).collect();
+        for (what, flag) in [
+            ("bodies", object_flags::AVATAR),
+            ("posed", object_flags::POSED),
+            ("worn", object_flags::BOUNDED),
+        ] {
+            let of = |w: bool| {
+                let kind = |o: &CullObject| o.flags & flag != 0 && (o.anchor != 0 || o.flags & object_flags::AVATAR != 0);
+                objects.iter().zip(&weathered).filter(|(o, x)| kind(o) && **x == w).count()
+            };
+            assert!(
+                of(true) > 10 && of(false) > 10,
+                "{what}: {} with weather, {} without",
+                of(true),
+                of(false)
+            );
+        }
         for i in 0..n_faces {
             let (m, v) = face_bins_from(&f, &faces, &objects, &spheres, i, kept[i][1]);
             rejected = rejected || face_bins_from(&all_receivers, &faces, &objects, &spheres, i, kept[i][1]).0 != m;
+            let m = with_weather(m, faces[i].object != NO_OBJECT && weathered[faces[i].object as usize]);
+            wanted.push(m);
             visible += v as u32;
             clamped_faces += (m != 0 && !fits(i)) as u32;
             for (b, e) in expect.iter_mut().enumerate() {
-                if (m >> b) & 1 != 0 {
+                if in_bin(m, b) {
                     e.push(i as u32);
-                    if b < MAIN_BINS && fits(i) {
+                    if !(MAIN_BINS..BIN_WEATHER).contains(&b) && fits(i) {
                         tris += faces[i].index_count / 3;
+                        if b >= BIN_WEATHER {
+                            weather_tris += faces[i].index_count / 3;
+                        }
                     }
                 }
             }
@@ -3421,7 +3883,7 @@ mod tests {
             .map(|i| face_edge(&f, &faces, &objects, &spheres, i, kept[i][1]))
             .collect();
         for (i, edge) in edges.iter().enumerate() {
-            assert_eq!(masks[i][1], *edge, "edge of face {i}");
+            assert_eq!(masks[i], [wanted[i], *edge], "bins and edge of face {i}");
         }
         assert!(
             edges.iter().filter(|e| (1..EDGE_GONE).contains(&(**e & EDGE_GONE))).count() > 10,
@@ -3429,6 +3891,10 @@ mod tests {
         );
         assert!(edges.iter().any(|e| e & EDGE_BLEND != 0 && e & EDGE_GONE > 0), "a blended one too");
         assert!(expect.iter().take(MAIN_BINS + 3).all(|e| !e.is_empty()), "every bin used");
+        assert!(
+            expect[BIN_WEATHER..].iter().all(|e| !e.is_empty()),
+            "every bin of water and snow used"
+        );
         assert!(
             expect[BIN_SPOT..BIN_SPOT + SPOT_SHADOWS].iter().all(|e| !e.is_empty()),
             "every projector shadow bin used"
@@ -3467,6 +3933,7 @@ mod tests {
         }
         assert_eq!(counts[COUNT_VISIBLE], visible);
         assert_eq!(counts[COUNT_TRIANGLES], tris);
+        assert_eq!(counts[COUNT_WEATHER_TRIS], weather_tris);
         let probe_tris: u32 = expect[BIN_PROBE]
             .iter()
             .filter(|&&i| fits(i as usize))
@@ -3485,8 +3952,10 @@ mod tests {
                 assert_eq!(a, [index_count, 1, first_index, fc.base_vertex as u32, rec], "bin {b} slot {j}");
             }
             if b < MAIN_BINS {
-                // phase 1 prepass list: the bin's draws visible last frame, any order
-                let mut want: Vec<u32> = e.iter().copied().filter(|&r| was[r as usize] != 0).collect();
+                // phase 1 prepass list: the bin's draws visible last frame,
+                // those with water or snow on them too, any order
+                let both = e.iter().chain(&expect[BIN_WEATHER + b]);
+                let mut want: Vec<u32> = both.copied().filter(|&r| was[r as usize] != 0).collect();
                 let n = counts[COUNT_PRE1 + b] as usize;
                 let mut got: Vec<u32> = (0..n).map(|j| args[((REGION_PRE1 + b) * cap + j) * 5 + 4]).collect();
                 want.sort_unstable();

@@ -130,6 +130,22 @@ fn opacity(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.slider(tr!("ui-options-opacity-pie"), "", &field!(pie_opacity), 0.0..=1.0, "");
         });
+        // Command Search is a menu too: the menus' opacity unless it has its own
+        cx.keywords(tr!("command-search-former-name")).toggle(
+            tr!("ui-options-opacity-command-search-override"),
+            tr!("ui-options-opacity-command-search-override-hint"),
+            &field!(command_search_opacity_override),
+        );
+        let off = !cx.s.command_search_opacity_override;
+        cx.subs(off, |cx| {
+            cx.keywords(tr!("command-search-former-name")).slider(
+                tr!("command-search-title"),
+                "",
+                &field!(command_search_opacity),
+                0.0..=1.0,
+                "",
+            );
+        });
         // ChatBubbleOpacity: one setting for the bubbles and the tags
         cx.slider(
             tr!("ui-options-chat-bubble-opacity"),
@@ -143,7 +159,8 @@ fn opacity(cx: &mut Cx) {
 }
 
 /// The accent, background and text of the interface, the rest following
-/// from them; greyed while high contrast, which has its own colours.
+/// from them, and the teal, picked apart; greyed while high contrast, which
+/// has its own colours.
 fn interface_colors(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
@@ -181,23 +198,36 @@ fn interface_colors(cx: &mut Cx) {
             shown.text,
             skin.ink,
         );
+        base_color(
+            cx,
+            tr!("ui-options-teal-color"),
+            tr!("ui-options-teal-color-help"),
+            &field!(interface_colors.teal),
+            shown.teal,
+            skin.teal,
+        );
         cx.link_as("appearance.interface_colors")
-            .row(tr!("ui-options-all-interface-colors"), "", &Nothing, |ui, s| {
-                let reset = crate::ui::widgets::action_button_if(
-                    ui,
-                    &p,
-                    "restore",
-                    tr!("ui-options-reset-all"),
-                    crate::ui::widgets::ActionKind::Flat,
-                    egui::vec2(0.0, 26.0),
-                    !s.interface_colors.is_default(),
-                )
-                .clicked();
-                if reset {
+            .asks(tr!("command-search-asks-interface-colors"))
+            .press(
+                tr!("ui-options-all-interface-colors"),
+                "",
+                |ui, s, _| {
+                    crate::ui::widgets::action_button_if(
+                        ui,
+                        &p,
+                        "restore",
+                        tr!("ui-options-reset-all"),
+                        crate::ui::widgets::ActionKind::Flat,
+                        egui::vec2(0.0, 26.0),
+                        !s.interface_colors.is_default(),
+                    )
+                    .clicked()
+                },
+                |s, _, _| {
                     s.interface_colors = Default::default();
-                }
-                reset
-            });
+                    true
+                },
+            );
         if !high_contrast {
             let adjusted = crate::interface_colors::adjusted(&cx.s.interface_colors);
             if adjusted.text {
@@ -205,6 +235,9 @@ fn interface_colors(cx: &mut Cx) {
             }
             if adjusted.accent {
                 cx.note(tr!("ui-options-interface-colors-accent-adjusted"));
+            }
+            if adjusted.teal {
+                cx.note(tr!("ui-options-interface-colors-teal-adjusted"));
             }
         }
     });
@@ -470,7 +503,7 @@ fn font(cx: &mut Cx) {
 fn colors(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
-    cx.group(tr!("ui-options-messages"), |cx| {
+    cx.series().group(tr!("ui-options-messages"), |cx| {
         cx.color(tr!("ui-options-my-messages"), "", &field!(colors.chat_mine));
         cx.color(tr!("common-others"), "", &field!(colors.chat_others));
         cx.color(tr!("common-objects"), "", &field!(colors.chat_objects));
@@ -485,7 +518,7 @@ fn colors(cx: &mut Cx) {
         cx.color(tr!("ui-options-url-path"), "", &field!(colors.chat_slurl));
         cx.color(tr!("ui-options-direct"), "", &field!(colors.chat_direct));
     });
-    cx.group(tr!("ui-options-mini-map-markers"), |cx| {
+    cx.series().group(tr!("ui-options-mini-map-markers"), |cx| {
         cx.color(tr!("common-me"), "", &field!(colors.map_me));
         cx.color(tr!("common-others"), "", &field!(colors.map_other));
         cx.color(tr!("common-friends"), "", &field!(colors.map_friend));
@@ -518,21 +551,23 @@ fn colors(cx: &mut Cx) {
             );
         });
     });
-    cx.group(tr!("ui-options-emitter"), |cx| {
+    cx.series().group(tr!("ui-options-emitter"), |cx| {
         cx.color(tr!("ui-options-avatars"), "", &field!(colors.sender_avatar));
         cx.color(tr!("common-objects"), "", &field!(colors.sender_object));
     });
-    cx.group(tr!("ui-options-chat-mentions"), |cx| {
+    cx.series().group(tr!("ui-options-chat-mentions"), |cx| {
         cx.color(tr!("ui-options-font"), "", &field!(colors.mention_text));
         cx.color(tr!("ui-options-residents"), "", &field!(colors.mention_residents));
         cx.color(tr!("common-me"), "", &field!(colors.mention_me));
     });
     // the colours of the names are on Avatars › Name tags; every colour
     // back to its default, as the button of the former Colors page
-    cx.group(tr!("ui-options-all-colors"), |cx| {
-        cx.link_as("appearance.all_colors")
-            .row(tr!("ui-options-all-colors"), "", &Nothing, |ui, s| {
-                let reset = crate::ui::widgets::action_button(
+    cx.series().group(tr!("ui-options-all-colors"), |cx| {
+        cx.link_as("appearance.all_colors").asks(tr!("command-search-asks-colors")).press(
+            tr!("ui-options-all-colors"),
+            "",
+            |ui, _, _| {
+                crate::ui::widgets::action_button(
                     ui,
                     &p,
                     "restore",
@@ -540,12 +575,13 @@ fn colors(cx: &mut Cx) {
                     crate::ui::widgets::ActionKind::Flat,
                     egui::vec2(0.0, 26.0),
                 )
-                .clicked();
-                if reset {
-                    s.colors = crate::settings::ColorSettings::default();
-                }
-                reset
-            });
+                .clicked()
+            },
+            |s, _, _| {
+                s.colors = crate::settings::ColorSettings::default();
+                true
+            },
+        );
     });
 }
 

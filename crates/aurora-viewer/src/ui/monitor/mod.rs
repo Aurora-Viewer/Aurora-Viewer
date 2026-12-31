@@ -382,14 +382,15 @@ fn rail_ui(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, out: &mut Vec<Action
             ui.vertical(|ui| {
                 draw::text(ui, aurora_i18n::tr!("monitor-frames-per-second"), draw::SMALL, p.muted_dim);
                 let fps = last.as_ref().map_or(0.0, |s| s.fps);
+                let color = last.as_ref().map_or(p.danger, |s| fps_color(p, s));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    draw::text(ui, aurora_i18n::number(f64::from(fps), 0), 22.0, fps_color(p, fps));
+                    draw::text(ui, aurora_i18n::number(f64::from(fps), 0), 22.0, color);
                     if let Some(s) = &last {
                         draw::text(ui, fmt::ms(f64::from(s.frame_ms)), draw::SMALL, p.muted);
                         if let Some(shown) = s.fg_shown_fps {
                             draw::text(ui, aurora_i18n::number(f64::from(shown), 0), draw::SMALL, p.muted);
-                            crate::ui::perf::fg_tag(ui, p, draw::SMALL, fps_color(p, shown));
+                            crate::ui::perf::fg_tag(ui, p, draw::SMALL, color);
                         }
                     }
                 });
@@ -486,14 +487,10 @@ fn fps_text(s: &Snapshot) -> String {
     }
 }
 
-fn fps_color(p: &Palette, fps: f32) -> egui::Color32 {
-    if fps >= 55.0 {
-        p.teal
-    } else if fps >= 28.0 {
-        p.amber
-    } else {
-        p.danger
-    }
+/// The frame rate's colour, the bars' own: like them, of the frames shown
+/// while frame generation shows frames, the frames drawn beside them included.
+fn fps_color(p: &Palette, s: &Snapshot) -> egui::Color32 {
+    super::bars::fps_color(p, s.fg_shown_fps.unwrap_or(s.fps), s.parts.fps_target)
 }
 
 fn status_ui(ui: &mut egui::Ui, p: &Palette, m: &Monitor, device: &Device) {

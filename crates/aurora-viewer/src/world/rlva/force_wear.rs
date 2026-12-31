@@ -23,6 +23,7 @@
 //! while the previous detach was in flight put the item back (#1265).
 use super::super::{World, appearance};
 use appearance::{Action, WearRequest};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -31,6 +32,35 @@ const DETACH_WAIT: Duration = Duration::from_secs(10);
 /// How long a forced wear stands for its repeats (MIN_RETRY_REQUEST_TIME,
 /// llattachmentsmgr.cpp): scripts send these many times a second.
 const WEAR_RETRY: Duration = Duration::from_secs(5);
+
+/// The forced batches refused lately for the attachment limit, with what they
+/// were refused for: their repeats wait until one of it changes. Each one that
+/// goes through is refused again, and a refused outfit change reloads the
+/// outfit (`App::reload_outfit`).
+#[derive(Default)]
+pub struct Refused {
+    limit: usize,
+    worn: HashMap<Uuid, u8>,
+    /// The objects linked in the Current Outfit: the limit counts them.
+    linked: Vec<Uuid>,
+    batches: Vec<(Instant, Vec<Uuid>, Vec<WearRequest>)>,
+}
+
+impl Refused {
+    /// Forgets the refusals too old, or all of them when the limit or the
+    /// outfit is no longer what they were refused for.
+    fn update(&mut self, limit: usize, worn: &HashMap<Uuid, u8>, linked: Vec<Uuid>, now: Instant) {
+        if self.limit != limit || self.worn != *worn || self.linked != linked {
+            (self.limit, self.worn, self.linked) = (limit, worn.clone(), linked);
+            self.batches.clear();
+        }
+        self.batches.retain(|(at, ..)| now.saturating_duration_since(*at) < WEAR_RETRY);
+    }
+
+    fn holds(&self, remove: &[Uuid], wear: &[WearRequest]) -> bool {
+        self.batches.iter().any(|(_, r, w)| r == remove && w == wear)
+    }
+}
 
 /// The `Force` batch of `source` at the end of the queue, opened if needed.
 fn batch(queue: &mut Vec<(Uuid, Action)>, source: Uuid) -> (&mut Vec<Uuid>, &mut Vec<WearRequest>) {
@@ -102,27 +132,63 @@ impl World {
     }
 
     /// Whether a forced batch is to be skipped when its turn comes
-    /// (`appearance::force_changes_nothing`). If not, its attachments count as
-    /// requested from now until they arrive, like
-    /// LLAttachmentsMgr::onAttachmentRequested and onAttachmentArrived.
+    /// (`appearance::force_changes_nothing`, or the repeat of a batch just
+    /// refused for the attachment limit). If not, and if it can be planned,
+    /// its attachments count as requested from now until they arrive, like
+    /// LLAttachmentsMgr::onAttachmentRequested and onAttachmentArrived. A
+    /// batch that is refused has nothing on its way.
     pub fn rlva_force_settled(&mut self, action: &Action, now: Instant) -> bool {
         let points = self.outfit_attachment_points();
         self.rlva
             .requested_wears
             .retain(|item, at| !points.contains_key(item) && now.saturating_duration_since(*at) < WEAR_RETRY);
+        let limit = self.attachment_limit();
         let requested = self.rlva.requested_wears.keys().copied().collect();
         if appearance::force_changes_nothing(&self.inventory, action, &points, &requested) {
             return true;
         }
-        if let Action::Force { wear, .. } = action {
+        if let Action::Force { remove, wear } = action {
+            let linked = appearance::cof(&self.inventory)
+                .map(|cof| super::super::outfit::cof_objects(&self.inventory, cof))
+                .unwrap_or_default();
+            self.rlva.refused_wears.update(limit, &points, linked, now);
+            if self.rlva.refused_wears.holds(remove, wear) {
+                return true;
+            }
+        }
+        // (a repeat skipped above leaves those of the batch it repeats)
+        self.rlva.batch_wears.clear();
+        if let Action::Force { remove, wear } = action {
+            let planned = |limit| appearance::plan_limited(&self.inventory, action.clone(), &points, limit).is_ok();
+            if !planned(limit) {
+                // (refused for another reason, an outfit still loading, it is
+                // worth each repeat)
+                if planned(usize::MAX) {
+                    self.rlva.refused_wears.batches.push((now, remove.clone(), wear.clone()));
+                }
+                return false;
+            }
             for request in wear {
                 let item = super::super::inventory::actions::original(&self.inventory, request.item).unwrap_or(request.item);
                 if self.inventory.items.get(&item).is_some_and(|it| it.asset_type == 6) && !points.contains_key(&item) {
-                    self.rlva.requested_wears.insert(item, now);
+                    let earlier = self.rlva.requested_wears.insert(item, now);
+                    self.rlva.batch_wears.push((item, earlier));
                 }
             }
         }
         false
+    }
+
+    /// The outfit change of the last forced batch failed: its attachments are
+    /// never asked of the region, so none is on its way for it and a repeat is
+    /// worth it. One that an earlier batch asked for still is.
+    pub fn rlva_force_failed(&mut self) {
+        for (item, earlier) in std::mem::take(&mut self.rlva.batch_wears) {
+            match earlier {
+                Some(at) => self.rlva.requested_wears.insert(item, at),
+                None => self.rlva.requested_wears.remove(&item),
+            };
+        }
     }
 
     /// A detach this viewer asked for is still on the avatar: the next RLVa

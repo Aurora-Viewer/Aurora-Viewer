@@ -55,9 +55,9 @@ struct Ring {
     keys: &'static str,
 }
 
-/// A mark's label: one decimal under 10 when it has one.
+/// A mark's label: its decimals under 10 when it has any.
 fn mark_label(v: f32) -> String {
-    let d = if v < 10.0 && v.fract() > 0.01 { 1 } else { 0 };
+    let d = if v.fract() > 0.01 { vf::aperture_decimals(v) } else { 0 };
     aurora_i18n::number(f64::from(v), d)
 }
 
@@ -85,28 +85,20 @@ impl Viewfinder {
         let ln = f32::ln;
         match dial {
             Dial::Aperture => {
-                let n = s.dof.f_number;
-                // past f/22, one more stop: all sharp (the depth of field off)
-                let all_sharp = vf::STOPS.len() as f32;
-                let u = if s.dof.enabled {
-                    vf::STOPS
-                        .iter()
-                        .enumerate()
-                        .min_by(|a, b| (a.1 - n).abs().total_cmp(&(b.1 - n).abs()))
-                        .map_or(0, |(i, _)| i) as f32
-                } else {
-                    all_sharp
-                };
-                let majors = [1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0, 22.0];
+                // past the last stop, one more: all sharp (the depth of field
+                // off), half a mark further for its words
+                let all_sharp = vf::STOPS.len() as f32 + 0.5;
+                let u = if s.dof.enabled { vf::stop_place(s.dof.f_number) } else { all_sharp };
                 let mut marks: Vec<(f32, String, bool)> = vf::STOPS
                     .iter()
                     .enumerate()
-                    .map(|(i, &v)| (i as f32, mark_label(v), majors.contains(&v)))
+                    // (a whole stop every third mark)
+                    .map(|(i, &v)| (i as f32, mark_label(v), i % 3 == 0))
                     .collect();
                 marks.push((all_sharp, aurora_i18n::tr!("photo-vf-ring-all-sharp").to_owned(), true));
                 Ring {
                     u,
-                    k: 46.0,
+                    k: 34.0,
                     min: 0.0,
                     max: all_sharp,
                     marks,
@@ -188,21 +180,8 @@ impl Viewfinder {
                 *fov = fov_of_focal(mm);
             }
             Dial::Aperture => {
-                let i = u.round() as usize;
-                if i >= vf::STOPS.len() {
-                    // the last stop: all sharp
-                    if s.dof.enabled {
-                        s.dof.enabled = false;
-                        self.say(aurora_i18n::tr!("photo-vf-dof-off"), false, f.now);
-                    }
-                } else {
-                    s.dof.f_number = vf::STOPS[i];
-                    // an aperture means a depth of field
-                    if !s.dof.enabled {
-                        s.dof.enabled = true;
-                        self.say(aurora_i18n::tr!("photo-vf-dof-on"), false, f.now);
-                    }
-                }
+                // (past the last stop: all sharp)
+                self.set_aperture(vf::STOPS.get(u.round() as usize).copied(), s, f);
             }
             Dial::Exposure => {
                 let ev = u.round() / 3.0;
@@ -220,9 +199,35 @@ impl Viewfinder {
         }
     }
 
+    /// The aperture turned to `n`: an aperture means a depth of field, None
+    /// (all sharp) none.
+    fn set_aperture(&mut self, n: Option<f32>, s: &mut Settings, f: &Frame) {
+        if s.dof.enabled != n.is_some() {
+            s.dof.enabled = n.is_some();
+            let said = if s.dof.enabled {
+                aurora_i18n::tr!("photo-vf-dof-on")
+            } else {
+                aurora_i18n::tr!("photo-vf-dof-off")
+            };
+            self.say(said, false, f.now);
+        }
+        if let Some(n) = n {
+            s.dof.f_number = n;
+        }
+    }
+
     /// − or + on the ring: the next stop (the presets for the focal length).
     #[allow(clippy::too_many_arguments)]
     fn ring_step(&mut self, dial: Dial, dir: i32, s: &mut Settings, panel: &mut SnapshotUi, fov: &mut f32, f: &Frame, out: &mut Vec<Out>) {
+        if dial == Dial::Aperture {
+            let before = (s.dof.enabled, s.dof.f_number);
+            let (on, n) = vf::turn_aperture(before.0, before.1, dir);
+            if (on, n) != before {
+                self.set_aperture(on.then_some(n), s, f);
+                out.push(Out::Detent);
+            }
+            return;
+        }
         let r = self.ring(dial, s, panel, *fov, f);
         if dial == Dial::Focal {
             let mm = focal_of_fov(*fov).round();
@@ -421,7 +426,10 @@ impl Viewfinder {
         } else {
             CamMode::Orbit
         };
-        let (look, slide, zoom) = match mode {
+        // what the sticks do: over the shoulder, the camera follows the aim as
+        // at the eyes (`App::viewfinder_pad`)
+        let drives = if f.mouselook { CamMode::First } else { mode };
+        let (look, slide, zoom) = match drives {
             CamMode::Orbit => (
                 aurora_i18n::tr!("photo-vf-pad-turn"),
                 aurora_i18n::tr!("photo-vf-pad-slide"),
@@ -467,7 +475,7 @@ impl Viewfinder {
                                     CamMode::First => (
                                         aurora_i18n::tr!("photo-vf-cam-first"),
                                         mode == CamMode::First,
-                                        aurora_i18n::tr!("photo-vf-cam-first-tip"),
+                                        aurora_i18n::tr!("photo-vf-cam-first-eyes-tip"),
                                     ),
                                 })
                                 .collect();
@@ -481,7 +489,7 @@ impl Viewfinder {
                                     egui::Layout::top_down(egui::Align::Center),
                                     |ui| {
                                         ui.set_width(STICK);
-                                        let tip = if mode == CamMode::Orbit {
+                                        let tip = if drives == CamMode::Orbit {
                                             aurora_i18n::tr!("photo-vf-pad-turn-tip")
                                         } else {
                                             aurora_i18n::tr!("photo-vf-pad-look-tip")
@@ -495,8 +503,8 @@ impl Viewfinder {
                                     egui::Layout::top_down(egui::Align::Center),
                                     |ui| {
                                         ui.set_width(STICK);
-                                        let enabled = mode != CamMode::First;
-                                        let tip = if mode == CamMode::Free {
+                                        let enabled = drives != CamMode::First;
+                                        let tip = if drives == CamMode::Free {
                                             aurora_i18n::tr!("photo-vf-pad-glide-tip")
                                         } else {
                                             aurora_i18n::tr!("photo-vf-pad-slide-tip")
@@ -542,7 +550,7 @@ impl Viewfinder {
                         ui.allocate_ui_with_layout(Vec2::new(32.0, 200.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                             ui.set_width(32.0);
                             ui.spacing_mut().item_spacing.y = 4.0;
-                            let (in_tip, out_tip) = if mode == CamMode::Free {
+                            let (in_tip, out_tip) = if drives == CamMode::Free {
                                 (
                                     aurora_i18n::tr!("photo-vf-pad-forward-tip"),
                                     aurora_i18n::tr!("photo-vf-pad-back-tip"),
@@ -581,14 +589,18 @@ impl Viewfinder {
             .fade_in(false)
             .interactable(false)
             .pivot(Align2::CENTER_TOP)
-            .fixed_pos(Pos2::new(screen.center().x, screen.top() + 96.0))
+            .fixed_pos(Pos2::new(screen.center().x, screen.top() + COUNTDOWN_TOP))
             .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::symmetric(18, 10), |ui| {
+                widgets::overlay(ui, p, egui::Margin::symmetric(18, COUNTDOWN_MARGIN), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
                         icon(ui.painter(), "clock-filled", r, p.amber);
-                        ui.label(egui::RichText::new(left.to_string()).font(bold(ctx, 28.0)).color(p.amber));
+                        ui.label(
+                            egui::RichText::new(left.to_string())
+                                .font(bold(ctx, COUNTDOWN_FIGURE))
+                                .color(p.amber),
+                        );
                         ui.label(
                             egui::RichText::new(aurora_i18n::tr!("photo-vf-countdown", seconds = left))
                                 .size(12.5)
@@ -599,6 +611,20 @@ impl Viewfinder {
             });
         ctx.request_repaint();
     }
+}
+
+/// The self-timer's countdown: its top, its margin and its figure's size.
+const COUNTDOWN_TOP: f32 = 96.0;
+const COUNTDOWN_MARGIN: i8 = 10;
+const COUNTDOWN_FIGURE: f32 = 28.0;
+
+/// The height the viewfinder keeps at the top of the picture for its text
+/// line and, under it, its self-timer, at the interface's text size: what
+/// comes over the picture from elsewhere stands below.
+pub(crate) fn top_room(ctx: &egui::Context) -> f32 {
+    let font = bold(ctx, COUNTDOWN_FIGURE);
+    let figure = ctx.fonts_mut(|f| f.row_height(&font));
+    COUNTDOWN_TOP + 2.0 * f32::from(COUNTDOWN_MARGIN) + figure.max(22.0) + 12.0
 }
 
 /// The camera pad's choices: the first person view only when Preferences
@@ -719,7 +745,7 @@ fn paint_ruler(
 }
 
 /// Choices side by side; the index clicked. `width`: share it equally.
-pub(super) fn segmented(ui: &mut egui::Ui, p: &Palette, items: &[(&str, bool, &str)], width: Option<f32>) -> Option<usize> {
+pub(in crate::ui) fn segmented(ui: &mut egui::Ui, p: &Palette, items: &[(&str, bool, &str)], width: Option<f32>) -> Option<usize> {
     let font = bold(ui.ctx(), 12.0);
     let pad = 2.0;
     let widths: Vec<f32> = items

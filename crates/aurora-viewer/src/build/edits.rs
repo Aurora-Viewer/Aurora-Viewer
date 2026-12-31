@@ -65,14 +65,14 @@ pub enum CapPurpose {
     SelectionCost,
     /// GetObjectPhysicsData for these objects.
     PhysicsData(Vec<Uuid>),
-    /// ObjectMedia GET of an object.
-    MediaGet(Uuid),
-    /// ObjectMedia UPDATE.
-    MediaUpdate,
+    /// ObjectMedia GET of an object, and the media version it announced then.
+    MediaGet(Uuid, u32),
+    /// ObjectMedia UPDATE of an object, and the version we gave the change.
+    MediaUpdate(Uuid, u32),
     /// ModifyMaterialParams (GLTF materials and overrides).
     GltfMaterials,
-    /// RenderMaterials PUT (normal / specular maps).
-    LegacyMaterials,
+    /// RenderMaterials PUT (normal / specular maps) of these faces.
+    LegacyMaterials(Vec<(Uuid, u8)>),
     /// CreateTaskInventoryItem for the contents of this object.
     CreateTaskItem(Uuid),
 }
@@ -141,6 +141,7 @@ impl BuildTool {
 
     /// Flush even if the picker disappeared, the selection changed or focus was lost.
     pub fn commit_color_edit(&mut self) {
+        self.ui.color_sent |= !self.color_preview.is_empty();
         self.out.append(&mut self.color_preview);
     }
 
@@ -514,7 +515,7 @@ impl BuildTool {
             }
             let Some(o) = world.objects.get(idx) else { continue };
             let is_root = super::root_of(world, idx) == idx;
-            let p = self.physics.entry(o.key.local_id).or_default();
+            let p = self.physics.entry(o.full_id).or_default();
             let shape = p.shape_type;
             change(p);
             p.shape_type = physics_shape_for(is_root, shape, p.shape_type);

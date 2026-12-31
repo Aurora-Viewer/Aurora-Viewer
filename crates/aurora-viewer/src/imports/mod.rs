@@ -553,6 +553,10 @@ pub struct Entry {
     unreadable: Option<String>,
     /// The tick a failed step took: `restore_draft` gives it back.
     pub reselect: bool,
+    /// What an upload of the row said when it could not tell whether the item
+    /// is in the inventory: `restore_draft` keeps it, and it stays with the
+    /// row until it is in, whatever the footer says meanwhile.
+    pub unsure: Option<String>,
     pub source: Option<Source>,
     pub options: import_texture::Options,
     pub image_size_limit: ImageSizeLimit,
@@ -770,6 +774,7 @@ impl Entry {
             selected: source.is_some(),
             unreadable: None,
             reselect: false,
+            unsure: None,
             empty_alpha: empty_alpha
                 .unwrap_or_else(|| matches!(&source,Some(Source::Texture(image)) if import_texture::empty_alpha(image))),
             sound: sound::Editor::new(source.as_ref()),
@@ -970,6 +975,9 @@ pub struct Imports {
     /// The entry whose failed preview wrote `message`, and that message: the
     /// next preview of that entry takes it away, since its settings changed.
     pub message_preview: Option<(Uuid, String)>,
+    /// The entry whose price could not be had, which wrote `message`, and
+    /// that message: it goes when that entry's price is asked again.
+    pub message_quote: Option<(Uuid, String)>,
     pub confirm: bool,
     /// Whether the window showed at the end of the last frame: a close by
     /// its button or Ctrl+U (`toggle_window`) happens outside the window's
@@ -1019,6 +1027,9 @@ pub struct Imports {
     map_before: Option<(Option<Uuid>, Option<LocalImage>)>,
     pub pending_remote: HashSet<Uuid>,
     pub demo_started: bool,
+    /// The price of every upload in a test of the window (`demo_prices`).
+    #[cfg(test)]
+    pub(crate) test_price: Option<i32>,
     pub demo_mode: String,
     pub demo_local_applied: bool,
     /// `AURORA_DEMO_IMPORTS=live`: a streamed object was added.
@@ -1026,6 +1037,11 @@ pub struct Imports {
     pub demo_upload_started: bool,
     /// `bulk-failed` has answered its one failure.
     pub demo_upload_failed: bool,
+    /// `bulk-slow`: the upload its server has not answered yet, and when it
+    /// was sent.
+    pub demo_slow_upload: Option<(std::time::Instant, Uuid, Request)>,
+    /// `bulk-mesh-refused` has answered its one refused price.
+    pub demo_price_refused: bool,
     pub demo_animation_positioned: bool,
     pub own_avatar_preview: Option<Uuid>,
     /// The animation preview's stage of our own outfit (Inspect's 3D view,
@@ -1052,8 +1068,10 @@ pub struct Imports {
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
     pub load_preferences: Preferences,
-    cost_overrides: HashMap<(Kind, bool), i32>,
     pub spent: i32,
+    /// The rows the last Upload took, less those cancelled since
+    /// (`upload_progress`).
+    batch: usize,
     pub discarded_quotes: Vec<Uuid>,
     pub local_targets: HashMap<Uuid, local::Target>,
     pub local_appearance_targets: HashMap<(Uuid, Option<u8>), crate::world::objects::LocalAppearance>,
@@ -1097,6 +1115,7 @@ impl Default for Imports {
             active: None,
             message: String::new(),
             message_preview: None,
+            message_quote: None,
             confirm: false,
             shown_last_frame: false,
             pending_files: None,
@@ -1128,11 +1147,15 @@ impl Default for Imports {
             map_before: None,
             pending_remote: HashSet::new(),
             demo_started: false,
+            #[cfg(test)]
+            test_price: None,
             demo_mode: String::new(),
             demo_local_applied: false,
             demo_live_added: false,
             demo_upload_started: false,
             demo_upload_failed: false,
+            demo_slow_upload: None,
+            demo_price_refused: false,
             demo_animation_positioned: false,
             own_avatar_preview: None,
             own_stage: Default::default(),
@@ -1146,8 +1169,8 @@ impl Default for Imports {
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
             load_preferences: Default::default(),
-            cost_overrides: HashMap::new(),
             spent: 0,
+            batch: 0,
             discarded_quotes: Vec::new(),
             local_targets: HashMap::new(),
             local_appearance_targets: HashMap::new(),
@@ -1337,6 +1360,21 @@ impl Imports {
     pub fn busy(&self) -> bool {
         self.pending_confirmed.is_some() || self.current.is_some() || !self.queue.is_empty() || self.folders.busy()
     }
+    /// How far the upload is: the rows gone through, sent or refused, and
+    /// the rows it took. A row leaves the queue as soon as it is in
+    /// (`poll`), so those still to go are counted, never those sent.
+    pub fn upload_progress(&self) -> (usize, usize) {
+        if self.current.is_none() && self.queue.is_empty() {
+            // its folders are made first: nothing has left yet
+            let takes = |confirmed: &automatic::Confirmed| self.entries.iter().filter(|e| confirmed.takes(e)).count();
+            return (0, self.pending_confirmed.as_ref().map_or(0, takes));
+        }
+        // (a local preview read again meanwhile is no row of the upload)
+        let left = |e: &&Entry| !e.reloading && matches!(e.status, Status::Preparing | Status::Uploading);
+        let left = self.entries.iter().filter(left).count();
+        let all = self.batch.max(left);
+        (all - left, all)
+    }
     pub fn open(&mut self, choice: Choice) {
         self.open = true;
         self.select_type(choice);
@@ -1445,6 +1483,8 @@ impl Imports {
     pub fn demo_prices(&self) -> Prices {
         let free = self.demo_mode == "texture-free" || (self.demo_mode.starts_with("quick-texture") && self.demo_mode.ends_with("-free"));
         let (price, large) = if free { (0, 0) } else { (10, 40) };
+        #[cfg(test)]
+        let (price, large) = self.test_price.map_or((price, large), |cost| (cost, cost));
         Prices {
             texture: Some(price),
             large_texture: Some(large),
@@ -1491,15 +1531,14 @@ impl Imports {
             };
             total = total.checked_add(count.checked_mul(match source {
                 Source::Mesh(draft) => draft.quote.as_ref()?.cost,
-                _ => self.price(prices, source.kind(), source.dimensions(options))?,
+                _ => prices.cost(source.kind(), source.dimensions(options))?,
             })?)?;
             if let Source::Material { images: textures, .. } = source {
                 for (slot, image) in map_images(textures) {
                     let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
-                        total = total.checked_add(self.price(
-                            prices,
+                        total = total.checked_add(prices.cost(
                             Kind::Texture,
                             import_texture::dimensions(image.pixels.width, image.pixels.height, options),
                         )?)?;
@@ -1601,9 +1640,8 @@ impl Imports {
                             },
                             options,
                             sound_options: Default::default(),
-                            cost: self
-                                .price(
-                                    prices,
+                            cost: prices
+                                .cost(
                                     Kind::Texture,
                                     import_texture::dimensions(image.pixels.width, image.pixels.height, options),
                                 )
@@ -1643,14 +1681,16 @@ impl Imports {
                     sound_options,
                     cost: match source {
                         Source::Mesh(draft) => draft.quote.as_ref().map(|q| q.cost).unwrap_or(0),
-                        _ => self.price(prices, source.kind(), source.dimensions(options)).unwrap_or(0),
+                        _ => prices.cost(source.kind(), source.dimensions(options)).unwrap_or(0),
                     },
                     permissions: permission_prefs.permissions_for(source.kind()),
                 });
             }
         }
+        self.batch = 0;
         for entry in &mut self.entries {
             if self.choice.accepts(entry) && entry.selected && matches!(entry.status, Status::Ready) {
+                self.batch += 1;
                 entry.status = Status::Preparing;
                 entry.unreadable = None;
                 if entry.sound.completed_options != entry.sound.options {
@@ -1674,6 +1714,7 @@ impl Imports {
         self.current.take_if(|(request, _)| Some(*request) == encoding);
         for entry in &mut self.entries {
             if matches!(entry.status, Status::Preparing) {
+                self.batch = self.batch.saturating_sub(1);
                 entry.status = entry.unreadable.take().map_or(Status::Cancelled, Status::Error);
             }
         }
@@ -1684,6 +1725,14 @@ impl Imports {
     /// it still says it.
     fn clear_preview_message(&mut self, id: Uuid) {
         if let Some((_, error)) = self.message_preview.take_if(|(from, _)| *from == id)
+            && error == self.message
+        {
+            self.message.clear();
+        }
+    }
+    /// The same for what the row's last price request said.
+    fn clear_quote_message(&mut self, id: Uuid) {
+        if let Some((_, error)) = self.message_quote.take_if(|(from, _)| *from == id)
             && error == self.message
         {
             self.message.clear();
@@ -1714,8 +1763,9 @@ impl Imports {
             }
             self.clear_preview_message(id);
         }
-        // Keep the outcome/verification warning visible. Restoring editing
-        // never sends a request; a new paid upload requires confirmation.
+        // Keep the outcome/verification warning visible (`Entry::unsure`).
+        // Restoring editing never sends a request; a new paid upload requires
+        // confirmation.
     }
     pub fn uploaded(&mut self, request: Uuid, result: Result<Receipt, Error>) -> Option<aurora_net::inventory::InvItem> {
         if self.current.as_ref().is_none_or(|(id, _)| *id != request) {
@@ -1733,6 +1783,7 @@ impl Imports {
                     entry.status = if self.queue.iter().any(|pending| pending.entry == Some(entry.id)) {
                         Status::Preparing
                     } else {
+                        entry.unsure = None;
                         Status::Done(item.id)
                     };
                 }
@@ -1740,14 +1791,15 @@ impl Imports {
                 Some(item)
             }
             Err(error) => {
-                if let Error::PriceChanged(Some(cost)) = error {
-                    let dimensions = step.source.dimensions(step.options);
-                    self.cost_overrides
-                        .insert((step.kind, u64::from(dimensions.0) * u64::from(dimensions.1) > 1024 * 1024), cost);
+                let unsure = matches!(error, Error::Unknown | Error::Uncertain(_) | Error::Verification);
+                let reason = ui::error(error);
+                if unsure {
+                    let rows = self.rows_of(&step);
+                    for entry in self.entries.iter_mut().filter(|e| rows.contains(&e.id)) {
+                        entry.unsure = Some(reason.clone());
+                    }
                 }
-                // A price change stops the batch: the user confirms the new price.
-                let price_changed = matches!(error, Error::PriceChanged(_));
-                self.step_failed(&step, ui::error(error), price_changed);
+                self.step_failed(&step, reason);
                 None
             }
         }
@@ -1771,23 +1823,17 @@ impl Imports {
         };
         let mut cost = count.checked_mul(match source {
             Source::Mesh(draft) => draft.quote.as_ref()?.cost,
-            _ => self.price(prices, source.kind(), source.dimensions(options))?,
+            _ => prices.cost(source.kind(), source.dimensions(options))?,
         })?;
         if let Source::Material { images, .. } = source {
             for image in images.iter().flatten().filter(|i| i.asset.is_none()) {
                 if !self.uploaded.contains_key(&image.upload_key(options)) {
                     let size = import_texture::dimensions(image.pixels.width, image.pixels.height, options);
-                    cost = cost.checked_add(self.price(prices, Kind::Texture, size)?)?;
+                    cost = cost.checked_add(prices.cost(Kind::Texture, size)?)?;
                 }
             }
         }
         Some(cost)
-    }
-    fn price(&self, prices: &Prices, kind: Kind, dimensions: (u32, u32)) -> Option<i32> {
-        self.cost_overrides
-            .get(&(kind, u64::from(dimensions.0) * u64::from(dimensions.1) > 1024 * 1024))
-            .copied()
-            .or_else(|| prices.cost(kind, dimensions))
     }
     fn fail(&mut self, entry: Option<Uuid>, reason: String) {
         if let Some(entry) = entry.and_then(|id| self.entries.iter_mut().find(|e| e.id == id)) {
@@ -1799,10 +1845,10 @@ impl Imports {
     /// A step that could not be encoded or uploaded. do_bulk_upload
     /// (llviewermenufile.cpp) saves each material on its own, so a free
     /// material or free map that fails only fails the materials that need it;
-    /// a paid step, or one that `stops_batch`, stops the batch.
-    fn step_failed(&mut self, step: &Step, reason: String, stops_batch: bool) {
+    /// a paid step stops the batch.
+    fn step_failed(&mut self, step: &Step, reason: String) {
         let material_map = step.kind == Kind::Texture && step.entry.is_none();
-        let continues = !stops_batch && step.cost == 0 && (step.kind == Kind::Material || material_map);
+        let continues = step.cost == 0 && (step.kind == Kind::Material || material_map);
         if material_map || continues {
             self.fail_material_batch_step(step, reason.clone());
         }
@@ -1835,7 +1881,7 @@ impl Imports {
             Err(error) => {
                 let (_, step) = self.current.take()?;
                 log::warn!("import: {} could not be encoded: {error}", step.name);
-                self.step_failed(&step, error, false);
+                self.step_failed(&step, error);
                 None
             }
         }
@@ -1904,6 +1950,11 @@ impl Imports {
             && self.entries.iter().all(|entry| entry.id != id)
         {
             self.clear_preview_message(id);
+        }
+        if let Some((id, _)) = self.message_quote
+            && self.entries.iter().all(|entry| entry.id != id)
+        {
+            self.clear_quote_message(id);
         }
         // animations bound with a timing changed meanwhile, bound again below
         let mut rebind = Vec::new();
@@ -2323,6 +2374,7 @@ impl Imports {
                                 draft.pending = None;
                                 draft.inspector.push(&error, true);
                                 draft.quote_error = Some(error.clone());
+                                self.message_quote = Some((id, error.clone()));
                                 self.message = error;
                             }
                         }

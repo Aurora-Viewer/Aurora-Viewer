@@ -1,5 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
+//     Copyright (C) 2012 Katharine Berry
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FIRE-7455, muted group chats kept in the
+//     block list)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -57,7 +62,8 @@
 
 use super::avatar_picker::AvatarPicker;
 use super::context::{self, CtxAction};
-use super::{menu, widgets};
+use super::menu;
+use super::widgets::{self, ChoiceList as _};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::contact_sets::{self, ContactSets};
@@ -676,6 +682,16 @@ pub(crate) fn rights_for_selection(
             let rights = rights_after(f.rights_given, bit, on);
             (rights != f.rights_given).then_some((f.id, rights))
         })
+        .collect()
+}
+
+/// What Yes sends for the right to modify our objects: that right alone, on
+/// the rights each friend has by then. The others may have changed while the
+/// question was open, and who is no longer a friend gets nothing.
+fn confirmed_rights(friends: &[crate::world::social::Friend], asked: &[(Uuid, i32)], grant: bool) -> Vec<(Uuid, i32)> {
+    asked
+        .iter()
+        .flat_map(|(id, _)| rights_for_selection(friends, &[], *id, rights::MODIFY_OBJECTS, grant))
         .collect()
 }
 
@@ -1399,7 +1415,15 @@ fn friend_menu(
     ) {
         context::request(ui.ctx(), CtxAction::PayResident(id));
     }
-    menu::todo(ui, p, "current-location-filled", aurora_i18n::tr!("common-follow"));
+    // where menu_fs_contacts_friends.xml has "Track Friend" (enabled for a
+    // friend the radar has): the Follow of Aurora's other friend menus
+    context::follow_row(
+        ui,
+        p,
+        id,
+        named_around && context::can_walk_to(world, id),
+        named_around && world.following_avatar == Some(id),
+    );
     if menu::item(ui, p, "user-minus", aurora_i18n::tr!("common-remove-this-friend")) {
         st.dialog = Some(Dialog::RemoveFriends(ids.clone()));
     }
@@ -1965,10 +1989,12 @@ pub(crate) fn set_label(choice: &str) -> String {
     }
 }
 
-fn sets_tab(
+/// The contact sets panel (FSPanelContactSets): the third tab of the contacts,
+/// and the last one of People in its Legacy look (`people.rs`).
+pub(super) fn sets_tab(
     ui: &mut egui::Ui,
     p: &Palette,
-    world: &mut World,
+    world: &World,
     st: &mut ContactsUi,
     settings: &ContactsSettings,
     pics: &Pics,
@@ -2006,12 +2032,18 @@ fn sets_tab(
     let rows: Vec<(Uuid, String, bool, Option<Color32>)> = members
         .iter()
         .map(|id| {
-            let color = world.contact_sets.friend_color(id, |x| social.is_friend(x)).map(color32);
+            // none for a resident whose name RLVa hides
+            // (LGGContactSets::hasFriendColorThatShouldShow)
+            let color = world
+                .rlva_can_name(*id)
+                .then(|| world.contact_sets.friend_color(id, |x| social.is_friend(x)))
+                .flatten()
+                .map(color32);
             (*id, name_of(id), online(id), color)
         })
         .collect();
     for (id, ..) in &rows {
-        world.social.want_name(*id);
+        social.avatar_names.want(id);
     }
     st.set_sel.retain(|id| members.contains(id));
     let order = members.clone();
@@ -2026,9 +2058,9 @@ fn sets_tab(
                 egui::ComboBox::from_id_salt("contact_set_combo")
                     .width(combo_w - 8.0)
                     .selected_text(set_label(&choice))
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for s in &set_names {
-                            if ui.selectable_label(choice == *s, s).clicked() {
+                            if widgets::choice_label(ui, choice == *s, s).clicked() {
                                 st.set_choice = Some(s.clone());
                                 st.set_sel.clear();
                             }
@@ -2042,7 +2074,7 @@ fn sets_tab(
                             contact_sets::PSEUDONYM,
                             contact_sets::EXTRA_AVS,
                         ] {
-                            if ui.selectable_label(choice == s, set_label(s)).clicked() {
+                            if widgets::choice_label(ui, choice == s, set_label(s)).clicked() {
                                 st.set_choice = Some(s.to_owned());
                                 st.set_sel.clear();
                             }
@@ -2067,7 +2099,7 @@ fn sets_tab(
                     st.configure_set(&choice);
                 }
                 if icon_button(ui, p, "plus", aurora_i18n::tr!("ui-contacts-add-a-new-contact-set"), true).clicked() {
-                    st.dialog = Some(Dialog::AddSet(aurora_i18n::tr!("ui-contacts-new-contact-set-2").into()));
+                    st.ask_new_set();
                 }
                 if icon_button(
                     ui,
@@ -2192,7 +2224,7 @@ fn sets_tab(
 fn set_buttons(
     ui: &mut egui::Ui,
     p: &Palette,
-    world: &mut World,
+    world: &World,
     st: &mut ContactsUi,
     choice: &str,
     set_names: &[String],
@@ -2220,8 +2252,12 @@ fn set_buttons(
         }
         for to in others {
             if menu::item(ui, p, "users-group", to) {
-                let social = &world.social;
-                world.contact_sets.move_to_set(&sel, choice, to, |id| social.is_friend(id));
+                let edit = SetEdit::Move {
+                    from: choice.to_owned(),
+                    to: to.clone(),
+                    ids: sel.clone(),
+                };
+                context::request(ui.ctx(), CtxAction::ContactSet(edit));
             }
         }
     });
@@ -2293,8 +2329,7 @@ fn set_buttons(
         aurora_i18n::tr!("ui-contacts-remove-this-resident-s-nickname"),
         has_sel && any_alias,
     ) {
-        let social = &world.social;
-        world.contact_sets.clear_pseudonym(&sel, |id| social.is_friend(id));
+        context::request(ui.ctx(), CtxAction::ContactSet(SetEdit::ClearNickname(sel.clone())));
     }
     let any_dn_removed = sel.iter().any(|id| world.contact_sets.has_display_name_removed(id));
     if side_button(
@@ -2304,8 +2339,7 @@ fn set_buttons(
         aurora_i18n::tr!("ui-contacts-remove-this-resident-s-display-name"),
         has_sel && !any_dn_removed,
     ) {
-        let social = &world.social;
-        world.contact_sets.remove_display_name(&sel, |id| social.is_friend(id));
+        context::request(ui.ctx(), CtxAction::ContactSet(SetEdit::RemoveDisplayName(sel.clone())));
     }
 }
 
@@ -2555,9 +2589,9 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
                 actions.push(ContactsAction::Net(NetCommand::TerminateFriendship(id)));
             }
         }
-        Dialog::ModifyRights { changes, .. } => {
+        Dialog::ModifyRights { changes, grant } => {
             actions.extend(
-                changes
+                confirmed_rights(&world.social.friends, &changes, grant)
                     .into_iter()
                     .map(|(friend, rights)| ContactsAction::Net(NetCommand::GrantUserRights { friend, rights })),
             );
@@ -2618,6 +2652,30 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    /// Follow, then "Stop following", for a friend drawn around us; nothing
+    /// points at them while RLVa hides who is around.
+    #[test]
+    fn the_friend_menu_follows_a_friend_around_us() {
+        let friend = id(7);
+        let mut world = context::world_with_avatar(friend);
+        let p = crate::theme::Theme::default().palette();
+        let click = |world: &World, who: Uuid, key: &'static str| {
+            let (mut st, mut settings) = (ContactsUi::default(), ContactsSettings::default());
+            context::click_row(aurora_i18n::text(key), &mut |ui| {
+                friend_menu(ui, &p, world, &mut st, &mut settings, who, &mut Vec::new());
+            })
+        };
+        let asked = click(&world, friend, "common-follow");
+        assert!(matches!(&asked[..], [CtxAction::FollowAvatar(i)] if *i == friend), "{asked:?}");
+        assert!(click(&world, id(8), "common-follow").is_empty(), "a friend who is elsewhere");
+        world.following_avatar = Some(friend);
+        let asked = click(&world, friend, "ui-context-stop-following");
+        assert!(matches!(&asked[..], [CtxAction::StopFollowing]), "{asked:?}");
+        world.rlva_configure(true);
+        world.rlva_console_input("@shownames=n");
+        assert!(click(&world, friend, "common-follow").is_empty(), "greyed under @shownames");
     }
 
     #[test]
@@ -2700,6 +2758,30 @@ mod tests {
             rights_for_selection(&friends, &[id(1), id(9)], id(1), modify, true),
             vec![(id(1), online | modify)]
         );
+    }
+
+    /// Yes comes later than the question: the online status and map rights
+    /// given or taken back meanwhile stay as they are.
+    #[test]
+    fn yes_changes_only_the_right_that_was_asked() {
+        use crate::world::social::Friend;
+        let friend = |n, rights_given| Friend {
+            id: id(n),
+            online: true,
+            rights_given,
+            rights_has: 0,
+        };
+        let (online, map, modify) = (rights::ONLINE_STATUS, rights::MAP_LOCATION, rights::MODIFY_OBJECTS);
+        // asked when each had the online status alone
+        let asked: Vec<_> = (1..=5).map(|n| (id(n), online | modify)).collect();
+        // the first lost it since, the second got the map, the fourth has
+        // the right already, and the fifth is no longer a friend
+        let friends = [friend(1, 0), friend(2, online | map), friend(3, online), friend(4, online | modify)];
+        assert_eq!(
+            confirmed_rights(&friends, &asked, true),
+            [(id(1), modify), (id(2), online | map | modify), (id(3), online | modify)]
+        );
+        assert_eq!(confirmed_rights(&friends, &asked, false), [(id(4), online)]);
     }
 
     #[test]

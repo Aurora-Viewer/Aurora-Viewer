@@ -676,6 +676,7 @@ fn drawer_contents_participate_in_live_menu_refresh_and_bug_visibility() {
                 separator: false,
                 enabled: true,
                 checked: None,
+                keys: String::new(),
             }],
             ..Default::default()
         },
@@ -1039,6 +1040,7 @@ fn water_mode_toolbar_buttons_are_opt_in_and_preserve_saved_placements() {
     let mut toolbar = ToolbarSettings {
         vr_button_migrated: true,
         director_button_migrated: true,
+        command_search_button_migrated: true,
         ..Default::default()
     };
     let mut state = ToolbarUi::default();
@@ -1109,9 +1111,9 @@ fn toolbar_migration_uses_the_first_connected_accounts_layout_not_another_accoun
     assert_eq!(
         common.buttons(&layout()).iter().map(|b| b.command.as_str()).collect::<Vec<_>>(),
         if cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")) {
-            vec!["inventory", "vr_view", "director"]
+            vec!["inventory", "vr_view", "director", "command_search"]
         } else {
-            vec!["inventory", "director"]
+            vec!["inventory", "director", "command_search"]
         }
     );
     assert!(common.locked);
@@ -1276,6 +1278,30 @@ fn toolbar_editor_category_choice_filters_tiles_and_searches_within_the_category
     assert!(bench.ctx.read_response(egui::Id::unique(("toolbar_tile", "inventory"))).is_none());
 }
 
+/// Typos are forgiven within the category chosen: a tile of another one
+/// that matches as typed, which is not shown, does not stop them.
+#[test]
+fn toolbar_editor_forgives_a_typo_within_the_category_chosen() {
+    let tiles = catalogue_view::entries(&layout(), &ToolbarSettings::default(), &Default::default());
+    // a command found in its own category only
+    let (query, own, other) = tiles
+        .iter()
+        .find_map(|tile| {
+            let query = tile.button.command.clone();
+            let other = catalogue_view::Category::ALL
+                .into_iter()
+                .find(|category| !tiles.iter().any(|t| t.category == *category && t.matches(&query)))?;
+            Some((query, tile.category, other))
+        })
+        .expect("a command of one category only");
+    let typos = |category, filter: &str| catalogue_view::forgives_typos(&tiles, category, false, filter);
+    assert!(!typos(None, &query), "{query}: as typed in all of them");
+    assert!(!typos(Some(own), &query), "{query}: as typed in {own:?}");
+    assert!(typos(Some(other), &query), "{query}: not in {other:?}");
+    assert!(typos(None, "qzxwvkp"));
+    assert!(!typos(Some(other), ""));
+}
+
 impl Default for Bench {
     fn default() -> Self {
         let settings = crate::settings::Settings {
@@ -1400,7 +1426,18 @@ impl Bench {
 
     /// The window's tile of `command`, filtered to the top of the grid.
     fn tile_rect(&mut self, command: &str) -> Rect {
-        self.state.search = command.into();
+        self.tile_rect_searched(command, command)
+    }
+
+    /// `tile_rect` found by the name the command shows, for one whose name
+    /// is not its id in every language.
+    fn named_tile_rect(&mut self, command: &str) -> Rect {
+        let label = catalogue::find(command).expect("a command").label();
+        self.tile_rect_searched(command, label)
+    }
+
+    fn tile_rect_searched(&mut self, command: &str, search: &str) -> Rect {
+        self.state.search = search.into();
         self.frame(vec![]);
         self.frame(vec![]);
         self.ctx
@@ -1958,12 +1995,12 @@ fn toolbar_catalogue_holds_firestorm_commands_and_runs_the_ready_ones() {
     let skin = Layout::default();
     let all = catalogue(&skin);
     // every command but bar_account and bar_system, which stay out of the catalogue
-    assert_eq!(all.len(), 129);
+    assert_eq!(all.len(), 131);
     assert!(
         !all.iter()
             .any(|button| matches!(button.command.as_str(), "bar_account" | "bar_system"))
     );
-    assert_eq!(COMMANDS.len(), 131);
+    assert_eq!(COMMANDS.len(), 133);
     let mut ids: Vec<_> = COMMANDS.iter().map(|c| c.id).collect();
     ids.sort_unstable();
     ids.dedup();
@@ -2057,16 +2094,16 @@ fn toolbar_window_tiles_show_placed_and_missing_commands() {
     for _ in 0..4 {
         bench.frame(vec![]);
     }
-    let radar = bench.tile_rect("radar");
+    let radar = bench.named_tile_rect("radar");
     // the placed tile cannot be added again
     bench.pointer(radar.center(), true, false);
     bench.pointer(radar.center(), false, false);
     assert_eq!(bench.saves, 0);
-    let flickr = bench.tile_rect("flickr");
+    let flickr = bench.named_tile_rect("flickr");
     bench.pointer(flickr.center(), true, false);
     bench.pointer(flickr.center(), false, false);
     assert_eq!(bench.saves, 0, "not in Aurora yet");
-    let build = bench.tile_rect("build");
+    let build = bench.named_tile_rect("build");
     bench.pointer(build.center(), true, false);
     bench.pointer(build.center(), false, false);
     assert_eq!(bench.saves, 1);
@@ -2296,6 +2333,20 @@ fn menu_toolbar_buttons_follow_the_app_state_without_the_top_bar() {
     assert!(lit(&bench, &output, "quickjump"), "Quickjump lights while on");
 }
 
+/// The Quick Find button is lit while the palette is open.
+#[test]
+fn the_quick_find_button_is_lit_while_it_is_open() {
+    let mut bench = Bench::default();
+    bench.settings.buttons = Some(vec![button("search"), button("command_search")]);
+    bench.frame(vec![]);
+    for open in [false, true, false] {
+        bench.state.command_search_active = open;
+        let output = bench.frame(vec![]);
+        assert_eq!(lit(&bench, &output, "command_search"), open);
+        assert!(!lit(&bench, &output, "search"), "its neighbour stays dark");
+    }
+}
+
 /// enable_standup_self (indra/newview/llviewermenu.cpp): the Stand up
 /// button does nothing while standing, and stands while seated.
 #[test]
@@ -2365,6 +2416,37 @@ fn saved_build_buttons_take_the_build_window_icons() {
     assert!(!settings.migrate_build_icons(), "once");
 }
 
+/// A Quick Find button saved with its former keyboard takes the bolt, on a
+/// bar and in a drawer; another icon, and another command's keyboard, stay.
+#[test]
+fn a_saved_quick_find_button_takes_the_bolt() {
+    let saved = |command: &str, icon: &str| super::super::bars::top::button(command, icon);
+    let mut settings = ToolbarSettings {
+        buttons: Some(vec![
+            saved("command_search", "keyboard-filled"),
+            saved("inventory", "keyboard-filled"),
+        ]),
+        top: vec![saved("command_search", "star-filled")],
+        ..Default::default()
+    };
+    settings.drawers.insert(
+        "d".into(),
+        drawers::Drawer {
+            buttons: vec![saved("command_search", "keyboard-filled")],
+            ..Default::default()
+        },
+    );
+    assert!(settings.migrate_build_icons());
+    let icons = |bar: &[ToolButton]| bar.iter().map(|b| b.icon.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        icons(settings.buttons.as_deref().expect("bottom bar")),
+        ["bolt-filled", "keyboard-filled"]
+    );
+    assert_eq!(icons(&settings.top), ["star-filled"]);
+    assert_eq!(icons(&settings.drawers["d"].buttons), ["bolt-filled"]);
+    assert!(!settings.migrate_build_icons(), "once");
+}
+
 #[test]
 fn director_button_is_added_next_to_the_photo_button_once() {
     let commands = |bar: &[ToolButton]| bar.iter().map(|b| b.command.clone()).collect::<Vec<_>>();
@@ -2423,11 +2505,162 @@ fn director_button_is_added_next_to_the_photo_button_once() {
     assert_eq!(commands(&placed.left), ["director"]);
 }
 
+/// The default bar and every built-in interface have Command Search right
+/// after Search, once.
+#[test]
+fn command_search_is_right_after_search_by_default() {
+    let skin = Layout::default();
+    let bars = [skin.toolbar.clone()]
+        .into_iter()
+        .chain(presets::Preset::ALL.map(|preset| preset.layout(&skin).buttons.expect("a bundled bottom bar")));
+    for bar in bars {
+        let bar = commands(&bar);
+        let search = bar.iter().position(|c| *c == "search").expect("Search");
+        assert_eq!(bar.get(search + 1), Some(&"command_search"), "{bar:?}");
+        assert_eq!(bar.iter().filter(|c| **c == "command_search").count(), 1, "{bar:?}");
+    }
+}
+
+#[test]
+fn command_search_button_is_added_next_to_search_once() {
+    // a bar that follows the skin is left as it is: the default has it
+    let mut skin = ToolbarSettings::default();
+    assert!(skin.migrate_command_search_button());
+    assert!(skin.buttons.is_none());
+    // an arranged bottom bar: after Search, once, with the catalogue's icon
+    let mut settings = ToolbarSettings {
+        buttons: Some(vec![button("inventory"), button("search"), button("preferences")]),
+        ..Default::default()
+    };
+    assert!(settings.migrate_command_search_button());
+    let bottom = settings.buttons.as_mut().expect("custom toolbar");
+    assert_eq!(commands(bottom), ["inventory", "search", "command_search", "preferences"]);
+    assert_eq!(bottom[2].icon, catalogue::find("command_search").expect("the command").icon);
+    bottom.retain(|b| b.command != "command_search");
+    assert!(
+        !settings.migrate_command_search_button(),
+        "a removed Command Search button stays removed"
+    );
+    assert_eq!(
+        commands(settings.buttons.as_ref().expect("custom toolbar")),
+        ["inventory", "search", "preferences"]
+    );
+    // Search on another bar: the button joins it there
+    for bar in [Bar::Left, Bar::Right, Bar::Top] {
+        let mut other = ToolbarSettings {
+            buttons: Some(vec![button("inventory")]),
+            ..Default::default()
+        };
+        other.set_bar(bar, vec![button("search"), button("worldmap")]);
+        other.migrate_command_search_button();
+        assert_eq!(
+            commands(other.bar(bar, &layout())),
+            ["search", "command_search", "worldmap"],
+            "{bar:?}"
+        );
+        assert_eq!(commands(other.buttons.as_ref().expect("custom toolbar")), ["inventory"], "{bar:?}");
+    }
+    // no Search on a bar (none, or one in a drawer): at the end of the bottom bar
+    for drawer in [vec![], vec![button("search")]] {
+        let mut none = ToolbarSettings {
+            buttons: Some(vec![button("inventory"), button("drawer:mine")]),
+            ..Default::default()
+        };
+        none.drawers.insert(
+            "drawer:mine".into(),
+            drawers::Drawer {
+                buttons: drawer,
+                ..Default::default()
+            },
+        );
+        none.migrate_command_search_button();
+        assert_eq!(
+            commands(none.buttons.as_ref().expect("custom toolbar")),
+            ["inventory", "drawer:mine", "command_search"]
+        );
+    }
+}
+
+#[test]
+fn command_search_button_leaves_an_emptied_bar_and_a_placed_button_alone() {
+    let mut empty = ToolbarSettings {
+        buttons: Some(vec![]),
+        left: vec![button("search")],
+        ..Default::default()
+    };
+    assert!(empty.migrate_command_search_button());
+    assert!(empty.buttons.as_ref().expect("explicit empty toolbar").is_empty());
+    assert_eq!(commands(&empty.left), ["search"]);
+    // already on a bar
+    let arranged = ToolbarSettings {
+        buttons: Some(vec![button("search"), button("drawer:mine")]),
+        ..Default::default()
+    };
+    for bar in Bar::ALL {
+        let mut placed = arranged.clone();
+        let mut buttons = placed.bar(bar, &layout()).to_vec();
+        buttons.push(button("command_search"));
+        placed.set_bar(bar, buttons);
+        let before = placed.clone();
+        assert!(placed.migrate_command_search_button());
+        placed.command_search_button_migrated = false;
+        assert_eq!(placed, before, "{bar:?}");
+    }
+    // in a drawer, or in a floating block, which needs no button of its own
+    for floating in [None, Some(drawers::Floating::default())] {
+        let mut placed = arranged.clone();
+        placed.drawers.insert(
+            "drawer:mine".into(),
+            drawers::Drawer {
+                buttons: vec![button("command_search")],
+                floating,
+                ..Default::default()
+            },
+        );
+        let before = placed.clone();
+        assert!(placed.migrate_command_search_button());
+        placed.command_search_button_migrated = false;
+        assert_eq!(placed, before);
+    }
+}
+
+/// A login gives an arranged bar the button once: removed, it stays so
+/// through a restart and another account's login.
+#[test]
+fn login_gives_an_arranged_bar_command_search_once() {
+    let account = uuid::Uuid::from_u128(101);
+    let mut settings = crate::settings::Settings {
+        toolbar: Some(ToolbarSettings {
+            buttons: Some(vec![button("search"), button("people")]),
+            vr_button_migrated: true,
+            director_button_migrated: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(settings.migrate_toolbar(account));
+    let bottom = |s: &crate::settings::Settings| {
+        let bar = s.toolbar.as_ref().and_then(|t| t.buttons.clone()).expect("custom toolbar");
+        bar.into_iter().map(|b| b.command).collect::<Vec<_>>()
+    };
+    assert_eq!(bottom(&settings), ["search", "command_search", "people"]);
+    let toolbar = settings.toolbar.as_mut().expect("custom toolbar");
+    toolbar
+        .buttons
+        .as_mut()
+        .expect("custom toolbar")
+        .retain(|b| b.command != "command_search");
+    let mut restored: crate::settings::Settings =
+        serde_json::from_str(&serde_json::to_string(&settings).expect("settings")).expect("restart");
+    assert!(!restored.migrate_toolbar(uuid::Uuid::from_u128(102)));
+    assert_eq!(bottom(&restored), ["search", "people"]);
+}
+
 /// Floating blocks (human request, 2026-11-25): the catalogue's entry makes
 /// one with its button, its buttons follow the one-place rule, it outlives
-/// its button, and only the user's own can be deleted.
+/// its button, and the import block is deleted like the user's own.
 #[test]
-fn floating_blocks_keep_one_place_per_command_and_only_the_users_are_deleted() {
+fn floating_blocks_keep_one_place_per_command_and_any_of_them_is_deleted() {
     let mut settings = ToolbarSettings {
         composed: true,
         buttons: Some(vec![button("inventory"), button("import_texture")]),
@@ -2853,7 +3086,8 @@ fn the_interfaces_block_and_customize_interface_swapped_their_icons() {
 }
 
 /// A floating block emptied goes as any block, its button and its look
-/// with it: it has no Delete of its own (human request, 2026-11-26).
+/// with it (human request, 2026-11-26), without the "Remove block" of its
+/// right click.
 #[test]
 fn a_floating_block_emptied_goes_as_any_block() {
     let mut settings = ToolbarSettings {

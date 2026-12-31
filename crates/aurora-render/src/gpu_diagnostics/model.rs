@@ -11,7 +11,7 @@ pub(super) enum FaultStatus {
     /// Offered, not asked for (`AURORA_GPU_DEVICE_FAULT=0`, or a device
     /// that did not open with it).
     Disabled,
-    /// Lost, the report not read yet (the reader thread has not finished).
+    /// Lost, the report not read yet (the driver has not given it).
     Pending,
     /// Read: the driver gave no address, no record and no text.
     NoDetail,
@@ -48,7 +48,7 @@ const STATUSES: [FaultStatus; 11] = [
     FaultStatus::Unreadable,
 ];
 
-/// What became of the pass markers (`AURORA_GPU_MARKERS=1`).
+/// What became of the pass markers (after_loss.rs says when they are asked for).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum MarkerStatus {
     /// Not asked for: the crash report has no row for them.
@@ -75,6 +75,13 @@ pub(super) enum MarkerStatus {
     BetweenFrames,
     /// Read: values that no frame sent.
     Unreadable,
+}
+
+impl MarkerStatus {
+    /// The markers said where the GPU stopped.
+    pub(super) fn read(self) -> bool {
+        matches!(self, Self::InPass | Self::BetweenFrames)
+    }
 }
 
 /// The marker statuses in the order of their numbers on disk.
@@ -163,6 +170,105 @@ pub(super) fn pass_at_loss(words: &[u32; PASS_COUNT], sent: u32) -> (MarkerStatu
     }
 }
 
+/// The words of a markers' row, `None` when they were not asked for.
+fn pass_text(markers: MarkerStatus, pass: u8) -> Option<String> {
+    let pass = PASSES.get(usize::from(pass)).copied().unwrap_or(PASSES[0]);
+    Some(match markers {
+        MarkerStatus::Off => return None,
+        MarkerStatus::NotOffered => "asked for; the driver does not offer them".into(),
+        MarkerStatus::NotOnDevice => "asked for; this device opened without them".into(),
+        MarkerStatus::Running => "on; no loss".into(),
+        MarkerStatus::Pending => "on; not read yet".into(),
+        MarkerStatus::Simulated => "not read: the loss was simulated".into(),
+        MarkerStatus::Unconfirmed => "not read: Vulkan did not confirm the loss".into(),
+        MarkerStatus::NoPass => "none: no pass had finished".into(),
+        MarkerStatus::InPass => format!("{} [{}]", pass.1, pass.0),
+        MarkerStatus::BetweenFrames => "after the frame's last pass, or at the next frame's start (the markers cannot tell which)".into(),
+        MarkerStatus::Unreadable => "unreadable: values no frame sent".into(),
+    })
+}
+
+/// The markers' status and pass of their numbers on disk: a pass only with
+/// [`MarkerStatus::InPass`], and one of the list.
+fn markers_of(status: u32, pass: u32) -> Option<(MarkerStatus, u8)> {
+    let markers = *MARKER_STATUSES.get(status as usize)?;
+    if pass as usize >= PASS_COUNT || (pass != 0 && markers != MarkerStatus::InPass) {
+        return None;
+    }
+    Some((markers, pass as u8))
+}
+
+/// The pass markers at a loss after the session's first, on a device a
+/// recovery opened. The markers turn themselves on after a loss, so the
+/// first one often has no pass and a later one has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaterLoss {
+    /// Which loss of the process it was, from 2.
+    number: u32,
+    markers: MarkerStatus,
+    pass: u8,
+}
+
+/// The highest loss number a report may name.
+const MAX_LOSSES: u32 = 9999;
+
+impl LaterLoss {
+    /// Loss `number`, as its device's `report` stands; `None` when the
+    /// markers were not asked for on it.
+    pub(super) fn of(number: u32, report: &Report) -> Option<Self> {
+        (report.markers != MarkerStatus::Off).then_some(Self {
+            number: number.clamp(2, MAX_LOSSES),
+            markers: report.markers,
+            pass: report.pass,
+        })
+    }
+
+    /// The markers said where the GPU stopped.
+    pub fn pass_read(&self) -> bool {
+        self.markers.read()
+    }
+
+    /// Both are of one loss, whatever was read of its markers so far.
+    pub fn same_loss(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+
+    /// Whether `self` takes the place of `held`, the later loss on record:
+    /// the first one whose markers said where the GPU stopped stays (a
+    /// loss soon after it runs with the safe graphics), until then the newest.
+    pub(super) fn replaces(&self, held: Option<&Self>) -> bool {
+        held.is_none_or(|held| !held.pass_read() && (self.pass_read() || self.number >= held.number))
+    }
+
+    /// The crash report's "GPU pass at a later loss" row.
+    pub fn text(&self) -> String {
+        format!("loss {}: {}", self.number, pass_text(self.markers, self.pass).unwrap_or_default())
+    }
+
+    /// On disk: numbers only, as [`Report::encode_public`], in a file of
+    /// its own.
+    pub fn encode_public(&self) -> String {
+        format!("l1 {} {} {}\n", self.number, self.markers as u8, self.pass)
+    }
+
+    /// The loss of [`LaterLoss::encode_public`]; `None` for anything else.
+    pub fn decode_public(text: &str) -> Option<Self> {
+        if text.len() > 128 {
+            return None;
+        }
+        let mut fields = text.split_whitespace();
+        if fields.next() != Some("l1") {
+            return None;
+        }
+        let numbers: Vec<u32> = fields.map(str::parse).collect::<Result<_, _>>().ok()?;
+        let [number, markers, pass] = numbers[..] else {
+            return None;
+        };
+        let (markers, pass) = markers_of(markers, pass)?;
+        ((2..=MAX_LOSSES).contains(&number) && markers != MarkerStatus::Off).then_some(Self { number, markers, pass })
+    }
+}
+
 /// The addresses and vendor records read at most: the driver's counts are
 /// not trusted for the size of the arrays.
 pub(super) const MAX_ADDRESSES: u32 = 1024;
@@ -242,22 +348,12 @@ impl Report {
 
     /// The markers' row, `None` when they were not asked for.
     pub fn pass_text(&self) -> Option<String> {
-        let pass = PASSES.get(usize::from(self.pass)).copied().unwrap_or(PASSES[0]);
-        Some(match self.markers {
-            MarkerStatus::Off => return None,
-            MarkerStatus::NotOffered => "asked for; the driver does not offer them".into(),
-            MarkerStatus::NotOnDevice => "asked for; this device opened without them".into(),
-            MarkerStatus::Running => "on; no loss".into(),
-            MarkerStatus::Pending => "on; not read yet".into(),
-            MarkerStatus::Simulated => "not read: the loss was simulated".into(),
-            MarkerStatus::Unconfirmed => "not read: Vulkan did not confirm the loss".into(),
-            MarkerStatus::NoPass => "none: no pass had finished".into(),
-            MarkerStatus::InPass => format!("{} [{}]", pass.1, pass.0),
-            MarkerStatus::BetweenFrames => {
-                "after the frame's last pass, or at the next frame's start (the markers cannot tell which)".into()
-            }
-            MarkerStatus::Unreadable => "unreadable: values no frame sent".into(),
-        })
+        pass_text(self.markers, self.pass)
+    }
+
+    /// The markers said where the GPU stopped.
+    pub fn pass_read(&self) -> bool {
+        self.markers.read()
     }
 
     /// [`Report::pass_text`] where the session's own lines say the card
@@ -380,11 +476,7 @@ impl Report {
             return None;
         }
         let [markers, pass] = markers;
-        let markers = *MARKER_STATUSES.get(markers as usize)?;
-        // a pass only with InPass, and one of the list
-        if pass as usize >= PASS_COUNT || (pass != 0 && markers != MarkerStatus::InPass) {
-            return None;
-        }
+        let (markers, pass) = markers_of(markers, pass)?;
         Some(Self {
             offered: *offered == 1,
             enabled: *enabled == 1,
@@ -394,7 +486,7 @@ impl Report {
             address_kinds: *kinds,
             lost: *lost == 1,
             markers,
-            pass: pass as u8,
+            pass,
         })
     }
 }
@@ -572,6 +664,42 @@ mod tests {
             "f2 1 1 9 0 0 0 2 8 14",
         ] {
             assert_eq!(Report::decode_public(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_later_loss_keeps_the_first_pass_read_and_refuses_text() {
+        let at = |number, markers, pass| LaterLoss { number, markers, pass };
+        let pending = |n| at(n, MarkerStatus::Pending, 0);
+        // the newest, until one says where the GPU stopped
+        assert!(pending(2).replaces(None));
+        assert!(pending(3).replaces(Some(&pending(2))));
+        assert!(!pending(2).replaces(Some(&pending(3))));
+        assert!(at(2, MarkerStatus::Unconfirmed, 0).replaces(Some(&pending(2))));
+        // loss 2 read while loss 3 waits, then kept
+        let second = at(2, MarkerStatus::InPass, 6);
+        assert!(second.replaces(Some(&pending(3))));
+        assert!(!at(3, MarkerStatus::InPass, 1).replaces(Some(&second)));
+        // a device whose markers were not asked for has nothing to say
+        assert_eq!(LaterLoss::of(2, &Report::at_start(true, true)), None);
+
+        assert_eq!(second.text(), "loss 2: the ray-traced passes [ray-traced]");
+        assert_eq!(second.encode_public(), "l1 2 8 6\n");
+        assert_eq!(LaterLoss::decode_public("l1 2 8 6\n"), Some(second));
+        for bad in [
+            "",
+            "l1 2 8",
+            "l1 2 8 6 0",
+            "f1 2 8 6",
+            "l1 1 8 6",
+            "l1 10000 8 6",
+            "l1 2 0 0",
+            "l1 2 11 0",
+            "l1 2 8 21",
+            "l1 2 9 3",
+            "l1 2 8 ray-traced",
+        ] {
+            assert_eq!(LaterLoss::decode_public(bad), None, "{bad:?}");
         }
     }
 }

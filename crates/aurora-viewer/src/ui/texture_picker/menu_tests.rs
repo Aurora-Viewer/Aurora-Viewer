@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fspanelface.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llclipboard.cpp, llui/llfolderviewitem.cpp,
+//   llui/llscrolllistctrl.cpp, newview/lltexturectrl.cpp,
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The inventory's right-click menu in the texture and material picker
 //! (#4896): LLFloaterTexturePicker's inventory panel has the inventory's
 //! menus (`inventory::picker_menu`).
@@ -220,6 +237,31 @@ fn the_menu_commands_reach_the_inventory_dialogs_and_its_shared_clipboard() {
     ui.click(label(PROPERTIES), |ctx, p| bench.draw(ctx, p));
     ui.settle(|ctx, p| bench.draw(ctx, p));
     assert_eq!(picker_menu::properties(ui.ctx(), &bench.main), Some(brick));
+}
+
+/// The picker's menu works on a copy of the preferences: a folder color
+/// chosen there reaches the inventory's own.
+#[test]
+fn a_folder_color_chosen_in_the_picker_reaches_the_inventory() {
+    let mut bench = Bench::new(&[Item::texture(0x10, "Brick wall")]);
+    bench
+        .picker
+        .open_with_defaults("Texture", asset_of(Uuid::from_u128(0x10)), None, true);
+    let mut ui = PickerUi::new();
+    ui.settle(|ctx, p| bench.draw(ctx, p));
+    ui.right_click("Project textures", |ctx, p| bench.draw(ctx, p));
+    ui.settle(|ctx, p| bench.draw(ctx, p));
+    ui.click(aurora_i18n::tr!("inventory-folder-color-title"), |ctx, p| bench.draw(ctx, p));
+    ui.settle(|ctx, p| bench.draw(ctx, p));
+    let green = picker_menu::swatch(ui.ctx(), 4).expect("the sub-menu is open");
+    assert!(bench.prefs.folder_colors.is_empty());
+    ui.click_at(green, |ctx, p| bench.draw(ctx, p));
+    ui.settle(|ctx, p| bench.draw(ctx, p));
+    assert_eq!(
+        bench.prefs.folder_colors.iter().collect::<Vec<_>>(),
+        [(&FOLDER, &[0x30, 0xA4, 0x6C])],
+        "the folder of the row, in the color clicked"
+    );
 }
 
 #[test]

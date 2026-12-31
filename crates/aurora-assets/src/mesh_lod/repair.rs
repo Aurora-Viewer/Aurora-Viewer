@@ -174,6 +174,15 @@ fn worth_it(remaining: usize, source_triangles: usize) -> bool {
 /// A heavy level without the triangles that `max_error` (a fraction of the
 /// mesh's largest dimension) does not let see. None when it had few to lose.
 pub fn lighten(faces: &[MeshFace], max_error: f32) -> Option<LodLevel> {
+    lighten_with_helpers(faces, max_error, || 0)
+}
+
+/// Like [`lighten`], allowing spare workers in the caller's Rayon pool to
+/// prepare quadrics and measure edge costs. The callback reports the number of
+/// other workers available now. Return zero when other jobs need them.
+/// The callback can run on any worker between batches. It must not
+/// block, launch work or wait on the pool.
+pub fn lighten_with_helpers(faces: &[MeshFace], max_error: f32, available: fn() -> usize) -> Option<LodLevel> {
     let count = triangles(faces);
     if count < HEAVY_FROM / 2 {
         return None;
@@ -185,9 +194,14 @@ pub fn lighten(faces: &[MeshFace], max_error: f32) -> Option<LodLevel> {
     // At a fine error many meshes keep nearly every triangle. Check the
     // count before gathering their vertices, normals, skin and indices.
     // A source Work cannot build would come back unchanged from simplify.
-    let mut work = Work::build(faces, &options(max_error))?;
+    let mut work = Work::build_with_helpers(faces, &options(max_error), Some(available))?;
     work.reduce(&target);
-    worth_it(work.triangles(), count).then(|| work.finish())
+    if worth_it(work.triangles(), count) {
+        Some(work.finish())
+    } else {
+        work.recycle();
+        None
+    }
 }
 
 /// Reduce through the same targets as `simplify`, collecting only the
@@ -418,6 +432,40 @@ mod tests {
         let level = lighten(&source, 0.0005).expect("lighter");
         assert!(level.triangles * 2 < triangles(&source), "{}", level.triangles);
         assert!(level.error <= 0.0005);
+    }
+
+    #[test]
+    fn spare_workers_keep_the_same_collapses_even_when_all_are_busy() {
+        let mut face = blob(144, 80);
+        for p in &face.positions {
+            let w = (0.5 + 0.4 * p[2]).clamp(0.0, 1.0);
+            face.joints.push([1, 2, 0, 0]);
+            face.weights.push([w, 1.0 - w, 0.0, 0.0]);
+        }
+        let source = [MeshFace::default(), face];
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("workers");
+        let expected = lighten(&source, 0.002).expect("lighter");
+        let check = || {
+            let paths = || super::super::HELD.with(std::cell::Cell::get);
+            let before = paths();
+            let actual = lighten_with_helpers(&source, 0.002, || 1).expect("lighter");
+            let after = paths();
+            assert!(after[4] > before[4]);
+            assert!(after[5] > before[5]);
+            assert_eq!(actual.triangles, expected.triangles);
+            assert_eq!(actual.error.to_bits(), expected.error.to_bits());
+            assert_eq!(actual.source_vertices, expected.source_vertices);
+            assert_eq!(actual.faces, expected.faces);
+        };
+        pool.install(check);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("single worker")
+            .install(check);
+        // Even when both owners saw the same spare worker, neither
+        // depends on a queued helper ever getting a turn.
+        pool.broadcast(|_| check());
     }
 
     #[test]

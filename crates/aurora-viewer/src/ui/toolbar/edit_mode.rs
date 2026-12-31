@@ -193,6 +193,7 @@ pub fn cell(
 }
 
 pub fn source_menu(response: &egui::Response, p: &Palette, toolbar: &mut ToolbarUi, settings: &ToolbarSettings, command: &str) {
+    let p = &p.window();
     if command != "aurora_menu"
         && !super::commands::catalogue(&response.ctx)
             .find(command)

@@ -117,7 +117,7 @@ fn rlva_vendor_payments_follow_buy_while_resident_payments_follow_pay() {
 }
 
 #[test]
-fn rlva_only_an_actual_remove_locked_hud_prevents_hiding_huds_and_using_wireframe() {
+fn rlva_only_an_actual_remove_locked_hud_stays_on_screen_and_prevents_wireframe() {
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     for event in crate::demo::events() {
         world.apply(event);
@@ -3711,6 +3711,82 @@ fn rlva_killed_attachment_clears_the_rules_rooted_on_it_but_not_during_a_telepor
         3,
         "the other attachment's rule and the listener's two"
     );
+    // its own @detach=n locked it: it is put back at its point
+    world.rlva_watchdog_tick(std::time::Instant::now());
+    assert_eq!(world.rlva.watchdog.pending.get(&root).map(|p| p.attachment.point), Some(5));
+
+    // one nothing locks stays off, whatever other rule it held
+    let other_local = parity_local(&world, other);
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![other_local],
+    });
+    world.rlva_watchdog_tick(std::time::Instant::now());
+    assert!(!world.rlva.watchdog.pending.contains_key(&other));
+}
+
+/// An attachment its own `@detach=n` locks is put back even when it was
+/// killed before the watchdog saw it worn, but not one worn again since.
+#[test]
+fn rlva_a_locked_attachment_killed_before_it_was_seen_is_put_back() {
+    use aurora_net::NetEvent;
+    for (first_pass, again) in [(false, false), (true, false), (true, true)] {
+        let mut world = parity_demo_world();
+        let handle = world.main_region.unwrap();
+        world.movement_complete = true;
+        if first_pass {
+            world.rlva_watchdog_tick(std::time::Instant::now());
+        }
+        let root = worn_attachment(&mut world, 0x7001, 5);
+        command(&mut world.rlva, root, "@detach=n");
+        let root_local = parity_local(&world, root);
+        world.apply(NetEvent::ObjectsKilled {
+            handle,
+            local_ids: vec![root_local],
+        });
+        if again {
+            worn_attachment(&mut world, 0x7001, 5);
+        }
+        world.rlva_watchdog_tick(std::time::Instant::now());
+        let point = world.rlva.watchdog.pending.get(&root).map(|p| p.attachment.point);
+        assert_eq!(point, (!again).then_some(5), "a pass before: {first_pass}");
+        assert!(world.rlva.watchdog.locked_kills.is_empty());
+    }
+}
+
+/// @fly=n refuses every take-off (LLAgent::setFlying), an arrival with "fly
+/// after teleport" included, and leaves the flight its issuer forced.
+#[test]
+fn rlva_fly_refuses_a_take_off_whatever_asks_for_it() {
+    let mut world = parity_demo_world();
+    world.set_flying(true);
+    assert!(world.agent.flying);
+    world.set_flying(false);
+    command(&mut world.rlva, A, "@fly=n");
+    world.set_flying(true);
+    assert!(!world.agent.flying);
+    let handle = world.main_region.unwrap();
+    world.fly_after_teleport = true;
+    world.apply(aurora_net::NetEvent::TeleportFinished { handle, flying: false });
+    assert!(!world.agent.flying);
+    world.agent.flying = true;
+    world.set_flying(true);
+    assert!(world.agent.flying, "a flight already there");
+    world.set_flying(false);
+    assert!(!world.agent.flying);
+}
+
+/// A sky forced under the object's own lock goes with the lock, even when
+/// both come before the queue runs.
+#[test]
+fn rlva_a_sky_forced_under_a_lock_goes_with_it() {
+    let mut world = parity_demo_world();
+    command(&mut world.rlva, A, "@setenv=n,setenv_ambient:0.2/0.4/0.6=force,setenv=y");
+    assert!(world.rlva.pending.is_empty());
+    world.rlva_pending();
+    assert!(world.rlva.environment.is_none());
+    command(&mut world.rlva, A, "@setenv_ambient:0.2/0.4/0.6=force");
+    assert_eq!(world.rlva.pending.len(), 1, "without a lock, the user's own sky");
 }
 
 /// RlvObject::RlvObject: the issuer is looked up when its first rule is
@@ -4593,6 +4669,45 @@ fn rlva_fartouch_keeps_far_objects_out_of_the_build_selection() {
     assert!(world.rlva_within_fartouch(other) && crate::build::selectable(&world, other));
 }
 
+/// The HUDs that stay when the HUDs are hidden: those the user cannot take
+/// off, and no other attachment, however it is locked.
+#[test]
+fn rlva_locked_huds_are_the_only_ones_to_stay() {
+    let (mut world, _, _) = build_escape_world();
+    let (top, bottom) = (worn_attachment(&mut world, 9107, 33), worn_attachment(&mut world, 9108, 37));
+    let chest = worn_attachment(&mut world, 9109, 1);
+    let index = |world: &crate::world::World, item: Uuid| {
+        let worn = |o: &crate::world::objects::Object| o.attachment_item_id() == Some(item);
+        world.objects.iter().find(|(_, o)| worn(o)).expect("worn").0
+    };
+    let locked = |world: &crate::world::World| {
+        let huds = world.rlva_locked_huds();
+        assert_eq!(world.rlva_has_locked_hud(), !huds.is_empty());
+        [top, bottom, chest].map(|item| world.hud_among(index(world, item), &huds))
+    };
+    assert_eq!(locked(&world), [false; 3], "nothing is locked");
+    command(&mut world.rlva, A, "@remattach:chest=n");
+    assert_eq!(locked(&world), [false; 3], "a body attachment is no HUD");
+    command(&mut world.rlva, A, &format!("@remattach:{}=n", inventory::POINTS[33]));
+    assert_eq!(locked(&world), [true, false, false]);
+    // the HUD's own @detach=n
+    let id = world.objects.get(index(&world, bottom)).unwrap().full_id;
+    command(&mut world.rlva, id, "@detach=n");
+    assert_eq!(locked(&world), [true, true, false]);
+    command(&mut world.rlva, A, "@clear");
+    assert_eq!(locked(&world), [false, true, false]);
+    // every point
+    command(&mut world.rlva, A, "@remattach=n");
+    assert_eq!(locked(&world), [true, true, false]);
+    world.kept_huds = Some(world.rlva_locked_huds());
+    assert!(!world.hud_put_away(index(&world, top)));
+    world.kept_huds = Some(Vec::new());
+    assert!(world.hud_put_away(index(&world, top)));
+    assert!(!world.hud_put_away(index(&world, chest)), "only a HUD can be put away");
+    world.rlva_configure(false);
+    assert_eq!(locked(&world), [false; 3], "RLVa off locks nothing");
+}
+
 /// render_hud_attachments (llviewerdisplay.cpp): while a HUD is locked the
 /// HUD view zooms out to 85 % at most, and Aurora's own zoom of that HUD
 /// does not shrink it; the saved size comes back with the release.
@@ -4674,6 +4789,23 @@ fn rlva_forced_wear_is_asked_again_once_its_object_came_and_left() {
     let mut world = parity_demo_world();
     let handle = world.main_region.unwrap();
     let item = Uuid::from_u128(0x7101);
+    // (without a Current Outfit the wear could not go out)
+    let cof = Uuid::from_u128(0x7100);
+    world.inventory.folders.insert(
+        cof,
+        crate::world::inventory::Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: cof,
+                parent: world.inventory.root,
+                type_default: crate::world::outfit::FT_CURRENT_OUTFIT,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: crate::world::inventory::FetchState::Fetched,
+            library: false,
+        },
+    );
     world.inventory.items.insert(
         item,
         aurora_net::inventory::InvItem {
@@ -4710,6 +4842,40 @@ fn rlva_forced_wear_is_asked_again_once_its_object_came_and_left() {
     assert!(
         !world.rlva_force_settled(&action, start + std::time::Duration::from_secs(1)),
         "the same object is asked for again"
+    );
+
+    // a second batch asks for it with another object while it is on its way;
+    // it arrives and is taken off, then that batch fails
+    let other = Uuid::from_u128(0x7102);
+    let object = world.inventory.items[&item].clone();
+    world
+        .inventory
+        .items
+        .insert(other, aurora_net::inventory::InvItem { id: other, ..object });
+    let both = Action::Force {
+        remove: Vec::new(),
+        wear: [item, other]
+            .into_iter()
+            .map(|item| WearRequest {
+                item,
+                replace: false,
+                point: 0,
+            })
+            .collect(),
+    };
+    assert!(!world.rlva_force_settled(&both, start + std::time::Duration::from_secs(2)));
+    assert!(world.rlva.requested_wears.contains_key(&other));
+    worn_attachment(&mut world, 0x7101, 5);
+    let local = parity_local(&world, item);
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![local],
+    });
+    world.rlva_force_failed();
+    assert!(world.rlva.requested_wears.is_empty(), "neither is on its way");
+    assert!(
+        !world.rlva_force_settled(&action, start + std::time::Duration::from_secs(3)),
+        "it is asked for again"
     );
 }
 

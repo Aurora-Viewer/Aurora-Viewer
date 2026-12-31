@@ -42,9 +42,9 @@
 //! * The media filter (`filter.rs`): nothing loads from a site the
 //!   account's list does not allow before the resident answered.
 //!
-//! Plugins run out of process through `aurora-media` (SLPlugin + the
-//! CEF / LibVLC plugins of Aurora's pack, `pack.rs`, or of a folder chosen
-//! in the preferences).
+//! Plugins run out of process through `aurora-media` (SLPlugin + the CEF
+//! plugin of Aurora's pack, `pack.rs`, or of a folder chosen in the
+//! preferences), which shows the pages and plays video and sound.
 //!
 //! Derived from indra/newview (llviewermedia.cpp, llviewerparcelmedia.cpp,
 //! llviewerparcelmediaautoplay.cpp, llviewermediafocus.cpp, llvovolume.cpp),
@@ -70,7 +70,7 @@ use crate::scene::textures::TextureStreamer;
 use crate::scene::{CullView, Scene};
 use crate::world::World;
 use aurora_llsd::{Llsd, Map};
-use aurora_media::{BrowserSettings, MediaEvent, MediaPlugin, MediaStatus, Modifiers, MouseEvent, PluginPaths, Priority};
+use aurora_media::{BrowserSettings, MediaEvent, MediaPlugin, MediaStatus, Modifiers, MouseEvent, PageStop, PluginPaths, Priority};
 use aurora_render::{MipLevel, Renderer};
 use entry::{MINI_CONTROLS, MediaDataClient, MediaEntry, ObjectMediaData};
 use glam::{Mat4, Vec2, Vec3};
@@ -185,7 +185,7 @@ pub struct MediaImpl {
     /// stays unloaded meanwhile.
     pub filter_hold: bool,
     pub paused: bool,
-    pub failed: Option<String>,
+    pub failed: Option<Failure>,
     texture: MediaTexture,
     pub interest: f32,
     pub distance: f32,
@@ -279,18 +279,15 @@ impl MediaImpl {
         self.plugin.is_some()
     }
 
-    /// Time-based media (video / audio through LibVLC, GStreamer on Linux):
-    /// pause / play.
     /// The system id of the plugin process playing this media, while one
     /// runs (the resource monitor reads its load).
     pub fn process_id(&self) -> Option<u32> {
         self.plugin.as_ref().and_then(MediaPlugin::pid)
     }
 
+    /// Time-based media (video and sound), with pause and play.
     pub fn is_time_media(&self) -> bool {
-        self.plugin
-            .as_ref()
-            .is_some_and(|p| p.plugin_name == aurora_media::TIME_MEDIA_PLUGIN)
+        self.plugin.as_ref().is_some_and(MediaPlugin::is_time_media)
     }
 
     /// navigateTo: a new URL; the plugin is kept when its type still fits.
@@ -448,6 +445,9 @@ struct ObjMedia {
     /// once per version, like LLVOVolume::processUpdateMessage asks once per
     /// media change, so a failed GET is not asked again until the next one.
     asked_version: Option<u32>,
+    /// The version of our own change shown in `data` (`set_object_media`): an
+    /// answer older than it is not taken.
+    local_version: Option<u32>,
     /// A texture entry temporarily lost media flags while cached media remains.
     flags_lost_since: Option<Instant>,
     data: Option<ObjectMediaData>,
@@ -458,6 +458,15 @@ struct ObjMedia {
     on_own_avatar: bool,
     /// Agent of the last media change ("x-mv:<version>/<agent>").
     changed_by: Uuid,
+}
+
+/// A link clicked in a page shown in the world.
+pub struct PageLink {
+    /// The object whose face shows the page; None for the parcel's media.
+    pub object: Option<uuid::Uuid>,
+    /// The page's address.
+    pub page: String,
+    pub url: String,
 }
 
 /// Inputs of one update.
@@ -524,10 +533,12 @@ pub struct MediaManager {
     nav_rx: crossbeam_channel::Receiver<(Uuid, u8, Result<(), String>)>,
     /// Messages for the chat / notifications (drained by the app).
     pub messages: Vec<String>,
+    /// The resident was told that the plugins are too old for web pages.
+    old_plugins_told: bool,
     /// `secondlife://` links clicked in a page shown on a prim or a HUD,
     /// drained by the app (LLViewerMediaImpl::handleMediaEvent,
     /// MEDIA_EVENT_CLICK_LINK_NOFOLLOW).
-    pub links: Vec<String>,
+    pub links: Vec<PageLink>,
     /// Offline demo: autoplay regardless of the settings.
     force_autoplay: bool,
     /// Periodic state summary in the log.
@@ -539,6 +550,8 @@ pub struct MediaManager {
     last_surface: Option<Vec3>,
     /// OpenID cookie of the web profiles (login token).
     pub openid: openid::OpenId,
+    /// The resident was told that no web page shows, and why.
+    no_pages_told: bool,
 }
 
 impl Default for MediaManager {
@@ -573,6 +586,7 @@ impl Default for MediaManager {
             nav_tx,
             nav_rx,
             messages: Vec::new(),
+            old_plugins_told: false,
             links: Vec::new(),
             force_autoplay: false,
             last_diag: Instant::now() - Duration::from_secs(15),
@@ -580,6 +594,7 @@ impl Default for MediaManager {
             last_pixel: None,
             last_surface: None,
             openid: openid::OpenId::default(),
+            no_pages_told: false,
         }
     }
 }
@@ -618,12 +633,11 @@ pub fn browser_settings(cache_dir: &std::path::Path, language: &str, media: &Med
             .as_ref()
             .map(|endpoint| (endpoint.host().to_string(), endpoint.port())),
         browser_refused: proxy_refusal(aurora_proxy::rule().browser_allowed()),
-        video_refused: proxy_refusal(aurora_proxy::rule().video_allowed()),
     }
 }
 
-/// Why a media plugin may not start behind the proxy. Stricter than the
-/// Legacy Viewer, whose browser (without its HTTP proxy) and video plugin
+/// Why the browser may not start behind the proxy. Stricter than
+/// Firestorm, whose browser (without its HTTP proxy) and video plugin
 /// connect directly and show the real address: off while a proxy is on,
 /// unless the user turns direct media on (Preferences › Network › Proxy), and
 /// always while the proxy settings cannot be used.
@@ -636,6 +650,68 @@ fn proxy_refusal(allowed: bool) -> Option<String> {
             tr!("media-off-proxy").to_string()
         }
     })
+}
+
+/// What the resident reads when Aurora itself shows no page or ended one.
+fn page_stop_text(stop: PageStop) -> String {
+    use aurora_i18n::tr;
+    match stop {
+        PageStop::NoSandbox => tr!("media-video-no-protection").to_string(),
+        PageStop::Administrator => tr!("media-video-administrator").to_string(),
+        PageStop::OtherPlugins => tr!("media-video-other-plugins").to_string(),
+        PageStop::NotStarted => tr!("media-video-not-started").to_string(),
+        PageStop::Memory => tr!("media-page-memory").to_string(),
+    }
+}
+
+/// Why a page does not show, and the guide that says how to get it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub why: String,
+    pub guide: Option<&'static str>,
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Failure {
+        Failure { why, guide: None }
+    }
+}
+
+impl From<PageStop> for Failure {
+    fn from(stop: PageStop) -> Failure {
+        Failure {
+            why: page_stop_text(stop),
+            guide: stop_guide(stop, cfg!(target_os = "linux")),
+        }
+    }
+}
+
+impl Failure {
+    /// Why the page of `p` ended: plugins that are too old take an update,
+    /// not a change of the system.
+    pub fn ended(p: &MediaPlugin, stop: PageStop) -> Failure {
+        if stop == PageStop::NoSandbox && p.plugins_too_old() {
+            return aurora_i18n::tr!("media-video-old-plugins").to_string().into();
+        }
+        stop.into()
+    }
+}
+
+/// The guide for a page Aurora stopped: only Linux asks the resident for a
+/// change of the system (Ubuntu since 23.10, docs/LINUX.md).
+fn stop_guide(stop: PageStop, linux: bool) -> Option<&'static str> {
+    (linux && stop == PageStop::NoSandbox).then_some(crate::links::LINUX_WEB_PAGES)
+}
+
+/// The reason of a browser that did not start, when it is Aurora's own.
+pub fn page_stop(e: &std::io::Error) -> Option<PageStop> {
+    e.get_ref()?.downcast_ref::<PageStop>().copied()
+}
+
+/// The page's address when the system's browser can open it instead.
+pub fn opens_outside(url: &str) -> bool {
+    let scheme = url.trim_start().split(':').next().unwrap_or("");
+    scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
 }
 
 /// The profiles of the earlier builds on Linux and macOS: their cache path
@@ -682,6 +758,41 @@ fn process_runs(pid: libc::pid_t) -> bool {
     // process exists and may be signalled.
     let r = unsafe { libc::kill(pid, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_page_linux_refuses_names_the_guide() {
+        let every = [
+            PageStop::NoSandbox,
+            PageStop::Administrator,
+            PageStop::OtherPlugins,
+            PageStop::NotStarted,
+            PageStop::Memory,
+        ];
+        for stop in every {
+            assert_eq!(stop_guide(stop, true).is_some(), stop == PageStop::NoSandbox, "{stop:?}");
+            assert_eq!(stop_guide(stop, false), None, "{stop:?}: nothing to change on Windows or macOS");
+        }
+        assert_eq!(Failure::from("why".to_owned()).guide, None);
+    }
+
+    /// The guide's address ends with a heading of docs/LINUX.md, the source
+    /// of the wiki's page (scripts/build-wiki.ps1).
+    #[test]
+    fn the_guide_has_the_section_its_address_names() {
+        let section = crate::links::LINUX_WEB_PAGES
+            .rsplit_once("/Installing-on-Linux#")
+            .expect("the wiki's page")
+            .1;
+        let anchor = |heading: &str| heading.to_lowercase().replace(' ', "-");
+        let guide = include_str!("../../../../docs/LINUX.md");
+        assert!(guide.lines().filter_map(|l| l.strip_prefix("## ")).any(|h| anchor(h) == section));
+        assert!(include_str!("../../../../scripts/build-wiki.ps1").contains("Page = 'Installing-on-Linux'"));
+    }
 }
 
 #[cfg(test)]
@@ -905,11 +1016,25 @@ impl MediaManager {
     /// media version brings the definitive data); in the demo it is the data.
     pub fn set_object_media(&mut self, object: Uuid, data: ObjectMediaData, demo: bool) {
         if let Some(o) = self.objects.get_mut(&object) {
+            o.local_version = Some(data.version);
             o.data = Some(data.clone());
         }
         if demo {
             self.local_entries.insert(object, data);
             self.local_dirty.push(object);
+        }
+    }
+
+    /// The simulator refused the change of ours made as `version`: what the
+    /// object has is asked for again and taken whatever its version. Until
+    /// then the change goes on playing, and counts as out of date.
+    pub fn change_refused(&mut self, object: &Uuid, version: u32) {
+        if let Some(o) = self.objects.get_mut(object).filter(|o| o.local_version == Some(version)) {
+            (o.local_version, o.fetched_version, o.asked_version) = (None, None, None);
+            if let Some(data) = o.data.as_mut() {
+                data.version = 0;
+            }
+            self.rescan = true;
         }
     }
 
