@@ -53,31 +53,37 @@ pub enum Base {
 
 /// Whether egui would misplace part of `text`: a right-to-left word (two or
 /// more letters) or an Arabic-Indic digit. A lone right-to-left letter among
-/// left-to-right text is left in memory order, as the Second Life viewer and
-/// Firestorm draw it: decorative chat and gestures often drop one Arabic
+/// left-to-right letters is left in memory order, as the Second Life viewer
+/// and Firestorm draw it: decorative chat and gestures often drop one Arabic
 /// letter among Latin letters and signs, and reordering that run makes the
-/// line look reversed to the sender.
+/// line look reversed to the sender. Pure right-to-left text (initials,
+/// single letters beside numbers or spaces) still takes the bidi path.
 pub fn has_rtl(text: &str) -> bool {
     let mut letters = 0usize;
+    let mut saw_rtl = false;
+    let mut saw_ltr = false;
     for c in text.chars() {
-        if c < '\u{0590}' {
-            letters = 0;
-            continue;
-        }
         match bidi_class(c) {
             BidiClass::AN => return true,
             BidiClass::R | BidiClass::AL => {
+                saw_rtl = true;
                 letters += 1;
                 if letters >= 2 {
                     return true;
                 }
             }
-            // marks and boundary neutrals stay on the letter they follow
+            BidiClass::L => {
+                saw_ltr = true;
+                letters = 0;
+            }
+            // marks and boundary neutrals stay on the letter they follow,
+            // even when their code point sits below the Hebrew block
             BidiClass::NSM | BidiClass::BN => {}
             _ => letters = 0,
         }
     }
-    false
+    // no left-to-right letter: any right-to-left letter needs reading order
+    saw_rtl && !saw_ltr
 }
 
 /// Whether a paragraph of `text` reads from right to left: its first
@@ -964,10 +970,19 @@ mod tests {
         assert!(has_rtl("١٢٣"), "Arabic-Indic digits are reversed by the shaper");
         // one Arabic letter among Latin letters and signs: memory order
         assert!(!has_rtl("♫ †نeN! ♫"));
-        assert!(!has_rtl("ن"));
+        // a lone right-to-left letter with no Latin letter still needs bidi
+        assert!(has_rtl("ن"));
+        assert!(has_rtl("א ב ג"), "spaces between right-to-left initials");
+        assert!(has_rtl("ו 123"), "a right-to-left initial beside numbers");
+        // combining marks and soft hyphens must not break a two-letter word
+        assert!(has_rtl("ب\u{0301}ت"), "U+0301 NSM below the Hebrew block");
+        assert!(has_rtl("ب\u{00AD}ت"), "U+00AD soft hyphen (BN)");
         // two letters make a word that needs reading order
         assert!(has_rtl("نن"));
         assert!(has_rtl("Hi مرحبا"));
+        assert!(rtl_paragraph("א ב ג"));
+        assert!(rtl_paragraph("و 123"));
+        assert!(!rtl_paragraph("♫ †نeN! ♫"));
     }
 
     /// Decorative gestures that drop one Arabic letter into Latin text must
