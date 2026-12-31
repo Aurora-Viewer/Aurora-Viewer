@@ -1033,7 +1033,7 @@ impl App {
             let (can_read, can_edit) = task_permissions(mask, world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
-                container: self.build.props.get(&target.object).map_or_else(String::new, |p| p.name.clone()),
+                container: build.props.get(&target.object).map_or_else(String::new, |p| p.name.clone()),
                 folder: Uuid::nil(),
                 handle: object.key.region,
                 owner: it.owner_id,
@@ -1685,6 +1685,8 @@ mod tests {
     fn history_info(history_owned: bool) -> ScriptInfo {
         ScriptInfo {
             name: "Test".into(),
+            container: String::new(),
+            folder: Uuid::nil(),
             handle: 0,
             owner: Uuid::from_u128(1),
             asset: Uuid::from_u128(2),

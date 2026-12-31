@@ -6646,6 +6646,7 @@ mod tests {
                     running: false,
                     recovery: false,
                     run_intent_revision: 0,
+                    clear_epoch: None,
                 });
             }
             for _ in 0..3 {
