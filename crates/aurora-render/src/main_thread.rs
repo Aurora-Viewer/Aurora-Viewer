@@ -468,6 +468,8 @@ pub struct Renderer {
     presentation: crate::present::Presentation,
     /// `SurfaceState::fg_allowed`.
     fg_allowed: bool,
+    /// `SurfaceState::fg_rate`.
+    fg_rate: crate::fg_count::FgRate,
     settings: RenderSettings,
     msaa_supported: Vec<u32>,
     blend_exact_supported: bool,
@@ -1215,6 +1217,7 @@ impl Renderer {
             minimised: width == 0 || height == 0,
             presentation,
             fg_allowed: true,
+            fg_rate: Default::default(),
             settings: RenderSettings::default(),
             msaa_supported,
             blend_exact_supported,
@@ -1782,6 +1785,15 @@ impl Renderer {
     /// (`Renderer::fg_on` on the render thread).
     pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
         self.fg_allowed = allowed;
+    }
+
+    /// What holds the rate frame generation's frames are shown at on the next
+    /// frames: the frame rate limit (`limit`, 0: none) and the rate of the
+    /// window's screen (0: not reported, which holds nothing). DLSS makes no
+    /// more frames for each one drawn than leave enough drawn under it
+    /// (fg_count.rs).
+    pub fn set_frame_generation_rate(&mut self, limit: f32, screen_hz: f32) {
+        self.fg_rate = crate::fg_count::FgRate { limit, screen_hz };
     }
 
     pub fn vsync(&self) -> bool {
@@ -2574,6 +2586,7 @@ impl Renderer {
                 height: self.size.1,
                 presentation: self.presentation,
                 fg_allowed: self.fg_allowed,
+                fg_rate: self.fg_rate,
                 minimised: self.minimised,
             },
             settings: self.settings,

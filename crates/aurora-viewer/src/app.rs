@@ -15521,6 +15521,7 @@ impl App {
             env.sun_dir = sun;
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
+        self.options_ui.screen_hz = self.screen_rate.reported_hz();
         // DLSS that Streamline refused after the device opened for it: FSR draws,
         // and Preferences says so (the other states are fixed at the start)
         if matches!(
@@ -17429,6 +17430,11 @@ impl App {
         // (after it: frame generation rests while it holds the rate)
         gfx.renderer
             .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
+        // (DLSS makes no more frames than leave enough drawn under the cap
+        // and the screen's rate: the one the system reports, never the 60 Hz
+        // the limiter takes for one it does not)
+        gfx.renderer
+            .set_frame_generation_rate(cap, self.screen_rate.reported_hz().unwrap_or(0.0));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
         // not the frames shown, so it paces the loop only when the drawn
@@ -31239,10 +31245,10 @@ fn frame_generation_allowed(in_front: bool, timed: bool, power_held: bool) -> bo
 
 /// Frames shown per frame drawn: 1 without frame generation, 2 with one
 /// generated for each real frame (DLSS's or FSR's), more with DLSS's
-/// multi-frame generation. As measured over the last second
-/// (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a whole
-/// number of frames for each one drawn. (The first second of a start is not
-/// measured yet: the frames drawn then are not divided.)
+/// multi-frame generation. DLSS's count, or FSR's as measured over the last
+/// second (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a
+/// whole number of frames for each one drawn. (FSR's first second of a start
+/// is not measured yet: the frames drawn then are not divided.)
 fn shown_per_drawn(measured: Option<f32>) -> f32 {
     measured.filter(|r| r.is_finite()).map_or(1.0, |r| r.round().clamp(1.0, 8.0))
 }

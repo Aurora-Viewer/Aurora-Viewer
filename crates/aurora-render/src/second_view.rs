@@ -301,6 +301,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             height,
             presentation: main.surface.presentation,
             fg_allowed: main.surface.fg_allowed,
+            fg_rate: main.surface.fg_rate,
             // a texture shown in the interface, never a swapchain: never
             // minimised (and never 0 x 0 here, `second_view_packet`)
             minimised: false,
