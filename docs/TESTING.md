@@ -2718,8 +2718,8 @@ when unfocused") is ignored during a screenshot.
   620: the matching entries of every sub-menu under their path heading
   (`home`: Teleport home under Me, Set home to here under World), or the "No
   entry matches" line. The entry closest to the query stands first and is
-  lit, by Quick Find's rules (`map`: World map above the entries that only
-  have the word further on), and the others follow in the menus' order. With
+  lit, by Quick Find's rules (`log`: Conversation log above Log out, which is
+  first by its whole name), and the others follow in the menus' order. With
   nothing found as typed, a letter off (`proprty`: Property lines) and a few
   letters in order (`wmap`: World map) find entries too. A broad query (`e`) scrolls under the field, and a
   path met again (Me after Me › Avatar health) gets a divider, not its
