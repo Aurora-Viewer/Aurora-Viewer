@@ -105,8 +105,8 @@ fn no_frame_of_a_pass_in_turns_has_every_texture() {
     assert_eq!(before, (0..MANY).filter(|n| n % 7 > 0).count());
 }
 
-/// The cut is found with the old size once more, and never comes out higher for
-/// it: what the camera leaves behind takes no level from the others.
+/// No size from the pass before makes the cut come out higher: what the camera
+/// leaves behind takes no level from the others.
 #[test]
 fn textures_that_get_smaller_during_a_pass_in_turns_follow_as_at_once() {
     let further = |s: &mut TextureStreamer| (0..MANY).for_each(|n| s.note_usage(&id(n), size(n) / 8.0));
@@ -190,7 +190,7 @@ fn a_size_noted_during_a_pass_in_turns_counts_in_full() {
 }
 
 #[test]
-fn a_budget_that_changes_ends_a_pass_in_turns_and_no_size_is_halved_twice() {
+fn a_budget_that_changes_leaves_a_pass_in_turns_under_way_and_no_size_is_halved_twice() {
     for frames in 1..6 {
         let mut s = place(MANY, false);
         s.recompute_wants_in_turns(true);
@@ -200,11 +200,13 @@ fn a_budget_that_changes_ends_a_pass_in_turns_and_no_size_is_halved_twice() {
         assert!(s.turns.is_some());
         // (over its room, the card has them looked at once a second at most)
         s.crowd(Instant::now() + Duration::from_secs(2));
-        assert!(s.turns.is_none());
         assert!(!s.reductions.is_empty(), "the room is asked for at once");
-        s.recompute_wants_in_turns(false);
+        assert!(s.turns.is_some());
+        while s.turns.is_some() {
+            s.recompute_wants_in_turns(false);
+        }
         for n in (0..MANY).filter(|n| n % 7 > 0) {
-            assert!(s.entries[&id(n)].need_px >= size(n) / 2.0);
+            assert_eq!(s.entries[&id(n)].need_px, size(n) / 2.0);
             assert_eq!(s.entries[&id(n)].px_now(), size(n));
         }
     }
