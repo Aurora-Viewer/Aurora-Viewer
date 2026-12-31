@@ -799,6 +799,17 @@ fn avatar_menu(ui: &mut Builder, f: &Facts, id: Uuid, point: Vec3) {
 }
 
 fn attachment_other_menu(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Uuid, point: Vec3) {
+    // Touch of a scripted attachment another resident wears. The Second
+    // Life viewer's, Firestorm's and Alchemy's menu_attachment_other.xml
+    // have no Touch row. Aurora adds it so a right click can still send
+    // the same Object.Touch as the object menu, greyed by
+    // enable_object_touch when the prim and its parent do not handle
+    // touches, and by RLVa when the send would be refused.
+    if let Some(key) = f.object.key {
+        ui.item_if("click-filled", touch_label(&f.object), f.object.touch, CtxAction::Touch(key));
+    } else {
+        ui.disabled("click-filled", touch_label(&f.object));
+    }
     avatar_social_items(ui, f, id);
     avatar_groups(ui, f, id, Some(attachment), point);
 }
@@ -1850,7 +1861,11 @@ mod tests {
                 attachment,
             };
             let f = Facts::default();
-            let mut expected = tr(&[
+            let mut expected = Vec::new();
+            if attachment.is_some() {
+                expected.extend(tr(&["ui-context-touch"]));
+            }
+            expected.extend(tr(&[
                 "common-view-profile",
                 "ui-context-go-to-avatar",
                 "common-follow",
@@ -1866,7 +1881,7 @@ mod tests {
                 "common-zoom-2",
                 "common-pay",
                 "-",
-            ]);
+            ]));
             if attachment.is_some() {
                 expected.extend(tr(&["ui-context-clicked-object>"]));
             }
@@ -2280,6 +2295,49 @@ mod tests {
             entries
                 .iter()
                 .any(|e| e.label == "Lie down" && matches!(e.kind, Kind::Action(CtxAction::Sit { .. })))
+        );
+    }
+
+    /// Right-clicking another resident's attachment offers
+    /// Touch, greyed when the object does not handle touches, and using
+    /// the object's own touch text when it has one.
+    #[test]
+    fn another_residents_attachment_offers_touch() {
+        let wearer = Uuid::from_u128(7);
+        let worn = Uuid::from_u128(8);
+        let key = ObjKey { region: 1, local_id: 42 };
+        let target = Target::Avatar {
+            id: wearer,
+            own: false,
+            attachment: Some(worn),
+        };
+        let mut f = Facts::default();
+        let touch = |f: &Facts| {
+            world_menu(&target, f, Vec3::ZERO)
+                .into_iter()
+                .find(|e| e.label == aurora_i18n::text("ui-context-touch") || e.label == "Ring the bell")
+                .expect("Touch")
+        };
+        let idle = touch(&f);
+        assert!(!idle.enabled, "greyed until the clicked attachment is known and touchable");
+        f.object.key = Some(key);
+        f.object.touch = true;
+        f.object.touch_name = "Ring the bell".into();
+        let live = touch(&f);
+        assert!(live.enabled);
+        assert!(matches!(live.kind, Kind::Action(CtxAction::Touch(k)) if k == key));
+        f.object.touch = false;
+        assert!(!touch(&f).enabled, "enable_object_touch greys a prim that handles no touch");
+        // the wearer's own menu, with no attachment, still has no Touch
+        let avatar = Target::Avatar {
+            id: wearer,
+            own: false,
+            attachment: None,
+        };
+        assert!(
+            !world_menu(&avatar, &f, Vec3::ZERO)
+                .iter()
+                .any(|e| e.label == aurora_i18n::text("ui-context-touch"))
         );
     }
 

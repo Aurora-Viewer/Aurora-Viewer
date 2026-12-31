@@ -503,6 +503,15 @@ impl App {
                 f.worn = !super::inspect::worn_roots(w, id).is_empty();
                 f.moderation = self.moderation_rights(*id);
                 f.god = w.god_level > 0;
+                // someone else's attachment: Touch uses the same flags and
+                // RLVa check as the object menu (enable_object_touch).
+                if let Some(Target::Avatar {
+                    attachment: Some(object), ..
+                }) = self.context_menu.as_ref().map(|m| &m.target)
+                    && let Some(idx) = w.objects.index_of_uuid(object)
+                {
+                    f.object = self.object_facts(idx);
+                }
             }
             _ => {}
         }
@@ -568,6 +577,7 @@ impl App {
         f.edit = crate::build::selectable_within(w, idx)
             && (w.rlva_within_fartouch(idx) || w.objects.get(root).is_some_and(|r| self.object_menu.near == Some(r.key)));
         f.id = o.full_id;
+        f.key = Some(o.key);
         f.owned = w
             .objects
             .get(root)

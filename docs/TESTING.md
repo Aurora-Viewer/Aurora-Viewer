@@ -4726,6 +4726,8 @@ Avatar information, Reset, Moderation (with rights) and Disturbance.
 Avatar information offers Inspect avatar; Clicked object offers
 Inspect for that object. Both use Script information for their own target. A clicked
 attachment's object actions are separate from its wearer's actions.
+`attachment-menu` lists Touch first: enabled when the demo bell handles
+touches, greyed when it does not.
 `customize-hud` additionally needs
 `AURORA_DEMO_HUDS=1`. Capture at frame 820 or later. `pbr` opens the object's
 native Materials section with PBR selected. The lock button enters editing;
