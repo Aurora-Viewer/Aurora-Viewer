@@ -266,8 +266,13 @@ try {
     Remove-Item -LiteralPath "$root/qa/work/new" -Recurse -Force
     $run = Invoke-Qa @{ New = $new; Old = 'none'; Scenes = 'sea' }
     $copy = @(Get-ChildItem -LiteralPath "$root/qa/work/new/install" -File)[0].FullName
-    $run = Invoke-Qa @{ New = $copy; Old = 'none'; Scenes = 'sea' }
-    Test-Has "the routine's own copy is not tested, nor deleted" "$($run.Code) $(Test-Path -LiteralPath $copy) $($run.Said)" "is this routine's own copy"
+    # as the new version, and as the old one: the new one's place is emptied first
+    foreach ($case in @(@{ New = $copy; Old = 'none' }, @{ New = $new; Old = $copy })) {
+        $as = if ($case.Old -eq $copy) { 'as the old version' } else { 'as the new version' }
+        $run = Invoke-Qa (@{ Scenes = 'sea' } + $case)
+        Test-Is "the routine's own copy is not tested, nor deleted, $as" "$($run.Code) $($run.Dir) $(Test-Path -LiteralPath $copy)" '2  True'
+        Test-Has "and it says so, $as" $run.Said "is this routine's own copy"
+    }
 
     # GitHub, replaced: a function is found before the command of that name
     $tag = 'v0.9.16-beta.20261230.2'
@@ -292,9 +297,17 @@ try {
         if ($t.Cut -and "$Uri" -notlike '*.sha256') { [IO.File]::WriteAllText($OutFile, 'half'); return }
         if ("$Uri" -like '*.sha256') { [IO.File]::WriteAllText($OutFile, "$($t.Sum.ToLower())  $($t.Package)`n") } else { Copy-Item -LiteralPath "$($t.Root)/$($t.Package)" -Destination $OutFile }
     }
+    # what another run is downloading right now, and what a killed one left: a
+    # run that holds its file, and one that no longer does ("part" alone: the name
+    # every run once shared, and emptied even when it downloaded nothing)
+    $busy = "$root/qa/versions/part-busy"; $left = "$root/qa/versions/part-left"
+    New-Item -ItemType Directory -Force -Path $busy, $left, "$root/qa/versions/part" | Out-Null
+    $held = New-Object IO.FileStream "$busy.lock", 'OpenOrCreate', 'ReadWrite', 'None'
     $run = Invoke-Qa @{ Old = $old; Scenes = 'sea'; Plan = $true }
     Test-Has 'the plan names the download and its size' $run.Said "$package, 117 MB"
     Test-Is 'the plan downloads nothing' "$($run.Code) $($global:QaTest.Asked.Count)" '0 0'
+    $run = Invoke-Qa @{ New = 'nonsense'; Old = $old; Scenes = 'sea' }
+    Test-Is 'neither the plan nor a run that stops early deletes a download' "$($run.Code) $(@('part', 'part-busy', 'part-left' | ForEach-Object { Test-Path -LiteralPath "$root/qa/versions/$_" }))" '2 True True True'
     $right = $global:QaTest.Sum
     $global:QaTest.Sum = '00' * 32
     $run = Invoke-Qa @{ Old = $old; Scenes = 'sea' }
@@ -308,7 +321,8 @@ try {
     $global:QaTest.Cut = $false; $global:QaTest.Offline = $true
     $run = Invoke-Qa @{ Old = $old; Scenes = 'sea' }
     Test-Has 'so does no network' "$($run.Code) $($run.Said)" 'Check the internet connection and start again.'
-    Test-Is 'and nothing of a download stays' (Test-Path -LiteralPath "$root/qa/versions/part") 'False'
+    Test-Is 'and nothing of a download stays but what another run holds' (@(Get-ChildItem -LiteralPath "$root/qa/versions" | Where-Object { $_.Name -like 'part*' } | Sort-Object Name).Name -join ' ') 'part part-busy part-busy.lock'
+    $held.Dispose()
     if ($system -eq 'linux') {
         # downloaded before: nothing is asked of GitHub (it is offline here)
         New-Item -ItemType Directory -Force -Path "$root/packages/$tag" | Out-Null

@@ -119,14 +119,38 @@ function Expand-Package([string]$Package, [string]$Dir) {
     } finally { hdiutil detach -quiet $mount 2>$null | Out-Null }
 }
 
+# The folder this run downloads into, made when it is first asked for. It is this
+# run's alone: another one can be downloading at the same time. A file next to it
+# stays open while the run lives, and goes with it even when the run is killed.
+function Get-Staging {
+    if ($script:staging) { return $script:staging.Dir }
+    New-Item -ItemType Directory -Force -Path $versions -ErrorAction Stop | Out-Null
+    # what a killed run left; one whose file cannot be opened still runs
+    foreach ($dir in @(Get-ChildItem -LiteralPath $versions -Directory -Filter 'part-*' -ErrorAction SilentlyContinue)) {
+        try { $held = Open-Alone "$($dir.FullName).lock" } catch { continue }
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        $held.Dispose()
+    }
+    $dir = Join-Path $versions "part-$([Guid]::NewGuid().ToString('N').Substring(0, 12))"
+    $script:staging = [pscustomobject]@{ Dir = $dir; Held = (Open-Alone "$dir.lock") }
+    New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+    $dir
+}
+function Open-Alone([string]$Path) { New-Object IO.FileStream $Path, 'OpenOrCreate', 'ReadWrite', 'None', 1, ([IO.FileOptions]::DeleteOnClose) }
+function Remove-Staging {
+    if (-not $script:staging) { return }
+    Remove-Item -LiteralPath $script:staging.Dir -Recurse -Force -ErrorAction SilentlyContinue
+    $script:staging.Held.Dispose()
+    $script:staging = $null
+}
+
 # The folder of a published version, downloaded unless it is there already. A
 # folder has its final name only once it is whole and its hash was right.
 function Get-Version($Release) {
     $dir = Join-Path $versions $Release.Tag
     if (Test-Path -LiteralPath $dir) { return $dir }
-    $part = Join-Path $versions 'part'
-    Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $part -ErrorAction Stop | Out-Null
+    $part = Join-Path (Get-Staging) $Release.Tag
+    New-Item -ItemType Directory -Path $part -ErrorAction Stop | Out-Null
     $base = "https://github.com/$QaRepo/releases/download/$($Release.Tag)/$($Release.Package)"
     $package = Join-Path $part $Release.Package
     $here = if ($Packages) { Join-Path $Packages "$($Release.Tag)/$($Release.Package)" }
@@ -152,7 +176,9 @@ function Get-Version($Release) {
     $unpacked = Join-Path $part 'viewer'
     Expand-Package $package $unpacked
     if (-not (Find-Viewer $unpacked)) { throw "There is no viewer in the download of $($Release.Tag). Tell the team." }
-    Move-Item -LiteralPath $unpacked -Destination $dir -ErrorAction Stop
+    # (not Move-Item: it moves into a folder that is there already) Another run
+    # may have been first: its version was checked like this one
+    try { [IO.Directory]::Move($unpacked, $dir) } catch { if (-not (Test-Path -LiteralPath $dir)) { throw } }
     $dir
 }
 
@@ -205,7 +231,6 @@ function New-Place([string]$Side, [string]$Exe, [string]$Expected) {
     $own = Join-Path $dir 'aurora-update-test.json'
     # -Folder can name a folder that has a "work" of its own
     if ((Test-Path -LiteralPath $dir) -and -not (Test-Path -LiteralPath $own)) { throw "The folder $dir is not one of this routine: it stays as it is, and nothing was tested. Choose another -Folder." }
-    if (Test-QaInside $Exe $dir) { throw "The viewer at $Exe is this routine's own copy, which each run replaces. Choose the one it was copied from." }
     # all but the marker: should a file not go, the folder is still known as ours
     Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'aurora-update-test.json' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'install') -ErrorAction Stop | Out-Null
@@ -432,7 +457,7 @@ function Write-Report {
 $saved = @{}
 $report = $null
 $awake = $null
-$versions = $null
+$staging = $null
 $code = 2
 try {
     $list = @(Select-QaScene ($system -eq 'macos') $Scenes)
@@ -456,6 +481,10 @@ try {
     }
     $sides = [ordered]@{ new = (Resolve-Side $New $picked.Beta) }
     if ($Old -ne 'none') { $sides.old = (Resolve-Side $Old $picked.Stable) }
+    # both, before the first of the two places is emptied
+    foreach ($s in $sides.Values) {
+        if ($s.Exe -and (Test-QaInside $s.Exe $work)) { throw "The viewer at $($s.Exe) is this routine's own copy, which each run replaces. Choose the one it was copied from." }
+    }
 
     Write-Say 'Aurora Viewer QA: offline scenes, no login.' Cyan
     foreach ($side in $sides.Keys) {
@@ -544,6 +573,6 @@ try {
     # also after Ctrl+C: nothing of a run stays behind but the files it is for
     foreach ($name in $saved.Keys) { Set-Env $name $saved[$name] }
     Disable-Awake
-    if ($versions) { Remove-Item -LiteralPath (Join-Path $versions 'part') -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Staging
 }
 exit $code
