@@ -519,8 +519,8 @@ fn prepare(
         if token.load(Ordering::Relaxed) != generation {
             return Ok(());
         }
-        // A low-memory staging pool holds a 2048² base level but not its
-        // RGBA mip chain. Compose at 1024 there; no large frame-thread copy.
+        // At 1024 on a card with little memory (`max_region_bytes`): a
+        // quarter of the memory and of the work.
         let size = region.size.min(if pool.max_region_bytes() < 24 << 20 { 1024 } else { 2048 });
         let rgba = bake::compose(defs, region, size, &worn, &global, &images)?;
         let alpha = crate::scene::jobs::classify_alpha(&rgba);

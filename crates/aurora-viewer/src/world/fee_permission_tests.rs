@@ -33,12 +33,14 @@ fn world() -> World {
 
 /// IM_GROUP_INVITATION with its invite_bucket_t: the fee (big-endian S32)
 /// then the role id.
-fn invitation(fee: Option<i32>, tx: Uuid, offline: bool) -> NetEvent {
-    let bucket = fee.map_or_else(Vec::new, |fee| {
-        let mut bucket = fee.to_be_bytes().to_vec();
-        bucket.extend_from_slice(Uuid::from_u128(0x201E).as_bytes());
-        bucket
-    });
+fn invitation(fee: i32, tx: Uuid, offline: bool) -> NetEvent {
+    let mut bucket = fee.to_be_bytes().to_vec();
+    bucket.extend_from_slice(Uuid::from_u128(0x201E).as_bytes());
+    invitation_with(bucket, tx, offline)
+}
+
+/// IM_GROUP_INVITATION with `bucket` as its binary bucket.
+fn invitation_with(bucket: Vec<u8>, tx: Uuid, offline: bool) -> NetEvent {
     NetEvent::InstantMessage(InstantMessage {
         from_agent_id: GROUP,
         from_name: "Lagoon Sailing Club".into(),
@@ -96,7 +98,7 @@ fn the_fee_is_read_from_the_invitation_bucket() {
 fn an_invitation_with_a_fee_names_it_and_asks_again_before_joining() {
     let mut world = world();
     world.balance = Some(250);
-    world.apply(invitation(Some(50), TX, false));
+    world.apply(invitation(50, TX, false));
     let card = group_card(&world);
     let invitation_id = card.id;
     assert!(card.body.starts_with("Tess Touch has invited you"));
@@ -132,7 +134,7 @@ fn an_invitation_with_a_fee_names_it_and_asks_again_before_joining() {
     assert!(world.notifications.list.iter().all(|n| !matches!(n.data, Data::Group { .. })));
 
     // Cancel on the question declines the invitation
-    world.apply(invitation(Some(50), TX, false));
+    world.apply(invitation(50, TX, false));
     let id = group_card(&world).id;
     world.respond_notification(id, Response::Accept);
     let confirm = group_card(&world).id;
@@ -150,7 +152,7 @@ fn an_invitation_with_a_fee_names_it_and_asks_again_before_joining() {
 fn an_offline_invitation_with_a_fee_is_confirmed_then_answered_by_capability() {
     let mut world = world();
     world.balance = Some(250);
-    world.apply(invitation(Some(50), Uuid::nil(), true));
+    world.apply(invitation(50, Uuid::nil(), true));
     let id = group_card(&world).id;
     assert!(world.respond_notification(id, Response::Accept).0.is_empty());
     let confirm = group_card(&world).id;
@@ -161,26 +163,50 @@ fn an_offline_invitation_with_a_fee_is_confirmed_then_answered_by_capability() {
     ));
 }
 
+/// "Malformed group invite binary bucket" (LLIMProcessing::processNewMessage):
+/// with no fee to name, nothing is shown, heard nor flashed.
 #[test]
-fn a_free_or_unreadable_invitation_joins_at_once_and_a_fee_too_high_waits() {
+fn an_invitation_whose_fee_cannot_be_read_is_dropped() {
+    let mut world = world();
+    let fee_alone = 50i32.to_be_bytes().to_vec();
+    let mut too_long = fee_alone.clone();
+    too_long.resize(21, 0);
+    // (a single zero is what an offline message without a bucket gets)
+    for bucket in [Vec::new(), vec![0], fee_alone, too_long] {
+        for (tx, offline) in [(TX, false), (Uuid::nil(), true)] {
+            let size = bucket.len();
+            world.apply(invitation_with(bucket.clone(), tx, offline));
+            assert!(world.notifications.list.is_empty(), "{size} bytes, offline {offline}");
+            assert!(world.ui_sounds.is_empty(), "{size} bytes, offline {offline}");
+            assert!(world.attention.is_empty(), "{size} bytes, offline {offline}");
+        }
+    }
+    // one that can be read still comes, online and offline
+    for (tx, offline) in [(TX, false), (Uuid::nil(), true)] {
+        world.apply(invitation(50, tx, offline));
+        assert!(matches!(group_card(&world).data, Data::Group { fee: 50, offline: o, .. } if o == offline));
+    }
+    assert!(!world.attention.is_empty());
+}
+
+#[test]
+fn a_free_invitation_joins_at_once_and_a_fee_too_high_waits() {
     let mut world = world();
     world.balance = Some(10);
-    for fee in [Some(0), None] {
-        world.apply(invitation(fee, TX, false));
-        let card = group_card(&world);
-        assert_eq!(card.body, "Tess Touch has invited you to join Lagoon Sailing Club.");
-        let id = card.id;
-        let (cmds, _) = world.respond_notification(id, Response::Accept);
-        assert!(matches!(
-            &cmds[..],
-            [NetCommand::SendImDialog {
-                dialog: d::GROUP_INVITATION_ACCEPT,
-                ..
-            }]
-        ));
-    }
+    world.apply(invitation(0, TX, false));
+    let card = group_card(&world);
+    assert_eq!(card.body, "Tess Touch has invited you to join Lagoon Sailing Club.");
+    let id = card.id;
+    let (cmds, _) = world.respond_notification(id, Response::Accept);
+    assert!(matches!(
+        &cmds[..],
+        [NetCommand::SendImDialog {
+            dialog: d::GROUP_INVITATION_ACCEPT,
+            ..
+        }]
+    ));
     // short of L$ (JoinGroupCannotAfford): told, the invitation stays
-    world.apply(invitation(Some(50), TX, false));
+    world.apply(invitation(50, TX, false));
     let id = group_card(&world).id;
     assert!(world.respond_notification(id, Response::Accept).0.is_empty());
     assert!(world.notifications.list.iter().any(|n| n.id == id));

@@ -24,17 +24,42 @@
 
 use super::super::cx::{Custom, Cx, Nothing, field, fields};
 use super::super::{COMBO_W, blend_order_choice, blend_precisions, preset_choice, stepped, toggle};
+use crate::ui::widgets::ChoiceList as _;
 use egui::RichText;
+
+/// A slider of a share, 0 to 1, shown in percent.
+fn percent(ui: &mut egui::Ui, share: &mut f32) -> bool {
+    let mut shown = *share * 100.0;
+    let changed = ui
+        .add(
+            egui::Slider::new(&mut shown, 0.0..=100.0)
+                .custom_parser(aurora_i18n::parse_number)
+                .step_by(1.0)
+                .fixed_decimals(0)
+                .suffix(aurora_i18n::tr!("ui-options-share-suffix"))
+                .trailing_fill(true),
+        )
+        .changed();
+    if changed {
+        *share = (shown / 100.0).clamp(0.0, 1.0);
+    }
+    changed
+}
+
+/// The tabs opened from elsewhere (`OptionsUi::open_room_setting`).
+pub const QUALITY_TAB: usize = 0;
+pub const IMAGE_TAB: usize = 4;
+pub const SMOOTHNESS_TAB: usize = 5;
 
 pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
-        0 => quality(cx),
+        QUALITY_TAB => quality(cx),
         1 => light(cx),
         // the weather's settings are all in the Aurora Weather window
         2 => environment(cx),
         3 => reflections_and_water(cx),
-        4 => image(cx),
-        5 => {
+        IMAGE_TAB => image(cx),
+        SMOOTHNESS_TAB => {
             frames_per_second(cx);
             graphics_card(cx);
             overlays(cx);
@@ -59,9 +84,9 @@ fn environment(cx: &mut Cx) {
                 egui::ComboBox::from_id_salt(ui.scope_id().with("tod"))
                     .width(COMBO_W)
                     .selected_text(names[s.time_of_day.min(crate::world::env::TIME_OF_DAY_PRESETS) as usize])
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for i in std::iter::once(0).chain(crate::world::env::TIME_OF_DAY_ORDER) {
-                            changed |= ui.selectable_value(&mut s.time_of_day, i, names[i as usize]).changed();
+                            changed |= crate::ui::widgets::choice_value(ui, &mut s.time_of_day, i, names[i as usize]).changed();
                         }
                     });
                 changed
@@ -165,13 +190,12 @@ fn environment(cx: &mut Cx) {
             );
         });
         let p = cx.p;
-        cx.link_as("graphics.saved_regions").row_with(
+        cx.link_as("graphics.saved_regions").opens().press(
             tr!("ui-options-far-regions"),
-            tr!("ui-options-far-regions-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            tr!("ui-options-far-regions-maps-help"),
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "map",
@@ -180,9 +204,9 @@ fn environment(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_far_regions = true;
-                }
+            },
+            |_, _, r| {
+                r.open_far_regions = true;
                 false
             },
         );
@@ -302,6 +326,9 @@ fn ray_tracing(cx: &mut Cx) {
                 r.inner
             },
         );
+        if cx.st.ray_tracing_aside && cx.s.ray_tracing.enabled {
+            cx.note(tr!("ui-options-ray-tracing-aside"));
+        }
         let off = blocked.is_some() || !cx.s.ray_tracing.enabled;
         cx.subs(off, |cx| {
             use crate::settings::{RT_QUALITY_HIGH, RT_SHADOW_LAMPS_MAX, RT_SOFTNESS_MAX, Settings};
@@ -359,8 +386,21 @@ fn ray_tracing(cx: &mut Cx) {
             );
             // (Aurora's own, under the traced indirect light it completes)
             cx.greyed(!cx.s.ray_tracing.indirect);
-            cx.experimental()
-                .toggle(tr!("ui-options-gi-probes"), tr!("ui-options-gi-probes-help"), &field!(rt_gi_probes));
+            cx.experimental().toggle(
+                tr!("ui-options-gi-probes"),
+                tr!("ui-options-gi-probes-bounces-help"),
+                &field!(rt_gi_probes),
+            );
+            // (all of it by default: the Second Life viewer lights a closed
+            // place with the sky's ambient, which most places are built for)
+            cx.greyed(!cx.s.ray_tracing.indirect || !cx.s.rt_gi_probes);
+            cx.experimental().row(
+                tr!("ui-options-gi-sky-kept"),
+                tr!("ui-options-gi-sky-kept-help"),
+                &field!(rt_gi_sky_kept),
+                |ui, s| percent(ui, &mut s.rt_gi_sky_kept),
+            );
+            cx.row_note(tr!("ui-options-gi-sky-kept-note"));
             cx.greyed(false);
             let ssr = cx.s.ssr;
             cx.experimental().row(
@@ -461,7 +501,16 @@ fn anti_aliasing_metalfx(cx: &mut Cx, label: &str, hint: &str, base: &[(u8, &str
 /// library refused it, it stays chosen while FSR draws, the note says why,
 /// and the button under the note tries again (`anti_aliasing`).
 fn dlss_choosable(cx: &Cx) -> bool {
-    matches!(cx.st.dlss, aurora_render::DlssSupport::Ready | aurora_render::DlssSupport::Failed)
+    choosable(cx.st.dlss)
+}
+
+fn choosable(dlss: aurora_render::DlssSupport) -> bool {
+    matches!(dlss, aurora_render::DlssSupport::Ready | aurora_render::DlssSupport::Failed)
+}
+
+/// Whether FSR's group is DLSS's ([`image`]), with `dlss` as the card has it.
+pub fn dlss_mode_shown(dlss: aurora_render::DlssSupport, s: &crate::settings::Settings) -> bool {
+    s.antialiasing == 7 && aurora_render::dlss_wanted(s.dlss) && choosable(dlss)
 }
 
 /// The anti-aliasing list. NVIDIA DLSS, where the build has it, is its own
@@ -617,7 +666,7 @@ fn graphics_card(cx: &mut Cx) {
         }
         let in_use = tr!("ui-options-graphics-card-in-use", name = cx.st.gpu_in_use.clone());
         let hint = format!("{} {in_use}", tr!("ui-options-graphics-card-help"));
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-graphics-card-choice"),
             &hint,
             &field!(gpu_adapter),
@@ -710,7 +759,7 @@ fn frames_per_second(cx: &mut Cx) {
         // switch is turned on for
         cx.unfolded().toggle(
             tr!("extra-limit-frame-rate"),
-            tr!("ui-options-caps-frames-per-second-less-heat-and-noise-enabled"),
+            tr!("ui-options-limit-frame-rate-help"),
             &field!(fps_cap),
         );
         let off = !cx.s.fps_cap;
@@ -849,6 +898,7 @@ fn quality(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-presets"), |cx| {
         let p = cx.p;
+        let room = cx.control_room();
         cx.link_as("graphics.level")
             .wide()
             .keywords(tr!("ui-options-preset-custom"))
@@ -857,7 +907,7 @@ fn quality(cx: &mut Cx) {
                 tr!("ui-options-preset-level-help"),
                 // a level writes the page's settings: they are the rows below
                 &Nothing,
-                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing, st.gpu_close_risk_until),
+                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing, st.gpu_close_risk_until, room),
             );
         cx.link_as("graphics.saved_profiles").below().row_with(
             tr!("graphics-saved-title"),
@@ -980,7 +1030,7 @@ fn quality(cx: &mut Cx) {
                     &field!(texture_budget_mb),
                     |ui, s| {
                         ui.add(
-                            egui::Slider::new(&mut s.texture_budget_mb, 256..=32768)
+                            egui::Slider::new(&mut s.texture_budget_mb, crate::room_setting::TEXTURES_LEAST_MB..=32768)
                                 .custom_parser(aurora_i18n::parse_number)
                                 .logarithmic(true)
                                 .suffix(tr!("memory-mb-suffix"))
@@ -1197,10 +1247,10 @@ fn quality(cx: &mut Cx) {
     // the photo window's own switch, also here: a PC that crashes as soon
     // as the window opens with it on can still turn it off
     cx.group(tr!("photo-title"), |cx| {
-        cx.toggle(tr!("photo-quality"), tr!("photo-quality-hint"), &field!(snapshot.quality));
+        cx.toggle(tr!("photo-quality"), tr!("photo-quality-help"), &field!(snapshot.quality));
         cx.toggle(
             tr!("photo-quality-off-after-crash"),
-            tr!("photo-quality-off-after-crash-help"),
+            tr!("photo-quality-off-after-trouble-help"),
             &field!(snapshot.quality_off_after_crash),
         );
     });
@@ -1210,13 +1260,23 @@ fn light(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-local-lights"), |cx| {
         // the Legacy Viewer's "Max. nearby lights" (RenderLocalLightCount),
-        // up to the 64 the renderer holds (Settings::local_light_count)
-        cx.slider(
+        // up to the 4096 the renderer holds (Settings::local_light_count);
+        // logarithmic, so that the counts most places need have their room
+        cx.row(
             tr!("ui-options-max-nearby-lights"),
-            tr!("ui-options-max-nearby-lights-help"),
+            tr!("ui-options-max-nearby-lights-tip"),
             &field!(local_light_count),
-            0..=crate::scene::lights::MAX_LIGHTS as u32,
-            "",
+            |ui, s| {
+                ui.spacing_mut().slider_width = super::super::SLIDER_W;
+                ui.add(crate::ui::widgets::restricted_number(
+                    egui::Slider::new(&mut s.local_light_count, 0..=crate::scene::lights::LIST as u32)
+                        .custom_parser(aurora_i18n::parse_number)
+                        .logarithmic(true)
+                        .trailing_fill(true),
+                    crate::ui::widgets::TextPolicy::Decimal,
+                ))
+                .changed()
+            },
         );
         cx.toggle(
             tr!("ui-options-others-attached-lights"),
@@ -1391,6 +1451,27 @@ fn light(cx: &mut Cx) {
             r.response.on_disabled_hover_text(tr!("ui-options-needs-hdr-emissive"));
             r.inner
         });
+        cx.greyed(!hdr);
+        cx.experimental().toggle(
+            tr!("ui-options-exposure-steady-dark"),
+            tr!("ui-options-exposure-steady-dark-help"),
+            &field!(exposure_steady_dark),
+        );
+        cx.experimental().toggle(
+            tr!("ui-options-local-exposure"),
+            tr!("ui-options-local-exposure-help"),
+            &field!(local_exposure),
+        );
+        let off = !cx.s.local_exposure;
+        cx.subs(off, |cx| {
+            cx.row(
+                tr!("ui-options-local-exposure-strength"),
+                tr!("ui-options-local-exposure-strength-help"),
+                &field!(local_exposure_strength),
+                |ui, s| percent(ui, &mut s.local_exposure_strength),
+            );
+        });
+        cx.greyed(false);
         cx.toggle(
             tr!("ui-options-glow"),
             tr!("ui-options-glow-around-glowing-faces-as-in-firestorm"),
@@ -1600,7 +1681,7 @@ fn image(cx: &mut Cx) {
     // (chosen and choosable: also while NVIDIA's library refuses it, so
     // that its model can still be picked and the retry finds it; only the
     // CAS below asks whether DLSS really draws)
-    let dlss = cx.s.antialiasing == 7 && aurora_render::dlss_wanted(cx.s.dlss) && dlss_choosable(cx);
+    let dlss = dlss_mode_shown(cx.st.dlss, cx.s);
     let dlss_draws = dlss && matches!(dlss_blocked(cx), Some(None));
     let metalfx_drawing = metalfx_draws(cx);
     let title = if dlss { tr!("ui-options-dlss") } else { tr!("ui-options-fsr") };
@@ -1693,7 +1774,11 @@ fn image(cx: &mut Cx) {
                 // guides compiling, a snapshot, a DLSS failure); before a
                 // refusal for the captures, whose note says the view draws
                 // it, which it does not then
-                cx.note(tr!("ui-options-dlss-rr-idle"));
+                cx.note(if cx.st.ray_tracing_aside {
+                    tr!("ui-options-ray-tracing-aside")
+                } else {
+                    tr!("ui-options-dlss-rr-idle")
+                });
             } else if on && capture_refused {
                 if aurora_render::dlss_rr_snapshot_waits() {
                     cx.note(tr!("ui-options-dlss-rr-snapshot-waits"));
@@ -2095,13 +2180,12 @@ fn world_look(cx: &mut Cx) {
             &field!(world_look.on),
         );
         let p = cx.p;
-        cx.link_as("graphics.world_look_filters").row_with(
+        cx.link_as("graphics.world_look_filters").opens().press(
             tr!("ui-options-world-look-choose"),
             tr!("ui-options-world-look-choose-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "color-filter",
@@ -2110,9 +2194,9 @@ fn world_look(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_world_look = true;
-                }
+            },
+            |_, _, r| {
+                r.open_world_look = true;
                 false
             },
         );
@@ -2943,15 +3027,16 @@ mod reflex_note_tests {
         assert_eq!(reflex_alone_line(None), None);
         assert_eq!(reflex_alone_line(Some(&A::Running)), None);
         let failed = reflex_alone_line(Some(&A::Failed)).unwrap_or_default();
-        assert!(failed.contains("Reflex"), "{failed}");
+        assert_eq!(failed, aurora_i18n::tr!("ui-options-dlss-fg-status-reflex-failed"));
+        assert!(aurora_i18n::text_in("en", "ui-options-dlss-fg-status-reflex-failed").contains("Reflex"));
         let forced = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::PresentMode))).unwrap_or_default();
         assert!(forced.contains("AURORA_PRESENT_MODE"), "{forced}");
-        let refused =
-            reflex_alone_line(Some(&A::Refused(DlssFgRefusal::Failed(String::from("slngxPresenterCreate: -3"))))).unwrap_or_default();
-        assert!(
-            refused.contains("Reflex") && refused.contains("slngxPresenterCreate: -3"),
-            "{refused}"
-        );
+        let detail = "slngxPresenterCreate: -3";
+        let refused = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::Failed(detail.to_owned())))).unwrap_or_default();
+        let why = aurora_i18n::tr!("ui-options-dlss-fg-why-failed", detail = detail);
+        assert_eq!(refused, aurora_i18n::tr!("ui-options-dlss-reflex-refused", why = why.as_str()));
+        assert!(refused.contains(detail), "{refused}");
+        assert!(aurora_i18n::tr_in!("en", "ui-options-dlss-reflex-refused", why = "why").contains("Reflex"));
         // (the running language's catalogue, any system language; what
         // the English message says, with `text_in`)
         let camera = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::SecondCamera))).unwrap_or_default();

@@ -12,14 +12,12 @@
 //! and the list is read again once the file changed.
 use super::profile;
 use crate::file_watch::FileWatch;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
@@ -31,6 +29,8 @@ const VERSION: u8 = 1;
 pub(crate) const NAME_CHARS: usize = 63;
 /// How often the file is looked at for another viewer's change.
 const REFRESH: Duration = Duration::from_secs(2);
+/// How long until changes the disk refused are tried again.
+const RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entry {
@@ -147,6 +147,70 @@ pub(crate) enum Added {
     Existing(Uuid),
 }
 
+/// The changes the file does not hold yet, in their order. One the disk
+/// refused stays, and is written with the ones after it: the mark that an
+/// account's notecards were read never reaches the file without them.
+#[derive(Default)]
+struct Unsaved {
+    changes: Vec<Change>,
+    /// The last write was refused: when it is tried again.
+    retry_at: Option<Instant>,
+    /// The user knows of the refusal; a change made since is told again.
+    told: bool,
+    /// A refusal to tell the user (`Library::take_refused`).
+    tell: bool,
+}
+
+/// Writes every change waiting, on the file's save thread.
+fn save_unsaved(path: &Path, unsaved: &Mutex<Unsaved>) {
+    // (the lock is never held over the disk: the frame takes it)
+    let changes = unsaved.lock().changes.clone();
+    if changes.is_empty() {
+        return;
+    }
+    let saved = write_changes(path, &changes);
+    let mut unsaved = unsaved.lock();
+    match saved {
+        Ok(()) => {
+            unsaved.changes.drain(..changes.len());
+            unsaved.retry_at = None;
+            unsaved.told = false;
+            // (a refusal not told yet is over)
+            unsaved.tell = false;
+        }
+        Err(e) => {
+            log::warn!("saved interfaces: not saved, tried again: {e}");
+            unsaved.retry_at = Some(Instant::now() + RETRY);
+            unsaved.tell |= !std::mem::replace(&mut unsaved.told, true);
+        }
+    }
+}
+
+/// Applies `changes` to the file as it is now.
+fn write_changes(path: &Path, changes: &[Change]) -> Result<(), String> {
+    let mut document = match read(path) {
+        Ok(document) => document.unwrap_or_default(),
+        Err(e) => {
+            // a file this build cannot read is the user's: set aside, never
+            // written over; still in its place, the changes wait rather than
+            // every interface of the file lost
+            let aside = path.with_extension("unreadable.json");
+            std::fs::rename(path, &aside)
+                .map_err(|refused| format!("{} cannot be read ({e}) nor set aside ({refused})", path.display()))?;
+            log::warn!(
+                "saved interfaces: {} cannot be read ({e}), kept as {}",
+                path.display(),
+                aside.display()
+            );
+            Document::default()
+        }
+    };
+    for change in changes {
+        apply(&mut document, change);
+    }
+    write(path, &document)
+}
+
 pub(crate) struct Library {
     /// None keeps the list in memory only (tests, demo scenarios).
     path: Option<PathBuf>,
@@ -156,10 +220,9 @@ pub(crate) struct Library {
     /// Looks at the file for another viewer's change. None in memory, or
     /// when the system refused its thread.
     watch: Option<FileWatch<Stamp>>,
-    /// The changes handed to the save thread and not written yet: the file
-    /// is not read back before them, which would take them out of the list
-    /// for a moment.
-    pending: Arc<AtomicUsize>,
+    /// Shared with the save thread. The file is not read back before these
+    /// changes are in it, which would take them out of the list.
+    unsaved: Arc<Mutex<Unsaved>>,
 }
 
 impl Default for Library {
@@ -175,7 +238,7 @@ impl Library {
             document: Document::default(),
             stamp: None,
             watch: None,
-            pending: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
@@ -212,19 +275,19 @@ impl Library {
     /// account's selected interface is compared with it. True when the list
     /// changed.
     pub(crate) fn reread(&mut self) -> bool {
-        self.path.is_some() && self.pending.load(Ordering::Acquire) == 0 && self.reload()
+        self.path.is_some() && self.unsaved.lock().changes.is_empty() && self.reload()
     }
 
     /// Reads the list again when another viewer changed the file. True when
     /// the list changed. Called every frame: only a changed file is read
     /// here, the watch looks at it on its own thread.
     pub(crate) fn refresh(&mut self) -> bool {
+        if !self.unsaved.lock().changes.is_empty() {
+            return false;
+        }
         let (Some(path), Some(watch)) = (&self.path, &mut self.watch) else {
             return false;
         };
-        if self.pending.load(Ordering::Acquire) > 0 {
-            return false;
-        }
         // (a look from before a save or a reading of ours is never taken for
         // the file as it is: at most, the file is read once more)
         let changed = watch.poll(path, Instant::now()).is_some_and(|seen| seen != self.stamp);
@@ -233,36 +296,58 @@ impl Library {
 
     fn commit(&mut self, change: Change) {
         apply(&mut self.document, &change);
-        let Some(path) = self.path.clone() else { return };
-        let pending = Arc::clone(&self.pending);
-        pending.fetch_add(1, Ordering::AcqRel);
+        if self.path.is_none() {
+            return;
+        }
         // the stamp is no longer the file's: the list is read back once the
         // change is written, with whatever another viewer added meanwhile
         self.stamp = None;
-        crate::saves::change(path.clone(), move || {
-            let mut document = match read(&path) {
-                Ok(document) => document.unwrap_or_default(),
-                Err(e) => {
-                    // a file this build cannot read is the user's: set aside,
-                    // never written over
-                    let aside = path.with_extension("unreadable.json");
-                    log::warn!(
-                        "saved interfaces: {} cannot be read ({e}), kept as {}",
-                        path.display(),
-                        aside.display()
-                    );
-                    if let Err(e) = std::fs::rename(&path, &aside) {
-                        log::warn!("saved interfaces: {e}");
-                    }
-                    Document::default()
-                }
-            };
-            apply(&mut document, &change);
-            if let Err(e) = write(&path, &document) {
-                log::warn!("saved interfaces: {e}");
+        {
+            let mut unsaved = self.unsaved.lock();
+            unsaved.changes.push(change);
+            unsaved.told = false;
+        }
+        self.save();
+    }
+
+    /// Hands the changes waiting to the file's save thread.
+    fn save(&self) {
+        let Some(path) = self.path.clone() else { return };
+        let unsaved = Arc::clone(&self.unsaved);
+        crate::saves::change(path.clone(), move || save_unsaved(&path, &unsaved));
+    }
+
+    /// Tries again the changes the disk refused, once their wait is over.
+    /// Called every frame, on every screen and with the interface off too.
+    pub(crate) fn retry(&self) {
+        {
+            let mut unsaved = self.unsaved.lock();
+            if unsaved.retry_at.is_none_or(|at| at > Instant::now()) {
+                return;
             }
-            pending.fetch_sub(1, Ordering::AcqRel);
-        });
+            unsaved.retry_at = None;
+        }
+        self.save();
+    }
+
+    /// The viewer closing: changes not in the file yet are tried once more,
+    /// by the save threads it then waits for. After a write under way, which
+    /// may be refused; one that is not leaves nothing to do.
+    pub(crate) fn save_before_exit(&self) {
+        if !self.unsaved.lock().changes.is_empty() {
+            self.save();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn refuse_for_test(&self) {
+        self.unsaved.lock().tell = true;
+    }
+
+    /// True once when the last changes could not be saved: they stay in the
+    /// list and are tried again, but the user has to know.
+    pub(crate) fn take_refused(&self) -> bool {
+        std::mem::take(&mut self.unsaved.lock().tell)
     }
 
     /// The saved interfaces, by name.
@@ -431,7 +516,9 @@ pub(crate) fn reconcile(
     let Some(toolbar) = settings.toolbar.as_ref() else {
         return Reconciled::Unchanged;
     };
-    if profile::snapshot(toolbar, layout, !settings.classic_bars) != selection.baseline {
+    // (the login comes before the frame that adds the Command Search button)
+    selection.migrate_command_search_button(toolbar);
+    if !selection.untouched(&profile::snapshot(toolbar, layout, !settings.classic_bars)) {
         return Reconciled::Unchanged;
     }
     let Ok(profile) = profile::read(&entry.text) else {
@@ -639,6 +726,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
     }
 
+    /// A file that can be neither read nor set aside: the user is told, the
+    /// changes stay in the list and reach the file together once it lets
+    /// them, the mark of the notecards read never before what they gave.
+    #[test]
+    fn changes_the_disk_refuses_are_told_and_written_later_together() {
+        let path = scratch();
+        let aside = path.with_extension("unreadable.json");
+        std::fs::write(&path, b"{ not json").expect("damaged file");
+        // (a folder in the place it would be set aside to)
+        std::fs::create_dir(&aside).expect("folder");
+        let account = Uuid::from_u128(7);
+        let mut library = Library::open(path.clone());
+        library.put(None, "Studio", text(Preset::Photographer));
+        flush();
+        assert!(library.take_refused() && !library.take_refused(), "told once");
+        library.set_migrated(account);
+        flush();
+        assert!(library.take_refused(), "another change, told again");
+        assert_eq!(std::fs::read(&path).expect("in place"), b"{ not json");
+        assert!(!library.refresh() && !library.reread(), "the list keeps them");
+        assert_eq!(names(&library), ["Studio"]);
+        library.save_before_exit();
+        flush();
+        assert!(!library.take_refused(), "a retry says nothing more");
+        // the file can be read again, before the mark's own turn
+        std::fs::remove_file(&path).expect("free");
+        library.unsaved.lock().retry_at = Some(Instant::now());
+        library.refuse_for_test();
+        library.retry();
+        flush();
+        assert!(!library.take_refused(), "saved since: nothing to tell");
+        let saved = Library::open(path.clone());
+        assert_eq!(names(&saved), ["Studio"]);
+        assert!(saved.migrated(account));
+        assert!(library.unsaved.lock().changes.is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
     #[test]
     fn a_notecard_adds_its_interface_once_and_a_taken_name_gets_a_number() {
         let mut library = Library::memory();
@@ -751,6 +876,181 @@ mod tests {
         assert_eq!(reconcile(&mut edited, &library, &layout, true), Reconciled::Unchanged);
         assert_eq!(edited.toolbar, kept);
         assert_eq!(edited.toolbar_selection.as_ref().map(|selection| selection.revision), Some(0));
+    }
+
+    /// The Command Search button the update gives an account's bars is no
+    /// change of its own: another account's version still comes in, at the
+    /// first login after the update as at the next ones.
+    #[test]
+    fn the_command_search_button_does_not_keep_another_accounts_version_out() {
+        let layout = Layout::default();
+        for migrated in [false, true] {
+            let mut library = Library::memory();
+            let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            // as an earlier version saved them
+            let selection = settings.toolbar_selection.as_mut().expect("selected");
+            for bars in [settings.toolbar.as_mut().expect("bars"), &mut selection.baseline.toolbar] {
+                let bottom = bars.buttons.as_mut().expect("bottom bar");
+                bottom.retain(|button| button.command != "command_search");
+                bars.command_search_button_migrated = false;
+            }
+            if migrated {
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+                assert!(settings.toolbar.as_ref().expect("bars").placed("command_search", &layout));
+            }
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "after the button came: {migrated}"
+            );
+        }
+    }
+
+    /// The keyboard of a Quick Find button saved before it had its bolt is no
+    /// change of the user's: another account's version comes in at the first
+    /// login, whether the update added the button or the interface had it.
+    #[test]
+    fn the_quick_find_buttons_former_icon_does_not_keep_another_accounts_version_out() {
+        let layout = Layout::default();
+        for added in [false, true] {
+            let mut library = Library::memory();
+            let before = if added {
+                text_without_command_search(Preset::Photographer)
+            } else {
+                text(Preset::Photographer)
+            };
+            let (studio, _) = library.put(None, "Studio", before);
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            if added {
+                settings = from_an_earlier_version(&settings);
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+            }
+            // as the version with the keyboard saved them
+            let selection = settings.toolbar_selection.as_mut().expect("selected");
+            let mut keyboards = 0;
+            for bars in [settings.toolbar.as_mut().expect("bars"), &mut selection.baseline.toolbar] {
+                let bottom = bars.buttons.as_mut().expect("bottom bar");
+                for button in bottom.iter_mut().filter(|button| button.command == "command_search") {
+                    button.icon = "keyboard-filled".into();
+                    keyboards += 1;
+                }
+            }
+            assert_eq!(keyboards, if added { 1 } else { 2 }, "added by the update: {added}");
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "added by the update: {added}"
+            );
+        }
+    }
+
+    /// `preset` as an interface saved without the Command Search button.
+    fn text_without_command_search(preset: Preset) -> String {
+        let layout = Layout::default();
+        let mut bars = preset.layout(&layout);
+        let bottom = bars.buttons.as_mut().expect("bottom bar");
+        bottom.retain(|button| button.command != "command_search");
+        profile::write(&bars, &layout, true).expect("interface")
+    }
+
+    /// The user puts Command Search right after Search, where the update
+    /// would have put it.
+    fn add_command_search(settings: &mut crate::settings::Settings) {
+        let bars = settings.toolbar.as_mut().expect("bars");
+        assert!(!bars.placed("command_search", &Layout::default()));
+        let bottom = bars.buttons.as_mut().expect("bottom bar");
+        let search = bottom.iter().position(|button| button.command == "search").expect("Search");
+        bottom.insert(search + 1, crate::ui::bars::top::button("command_search", "keyboard-filled"));
+    }
+
+    /// The bars and the interface they came from as a version from before
+    /// the Command Search button saved them, read at the next start.
+    fn from_an_earlier_version(settings: &crate::settings::Settings) -> crate::settings::Settings {
+        let mut saved = serde_json::to_value(settings).expect("settings");
+        for bars in ["/toolbar_common", "/toolbar_selection/baseline/toolbar"] {
+            let fields = saved.pointer_mut(bars).and_then(|bars| bars.as_object_mut()).expect("bars");
+            assert!(fields.remove("command_search_button_migrated").is_some(), "{bars}");
+        }
+        let read: crate::settings::Settings = serde_json::from_value(saved).expect("restart");
+        assert!(read.toolbar_selection.is_some(), "the selected interface still reads");
+        read
+    }
+
+    /// A Command Search button the user added, not the update, is a change
+    /// of their own like any other: another account's version does not
+    /// replace it, whenever it was added.
+    #[test]
+    fn a_command_search_button_added_by_hand_keeps_another_accounts_version_out() {
+        let layout = Layout::default();
+        for case in [
+            "this version",
+            "earlier version, at its login",
+            "earlier version, later",
+            "after an update",
+        ] {
+            let mut library = Library::memory();
+            let (studio, _) = library.put(None, "Studio", text_without_command_search(Preset::Photographer));
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            if case == "after an update" {
+                // the update gave its button, then another account's version
+                // without one came in
+                settings = from_an_earlier_version(&settings);
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+                library.put(Some(studio), "Studio", text_without_command_search(Preset::Light));
+                assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Updated);
+            }
+            add_command_search(&mut settings);
+            if case.starts_with("earlier version") {
+                settings = from_an_earlier_version(&settings);
+            }
+            if case == "earlier version, later" {
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+            }
+            library.put(Some(studio), "Studio", text_without_command_search(Preset::OldSchool));
+            let (bars, revision) = (settings.toolbar.clone(), settings.toolbar_selection.as_ref().map(|s| s.revision));
+            assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Unchanged, "{case}");
+            assert_eq!(settings.toolbar, bars, "{case}");
+            assert_eq!(settings.toolbar_selection.as_ref().map(|s| s.revision), revision, "{case}");
+            // shown as unsaved until saved
+            let mut view = selection::View::default();
+            view.refresh(settings.toolbar.as_ref().expect("bars"), &layout, true);
+            assert!(view.dirty(settings.toolbar_selection.as_ref()), "{case}");
+        }
+    }
+
+    /// The button the update gave is still no change of the user's after a
+    /// restart, and the interface shows it as unsaved until it is saved or
+    /// removed.
+    #[test]
+    fn the_command_search_button_of_the_update_is_remembered_through_a_restart() {
+        let layout = Layout::default();
+        let mut library = Library::memory();
+        let (studio, _) = library.put(None, "Studio", text_without_command_search(Preset::Photographer));
+        let mut settings = crate::settings::Settings::default();
+        selected(&mut settings, &library, studio, Uuid::nil());
+        settings = from_an_earlier_version(&settings);
+        assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+        let saved = serde_json::to_string(&settings).expect("settings");
+        settings = serde_json::from_str(&saved).expect("restart");
+        assert!(!settings.migrate_toolbar(Uuid::from_u128(1)), "once");
+        let bars = settings.toolbar.as_ref().expect("bars");
+        assert!(bars.placed("command_search", &layout));
+        let mut view = selection::View::default();
+        view.refresh(bars, &layout, true);
+        assert!(view.dirty(settings.toolbar_selection.as_ref()));
+        let mut removed = bars.clone();
+        let bottom = removed.buttons.as_mut().expect("bottom bar");
+        bottom.retain(|button| button.command != "command_search");
+        view.refresh(&removed, &layout, true);
+        assert!(!view.dirty(settings.toolbar_selection.as_ref()));
+        library.put(Some(studio), "Studio", text(Preset::OldSchool));
+        assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Updated);
     }
 
     #[test]

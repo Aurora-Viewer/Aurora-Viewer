@@ -459,7 +459,7 @@ pub(crate) fn ever_left_behind() -> bool {
 /// 1 MB frame of its own under the renderer's, about 0.9 MB in December 2026
 /// and growing: Rust's default 2 MB overflowed (#5946). This much leaves the
 /// renderer room to grow; only the pages the thread touches are used.
-const RENDER_STACK: usize = 16 << 20;
+pub(crate) const RENDER_STACK: usize = 16 << 20;
 
 thread_local! {
     // no destructor and nothing to set up: readable inside the allocator
@@ -506,7 +506,7 @@ pub(crate) fn on_render_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T
 /// queue may panic on its last wait (#3915, device_lost.rs).
 /// AURORA_DEMO_GPU_DROP_FAIL=1 (with AURORA_DEMO and AURORA_DEMO_GPU_LOST):
 /// that panic, as wgpu gives it, for the lost backend the recovery drops.
-fn drop_backend(backend: Backend) {
+pub(crate) fn drop_backend(backend: Backend) {
     let lost = backend.device_lost();
     let demo_fail = lost && std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_GPU_DROP_FAIL").is_some();
     crate::device_lost::drop_guarded(lost, move || {
@@ -583,6 +583,11 @@ fn demo_stall(demo: bool, var: Option<&str>) -> Option<(u64, Duration)> {
     Some((frame.trim().parse().ok()?, Duration::from_secs(seconds)))
 }
 
+/// Trial (AURORA_TEXTURE_TRACE of the viewer): told each frame handed to this
+/// thread, then to the screen.
+pub static ON_HANDED: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+pub static ON_PRESENTED: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+
 /// The render thread's loop; returns the backend when the owner closes.
 fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
     let demo = std::env::var_os("AURORA_DEMO").is_some();
@@ -611,7 +616,11 @@ fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
                     std::thread::sleep(hold);
                 }
                 let t = Instant::now();
+                let index = packet.index;
                 let mut result = backend.render(*packet);
+                if let Some(told) = ON_PRESENTED.get() {
+                    told(index);
+                }
                 result.stats.thread_ms = t.elapsed().as_secs_f32() * 1000.0;
                 result.stats.thread_idle_ms = idle.as_secs_f32() * 1000.0;
                 Done::Frame(Box::new(result))

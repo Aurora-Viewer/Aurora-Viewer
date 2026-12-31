@@ -79,7 +79,7 @@ fn leaves_build_mode(edit_before: bool, edit_now: bool) -> bool {
 /// RlvUtil::notifyBlockedViewXXX (rlvcommon.h): what is said of a preview
 /// RLVa keeps closed, by asset type (7 a notecard, 10 a script, else a
 /// texture).
-fn view_blocked_notice(asset_type: i32) -> String {
+pub(super) fn view_blocked_notice(asset_type: i32) -> String {
     match asset_type {
         7 => aurora_i18n::tr!("rlva-blocked-view-notecard").into(),
         10 => aurora_i18n::tr!("rlva-blocked-view-script").into(),
@@ -220,6 +220,9 @@ impl App {
     }
 
     pub(super) fn update_rlva(&mut self) {
+        // before the first forced wear is planned: the grid says where the
+        // attachment limit comes from (`World::attachment_limit`)
+        self.world.second_life = self.second_life();
         self.demo_rlva();
         if std::mem::take(&mut self.world.rlva.im.remember) {
             self.settings.rlva.im_queries_auto_share = true;
@@ -368,8 +371,11 @@ impl App {
         // (LLToolMgr::leaveBuildMode); the tools may open again after, as
         // far as RlvActions::canBuild allows.
         let edit = self.world.rlva.has("edit");
-        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) && self.build.open {
-            self.build.close(&mut self.world, &mut self.settings.build);
+        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) {
+            self.snapshots.edit.forget();
+            if self.build.open {
+                self.build.close(&mut self.world, &mut self.settings.build);
+            }
         }
         if self
             .interactions
@@ -514,6 +520,10 @@ impl App {
                     "both" => "@temprun=n,alwaysrun=n".to_owned(),
                     _ => "@clear".to_owned(),
                 }
+            } else if scenario == "burst" {
+                self.panels.settings = false;
+                self.world.rlva_demo_burst_seed();
+                "@clear".to_owned()
             } else if scenario == "rename" {
                 self.settings.rlva.shared_wear = false;
                 self.settings.rlva.auto_rename = true;
@@ -790,6 +800,22 @@ impl App {
         }
         if mode == "sitting" && self.frame_count == 740 {
             self.rlva_demo_message("@sitground=force".to_owned());
+        }
+        if mode == "burst" && self.frame_count >= 900 && self.frame_count.is_multiple_of(300) {
+            // 700 folder locks, then their release, over and over (#7458):
+            // the picture must not stop
+            let lock = self.frame_count % 600 == 300;
+            let start = std::time::Instant::now();
+            for message in crate::world::World::rlva_demo_burst(lock) {
+                self.rlva_demo_message(message);
+            }
+            log::info!(
+                "RLVa burst demo: {} {} commands in {:.1} ms, {} restrictions held",
+                if lock { "locking" } else { "releasing" },
+                crate::world::rlva::burst_demo::COMMANDS,
+                start.elapsed().as_secs_f64() * 1000.0,
+                self.world.rlva.restrictions().len()
+            );
         }
         if mode == "rename" && self.frame_count == 740 {
             self.world.rlva_demo_naming_attach();
@@ -1103,8 +1129,7 @@ impl App {
             self.reset_camera_view();
         }
         // RLVa remembers the ordinary preference, not the temporary photo lens.
-        let ordinary_fov = self.settings.photo_fov_before.as_mut().unwrap_or(&mut self.settings.camera.fov);
-        if self.world.rlva.track_fov_limits(ordinary_fov) && !self.demo {
+        if self.world.rlva.track_fov_limits(self.settings.own_fov()) && !self.demo {
             self.settings.save();
         }
     }

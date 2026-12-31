@@ -40,6 +40,9 @@ pub struct FrameParts {
     /// The rate the frame limit or the vertical sync holds the loop to
     /// (frames a second); 0 when neither holds it.
     pub held_fps: f32,
+    /// The rate the frame rate's colour is read against
+    /// (`bars::fps_target`); None when nothing holds the frames.
+    pub fps_target: Option<f32>,
 }
 
 /// The texture streamer (scene/textures.rs).
@@ -147,7 +150,7 @@ pub struct DiskInfo {
     pub limit: u64,
     pub last_trim: Option<(SystemTime, usize, u64)>,
     /// Found in the cache, as a share of the reads (%), with the reads:
-    /// textures (JPEG 2000), textures already compressed, meshes, region
+    /// textures (JPEG 2000), textures made from their record, meshes, region
     /// objects.
     pub hits: [Option<(f32, u64)>; 4],
 }

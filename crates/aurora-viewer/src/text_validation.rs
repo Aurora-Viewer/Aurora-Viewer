@@ -69,11 +69,15 @@ pub fn generated_name(name: &str, limit: usize) -> String {
 /// (indra/newview/llviewerfoldertype.cpp): `generated_name` would turn
 /// Japanese into a row of '?'.
 pub fn default_name(key: &'static str) -> &'static str {
-    default_name_in(aurora_i18n::language(), key)
+    // the catalogue in use, also a user's own whose file names no language
+    default_name_from(aurora_i18n::text(key), key)
 }
 
 pub fn default_name_in(language: &str, key: &'static str) -> &'static str {
-    let local = aurora_i18n::text_in(language, key);
+    default_name_from(aurora_i18n::text_in(language, key), key)
+}
+
+fn default_name_from(local: &'static str, key: &'static str) -> &'static str {
     if Policy::PrintableNoPipe.accepts(local) && !local.trim().is_empty() {
         local
     } else {

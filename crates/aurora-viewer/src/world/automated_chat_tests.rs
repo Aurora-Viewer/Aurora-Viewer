@@ -21,8 +21,9 @@
 
 //! #741: with the option on, the lines no person sent (objects, their IMs,
 //! the viewer's notices) neither count as unread nor ask for attention;
-//! people's lines still do. Off, everything counts as before. A keyword in
-//! them still alerts with the second option on, as in Firestorm (#6291).
+//! people's lines still do. Off, the objects' lines count too, but never the
+//! viewer's notices. A keyword in them still alerts with the second option
+//! on, as in Firestorm (#6291).
 
 use super::*;
 use aurora_net::{ChatMessage, ChatSourceType, InstantMessage, NetEvent};
@@ -114,11 +115,11 @@ fn with_the_option_only_peoples_lines_count_and_alert() {
 }
 
 #[test]
-fn without_the_option_every_line_counts_and_an_objects_im_flashes() {
+fn without_the_option_all_but_notices_count_and_an_objects_im_flashes() {
     let mut w = world(false);
     receive_all(&mut w);
-    assert_eq!(w.chat_unread, 6);
-    assert_eq!(w.chat_badge, 6);
+    assert_eq!(w.chat_unread, 6, "the New line still finds where reading stopped");
+    assert_eq!(w.chat_badge, 5, "all but the notice");
     assert!(w.attention.iter().any(|a| a.cause == attention::Cause::ObjectIm));
     assert!(w.alerts(ChatKind::Object(ChatType::Normal)) && w.alerts(ChatKind::System));
 }
@@ -153,7 +154,7 @@ fn an_objects_keyword_alerts_unless_kept_quiet_without_the_keyword_option() {
         assert_eq!(keywords, if objects { 5 } else { 1 }, "{case}");
         let object_im = w.attention.iter().any(|a| a.cause == attention::Cause::ObjectIm);
         assert_eq!(object_im, !quiet, "{case}");
-        assert_eq!(w.chat_badge, if quiet { 1 } else { 6 }, "{case}");
+        assert_eq!(w.chat_badge, if quiet { 1 } else { 5 }, "{case}");
     }
     crate::keywords::set_for_this_thread(None);
 }
@@ -167,7 +168,8 @@ fn a_keyword_in_a_friends_online_line_follows_the_keyword_option() {
     crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
         on: true,
         in_chat: true,
-        words: "online".into(),
+        // what the line says after the name, in the language of the run
+        words: aurora_i18n::tr!("world-social-is-online", n = ""),
         ..Default::default()
     }));
     for (quiet, keyword_option, alerts) in KEYWORD_CASES {
@@ -184,6 +186,33 @@ fn a_keyword_in_a_friends_online_line_follows_the_keyword_option() {
         assert_eq!(keywords, usize::from(alerts), "{case}");
     }
     crate::keywords::set_for_this_thread(None);
+}
+
+/// A friend's online and offline lines, the radar's and the simulator's are
+/// in the nearby chat without raising its unread count, option or not; the
+/// next resident's line does (`World::counts_as_unread`).
+#[test]
+fn presence_and_radar_lines_never_count_as_unread() {
+    for quiet in [false, true] {
+        let mut w = world(quiet);
+        w.social.names.insert(TOM, "Tom Smith".into());
+        w.notifications.toasts.presence_in_chat = true;
+        w.social.form_friendship(TOM);
+        for online in [true, false] {
+            w.social.set_online(&[TOM], online);
+            w.flush_online_notices();
+        }
+        w.system_notice(
+            format!("secondlife:///app/agent/{TOM}/about entered the region."),
+            notice_topics::Topic::Radar,
+        );
+        // the simulator's own line
+        w.apply(said(Uuid::nil(), ChatSourceType::System, ChatType::Normal));
+        assert_eq!(w.chat.len(), 4, "quiet: {quiet}: the lines are shown");
+        assert_eq!((w.chat_unread, w.chat_badge), (4, 0), "quiet: {quiet}");
+        w.apply(said(TOM, ChatSourceType::Agent, ChatType::Normal));
+        assert_eq!(w.chat_badge, 1, "quiet: {quiet}: a resident's line counts");
+    }
 }
 
 /// The notice keeps the topic it was said with, for its icon.

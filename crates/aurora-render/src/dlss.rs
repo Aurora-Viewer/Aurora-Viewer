@@ -105,6 +105,8 @@ pub(crate) struct Frame {
     pub far: f32,
     /// vertical field of view, radians
     pub fov_y: f32,
+    /// the steps of the G-buffer's fourth channel (renderer.rs `gbuf_steps`)
+    pub gbuf_steps: [u32; 2],
 }
 
 /// Streamline's render sizes already asked, of one start of Streamline: a new start (a
@@ -2848,13 +2850,14 @@ mod imp {
                 // exits 4 without touching the log of the run under way)
                 let log_path = dir.join("update.log");
                 let started = std::time::SystemTime::now();
-                let run = std::process::Command::new("bash")
+                let mut command = std::process::Command::new("bash");
+                command
                     .arg(&script)
                     .arg("--update")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                    .stderr(std::process::Stdio::null());
+                let run = aurora_child::status(&mut command);
                 // its last line, when this run wrote it
                 let last = std::fs::metadata(&log_path)
                     .and_then(|m| m.modified())
@@ -3976,11 +3979,11 @@ mod imp {
             // a refusal is wgpu-hal's panic, taken as the error while the
             // fault report or the markers are asked for (gpu_diagnostics::refusal_as_error)
             let opened = crate::gpu_diagnostics::refusal_as_error(fault.asks(), || unsafe {
-                raw_adapter.open_with_callback(
-                    desc.required_features,
-                    &limits,
-                    &desc.memory_hints,
-                    Some(Box::new(|args| {
+                crate::geometry_memory::open_hal(
+                    &raw_adapter,
+                    (desc.required_features, &limits, &desc.memory_hints),
+                    fault.geometry,
+                    Box::new(|args| {
                         fault.add(args.extensions, args.create_info, &mut fault_feature);
                         added = device_extensions(lib, &raw_adapter).map(|mut wanted| {
                             if with_rr && let Some(extra) = rr_device_extensions(lib, &raw_adapter, &wanted) {
@@ -4007,7 +4010,7 @@ mod imp {
                                 }
                             }
                         });
-                    })),
+                    }),
                 )
             });
             (opened, added, rr, fg)
@@ -4016,19 +4019,17 @@ mod imp {
         // devices for super resolution alone: `RR_INSTANCE`)
         let with_rr = rr_forced() != Some(false) && RR_INSTANCE.load(Ordering::Relaxed);
         let with_fg = cfg!(target_os = "linux");
-        // each way below asks for the driver's fault report again, and one
-        // refused with it opens that way without it, all else kept
-        // (gpu_diagnostics reads the device's own extension list)
+        // each way below asks for the geometry's queue and the driver's fault
+        // report again, and one refused with them opens that way without them,
+        // all else kept (gpu_diagnostics reads the device's own extension list)
         let attempt = |with_rr: bool, with_fg: bool| {
-            let tried = open(with_rr, with_fg, fault);
-            match &tried.0 {
-                Err(e) if fault.asks() => {
-                    log::warn!("DLSS: device with the driver's fault report failed: {e}: opening it without");
-                    let mut without = *fault;
-                    without.disable();
-                    open(with_rr, with_fg, &without)
+            let mut plan = *fault;
+            loop {
+                let tried = open(with_rr, with_fg, &plan);
+                match &tried.0 {
+                    Err(e) if plan.asks() => plan.refused(e),
+                    _ => break tried,
                 }
-                _ => tried,
             }
         };
         let (mut opened, mut added, mut rr, mut fg) = attempt(with_rr, with_fg);
@@ -5991,6 +5992,7 @@ mod imp {
     struct GuidesU {
         inv_view_proj: [[f32; 4]; 4],
         eye: [f32; 4],
+        gbuf_steps: [u32; 4],
     }
 
     /// Ray Reconstruction's guides (`RenderSettings::rr_guides`), at
@@ -7010,6 +7012,7 @@ mod imp {
                 let u = GuidesU {
                     inv_view_proj: (f.proj * f.view).inverse().to_cols_array_2d(),
                     eye: f.camera_pos.extend(1.0).to_array(),
+                    gbuf_steps: [f.gbuf_steps[0], f.gbuf_steps[1], 0, 0],
                 };
                 queue.write_buffer(&rr.buffer, 0, bytemuck::bytes_of(&u));
                 let target = |view| {
@@ -9695,7 +9698,7 @@ impl SimMarks {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "305c8a934cbd2904e068f63e3e1f37c784143337";
+pub(crate) const SL_NGX_COMMIT: &str = "4d3cdb22b63b8d5558abd7aaa7236cc09aaec653";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

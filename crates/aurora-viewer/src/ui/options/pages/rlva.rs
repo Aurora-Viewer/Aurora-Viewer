@@ -31,12 +31,16 @@ pub fn page(cx: &mut Cx) {
         });
         cx.link_as("rlva.tools")
             .keywords("RLVa RLV console locks exceptions modifiers")
-            .row_with(tr!("rlva-tools-title"), tr!("rlva-tools-hint"), &Nothing, |ui, _, state, _| {
-                if ui.button(tr!("rlva-tools-open")).clicked() {
+            .opens()
+            .press(
+                tr!("rlva-tools-title"),
+                tr!("rlva-tools-hint"),
+                |ui, _, _| ui.button(tr!("rlva-tools-open")).clicked(),
+                |_, state, _| {
                     state.rlva_tools.open = true;
-                }
-                false
-            });
+                    false
+                },
+            );
         cx.greyed(!cx.s.rlva_enabled);
         cx.toggle(tr!("rlva-ooc"), &read_at_login(tr!("rlva-ooc-hint")), &field!(rlva.allow_ooc));
         cx.toggle(tr!("rlva-ellipsis"), tr!("rlva-ellipsis-hint"), &field!(rlva.show_ellipsis));

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/lggbeammaps.cpp
+//     Copyright (c) 2011 LordGregGreg Back
+//     WTFPL, Version 2
+//   [Firestorm] newview/llvoavatarself.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Offline selection and give beams (`AURORA_DEMO_BEAMS`): another avatar
 //! edits a cube, its beam sent again every 0.25 s like the Legacy Viewer's
 //! idleUpdateTractorBeam, and gives to a second one now and then; `self`:

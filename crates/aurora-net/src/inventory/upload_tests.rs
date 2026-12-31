@@ -353,7 +353,6 @@ async fn a_later_round_s_first_stage_error_stays_unknown() {
         // (the first try and its 5 retries)
         vec![(503, llsd_map! {"error"=>"private server details"}); 6],
         vec![(200, llsd_map! {"state"=>"error","message"=>"refused"})],
-        vec![(200, llsd_map! {"state"=>"upload","uploader"=>"/second","upload_price"=>40})],
     ];
     for second in later_rounds {
         let asked = 2 + second.len();
@@ -424,9 +423,21 @@ async fn a_photo_uploads_as_a_snapshot_texture_with_its_permissions() {
     assert_eq!(body["expected_upload_cost"].as_i32(), 10);
 }
 #[tokio::test]
-async fn large_texture_upload_keeps_confirmed_fee_when_preliminary_price_is_lower() {
+async fn the_price_announced_before_the_data_never_replaces_the_confirmed_one() {
     for (kind, inventory_type) in [(Kind::Texture, 0), (Kind::Snapshot, 15)] {
-        for (preliminary, paid) in [(Some(10), Some(50)), (Some(0), Some(0)), (Some(50), None), (None, Some(50))] {
+        // The price confirmed, the one announced with the uploader, the one
+        // paid: a 2K image announced at the base fee, then an account whose
+        // uploads are free, announced at the base fee too.
+        for (confirmed, preliminary, paid) in [
+            (50, Some(10), Some(50)),
+            (50, Some(0), Some(0)),
+            (50, Some(50), None),
+            (50, None, Some(50)),
+            (0, Some(10), Some(0)),
+            (0, Some(10), None),
+            (0, Some(10), Some(10)),
+            (10, Some(-1), Some(10)),
+        ] {
             let asset = Uuid::from_u128(3);
             let (base, task) = server(|base| {
                 let mut offer = llsd_map! {"state"=>"upload", "uploader"=>format!("{base}/binary")};
@@ -442,7 +453,7 @@ async fn large_texture_upload_keeps_confirmed_fee_when_preliminary_price_is_lowe
             .await;
             let upload_request = Request {
                 kind,
-                expected_cost: 50,
+                expected_cost: confirmed,
                 ..request()
             };
             let expected_data = upload_request.data.clone();
@@ -454,52 +465,20 @@ async fn large_texture_upload_keeps_confirmed_fee_when_preliminary_price_is_lowe
                 upload_request,
             )
             .await
-            .expect("the preliminary base fee must not block a confirmed 2K upload");
-            assert_eq!(receipt.cost, paid.unwrap_or(50));
+            .expect("the announced price must not stop a confirmed upload");
+            assert_eq!(receipt.cost, paid.unwrap_or(confirmed));
             assert_eq!(receipt.item.inv_type, inventory_type);
             let requests = task.await.expect("server");
             assert_eq!(requests.len(), 3, "one negotiation, one transfer, one inventory verification");
             let body = aurora_llsd::from_xml(&requests[0].1).expect("negotiation");
-            assert_eq!(body["expected_upload_cost"].as_i32(), 50, "keep the user's confirmed fee");
+            assert_eq!(body["expected_upload_cost"].as_i32(), confirmed, "keep the user's confirmed fee");
             assert_eq!(requests[1].1, expected_data);
         }
     }
 }
 
 #[tokio::test]
-async fn negative_preliminary_upload_fee_prevents_binary_transfer() {
-    let (base, task) = server(|base| {
-        vec![(
-            200,
-            llsd_map! {"state"=>"upload", "uploader"=>format!("{base}/binary"), "upload_price"=>-1},
-        )]
-    })
-    .await;
-    assert_eq!(
-        upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
-            .await
-            .expect_err("invalid price"),
-        Error::Response
-    );
-    assert_eq!(task.await.expect("server").len(), 1);
-}
-
-#[tokio::test]
-async fn changed_fee_prevents_binary_transfer_and_a_failing_uploader_is_asked_three_times() {
-    let (base, task) = server(|base| {
-        vec![(
-            200,
-            llsd_map! {"state"=>"upload","uploader"=>format!("{base}/binary"),"upload_price"=>40},
-        )]
-    })
-    .await;
-    assert_eq!(
-        upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
-            .await
-            .expect_err("price"),
-        Error::PriceChanged(Some(40))
-    );
-    assert_eq!(task.await.expect("server").len(), 1);
+async fn a_failing_uploader_is_asked_three_times() {
     // (MAX_UPLOAD_RETRIES: three rounds, each with an uploader of its own)
     const ROUNDS: usize = 3;
     let (base, task) = server(|base| {

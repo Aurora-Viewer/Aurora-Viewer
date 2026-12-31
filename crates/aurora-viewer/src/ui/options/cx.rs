@@ -26,6 +26,7 @@ use crate::settings::Settings;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Rect, Sense, Shape, Vec2, pos2, vec2};
+use std::collections::{HashMap, HashSet};
 
 /// The control a row of Preferences draws (`Cx::row_with`): true when it
 /// changed a setting.
@@ -217,27 +218,89 @@ macro_rules! fields {
 pub(super) use {field, fields};
 
 /// Folds a text for the search: lower case, without accents (é → e, œ → oe),
-/// as people type a setting's name.
-pub(super) fn fold(text: &str) -> String {
+/// as people type a setting's name. The menus' search folds the same way
+/// (`ui::menu`).
+pub(crate) fn fold(text: &str) -> String {
+    // most names, and thousands of them in Command Search
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    fold_letters(text)
+}
+
+fn fold_letters(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
+        // full-width Latin, as an East Asian input method types it
+        let c = match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).map_or(c, |c| c.to_ascii_lowercase()),
+            _ => c,
+        };
         match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
-            'ç' => out.push('c'),
-            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
-            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
-            'ñ' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => out.push('o'),
-            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
-            'ý' | 'ÿ' => out.push('y'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => out.push('c'),
+            'ď' | 'đ' => out.push('d'),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => out.push('e'),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => out.push('g'),
+            'ĥ' | 'ħ' => out.push('h'),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => out.push('i'),
+            'ĵ' => out.push('j'),
+            'ķ' => out.push('k'),
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => out.push('l'),
+            'ñ' | 'ń' | 'ņ' | 'ň' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => out.push('o'),
+            'ŕ' | 'ŗ' | 'ř' => out.push('r'),
+            'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => out.push('s'),
+            'ţ' | 'ť' | 'ŧ' | 'ț' => out.push('t'),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => out.push('u'),
+            'ŵ' => out.push('w'),
+            'ý' | 'ÿ' | 'ŷ' => out.push('y'),
+            'ź' | 'ż' | 'ž' => out.push('z'),
             'œ' => out.push_str("oe"),
             'æ' => out.push_str("ae"),
             'ß' => out.push_str("ss"),
             '’' => out.push('\''),
-            _ => out.push(c),
+            // the final sigma is the same letter
+            'ς' => out.push('σ'),
+            // direction and zero-width marks, which nobody sees or types
+            '\u{200b}'..='\u{200f}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => {}
+            // the same letter typed or stored decomposed (é as e and U+0301);
+            // after a Latin letter only, so that other scripts keep theirs
+            '\u{300}'..='\u{36f}' if out.ends_with(|c: char| c.is_ascii_lowercase()) => {}
+            _ => match out.chars().next_back().and_then(|last| composed(last, c)) {
+                Some(one) => {
+                    out.pop();
+                    out.push(one);
+                }
+                None => out.push(c),
+            },
         }
     }
     out
+}
+
+/// The one character two stand for, in the scripts whose letters come both
+/// ways (names saved on a Mac are often decomposed): Hangul, the voiced
+/// kana and the Cyrillic letters with a mark.
+fn composed(last: char, next: char) -> Option<char> {
+    let (l, n) = (u32::from(last), u32::from(next));
+    let one = match (last, next) {
+        ('и', '\u{306}') => return Some('й'),
+        ('у', '\u{306}') => return Some('ў'),
+        ('е', '\u{308}') => return Some('ё'),
+        ('і', '\u{308}') => return Some('ї'),
+        ('う', '\u{3099}') => return Some('ゔ'),
+        ('ウ', '\u{3099}') => return Some('ヴ'),
+        (_, '\u{3099}') if "かきくけこさしすせそたちつてとはひふへほカキクケコサシスセソタチツテトハヒフヘホ".contains(last) => {
+            l + 1
+        }
+        (_, '\u{309a}') if "はひふへほハヒフヘホ".contains(last) => l + 2,
+        // leading consonant and vowel, then the trailing consonant
+        ('\u{1100}'..='\u{1112}', '\u{1161}'..='\u{1175}') => 0xac00 + ((l - 0x1100) * 21 + (n - 0x1161)) * 28,
+        ('\u{ac00}'..='\u{d7a3}', '\u{11a8}'..='\u{11c2}') if (l - 0xac00) % 28 == 0 => l + (n - 0x11a7),
+        _ => return None,
+    };
+    char::from_u32(one)
 }
 
 /// The words of a text, folded: its runs of letters and digits ("Ctrl+M"
@@ -258,17 +321,20 @@ pub(super) fn words(query: &str) -> Vec<String> {
 /// hightlightAndHide, llsearchableui.cpp): 区画 finds 常に表示する区画.
 pub(super) fn found(text: &str, words: &[String]) -> bool {
     let folded = fold(text);
-    words.iter().all(|w| {
-        if anywhere(w) {
-            folded.contains(w.as_str())
-        } else {
-            tokens(&folded).any(|t| t.starts_with(w.as_str()))
-        }
-    })
+    words.iter().all(|w| word_found(&folded, w))
+}
+
+/// [`found`] for one word, in a text already folded.
+fn word_found(folded: &str, word: &str) -> bool {
+    if anywhere(word) {
+        folded.contains(word)
+    } else {
+        tokens(folded).any(|t| t.starts_with(word))
+    }
 }
 
 /// Scripts for which a search term may start inside a word.
-fn anywhere(word: &str) -> bool {
+pub(crate) fn anywhere(word: &str) -> bool {
     word.chars().any(|c| {
         matches!(c,
             '\u{3040}'..='\u{30FF}' // hiragana, katakana
@@ -304,6 +370,11 @@ fn found_in(label: &str, words: &[String]) -> Option<(usize, usize)> {
 pub(super) struct Counts {
     pub modified: Vec<(Page, usize)>,
     pub hits: Vec<(Page, usize)>,
+    /// The rows found only with a word one letter off: they become the
+    /// hits when nothing is found as typed (`typos`).
+    pub near: Vec<(Page, usize)>,
+    /// The hits are the rows found with a word one letter off.
+    pub typos: bool,
 }
 
 impl Counts {
@@ -323,12 +394,138 @@ impl Counts {
         self.modified.iter().map(|(_, n)| n).sum()
     }
 
-    /// `page`'s counts taken again (`counted`: that page's alone).
+    /// `page`'s counts taken again (`counted`: that page's alone). The rows
+    /// found as typed and those a letter off are told apart again first,
+    /// then typos are forgiven for the whole.
     pub fn replace(&mut self, page: Page, counted: Counts) {
+        if self.typos {
+            self.near = std::mem::take(&mut self.hits);
+        }
         self.modified.retain(|(p, _)| *p != page);
         self.hits.retain(|(p, _)| *p != page);
+        self.near.retain(|(p, _)| *p != page);
         self.modified.extend(counted.modified);
         self.hits.extend(counted.hits);
+        self.near.extend(counted.near);
+        self.forgive_typos();
+    }
+
+    /// Nothing found as typed: the rows a word one letter off finds are
+    /// the hits, and the search shows them.
+    pub fn forgive_typos(&mut self) {
+        self.typos = self.hits.is_empty() && !self.near.is_empty();
+        if self.typos {
+            self.hits = std::mem::take(&mut self.near);
+        }
+    }
+}
+
+/// How the search finds a row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    No,
+    /// Every word as typed.
+    Exact,
+    /// A word only one letter off.
+    Typo,
+}
+
+/// The other names the catalogues give the row labelled `label`
+/// (`prefs-keywords-<the label's key>`), lower case: "view distance" finds
+/// Draw distance. None for a label not taken from the catalogue as it is.
+fn label_keywords(label: &str) -> Vec<String> {
+    crate::ui::search_words::label_keywords("prefs-keywords", label)
+}
+
+/// What the search says of one row.
+struct Answer {
+    hit: Hit,
+    /// The other name it was found by, when its label does not show why
+    /// ("Draw distance" found by "view distance").
+    name: Option<String>,
+}
+
+impl Answer {
+    /// The search finds a row by its name, its help, its choices
+    /// (`keywords`) and the other names the catalogues give it
+    /// ([`label_keywords`]); not by its page or group, which would list a
+    /// whole page for one word. A word one letter off finds it by the name,
+    /// the choices and the other names only, as the help's many words would
+    /// find a near one for most typos.
+    fn new(words: &[String], label: &str, hint: &str, keywords: &str) -> Self {
+        use crate::ui::search_words::near;
+        let names = label_keywords(label);
+        let short = fold(&format!("{label} {keywords} {}", names.join(", ")));
+        let help = fold(hint);
+        let typed = |w: &String| word_found(&short, w) || word_found(&help, w);
+        let hit = if words.iter().all(typed) {
+            Hit::Exact
+        } else if words.iter().all(|w| typed(w) || near(w, &short)) {
+            Hit::Typo
+        } else {
+            Hit::No
+        };
+        let name = if hit == Hit::No || found(label, words) {
+            None
+        } else {
+            names.into_iter().find(|name| {
+                let folded = fold(name);
+                words
+                    .iter()
+                    .any(|w| word_found(&folded, w) || (hit == Hit::Typo && near(w, &folded)))
+            })
+        };
+        Answer { hit, name }
+    }
+}
+
+/// The answers of the search under way, worked out once a row and read on
+/// every frame after (the count of a new search goes over them all).
+#[derive(Default)]
+pub(super) struct Answers {
+    words: Vec<String>,
+    /// The catalogue and the money they were worked out with
+    /// (`aurora_i18n::changes`).
+    changes: u64,
+    /// By what the answer depends on (`Answers::of`).
+    rows: HashMap<egui::Id, Answer>,
+    /// The answers worked out so far (the tests check none is twice).
+    #[cfg(test)]
+    pub worked: usize,
+}
+
+impl Answers {
+    /// More than Preferences has rows: a text that changes all the time
+    /// (a count, a name) does not pile up.
+    const MOST: usize = 10_000;
+
+    /// Ready for a search: another one, another catalogue (the user's file
+    /// may have the bundled one's language) or another money starts over.
+    fn search(&mut self, words: &[String]) {
+        let changes = aurora_i18n::changes();
+        if self.words != words || self.changes != changes {
+            self.words = words.to_vec();
+            self.changes = changes;
+            self.rows.clear();
+        }
+    }
+
+    /// The answer for a row, kept under its texts: a row whose choices or
+    /// help change (a shortcut set, a device plugged in) is another one. The
+    /// label's key too: two messages may read the same and have other names
+    /// of their own.
+    fn of(&mut self, label: &str, hint: &str, keywords: &str) -> &Answer {
+        let id = egui::Id::unique((aurora_i18n::key_of(label), label, hint, keywords));
+        if self.rows.len() >= Self::MOST && !self.rows.contains_key(&id) {
+            self.rows.clear();
+        }
+        self.rows.entry(id).or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.worked += 1;
+            }
+            Answer::new(&self.words, label, hint, keywords)
+        })
     }
 }
 
@@ -349,6 +546,10 @@ struct Next {
     below: bool,
     /// The enclosing group already names this full-width control.
     section_body: bool,
+    /// One of a long series (`series`).
+    series: bool,
+    /// Enter on it changes nothing at once (`steady`).
+    steady: bool,
     /// Its `subs` always show under it, without a cog.
     unfolded: bool,
     /// Not greyed behind a cog that is off: another setting uses it too.
@@ -356,7 +557,116 @@ struct Next {
     /// Only opens another page or row (`link`, `link_setting`): a pointer,
     /// not a row a link has to reach.
     jump: bool,
+    /// Its control works outside the Preferences window too (`anywhere`).
+    anywhere: bool,
+    /// The palette may use its control as it is (`at_once`).
+    at_once: bool,
+    /// It is only a button (`press`), and what that asks first (`asks`).
+    press: bool,
+    asks: String,
+    about: Option<About>,
+    /// The button only opens something (`opens`).
+    opens: bool,
     keywords: String,
+}
+
+/// A row of Preferences as the command palette knows it ahead of time
+/// (`Mode::Collect`), in the interface's language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettingRow {
+    pub page: Page,
+    pub tab: usize,
+    /// The row, on its page and tab (`Cx::row_id`).
+    pub id: egui::Id,
+    /// The cogs it is behind, outermost first.
+    pub cogs: Vec<egui::Id>,
+    pub label: String,
+    pub hint: String,
+    /// Where it lives: its page, tab, group and the row whose cog it is
+    /// behind.
+    pub place: Vec<String>,
+    /// The names of its choices and the like (`Cx::keywords`).
+    pub keywords: String,
+    /// The other names the catalogues give it (`prefs-keywords-<the label's
+    /// key>`).
+    pub other_names: Vec<String>,
+    /// What names it in every language: its link id, else where it stands.
+    pub key: String,
+    /// Its control can be drawn outside the Preferences window: it only
+    /// touches the settings, or needs nothing the window alone has.
+    pub inline: bool,
+    /// One of a long series of rows (`Cx::series`).
+    pub series: bool,
+    /// Enter on it in the palette may change something at once: a switch,
+    /// a button, or a control of its page's own.
+    pub acts: bool,
+    /// It is only a button, and one that may take something away: what the
+    /// palette asks before it presses it (`Cx::asks`).
+    pub asks: Option<String>,
+    /// It is only a button that opens something: the palette closes then.
+    pub opens: bool,
+}
+
+/// What a button takes something away from, when its page chooses it as it
+/// is drawn and it can change by itself (`Cx::about`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct About {
+    pub id: String,
+    pub name: String,
+}
+
+/// What a click on a row that is only a button does (`Cx::press`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum Press {
+    /// It acts, as on its page.
+    #[default]
+    Acts,
+    Acted,
+    /// The palette asks first: nothing happens yet.
+    Held,
+    Asked,
+    /// The question asked was about something else than the button is for
+    /// now (`Cx::about`): it ends, and nothing happens.
+    Withdrawn,
+}
+
+/// Where the command palette draws the control of a row, and what the row
+/// says of itself this frame.
+#[derive(Clone, Debug)]
+pub(crate) struct Slot {
+    pub page: Page,
+    pub tab: usize,
+    pub id: egui::Id,
+    /// The room of the control, `None`: only asked about.
+    pub room: Option<Rect>,
+    /// A click on its button does nothing yet (`Press::Held`).
+    pub held: bool,
+    /// Where the dot of a modified row goes.
+    pub dot: egui::Pos2,
+    /// The row is there (answered, as what follows).
+    pub shown: bool,
+    /// It is greyed: by another setting, or by an RLVa lock.
+    pub off: bool,
+    pub changed: bool,
+    /// What its button did on this frame, for a row that is only one.
+    pub press: Press,
+    pub size: Vec2,
+    /// The parts of the control the keyboard can reach, and whether the
+    /// first one is only ever clicked (a switch, a list's button).
+    pub parts: Vec<(egui::Id, bool)>,
+    /// Enter only goes into the control, which is no switch: the keyboard
+    /// moves to a slider, a field or the first of some choices, or a list or
+    /// the color picker opens.
+    pub goes_in: bool,
+    /// The dot that puts a modified row back.
+    pub reset: Option<egui::Id>,
+}
+
+/// The rows the command palette asks for, and those met on the tabs it had
+/// to run through for them.
+pub(super) struct Slots<'a> {
+    pub wanted: &'a mut [Slot],
+    pub met: &'a mut HashSet<egui::Id>,
 }
 
 /// Room between the two columns, and the width under which there is one.
@@ -364,11 +674,18 @@ const GAP: f32 = 24.0;
 const TWO_COLUMNS: f32 = 660.0;
 /// The gutter of the modified dot, left of the label.
 const GUTTER: f32 = 18.0;
+/// Room between a row's control and the row's right edge.
+const EDGE: f32 = 10.0;
 /// Indent of the rows under a cog.
 const SUB_INDENT: f32 = 18.0;
 /// Width of a row's cog.
 const COG_W: f32 = 40.0;
 const ROW_MIN_H: f32 = 34.0;
+
+/// The dot of the modified row `id`.
+fn reset_id(id: egui::Id) -> egui::Id {
+    id.with("reset")
+}
 
 /// The rows laid out so far: the current line of the two columns.
 #[derive(Default)]
@@ -397,6 +714,9 @@ pub(super) struct Cx<'a> {
     mode: Mode,
     number_width: f32,
     words: Vec<String>,
+    /// The search shows the rows found with a word one letter off: none
+    /// was found as typed (`Counts::forgive_typos`).
+    typos: bool,
     page: Page,
     tab: usize,
     group: String,
@@ -419,6 +739,8 @@ pub(super) struct Cx<'a> {
     pub drawn: usize,
     /// The rows of the group are greyed (`greyed`).
     greyed: bool,
+    /// The rows of the group are a long series (`series`).
+    series: bool,
     /// A conditional branch retained for search and counting, but hidden on its page.
     hidden_on_page: bool,
     /// Rows this computer has no use for (`where_supported`): out of the
@@ -436,8 +758,9 @@ pub(super) struct Cx<'a> {
     current_link: String,
     link_buf: String,
     pub collected: Vec<(Page, &'static str)>,
-    /// `Mode::Collect`: each setting a row edits, with its label and hint.
-    pub described: Vec<(&'static str, String, String)>,
+    /// `Mode::Collect`: each setting a row edits, with its label, its hint
+    /// and the label's other names (`prefs-keywords-<key>`).
+    pub described: Vec<(&'static str, String, String, Vec<String>)>,
     /// `Mode::Collect`: each row's link ids, with its label and whether the
     /// row links to that one destination only.
     pub linked: Vec<(String, String, bool)>,
@@ -445,6 +768,15 @@ pub(super) struct Cx<'a> {
     /// can take (`linked`'s, empty: none), for the test that every row has
     /// one.
     pub link_rows: Vec<(Page, String, Vec<(String, bool)>)>,
+    /// `Mode::Collect`: the catalogue key of each row's label, with its
+    /// page (the keys `prefs-keywords-<key>` may name).
+    #[cfg(test)]
+    pub label_keys: Vec<(Page, &'static str)>,
+    /// `Mode::Collect`: every row but the ones that only lead to another.
+    pub rows: Vec<SettingRow>,
+    /// Only the rows the command palette asks for are drawn, each in its
+    /// slot (`Mode::Search`).
+    pub slots: Option<Slots<'a>>,
     /// A setting changed (the app saves and applies them).
     pub changed: bool,
 }
@@ -490,6 +822,13 @@ impl<'a> Cx<'a> {
         } else {
             0.0
         };
+        // the counts' typo verdict holds for the search they were taken for
+        // only: on the frame the query changes, the rows match as typed
+        let typos = mode == Mode::Search && st.counts.typos && st.counted.as_ref().is_some_and(|(_, counted)| counted == query);
+        let words = words(query);
+        if !words.is_empty() {
+            st.answers.search(&words);
+        }
         Cx {
             ui,
             p,
@@ -499,7 +838,8 @@ impl<'a> Cx<'a> {
             d,
             mode,
             number_width,
-            words: words(query),
+            words,
+            typos,
             page: Page::Aurora,
             tab: 0,
             group: String::new(),
@@ -513,6 +853,7 @@ impl<'a> Cx<'a> {
             rows_seen: 0,
             drawn: 0,
             greyed: false,
+            series: false,
             hidden_on_page: false,
             unsupported: false,
             pick: None,
@@ -524,6 +865,10 @@ impl<'a> Cx<'a> {
             described: Vec::new(),
             linked: Vec::new(),
             link_rows: Vec::new(),
+            #[cfg(test)]
+            label_keys: Vec::new(),
+            rows: Vec::new(),
+            slots: None,
             changed: false,
         }
     }
@@ -577,6 +922,15 @@ impl<'a> Cx<'a> {
         self
     }
 
+    /// The control of the next row works outside the Preferences window: it
+    /// uses the state and the result every frame has (`row_with`), but no
+    /// dialog, typed text or list of the window's own. The command palette
+    /// then draws it in place; the controls of `row` always do.
+    pub fn anywhere(&mut self) -> &mut Self {
+        self.next.anywhere = true;
+        self
+    }
+
     /// The rows that follow, to the end of their group, are greyed (what
     /// they set means nothing in the state of another setting).
     pub fn greyed(&mut self, off: bool) {
@@ -626,6 +980,58 @@ impl<'a> Cx<'a> {
     pub fn keywords(&mut self, words: &str) -> &mut Self {
         self.next.keywords.push(' ');
         self.next.keywords.push_str(words);
+        self
+    }
+
+    /// The next row, or every row of the next group, is one of a long series
+    /// named like what they are for: the key or the button of each command,
+    /// the sound of each event, the color of each kind of name. The palette
+    /// lists them after the settings and the commands of those words.
+    pub fn series(&mut self) -> &mut Self {
+        self.next.series = true;
+        self
+    }
+
+    /// The next row edits no saved setting, and the palette may use its
+    /// control all the same, at once: a switch that switches back, a picture.
+    /// Without this, `asks`, `opens` or `steady`, such a row leads to its
+    /// page, or asks first when it is only a button (`press`).
+    pub fn at_once(&mut self) -> &mut Self {
+        self.next.at_once = true;
+        self
+    }
+
+    /// The next row's button (`press`) only opens something: a window, a
+    /// folder, a page. The palette presses it at once.
+    pub fn opens(&mut self) -> &mut Self {
+        self.next.opens = true;
+        self.at_once()
+    }
+
+    /// What the palette asks before it presses the next row's button
+    /// (`press`), which resets, deletes or signs out: "Press Enter again to
+    /// …".
+    pub fn asks(&mut self, question: &str) -> &mut Self {
+        question.clone_into(&mut self.next.asks);
+        self
+    }
+
+    /// What the next row's button (`press`) acts on, when it can become
+    /// another one between the palette's question and its answer: the
+    /// controller unplugged, the page takes the next one. The question names
+    /// it, and an answer never acts on another.
+    pub fn about(&mut self, id: &str, name: &str) -> &mut Self {
+        self.next.about = Some(About {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        });
+        self
+    }
+
+    /// The next row's control only takes the keyboard or opens its choices:
+    /// Enter on it in the palette changes nothing yet.
+    pub fn steady(&mut self) -> &mut Self {
+        self.next.steady = true;
         self
     }
 
@@ -695,12 +1101,14 @@ impl<'a> Cx<'a> {
     /// `group` for every group: one copy, not one per body
     /// (`widgets::dyn_body`).
     fn group_dyn(&mut self, title: &str, body: &mut dyn FnMut(&mut Self)) {
+        self.series = std::mem::take(&mut self.next.series);
         if self.pick.is_some() {
             // a borrowed row joins the group it is shown in
             let before = std::mem::replace(&mut self.group, title.to_owned());
             body(self);
             self.group = before;
             self.greyed = false;
+            self.series = false;
             self.last = None;
             return;
         }
@@ -722,6 +1130,7 @@ impl<'a> Cx<'a> {
         self.group = before;
         self.group_untitled = false;
         self.greyed = false;
+        self.series = false;
         self.last = None;
     }
 
@@ -731,6 +1140,15 @@ impl<'a> Cx<'a> {
             return;
         }
         self.end_block();
+        self.row_note(text);
+    }
+
+    /// A line of text under the row just drawn, inside the block of an open
+    /// cog where there is one (shown on the page only).
+    pub fn row_note(&mut self, text: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
         self.end_line();
         let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
         self.ui.horizontal(|ui| {
@@ -820,7 +1238,7 @@ impl<'a> Cx<'a> {
     /// `body` draws on the right; `t` the settings it edits. True when the
     /// body reports a change.
     pub fn row(&mut self, label: &str, hint: &str, t: &dyn Track, body: impl FnOnce(&mut egui::Ui, &mut Settings) -> bool) -> bool {
-        self.row_with(label, hint, t, |ui, s, _, _| body(ui, s))
+        self.anywhere().row_with(label, hint, t, |ui, s, _, _| body(ui, s))
     }
 
     /// `row` whose control also needs the window's state or its result.
@@ -834,6 +1252,37 @@ impl<'a> Cx<'a> {
         let mut body = Some(body);
         self.row_dyn(label, hint, t, &mut |ui, s, st, r| {
             body.take().is_some_and(|body| body(ui, s, st, r))
+        })
+    }
+
+    /// A row that is only a button and edits no saved setting of its own:
+    /// `face` draws it and says whether it was clicked, `act` does it and
+    /// says whether a setting changed. On its page it acts at once. In the
+    /// palette, where a word and Enter reach it unseen, it asks first
+    /// (`asks`), unless it is known to be harmless (`opens`, `at_once`).
+    pub fn press(
+        &mut self,
+        label: &str,
+        hint: &str,
+        face: impl FnOnce(&mut egui::Ui, &Settings, &OptionsUi) -> bool,
+        act: impl FnOnce(&mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
+    ) -> bool {
+        self.next.press = true;
+        self.anywhere().row_with(label, hint, &Nothing, |ui, s, st, r| {
+            if !face(ui, s, st) {
+                return false;
+            }
+            if st.press == Press::Held {
+                st.press = Press::Asked;
+                return false;
+            }
+            st.press = Press::Acted;
+            #[cfg(test)]
+            if let Some(pressed) = &mut st.stand_in {
+                pressed.push(label.to_owned());
+                return false;
+            }
+            act(s, st, r)
         })
     }
 
@@ -853,6 +1302,9 @@ impl<'a> Cx<'a> {
                 return false;
             }
         }
+        if self.slots.is_some() {
+            return self.slot_row(id, t, &next, body);
+        }
         let modified = t.modified(self.s, self.d);
         match self.mode {
             Mode::Reset => {
@@ -862,10 +1314,18 @@ impl<'a> Cx<'a> {
                 return false;
             }
             Mode::Collect => {
+                #[cfg(test)]
+                if let Some(key) = aurora_i18n::key_of(label) {
+                    self.label_keys.push((self.page, key));
+                }
                 let mut paths = Vec::new();
                 t.paths(&mut paths);
-                self.described
-                    .extend(paths.iter().map(|path| (*path, label.to_owned(), hint.to_owned())));
+                let keywords = label_keywords(label);
+                self.described.extend(
+                    paths
+                        .iter()
+                        .map(|path| (*path, label.to_owned(), hint.to_owned(), keywords.clone())),
+                );
                 let first = self.linked.len();
                 if self.current_link.is_empty() {
                     let sole = paths.len() == 1;
@@ -882,6 +1342,10 @@ impl<'a> Cx<'a> {
                 if !next.section_body && !next.jump {
                     let links = self.linked[first..].iter().map(|(id, _, sole)| (id.clone(), *sole)).collect();
                     self.link_rows.push((self.page, label.to_owned(), links));
+                }
+                if !next.jump {
+                    let link = self.linked.get(first).map(|(link, _, _)| link.clone());
+                    self.collect_row(id, label, hint, &next, link, !paths.is_empty());
                 }
                 self.collected.extend(paths.into_iter().map(|p| (self.page, p)));
                 return false;
@@ -904,8 +1368,10 @@ impl<'a> Cx<'a> {
                 if modified {
                     Counts::add(&mut self.counts.modified, self.page);
                 }
-                if !self.words.is_empty() && !self.unsupported && self.matches(label, hint, &next.keywords) {
-                    Counts::add(&mut self.counts.hits, self.page);
+                match self.hit(label, hint, &next.keywords) {
+                    Hit::Exact => Counts::add(&mut self.counts.hits, self.page),
+                    Hit::Typo => Counts::add(&mut self.counts.near, self.page),
+                    Hit::No => {}
                 }
                 // a row asked by its label behind a closed cog: open it
                 if let Some(parent) = &self.parent
@@ -918,7 +1384,11 @@ impl<'a> Cx<'a> {
                 }
                 return false;
             }
-            Mode::Search if self.unsupported || !self.matches(label, hint, &next.keywords) => return false,
+            Mode::Search => {
+                if !self.shown_by_search(label, hint, &next.keywords) {
+                    return false;
+                }
+            }
             Mode::Modified if !modified => return false,
             _ => {}
         }
@@ -939,6 +1409,120 @@ impl<'a> Cx<'a> {
         }
         self.drawn += 1;
         let changed = self.draw_row(id, label, hint, t, modified, &next, body);
+        self.changed |= changed;
+        changed
+    }
+
+    fn collect_row(&mut self, id: egui::Id, label: &str, hint: &str, next: &Next, link: Option<String>, edits: bool) {
+        let tabs = self.page.tabs();
+        let tab = tabs.get(self.tab).filter(|_| tabs.len() > 1).copied().unwrap_or_default();
+        let parent = self.parent.as_ref().map_or("", |p| p.label.as_str());
+        let mut place: Vec<String> = Vec::new();
+        for part in [self.page.name(), tab, self.group.as_str(), parent] {
+            if !part.is_empty() && place.last().is_none_or(|last| last != part) {
+                place.push(part.to_owned());
+            }
+        }
+        // a setting shown on two pages is two rows with one link
+        let what = link.unwrap_or_else(|| aurora_i18n::key_of(label).map_or_else(|| label.to_owned(), str::to_owned));
+        // (what edits no saved setting is not used from afar by accident)
+        let known = edits || next.press || next.at_once || next.steady;
+        let inline = known && next.anywhere && !next.below && !next.section_body;
+        let asks = (next.press && !next.at_once).then(|| match next.asks.as_str() {
+            "" => aurora_i18n::tr!("command-search-asks").to_owned(),
+            own => own.to_owned(),
+        });
+        self.rows.push(SettingRow {
+            page: self.page,
+            tab: self.tab,
+            id,
+            cogs: self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default(),
+            label: label.to_owned(),
+            hint: hint.to_owned(),
+            place,
+            keywords: next.keywords.trim().to_owned(),
+            other_names: label_keywords(label),
+            key: format!("{}.{}:{what}", self.page.key(), self.tab),
+            inline,
+            series: next.series || self.series,
+            acts: inline && !next.steady,
+            asks,
+            opens: next.opens,
+        });
+    }
+
+    /// A row while the command palette draws: its control in the slot asked
+    /// for it, as `draw_row` draws it on the page; nothing for the others.
+    fn slot_row(&mut self, id: egui::Id, t: &dyn Track, next: &Next, body: &mut RowBody<'_>) -> bool {
+        if self.unsupported {
+            return false;
+        }
+        let Some(slots) = self.slots.take() else { return false };
+        // (two branches of a page may declare the same row: the first one
+        // the page shows is the row)
+        let slot = slots
+            .wanted
+            .iter_mut()
+            .find(|slot| slot.id == id && slot.page == self.page && slot.tab == self.tab && !slot.shown);
+        slots.met.insert(id);
+        let mut changed = false;
+        if let Some(slot) = slot {
+            slot.shown = true;
+            slot.off = self.row_off(t, next);
+            if let Some(room) = slot.room {
+                let own = id.with("palette");
+                let layer = self.ui.layer_id();
+                let drawn = |ui: &egui::Ui| ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+                let before = drawn(self.ui);
+                // (compared on the frame that acts, with what it would act on)
+                let asked = self.st.asked_about.as_ref().filter(|(row, _)| *row == id).map(|(_, about)| about);
+                let withdrawn = asked.is_some() && asked != next.about.as_ref();
+                let unasked = asked.is_none() && next.about.is_some();
+                self.st.press = if slot.held || withdrawn || unasked {
+                    Press::Held
+                } else {
+                    Press::Acts
+                };
+                // (its own id, not one counted from the palette's: the list
+                // around it changes while it is used)
+                crate::ui::widgets::take_drawn(self.ui.ctx());
+                (changed, slot.size) = self.draw_control(egui::UiBuilder::new().scope_id(own), room, slot.off, body);
+                slot.press = std::mem::take(&mut self.st.press);
+                if withdrawn {
+                    slot.press = Press::Withdrawn;
+                    self.st.asked_about = None;
+                } else if slot.press == Press::Asked {
+                    self.st.asked_about = next.about.clone().map(|about| (id, about));
+                }
+                let kinds = crate::ui::widgets::take_drawn(self.ui.ctx());
+                let parts: Vec<(egui::Id, bool, bool)> = self.ui.ctx().viewport(|v| {
+                    let parts = v.this_pass.widgets.get_layer(layer).skip(before);
+                    let reached = parts.filter(|w| w.sense.is_focusable());
+                    reached.map(|w| (w.id, !w.sense.senses_drag(), w.enabled)).collect()
+                });
+                let pair = |&(part, only_clicked, _): &(egui::Id, bool, bool)| (part, only_clicked);
+                slot.parts = parts.iter().filter(|(.., enabled)| *enabled).map(pair).collect();
+                // (greyed as a whole, it is still the same control)
+                let control = if slot.parts.is_empty() {
+                    parts.iter().map(pair).collect()
+                } else {
+                    slot.parts.clone()
+                };
+                slot.goes_in = match control.as_slice() {
+                    [] => false,
+                    // (three radio buttons, two of them greyed: Enter would
+                    // choose the third)
+                    [(only, true)] => kinds.opener == Some(*only),
+                    [(first, _), ..] => kinds.switch != Some(*first),
+                };
+                if t.modified(self.s, self.d) {
+                    slot.reset = (!self.rlva_locked(t)).then(|| reset_id(own));
+                    changed |= self.modified_dot(own, t, slot.dot);
+                }
+                slot.changed = changed;
+            }
+        }
+        self.slots = Some(slots);
         self.changed |= changed;
         changed
     }
@@ -1018,13 +1602,14 @@ impl<'a> Cx<'a> {
         suffix: &str,
     ) -> bool {
         let get = f.get_mut;
-        self.row(label, hint, f, |ui, s| super::slider(ui, get(s), range, suffix))
+        self.steady().row(label, hint, f, |ui, s| super::slider(ui, get(s), range, suffix))
     }
 
     /// A slider of whole values.
     pub fn slider_whole(&mut self, label: &str, hint: &str, f: &F<f32>, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
         let get = f.get_mut;
-        self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
+        self.steady()
+            .row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
     }
 
     /// A slider moving by `step`, its value shown with no more decimals than
@@ -1039,14 +1624,15 @@ impl<'a> Cx<'a> {
         suffix: &str,
     ) -> bool {
         let get = f.get_mut;
-        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
+        self.steady()
+            .row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
     }
 
     /// A slider of named levels.
     pub fn stepped(&mut self, label: &str, hint: &str, f: &F<u8>, levels: &[&str]) -> bool {
         let (p, get) = (self.p, f.get_mut);
         self.keywords(&levels.join(" "));
-        self.row(label, hint, f, |ui, s| super::stepped(ui, &p, get(s), levels))
+        self.steady().row(label, hint, f, |ui, s| super::stepped(ui, &p, get(s), levels))
     }
 
     /// A drop-down list; its choices are found by the search too.
@@ -1054,7 +1640,7 @@ impl<'a> Cx<'a> {
         let get = f.get_mut;
         let words: Vec<&str> = choices.iter().map(|(_, l)| *l).collect();
         self.keywords(&words.join(" "));
-        self.row(label, hint, f, |ui, s| super::combo(ui, get(s), choices))
+        self.steady().row(label, hint, f, |ui, s| super::combo(ui, get(s), choices))
     }
 
     /// A drop-down list whose choices with a reason are greyed, the reason
@@ -1069,7 +1655,7 @@ impl<'a> Cx<'a> {
         let get = f.get_mut;
         let words: Vec<&str> = choices.iter().map(|(_, l, _)| *l).collect();
         self.keywords(&words.join(" "));
-        self.row(label, hint, f, |ui, s| super::combo_blocked(ui, get(s), choices))
+        self.steady().row(label, hint, f, |ui, s| super::combo_blocked(ui, get(s), choices))
     }
 
     /// A few choices side by side (`accent`: in Aurora's accent); a long
@@ -1081,13 +1667,14 @@ impl<'a> Cx<'a> {
         if super::segmented_width(self.ui, choices) > 230.0 {
             self.wide();
         }
-        self.row(label, hint, f, |ui, s| super::segmented(ui, &p, get(s), choices))
+        self.steady().row(label, hint, f, |ui, s| super::segmented(ui, &p, get(s), choices))
     }
 
     /// A colour.
     pub fn color(&mut self, label: &str, hint: &str, f: &F<crate::settings::Rgba>) -> bool {
         let (p, get) = (self.p, f.get_mut);
-        self.row(label, hint, f, |ui, s| super::swatch(ui, &p, ui.scope_id().with("swatch"), get(s)))
+        self.steady()
+            .row(label, hint, f, |ui, s| super::swatch(ui, &p, ui.scope_id().with("swatch"), get(s)))
     }
 
     /// A row that opens another page (`button` on its link).
@@ -1125,14 +1712,31 @@ impl<'a> Cx<'a> {
         egui::Id::unique(("preferences-row", self.page, self.group.as_str(), parent, label))
     }
 
-    /// The search finds a row by its name, its help and its choices; not
-    /// by its page or group, which would list a whole page for one word.
-    fn matches(&self, label: &str, hint: &str, keywords: &str) -> bool {
-        !self.words.is_empty() && found(&format!("{label} {hint} {keywords}"), &self.words)
+    /// How the search finds a row ([`Answer::new`]). Counting also tells the
+    /// rows a word one letter off finds.
+    fn hit(&mut self, label: &str, hint: &str, keywords: &str) -> Hit {
+        if self.words.is_empty() || self.unsupported {
+            return Hit::No;
+        }
+        match self.st.answers.of(label, hint, keywords).hit {
+            Hit::Typo if self.mode != Mode::Count && !self.typos => Hit::No,
+            hit => hit,
+        }
+    }
+
+    /// The search draws the row: found as typed, or one letter off when
+    /// nothing was found as typed.
+    fn shown_by_search(&mut self, label: &str, hint: &str, keywords: &str) -> bool {
+        self.hit(label, hint, keywords) != Hit::No
     }
 
     fn columns(&self) -> usize {
         if self.grid.width >= TWO_COLUMNS { 2 } else { 1 }
+    }
+
+    /// The width a control under its label has in a wide row.
+    pub fn control_room(&self) -> f32 {
+        self.ui.available_width() - self.grid.indent - GUTTER - EDGE
     }
 
     /// The rect of the next cell: one column, or the whole width.
@@ -1285,6 +1889,55 @@ impl<'a> Cx<'a> {
         self.ui.add_space(2.0);
     }
 
+    /// Whether the row is greyed: by its group, by the switch whose cog it
+    /// is behind, or by an RLVa lock.
+    fn row_off(&self, t: &dyn Track, next: &Next) -> bool {
+        self.greyed || (!next.live && self.parent.as_ref().is_some_and(|p| p.off)) || self.rlva_locked(t)
+    }
+
+    /// The control of a row, in `room`, its id in `place`: whether it changed
+    /// a setting, and the size it took.
+    fn draw_control(&mut self, place: egui::UiBuilder, room: Rect, off: bool, body: &mut RowBody<'_>) -> (bool, Vec2) {
+        let mut child = self
+            .ui
+            .new_child(place.max_rect(room).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        child.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        child.spacing_mut().slider_width = super::SLIDER_W;
+        child.spacing_mut().interact_size.x = self.number_width;
+        if off {
+            child.disable();
+        }
+        let changed = body(&mut child, self.s, self.st, self.r);
+        let used = child.min_rect().size();
+        (changed, vec2(used.x.ceil(), used.y.max(20.0).ceil()))
+    }
+
+    /// The dot of a modified row, at `center`: a click puts the row back to
+    /// its default. True when it did. None under an RLVa lock.
+    fn modified_dot(&mut self, id: egui::Id, t: &dyn Track, center: egui::Pos2) -> bool {
+        if self.rlva_locked(t) {
+            return false;
+        }
+        let p = self.p;
+        let dot = Rect::from_center_size(center, Vec2::splat(16.0));
+        let resp = self
+            .ui
+            .interact(dot, reset_id(id), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(aurora_i18n::tr!("ui-options-modified-reset"));
+        if resp.hovered() {
+            crate::ui::widgets::paint_glyph(self.ui.painter(), "restore", dot.center(), 13.0, p.violet_light);
+        } else {
+            self.ui.painter().circle_filled(dot.center(), 3.0, p.violet_light);
+        }
+        if !resp.clicked() {
+            return false;
+        }
+        t.reset(self.s, self.d);
+        self.st.after_reset(self.page, self.s, self.r);
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_row(
         &mut self,
@@ -1308,7 +1961,7 @@ impl<'a> Cx<'a> {
             self.block = Some((top, shape));
         }
         let cell = self.cell(wide);
-        let parent_off = self.greyed || (!next.live && self.parent.as_ref().is_some_and(|p| p.off)) || self.rlva_locked(t);
+        let parent_off = self.row_off(t, next);
         let size_key = id.with("control");
         let control = self
             .st
@@ -1318,7 +1971,7 @@ impl<'a> Cx<'a> {
             .map(|(_, size)| *size)
             .unwrap_or(vec2((cell.width() * 0.45).min(240.0), 24.0));
         let left = cell.left() + GUTTER;
-        let right = cell.right() - 10.0;
+        let right = cell.right() - EDGE;
         let cog_w = if cog.is_some() { COG_W + 8.0 } else { 0.0 };
         let go_w = if search { 26.0 } else { 0.0 };
         let mark_w = if next.experimental { 19.0 } else { 0.0 };
@@ -1349,6 +2002,16 @@ impl<'a> Cx<'a> {
             }
             None => job.append(label, 0.0, text(p.ink)),
         }
+        // found by another name: which one, lit as a found word is
+        if self.mode == Mode::Search
+            && let Some(name) = &self.st.answers.of(label, hint, &next.keywords).name
+        {
+            job.append("  ", 0.0, text(p.muted));
+            let mut lit = egui::TextFormat::simple(egui::FontId::proportional(11.5), p.muted);
+            lit.background = p.teal.gamma_multiply(0.18);
+            // whole on its line: a break inside reads as two notes
+            job.append(&name.replace(' ', "\u{a0}"), 0.0, lit);
+        }
         job.wrap.max_width = label_w.max(1.0);
         let galley = ctx.fonts_mut(|f| f.layout_job(job));
         let section_body = next.section_body && self.mode == Mode::Show;
@@ -1374,21 +2037,7 @@ impl<'a> Cx<'a> {
         } else {
             Rect::from_min_max(control_rect.min, pos2(right, control_rect.max.y))
         };
-        let mut child = self.ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(id)
-                .max_rect(room)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        child.spacing_mut().item_spacing = vec2(8.0, 6.0);
-        child.spacing_mut().slider_width = super::SLIDER_W;
-        child.spacing_mut().interact_size.x = self.number_width;
-        if parent_off {
-            child.disable();
-        }
-        let changed = body(&mut child, self.s, self.st, self.r);
-        let used = child.min_rect().size();
-        let measured = vec2(used.x.ceil(), used.y.max(20.0).ceil());
+        let (changed, measured) = self.draw_control(egui::UiBuilder::new().id_salt(id), room, parent_off, body);
         // a control that does not fit its row, by its stable measure: the
         // frame that measures it lays it out wider for a moment, which must
         // not scroll the page (#4935)
@@ -1513,25 +2162,7 @@ impl<'a> Cx<'a> {
         }
 
         // the modified dot: a click puts the row back to its default
-        let mut reset = false;
-        if modified && !self.rlva_locked(t) {
-            let dot = Rect::from_center_size(pos2(cell.left() + GUTTER / 2.0 + 1.0, label_rect.center().y), Vec2::splat(16.0));
-            let resp = self
-                .ui
-                .interact(dot, id.with("reset"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(aurora_i18n::tr!("ui-options-modified-reset"));
-            if resp.hovered() {
-                crate::ui::widgets::paint_glyph(self.ui.painter(), "restore", dot.center(), 13.0, p.violet_light);
-            } else {
-                self.ui.painter().circle_filled(dot.center(), 3.0, p.violet_light);
-            }
-            reset = resp.clicked();
-        }
-        if reset {
-            t.reset(self.s, self.d);
-            self.st.after_reset(self.page, self.s, self.r);
-        }
+        let reset = modified && self.modified_dot(id, t, pos2(cell.left() + GUTTER / 2.0 + 1.0, label_rect.center().y));
 
         // the row's face: hovered, or lit a moment after "Go to"
         let hovered = self.ui.rect_contains_pointer(row) && self.ui.is_enabled();
@@ -1577,6 +2208,26 @@ mod tests {
     fn the_search_ignores_case_and_accents() {
         assert_eq!(fold("Qualité des Ombres"), "qualite des ombres");
         assert_eq!(fold("Œuvre"), "oeuvre");
+        // other Latin letters, precomposed and decomposed alike
+        for (one, other) in [
+            ("świata", "swiata"),
+            ("Wyłącz", "wylacz"),
+            ("IŞIK", "ışık"),
+            ("č", "c\u{30c}"),
+            ("ş", "s\u{327}"),
+            // other scripts, decomposed as a Mac saves names
+            ("が", "か\u{3099}"),
+            ("パ", "ハ\u{309a}"),
+            ("한", "\u{1112}\u{1161}\u{11ab}"),
+            ("й", "и\u{306}"),
+            ("ＡＢＣ　１", "abc\u{3000}1"),
+            ("ΚΟΣΜΟΣ", "κοσμος"),
+            ("a\u{200f}b", "ab"),
+        ] {
+            assert_eq!(fold(one), fold(other), "{one} / {other}");
+        }
+        assert_ne!(fold("й"), fold("и"));
+        assert_ne!(fold("が"), fold("か"));
         assert_eq!(words("  Ombré  ÉCUME "), vec!["ombre".to_owned(), "ecume".to_owned()]);
         assert!(found("Qualité des ombres", &words("OMBRE")));
     }
@@ -1622,6 +2273,14 @@ mod tests {
         assert_eq!(&label[a..b], "Écume");
         assert_eq!(found_in("Bulles", &w), None);
         assert_eq!(found_in("Nombre", &words("ombre")), None);
+    }
+
+    /// A plain name takes the short way to what the long one makes of it.
+    #[test]
+    fn a_plain_name_folds_as_any_other() {
+        let all: String = (0..128u8).map(char::from).collect();
+        assert_eq!(fold(&all), fold_letters(&all));
+        assert_eq!(fold("Écume 2 RIVAGES"), "ecume 2 rivages");
     }
 
     /// An untitled group draws no title bar and leaves no space after it; a

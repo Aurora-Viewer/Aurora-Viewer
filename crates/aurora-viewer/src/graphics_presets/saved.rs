@@ -23,7 +23,7 @@
 use crate::settings::Settings;
 
 macro_rules! quality_fields {
-    ($($field:ident: $ty:ty),+ $(,)?) => {
+    ($($field:ident: $ty:ty = $default:expr),+ $(,)?) => {
         #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(default)]
         pub struct Saved {
@@ -33,7 +33,11 @@ macro_rules! quality_fields {
 
         impl Default for Saved {
             fn default() -> Self {
-                Self::read(&Settings::default())
+                // Avoid constructing Settings::default() on the stack during deserialization.
+                Self {
+                    quality: super::Values::default(),
+                    $($field: $default,)+
+                }
             }
         }
 
@@ -53,22 +57,22 @@ macro_rules! quality_fields {
 }
 
 quality_fields! {
-    max_attachment_area: f32,
-    avatar_physics: bool,
-    shadows: bool,
-    exposure: f32,
-    water_effects: crate::settings::WaterEffectsSettings,
-    specular_aa: bool,
-    colored_sky_ambient: bool,
-    tonemapper: u8,
-    tonemap_mix: f32,
-    dof: crate::dof::Settings,
-    motion_blur: crate::motion_blur::Settings,
-    occlusion_culling: bool,
+    max_attachment_area: f32 = 1000.0,
+    avatar_physics: bool = true,
+    shadows: bool = true,
+    exposure: f32 = 1.0,
+    water_effects: crate::settings::WaterEffectsSettings = crate::settings::WaterEffectsSettings::default(),
+    specular_aa: bool = true,
+    colored_sky_ambient: bool = false,
+    tonemapper: u8 = 1,
+    tonemap_mix: f32 = crate::settings::TONEMAP_MIX,
+    dof: crate::dof::Settings = crate::dof::Settings::default(),
+    motion_blur: crate::motion_blur::Settings = crate::motion_blur::Settings::default(),
+    occlusion_culling: bool = true,
     // FSR's mode and sharpening, with the anti-aliasing of `quality`: the
     // levels never choose FSR, a saved profile can
-    fsr_quality: u8,
-    fsr_sharpness: u32,
+    fsr_quality: u8 = 1,
+    fsr_sharpness: u32 = 80,
 }
 
 impl Saved {
@@ -83,7 +87,7 @@ impl Saved {
     }
 
     /// What a profile saved now holds: the user's own values, never a test
-    /// variable's, which are this launch's alone.
+    /// variable's, which are this launch's alone, nor the draw distance steps'.
     pub fn capture_own(s: &Settings) -> Self {
         Self::capture(&s.own())
     }
@@ -167,6 +171,11 @@ pub fn demo(s: &mut Settings) {
 mod tests {
     use super::*;
     use crate::graphics_presets::Preset;
+
+    #[test]
+    fn graphics_saved_default_matches_settings_default() {
+        assert_eq!(Saved::default(), Saved::read(&Settings::default()));
+    }
 
     #[test]
     fn graphics_saved_demo_profile_is_modified_only_by_hand() {
@@ -363,5 +372,94 @@ mod tests {
         s.graphics_saved.insert("My quality".into(), user);
         s.graphics_saved_active = Some("My quality".into());
         assert!(choices(&s)[0].1);
+    }
+
+    #[test]
+    fn graphics_saved_captures_the_users_draw_distance_during_its_steps() {
+        use std::time::{Duration, Instant};
+        let mut s = Settings {
+            draw_distance: 256.0,
+            ..Settings::default()
+        };
+        let user = Saved::read(&s);
+        let (steps, first) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+        (s.draw_stepping, s.draw_distance) = (Some(steps), first);
+        assert_ne!(Saved::read(&s), user);
+        assert_eq!(Saved::capture_own(&s), user);
+    }
+
+    /// 256 m chosen by the user, the draw distance steps under way at `step`,
+    /// with or without an Autotune that brought it down to 100 m.
+    fn stepping_at(step: f32, tuned: bool) -> Settings {
+        use crate::settings::autotune::{Hold, Tuned};
+        use std::time::{Duration, Instant};
+        let mut s = Settings {
+            draw_distance: 256.0,
+            ..Settings::default()
+        };
+        if tuned {
+            let mut hold = Hold::new(&s);
+            let to = Tuned {
+                draw_distance: 100.0,
+                max_avatars: s.max_avatars,
+            };
+            hold.write(&mut s, to);
+            s.autotune_hold = Some(hold);
+        }
+        let (mut steps, _) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+        steps.step = step;
+        (s.draw_stepping, s.draw_distance) = (Some(steps), step);
+        s
+    }
+
+    /// "Save as…" then "Save" while the draw distance climbs: both have the
+    /// user's distance, and the profile shows no change of theirs.
+    #[test]
+    fn graphics_saved_save_during_the_steps_keeps_the_users_draw_distance() {
+        for tuned in [false, true] {
+            let mut s = stepping_at(64.0, tuned);
+            s.graphics_saved.insert("Mine".into(), Saved::capture_own(&s));
+            s.graphics_saved_active = Some("Mine".into());
+            assert!(!modified(&s), "just saved, tuned {tuned}");
+            s.max_complexity += 1_000;
+            assert!(modified(&s), "changed by hand, tuned {tuned}");
+            assert!(save_selected(&mut s) && !modified(&s), "Save clears it, tuned {tuned}");
+            assert_eq!(s.graphics_saved["Mine"].quality.draw_distance, 256.0, "tuned {tuned}");
+            assert!(
+                s.draw_stepping.is_some() && s.draw_distance == 64.0,
+                "still climbing, tuned {tuned}"
+            );
+        }
+    }
+
+    /// A distance chosen while the draw distance climbs is the user's, also
+    /// where it is the very distance of the step: the steps end on it. One
+    /// set on the slider can only differ from the step, which shows there.
+    #[test]
+    fn a_draw_distance_chosen_at_the_step_ends_the_steps() {
+        let near = Saved::read(&Settings {
+            draw_distance: 64.0,
+            ..Settings::default()
+        });
+        let choices: [(&str, fn(&mut Settings)); 3] = [
+            ("a level", |s| Preset::Potato.apply(s)),
+            ("a saved profile", |s| assert!(select(s, "Near"))),
+            ("Debug Settings", |s| {
+                crate::settings::registry::set(s, "draw_distance", serde_json::json!(64.0)).expect("set");
+            }),
+        ];
+        for tuned in [false, true] {
+            for (what, choose) in choices {
+                let mut s = stepping_at(64.0, tuned);
+                s.graphics_saved.insert("Near".into(), near.clone());
+                choose(&mut s);
+                assert_eq!(s.draw_stepping, None, "{what}, tuned {tuned}");
+                assert_eq!(s.draw_distance, 64.0, "{what}, tuned {tuned}");
+                assert_eq!(s.to_saved().draw_distance, 64.0, "{what} in the file, tuned {tuned}");
+            }
+            let mut s = stepping_at(64.0, tuned);
+            s.draw_distance = 80.0;
+            assert_eq!(s.to_saved().draw_distance, 80.0, "the slider, tuned {tuned}");
+        }
     }
 }
