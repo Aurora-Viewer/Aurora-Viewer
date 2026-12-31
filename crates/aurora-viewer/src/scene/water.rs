@@ -111,10 +111,10 @@ pub struct WaterGpu {
     /// The agent region's water height (LLEnvironment::getWaterHeight),
     /// the plane the blended faces are drawn before or after the water by.
     pub height: Option<f32>,
-    /// The void water's height when it is not the agent region's: the
-    /// area's sea level while the far terrain is drawn (`FarTerrain::sea`),
-    /// so that a region with a lake or a dam of its own neither floods nor
-    /// drains the land around. None: the agent region's, as LLVOVoidWater.
+    /// The void water's height when it is set explicitly. While the far
+    /// terrain is drawn this is the agent region's water
+    /// (`far_terrain::void_water_height`), so a region edge joins as with
+    /// far terrain off. None: the agent region's, as LLVOVoidWater.
     pub void_height: Option<f32>,
     /// The connected regions' water (min x, min y, max x, max y), as last
     /// built: past it lies the void water.

@@ -2079,8 +2079,8 @@ fn camera_water_level() -> f32 {
 }
 
 // Over the connected regions the water is the agent region's (params.y);
-// past them, with the far terrain, the void water lies at the area's sea
-// level (water_air.z, Aurora's own: the same height without it).
+// past them, with the far terrain, the void water lies at water_air.z
+// (also the agent region's, so a region edge joins as without far terrain).
 fn in_water_area(p: vec2<f32>) -> bool {
     return all(p >= frame.water_void.xy) && all(p <= frame.water_void.zw);
 }

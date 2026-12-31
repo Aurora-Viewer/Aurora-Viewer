@@ -91,8 +91,8 @@ impl RegionHeights {
 
     /// The lake the region holds over the area's sea level `sea` (a dam, a
     /// mountain lake): its own water, when that is over `sea` by more than
-    /// `RAISED`. From afar the void water lies at `sea`, so such a lake is
-    /// drawn as its bed filled up to it.
+    /// `RAISED`. From afar the far land's patches use `sea`, so such a lake
+    /// is drawn as its bed filled up to it.
     pub fn lake(&self, sea: f32) -> Option<f32> {
         (self.water > sea + RAISED).then_some(self.water)
     }
@@ -101,6 +101,15 @@ impl RegionHeights {
 /// How far over the area's sea level a region's water is a lake of its own
 /// (m): sea levels differ by a few centimetres between regions.
 pub const RAISED: f32 = 0.5;
+
+/// The void water's height while the far terrain is drawn (m): always the
+/// agent region's water height, so a region edge joins as it does with far
+/// terrain off (LLVOVoidWater). `area_sea` is the far land's shared sea
+/// from [`most_shared`]; it still shapes patches and lakes, and is not
+/// used for the void water plane.
+pub fn void_water_height(region_water: f32, _area_sea: f32) -> f32 {
+    region_water
+}
 
 /// The sea level most of `levels` share (to the decimetre), the one nearest
 /// `near` among as many; None without any.
@@ -643,6 +652,18 @@ mod tests {
         assert_eq!(lake.lake(20.0), Some(40.0));
         assert_eq!(lake.lake(39.8), None);
         assert_eq!(lake.lake(45.0), None);
+    }
+
+    #[test]
+    fn void_water_follows_the_region_not_the_shared_sea() {
+        // the area's sea stays the shared one for the far land's patches
+        let region = 40.0;
+        let sea = most_shared([20.0, 20.02, 19.98, 40.0, 40.0, 20.0].into_iter(), region).expect("shared sea");
+        assert_eq!(sea, 20.0);
+        // the void water joins the agent region's water at an edge
+        assert_eq!(void_water_height(region, sea), region);
+        assert_eq!(void_water_height(20.0, sea), 20.0);
+        assert_ne!(void_water_height(region, sea), sea);
     }
 
     #[test]

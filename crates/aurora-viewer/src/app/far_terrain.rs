@@ -294,8 +294,11 @@ impl App {
                 land,
             },
         );
-        // the void water at the area's sea level, as the far land
-        self.scene.set_void_water(land.then(|| far.sea()));
+        // the void water at the agent region's height so a region edge joins,
+        // as with far terrain off (LLVOVoidWater); the far land's patches
+        // still use the area's sea for lakes held over it
+        self.scene
+            .set_void_water(land.then(|| far_terrain::void_water_height(self.world.main_water_height(), far.sea())));
         // (no look while something is not drawn or not loaded: the objects
         // it leaves out would be taken for removed and dropped)
         if land
