@@ -111,6 +111,10 @@ jobs:
       - name: Issue reopen rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-issue-reopen.ps1
+      # the QA routine's rules, and whole runs with a stand-in for the viewer
+      - name: QA routine rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-qa.ps1
       # which jobs the self-hosted Windows runner's job hook lets through
       - name: Runner job hook rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'

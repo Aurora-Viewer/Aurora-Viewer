@@ -190,13 +190,12 @@ fn environment(cx: &mut Cx) {
             );
         });
         let p = cx.p;
-        cx.link_as("graphics.saved_regions").row_with(
+        cx.link_as("graphics.saved_regions").opens().press(
             tr!("ui-options-far-regions"),
             tr!("ui-options-far-regions-maps-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "map",
@@ -205,9 +204,9 @@ fn environment(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_far_regions = true;
-                }
+            },
+            |_, _, r| {
+                r.open_far_regions = true;
                 false
             },
         );
@@ -667,7 +666,7 @@ fn graphics_card(cx: &mut Cx) {
         }
         let in_use = tr!("ui-options-graphics-card-in-use", name = cx.st.gpu_in_use.clone());
         let hint = format!("{} {in_use}", tr!("ui-options-graphics-card-help"));
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-graphics-card-choice"),
             &hint,
             &field!(gpu_adapter),
@@ -1335,7 +1334,7 @@ fn quality(cx: &mut Cx) {
     // the photo window's own switch, also here: a PC that crashes as soon
     // as the window opens with it on can still turn it off
     cx.group(tr!("photo-title"), |cx| {
-        cx.toggle(tr!("photo-quality"), tr!("photo-quality-hint"), &field!(snapshot.quality));
+        cx.toggle(tr!("photo-quality"), tr!("photo-quality-help"), &field!(snapshot.quality));
         cx.toggle(
             tr!("photo-quality-off-after-crash"),
             tr!("photo-quality-off-after-trouble-help"),
@@ -1348,13 +1347,23 @@ fn light(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-local-lights"), |cx| {
         // the Legacy Viewer's "Max. nearby lights" (RenderLocalLightCount),
-        // up to the 64 the renderer holds (Settings::local_light_count)
-        cx.slider(
+        // up to the 4096 the renderer holds (Settings::local_light_count);
+        // logarithmic, so that the counts most places need have their room
+        cx.row(
             tr!("ui-options-max-nearby-lights"),
-            tr!("ui-options-max-nearby-lights-help"),
+            tr!("ui-options-max-nearby-lights-tip"),
             &field!(local_light_count),
-            0..=crate::scene::lights::MAX_LIGHTS as u32,
-            "",
+            |ui, s| {
+                ui.spacing_mut().slider_width = super::super::SLIDER_W;
+                ui.add(crate::ui::widgets::restricted_number(
+                    egui::Slider::new(&mut s.local_light_count, 0..=crate::scene::lights::LIST as u32)
+                        .custom_parser(aurora_i18n::parse_number)
+                        .logarithmic(true)
+                        .trailing_fill(true),
+                    crate::ui::widgets::TextPolicy::Decimal,
+                ))
+                .changed()
+            },
         );
         cx.toggle(
             tr!("ui-options-others-attached-lights"),
@@ -1929,9 +1938,9 @@ fn image(cx: &mut Cx) {
             let blocked = (!ready && !restart).then(unavailable);
             let greyed = (!on && !ready && !aurora_render::dlss_fg_restart(true)).then(unavailable);
             let help = if cfg!(windows) {
-                tr!("ui-options-dlss-fg-help-windows")
+                tr!("ui-options-dlss-fg-help-library")
             } else {
-                tr!("ui-options-dlss-fg-help")
+                tr!("ui-options-dlss-fg-help-screen")
             };
             cx.experimental().row(tr!("ui-options-dlss-fg"), help, &field!(dlss_fg), |ui, s| {
                 // (the switch shows what runs under `AURORA_DLSS_FG`, as
@@ -1953,9 +1962,50 @@ fn image(cx: &mut Cx) {
             if restart {
                 cx.note(tr!("ui-options-dlss-fg-restart"));
             }
+            // How many frames it makes: 2x to 6x, those the card or an
+            // older sl-ngx cannot make greyed, the reason on hover. The list
+            // shows what runs under `AURORA_DLSS_FG_FRAMES`, as the switch
+            // does; a pick saves the setting
+            let chosen = aurora_render::dlss_fg_frames_wanted(u32::from(cx.s.dlss_fg_frames));
+            let choices: Vec<(u8, String, Option<String>)> = (1..=aurora_render::DLSS_FG_FRAMES_MOST as u8)
+                .map(|n| {
+                    let why = aurora_render::dlss_fg_frames_blocked(u32::from(n)).map(fg_frames_blocked_text);
+                    (n, fg_times(u32::from(n)), why)
+                })
+                .collect();
+            let mut words: Vec<&str> = choices.iter().map(|(_, l, _)| l.as_str()).collect();
+            words.push("DLSS");
+            cx.keywords(&words.join(" "));
+            cx.experimental().row(
+                tr!("ui-options-dlss-fg-frames"),
+                tr!("ui-options-dlss-fg-frames-help"),
+                &field!(dlss_fg_frames),
+                |ui, s| {
+                    let mut v = aurora_render::dlss_fg_frames_wanted(u32::from(s.dlss_fg_frames)) as u8;
+                    let list: Vec<(u8, &str, Option<&str>)> = choices.iter().map(|(n, l, why)| (*n, l.as_str(), why.as_deref())).collect();
+                    let picked = crate::ui::options::combo_blocked_pick(ui, &mut v, &list).filter(|v| *v != s.dlss_fg_frames);
+                    if let Some(v) = picked {
+                        s.dlss_fg_frames = v;
+                    }
+                    picked.is_some()
+                },
+            );
             // what runs once it is on, in a line (`fg_status_line`)
             if on && ready && !restart {
                 cx.note(&fg_status_line(&aurora_render::dlss_fg_status()));
+                let count = aurora_render::dlss_fg_count();
+                if let Some(line) = fg_count_line(chosen, count) {
+                    cx.note(&line);
+                }
+                let limit = aurora_render::DlssFgLimit {
+                    set: cx.s.fps_cap.then_some(cx.s.fps_limit),
+                    range: crate::settings::FPS_LIMIT_MIN..=crate::settings::FPS_LIMIT_MAX,
+                    launch: crate::cli::get().fps_limit,
+                    screen_hz: cx.st.screen_hz,
+                };
+                if let Some(fps) = aurora_render::dlss_fg_limit_offered(chosen, count, &limit) {
+                    fg_limit_row(cx, fps);
+                }
                 cx.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
             if let Some(line) = dlss_update_line(&aurora_render::dlss_update()) {
@@ -2258,13 +2308,12 @@ fn world_look(cx: &mut Cx) {
             &field!(world_look.on),
         );
         let p = cx.p;
-        cx.link_as("graphics.world_look_filters").row_with(
+        cx.link_as("graphics.world_look_filters").opens().press(
             tr!("ui-options-world-look-choose"),
             tr!("ui-options-world-look-choose-help"),
-            &Nothing,
-            |ui, _, _, r| {
+            |ui, _, _| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                if action_button(
+                action_button(
                     ui,
                     &p,
                     "color-filter",
@@ -2273,9 +2322,9 @@ fn world_look(cx: &mut Cx) {
                     egui::Vec2::new(0.0, 24.0),
                 )
                 .clicked()
-                {
-                    r.open_world_look = true;
-                }
+            },
+            |_, _, r| {
+                r.open_world_look = true;
                 false
             },
         );
@@ -2672,6 +2721,62 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     }
 }
 
+/// Frame generation's frames as its name has them: "4x" for three generated
+/// for each one drawn.
+fn fg_times(frames: u32) -> String {
+    let times = (frames + 1).to_string();
+    aurora_i18n::tr!("ui-options-dlss-fg-frames-times", times = times.as_str())
+}
+
+/// Why a number of frames is greyed: what the card makes at most, or what
+/// shows them.
+fn fg_frames_blocked_text(why: aurora_render::DlssFgFewer) -> String {
+    use aurora_i18n::tr;
+    match why {
+        aurora_render::DlssFgFewer::Card => tr!("ui-options-dlss-fg-frames-card").to_owned(),
+        _ => tr!("ui-options-dlss-fg-frames-most-unknown").to_owned(),
+    }
+}
+
+/// Preferences' line on the frames shown for each one drawn, while frame
+/// generation runs (`aurora_render::dlss_fg_count`): only when they are fewer
+/// than `chosen`, and why.
+fn fg_count_line(chosen: u32, count: Option<aurora_render::DlssFgCount>) -> Option<String> {
+    use aurora_i18n::tr;
+    use aurora_render::DlssFgFewer as F;
+    let count = count?;
+    let (now, chosen) = (fg_times(count.frames), fg_times(chosen));
+    let (now, chosen) = (now.as_str(), chosen.as_str());
+    Some(match count.fewer? {
+        F::Card => tr!("ui-options-dlss-fg-count-card", now = now, chosen = chosen),
+        F::Presenter => tr!("ui-options-dlss-fg-count-presenter", now = now, chosen = chosen),
+        F::Memory => tr!("ui-options-dlss-fg-count-memory", now = now, chosen = chosen),
+        F::Rate => tr!("ui-options-dlss-fg-count-rate", now = now, chosen = chosen),
+    })
+}
+
+/// Under that line, where the frame rate limit is what holds the count: a
+/// button that sets it to `fps`, the screen's rate
+/// (`aurora_render::dlss_fg_limit_offered`). The limit stays on.
+pub(in crate::ui::options) fn fg_limit_row(cx: &mut Cx, fps: u32) {
+    use aurora_i18n::tr;
+    let p = cx.p;
+    cx.row_with(
+        tr!("ui-options-dlss-fg-limit"),
+        tr!("ui-options-dlss-fg-limit-help"),
+        &Nothing,
+        |ui, s, _, _| {
+            use crate::ui::widgets::{ActionKind, action_button};
+            let label = tr!("ui-options-dlss-fg-limit-button", fps = fps);
+            let clicked = action_button(ui, &p, "gauge-filled", &label, ActionKind::Flat, egui::Vec2::new(0.0, 24.0)).clicked();
+            if clicked {
+                s.fps_limit = fps;
+            }
+            clicked
+        },
+    );
+}
+
 /// Preferences' line on sl-ngx's update for this viewer
 /// (`aurora_render::dlss_update`), if there is one to say; the dialog the
 /// update opens says it too (app.rs).
@@ -2813,6 +2918,28 @@ mod fg_status_tests {
         assert!(text_in("en", "ui-options-dlss-fg-status-presenter").contains("presenter"));
         assert!(!line.contains('\n') && !line.contains("Reflex"), "{line}");
         assert!(!line.contains("118") && !line.contains("60"), "{line}");
+    }
+
+    #[test]
+    fn the_count_is_said_only_when_it_is_fewer_than_chosen() {
+        use super::{fg_count_line, fg_times};
+        use aurora_render::{DlssFgCount as Count, DlssFgFewer as F};
+        assert_eq!(fg_count_line(3, None), None, "not running");
+        assert_eq!(fg_count_line(3, Some(Count { frames: 3, fewer: None })), None);
+        for why in [F::Card, F::Presenter, F::Memory, F::Rate] {
+            let line = fg_count_line(
+                3,
+                Some(Count {
+                    frames: 1,
+                    fewer: Some(why),
+                }),
+            )
+            .expect("fewer");
+            assert!(line.contains(&fg_times(1)) && line.contains(&fg_times(3)), "{line}");
+        }
+        assert_eq!(tr_in!("en", "ui-options-dlss-fg-frames-times", times = "4"), "4x");
+        let rate = tr_in!("en", "ui-options-dlss-fg-count-rate", now = "2x", chosen = "4x");
+        assert!(rate.contains("30") && rate.contains("frame rate limit"), "{rate}");
     }
 
     #[test]
