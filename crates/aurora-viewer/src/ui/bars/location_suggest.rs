@@ -16,7 +16,10 @@
 //! whose name holds the text and the places of the teleport history whose
 //! title does, in dictionary order, one of them chosen at once so that
 //! Enter goes to it (a landmark to its exact position), and the typed text
-//! taken as a SLURL or a region's name only when nothing matches.
+//! taken as a SLURL or a region's name when no matching row can be accepted.
+//! Quick Places also shows online results and approximate local names:
+//! unrelated or corrected online results and approximate local names
+//! require deliberate selection.
 //! Port of LLLocationInputCtrl::onLocationPrearrange,
 //! findTeleportItemsByTitle and addLocationHistoryEntry
 //! (indra/newview/lllocationinputctrl.cpp), LLComboBox::updateSelection
@@ -351,24 +354,39 @@ impl Picker {
         self.chosen
     }
 
-    /// The arrows move the choice, Enter takes it, while the list has rows
-    /// and `field` the keyboard. Read before the field, which would lose its
-    /// focus on Enter; the field keeps the keyboard and egui does not move
-    /// it on (as the chat's suggestions, `chat/suggest.rs`). Returns the
-    /// row Enter took, and whether the arrows moved the choice.
+    /// A matching row can be accepted by Enter; an unrelated online result,
+    /// a corrected result or an approximate local match needs a deliberate
+    /// arrow choice (or a click). Otherwise let the field submit the text.
+    fn enter_target(&self) -> Option<&Suggestion> {
+        let row = self.list.get(self.chosen)?;
+        if self.explicit.as_ref() == Some(&row.target) {
+            return Some(row);
+        }
+        let eligible = match &row.target {
+            Target::Online { corrected, .. } => {
+                !corrected
+                    && self.key.as_ref().is_some_and(|key| {
+                        let query = key.0.trim().to_lowercase();
+                        !query.is_empty() && row.label.to_lowercase().contains(&query)
+                    })
+            }
+            _ => self.chosen < self.fuzzy_start,
+        };
+        eligible.then_some(row)
+    }
+
+    /// The arrows move the choice, Enter takes an eligible row, while the
+    /// list has rows and `field` the keyboard. Read before the field, which
+    /// would lose its focus on Enter. If no row can be accepted, leave Enter
+    /// for the normal TextEdit destination submission. The caller must drop
+    /// an accepted row if the text changes later in this frame.
     pub fn keys(&mut self, ui: &egui::Ui, field: egui::Id) -> (Option<Suggestion>, bool) {
         let n = self.list.len();
         if n == 0 {
             return (None, false);
         }
         let none = egui::Modifiers::NONE;
-        let (down, up, enter) = ui.input_mut(|i| {
-            (
-                i.consume_key(none, egui::Key::ArrowDown),
-                i.consume_key(none, egui::Key::ArrowUp),
-                i.consume_key(none, egui::Key::Enter),
-            )
-        });
+        let (down, up) = ui.input_mut(|i| (i.consume_key(none, egui::Key::ArrowDown), i.consume_key(none, egui::Key::ArrowUp)));
         if down {
             self.chosen = (self.chosen + 1) % n;
         }
@@ -379,17 +397,17 @@ impl Picker {
         if moved {
             self.explicit = self.list.get(self.chosen).map(|s| s.target.clone());
         }
-        if moved || enter {
+        let take = self
+            .enter_target()
+            .filter(|_| ui.input_mut(|i| i.consume_key(none, egui::Key::Enter)))
+            .cloned();
+        if moved || take.is_some() {
             ui.ctx().memory_mut(|m| {
                 m.request_focus(field);
                 m.move_focus(egui::FocusDirection::None);
             });
         }
-        let chosen = self.chosen.min(n - 1);
-        let explicit = self.explicit.as_ref() == Some(&self.list[chosen].target);
-        let corrected = matches!(self.list[chosen].target, Target::Online { corrected: true, .. });
-        let take = enter && ((chosen < self.fuzzy_start && !corrected) || explicit);
-        (take.then(|| self.list[chosen].clone()), moved)
+        (take, moved)
     }
 }
 

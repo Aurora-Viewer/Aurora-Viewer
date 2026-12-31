@@ -2831,6 +2831,12 @@ fn location_field_scoped(
             .hint_text(aurora_i18n::tr!("ui-bars-slurl-region-x-y-z-or-region-name"))
             .desired_width(w),
     );
+    // The row was chosen before TextEdit applied this frame's edits. Never
+    // teleport through it if the field now shows different text. Enter was
+    // consumed, so the user can confirm the new destination on the next press.
+    if resp.changed() {
+        take = None;
+    }
     if panels.nav_edit_new {
         // focus first; once focused, select everything (ready to copy, or to
         // be replaced by typing / pasting)
@@ -5093,6 +5099,149 @@ fn admin_menu(ui: &mut egui::Ui, p: &Palette, objects: bool, requests: bool, act
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quick_places_frame(
+        ctx: &egui::Context,
+        panels: &mut Panels,
+        status: &StatusInfo<'_>,
+        events: Vec<egui::Event>,
+    ) -> Option<BarAction> {
+        let p = crate::theme::Theme::default().palette();
+        let mut action = None;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(next) = location_field(ui, &p, panels, status, "", 360.0) {
+                    action = Some(next);
+                }
+            },
+        )
+        .textures_delta
+        .clear();
+        action
+    }
+
+    fn quick_places_edit(status: &StatusInfo<'_>, query: &str) -> (egui::Context, Panels) {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        panels.nav_edit = Some(query.to_owned());
+        panels.nav_edit_new = true;
+        for _ in 0..3 {
+            assert!(quick_places_frame(&ctx, &mut panels, status, vec![]).is_none());
+        }
+        assert!(!panels.nav_edit_new);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::unique("nav_location_edit"))));
+        (ctx, panels)
+    }
+
+    fn quick_places_key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn quick_places_enter_does_not_take_a_row_for_the_previous_text() {
+        let mut status = islands::tests::status(true, false);
+        status.quick_places = crate::world::search::QuickPlacesView::demo();
+        let (ctx, mut panels) = quick_places_edit(&status, "Aur");
+        let action = quick_places_frame(
+            &ctx,
+            &mut panels,
+            &status,
+            vec![egui::Event::Text("Another region".into()), quick_places_key(egui::Key::Enter)],
+        );
+        assert!(action.is_none(), "must not teleport to the old online match");
+        let edited = panels.nav_edit.clone().expect("keep the edited destination");
+        assert_ne!(edited, "Aur");
+        // A subsequent Enter submits the edited text, not the old suggestion.
+        let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == &edited));
+    }
+
+    #[test]
+    fn quick_places_unrelated_online_row_requires_arrow_selection() {
+        let mut status = islands::tests::status(true, false);
+        status.quick_places = crate::world::search::QuickPlacesView::demo();
+        status.quick_places.query = "Example".into();
+        let mut unrelated = status.quick_places.places[0].clone();
+        unrelated.name = "Harbor".into();
+        let teleport = unrelated.teleport.clone();
+        status.quick_places.places = vec![unrelated].into();
+
+        let (ctx, mut panels) = quick_places_edit(&status, "Example");
+        let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == "Example"));
+
+        let (ctx, mut panels) = quick_places_edit(&status, "Example");
+        let action = quick_places_frame(
+            &ctx,
+            &mut panels,
+            &status,
+            vec![quick_places_key(egui::Key::ArrowDown), quick_places_key(egui::Key::Enter)],
+        );
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == &teleport));
+    }
+
+    #[test]
+    fn quick_places_enter_leaves_the_raw_destination_available_for_fuzzy_or_corrected_rows() {
+        let mut status = islands::tests::status(true, false);
+        status.quick_places = crate::world::search::QuickPlacesView::demo();
+        status.quick_places.query = "Examplea".into();
+        status.quick_places.places = Default::default();
+        status.landmarks = vec![crate::world::landmarks::Named {
+            name: "Exampleo".into(),
+            lower: "exampleo".into(),
+            asset: uuid::Uuid::from_u128(42),
+        }]
+        .into();
+        let (ctx, mut panels) = quick_places_edit(&status, "Examplea");
+        let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == "Examplea"));
+
+        let (ctx, mut panels) = quick_places_edit(&status, "Examplea");
+        let action = quick_places_frame(
+            &ctx,
+            &mut panels,
+            &status,
+            vec![quick_places_key(egui::Key::ArrowDown), quick_places_key(egui::Key::Enter)],
+        );
+        assert!(matches!(action, Some(BarAction::TeleportLandmark(asset)) if asset == uuid::Uuid::from_u128(42)));
+
+        status.quick_places = crate::world::search::QuickPlacesView::demo();
+        status.quick_places.corrected = true;
+        let (ctx, mut panels) = quick_places_edit(&status, "Aur");
+        let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == "Aur"));
+    }
+
+    #[test]
+    fn quick_places_enter_still_accepts_matching_results_and_direct_navigation() {
+        let mut status = islands::tests::status(true, false);
+        status.quick_places = crate::world::search::QuickPlacesView::demo();
+        let (ctx, mut panels) = quick_places_edit(&status, "Aur");
+        let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == &status.quick_places.places[0].teleport));
+
+        for input in [
+            "secondlife:///app/teleport/Aurora%20Demo/128/128/33",
+            "Aurora Demo/128/128/33",
+            "Au",
+        ] {
+            let (ctx, mut panels) = quick_places_edit(&status, input);
+            let action = quick_places_frame(&ctx, &mut panels, &status, vec![quick_places_key(egui::Key::Enter)]);
+            assert!(matches!(action, Some(BarAction::TeleportTo(ref destination)) if destination == input));
+        }
+    }
 
     /// LLEditEnableCustomizeAvatar (indra/newview/llviewermenu.cpp) through
     /// RlvActions::canStand: Me › Appearance is greyed only for an avatar

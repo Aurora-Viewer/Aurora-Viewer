@@ -13831,14 +13831,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   match), `quick-places` (the integrated location field opens with "Aur" at
   frame 230, and three synthetic relevance-ranked Places results appear
   above matching landmarks, without network requests; also try
-  `legacy,quick-places`. Check Enter, Escape, changing or clearing the query,
-  SLURLs and coordinates, one- and two-letter input, and that the separate
-  location pickers retain their local suggestions. Check that the normal
-  online result comes first unless a leading-name match has higher known
-  traffic, an exact name can come second, and duplicates never consume a slot.
-  Approximate local and corrected online results require deliberate selection.
-  Empty or interrupted queries retry once; after an empty response, at most
-  one unique whole-name one-edit correction is tried, never on a refusal), `netgraph` (Firestorm's traffic indicator shown before the audio
+  `legacy,quick-places`. In this fixed offline demo check the layout, region
+  and traffic labels, and keyboard and mouse selection, including Escape.
+  The demo does not perform online requests or exercise ranking, retries
+  or correction. See the Quick Places regression and grid checks below),
+  `netgraph` (Firestorm's traffic indicator shown before the audio
   controls), `sysperf` / `sysnet` (Performance opened from the island at
   frame 300, by its frame rate / its network: the full view 8 px under the
   island, its left and right edges on the island's, down to the work
@@ -13895,6 +13892,23 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   1536 the position too, with `rights` the forbidden rights are named at
   1536 and all of them at 1920. With `AURORA_DEMO_NOTIFS=1`, frame 1160:
   the bell's red counter.
+- **Quick Places regression and grid checks (not the fixed offline demo):**
+  run the `quick_places` and `location_suggest` test filters with
+  `cargo test -p aurora-viewer <filter>` for relevance ordering, higher-traffic
+  leading-name promotion, exact and distinct rows, debounce, retry,
+  correction and keyboard selection. The tests use controlled query snapshots
+  and cover simultaneous text editing and Enter, unrelated online rows,
+  approximate and corrected rows, and direct navigation.
+  On the grid, use the integrated field with an eligible region or parcel
+  name and check the returned suggestions against the Places search. Enter
+  on a matching row follows that row; an unrelated or approximate row needs
+  a deliberate choice. Enter without an accepted row submits the typed
+  destination; SLURLs, coordinates and one- or two-letter names do not
+  cause online queries. Change the text and press Enter together: no old
+  suggestion may be accepted. Check that the separate location pickers still
+  show local matches and that the separate Search window is unchanged. For
+  deterministic network-failure, empty-result and correction cases rely on
+  the query-lifecycle tests rather than trying to induce them on the grid.
 - **`AURORA_DEMO_CONTACTS=friends|groups|sets|detached|add|hidden|empty|conference|map|invite|lost|sheet|collapsed|groups-sheet|groups-collapsed|online-menu`**: Contacts
   tab of Conversations on Friends, Groups or Contact sets (demo contact
   sets and nicknames), the detached Contacts window, or the resident
