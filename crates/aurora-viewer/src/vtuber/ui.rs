@@ -1,9 +1,10 @@
 //! The VTuber window: start and stop with the tracking's state above, and a
-//! page for each thing to set: what tracks, what moves, the mouth, and the
-//! stream (the background, the framing, the camera for OBS).
+//! page for each thing to set: the camera that tracks, what it moves and how
+//! smoothly, part by part, and the stream (the background, the framing, the
+//! camera for OBS).
 
 use super::{
-    Background, Framing, MouthSource, Place, Settings, TrackingSource, Vtuber,
+    Background, EyeSource, Framing, MouthSource, Place, Settings, Smoothness, TrackingSource, Vtuber,
     camera_out::{Size, State},
 };
 use crate::theme::Palette;
@@ -22,6 +23,8 @@ pub enum Action {
     Stop,
     /// A setting the trackers start with changed: start them again.
     Restart,
+    /// The mouth follows the voice, or no longer does.
+    Voice,
     Recenter,
     Reframe,
     /// Track in the studio, or in the world.
@@ -35,9 +38,8 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
+    Camera,
     Tracking,
-    Movement,
-    Mouth,
     Stream,
 }
 
@@ -94,9 +96,8 @@ pub fn show(
             ui,
             p,
             &[
-                tab(Page::Tracking, "video-filled", aurora_i18n::tr!("vtuber-page-tracking")),
-                tab(Page::Movement, "run", aurora_i18n::tr!("vtuber-page-movement")),
-                tab(Page::Mouth, "microphone-filled", aurora_i18n::tr!("vtuber-page-mouth")),
+                tab(Page::Camera, "video-filled", aurora_i18n::tr!("vtuber-page-camera")),
+                tab(Page::Tracking, "user-scan", aurora_i18n::tr!("vtuber-page-tracking")),
                 tab(Page::Stream, "broadcast", aurora_i18n::tr!("vtuber-page-stream")),
             ],
             &mut page,
@@ -109,9 +110,8 @@ pub fn show(
             .id_salt(("vtuber page", page as u8))
             .auto_shrink([false, false])
             .show(ui, |ui| match page {
-                Page::Tracking => tracking_page(v, settings, tracked.as_ref(), ui, p, &mut actions),
-                Page::Movement => movement_page(v, settings, ui, p, &mut actions),
-                Page::Mouth => mouth_page(v, settings, microphone, ui, p, &mut actions),
+                Page::Camera => camera_page(v, settings, tracked.as_ref(), ui, p, &mut actions),
+                Page::Tracking => tracking_page(v, settings, microphone, ui, p, &mut actions),
                 Page::Stream => stream_page(v, settings, restore_keys, ui, p, &mut actions),
             });
     });
@@ -234,7 +234,7 @@ fn note(ui: &mut egui::Ui, p: &Palette, text: impl Into<String>) {
     ui.label(RichText::new(text).size(12.0).color(p.muted));
 }
 
-fn tracking_page(
+fn camera_page(
     v: &mut Vtuber,
     settings: &mut Settings,
     tracked: Option<&Tracked>,
@@ -249,7 +249,7 @@ fn tracking_page(
         }
         note(ui, p, place.tip());
     });
-    card(ui, p, "user-scan", aurora_i18n::tr!("vtuber-source"), &mut |ui| {
+    card(ui, p, "user-scan", aurora_i18n::tr!("vtuber-track-with"), &mut |ui| {
         let options = TrackingSource::ALL.map(|s| (s, s.label()));
         let mut source = v.source(settings);
         if choice(ui, p, &mut source, &options) {
@@ -298,45 +298,255 @@ fn tracking_page(
     });
 }
 
-fn movement_page(v: &mut Vtuber, settings: &mut Settings, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
-    // (a tracking app chooses what it sends itself)
+/// What moves, part by part, in sections that fold.
+fn tracking_page(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
+    // (a tracking app reads the person itself)
     let webcam = v.source(settings) != TrackingSource::Vmc;
-    if webcam {
-        card(ui, p, "user-filled", aurora_i18n::tr!("vtuber-track"), &mut |ui| {
-            let mut changed = switch(ui, p, &mut settings.face, aurora_i18n::tr!("vtuber-track-face"), None);
-            changed |= switch(ui, p, &mut settings.hands, aurora_i18n::tr!("vtuber-track-hands"), None);
-            changed |= switch(ui, p, &mut settings.body, aurora_i18n::tr!("vtuber-track-body"), None);
-            if changed && v.running() {
-                actions.push(Action::Restart);
-            }
-        });
+    let (trackers, voice) = (settings.trackers(), settings.mouth.voice());
+    section(
+        v.demo_section.map(|s| s == 0),
+        "vtuber head",
+        aurora_i18n::tr!("vtuber-section-head"),
+        ui,
+        p,
+        &mut |ui| {
+            head_section(v, settings, microphone, ui, p);
+        },
+    );
+    section(
+        v.demo_section.map(|s| s == 1),
+        "vtuber body",
+        aurora_i18n::tr!("vtuber-section-body"),
+        ui,
+        p,
+        &mut |ui| {
+            body_section(v, settings, webcam, ui, p);
+        },
+    );
+    section(
+        v.demo_section.map(|s| s == 2),
+        "vtuber misc",
+        aurora_i18n::tr!("vtuber-section-misc"),
+        ui,
+        p,
+        &mut |ui| {
+            misc_section(v, settings, webcam, ui, p);
+        },
+    );
+    if v.running() {
+        if webcam && settings.trackers() != trackers {
+            actions.push(Action::Restart);
+        } else if settings.mouth.voice() != voice {
+            actions.push(Action::Voice);
+        }
     }
-    card(ui, p, "run", aurora_i18n::tr!("vtuber-feel"), &mut |ui| {
-        if webcam
-            && switch(
+}
+
+/// A section that folds by its title. `open`: the demo's choice, over the
+/// user's.
+fn section(open: Option<bool>, id: &str, title: &str, ui: &mut egui::Ui, p: &Palette, body: &mut dyn FnMut(&mut egui::Ui)) {
+    let title = RichText::new(title).size(15.0).strong().color(p.ink);
+    widgets::collapsing_forced(ui, p, id, title, true, open, body);
+}
+
+/// How a part's switch reads: its name, what it does, and what it waits for
+/// when it cannot be turned on.
+struct PartRow<'a> {
+    icon: &'a str,
+    name: &'a str,
+    about: Option<&'a str>,
+    needs: Option<&'a str>,
+}
+
+/// A part of the avatar: its name with its switch, and once on, its own
+/// settings and its smoothness.
+fn part(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    row: &PartRow<'_>,
+    on: &mut bool,
+    smoothness: &mut f32,
+    body: &mut dyn FnMut(&mut egui::Ui) -> bool,
+) {
+    let mut card = sheet::card_begin(ui);
+    sheet::section_title(&mut card.child, p, row.icon, row.name, |ui| {
+        ui.add_enabled_ui(row.needs.is_none(), |ui| {
+            widgets::switch(ui, p, on).widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, row.name));
+        });
+    });
+    let ui_in = &mut card.child;
+    ui_in.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+    ui_in.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    if let Some(text) = row.needs.or(row.about) {
+        note(ui_in, p, text);
+    }
+    if *on && row.needs.is_none() && body(ui_in) {
+        smooth(ui_in, smoothness);
+    }
+    sheet::card_end(ui, p, card);
+}
+
+fn smooth(ui: &mut egui::Ui, value: &mut f32) {
+    slider(
+        ui,
+        value,
+        0.0..=1.0,
+        aurora_i18n::tr!("vtuber-smoothness"),
+        Some(aurora_i18n::tr!("vtuber-smoothness-tip")),
+    );
+}
+
+fn head_section(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egui::Ui, p: &Palette) {
+    let row = |icon, name| PartRow {
+        icon,
+        name,
+        about: None,
+        needs: None,
+    };
+    part(
+        ui,
+        p,
+        &row("user-filled", aurora_i18n::tr!("vtuber-part-head")),
+        &mut settings.track.head,
+        &mut settings.smoothness.head,
+        &mut |_| true,
+    );
+    card(ui, p, "eye-filled", aurora_i18n::tr!("vtuber-part-eyes"), &mut |ui| {
+        choice(ui, p, &mut settings.eyes, &EyeSource::ALL.map(|e| (e, e.label())));
+        if settings.eyes == EyeSource::Viewer {
+            note(ui, p, aurora_i18n::tr!("vtuber-eyes-viewer-tip"));
+        }
+        if settings.eyes != EyeSource::Off {
+            smooth(ui, &mut settings.smoothness.eyes);
+        }
+    });
+    part(
+        ui,
+        p,
+        &row("mood-smile-filled", aurora_i18n::tr!("vtuber-part-expressions")),
+        &mut settings.track.expressions,
+        &mut settings.smoothness.expressions,
+        &mut |_| true,
+    );
+    card(ui, p, "microphone-filled", aurora_i18n::tr!("vtuber-part-mouth"), &mut |ui| {
+        choice(ui, p, &mut settings.mouth, &MouthSource::ALL.map(|m| (m, m.label())));
+        if settings.mouth.voice() {
+            voice(v, settings, microphone, ui, p);
+        }
+        // (the voice moves the mouth at its own pace)
+        if settings.mouth.camera() {
+            smooth(ui, &mut settings.smoothness.mouth);
+        }
+    });
+}
+
+fn body_section(v: &mut Vtuber, settings: &mut Settings, webcam: bool, ui: &mut egui::Ui, p: &Palette) {
+    let row = |icon, name, about| PartRow {
+        icon,
+        name,
+        about,
+        needs: None,
+    };
+    // (each row holds one of the settings while its body reads the others)
+    let (mut on, mut smoothness) = (settings.track, settings.smoothness);
+    part(
+        ui,
+        p,
+        &row("arrows-horizontal", aurora_i18n::tr!("vtuber-arms"), None),
+        &mut on.arms,
+        &mut smoothness.arms,
+        &mut |ui| {
+            if webcam {
+                arms(v, settings, ui, p);
+            }
+            true
+        },
+    );
+    let needs = (!on.arms).then(|| aurora_i18n::tr!("vtuber-hands-need-arms"));
+    part(
+        ui,
+        p,
+        &PartRow {
+            needs,
+            ..row("hand-stop", aurora_i18n::tr!("vtuber-part-hands"), None)
+        },
+        &mut on.hands,
+        &mut smoothness.hands,
+        &mut |_| true,
+    );
+    part(
+        ui,
+        p,
+        &row("hand-finger", aurora_i18n::tr!("vtuber-part-fingers"), None),
+        &mut on.fingers,
+        &mut smoothness.fingers,
+        &mut |_| true,
+    );
+    part(
+        ui,
+        p,
+        &row(
+            "arrows-vertical",
+            aurora_i18n::tr!("vtuber-part-shoulders"),
+            Some(aurora_i18n::tr!("vtuber-shoulders-about")),
+        ),
+        &mut on.shoulders,
+        &mut smoothness.shoulders,
+        &mut |_| true,
+    );
+    part(
+        ui,
+        p,
+        &row(
+            "man-filled",
+            aurora_i18n::tr!("vtuber-part-spine"),
+            Some(aurora_i18n::tr!("vtuber-spine-about")),
+        ),
+        &mut on.spine,
+        &mut smoothness.spine,
+        &mut |ui| {
+            switch(
                 ui,
                 p,
-                &mut settings.mirror,
-                aurora_i18n::tr!("vtuber-mirror"),
-                Some(aurora_i18n::tr!("vtuber-mirror-tip")),
-            )
-        {
-            v.set_mirror(settings.mirror);
-        }
-        switch(
+                &mut settings.still_torso,
+                aurora_i18n::tr!("vtuber-still-torso"),
+                Some(aurora_i18n::tr!("vtuber-still-torso-tip")),
+            );
+            !settings.still_torso
+        },
+    );
+    (settings.track, settings.smoothness) = (on, smoothness);
+}
+
+fn misc_section(v: &mut Vtuber, settings: &mut Settings, webcam: bool, ui: &mut egui::Ui, p: &Palette) {
+    let mut card = sheet::card_begin(ui);
+    let inside = &mut card.child;
+    inside.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+    if webcam
+        && switch(
+            inside,
+            p,
+            &mut settings.mirror,
+            aurora_i18n::tr!("vtuber-mirror"),
+            Some(aurora_i18n::tr!("vtuber-mirror-tip")),
+        )
+    {
+        v.set_mirror(settings.mirror);
+    }
+    let reset = inside.add_enabled_ui(settings.smoothness != Smoothness::default(), |ui| {
+        widgets::action_button(
             ui,
             p,
-            &mut settings.still_torso,
-            aurora_i18n::tr!("vtuber-still-torso"),
-            Some(aurora_i18n::tr!("vtuber-still-torso-tip")),
-        );
-        slider(ui, &mut settings.smoothing, 0.0..=1.0, aurora_i18n::tr!("vtuber-smoothing"), None);
+            "refresh",
+            aurora_i18n::tr!("vtuber-smoothness-reset"),
+            ActionKind::Flat,
+            Vec2::new(0.0, BUTTON_H),
+        )
     });
-    if webcam {
-        card(ui, p, "arrows-horizontal", aurora_i18n::tr!("vtuber-arms"), &mut |ui| {
-            arms(v, settings, ui, p)
-        });
+    if reset.inner.clicked() {
+        settings.smoothness = Smoothness::default();
     }
+    sheet::card_end(ui, p, card);
 }
 
 /// The arms' depth, and "Measure my arms".
@@ -378,34 +588,25 @@ fn arms(v: &mut Vtuber, settings: &mut Settings, ui: &mut egui::Ui, p: &Palette)
     }
 }
 
-fn mouth_page(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
-    card(ui, p, "mood-smile-filled", aurora_i18n::tr!("vtuber-mouth"), &mut |ui| {
-        let options = MouthSource::ALL.map(|m| (m, m.label()));
-        if choice(ui, p, &mut settings.mouth, &options) && v.running() {
-            actions.push(Action::Restart);
-        }
-    });
-    if settings.mouth == MouthSource::Camera {
-        return;
+/// The voice's level, how far it opens the mouth, and its teaching.
+fn voice(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egui::Ui, p: &Palette) {
+    if v.microphone_missing() {
+        ui.label(RichText::new(aurora_i18n::tr!("vtuber-mic-silent")).color(p.warn));
+    } else if let Some(text) = v.teaching_note {
+        ui.label(RichText::new(text).color(p.warn));
+    } else if v.running() || v.teaching.is_some() {
+        note(ui, p, aurora_i18n::tr!("vtuber-voice-level"));
+        let width = ui.available_width();
+        widgets::progress(ui, p, "vtuber_voice_level", v.voice_level, width, "", None);
     }
-    card(ui, p, "microphone-filled", aurora_i18n::tr!("vtuber-voice-level"), &mut |ui| {
-        if v.microphone_missing() {
-            ui.label(RichText::new(aurora_i18n::tr!("vtuber-mic-silent")).color(p.warn));
-        } else if let Some(text) = v.teaching_note {
-            ui.label(RichText::new(text).color(p.warn));
-        } else if v.running() || v.teaching.is_some() {
-            let width = ui.available_width();
-            widgets::progress(ui, p, "vtuber_voice_level", v.voice_level, width, "", None);
-        }
-        slider(
-            ui,
-            &mut settings.voice_sensitivity,
-            0.3..=3.0,
-            aurora_i18n::tr!("vtuber-mouth-sensitivity"),
-            Some(aurora_i18n::tr!("vtuber-mouth-sensitivity-tip")),
-        );
-        teach(v, settings, microphone, ui, p);
-    });
+    slider(
+        ui,
+        &mut settings.voice_sensitivity,
+        0.3..=3.0,
+        aurora_i18n::tr!("vtuber-mouth-sensitivity"),
+        Some(aurora_i18n::tr!("vtuber-mouth-sensitivity-tip")),
+    );
+    teach(v, settings, microphone, ui, p);
 }
 
 fn stream_page(

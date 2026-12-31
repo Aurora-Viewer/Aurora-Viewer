@@ -11,7 +11,10 @@
 //! its parent left it), a hand and the head take a whole orientation, the
 //! face's Bento bones follow MediaPipe's 52 expressions.
 
-use super::Calibration;
+use super::{
+    Calibration,
+    parts::{self, Part},
+};
 use crate::{ik_edit::poser::SubjectPose, scene::anim::Rig};
 use aurora_vtuber::{Tracked, blendshape, body::point as bp, face::point as fp};
 use glam::{Mat3, Quat, Vec3};
@@ -38,6 +41,24 @@ const SIDES: [usize; 2] = [0, 1];
 const FINGER_POINTS: [[usize; 4]; 5] = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
 const FINGER_JOINTS: [&str; 5] = ["Thumb", "Index", "Middle", "Ring", "Pinky"];
 
+/// A hand as seen; either part can be missing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hand {
+    /// Its orientation: x along the middle finger, y from the little finger
+    /// to the index.
+    pub turn: Option<Quat>,
+    /// Each finger's three bones, in that orientation's own axes.
+    pub fingers: Option<[[Vec3; 3]; 5]>,
+}
+
+/// The parts of the face the expressions say nothing of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Still {
+    pub eyes: bool,
+    pub expressions: bool,
+    pub mouth: bool,
+}
+
 /// What the trackers saw in their newest pictures, in the avatar's axes.
 #[derive(Clone, Debug, Default)]
 pub struct Targets {
@@ -45,20 +66,25 @@ pub struct Targets {
     pub head: Option<Quat>,
     /// The shoulders' line, left minus right.
     pub shoulders: Option<Vec3>,
+    /// [left, right]: how far each shoulder is below the ears (metres), for
+    /// a shrug.
+    pub drop: Option<[f32; 2]>,
     /// [left, right]: upper arm and forearm directions.
     pub arms: [Option<[Vec3; 2]>; 2],
-    /// [left, right]: the hand's orientation (x along the middle finger, y
-    /// from the little finger to the index) and each finger's three bones.
-    pub hands: [Option<(Quat, [[Vec3; 3]; 5])>; 2],
+    /// [left, right].
+    pub hands: [Hand; 2],
     pub shapes: Option<[f32; 52]>,
+    /// [left, right]: the eyes looking down, as smooth as the eyelids and
+    /// not as the eyes, for `lid_closed` (`sources::Smoother`).
+    pub lids_down: Option<[f32; 2]>,
     /// Whole joints turned from their rest, in the avatar's axes, by name
     /// (a VMC app's bones): they take over from the rest.
     pub turns: Vec<(&'static str, Quat)>,
     /// Leaning toward the camera (radians forward), from the head's distance.
     pub lean: Option<f32>,
-    /// The expressions are the voice's alone: the eyes and brows are not
-    /// tracked.
-    pub mouth_only: bool,
+    /// What of the face is not tracked (the voice alone moves only the
+    /// mouth).
+    pub still: Still,
 }
 
 impl Targets {
@@ -80,6 +106,11 @@ impl Targets {
             let w = |i: usize| avatar(b.points[i].world);
             if b.seen(bp::LEFT_SHOULDER) && b.seen(bp::RIGHT_SHOULDER) {
                 t.shoulders = Some(w(bp::LEFT_SHOULDER) - w(bp::RIGHT_SHOULDER));
+                if b.seen(bp::LEFT_EAR) || b.seen(bp::RIGHT_EAR) {
+                    // (the ears' middle: a head tilted aside keeps it)
+                    let ears = (w(bp::LEFT_EAR).z + w(bp::RIGHT_EAR).z) * 0.5;
+                    t.drop = Some([bp::LEFT_SHOULDER, bp::RIGHT_SHOULDER].map(|i| ears - w(i).z));
+                }
             }
             // the arms from what is known of them (`aurora_vtuber::depth`):
             // their joints in the picture, their bones' lengths, the hands'
@@ -112,13 +143,17 @@ impl Targets {
                 let Some(hand) = &hands.value[side] else { continue };
                 let p = |i: usize| avatar(hand.world[i]);
                 let Some(frame) = basis(p(9) - p(0), p(5) - p(17)) else { continue };
+                let in_hand = frame.inverse();
                 let mut fingers = [[Vec3::X; 3]; 5];
                 for (f, points) in FINGER_POINTS.iter().enumerate() {
                     for k in 0..3 {
-                        fingers[f][k] = (p(points[k + 1]) - p(points[k])).try_normalize().unwrap_or(Vec3::X);
+                        fingers[f][k] = in_hand * (p(points[k + 1]) - p(points[k])).try_normalize().unwrap_or(Vec3::X);
                     }
                 }
-                t.hands[side] = Some((frame, fingers));
+                t.hands[side] = Hand {
+                    turn: Some(frame),
+                    fingers: Some(fingers),
+                };
             }
         }
         t
@@ -142,18 +177,28 @@ pub struct Shown {
     head: Quat,
     chest: Quat,
     lean: f32,
+    /// [left, right]: how far each collarbone is raised, in radians.
+    shrug: [f32; 2],
     arms: [[Vec3; 2]; 2],
     hands: [Quat; 2],
     fingers: [[[Vec3; 3]; 5]; 2],
     hand_weight: [f32; 2],
+    finger_weight: [f32; 2],
     /// How far the head and the arms are tracked now: in the world, what is
     /// left goes to the avatar's animation.
     head_weight: f32,
     arm_weight: [f32; 2],
     shapes: [f32; 52],
-    face_weight: f32,
-    /// The same for the eyes, brows and cheeks, which the voice leaves alone.
+    /// (`Targets::lids_down`)
+    lids_down: [f32; 2],
+    /// The same for each part of the face.
+    mouth_weight: f32,
+    eyes_weight: f32,
     upper_face_weight: f32,
+    /// Where the eyes look when they are set to the camera (from the
+    /// avatar's, in its axes), and how far they do.
+    gaze: Vec3,
+    gaze_weight: f32,
     /// A VMC app's joints, each with its weight (gliding back when lost).
     turns: std::collections::HashMap<&'static str, (Quat, f32)>,
 }
@@ -164,15 +209,21 @@ impl Default for Shown {
             head: Quat::IDENTITY,
             chest: Quat::IDENTITY,
             lean: 0.0,
+            shrug: [0.0; 2],
             arms: [relaxed_arm(0), relaxed_arm(1)],
             hands: [Quat::IDENTITY; 2],
             fingers: [[[Vec3::X; 3]; 5]; 2],
             hand_weight: [0.0; 2],
+            finger_weight: [0.0; 2],
             head_weight: 0.0,
             arm_weight: [0.0; 2],
             shapes: [0.0; 52],
-            face_weight: 0.0,
+            lids_down: [0.0; 2],
+            mouth_weight: 0.0,
+            eyes_weight: 0.0,
             upper_face_weight: 0.0,
+            gaze: Vec3::X,
+            gaze_weight: 0.0,
             turns: Default::default(),
         }
     }
@@ -182,7 +233,36 @@ fn ease_vec(from: Vec3, to: Vec3, k: f32) -> Vec3 {
     from.lerp(to, k).try_normalize().unwrap_or(to)
 }
 
+/// How far each collarbone goes up, in radians, from how far each shoulder
+/// is below the ears, now and at rest. `leaning`: the spine shows the
+/// shoulders' slant already, and only what both do is left.
+fn raised(drop: [f32; 2], neutral: [f32; 2], leaning: bool) -> [f32; 2] {
+    let mut up = SIDES.map(|side| neutral[side] - drop[side]);
+    if leaning {
+        up = [(up[0] + up[1]) * 0.5; 2];
+    }
+    // (a centimetre of breathing and of the tracker's own noise left out;
+    // a collarbone is some 16 cm long)
+    up.map(|m| ((m.abs() - 0.01).max(0.0) * m.signum() / 0.16).clamp(-0.1, 0.4))
+}
+
 impl Shown {
+    /// The eyes toward `at` (from the avatar's eyes, in its axes), or back
+    /// to what else moves them.
+    pub fn look(&mut self, at: Option<Vec3>, smoothness: f32, dt: f32) {
+        let k = 1.0 - (-dt.max(0.0) / (0.03 + 0.4 * smoothness.clamp(0.0, 1.0))).exp();
+        match at.and_then(Vec3::try_normalize) {
+            Some(at) => {
+                if self.gaze_weight < 0.01 {
+                    self.gaze = at;
+                }
+                self.gaze = ease_vec(self.gaze, at, k);
+                self.gaze_weight += (1.0 - self.gaze_weight) * k;
+            }
+            None => self.gaze_weight -= self.gaze_weight * k,
+        }
+    }
+
     /// One frame of `dt` seconds toward `t`, already smoothed by the One
     /// Euro filter (`sources::Smoother`): this only bridges the trackers'
     /// readings (some thirty a second) to the screen's frames.
@@ -199,7 +279,9 @@ impl Shown {
             }
         };
         weigh(&mut self.head_weight, t.head.is_some());
-        weigh(&mut self.upper_face_weight, t.shapes.is_some() && !t.mouth_only);
+        weigh(&mut self.mouth_weight, t.shapes.is_some() && !t.still.mouth);
+        weigh(&mut self.eyes_weight, t.shapes.is_some() && !t.still.eyes);
+        weigh(&mut self.upper_face_weight, t.shapes.is_some() && !t.still.expressions);
         let chest = t
             .shoulders
             .and_then(Vec3::try_normalize)
@@ -208,40 +290,53 @@ impl Shown {
         let chest = Quat::IDENTITY.slerp(chest, 0.8);
         self.chest = self.chest.slerp(chest, if t.shoulders.is_some() { k } else { slow });
         self.lean += (t.lean.unwrap_or(0.0) - self.lean) * if t.lean.is_some() { k } else { slow };
+        let shrug = t
+            .drop
+            .zip(calibration.drop)
+            .map(|(drop, neutral)| raised(drop, neutral, t.shoulders.is_some()));
         for side in SIDES {
+            self.shrug[side] += (shrug.map_or(0.0, |s| s[side]) - self.shrug[side]) * if shrug.is_some() { k } else { slow };
             weigh(&mut self.arm_weight[side], t.arms[side].is_some());
             let (target, rate) = t.arms[side].map_or((relaxed_arm(side), slow), |a| (a, k));
             for bone in 0..2 {
                 self.arms[side][bone] = ease_vec(self.arms[side][bone], target[bone], rate);
             }
-            match &t.hands[side] {
-                Some((frame, fingers)) => {
-                    if self.hand_weight[side] < 0.01 {
-                        // a hand that comes back starts where it is seen
-                        self.hands[side] = *frame;
-                        self.fingers[side] = *fingers;
-                    }
-                    self.hands[side] = self.hands[side].slerp(*frame, k);
-                    for (f, bones) in fingers.iter().enumerate() {
-                        for (b, dir) in bones.iter().enumerate() {
-                            self.fingers[side][f][b] = ease_vec(self.fingers[side][f][b], *dir, k);
-                        }
-                    }
-                    self.hand_weight[side] += (1.0 - self.hand_weight[side]) * k;
+            let Hand { turn, fingers } = &t.hands[side];
+            if let Some(turn) = turn {
+                if self.hand_weight[side] < 0.01 {
+                    // a hand that comes back starts where it is seen
+                    self.hands[side] = *turn;
                 }
-                None => self.hand_weight[side] -= self.hand_weight[side] * slow,
+                self.hands[side] = self.hands[side].slerp(*turn, k);
             }
+            weigh(&mut self.hand_weight[side], turn.is_some());
+            if let Some(fingers) = fingers {
+                if self.finger_weight[side] < 0.01 {
+                    self.fingers[side] = *fingers;
+                }
+                for (f, bones) in fingers.iter().enumerate() {
+                    for (b, dir) in bones.iter().enumerate() {
+                        self.fingers[side][f][b] = ease_vec(self.fingers[side][f][b], *dir, k);
+                    }
+                }
+            }
+            weigh(&mut self.finger_weight[side], fingers.is_some());
         }
-        match &t.shapes {
-            Some(shapes) => {
-                for (i, s) in shapes.iter().enumerate() {
-                    let neutral = calibration.shapes[i].min(0.9);
-                    let value = ((s - neutral) / (1.0 - neutral)).clamp(0.0, 1.0);
-                    self.shapes[i] += (value - self.shapes[i]) * k;
-                }
-                self.face_weight += (1.0 - self.face_weight) * k;
+        if let Some(shapes) = &t.shapes {
+            // the resting face's own expressions taken off
+            let beyond = |i: usize, s: f32| {
+                let neutral = calibration.shapes[i].min(0.9);
+                ((s - neutral) / (1.0 - neutral)).clamp(0.0, 1.0)
+            };
+            for (i, s) in shapes.iter().enumerate() {
+                self.shapes[i] += (beyond(i, *s) - self.shapes[i]) * k;
             }
-            None => self.face_weight -= self.face_weight * slow,
+            for (side, name) in LOOK_DOWN.iter().enumerate() {
+                if let Some(i) = blendshape(name) {
+                    let down = t.lids_down.map_or(shapes[i], |d| d[side]);
+                    self.lids_down[side] += (beyond(i, down) - self.lids_down[side]) * k;
+                }
+            }
         }
         for (joint, turn) in &t.turns {
             let entry = self.turns.entry(joint).or_insert((*turn, 0.0));
@@ -257,7 +352,12 @@ impl Shown {
     }
 
     fn shape(&self, name: &str) -> f32 {
-        blendshape(name).map_or(0.0, |i| self.shapes[i] * self.face_weight)
+        let weight = match parts::of_shape(name) {
+            Part::Eyes => self.eyes_weight,
+            Part::Mouth => self.mouth_weight,
+            _ => self.upper_face_weight,
+        };
+        blendshape(name).map_or(0.0, |i| self.shapes[i] * weight)
     }
 }
 
@@ -267,6 +367,7 @@ pub struct Joints {
     chest: Option<usize>,
     neck: Option<usize>,
     head: Option<usize>,
+    collar: [Option<usize>; 2],
     /// [left, right]: shoulder (upper arm), elbow (forearm), wrist.
     arm: [[Option<usize>; 3]; 2],
     /// [side][finger][bone].
@@ -284,6 +385,7 @@ pub struct Joints {
 }
 
 const SIDE_NAMES: [&str; 2] = ["Left", "Right"];
+pub const LOOK_DOWN: [&str; 2] = ["eyeLookDownLeft", "eyeLookDownRight"];
 
 /// The face bones that slide, and what slides them (metres per unit of
 /// expression, in the head's axes: x forward, y left, z up; "Left" names
@@ -380,6 +482,7 @@ impl Joints {
             chest: j("mChest"),
             neck: j("mNeck"),
             head: j("mHead"),
+            collar: sided("mCollar"),
             arm: [[sl, el, wl], [sr, er, wr]],
             fingers,
             middle_base: sided("mHandMiddle1"),
@@ -411,6 +514,9 @@ enum Drive {
     Finger(usize, Quat, Vec3, Vec3, f32),
     /// A turn in the joint's own frame, on top of its rest.
     Local(Quat, f32),
+    /// An eye: the same, or turned to a direction as far as its second
+    /// number says.
+    Eye(Quat, f32, Vec3, f32),
 }
 
 /// The pose to draw in Avatar Studio: `base` (the avatar's shape, its
@@ -451,13 +557,24 @@ impl Layer {
 /// How far the upper eyelid comes down, 0..1. Looking down lowers a
 /// person's lid, which the face model counts as part of a blink: that part
 /// is taken off, and the avatar's lid only follows its eye a little. A real
-/// blink goes past it and still closes the eye.
-fn lid_closed(blink: f32, look_down: f32) -> f32 {
+/// blink goes past it and still closes the eye. `followed`: how far down
+/// the avatar's own eye looks.
+fn lid_closed(blink: f32, look_down: f32, followed: f32) -> f32 {
     let down = look_down.clamp(0.0, 1.0);
     let lowered = 0.6 * down;
     // (0.85: as far as the model goes on many closed eyes)
     let closed = ((blink - lowered) / (0.85 - lowered)).clamp(0.0, 1.0);
-    closed.max(0.2 * down)
+    closed.max(0.2 * followed)
+}
+
+/// An eye's turn toward `at`, in its own axes at rest (x forward, y left, z
+/// up): no further than an eye goes, and straight ahead again when that is
+/// beside or behind the head.
+fn eye_turn(at: Vec3) -> Quat {
+    let yaw = at.y.atan2(at.x);
+    let down = (-at.z).atan2(at.x.hypot(at.y));
+    let ahead = 1.0 - ((yaw.abs() - 1.0) / 0.5).clamp(0.0, 1.0);
+    Quat::from_rotation_z(yaw.clamp(-0.5, 0.5) * ahead) * Quat::from_rotation_y(down.clamp(-0.35, 0.35) * ahead)
 }
 
 /// The body's axes as the person facing the camera shares them, from how
@@ -523,7 +640,8 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
     // the lean bends the torso and chest forward, half each
     let lean = Quat::from_rotation_y(shown.lean * 0.5);
     set(joints.torso, Drive::Over(lean * Quat::IDENTITY.slerp(shown.chest, 0.4), 1.0));
-    set(joints.chest, Drive::Over(lean * lean * shown.chest, 1.0));
+    let chest = lean * lean * shown.chest;
+    set(joints.chest, Drive::Over(chest, 1.0));
     let head = weight(shown.head_weight);
     set(joints.neck, Drive::Turn(shown.chest.slerp(shown.head, 0.4), head));
     set(joints.head, Drive::Turn(shown.head, head));
@@ -535,22 +653,30 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
             set(Some(s), Drive::Aim(bone_dir(s, Some(e)), shown.arms[side][0], arm));
             set(Some(e), Drive::Aim(bone_dir(e, Some(w)), shown.arms[side][1], arm));
         }
+        // (the arms are aimed on their own: a shrug lifts them, no more)
+        if shown.shrug[side].abs() > 1e-4 {
+            let outward = if side == 0 { 1.0 } else { -1.0 };
+            let up = Quat::from_rotation_x(outward * shown.shrug[side]);
+            set(joints.collar[side], Drive::Over(chest * up, 1.0));
+        }
         let hand = shown.hand_weight[side];
-        if hand > 0.001
+        let finger = shown.finger_weight[side];
+        if hand.max(finger) > 0.001
             && let (Some(w), Some(m), Some(i), Some(p)) =
                 (wrist, joints.middle_base[side], joints.index_base[side], joints.pinky_base[side])
             && let Some(rest_frame) = basis(at[m] - at[w], at[i] - at[p])
         {
             // (a hand turned to the camera on an arm that is not tracked
             // would break its wrist: the arm's animation keeps it)
-            set(Some(w), Drive::Turn(shown.hands[side] * rest_frame.inverse(), hand * arm));
-            let in_hand = shown.hands[side].inverse();
+            if hand > 0.001 {
+                set(Some(w), Drive::Turn(shown.hands[side] * rest_frame.inverse(), hand * arm));
+            }
             for (f, bones) in joints.fingers[side].iter().enumerate() {
                 for b in 0..3 {
                     let Some(j) = bones[b] else { continue };
                     let child = bones.get(b + 1).copied().flatten();
-                    let direction = in_hand * shown.fingers[side][f][b];
-                    set(Some(j), Drive::Finger(w, rest_frame, bone_dir(j, child), direction, hand));
+                    let direction = shown.fingers[side][f][b];
+                    set(Some(j), Drive::Finger(w, rest_frame, bone_dir(j, child), direction, finger));
                 }
             }
         }
@@ -559,8 +685,15 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
         let y = if side == 0 { 1.0 } else { -1.0 };
         let look = Quat::from_rotation_z(y * 0.4 * (shown.shape(&format!("eyeLookOut{l}")) - shown.shape(&format!("eyeLookIn{l}"))))
             * Quat::from_rotation_y(0.35 * (shown.shape(&format!("eyeLookDown{l}")) - shown.shape(&format!("eyeLookUp{l}"))));
-        set(joints.eyes[side], Drive::Local(look, upper_face));
-        let blink = lid_closed(shown.shape(&format!("eyeBlink{l}")), shown.shape(&format!("eyeLookDown{l}")));
+        set(
+            joints.eyes[side],
+            Drive::Eye(look, weight(shown.eyes_weight), shown.gaze, shown.gaze_weight),
+        );
+        let blink = lid_closed(
+            shown.shape(&format!("eyeBlink{l}")),
+            shown.lids_down[side] * shown.upper_face_weight,
+            shown.shape(LOOK_DOWN[side]),
+        );
         let squint = shown.shape(&format!("eyeSquint{l}"));
         let wide = shown.shape(&format!("eyeWide{l}"));
         set(
@@ -572,7 +705,7 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
             Drive::Local(Quat::from_rotation_y(-0.15 * blink - 0.1 * squint), upper_face),
         );
     }
-    let mouth = weight(shown.face_weight);
+    let mouth = weight(shown.mouth_weight);
     let jaw = Quat::from_rotation_y(0.22 * shown.shape("jawOpen"))
         * Quat::from_rotation_z(0.1 * (shown.shape("jawLeft") - shown.shape("jawRight")));
     set(joints.jaw, Drive::Local(jaw, mouth));
@@ -606,6 +739,11 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
             Some(Drive::Finger(wrist, frame, bone, target, weight)) => {
                 let hand = world[*wrist] * rest[*wrist].inverse() * *frame;
                 aim(*bone, hand * *target, *weight)
+            }
+            Some(Drive::Eye(look, weight, gaze, looking)) => {
+                let ahead = (parent * rig.local_rot[j]).normalize();
+                let turn = look.slerp(eye_turn(ahead.inverse() * *gaze), *looking);
+                inherited.slerp((ahead * turn).normalize(), weight.max(*looking))
             }
             Some(Drive::Local(q, weight)) => inherited.slerp((parent * rig.local_rot[j] * *q).normalize(), *weight),
         }
@@ -759,7 +897,11 @@ mod tests {
         shapes[blendshape("jawOpen").expect("shape")] = 1.0;
         let targets = Targets {
             shapes: Some(shapes),
-            mouth_only: true,
+            still: Still {
+                eyes: true,
+                expressions: true,
+                mouth: false,
+            },
             ..Targets::default()
         };
         let (r, p) = layer(rig, after(&targets))
@@ -774,18 +916,97 @@ mod tests {
     #[test]
     fn looking_down_does_not_close_the_eyes_and_a_blink_does() {
         // looking down: the lid follows the eye, no more
-        assert!(lid_closed(0.5, 0.8) < 0.25);
-        assert!(lid_closed(0.6, 0.9) < 0.25);
+        assert!(lid_closed(0.5, 0.8, 0.8) < 0.25);
+        assert!(lid_closed(0.6, 0.9, 0.9) < 0.25);
         // a blink, looking ahead or down
-        assert!(lid_closed(0.8, 0.1) > 0.9);
-        assert!(lid_closed(0.8, 0.7) > 0.8);
-        assert_eq!(lid_closed(1.0, 1.0), 1.0);
-        assert_eq!(lid_closed(0.0, 0.0), 0.0);
+        assert!(lid_closed(0.8, 0.1, 0.1) > 0.9);
+        assert!(lid_closed(0.8, 0.7, 0.7) > 0.8);
+        assert_eq!(lid_closed(1.0, 1.0, 1.0), 1.0);
+        assert_eq!(lid_closed(0.0, 0.0, 0.0), 0.0);
+        // the person looks down, the avatar's eyes are not tracked: the lid
+        // stays up
+        assert_eq!(lid_closed(0.4, 0.8, 0.0), 0.0);
         // never less closed for a stronger blink
         for down in [0.0, 0.5, 1.0] {
-            let lids: Vec<f32> = (0..=20).map(|i| lid_closed(i as f32 / 20.0, down)).collect();
+            let lids: Vec<f32> = (0..=20).map(|i| lid_closed(i as f32 / 20.0, down, down)).collect();
             assert!(lids.windows(2).all(|w| w[1] >= w[0]));
         }
+    }
+
+    #[test]
+    fn the_eyes_turn_to_the_camera_wherever_the_head_does() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &library.rig;
+        let (rotations, positions) = seated(rig);
+        let eye = rig.names["mEyeLeft"];
+        let at = Vec3::new(1.0, 0.3, 0.1).normalize();
+        let mut shown = after(&Targets {
+            head: Some(Quat::from_rotation_z(-0.1)),
+            ..Targets::default()
+        });
+        let look = |shown: &Shown| {
+            let (r, _) = layer(rig, shown.clone())
+                .over(rig, &rig.local_pos, &rotations, &positions)
+                .expect("laid");
+            turns(rig, &r)[eye] * Vec3::X
+        };
+        for _ in 0..600 {
+            shown.look(Some(at), 0.35, 1.0 / 60.0);
+        }
+        assert!(look(&shown).dot(at) > 0.999, "{:?}", look(&shown));
+        // behind the head: straight ahead, not turned over
+        for _ in 0..600 {
+            shown.look(Some(-Vec3::X), 0.35, 1.0 / 60.0);
+        }
+        assert!(look(&shown).x > 0.95, "{:?}", look(&shown));
+        for _ in 0..600 {
+            shown.look(None, 0.35, 1.0 / 60.0);
+        }
+        assert!(shown.gaze_weight < 0.01);
+    }
+
+    #[test]
+    fn a_shrug_raises_the_shoulders_and_leaves_the_arms_where_they_point() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &library.rig;
+        let calibration = Calibration {
+            drop: Some([0.2; 2]),
+            ..Calibration::default()
+        };
+        let aim = Vec3::new(0.2, 0.3, -0.9).normalize();
+        let after = |drop: f32| {
+            let mut shown = Shown::default();
+            let t = Targets {
+                drop: Some([drop; 2]),
+                arms: [Some([aim; 2]); 2],
+                ..Targets::default()
+            };
+            for _ in 0..600 {
+                shown.ease(&t, &calibration, 1.0 / 60.0);
+            }
+            let (r, _) = layer(rig, shown)
+                .over(rig, &rig.local_pos, &rig.local_rot, &rig.local_pos)
+                .expect("laid");
+            let world = turns(rig, &r);
+            let shoulder = |side: &str| {
+                let s = rig.names[format!("mShoulder{side}").as_str()];
+                (world[rig.names[format!("mCollar{side}").as_str()]] * rig.local_pos[s]).z
+            };
+            let arm = world[rig.names["mShoulderLeft"]] * rig.local_pos[rig.names["mElbowLeft"]].normalize();
+            assert!(arm.dot(aim) > 0.999);
+            [shoulder("Left"), shoulder("Right")]
+        };
+        let (rest, up) = (after(0.2), after(0.15));
+        assert!(up[0] > rest[0] + 0.01 && up[1] > rest[1] + 0.01, "{rest:?} {up:?}");
+    }
+
+    #[test]
+    fn a_slant_the_spine_shows_is_no_shrug() {
+        let slant = [0.15, 0.25];
+        assert_eq!(raised(slant, [0.2; 2], true), [0.0; 2]);
+        let alone = raised(slant, [0.2; 2], false);
+        assert!(alone[0] > 0.2 && alone[1] < 0.0);
+        assert_eq!(raised([0.195; 2], [0.2; 2], false), [0.0; 2]);
     }
 
     #[test]
@@ -812,7 +1033,7 @@ mod tests {
     fn lost_arms_glide_down_and_a_lost_face_fades() {
         let mut shown = Shown {
             arms: [[Vec3::Y; 2], [-Vec3::Y; 2]],
-            face_weight: 1.0,
+            mouth_weight: 1.0,
             ..Shown::default()
         };
         let calibration = Calibration::default();
@@ -820,7 +1041,7 @@ mod tests {
             shown.ease(&Targets::default(), &calibration, 1.0 / 60.0);
         }
         assert!(shown.arms[0][0].z < -0.9 && shown.arms[1][0].z < -0.9);
-        assert!(shown.face_weight < 0.01);
+        assert!(shown.mouth_weight < 0.01);
     }
 
     #[test]

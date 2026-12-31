@@ -7,7 +7,7 @@ use super::App;
 use crate::{
     ik_edit::poser::SubjectPose,
     theme::Palette,
-    vtuber::{Place, ui::Action},
+    vtuber::{EyeSource, Place, ui::Action},
 };
 use std::sync::Arc;
 
@@ -39,8 +39,14 @@ impl App {
             self.vtuber.stop();
             return;
         }
-        let settings = self.settings.vtuber.clone();
-        if !self.vtuber.update(&settings, dt) {
+        let mut settings = self.settings.vtuber.clone();
+        if let Some(eyes) = self.vtuber.demo_eyes {
+            settings.eyes = eyes;
+        }
+        let camera = (settings.eyes == EyeSource::Viewer)
+            .then(|| self.vtuber_gaze(std::time::Instant::now()))
+            .flatten();
+        if !self.vtuber.update(&settings, camera, dt) {
             return;
         }
         if !self.avatar_studio.active {
@@ -70,6 +76,20 @@ impl App {
         if let Some(pose) = self.vtuber.pose(&self.world.avatar_lib.rig) {
             self.scene.poser.insert(id, pose);
         }
+    }
+
+    /// The camera that shows our avatar, from its eyes and in its own axes:
+    /// the studio's, or in the world the one for OBS, else the viewer's.
+    fn vtuber_gaze(&self, now: std::time::Instant) -> Option<glam::Vec3> {
+        let camera = if self.avatar_studio.active {
+            self.studio_view(1.0)?.eye
+        } else {
+            self.vtuber
+                .world_camera_eye
+                .filter(|_| self.vtuber_camera_on())
+                .unwrap_or(self.camera.position)
+        };
+        self.scene.own_eyes_to(&self.world, camera, now)
     }
 
     /// The tracking poses the avatar: the studio keeps it animated, not in
@@ -143,6 +163,7 @@ impl App {
                     self.vtuber_close_animation_editor();
                     self.vtuber.start(&self.settings.vtuber, &self.settings.audio.input_device);
                 }
+                Action::Voice => self.vtuber.open_voice(&self.settings.vtuber, &self.settings.audio.input_device),
                 Action::Recenter => self.vtuber.recenter(),
                 Action::Reframe => self.vtuber.framed = None,
                 Action::HideInterface => self.interface.ui_off = true,
@@ -209,6 +230,7 @@ impl App {
         // (a second view of the world: what stops the second camera stops it)
         if self.world.rlva.second_camera_blocked() || self.camera.first_person_view() {
             self.vtuber.world_camera.cut();
+            self.vtuber.world_camera_eye = None;
             return None;
         }
         let subject = self.second_camera_subject(now)?;
@@ -218,6 +240,7 @@ impl App {
         // followed on every frame, sent at the camera's own rate
         let wanted = crate::vtuber::world_shot(&subject, settings.framing, aspect);
         let shot = self.vtuber.world_camera.follow_shot(wanted, dt);
+        self.vtuber.world_camera_eye = Some(shot.eye);
         let (size, read_back) = self.vtuber.camera_out.frame(settings.camera_size, now)?;
         Some(aurora_render::second_view::SecondViewJob {
             view: shot.view(),
@@ -268,12 +291,21 @@ impl App {
             } else {
                 self.panels.avatar_studio = true;
             }
-            self.vtuber.page = match std::env::var("AURORA_DEMO_VTUBER_PAGE").as_deref() {
-                Ok("movement") => crate::vtuber::ui::Page::Movement,
-                Ok("mouth") => crate::vtuber::ui::Page::Mouth,
-                Ok("stream") => crate::vtuber::ui::Page::Stream,
-                _ => crate::vtuber::ui::Page::Tracking,
+            let page = std::env::var("AURORA_DEMO_VTUBER_PAGE");
+            self.vtuber.demo_section = match page.as_deref() {
+                Ok("head") => Some(0),
+                Ok("body") => Some(1),
+                Ok("misc") => Some(2),
+                _ => None,
             };
+            self.vtuber.page = match page.as_deref() {
+                Ok("tracking" | "head" | "body" | "misc") => crate::vtuber::ui::Page::Tracking,
+                Ok("stream") => crate::vtuber::ui::Page::Stream,
+                _ => crate::vtuber::ui::Page::Camera,
+            };
+            if std::env::var("AURORA_DEMO_VTUBER_EYES").as_deref() == Ok("viewer") {
+                self.vtuber.demo_eyes = Some(EyeSource::Viewer);
+            }
             if std::env::var_os("AURORA_DEMO_VTUBER_CAMERA").is_some() {
                 self.vtuber.camera_out.start();
             }

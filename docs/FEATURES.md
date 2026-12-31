@@ -565,7 +565,9 @@ simulator's physics.
   head, arms, hands and mouth, alone in Avatar Studio or where you are in the
   world, sitting, walking or dancing as usual. On Windows its picture goes to OBS,
   Discord and others as a webcam of its own (through OBS Studio's virtual
-  camera). A webcam that slows down in dim light can be kept at full speed.
+  camera). Each part of the head and body (eyes, eyelids, mouth, arms, hands,
+  fingers, shoulders, spine) can be switched off and has its own smoothness;
+  the eyes can also stay on the camera. A webcam that slows down in dim light can be kept at full speed.
   The webcam is read on your PC and its picture is sent nowhere;
   other residents don't see the movement. A tracking app or a phone can
   drive the avatar instead (VMC protocol).

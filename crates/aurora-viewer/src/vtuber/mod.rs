@@ -7,14 +7,16 @@
 //! viewer can send live bone motion.
 
 pub mod camera_out;
+pub mod parts;
 pub mod retarget;
 pub mod sources;
 pub mod ui;
 pub mod voice;
 
 use crate::ik_edit::poser::SubjectPose;
-use aurora_vtuber::{Parts, Source, Status, Tracked, Tracker, capture::Device, vmc};
+use aurora_vtuber::{Source, Status, Tracked, Tracker, capture::Device, vmc};
 use glam::Quat;
+pub use parts::{EyeSource, Smoothness, Track};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -100,16 +102,18 @@ pub enum MouthSource {
     /// Both: the larger of each, so a smile still shows while talking.
     #[default]
     Both,
+    Off,
 }
 
 impl MouthSource {
-    pub const ALL: [Self; 3] = [Self::Both, Self::Voice, Self::Camera];
+    pub const ALL: [Self; 4] = [Self::Both, Self::Voice, Self::Camera, Self::Off];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Camera => aurora_i18n::tr!("vtuber-mouth-camera"),
             Self::Voice => aurora_i18n::tr!("vtuber-mouth-voice"),
             Self::Both => aurora_i18n::tr!("vtuber-mouth-both"),
+            Self::Off => aurora_i18n::tr!("vtuber-off"),
         }
     }
 }
@@ -207,13 +211,11 @@ pub struct Settings {
     /// Move like a mirror: raise the right hand, the avatar raises the hand
     /// on that side of the screen.
     pub mirror: bool,
-    pub face: bool,
-    pub hands: bool,
-    pub body: bool,
+    pub track: Track,
+    pub eyes: EyeSource,
     pub background: Background,
     pub framing: Framing,
-    /// 0 follows every twitch, 1 glides.
-    pub smoothing: f32,
+    pub smoothness: Smoothness,
     pub mouth: MouthSource,
     /// How far the voice opens the mouth (1: as measured).
     pub voice_sensitivity: f32,
@@ -243,12 +245,11 @@ impl Default for Settings {
             camera: String::new(),
             camera_full_speed: false,
             mirror: true,
-            face: true,
-            hands: true,
-            body: true,
+            track: Track::default(),
+            eyes: EyeSource::Camera,
             background: Background::Green,
             framing: Framing::Head,
-            smoothing: 0.35,
+            smoothness: Smoothness::default(),
             mouth: MouthSource::Both,
             voice_sensitivity: 1.0,
             voice_profile: None,
@@ -261,12 +262,15 @@ impl Default for Settings {
     }
 }
 
-/// The person's neutral: their head as they sit facing the camera, and
-/// the expressions their resting face already shows. "Recenter" takes it.
+/// The person's neutral: their head as they sit facing the camera, the
+/// expressions their resting face already shows, and how far their
+/// shoulders are below their ears. "Recenter" takes it.
 #[derive(Clone, Debug)]
 pub struct Calibration {
     pub head: Quat,
     pub shapes: [f32; 52],
+    /// None until the shoulders are seen.
+    pub drop: Option<[f32; 2]>,
 }
 
 impl Default for Calibration {
@@ -274,6 +278,7 @@ impl Default for Calibration {
         Self {
             head: Quat::IDENTITY,
             shapes: [0.0; 52],
+            drop: None,
         }
     }
 }
@@ -343,6 +348,10 @@ pub struct Vtuber {
     /// The demo's tracking source (AURORA_DEMO_VTUBER_SOURCE), in place of
     /// the setting and never saved.
     pub demo_source: Option<TrackingSource>,
+    /// The demo's eyes (AURORA_DEMO_VTUBER_EYES), the same way.
+    pub demo_eyes: Option<EyeSource>,
+    /// The one section the demo opens (AURORA_DEMO_VTUBER_PAGE).
+    pub demo_section: Option<usize>,
     /// The demo's place (AURORA_DEMO_VTUBER_PLACE), the same way.
     pub demo_place: Option<Place>,
     pub devices: Option<Result<Vec<Device>, String>>,
@@ -361,6 +370,8 @@ pub struct Vtuber {
     pub place: Place,
     /// The camera for OBS in the world.
     pub world_camera: crate::camera::second::SecondCamera,
+    /// Where it was in its last picture, while it is on.
+    pub world_camera_eye: Option<glam::Vec3>,
     /// The avatar's shape as captured without our layer.
     pub base: Option<Arc<SubjectPose>>,
     /// Frames to leave the avatar untouched before capturing its shape.
@@ -388,15 +399,20 @@ impl Vtuber {
         self.tracker.as_ref().map(Tracker::status)
     }
 
-    /// `microphone`: the voice settings' input device (empty: the system's).
-    pub fn start(&mut self, settings: &Settings, microphone: &str) {
+    /// The microphone, when the mouth follows the voice.
+    pub fn open_voice(&mut self, settings: &Settings, microphone: &str) {
         // the teaching's microphone gives way to the tracking's
         self.cancel_teaching();
-        self.voice = (settings.mouth != MouthSource::Camera).then(|| {
+        self.voice = settings.mouth.voice().then(|| {
             let mut v = voice::Voice::open(microphone);
             v.analysis.profile = settings.voice_profile.clone();
             v
         });
+    }
+
+    /// `microphone`: the voice settings' input device (empty: the system's).
+    pub fn start(&mut self, settings: &Settings, microphone: &str) {
+        self.open_voice(settings, microphone);
         self.shown = retarget::Shown::default();
         self.smoother = Default::default();
         self.filtered = Default::default();
@@ -421,11 +437,7 @@ impl Vtuber {
             Some(video) => Source::File(video.clone()),
             None => Source::Camera(settings.camera.clone()),
         };
-        let parts = Parts {
-            face: settings.face,
-            body: settings.body,
-            hands: settings.hands,
-        };
+        let parts = settings.trackers();
         log::info!("vtuber: tracking started ({parts:?}, mirror {})", settings.mirror);
         self.tracker = Some(Tracker::start(source, parts, settings.mirror, settings.camera_full_speed));
         self.recenter_at = Some(Instant::now() + Duration::from_millis(1200));
@@ -505,6 +517,7 @@ impl Vtuber {
         self.recenter_at = Some(Instant::now());
         // the head's distance now is the one not leaning
         self.depth.recenter();
+        self.calibration.drop = None;
         self.recenter_auto = false;
         // the shape again too, without our layer
         self.base = None;
@@ -537,7 +550,9 @@ impl Vtuber {
 
     /// One frame: a new reading filtered (One Euro), the recenter when it
     /// is due, then the drawn pose eased toward it. False with no source.
-    pub fn update(&mut self, settings: &Settings, dt: f32) -> bool {
+    /// `camera`: where the camera that shows the avatar is, from the
+    /// avatar's eyes in its own axes.
+    pub fn update(&mut self, settings: &Settings, camera: Option<glam::Vec3>, dt: f32) -> bool {
         self.open_vmc();
         let now = Instant::now();
         let reading = if let Some(r) = &self.vmc {
@@ -585,26 +600,29 @@ impl Vtuber {
                 } else {
                     head
                 };
-                self.calibration = Calibration { head, shapes };
+                self.calibration = Calibration {
+                    head,
+                    shapes,
+                    drop: targets.drop,
+                };
                 self.recenter_at = None;
                 log::info!("vtuber: recentered");
             }
-            self.filtered = self.smoother.smooth(targets, since, settings.smoothing);
+            if self.calibration.drop.is_none() {
+                self.calibration.drop = targets.drop;
+            }
+            self.filtered = self.smoother.smooth(targets, since, &settings.smoothness);
         }
         let mut targets = self.filtered.clone();
-        if settings.still_torso {
-            // the arms aim from where the shoulders stand still
-            targets.shoulders = None;
-            targets.lean = None;
-            targets
-                .turns
-                .retain(|(joint, _)| !matches!(*joint, "mPelvis" | "mTorso" | "mChest"));
-        }
-        if let Some(v) = &mut self.voice {
+        settings.leave_out(&mut targets);
+        if settings.mouth.voice()
+            && let Some(v) = &mut self.voice
+        {
             v.analysis.sensitivity = settings.voice_sensitivity;
             let mouth = v.update();
             self.voice_level = v.analysis.level;
-            targets.mouth_only = targets.shapes.is_none();
+            targets.still.eyes |= targets.shapes.is_none();
+            targets.still.expressions |= targets.shapes.is_none();
             let shapes = targets.shapes.get_or_insert([0.0; 52]);
             for (i, name) in aurora_vtuber::BLENDSHAPES.iter().enumerate() {
                 if settings.mouth == MouthSource::Voice && (name.starts_with("jaw") || name.starts_with("mouth")) {
@@ -631,6 +649,8 @@ impl Vtuber {
             voice::apply(shapes, mouth);
         }
         self.shown.ease(&targets, &self.calibration, dt);
+        let camera = camera.filter(|_| settings.eyes == EyeSource::Viewer);
+        self.shown.look(camera, settings.smoothness.eyes, dt);
         true
     }
 
@@ -870,7 +890,7 @@ mod tests {
         assert!(v.running());
         let until = Instant::now() + Duration::from_secs(10);
         while v.vmc.is_none() && v.vmc_error.is_none() && Instant::now() < until {
-            v.update(&settings, 0.01);
+            v.update(&settings, None, 0.01);
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(v.vmc_error, None);

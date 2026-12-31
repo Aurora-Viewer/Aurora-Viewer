@@ -1,8 +1,11 @@
 //! A VMC app's bones and expressions, read into the same `Targets` as
 //! MediaPipe, and the One Euro filter both go through.
 
-use super::retarget::Targets;
-use aurora_vtuber::{blendshape, vmc};
+use super::{
+    parts::{self, Part, Smoothness},
+    retarget::{Hand, LOOK_DOWN, Targets},
+};
+use aurora_vtuber::{BLENDSHAPES, blendshape, vmc};
 use glam::{Quat, Vec3};
 use std::collections::HashMap;
 
@@ -240,41 +243,64 @@ impl Smoother {
 
     /// The targets of one new reading, filtered; a part not seen this time
     /// starts afresh when it comes back.
-    pub fn smooth(&mut self, mut t: Targets, dt: f32, s: f32) -> Targets {
+    pub fn smooth(&mut self, mut t: Targets, dt: f32, smoothness: &Smoothness) -> Targets {
         let mut seen: Vec<String> = Vec::new();
         let mut key = |name: String| {
             seen.push(name.clone());
             name
         };
         if let Some(h) = t.head {
-            t.head = Some(self.quat(key("head".into()), h, dt, s));
+            t.head = Some(self.quat(key("head".into()), h, dt, smoothness.head));
         }
         if let Some(v) = t.shoulders {
-            t.shoulders = Some(self.vec3(key("shoulders".into()), v, dt, s, false));
+            t.shoulders = Some(self.vec3(key("spine".into()), v, dt, smoothness.spine, false));
+        }
+        if let Some(lean) = t.lean {
+            t.lean = self.filter(key("lean".into()), &[lean], dt, smoothness.spine).first().copied();
+        }
+        if let Some(drop) = &mut t.drop {
+            let f = self.filter(key("shoulders".into()), drop, dt, smoothness.shoulders);
+            *drop = [f[0], f[1]];
         }
         for side in 0..2 {
             if let Some(arm) = &mut t.arms[side] {
                 for (b, dir) in arm.iter_mut().enumerate() {
-                    *dir = self.vec3(key(format!("arm{side}{b}")), *dir, dt, s, true);
+                    *dir = self.vec3(key(format!("arm{side}{b}")), *dir, dt, smoothness.arms, true);
                 }
             }
-            if let Some((frame, fingers)) = &mut t.hands[side] {
-                *frame = self.quat(key(format!("hand{side}")), *frame, dt, s);
+            let Hand { turn, fingers } = &mut t.hands[side];
+            if let Some(turn) = turn {
+                *turn = self.quat(key(format!("hand{side}")), *turn, dt, smoothness.hands);
+            }
+            if let Some(fingers) = fingers {
                 for (f, bones) in fingers.iter_mut().enumerate() {
                     for (b, dir) in bones.iter_mut().enumerate() {
-                        *dir = self.vec3(key(format!("finger{side}{f}{b}")), *dir, dt, s, true);
+                        *dir = self.vec3(key(format!("finger{side}{f}{b}")), *dir, dt, smoothness.fingers, true);
                     }
                 }
             }
         }
         if let Some(shapes) = &mut t.shapes {
-            let f = self.filter(key("shapes".into()), shapes, dt, s);
-            for (v, x) in shapes.iter_mut().zip(f) {
-                *v = x.clamp(0.0, 1.0);
+            let down = LOOK_DOWN.map(|n| blendshape(n).map_or(0.0, |i| shapes[i]));
+            t.lids_down = Some(down);
+            for part in [Part::Eyes, Part::Expressions, Part::Mouth] {
+                let theirs: Vec<usize> = (0..shapes.len()).filter(|i| parts::of_shape(BLENDSHAPES[*i]) == part).collect();
+                let mut values: Vec<f32> = theirs.iter().map(|i| shapes[*i]).collect();
+                if part == Part::Expressions {
+                    values.extend(down);
+                }
+                let f = self.filter(key(format!("shapes {part:?}")), &values, dt, smoothness.of(part));
+                for (i, x) in theirs.iter().zip(&f) {
+                    shapes[*i] = x.clamp(0.0, 1.0);
+                }
+                if let Some([left, right]) = f.get(theirs.len()..) {
+                    t.lids_down = Some([left.clamp(0.0, 1.0), right.clamp(0.0, 1.0)]);
+                }
             }
         }
         for (joint, q) in &mut t.turns {
-            *q = self.quat(key(format!("turn {joint}")), *q, dt, s);
+            let part = parts::of_joint(joint).unwrap_or(Part::Spine);
+            *q = self.quat(key(format!("turn {joint}")), *q, dt, smoothness.of(part));
         }
         self.channels.retain(|k, _| seen.contains(k));
         t

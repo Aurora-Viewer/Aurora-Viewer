@@ -9198,6 +9198,14 @@ impl Scene {
         }
     }
 
+    /// The way from our own avatar's eyes to a point, in its axes (x forward,
+    /// y left, z up).
+    pub fn own_eyes_to(&self, world: &World, point: Vec3, now: Instant) -> Option<Vec3> {
+        let idx = world.objects.index_of_uuid(&world.agent_id)?;
+        let (_, r, _) = Self::object_transform(world, idx, now, 0)?;
+        Some(r.inverse() * (point - self.eyes_world(world, &world.agent_id, now)?))
+    }
+
     /// The animated left system eye relative to the avatar root, before its
     /// world transform: the mouselook camera's eye point
     /// (`anim::Controller::camera_eye_pos`, LLVOAvatar::mHeadOffset), never
