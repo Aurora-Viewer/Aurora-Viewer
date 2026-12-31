@@ -2574,7 +2574,7 @@ impl Controller {
             out[..n].copy_from_slice(&full[..n]);
         }
         if !hold_pose {
-            self.update_live_morphs(now);
+            self.update_live_morphs(rig, now);
         }
         // Deliberate difference from LLVOAvatar::idleCalcNameTagPosition:
         // the human requested a stable tag, not one following the posed head.
@@ -2604,7 +2604,7 @@ impl Controller {
 
     /// The expression and hand pose morph weights of this frame
     /// (default_motions.rs).
-    fn update_live_morphs(&mut self, now: Instant) {
+    fn update_live_morphs(&mut self, rig: &Rig, now: Instant) {
         self.live_morphs.clear();
         // LLEmote::onUpdate: the expression's morph follows the motion's
         // weight, Express_Closed_Mouth (1 by default) the opposite way.
@@ -2621,6 +2621,19 @@ impl Controller {
                 }
             }
         }
+        // An animation keying the jaw owns the mouth: the idle closed-mouth
+        // expression yields to it by the animation's weight, so a mouth
+        // held open stays open (same outcome as the Second Life viewer and
+        // Firestorm, where the keyed jaw joint state wins over the idle
+        // closed mouth).
+        let jaw = rig.names.get("mFaceJaw").copied();
+        let held_open = self
+            .motions
+            .iter()
+            .filter(|m| default_motions::emote_param(&m.id).is_none())
+            .map(|m| jaw_override_weight(&m.anim.signature, jaw, m.weight))
+            .fold(0.0f32, f32::max);
+        let strongest = strongest.max(held_open);
         if strongest > 0.0 {
             self.live_morphs.push((default_motions::CLOSED_MOUTH, -strongest));
         }
@@ -2665,6 +2678,19 @@ impl Controller {
         }
         self.hands.update(request.map(|r| r.1), now);
         self.live_morphs.extend(self.hands.weights());
+    }
+}
+
+/// How far an animation's jaw keys override the idle closed-mouth
+/// expression: its weight when it keys the jaw's rotation at any priority
+/// (the idle expression has the lowest, so any keyed priority is at or above
+/// it), else 0.
+fn jaw_override_weight(signature: &[(usize, [u8; 2])], jaw: Option<usize>, weight: f32) -> f32 {
+    let Some(jaw) = jaw else { return 0.0 };
+    if signature.iter().any(|&(j, bits)| j == jaw && bits[1] != 0) {
+        weight.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -5391,6 +5417,16 @@ mod tests {
         assert_eq!(morph(&c, 318), 0.0);
         assert_eq!(morph(&c, default_motions::CLOSED_MOUTH), 0.0);
         assert_eq!(morph(&c, 103), 1.0);
+    }
+
+    #[test]
+    fn a_keyed_jaw_overrides_the_idle_closed_mouth() {
+        let sig = [(3usize, [0u8, 0b1111]), (5, [0, 0])];
+        assert_eq!(jaw_override_weight(&sig, Some(3), 0.75), 0.75);
+        assert_eq!(jaw_override_weight(&sig, Some(3), 2.0), 1.0);
+        assert_eq!(jaw_override_weight(&sig, Some(5), 1.0), 0.0, "joint not keyed");
+        assert_eq!(jaw_override_weight(&sig, Some(4), 1.0), 0.0, "joint not driven");
+        assert_eq!(jaw_override_weight(&sig, None, 1.0), 0.0, "rig without a jaw");
     }
 
     /// A gesture's expression: the simulator signals its built-in UUID,
