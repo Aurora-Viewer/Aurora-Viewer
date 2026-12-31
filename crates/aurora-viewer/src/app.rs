@@ -11820,14 +11820,15 @@ impl App {
             i.down,
             i.up || joystick_up,
         );
-        // what scripts get as the keyboard's: the gamepad's crouch is
-        // already in `i.down`, its other movement comes next
-        let keys = MoveInput {
-            down: self.crouch_toggle.keyboard_down(crouch_key, i.down, sitting),
-            ..i
-        };
+        // Scripts get the keyboard's crouch only: the gamepad's joins once
+        // their flags are recorded. A latched one outlasts its button, when
+        // the motion may already be another joystick's.
+        let crouch = i.down;
+        i.down = self.crouch_toggle.keyboard_down(crouch_key, crouch, sitting);
+        let keys = i;
         self.joystick_avatar(&mut i);
         self.game_control_keyboard(&keys, &i);
+        i.down |= crouch;
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();

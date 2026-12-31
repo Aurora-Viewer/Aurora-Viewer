@@ -533,7 +533,8 @@ impl App {
 
     /// The keyboard's flags of this frame, for the next one's GameControlData
     /// (setExternalInput reads them before the controller adds its own):
-    /// `keys` without the joystick's part, `moved` with it.
+    /// `keys` without the joystick's part, `moved` with it, neither with a
+    /// gamepad's crouch.
     pub(super) fn game_control_keyboard(&mut self, keys: &MoveInput, moved: &MoveInput) {
         let i = self.joystick.motion.keys_for_scripts(keys, moved);
         self.game_control.keyboard_flags = self.world.agent.control_flags(i, self.camera.mouselook());

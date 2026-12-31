@@ -25,8 +25,8 @@ pub struct CrouchToggle {
     latched: bool,
     /// The Down key was held on the last frame (presses are edges).
     was_down: bool,
-    /// The keyboard's key set the latch, not a gamepad's button.
-    latched_by_key: bool,
+    /// Whether the keyboard's key set the latch, not a gamepad's button.
+    latched_by_key: Option<bool>,
 }
 
 impl CrouchToggle {
@@ -56,8 +56,8 @@ impl CrouchToggle {
     /// is held, or it set the latch. A gamepad's crouch is not in it, held or
     /// latched (GameControlData carries the gamepad's own button).
     pub fn keyboard_down(&mut self, key: bool, down: bool, sitting: bool) -> bool {
-        self.latched_by_key = self.latched && (self.latched_by_key || key);
-        down && (key || (self.latched_by_key && !sitting))
+        self.latched_by_key = self.latched.then(|| self.latched_by_key.unwrap_or(key));
+        down && (key || (self.latched_by_key == Some(true) && !sitting))
     }
 }
 
@@ -170,8 +170,11 @@ mod tests {
         assert_eq!(frame(true, true, false, false), (false, false));
         assert_eq!(frame(true, false, false, true), (false, false));
         assert_eq!(frame(true, false, false, false), (false, false));
-        // the next latch of the gamepad is its own again
+        // the next latch of the gamepad is its own again, whatever the key
+        // does before the button is released
         assert_eq!(frame(true, false, false, true), (true, false));
+        assert_eq!(frame(true, false, true, true), (true, true));
+        assert_eq!(frame(true, false, false, false), (true, false));
     }
 
     #[test]
