@@ -100,6 +100,11 @@
         "tooltip": ""
       },
       {
+        "icon": "keyboard-filled",
+        "command": "command_search",
+        "tooltip": ""
+      },
+      {
         "icon": "separator-vertical",
         "command": "divider:aurora-inventory-places",
         "tooltip": ""
@@ -163,6 +168,7 @@
     "locked": false,
     "vr_button_migrated": true,
     "director_button_migrated": true,
+    "command_search_button_migrated": true,
     "import_bar_filled": true,
     "import_shortcut_given": true,
     "bottom_style": {

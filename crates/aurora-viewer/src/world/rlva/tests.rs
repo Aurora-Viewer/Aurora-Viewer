@@ -4789,6 +4789,23 @@ fn rlva_forced_wear_is_asked_again_once_its_object_came_and_left() {
     let mut world = parity_demo_world();
     let handle = world.main_region.unwrap();
     let item = Uuid::from_u128(0x7101);
+    // (without a Current Outfit the wear could not go out)
+    let cof = Uuid::from_u128(0x7100);
+    world.inventory.folders.insert(
+        cof,
+        crate::world::inventory::Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: cof,
+                parent: world.inventory.root,
+                type_default: crate::world::outfit::FT_CURRENT_OUTFIT,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: crate::world::inventory::FetchState::Fetched,
+            library: false,
+        },
+    );
     world.inventory.items.insert(
         item,
         aurora_net::inventory::InvItem {
@@ -4825,6 +4842,40 @@ fn rlva_forced_wear_is_asked_again_once_its_object_came_and_left() {
     assert!(
         !world.rlva_force_settled(&action, start + std::time::Duration::from_secs(1)),
         "the same object is asked for again"
+    );
+
+    // a second batch asks for it with another object while it is on its way;
+    // it arrives and is taken off, then that batch fails
+    let other = Uuid::from_u128(0x7102);
+    let object = world.inventory.items[&item].clone();
+    world
+        .inventory
+        .items
+        .insert(other, aurora_net::inventory::InvItem { id: other, ..object });
+    let both = Action::Force {
+        remove: Vec::new(),
+        wear: [item, other]
+            .into_iter()
+            .map(|item| WearRequest {
+                item,
+                replace: false,
+                point: 0,
+            })
+            .collect(),
+    };
+    assert!(!world.rlva_force_settled(&both, start + std::time::Duration::from_secs(2)));
+    assert!(world.rlva.requested_wears.contains_key(&other));
+    worn_attachment(&mut world, 0x7101, 5);
+    let local = parity_local(&world, item);
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![local],
+    });
+    world.rlva_force_failed();
+    assert!(world.rlva.requested_wears.is_empty(), "neither is on its way");
+    assert!(
+        !world.rlva_force_settled(&action, start + std::time::Duration::from_secs(3)),
+        "it is asked for again"
     );
 }
 

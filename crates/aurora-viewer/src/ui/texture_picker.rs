@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fspanelface.cpp, newview/fspanelface.h
+//   [Firestorm] newview/fspanelface.cpp, newview/fspanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2024, Zi Ree@Second Life
 //     originally LGPL 2.1 only
-//   newview/llfloaterland.cpp, llinventory/llinventorytype.h,
+//   [Firestorm] newview/llfloaterland.cpp, llinventory/llinventorytype.h,
+//   newview/llmaterialeditor.cpp, newview/llpanelface.cpp,
 //   newview/llpanellandmedia.cpp, newview/llpanellandmedia.h,
 //   newview/lltexturectrl.cpp, newview/lltexturectrl.h, llui/lluictrl.cpp,
 //   llui/lluictrl.h
@@ -12,7 +13,7 @@
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, Transparent texture button) and
 //     Chaser Zaks (patch provided, texture UUID field)
-//   llui/llfolderview.cpp, newview/llinventorypanel.cpp
+//   [Firestorm] llui/llfolderview.cpp, newview/llinventorypanel.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -55,6 +56,8 @@ const INV_SNAPSHOT: i32 = 15;
 const INV_MATERIAL: i32 = 26;
 /// IMG_WHITE: "Blank" of a texture.
 const BLANK_TEXTURE: Uuid = aurora_prim::te::BLANK_TEXTURE;
+/// BLANK_OBJECT_NORMAL: "Blank" of a normal map.
+const BLANK_NORMAL: Uuid = aurora_prim::te::BLANK_NORMAL;
 /// UIImgTransparentUUID.
 const TRANSPARENT_TEXTURE: Uuid = aurora_prim::te::TRANSPARENT_TEXTURE;
 /// BLANK_MATERIAL_ASSET_ID.
@@ -185,6 +188,8 @@ pub struct TexturePicker {
     materials: bool,
     default: Option<Uuid>,
     allow_none: bool,
+    /// What "Blank" chooses for a texture (LLTextureCtrl's mBlankImageAssetID).
+    pub(crate) blank: Uuid,
     extra_buttons: bool,
     /// Only callers with a client-only application path expose local assets.
     pub(crate) allow_local: bool,
@@ -374,6 +379,7 @@ impl TexturePicker {
         self.local_open = [true; 2];
         self.materials = false;
         self.default = None;
+        self.blank = BLANK_TEXTURE;
         self.allow_none = false;
         self.extra_buttons = false;
         self.allow_local = false;
@@ -424,6 +430,13 @@ impl TexturePicker {
         self.default = default;
         self.allow_none = allow_none;
         self.extra_buttons = true;
+    }
+
+    /// For a normal map, once open: "Blank" is the flat one, not white
+    /// (setBlankImageAssetID(BLANK_OBJECT_NORMAL) of LLPanelFace::postBuild,
+    /// FSPanelFace::postBuild and LLMaterialEditor::postBuild).
+    pub(crate) fn blank_is_flat_normal(&mut self) {
+        self.blank = BLANK_NORMAL;
     }
 
     /// For the photo mode's light texture, which keeps what was chosen, not
@@ -496,6 +509,12 @@ impl TexturePicker {
         }
         self.live_value = value;
         Some(value)
+    }
+
+    /// Close without a choice, its pipette included: what it changed is gone.
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.stop_pipette(ctx);
     }
 
     /// Escape is the picker's own: open, with no eyedropper in hand, which
@@ -1470,7 +1489,7 @@ impl TexturePicker {
                     (aurora_i18n::tr!("common-default"), self.default),
                     (
                         aurora_i18n::tr!("common-blank"),
-                        Some(if self.materials { BLANK_MATERIAL } else { BLANK_TEXTURE }),
+                        Some(if self.materials { BLANK_MATERIAL } else { self.blank }),
                     ),
                     (
                         aurora_i18n::tr!("common-transparent"),
@@ -2170,6 +2189,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn blank_is_the_flat_map_for_a_normal_map_only() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut ui = PickerUi::new();
+        let mut picker = TexturePicker::default();
+        // the picker is one for every slot: the next one opened is white again
+        for (normal, blank) in [(false, BLANK_TEXTURE), (true, BLANK_NORMAL), (false, BLANK_TEXTURE)] {
+            picker.open_with_defaults("Texture", Uuid::from_u128(77), None, true);
+            if normal {
+                picker.blank_is_flat_normal();
+            }
+            ui.settle(|ctx, p| {
+                picker.show_live(ctx, p, &mut world, &HashMap::new());
+            });
+            ui.click(aurora_i18n::tr!("common-blank"), |ctx, p| {
+                picker.show_live(ctx, p, &mut world, &HashMap::new());
+            });
+            ui.settle(|ctx, p| {
+                picker.show_live(ctx, p, &mut world, &HashMap::new());
+            });
+            assert_eq!(picker.selected, Some(blank), "normal map: {normal}");
+            assert_eq!(picker.uuid_text, blank.to_string(), "a built-in id is shown");
+        }
+    }
+
+    #[test]
     fn direct_thumbnail_drops_apply_the_same_asset_to_each_slot_without_opening_a_picker() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let item = Uuid::from_u128(0xd001);
@@ -2612,6 +2656,9 @@ pub(crate) mod tests {
         ctx: egui::Context,
         time: f64,
         labels: HashMap<String, egui::Pos2>,
+        /// The first text of each name: a tab before the folder it shows,
+        /// which has the same name in Russian.
+        firsts: HashMap<String, egui::Pos2>,
         copied: Vec<String>,
     }
 
@@ -2623,6 +2670,7 @@ pub(crate) mod tests {
                 ctx,
                 time: 0.0,
                 labels: HashMap::new(),
+                firsts: HashMap::new(),
                 copied: Vec::new(),
             }
         }
@@ -2645,12 +2693,14 @@ pub(crate) mod tests {
             }
             output.textures_delta.clear();
             self.labels.clear();
+            self.firsts.clear();
             let mut nested = Vec::new();
             for shape in output.shapes {
                 match shape.shape {
                     egui::Shape::Text(text) => {
-                        self.labels
-                            .insert(text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5);
+                        let (name, at) = (text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5);
+                        self.firsts.entry(name.clone()).or_insert(at);
+                        self.labels.insert(name, at);
                     }
                     egui::Shape::Vec(shapes) => nested.extend(shapes),
                     _ => {}
@@ -2727,6 +2777,11 @@ pub(crate) mod tests {
                 .get(label)
                 .unwrap_or_else(|| panic!("missing picker label {label:?}: {:?}", self.labels.keys()));
             self.click_at(pos, draw);
+        }
+
+        /// Clicks the tab `label`.
+        pub(crate) fn click_tab(&mut self, label: &str, draw: impl FnMut(&egui::Context, &Palette)) {
+            self.click_at(self.firsts[label], draw);
         }
 
         pub(crate) fn click_at(&mut self, pos: egui::Pos2, mut draw: impl FnMut(&egui::Context, &Palette)) {
@@ -2964,6 +3019,21 @@ pub(crate) mod tests {
         time: f64,
         events: Vec<egui::Event>,
     ) -> HashMap<String, egui::Pos2> {
+        let mut labels = HashMap::new();
+        for (text, pos) in texts(ctx, picker, world, time, events) {
+            labels.entry(text).or_insert(pos);
+        }
+        labels
+    }
+
+    /// A frame's texts and their centres, in the order they are painted.
+    fn texts(
+        ctx: &egui::Context,
+        picker: &mut TexturePicker,
+        world: &mut World,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0))),
@@ -2976,15 +3046,14 @@ pub(crate) mod tests {
             },
         );
         output.textures_delta.clear();
-        let mut labels = HashMap::new();
-        for shape in output.shapes {
-            if let egui::Shape::Text(text) = shape.shape {
-                labels
-                    .entry(text.galley.text().to_owned())
-                    .or_insert(text.pos + text.galley.size() * 0.5);
-            }
-        }
-        labels
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn click(ctx: &egui::Context, picker: &mut TexturePicker, world: &mut World, time: f64, pos: egui::Pos2) {
@@ -3200,7 +3269,14 @@ pub(crate) mod tests {
             for n in 0..5 {
                 labels = frame(&ctx, &mut picker, &mut world, n as f64 / 60.0, vec![]);
             }
-            assert!(labels[folder].y < labels[first].y);
+            // the lower one: the tab has the folder's name in some languages
+            let folder_at = texts(&ctx, &mut picker, &mut world, 0.5, vec![])
+                .into_iter()
+                .filter(|(text, _)| text == folder)
+                .map(|(_, pos)| pos)
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .expect("the folder's row");
+            assert!(folder_at.y < labels[first].y);
             assert!(labels[first].y < labels[second].y);
             assert!(!labels.contains_key(inventory));
             assert!(!labels.contains_key(excluded));
@@ -3209,7 +3285,7 @@ pub(crate) mod tests {
             assert_eq!(picker.selected_item, None);
             assert_eq!(picker.take_preview(), Some(Uuid::from_u128(asset)));
             assert!(picker.open);
-            click(&ctx, &mut picker, &mut world, 2.0, labels[folder]);
+            click(&ctx, &mut picker, &mut world, 2.0, folder_at);
             labels = frame(&ctx, &mut picker, &mut world, 2.1, vec![]);
             assert!(!labels.contains_key(second));
             assert!(!labels.contains_key(inventory));
@@ -3224,8 +3300,12 @@ pub(crate) mod tests {
             labels = frame(&ctx, &mut picker, &mut world, 5.0, vec![]);
             assert!(!labels.contains_key(inventory));
             picker.allow_local = false;
-            labels = frame(&ctx, &mut picker, &mut world, 6.0, vec![]);
-            assert!(!labels.contains_key(folder));
+            // only the tab may still say the folder's name
+            let left = texts(&ctx, &mut picker, &mut world, 6.0, vec![]);
+            assert_eq!(
+                left.iter().filter(|(text, _)| text == folder).count(),
+                usize::from(folder == aurora_i18n::tr!("picker-local-tab"))
+            );
         }
     }
 

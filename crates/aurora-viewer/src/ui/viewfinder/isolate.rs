@@ -3,7 +3,9 @@
 //! list of the chosen with a cross each, the button that chooses in the
 //! scene, and the transparent background. While choosing, the pointer over
 //! the photo's frame names what is under it, and a click adds or removes
-//! it (`app::photo_isolate`). The rule is `snapshot::isolate`.
+//! it (`app::photo_isolate`). HUDs are chosen like the rest; alone, they
+//! fill the frame unless the switch says otherwise. The rule is
+//! `snapshot::isolate`.
 
 use super::controls::segmented;
 use super::{Frame, Out, Viewfinder, dock_left, icon, keep_keys, side_panel, widgets};
@@ -24,6 +26,8 @@ pub enum Isolate {
     Transparent(bool),
     /// Hide our own avatar in `Mode::Excluded`.
     HideOwn(bool),
+    /// HUDs chosen alone fill the photo's frame, or stay in their place.
+    FillFrame(bool),
     /// A click while choosing, and the pointer over the frame (points).
     Click(Pos2),
     Hover(Pos2),
@@ -33,12 +37,31 @@ pub enum Isolate {
     ListHover(Option<uuid::Uuid>),
 }
 
+/// What a row of the list is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Avatar,
+    Object,
+    Hud,
+}
+
+impl RowKind {
+    /// Its icon, the one the rest of the interface gives it.
+    fn icon(self) -> &'static str {
+        match self {
+            RowKind::Avatar => "user",
+            RowKind::Object => "cube",
+            RowKind::Hud => "device-desktop-filled",
+        }
+    }
+}
+
 /// A row of the list: what is chosen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IsolateRow {
     pub id: uuid::Uuid,
     pub name: String,
-    pub avatar: bool,
+    pub kind: RowKind,
 }
 
 impl Viewfinder {
@@ -67,7 +90,7 @@ impl Viewfinder {
                     (
                         Mode::Chosen,
                         aurora_i18n::tr!("photo-isolate-only"),
-                        aurora_i18n::tr!("photo-isolate-only-tip"),
+                        aurora_i18n::tr!("photo-isolate-chosen-huds-tip"),
                     ),
                     (
                         Mode::Excluded,
@@ -116,6 +139,14 @@ impl Viewfinder {
                         }
                     });
                 }
+                if iso.huds_alone() {
+                    ui.add_space(8.0);
+                    let mut on = iso.fill_huds;
+                    let fill = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-fill"));
+                    if fill.on_hover_text(aurora_i18n::tr!("photo-isolate-fill-tip")).changed() {
+                        out.push(Out::Isolate(Isolate::FillFrame(on)));
+                    }
+                }
                 if iso.mode == Mode::Excluded {
                     ui.add_space(8.0);
                     let mut on = iso.hide_own;
@@ -131,7 +162,7 @@ impl Viewfinder {
                 }
                 let hint = match (iso.mode, iso.picking) {
                     (Mode::Excluded, true) => Some(aurora_i18n::tr!("photo-isolate-excluded-pick-hint")),
-                    (_, true) => Some(aurora_i18n::tr!("photo-isolate-only-pick-hint")),
+                    (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-huds-hint")),
                     (Mode::Off, _) => Some(aurora_i18n::tr!("photo-show-hide-hint")),
                     (Mode::Excluded, false) => None,
                     _ if iso.transparent => Some(aurora_i18n::tr!("photo-isolate-png-hint")),
@@ -153,7 +184,7 @@ impl Viewfinder {
             let empty = if excluded {
                 aurora_i18n::tr!("photo-isolate-excluded-none")
             } else {
-                aurora_i18n::tr!("photo-isolate-only-none")
+                aurora_i18n::tr!("photo-isolate-nothing")
             };
             ui.label(egui::RichText::new(empty).size(12.0).color(p.muted));
         } else {
@@ -170,7 +201,7 @@ impl Viewfinder {
                     for row in f.isolate_rows {
                         let row_res = ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                            icon(ui.painter(), if row.avatar { "user" } else { "cube" }, r, p.muted);
+                            icon(ui.painter(), row.kind.icon(), r, p.muted);
                             let cross = 26.0;
                             let room = ui.available_width() - cross - ui.spacing().item_spacing.x;
                             ui.allocate_ui_with_layout(Vec2::new(room, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {

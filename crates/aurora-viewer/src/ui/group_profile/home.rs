@@ -256,10 +256,14 @@ fn online(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &V
 /// One setting of "Me in this group": an icon, its name, its control.
 fn setting_row(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.set_min_height(26.0);
         ui.spacing_mut().item_spacing.x = 8.0;
+        // a long label goes on under itself, beside the switch
+        let room = ui.available_width() - 15.0 - widgets::SWITCH_SIZE.x - 2.0 * 8.0;
+        let label = egui::WidgetText::from(egui::RichText::new(label).size(12.5).color(p.ink));
+        let label = label.into_galley(ui, Some(egui::TextWrapMode::Wrap), room.max(0.0), egui::TextStyle::Body);
+        ui.set_min_height(label.size().y.max(26.0));
         widgets::glyph(ui, icon, p.muted, 15.0);
-        ui.label(egui::RichText::new(label).size(12.5).color(p.ink));
+        ui.label(label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
 }

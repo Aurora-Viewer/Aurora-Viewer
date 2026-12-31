@@ -52,6 +52,8 @@ mod contact_shadows;
 pub mod curvature;
 mod cutout;
 #[cfg(test)]
+mod shade_light_tests;
+#[cfg(test)]
 mod shadow_plane_tests;
 #[cfg(test)]
 mod softbox_shadow_tests;
@@ -142,6 +144,7 @@ pub use device_lost::{
     GPU_WORK_NONE, GPU_WORK_VERDICTS, ever_lost, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload,
     is_drop_loss_panic, is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
 };
+mod bokeh;
 mod dof;
 mod drawn_pick;
 mod equirect;
@@ -167,6 +170,7 @@ pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;
 pub mod gpu_outside;
+pub mod gpu_times;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gpu_validation;
 mod gtao;
@@ -175,8 +179,10 @@ mod histogram;
 mod host_memory;
 mod host_pool;
 pub mod hud;
+mod hud_layer;
 mod label_depth;
 mod lamp_casters;
+pub mod light_list;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
@@ -218,6 +224,7 @@ mod render_thread;
 pub use render_thread::{ON_HANDED, ON_PRESENTED};
 mod renderer;
 mod rlva;
+mod rt_aside;
 #[cfg(test)]
 mod rt_flags_tests;
 mod rt_gi_counts;
@@ -227,6 +234,7 @@ mod rt_levels;
 mod rt_light_changes;
 mod rt_lights_debug;
 mod rt_noise;
+mod rt_retirement;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
@@ -590,11 +598,13 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
     )
 }
 
-/// The common shader of the modules that compile every optional path
-/// (fog, the stochastic transparency's): without their tests, as before
-/// the paths (`ShaderPaths::apply`).
+/// The common shader of the modules that compile every optional path (fog,
+/// the debris): without their tests, as before the paths
+/// (`ShaderPaths::apply`). The long light list alone is left out: they take
+/// the lights of the frame uniform.
 pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
-    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
+    use shader_paths::ShaderPaths;
+    ShaderPaths::ALL.without(ShaderPaths::LIGHTS).apply(&common_shader_text()).into()
 }
 
 /// The line of object.wgsl that lights a legacy face with the local lights
@@ -623,6 +633,19 @@ fn two_lamp_walks(source: &str) -> String {
     source.replace(ONE_LAMP_WALK, TWO_LAMP_WALKS)
 }
 
+/// Both paths skip the blend for a rigid vertex. Metal keeps the original
+/// arithmetic for mixed weights: the sparse path differed for (0, 14, 0,
+/// 65521) / 65535. Select both poses together, including on shader reload.
+fn object_joint_products(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    if BACKENDS == wgpu::Backends::VULKAN {
+        source
+            .replace("return weighted_products(", "return weighted_products_sparse(")
+            .into()
+    } else {
+        source
+    }
+}
+
 /// object.wgsl as the device takes it: without the attributes of the early
 /// depth test (`fs_blend_once`; `fs_depth_occlusion`, which then runs for
 /// the texels the depth would have ruled out, and writes the same) where
@@ -632,7 +655,7 @@ fn two_lamp_walks(source: &str) -> String {
 /// takes it from here (#3751). With two walks of the lamps on a Mac
 /// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
-    let mut source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    let mut source = object_joint_products(water_shader_source(&["object.wgsl"], crate::object_wgsl()));
     if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
         source = two_lamp_walks(&source).into();
     }
@@ -1671,7 +1694,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             (Fragment, "fs_blend_glow"),
             (Fragment, "fs_blend_both"),
         ] {
-            let constants = [("DEPTH_FACE_CULL", 1.0), ("FOLD_AVATAR_DRY", 1.0)];
+            let constants = [
+                ("DEPTH_FACE_CULL", 1.0),
+                ("FOLD_AVATAR_NO_WATER", 1.0),
+                ("FOLD_AVATAR_NO_SNOW", 1.0),
+            ];
             crate::shader_prune::staged(&module, &info, stage, entry, &constants);
         }
     }
@@ -1907,6 +1934,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn cutout_shader_is_valid() {
         validate(include_str!("shaders/cutout.wgsl"));
+        validate(include_str!("shaders/hud_layer.wgsl"));
     }
 
     #[test]

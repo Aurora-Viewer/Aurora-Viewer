@@ -100,7 +100,7 @@ mod embedded;
 mod find;
 mod folder_colors;
 pub(crate) mod groups;
-pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame};
+pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame, inherit as folder_colors_inherit};
 mod hover;
 pub use hover::demo_events as hover_demo_events;
 mod key_order;
@@ -750,6 +750,27 @@ fn shown_folder(w: &InventoryWindow) -> Option<(bool, Uuid)> {
     }
 }
 
+/// The size of a single folder window in the Legacy style.
+const SINGLE_LEGACY: Vec2 = Vec2::new(420.0, 440.0);
+/// The size of one opened from a narrow Aurora window: as narrow as the
+/// explorer's row of buttons (531 px) lets it, or it would jump wider on
+/// its second frame.
+const SINGLE_NARROW: Vec2 = Vec2::new(540.0, 440.0);
+
+/// The size a single folder window opens at ("Open in a new window"): the
+/// Aurora style's is as wide as the window it came from (`compact`: narrow),
+/// the explorer's width otherwise (#6210).
+fn single_window_size(classic: bool, compact: bool) -> Vec2 {
+    if classic {
+        return SINGLE_LEGACY;
+    }
+    if compact {
+        return SINGLE_NARROW;
+    }
+
+    Vec2::new(aurora::Layout::MEDIUM + 60.0, 480.0)
+}
+
 /// A window just opened on a folder that another window of the same kind
 /// already shows is dropped, and that one comes forward (expanded, on top):
 /// LLFloaterReg::showInstance for fs_partial_inventory, and the `setFocus`
@@ -982,7 +1003,7 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
 /// Finder state follows the selected panel, including the temporary filters
 /// restored by Find links / Find similar (LLPanelMainInventory::onFilterSelected,
 /// indra/newview/llpanelmaininventory.cpp).
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct TabFilters {
     filters_initialized: bool,
     filters: view::Filters,
@@ -1048,6 +1069,8 @@ pub struct InventoryUi {
     pub active_smart: Option<u64>,
     /// Find similar: the chip that undoes it restores `saved_filters`.
     similar: bool,
+    /// The advanced search bar's rule being typed, or name being given.
+    smart_draft: aurora::SmartDraft,
     /// The Recent tab's filters last written to the preferences
     /// (`remember_recent_filters`): only this window's own edits write.
     recent_remembered: Option<view::Filters>,
@@ -1130,6 +1153,9 @@ pub struct InventoryUi {
     list_inner: Option<(ListKey, f32)>,
     /// Where each tab's list was left, for its return.
     tab_scroll: [f32; 5],
+    /// The explorer's tab just shown (`aurora::tabs`) gives the first list
+    /// it draws the place it was left at.
+    tab_place: Option<f32>,
     roots_seen: HashSet<Uuid>,
     /// Received Items folders already shown once (closed on their arrival).
     received_shown: HashSet<Uuid>,
@@ -1211,6 +1237,8 @@ pub struct InventoryUi {
     pub message: String,
     pub dialog: Option<EditDialog>,
     folder_color: Option<folder_colors::Picker>,
+    /// The folder color sub-menu of the right-click menu.
+    folder_color_menu: folder_colors::Submenu,
     move_to: Option<move_to::MoveTo>,
     pub links_filter: Option<Uuid>,
     pub windows: Vec<InventoryWindow>,
@@ -1280,6 +1308,12 @@ pub struct InventoryUi {
     torn_off: bool,
     /// Where such a window opens: where its tab was dropped.
     spawn_at: Option<egui::Pos2>,
+    /// A single folder window opened from a narrow Aurora window: it opens
+    /// narrow too (`single_window_size`).
+    spawn_compact: bool,
+    /// The Aurora window was narrower than its explorer's width when last
+    /// drawn, whatever it drew there (`aurora::contents`).
+    narrow_width: bool,
     /// Its last tab went to another window: the window closes.
     tabs_emptied: bool,
     /// In the split view (the dual-panel layout), the folder the other
@@ -1405,6 +1439,7 @@ impl InventoryUi {
                 browse: folder,
                 single_folder: Some(single_folder::Nav::at(folder)),
                 fresh: true,
+                spawn_compact: self.aurora.is_some() && self.narrow_width,
                 ..InventoryUi::default()
             }),
             open: true,
@@ -2335,16 +2370,26 @@ impl InventoryUi {
             return;
         }
         let mut next = std::mem::take(&mut self.tab_filters[tab.min(4)]);
-        std::mem::swap(&mut self.filters_initialized, &mut next.filters_initialized);
-        std::mem::swap(&mut self.filters, &mut next.filters);
-        std::mem::swap(&mut self.saved_filters, &mut next.saved_filters);
-        std::mem::swap(&mut self.advanced, &mut next.advanced);
-        std::mem::swap(&mut self.quick_text, &mut next.quick_text);
-        std::mem::swap(&mut self.active_smart, &mut next.active_smart);
-        std::mem::swap(&mut self.similar, &mut next.similar);
-        std::mem::swap(&mut self.links_filter, &mut next.links_filter);
+        self.swap_filters(&mut next);
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
+        self.forget_fetch_walks();
+    }
+
+    /// The finder in use changes places with `other`.
+    fn swap_filters(&mut self, other: &mut TabFilters) {
+        std::mem::swap(&mut self.filters_initialized, &mut other.filters_initialized);
+        std::mem::swap(&mut self.filters, &mut other.filters);
+        std::mem::swap(&mut self.saved_filters, &mut other.saved_filters);
+        std::mem::swap(&mut self.advanced, &mut other.advanced);
+        std::mem::swap(&mut self.quick_text, &mut other.quick_text);
+        std::mem::swap(&mut self.active_smart, &mut other.active_smart);
+        std::mem::swap(&mut self.similar, &mut other.similar);
+        std::mem::swap(&mut self.links_filter, &mut other.links_filter);
+    }
+
+    /// Another list is about to show: what it needs is asked for again.
+    fn forget_fetch_walks(&mut self) {
         self.fetch_generation = None;
         self.fetch_walked = None;
         self.tree_walked = None;
@@ -4033,6 +4078,12 @@ fn user_on_list(ui: &egui::Ui, rect: egui::Rect) -> bool {
 fn hold_list_scroll(st: &mut InventoryUi, generation: u64, key: ListKey, user: bool, now: f64) {
     st.scroll_restore = None;
     let last = st.last_list.replace((generation, key));
+    // another of the explorer's tabs: the list last drawn was not its own
+    if let Some(place) = st.tab_place.take() {
+        st.scroll_restore = Some(place);
+        st.scroll_hold = None;
+        return;
+    }
     let shown = st.list_shown;
     if let Some((_, old)) = last
         && old.tab != key.tab
@@ -4779,11 +4830,7 @@ pub fn show(
         } else if w.state.single_folder.is_some() {
             // updateTitle: a single folder window is named after its folder.
             // The Aurora style opens on its explorer, the single folder mode.
-            let size = if classic {
-                Vec2::new(420.0, 440.0)
-            } else {
-                Vec2::new(aurora::Layout::MEDIUM + 60.0, 480.0)
-            };
+            let size = single_window_size(classic, w.state.spawn_compact);
             super::widgets::Floater::new(
                 &window_id,
                 folder_name(&world.inventory, w.state.browse),
@@ -6065,7 +6112,8 @@ mod tests {
         inv.created_folders(vec![InvFolder {
             id: folder,
             parent: root,
-            name: format!("ZZ Copied object {}", "W".repeat(100)),
+            // a full-width Z comes after the names of every script
+            name: format!("Ｚ Copied object {}", "W".repeat(100)),
             type_default: -1,
             ..Default::default()
         }]);
@@ -8246,6 +8294,30 @@ mod tests {
         // "Open in a new window" (#4748): a single folder, root nil
         st.open_single_folder_window(Uuid::from_u128(20));
         let single = st.windows.pop().expect("the single folder window");
+        // it opens as wide as the window it came from (#6210)
+        assert!(!single.state.spawn_compact, "no narrow Aurora window asked");
+        assert!(single_window_size(false, false).x >= aurora::Layout::MEDIUM + 20.0);
+        assert!(single_window_size(false, true).x < aurora::Layout::MEDIUM + 20.0);
+        assert_eq!(
+            single_window_size(true, false),
+            single_window_size(true, true),
+            "the Legacy style has one width"
+        );
+        // a narrow single folder window or split pane draws the explorer
+        // (`Layout::Medium`): its width counts, not what it draws
+        st.aurora = Some(aurora::Frame {
+            layout: aurora::Layout::Medium,
+            rights: Default::default(),
+            columns: Default::default(),
+            explorer: false,
+        });
+        st.narrow_width = true;
+        st.open_single_folder_window(Uuid::from_u128(20));
+        assert!(st.windows.pop().expect("the second").state.spawn_compact, "from the narrow window");
+        st.narrow_width = false;
+        st.open_single_folder_window(Uuid::from_u128(20));
+        assert!(!st.windows.pop().expect("the third").state.spawn_compact, "from the wide window");
+        st.aurora = None;
         assert!(single.root.is_nil() && !single.additional);
         assert!(single.lists_inventory(), "a single folder");
         let mut actions = vec![edit()];
@@ -8779,6 +8851,61 @@ mod tests {
             let kinds: Vec<_> = st.windows.iter().map(shown_folder).collect();
             assert_eq!(kinds, [Some((false, outfits))], "classic={classic}: @showinv");
         }
+    }
+
+    /// A single folder window opened from a narrow window keeps the width it
+    /// opens at: narrower than its row of buttons, it would jump wider on the
+    /// next frame (#6210).
+    #[test]
+    fn a_narrow_single_folder_window_keeps_its_width() {
+        use crate::ui::widgets::elide_tests::Frames;
+
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        crate::world::inventory::demo::seed(&mut world.inventory, crate::demo::DEMO_AGENT);
+        let mut st = InventoryUi::default();
+        let mut prefs = InventoryPreferences::default();
+        let images = Default::default();
+        let scripts = Default::default();
+        let mut frame = |st: &mut InventoryUi| {
+            frames.run(Vec::new(), |ui| {
+                show(
+                    ui.ctx(),
+                    &p,
+                    &icons,
+                    &mut world,
+                    st,
+                    None,
+                    &mut prefs,
+                    &mut true,
+                    false,
+                    &images,
+                    &Default::default(),
+                    &Default::default(),
+                    &scripts,
+                    false,
+                );
+            });
+        };
+        for _ in 0..3 {
+            frame(&mut st);
+        }
+
+        st.open_single_folder_window(Uuid::from_u128(8000));
+        let window = st.windows.last().expect("the single folder window");
+        assert!(window.state.spawn_compact, "opened from the narrow window");
+        let id = egui::Id::unique(floater_id(window.id).as_str());
+        for _ in 0..3 {
+            frame(&mut st);
+        }
+        let asked = single_window_size(false, true).x;
+        let drawn = ctx.memory(|memory| memory.area_rect(id)).expect("the window is drawn").width();
+        assert!((drawn - asked).abs() < 1.0, "it opens at {asked} and grows to {drawn}");
     }
 
     /// #1090: the main window's button opens the additional window on the
@@ -10476,7 +10603,14 @@ mod tests {
         };
         st.view
             .search(&inv, inv.root, &st.search, &prefs, &st.filters, 0, None, &facts, agent, view::now());
-        assert_eq!(st.view.results.len(), 1500);
+        // and the other demo names that hold the word, in some languages
+        let word = st.search.to_lowercase();
+        let others = inv
+            .items
+            .values()
+            .filter(|it| !(10_000..11_500).contains(&it.id.as_u128()) && it.name.to_lowercase().contains(&word))
+            .count();
+        assert_eq!(st.view.results.len(), 1500 + others);
         prepare_result_tree(&mut st, &inv, inv.root);
         let last = *st.view.results.last().expect("last result");
         for offset in [0.0, 100_000.0, 100_000.0] {

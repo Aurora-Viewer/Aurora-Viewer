@@ -79,7 +79,9 @@ enum Stage {
         started: Instant,
     },
     /// The six faces sent; the cube projected and read back by the renderer.
-    Projecting { started: Instant, faces_ms: u128 },
+    /// `untraced`: they were drawn without ray tracing, which is said with
+    /// the panorama.
+    Projecting { started: Instant, faces_ms: u128, untraced: bool },
 }
 
 /// What a capture was started with: the settings and the camera of that
@@ -536,13 +538,19 @@ impl App {
         self.capture_360.stage = Some(Stage::Projecting {
             started: Instant::now(),
             faces_ms,
+            // (now, as the faces were drawn: the panorama comes back frames later)
+            untraced: self.ray_tracing_aside.picture(false),
         });
     }
 
     /// The panorama the renderer made, if it came back.
     fn capture_360_take_answers(&mut self, renderer: &mut Renderer) {
-        let (started, faces_ms) = match &self.capture_360.stage {
-            Some(Stage::Projecting { started, faces_ms }) => (*started, *faces_ms),
+        let (started, faces_ms, untraced) = match &self.capture_360.stage {
+            Some(Stage::Projecting {
+                started,
+                faces_ms,
+                untraced,
+            }) => (*started, *faces_ms, *untraced),
             _ => {
                 // no capture awaits a panorama: one that comes is a capture
                 // given up's, and goes nowhere
@@ -575,7 +583,7 @@ impl App {
         crash_photo::ended(false, crash_photo::End::Drawn);
         self.capture_360.look = None;
         // (not once its faces are drawn: the panorama can still be refused)
-        self.picture_order_drawn(false, false);
+        self.picture_drawn(false, false, untraced);
         self.capture_360_arrived(width, height, rgba);
     }
 
@@ -1027,6 +1035,7 @@ mod tests {
             stage: Some(Stage::Projecting {
                 started: Instant::now(),
                 faces_ms: 0,
+                untraced: false,
             }),
             ..Default::default()
         }

@@ -65,7 +65,7 @@ impl ChoiceList for egui::ComboBox<'_> {
         } else {
             PopupCloseBehavior::CloseOnClick
         };
-        self.height(f32::INFINITY).close_behavior(close).show_ui(ui, |ui| {
+        let list = self.height(f32::INFINITY).close_behavior(close).show_ui(ui, |ui| {
             let last = last.filter(|o| o.list == ui.layer_id() && !ui.is_sizing_pass());
             let due = ui.is_sizing_pass() || (last.is_some_and(|o| o.due) && no_entry_has_keyboard(ui, ui.layer_id()));
             let mut open = Open {
@@ -106,7 +106,9 @@ impl ChoiceList for egui::ComboBox<'_> {
             };
             ui.data_mut(|d| d.insert_temp(open_list(), open));
             inner
-        })
+        });
+        super::drawn::note_opener(ui.ctx(), list.response.id);
+        list
     }
 }
 
