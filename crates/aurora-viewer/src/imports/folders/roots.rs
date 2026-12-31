@@ -43,7 +43,7 @@ impl SourceRoots {
         self.names.get(source).cloned().unwrap_or_else(|| folder_name(source))
     }
 
-    pub(super) fn layout_path(&self, entry: &Entry, layout: Layout) -> Vec<String> {
+    pub(in crate::imports) fn layout_path(&self, entry: &Entry, layout: Layout) -> Vec<String> {
         let mut path: Vec<_> = self.wrapper(entry).into_iter().collect();
         match layout {
             Layout::Mirror => path.extend(entry.source_folders.iter().skip(1).map(|part| folder_name(part))),
