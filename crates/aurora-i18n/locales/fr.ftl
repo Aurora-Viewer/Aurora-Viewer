@@ -18951,6 +18951,7 @@ command-search-asks-title-buttons = Appuyez de nouveau sur Entrée pour réaffic
 command-search-asks-github = Appuyez de nouveau sur Entrée pour oublier la connexion GitHub
 command-search-asks-cache = Appuyez de nouveau sur Entrée pour vider le cache
 command-search-asks-forget = Appuyez de nouveau sur Entrée pour oublier ce que vous utilisez souvent
+command-search-asks-home = Appuyez de nouveau sur Entrée pour définir votre domicile ici
 ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche éclair
 ui-options-opacity-command-search-override-hint = Désactivé, la recherche éclair suit le curseur Menus. Activé, le curseur ci-dessous règle son opacité à part.
 

@@ -2925,7 +2925,8 @@ asks in the row first otherwise (`asks`), also when nothing is said of it. What
 edits no saved setting and is not marked at all leads to its page.
 Log Out comes after everything else until its whole name is typed (`entries.rs`,
 `leaves`); it and Teleport home ask first when chosen there
-(`ui/command_search.rs`, `asks_first`), not in the wolf menu.
+(`ui/command_search.rs`, `ask_first`), not in the wolf menu. Set home to here,
+which has no window of its own to ask in, asks in its row there (`Entry::asks`).
 `ui/command_search/calc.rs` answers what reads as math with its result, a row
 in front of the ranked ones (`List::answers`) that is never counted as used:
 the grammar is the chat command's (`cmdline/calc.rs`), which computes in `f32`

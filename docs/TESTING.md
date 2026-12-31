@@ -2688,7 +2688,11 @@ when unfocused") is ignored during a screenshot.
   Check also: `avatars` then Enter opens Preferences, Avatars and `appearance`
   the Appearance window (no switch of Rendering types is run by its name);
   `log` then Enter opens the exit dialog and `teleport home` then Enter asks
-  under "Ask before teleporting"; with many landmarks or presets their
+  under "Ask before teleporting"; `set home` with
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=enter` shows "Press Enter again to set
+  your home here" in its row, and `enter,left,enter` sets it (at
+  `AURORA_FPS_LIMIT=60`: an answer counts half a second after the question);
+  with many landmarks or presets their
   sub-menus scroll and "Show on map" stays reachable.
   The calculator: `AURORA_DEMO_COMMAND_SEARCH=1+1` lists "= 2" first, lit, and
   `1234567*2` lists "= 2,469,134" (`2 469 134` with `--language fr`, where
