@@ -5361,7 +5361,10 @@ mod tests {
                 let range = egui::text_edit::TextEditState::load(&ctx, id)
                     .and_then(|state| state.cursor.char_range())
                     .expect("resumed selection");
-                assert_eq!((range.primary.index, range.secondary.index), (primary, secondary));
+                assert_eq!(
+                    (range.primary.index, range.secondary.index),
+                    (original.primary.index, original.secondary.index)
+                );
                 assert_eq!(panels.nav_edit.as_deref(), Some("Example"));
                 assert!(ctx.memory(|m| m.has_focus(id)));
             }
