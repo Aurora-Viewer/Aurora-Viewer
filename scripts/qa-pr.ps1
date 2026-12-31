@@ -361,7 +361,7 @@ function Invoke-Clean {
         [void](Edit-Session $one { param($s) $s.exe = $null; $s.hash = $null })
         Write-Say "Cleaned: $one (its report stays)"
     }
-    if ($left.Count) { throw "Something in these folders is still open, so not all of it was deleted. Close the viewer and try again: $($left -join ', ')" }
+    if ($left.Count) { throw "Something in these folders is still open, so not all of it was deleted. Close the viewer, or the window it shows after a crash, and try again: $($left -join ', ')" }
 }
 
 $saved = @{}

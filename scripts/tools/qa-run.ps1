@@ -36,8 +36,9 @@ function Clear-Variables([hashtable]$Saved) {
 function Hide-Mine([string]$Text) { Hide-QaPersonal $Text $homeFolder $user }
 
 # Opens a file that nobody else can open until this process closes it, which
-# deletes it, or has ended.
-function Open-Alone([string]$Path) { New-Object IO.FileStream $Path, 'OpenOrCreate', 'ReadWrite', 'None', 1, ([IO.FileOptions]::DeleteOnClose) }
+# deletes it, or has ended. (Named types: Windows PowerShell 5.1 knows two ways
+# to open a file that plain words would fit.)
+function Open-Alone([string]$Path) { New-Object IO.FileStream $Path, ([IO.FileMode]::OpenOrCreate), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::None), 1, ([IO.FileOptions]::DeleteOnClose) }
 
 # The viewer inside an unpacked version. On a Mac it stays in its app.
 function Find-Viewer([string]$Dir) {

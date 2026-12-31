@@ -146,7 +146,8 @@ function New-Viewer {
         $source = 'using System.Diagnostics; using System; class P { static int Main(string[] a) { string r = ""; foreach (string x in a) r += " \"" + x + "\""; var i = new ProcessStartInfo(@"' + $shell + '", @"-NoProfile -ExecutionPolicy Bypass -File ""' + $root + '\stand-in.ps1""" + r); i.UseShellExecute = false; var p = Process.Start(i); p.WaitForExit(); return p.ExitCode; } }'
         [IO.File]::WriteAllText("$root/viewer.cs", $source)
         $csc = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-        $said = & $csc /nologo "/out:$root/viewer/aurora-viewer.exe" "$root/viewer.cs" 2>&1 | Out-String
+        # (it looks for a file with a slash in its path in the wrong folder)
+        $said = & $csc /nologo "/out:$root\viewer\aurora-viewer.exe" "$root\viewer.cs" 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) { throw "The stand-in for the viewer could not be made: $said" }
         [IO.File]::AppendAllText("$root/viewer/aurora-viewer.exe", "`n$names")
     } else {
