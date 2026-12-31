@@ -49,6 +49,11 @@ const CARDS: [f32; 3] = [4.0, 2.0, 0.25];
 const FOUNTAIN_TEXTURES: usize = 8;
 /// The boards arrive once the loading screen is gone.
 const ARRIVE_FRAME: u64 = 300;
+/// The emitters of `particles` come this many frames after their textures.
+/// The streamer takes a texture of unknown size for one of 512 pixels: noted
+/// before its first level, a particle's 128 pixels loaded two levels too
+/// fine, which the header of a real file never lets happen.
+const EMITTERS_AFTER: u64 = 30;
 /// The level the scenario shows first, as a texture's first bytes (64 px).
 const FIRST_LEVEL: u8 = 5;
 
@@ -163,6 +168,7 @@ fn emitters(fountains: u32) -> Vec<aurora_net::objects::ObjectUpdate> {
 
 pub struct TextureResDemo {
     sent: bool,
+    emitted: bool,
     /// `particles`: cards instead of boards, and this many fountains.
     particles: Option<u32>,
 }
@@ -180,7 +186,11 @@ fn parse(value: &str) -> Option<Option<u32>> {
 impl TextureResDemo {
     pub fn from_env() -> Option<Self> {
         let particles = parse(&std::env::var("AURORA_DEMO_TEXTURE_RES").ok()?)?;
-        Some(TextureResDemo { sent: false, particles })
+        Some(TextureResDemo {
+            sent: false,
+            emitted: false,
+            particles,
+        })
     }
 
     pub fn tick(
@@ -191,6 +201,20 @@ impl TextureResDemo {
         renderer: &mut Renderer,
         jobs: &Jobs,
     ) {
+        if let Some(fountains) = self.particles
+            && !self.emitted
+            && frame >= ARRIVE_FRAME + EMITTERS_AFTER
+        {
+            self.emitted = true;
+            world.apply(NetEvent::ObjectUpdates {
+                handle: HANDLE,
+                objects: emitters(fountains),
+            });
+            log::info!(
+                "demo texture resolution: three particle cards and {fountains} fountains with 2048 px textures, maximum resolution {} px",
+                textures.max_resolution()
+            );
+        }
         if self.sent || frame < ARRIVE_FRAME {
             return;
         }
@@ -215,15 +239,7 @@ impl TextureResDemo {
                 pool.as_deref(),
             )
         });
-        if let Some(fountains) = self.particles {
-            world.apply(NetEvent::ObjectUpdates {
-                handle: HANDLE,
-                objects: emitters(fountains),
-            });
-            log::info!(
-                "demo texture resolution: three particle cards and {fountains} fountains with 2048 px textures, maximum resolution {} px",
-                textures.max_resolution()
-            );
+        if self.particles.is_some() {
             return;
         }
         let objects = BOARDS

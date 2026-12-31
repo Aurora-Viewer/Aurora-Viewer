@@ -531,9 +531,10 @@ second of choosing 1024, red under 512, and green again when 2048 comes
 back. The smaller boards, further away on screen, stay amber or red
 whatever the setting. `AURORA_DEMO_TEXTURE_RES=particles` shows the same
 pictures on three still particles (4, 2 and 0.25 m wide) instead: from
-`AURORA_DEMO_POS="146,138"` the large one is green or amber like a board of
-its size; blue-grey is a particle's texture loaded for 128 pixels whatever
-its size on screen. `particles,<n>` adds n fountains (about 125 particles
+`AURORA_DEMO_POS="151,138"` the large one fills a 1600x900 window in amber
+(red from `146,138`, where it covers about 500 pixels); blue-grey is a
+particle's texture loaded for 128 pixels whatever its size on screen.
+`particles,<n>` adds n fountains (about 125 particles
 each) sharing eight more textures: with `AURORA_PROFILE=1`, `p_part_list` is
 the time spent on the particles' list and `texture_mb` what their textures
 take. With the textures of a cache instead,
