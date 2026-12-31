@@ -357,6 +357,17 @@ mod tests {
         water.tex_id = aurora_prim::te::WATER_EXCLUSION_TEXTURE;
         assert!(nothing(vec![water]), "it cuts the water out and shows nothing itself");
         assert!(scene.draws_nothing(usize::MAX), "not in the scene yet");
+        // its invisible new level is in, the old one still fades out
+        scene.gpu[idx].faces = vec![test_face(Pass::Hidden, false)];
+        let fade = super::super::lod_fade::Fade {
+            old_geom: super::super::GeomKey::Prim { hash: 0, lod: 0 },
+            old_faces: vec![test_face(Pass::Opaque, false)],
+            old_tex: Vec::new(),
+            start_ms: 0,
+            end: std::time::Instant::now(),
+        };
+        assert!(scene.lod_fade.start(idx, fade).is_none());
+        assert!(!scene.draws_nothing(idx), "the level that goes is still seen");
     }
 
     #[test]

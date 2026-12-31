@@ -189,8 +189,8 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
     assert!(tool.prepare_highlights(&world, &settings, false).wire.is_empty());
 }
 
-/// Firestorm's three manipulators hide the silhouettes from the press on a
-/// handle to its release.
+/// The reference viewers' three manipulators hide the silhouettes from the
+/// press on a handle to its release.
 #[test]
 fn a_held_handle_puts_the_highlight_of_the_prims_that_show_away() {
     for mode in [EditMode::Move, EditMode::Rotate, EditMode::Stretch] {

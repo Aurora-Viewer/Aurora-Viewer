@@ -4196,11 +4196,15 @@ impl BuildTool {
 
     /// The selected prims whose highlight is put away while a move, rotate
     /// or scale handle is held, from the press to the release, so that they
-    /// can be seen as they are placed (handleMouseDownOnPart and
-    /// handleMouseUp of LLManipTranslate, LLManipRotate and LLManipScale,
-    /// indra/newview: LLSelectMgr::enableSilhouette).
+    /// can be seen as they are placed (Second Life viewer, Firestorm and
+    /// Alchemy, indra/newview/llmaniptranslate.cpp, llmaniprotate.cpp and
+    /// llmanipscale.cpp: handleMouseDownOnPart and handleMouseUp call
+    /// LLSelectMgr::enableSilhouette, llselectmgr.h).
     /// Deliberate difference: a prim that shows nothing (`unseen`) keeps its
     /// highlight, or it could not be seen while it is moved (#854).
+    /// Firestorm also keeps every highlight once "Show Highlight" was ticked
+    /// by hand, until its tools close (LLSelectMgr::renderSilhouettes,
+    /// llselectmgr.cpp); its default, and the two others, do as here.
     pub fn highlight_put_away(&self, world: &World, unseen: impl Fn(usize) -> bool) -> Vec<usize> {
         if self.manip.drag.is_none() {
             return Vec::new();

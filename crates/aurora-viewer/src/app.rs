@@ -14757,7 +14757,7 @@ impl App {
                 self.build.add_outlines(&mut highlights, &self.settings.build, marked, window);
             }
             // a held handle puts the selection's highlight away, the picked
-            // faces' (below) with it
+            // faces' (below) with it, and any other mark on those prims
             let put_away = self.build.highlight_put_away(&self.world, |idx| self.scene.draws_nothing(idx));
             for idx in &put_away {
                 highlights.wire.remove(idx);
@@ -14779,9 +14779,8 @@ impl App {
             } else {
                 self.build.face_picks(&self.world)
             };
-            for idx in &put_away {
-                pattern.remove(idx);
-            }
+            let away = put_away.iter().filter_map(|&idx| Some((idx, pattern.remove(&idx)?))).collect();
+            self.scene.faces_put_away = crate::build::BuildTool::halo_faces(|| away, &self.settings.build);
             let build_faces = if revealing {
                 Default::default()
             } else {

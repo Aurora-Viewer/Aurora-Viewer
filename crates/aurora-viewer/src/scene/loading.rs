@@ -258,7 +258,7 @@ fn geom_wait(pending: bool, unavailable: bool, build_failed: bool) -> GeomWait {
 
 /// Follow the draw records, including the material's alpha mode. In
 /// particular a zero-alpha opaque glTF face can still be visible.
-fn drawn_face(f: &super::FaceDraw) -> bool {
+pub(super) fn drawn_face(f: &super::FaceDraw) -> bool {
     f.pass != super::Pass::Hidden && f.cmd.index_count >= 3 && !f.water_exclusion()
 }
 
