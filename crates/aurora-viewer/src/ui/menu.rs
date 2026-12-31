@@ -271,7 +271,7 @@ fn menu_side(ui: &Ui) -> Option<Side> {
 /// the screen) has the room under that top: as tall as the screen, its list
 /// would push it up to the top for a broad query and back down for a narrow
 /// one.
-fn list_room(ui: &Ui) -> f32 {
+pub(super) fn list_room(ui: &Ui) -> f32 {
     let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().bottom() - ui.max_rect().top(), |side| side.room);
     // (what stands above the list in the menu, wherever the menu is)
     let above = ui.cursor().top() - ui.max_rect().top();

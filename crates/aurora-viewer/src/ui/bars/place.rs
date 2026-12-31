@@ -451,9 +451,15 @@ fn place(
     // from the left: the badge, the parcel, the region
     let mut x = rect.left() + LOC_LEFT;
     let badge = Rect::from_center_size(Pos2::new(x + BADGE / 2.0, cy), Vec2::splat(BADGE));
-    crate::ui::widgets::paint_maturity_badge(&painter, p, st.maturity, badge, crate::ui::widgets::inner_radius(ui.visuals()));
+    let has_badge =
+        crate::ui::widgets::paint_maturity_badge(&painter, p, st.maturity, badge, crate::ui::widgets::inner_radius(ui.visuals()));
     x += BADGE + LOC_GAP;
     let (parcel, region, position) = texts(st);
+    let full_location = [parcel.as_str(), region.as_str(), position.as_str()]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let region = match (detail, region.is_empty()) {
         (Detail::Bare, _) => region,
         (_, true) => position,
@@ -590,112 +596,161 @@ fn place(
             }
         },
     );
-    let resp = resp.on_hover_text(aurora_i18n::tr!("ui-bars-place-information-edit-tip"));
+    let badge_hovered = has_badge && resp.hovered() && resp.hover_pos().is_some_and(|pos| badge.contains(pos));
+    if badge_hovered {
+        // StatusInfo::maturity already comes from bars::maturity_name, which
+        // selects the existing localized General, Moderate or Adult string.
+        // Anchor to the badge without introducing a competing click target.
+        let mut badge_response = resp.clone();
+        badge_response.rect = badge;
+        badge_response.interact_rect = badge.intersect(resp.interact_rect);
+        let mut tooltip = egui::Tooltip::for_enabled(&badge_response);
+        tooltip.popup = tooltip.popup.align(egui::RectAlign::BOTTOM);
+        let width = ui
+            .painter()
+            .layout_no_wrap(st.maturity.to_owned(), egui::TextStyle::Body.resolve(ui.style()), p.ink)
+            .size()
+            .x
+            .ceil();
+        // The popup width includes its frame; reserve that margin as well as the label.
+        let width = width + egui::Frame::popup(ui.style()).total_margin().sum().x;
+        let _ = tooltip.width(width).show(|ui| {
+            ui.add(egui::Label::new(st.maturity).extend().halign(egui::Align::Center));
+        });
+    } else {
+        // The title is no longer duplicated in the popup; preserve access to
+        // the complete, privacy-filtered location on hover.
+        resp.clone().on_hover_text(format!(
+            "{}\n{}",
+            full_location,
+            aurora_i18n::tr!("ui-bars-place-information-edit-tip")
+        ));
+    }
     place_options(&resp, p, st, &mut action);
     action
 }
 
-/// The place's menu: its head (rating, parcel, region, position and
-/// rating's name), About Land, the SLURL to copy, then teleport history,
-/// home, Places and the places seen last.
-fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
-    let p = &p.window();
-    // the menu keeps the width of its cards: a recent place's or a
-    // landmark's long name is cut in its row, which widened the frame past
-    // them (an empty band at the right of About Land and the two fields)
-    let width = place_menu_width(crate::ui::bar_scale::screen(ui.ctx()).width());
-    menu::fixed_width(ui, width, |ui| place_menu_content(ui, p, icons, panels, st, width))
-}
+/// The place menu shows actions rather than repeating the location bar's title.
+const MENU_GAP: f32 = 4.0;
+const MENU_ROW_H: f32 = 28.0;
+const MIN_ADDRESS_WIDTH: f32 = 210.0;
 
-/// Wide information menu, with About Land and the read-only SLURL side by side.
-const MENU_WIDTH: f32 = 680.0;
-
-/// Reserve room for the popup frame in the same points as its scaled contents.
-fn place_menu_width(available: f32) -> f32 {
-    MENU_WIDTH.min((available - 24.0).max(1.0))
-}
-
-fn place_menu_content(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    _icons: &Icons,
-    panels: &mut Panels,
-    st: &StatusInfo,
+#[derive(Clone, Copy, Debug)]
+struct PlaceMenuColumns {
+    left: f32,
+    middle: f32,
+    right: f32,
     width: f32,
-) -> Option<BarAction> {
-    let mut action = None;
-    let (parcel, region, _) = texts(st);
-    const ROW_H: f32 = 28.0;
-    let about_label = aurora_i18n::tr!("common-about-land");
-    let about_width = crate::ui::widgets::action_button_keyed_content(ui, "info-circle-filled", about_label, None) + 24.0;
-    let about = |ui: &mut egui::Ui, panels: &mut Panels, w: f32| {
-        if crate::ui::widgets::action_button(
-            ui,
-            p,
-            "info-circle-filled",
-            about_label,
-            crate::ui::widgets::ActionKind::Flat,
-            Vec2::new(w, ROW_H),
-        )
-        .clicked()
-        {
-            let id = crate::ui::land::window_id(panels.about_land_classic);
-            crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
-            ui.close();
-        }
-    };
-    let head = |ui: &mut egui::Ui, w: f32| {
-        ui.allocate_ui_with_layout(Vec2::new(w, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add_space(6.0);
-            crate::ui::widgets::maturity_badge(ui, p, st.maturity, BADGE);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.set_max_width((w - BADGE - 24.0).max(0.0));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&parcel)
-                            .font(FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())))
-                            .color(p.ink),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&parcel);
-                let mut sub = vec![];
-                if !region.is_empty() {
-                    sub.push(region.clone());
-                }
-                if !st.location_hidden {
-                    sub.push(format!("{:.0}, {:.0}, {:.0}", st.position.x, st.position.y, st.position.z));
-                }
-                if !st.maturity.is_empty() {
-                    sub.push(st.maturity.to_owned());
-                }
-                let sub = sub.join(" · ");
-                ui.add(egui::Label::new(egui::RichText::new(&sub).size(12.0).color(p.muted)).truncate())
-                    .on_hover_text(&sub);
-            });
-        });
-    };
-    let gap = ui.spacing().item_spacing.x;
-    if width >= about_width + 180.0 + gap {
-        ui.horizontal(|ui| {
-            head(ui, width - about_width - gap);
-            about(ui, panels, about_width);
-        });
-    } else {
-        head(ui, width);
-        about(ui, panels, about_width.min(width));
-    }
-    ui.add_space(6.0);
+    stacked: bool,
+}
 
-    // Independent controls with identical height. The full URL is available on hover.
-    let copy = aurora_i18n::tr!("ui-bars-copy");
-    let copy_width = crate::ui::widgets::action_button_keyed_content(ui, "copy-filled", copy, None) + 24.0;
-    ui.horizontal(|ui| {
-        let address_width = (width - copy_width - gap).max(1.0);
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(address_width, ROW_H), Sense::hover());
-        crate::ui::widgets::pills::paint_field_face(ui, p, rect);
+impl PlaceMenuColumns {
+    fn new(available: f32, left: f32, history: f32, right: f32) -> Self {
+        let middle = history.max(MIN_ADDRESS_WIDTH);
+        let natural = left + middle + right + 2.0 * MENU_GAP;
+        let width = natural.min((available - 24.0).max(1.0));
+        Self {
+            left,
+            middle,
+            right,
+            width,
+            stacked: width < natural,
+        }
+    }
+}
+
+struct PlaceMenuLabels<'a> {
+    about: &'a str,
+    home: &'a str,
+    history: String,
+    places: &'a str,
+    copy: &'a str,
+}
+
+impl PlaceMenuLabels<'_> {
+    fn columns(&self, ui: &egui::Ui, available: f32) -> PlaceMenuColumns {
+        let button = |icon: &str, label: &str| {
+            crate::ui::widgets::action_button_keyed_content(ui, icon, label, None) + crate::ui::widgets::KEYED_PAD
+        };
+        PlaceMenuColumns::new(
+            available,
+            button("info-circle-filled", self.about).max(button("home-filled", self.home)),
+            button("history", &self.history),
+            button("copy-filled", self.copy).max(button("map-pin-filled", self.places)),
+        )
+    }
+}
+
+fn place_menu(ui: &mut egui::Ui, p: &Palette, _icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
+    let labels = PlaceMenuLabels {
+        about: aurora_i18n::tr!("common-about-land"),
+        home: aurora_i18n::tr!("common-home"),
+        history: format!("{}  Alt+H", aurora_i18n::tr!("common-teleport-history")),
+        places: aurora_i18n::tr!("common-places"),
+        copy: aurora_i18n::tr!("ui-bars-copy"),
+    };
+    let p = &p.window();
+    let available = crate::ui::bar_scale::screen(ui.ctx()).width();
+    let columns = labels.columns(ui, available);
+    let room = menu::list_room(ui);
+    if place_menu_content_height(ui, columns.stacked, st.recent.len()) > room {
+        // Reserve the scroll strip only for a menu that needs it. Both rows
+        // still use the same measured column widths.
+        let strip = crate::ui::widgets::reserved_scroll_style().allocated_width();
+        let columns = labels.columns(ui, (available - strip).max(1.0));
+        menu::fixed_width(ui, columns.width + strip, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .max_height(room)
+                .auto_shrink([true, true])
+                .show(ui, |ui| {
+                    menu::fixed_width(ui, columns.width, |ui| place_menu_content(ui, p, panels, st, &labels, columns))
+                })
+                .inner
+        })
+    } else {
+        menu::fixed_width(ui, columns.width, |ui| place_menu_content(ui, p, panels, st, &labels, columns))
+    }
+}
+
+/// Conservative height of the action rows and the optional recent section.
+fn place_menu_content_height(ui: &egui::Ui, stacked: bool, recent: usize) -> f32 {
+    let rows = if stacked { 6.0 } else { 2.0 };
+    let actions = rows * (MENU_ROW_H + MENU_GAP);
+    if recent == 0 {
+        actions
+    } else {
+        actions + (recent + 2) as f32 * (menu::row_height(ui).max(MENU_ROW_H) + MENU_GAP)
+    }
+}
+
+/// Use the existing action face and centering. On exceptionally narrow
+/// viewports retain the icon and the full localized accessible label.
+fn place_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, width: f32, enabled: bool) -> egui::Response {
+    let content = crate::ui::widgets::action_button_keyed_content(ui, icon, label, None);
+    let shown = if width >= content + 12.0 { label } else { "" };
+    let resp = crate::ui::widgets::action_button_if(
+        ui,
+        p,
+        icon,
+        shown,
+        crate::ui::widgets::ActionKind::Flat,
+        Vec2::new(width, MENU_ROW_H),
+        enabled,
+    );
+    if shown.is_empty() {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        resp.on_hover_text(label)
+    } else {
+        resp
+    }
+}
+
+fn place_menu_address(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, width: f32) {
+    // The full address remains on hover; Copy uses the unmodified value,
+    // including the sanitized SLURL when location restrictions are active.
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MENU_ROW_H), Sense::hover());
+    crate::ui::widgets::pills::paint_field_face(ui, p, rect);
+    if width >= 46.0 {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(Vec2::new(9.0, 0.0)))
@@ -705,45 +760,64 @@ fn place_menu_content(
         crate::ui::widgets::glyph(&mut child, "link", p.muted, 14.0);
         let remaining = child.available_width().max(1.0);
         child.add_sized(
-            Vec2::new(remaining, ROW_H),
+            Vec2::new(remaining, MENU_ROW_H),
             egui::Label::new(egui::RichText::new(&st.slurl).size(12.5).color(p.ink)).truncate(),
         );
-        response.on_hover_text(&st.slurl);
-        if crate::ui::widgets::action_button_if(
-            ui,
-            p,
-            "copy-filled",
-            copy,
-            crate::ui::widgets::ActionKind::Flat,
-            Vec2::new(copy_width, ROW_H),
-            slurl_copy_enabled(st),
-        )
-        .clicked()
-        {
+    }
+    response.on_hover_text(&st.slurl);
+}
+
+fn place_menu_content(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    panels: &mut Panels,
+    st: &StatusInfo,
+    labels: &PlaceMenuLabels<'_>,
+    columns: PlaceMenuColumns,
+) -> Option<BarAction> {
+    let mut action = None;
+    ui.spacing_mut().item_spacing = Vec2::splat(MENU_GAP);
+    let about = |ui: &mut egui::Ui, panels: &mut Panels, width: f32| {
+        if place_menu_button(ui, p, "info-circle-filled", labels.about, width, true).clicked() {
+            let id = crate::ui::land::window_id(panels.about_land_classic);
+            crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
+            ui.close();
+        }
+    };
+    let copy = |ui: &mut egui::Ui, width: f32| {
+        if place_menu_button(ui, p, "copy-filled", labels.copy, width, slurl_copy_enabled(st)).clicked() {
             ui.ctx().copy_text(st.slurl.clone());
         }
-    });
-    ui.add_space(6.0);
-    // Keep the three travel actions compact and aligned, not stretched as menu rows.
-    ui.horizontal_wrapped(|ui| {
-        let size = Vec2::new(0.0, ROW_H);
-        let kind = crate::ui::widgets::ActionKind::Flat;
-        if crate::ui::widgets::action_button_if(ui, p, "home-filled", aurora_i18n::tr!("common-go-home"), kind, size, st.home_entry)
-            .clicked()
-        {
+    };
+    let mut travel = |ui: &mut egui::Ui, panels: &mut Panels, left: f32, middle: f32, right: f32| {
+        if place_menu_button(ui, p, "home-filled", labels.home, left, st.home_entry).clicked() {
             action = Some(BarAction::TeleportHome);
         }
-        let history = format!("{}  Alt+H", aurora_i18n::tr!("common-teleport-history"));
-        if crate::ui::widgets::action_button(ui, p, "history", &history, kind, size).clicked() {
+        if place_menu_button(ui, p, "history", &labels.history, middle, true).clicked() {
             action = Some(BarAction::TeleportHistory);
         }
-        if crate::ui::widgets::action_button(ui, p, "map-pin-filled", aurora_i18n::tr!("common-places"), kind, size).clicked() {
+        if place_menu_button(ui, p, "map-pin-filled", labels.places, right, true).clicked() {
             crate::ui::widgets::toggle_floater(ui.ctx(), "places", &mut panels.places);
             ui.close();
         }
-    });
-    menu::separator(ui, p);
+    };
+    // Two aligned rows when the localized labels fit; a vertical fallback
+    // keeps every action reachable on small screens or with a large bar scale.
+    if columns.stacked {
+        about(ui, panels, columns.width);
+        place_menu_address(ui, p, st, columns.width);
+        copy(ui, columns.width);
+        travel(ui, panels, columns.width, columns.width, columns.width);
+    } else {
+        ui.horizontal(|ui| {
+            about(ui, panels, columns.left);
+            place_menu_address(ui, p, st, columns.middle);
+            copy(ui, columns.right);
+        });
+        ui.horizontal(|ui| travel(ui, panels, columns.left, columns.middle, columns.right));
+    }
     if !st.recent.is_empty() {
+        menu::separator(ui, p);
         menu::heading(ui, p, aurora_i18n::tr!("ui-bars-recent-places"));
         for item in &st.recent {
             let (name, region) = recent_label(&item.title);
@@ -875,8 +949,9 @@ mod address_tests {
                 crate::ui::bar_scale::scope(&ctx, || {
                     let local = crate::ui::bar_scale::screen(&ctx).width();
                     assert!((local - 1000.0 / 1.5).abs() < 1.0);
-                    assert!((place_menu_width(local) + 24.0) * 1.5 <= 1000.1);
-                    assert!(place_menu_width(local) < MENU_WIDTH);
+                    let columns = PlaceMenuColumns::new(local, 160.0, 340.0, 180.0);
+                    assert!((columns.width + 24.0) * 1.5 <= 1000.1);
+                    assert!(columns.stacked);
                 });
             },
         );
@@ -1040,19 +1115,67 @@ mod tests {
             width
         };
         let short = width(&st, &mut panels);
-        assert!((short - MENU_WIDTH).abs() < 0.5, "short names: {short}");
+        assert!(short < 680.0, "compact short names: {short}");
         st.recent = vec![visit(
             "Northern Outfitters - Main Store / Seasonal Collection & Gifts / Gallery, Boreal Lagoon",
             1.0,
         )];
         let recent = width(&st, &mut panels);
-        assert!((recent - MENU_WIDTH).abs() < 0.5, "a long recent place: {recent}");
+        assert!((recent - short).abs() < 0.5, "a long recent place: {recent}");
         st.recent.clear();
         // (a name without a space fills its line to the last letter, where
         // one of words may leave the star's room at the end of its lines)
         st.parcel = "AuroraPlazaWelcomeAreaInformationDeskAndCommunityGalleryOfTheNorthernLights";
         let parcel = width(&st, &mut panels);
-        assert!((parcel - MENU_WIDTH).abs() < 0.5, "a long parcel name: {parcel}");
+        assert!((parcel - short).abs() < 0.5, "a long parcel name: {parcel}");
+    }
+
+    #[test]
+    fn place_menu_columns_use_the_larger_localized_label_and_fit_the_screen() {
+        let en = PlaceMenuColumns::new(1280.0, 120.0, 160.0, 90.0);
+        assert!(!en.stacked);
+        assert_eq!(en.middle, MIN_ADDRESS_WIDTH);
+        assert_eq!(en.width, en.left + en.middle + en.right + 2.0 * MENU_GAP);
+
+        let long = PlaceMenuColumns::new(1280.0, 165.0, 280.0, 130.0);
+        assert!(!long.stacked);
+        assert!(long.width > en.width);
+        assert_eq!(long.middle, 280.0);
+        let narrow = PlaceMenuColumns::new(320.0, long.left, long.middle, long.right);
+        assert!(narrow.stacked);
+        assert_eq!(narrow.width, 296.0);
+    }
+
+    #[test]
+    fn short_viewport_reserves_scrolling_for_stacked_menu() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let columns = PlaceMenuColumns::new(320.0, 125.0, 220.0, 100.0);
+                assert!(columns.stacked);
+                let height = place_menu_content_height(ui, columns.stacked, 2);
+                assert!(height > menu::list_room(ui));
+                let theme = crate::theme::Theme::default();
+                let mut st = super::super::islands::tests::status(true, false);
+                st.recent = vec![
+                    visit("Old Garden, Test Region Alpha", 1.0),
+                    visit("Moon Garden, Test Region Beta", 2.0),
+                ];
+                let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+                let used = ui
+                    .scope(|ui| {
+                        place_menu(ui, &theme.palette(), &Icons::default(), &mut panels, &st);
+                    })
+                    .response
+                    .rect;
+                assert!(used.height() <= 240.0, "menu should be constrained to the viewport: {used:?}");
+            },
+        );
+        output.textures_delta.clear();
     }
 
     #[test]
