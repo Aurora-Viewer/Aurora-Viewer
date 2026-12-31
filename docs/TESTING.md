@@ -182,6 +182,33 @@ alone. Whichever claims first owns the session, so this is expected, not a
 regression; give each test viewer its own crash root (`AURORA_DEMO_CRASH_DIR`)
 to avoid it.
 
+## The QA routine
+
+`scripts/qa.ps1` (HUMANS.md, "The QA routine"; Claude Code: `/qa`) draws about
+twenty of the scenes of this file with two versions of the viewer and compares
+them. Its table of scenes and its checks are in `scripts/tools/qa.ps1`.
+
+- It runs **published** versions, the last stable one included. Before a run
+  it looks for each scene's variables in the viewer's file: a version that
+  lacks one is not started for that scene, and the report says "not in
+  <version>". A scene whose variable is renamed or removed here is changed in
+  the table in the same PR. A variable that stays and takes a new value is not
+  seen: an older version then draws the plain plaza.
+- It reads these log lines, so a change of their words is made there too:
+  `Aurora Viewer <version> starting`, `GPU: <card> (Vulkan, …)`,
+  `perf settings:`, `ray tracing on:`, `photo quality: on`,
+  `projector shadow maps active:`, `MetalFX: temporal scaler … made in`,
+  `world resolution: … (output …`.
+- Each viewer gets settings, cache and logs of its own through
+  `AURORA_UPDATE_TEST_ROOT` ("Isolated real installation" below).
+- `-Packages <folder>` takes the versions from files downloaded before
+  (`<folder>/<tag>/<package>` and its `.sha256`, still checked), for a PC
+  without a network. With `-New <tag> -Old <tag>`, GitHub is not asked.
+- `-Launcher <program>` starts the viewer through a program of yours, which
+  gets the viewer's path and its arguments, and must wait for it and end with
+  its exit code: for a desktop where the windows need a place of their own.
+- `scripts/test-qa.ps1` tests it with a stand-in for the viewer.
+
 ## Main window account title
 
 Inspect the native title bar or query the title of the viewer window by

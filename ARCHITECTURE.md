@@ -2562,12 +2562,13 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 │  ├─ compare-demo-frames.py    two demo frames that must look the same, compared cell by cell (Python, standard library only); run by `.github/workflows/macos.yml` on the frames of the two ways to light the solid faces
 │  ├─ compile-cost.py           LLVM IR of the viewer crate per function, file and crate, and the copies of generic functions; compares two runs (Python, tested by `test-compile-cost.py`, docs/TESTING.md "Compile cost")
 │  ├─ ffmpeg-pack.sh            the Director's ffmpeg pack (bash): its pinned sources, build per system, check, archive and corresponding source; run by `.github/workflows/ffmpeg-pack.yml`
+│  ├─ qa.ps1                    the QA routine: the same offline scenes drawn by two versions of the viewer (published ones, or a local build), each checked, and a report with their pictures side by side (rules in `tools/qa.ps1`, tested by `test-qa.ps1`; HUMANS.md, "The QA routine")
 │  ├─ review-claim.ps1          review claims: a maintainer claims someone else's PR before reviewing it and releases it once the review hands it on, re-reviews held for their previous reviewer (rules in `tools/review-claim.ps1`, tested by `test-review-claim.ps1`)
 │  ├─ review-queue.ps1          the maintainers' review queue: others' PRs to review next, in order, without those claimed or held for someone else, and what waits on you (`-Pending`) (rules in `tools/review-queue.ps1` over those of `tools/review-claim.ps1`, tested by `test-review-queue.ps1`)
 │  ├─ review-threads.ps1        CodeRabbit's review threads on a PR (advisory, nothing waits on them): lists the open ones, shows one, replies in one it started (rules in `tools/review-threads.ps1`, tested by `test-review-threads.ps1`)
 │  ├─ texture-trace.py          sums up what `AURORA_TEXTURE_TRACE` wrote: how long the textures wait at each step from the network to the screen, several runs side by side (Python, docs/TESTING.md)
-│  └─ tools/                    aurora-tools: menu, interface (ui), checks and repair (checks), actions, live PRs (prs), releases, reset (reset), Claude Code permissions (claude), review claim rules (review-claim), review queue rules (review-queue), CodeRabbit thread rules (review-threads)
-├─ .claude/                     Claude Code settings shared by every contributor's agents: `settings.json` runs `hooks/shell-rules.sh` before each shell command of an agent, which refuses the ones AGENTS.md forbids (section 5, "Tools"; tested by `scripts/test-agent-hook.ps1`); `skills/` holds the routines the agents load by name (`review-claim`: the claim and release around a review; `review-queue`: what to review next; `automated-check`: the first-pass checklist of a PR, which calls the founders on a doubt)
+│  └─ tools/                    aurora-tools: menu, interface (ui), checks and repair (checks), actions, live PRs (prs), releases, reset (reset), Claude Code permissions (claude), review claim rules (review-claim), review queue rules (review-queue), CodeRabbit thread rules (review-threads), QA routine rules (qa)
+├─ .claude/                     Claude Code settings shared by every contributor's agents: `settings.json` runs `hooks/shell-rules.sh` before each shell command of an agent, which refuses the ones AGENTS.md forbids (section 5, "Tools"; tested by `scripts/test-agent-hook.ps1`); `skills/` holds the routines the agents load by name (`review-claim`: the claim and release around a review; `review-queue`: what to review next; `automated-check`: the first-pass checklist of a PR, which calls the founders on a doubt; `qa`: the QA routine, two versions compared on the offline scenes)
 └─ .github/                     CI and wiki publication (workflows/, actions/), release and nightly betas, PR template, Dependabot
 ```
 
@@ -2580,6 +2581,7 @@ one-line command (`scripts/setup.ps1`, then the tools):
 ├─ secondlife-viewer\           Second Life viewer sources at its Default release (read-only): protocol and rendering reference
 ├─ phoenix-firestorm\           official Firestorm sources (read-only): features reference
 ├─ alchemy-viewer\              official Alchemy sources (read-only): features reference
+├─ QA\                          versions downloaded by the QA routine and its results (scripts/qa.ps1)
 ├─ RELEASE\                     --release build of the latest main (scripts/build-release.ps1)
 ├─ .cargo\                      Cargo configuration of the repository and of every task, written by the scripts: the build gate (`aurora-build-gate-*`, its `build-slots\`) and the compiler cache
 ├─ .sccache\                    compiler cache shared by the tasks (sccache)
