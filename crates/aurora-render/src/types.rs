@@ -263,12 +263,12 @@ pub const AVATAR_WET_JOINTS: usize = 256;
 /// whose entry had not reached the GPU, whatever the weather.
 pub const AVATAR_SNOW_MARK: f32 = -2.0;
 /// First palette matrix of an avatar's GPU soft-tissue contact deformer
-/// (3 anatomical zone/axis matrices + 1 skin-weight mask + 6 indenter slots + 1 cheek frame).
+/// (3 anatomical zone/axis matrices + 1 skin-weight mask + 6 indenter slots + cheek, chest and lower motion frames).
 pub const AVATAR_SOFT_DEFORM: u32 = AVATAR_WATER + 1;
 /// Matrices reserved per skeleton for GPU soft-tissue contact deformation.
-pub const AVATAR_SOFT_MATRICES: u32 = 11;
+pub const AVATAR_SOFT_MATRICES: u32 = 13;
 /// Sentinel written into `palettes[base + AVATAR_SOFT_DEFORM][3][3]` when
-/// a contact or an independent cheek spring is active on that skeleton.
+/// a contact or secondary motion is active on that skeleton.
 pub const AVATAR_SOFT_MARK: f32 = -3.0;
 /// First palette matrix of an avatar's GPU hair weight-transfer & multi-strand
 /// physics field (header + head frames + 8 body un-skin matrices + 2 joint-group
@@ -4606,6 +4606,9 @@ mod tests {
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        let lower = include_str!("shaders/lower_motion.wgsl");
+        assert!(lower.contains(&format!("const LOWER_MOTION_SLOT: u32 = {}u;", AVATAR_SOFT_MATRICES - 1)));
+        assert!(crate::common_shader().contains(lower));
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_DEFORM: u32 = {AVATAR_SOFT_DEFORM}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_MARK: f32 = {AVATAR_SOFT_MARK:.1};")));
         assert!(wgsl.contains(&format!("const AVATAR_HAIR_PHYSICS: u32 = {AVATAR_HAIR_PHYSICS}u;")));

@@ -646,9 +646,9 @@ const AVATAR_WATER: u32 = 276u;
 const AVATAR_SOFT_DEFORM: u32 = 277u;
 const AVATAR_SOFT_MARK: f32 = -3.0;
 // GPU hair weight-transfer & multi-strand physics field (types.rs AVATAR_HAIR_PHYSICS)
-const AVATAR_HAIR_PHYSICS: u32 = 288u;
+const AVATAR_HAIR_PHYSICS: u32 = 290u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 373u;
+const PALETTE_STRIDE: u32 = 375u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)

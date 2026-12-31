@@ -51,9 +51,9 @@ const SKELETON_ANCHOR: u32 = 208u;
 const LIVE_MORPH_WEIGHTS: u32 = 256u;
 const AVATAR_SOFT_DEFORM: u32 = 277u;
 const AVATAR_SOFT_MARK: f32 = -3.0;
-const AVATAR_HAIR_PHYSICS: u32 = 288u;
+const AVATAR_HAIR_PHYSICS: u32 = 290u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 373u;
+const PALETTE_STRIDE: u32 = 375u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 20u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -350,7 +350,7 @@ fn breast_press_offset(delta: vec3<f32>, normal: vec3<f32>, gap: f32, width: f32
     return normal * lift + edge * spread;
 }
 
-fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>, p_skel: vec3<f32>) -> vec3<f32> {
+fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>, skinned: vec3<f32>) -> vec3<f32> {
     let idx = flags.y + AVATAR_SOFT_DEFORM;
     let m0 = palettes[idx];
     if (m0[3][3] != AVATAR_SOFT_MARK) {
@@ -360,21 +360,29 @@ fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>
     let factors = soft_skin_factors(flags.z, m3, joints, weights);
     if (factors.y <= 1e-4) { return vec3<f32>(0.0); }
     let m1 = palettes[idx + 1u];
-    let frame = palettes[idx + 10u];
-    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
-    let stride = cheek_displacement(frame, lobes);
-    if (m1[3].y == 0.0) {
-        return stride;
-    }
     let m2 = palettes[idx + 2u];
+    // Measure contact gaps on the moving skin. A pressed patch should
+    // follow the collider through the rebound.
+    let chest = chest_motion_offset(palettes[idx + CHEST_MOTION_SLOT], m0, m1[0].xyz, m2, skinned, factors.x);
+    let frame = palettes[idx + 10u];
+    let follow = chest + lower_motion_offset(palettes[idx + LOWER_MOTION_SLOT], m0, m1, m2[1].xyz, frame, skinned, factors);
+    if (m1[3].w == 0.0 && m1[3].y == 0.0) {
+        return follow;
+    }
+    let p_skel = skinned + follow;
+    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
+    let motion = follow + cheek_displacement(frame, lobes);
+    if (m1[3].y == 0.0) {
+        return motion;
+    }
 
     let w0 = rt_soft_dome(length(p_skel - m0[0].xyz) * m0[0].w, m0[0].w);
     let w1 = rt_soft_dome(length(p_skel - m0[1].xyz) * m0[1].w, m0[1].w);
     let w2 = rt_soft_dome(length(p_skel - m0[2].xyz) * m0[2].w, m0[2].w);
     let w3 = rt_soft_dome(length(p_skel - m0[3].xyz) * m1[3].x, m1[3].x);
 
-    let g_chest = smoothstep(m2[0].w, m2[0].w + 0.080, dot(p_skel - m1[0].xyz, m2[0].xyz));
-    let g_torso = smoothstep(m2[1].w, m2[1].w + 0.080, dot(p_skel - m1[1].xyz, m2[1].xyz));
+    let g_chest = smoothstep(SOFT_CHEST_START, SOFT_CHEST_START + 0.080, dot(p_skel - m1[0].xyz, m2[0].xyz));
+    let g_torso = smoothstep(SOFT_TORSO_START, SOFT_TORSO_START + 0.080, dot(p_skel - m1[1].xyz, m2[1].xyz));
     let g_butt = smoothstep(m2[2].w, m2[2].w + 0.090, dot(p_skel - m1[2].xyz, m2[2].xyz));
 
     let part_gain = vec4<f32>(1.0) - m3[2].yyzw;
@@ -382,7 +390,7 @@ fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>
     comp.w = max(comp.w, (lobes.x + lobes.y) * m1[3].z * part_gain.w * select(0.0, 1.0, m1[3].x > 0.0));
 
     if (max(max(comp.x, comp.y), max(comp.z, comp.w)) <= 1e-4) {
-        return stride;
+        return motion;
     }
     let max_d_region = max(
         max(comp.x * m1[0].w, comp.y * m1[0].w),
@@ -538,9 +546,9 @@ fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>
     total /= rt_soft_max(support, 1.0, 0.25);
     let len = length(total);
     if (len <= 1e-6 || max_d_region <= 1e-6) {
-        return stride;
+        return motion;
     }
-    return stride + total * min(1.0, (max_d_region + firm_room) / len);
+    return motion + total * min(1.0, (max_d_region + firm_room) / len);
 }
 
 fn placed_world_pos(record: u32, v: u32) -> vec4<f32> {

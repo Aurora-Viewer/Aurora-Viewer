@@ -35,13 +35,16 @@
 //!   (both self-pose and nearby avatars), plus solid non-phantom world objects
 //!   and terrain.
 
+pub(super) mod chest_motion;
+pub(super) mod lower_motion;
+
 use super::anim::{Rig, SkeletonBase};
 use super::appendage_physics::{
     AppendageContacts, AppendageGeometry, AppendagePhysics, AppendagePose, AppendageRig, AppendageSimProbes, smoothstep,
 };
 use super::body_physics::TissueStrength;
 use super::body_physics::{Behavior, Params, PhysicsRig, STEP};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use std::time::Instant;
 
 /// Continuous-time velocity smoothing time constant (s) at 120 Hz substepping:
@@ -1043,6 +1046,33 @@ pub fn butt_volume_weight(s: f32, max_effect: f32, strength: f32, min: f32, max:
     mid + half_span * soft_limit(q) * scale
 }
 
+/// Successive delays relative to the fitted surface, sampled at render time.
+/// They only read the springs. A steady load always returns to zero delay.
+#[derive(Clone, Copy, Debug, Default)]
+struct MotionLag {
+    previous: Vec2,
+    current: Vec2,
+}
+
+impl MotionLag {
+    fn step(&mut self, travel: f32) {
+        // Two identical low-pass filters in series, integrated exactly
+        // over a linear segment of the capped driver. x is layer 1 minus
+        // the driver, y is layer 2 minus layer 1. At a static pose both
+        // decay to zero, even with a nonzero gravity or contact load.
+        const K: f32 = STEP / 0.032;
+        let decay = (-K).exp();
+        let ramp = (1.0 - decay) / K;
+        let old = self.current;
+        self.previous = old;
+        self.current = Vec2::new(decay * old.x - ramp * travel, decay * (old.y + K * old.x) - (ramp - decay) * travel);
+    }
+
+    fn sample(self, alpha: f32) -> Vec2 {
+        self.previous.lerp(self.current, alpha)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct AxisState {
     pos: f32,
@@ -1210,6 +1240,8 @@ pub struct EnhancedPhysics {
     // Gravity low-passed in chest space. The separate inertial modes keep
     // the existing wearable response and do not drive the shape change.
     chest_load: Vec3,
+    chest_motion: chest_motion::ChestMotion,
+    lower_motion: lower_motion::LowerMotion,
     // Signed room to settle on the low side, filtered across panel seams.
     roll_room: f32,
     appendages: AppendagePhysics,
@@ -1238,6 +1270,8 @@ impl EnhancedPhysics {
         Self {
             soft_contacts: SoftContacts::default(),
             chest_load: Vec3::NEG_Z,
+            chest_motion: Default::default(),
+            lower_motion: Default::default(),
             roll_room: 0.0,
             appendages: AppendagePhysics::default(),
             epoch: now,
@@ -1257,6 +1291,8 @@ impl EnhancedPhysics {
     }
 
     pub fn hold(&mut self) {
+        self.chest_motion = Default::default();
+        self.lower_motion = Default::default();
         self.soft_contacts = SoftContacts::default();
         self.appendages.reset();
         self.last = None;
@@ -1292,6 +1328,8 @@ impl EnhancedPhysics {
         appendage_contacts: &AppendageContacts,
     ) {
         let behaviors = params.behaviors();
+        self.chest_motion.configure(&behaviors, params.is_male());
+        self.lower_motion.configure(&behaviors);
         let eq = equilibria(erig, &behaviors, bones);
         let active_map = [
             behaviors[0].is_some(),
@@ -1405,6 +1443,8 @@ impl EnhancedPhysics {
                 filter_alpha,
                 STEP,
             );
+            self.chest_motion.step(&self.axes);
+            self.lower_motion.step(&self.axes, &self.squish, &self.cheeks);
             if has_appendages {
                 let sub_app = last.appendage_pose.lerp(&appendage_pose, f);
                 self.appendages.substep(appendage_geom, &sub_app, appendage_contacts, STEP);
@@ -1417,6 +1457,8 @@ impl EnhancedPhysics {
     }
 
     fn restart(&mut self, sample: FrameSample) {
+        self.chest_motion = Default::default();
+        self.lower_motion = Default::default();
         self.chest_load = sample.bones[0].1.inverse() * Vec3::NEG_Z;
         self.roll_room = 0.0;
         self.soft_contacts = SoftContacts::default();
@@ -2167,7 +2209,7 @@ impl EnhancedPhysics {
     /// Pack up to [`MAX_SOFT_INDENTERS`] active skeleton-space soft-contact mesh
     /// indenters into `palette[AVATAR_SOFT_DEFORM..AVATAR_SOFT_DEFORM + AVATAR_SOFT_MATRICES]`.
     ///
-    /// When no collider is within contact range, writes `0.0` into the sentinel
+    /// When all contacts and secondary motion are idle, clear the sentinel
     /// `palette[AVATAR_SOFT_DEFORM][3][3]` so the GPU vertex shader exits in a
     /// single float compare (`0` vertex deformation overhead).
     pub(super) fn write_soft_deform(
@@ -2555,10 +2597,24 @@ impl EnhancedPhysics {
 
         self.soft_contacts.update(&mut indenters, sample.t);
         let indenters = &self.soft_contacts.visible;
-        if indenters.is_empty() && !stride_active {
+        let follow = if chest_on {
+            let volumes = [erig.pec_l, erig.pec_r].map(|joint| Mat4::from_cols_array_2d(&palette[joint]));
+            self.chest_motion.frame(chest_rot, pose.radii, volumes, self.alpha, breasts)
+        } else {
+            None
+        };
+        let lower = self.lower_motion.frame(
+            torso_rot,
+            self.alpha,
+            if belly_on { belly } else { 0.0 },
+            if butt_on { butt } else { 0.0 },
+        );
+        if indenters.is_empty() && !stride_active && follow.is_none() && lower.is_none() {
             return;
         }
+        let follow = follow.unwrap_or_default();
         let count = indenters.len();
+        let use_cheeks = stride_active || count != 0;
 
         let inv_zone = |on: bool, r: f32| -> f32 { if on && r > 1e-4 { 1.0 / r } else { 0.0 } };
         let r_zone_pec_l = (2.65 * pose.radii[0]).clamp(0.165, 0.245);
@@ -2576,11 +2632,18 @@ impl EnhancedPhysics {
             [chest_pos.x, chest_pos.y, chest_pos.z, max_d[0].max(max_d[1])],
             [torso_pos.x, torso_pos.y, torso_pos.z, max_d[2]],
             [pelvis_pos.x, pelvis_pos.y, pelvis_pos.z, max_d[3]],
-            [inv_zone(butt_on, r_zone_butt), count as f32, strength.master, 1.0],
+            [
+                inv_zone(butt_on, r_zone_butt),
+                count as f32,
+                strength.master,
+                if use_cheeks { 1.0 } else { 0.0 },
+            ],
         ];
+        // The contact gates are constant. Use the two former cutoff lanes
+        // for the independent half-angle tangents. No extra palette slots.
         palette[base_idx + 2] = [
-            [chest_fwd.x, chest_fwd.y, chest_fwd.z, 0.022],
-            [torso_fwd.x, torso_fwd.y, torso_fwd.z, 0.025],
+            chest_fwd.extend(follow.pitch[0]).to_array(),
+            torso_fwd.extend(follow.pitch[1]).to_array(),
             [butt_out.x, butt_out.y, butt_out.z, 0.000],
             [s_pec, s_pec, s_belly, s_butt],
         ];
@@ -2598,6 +2661,8 @@ impl EnhancedPhysics {
             center.extend(0.0).to_array(),
             [cheek_motion[0][0], cheek_motion[0][1], cheek_motion[1][0], cheek_motion[1][1]],
         ];
+        palette[base_idx + chest_motion::SLOT] = follow.motion;
+        palette[base_idx + lower_motion::SLOT] = lower.unwrap_or_default();
         for (k, ind) in indenters.iter().take(count).enumerate() {
             palette[base_idx + 4 + k] = [
                 [ind.a.x, ind.a.y, ind.a.z, ind.r_or_patch],
@@ -3725,6 +3790,60 @@ mod tests {
         };
         assert_eq!(walk(0.0), walk(3.0));
     }
+    #[test]
+    fn chest_motion_distributes_across_the_surface_and_settles_after_steps() {
+        use crate::scene::{anim, soft_surface::SoftSurface};
+        use glam::Vec2;
+        let lib = AvatarLibrary::load();
+        let rig = PhysicsRig::new(&lib.shape_params, &lib.rig).unwrap();
+        let erig = rig.enhanced().unwrap();
+        let (base, mut palette, pose) = default_pose(erig, &lib.rig);
+        palette.resize(anim::PALETTE_JOINTS, [[0.; 4]; 4]);
+        let mut modes = [None; 6];
+        modes[1] = Some(sample_behavior(1.0));
+        let params = Params::with(false, modes);
+        let start = Instant::now();
+        let mut sim = EnhancedPhysics::new(start);
+        let mut offsets = Vec::new();
+        let (origin, rotation) = pose.bone_skel[0];
+        let idx = anim::AVATAR_SOFT_DEFORM;
+        let rest = palette.clone();
+        let mut response = [Vec2::ZERO; 3];
+        let mut peak = 0.0_f32;
+        // Five cycles after warmup. Measure phase relative to the driven
+        // joint, without including the avatar's up/down translation.
+        let omega = std::f32::consts::TAU * 2.4;
+        for i in 0..600 {
+            let time = i as f32 * STEP;
+            let (sin, cos) = (time * omega).sin_cos();
+            let travel = if i < 350 { 0.018 * sin } else { 0.0 };
+            let bones = [1.5, 1.25, 1.0].map(|z| (Vec3::Z * (z + travel), Quat::IDENTITY));
+            sim.update(erig, &params, start + Duration::from_secs_f32(time), bones, pose);
+            sim.offsets(erig, &rig, &params, 1.0, &mut offsets);
+            palette.copy_from_slice(&rest);
+            crate::scene::body_physics::apply(&lib.rig, &offsets, &mut palette);
+            sim.write_soft_deform(erig, &lib.rig, &base, &params, 1.0, &mut palette);
+            if !(100..350).contains(&i) {
+                continue;
+            }
+            let driver = offsets.iter().find(|o| o.0 == erig.pec_l).map_or(0., |o| o.1.z);
+            let field = SoftSurface::read(&palette);
+            let r = pose.radii[0].clamp(0.06, 0.095);
+            let center = pose.levers[0] + Vec3::Z * driver;
+            for (j, (x, z)) in [(0.05, 0.78), (0.46, 0.0), (0.22, -0.74)].into_iter().enumerate() {
+                let p = origin + rotation * (center + Vec3::new(x, 0.0, z) * r);
+                let d = field.as_ref().map_or(Vec3::ZERO, |f| f.offset(p, Vec2::ONE));
+                peak = peak.max(d.length());
+                response[j] += Vec2::new(sin, cos) * (driver + (rotation.inverse() * d).z);
+            }
+        }
+        let delay = response.map(|c| -c.y.atan2(c.x) / omega);
+        assert!(delay[0] < delay[1] && delay[1] < delay[2], "phase order {delay:?}");
+        assert!((0.008..0.065).contains(&(delay[2] - delay[0])), "phase spread {delay:?}");
+        assert!((0.0004..0.014).contains(&peak), "unexpected secondary travel {peak}");
+        assert_eq!(palette[idx][3][3], 0.0, "settled pose should return to the idle path");
+    }
+
     #[test]
     fn shared_chest_reference_matches_earlier_travel_and_allows_smaller_and_larger_motions() {
         let lib = AvatarLibrary::load();
@@ -5024,232 +5143,8 @@ mod tests {
 
     #[test]
     fn soft_deform_mesh_grid_stays_smooth_without_polygon_crunching() {
-        fn wgsl_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        }
-        fn wgsl_soft_ramp(u: f32, eps: f32) -> f32 {
-            if u <= -eps {
-                0.0
-            } else if u < eps {
-                let t = u + eps;
-                (t * t) / (4.0 * eps)
-            } else {
-                u
-            }
-        }
-        fn wgsl_soft_max(a: f32, b: f32, k: f32) -> f32 {
-            let h = (k - (a - b).abs()).max(0.0) / k;
-            a.max(b) + h * h * k * 0.25
-        }
-        fn wgsl_soft_rim(s: f32) -> f32 {
-            if s <= 0.0 || s >= 4.0 {
-                0.0
-            } else {
-                s * s * (2.0 * (1.0 - s)).exp() * (1.0 - wgsl_smoothstep(2.6, 4.0, s))
-            }
-        }
-        fn wgsl_soft_dome(q: f32, inv_r: f32) -> f32 {
-            if inv_r <= 0.0 || q >= 1.0 {
-                0.0
-            } else {
-                1.0 - wgsl_smoothstep(0.15, 1.0, q)
-            }
-        }
         fn eval_wgsl_soft_offset(pal: &[[[f32; 4]; 4]], p_skel: Vec3) -> Vec3 {
-            let idx = crate::scene::anim::AVATAR_SOFT_DEFORM;
-            let m0 = pal[idx];
-            if m0[3][3] != aurora_render::AVATAR_SOFT_MARK {
-                return Vec3::ZERO;
-            }
-            let m1 = pal[idx + 1];
-            let m2 = pal[idx + 2];
-            let v3 = |r: [f32; 4]| Vec3::new(r[0], r[1], r[2]);
-
-            let w0 = wgsl_soft_dome((p_skel - v3(m0[0])).length() * m0[0][3], m0[0][3]);
-            let w1 = wgsl_soft_dome((p_skel - v3(m0[1])).length() * m0[1][3], m0[1][3]);
-            let w2 = wgsl_soft_dome((p_skel - v3(m0[2])).length() * m0[2][3], m0[2][3]);
-            let w3 = wgsl_soft_dome((p_skel - v3(m0[3])).length() * m1[3][0], m1[3][0]);
-
-            let g_chest = wgsl_smoothstep(m2[0][3], m2[0][3] + 0.080, (p_skel - v3(m1[0])).dot(v3(m2[0])));
-            let g_torso = wgsl_smoothstep(m2[1][3], m2[1][3] + 0.080, (p_skel - v3(m1[1])).dot(v3(m2[1])));
-            let g_butt = wgsl_smoothstep(m2[2][3], m2[2][3] + 0.090, (p_skel - v3(m1[2])).dot(v3(m2[2])));
-
-            let comp = [
-                w0 * g_chest * m1[3][2],
-                w1 * g_chest * m1[3][2],
-                w2 * g_torso * m1[3][2],
-                w3 * g_butt * m1[3][2],
-            ];
-            let c_peak = comp[0].max(comp[1]).max(comp[2]).max(comp[3]);
-            if c_peak <= 1e-4 {
-                return Vec3::ZERO;
-            }
-            let max_d_region = (comp[0] * m1[0][3])
-                .max(comp[1] * m1[0][3])
-                .max(comp[2] * m1[1][3])
-                .max(comp[3] * m1[2][3]);
-            let count = (m1[3][1] as usize).min(6);
-            let mut total = Vec3::ZERO;
-            let mut support = 0.0f32;
-            let mut firm_room = 0.0f32;
-            for k in 0..count {
-                let mc = pal[idx + 4 + k];
-                let masked = [
-                    (comp[0] * mc[2][0]).clamp(0.0, 1.0),
-                    (comp[1] * mc[2][1]).clamp(0.0, 1.0),
-                    (comp[2] * mc[2][2]).clamp(0.0, 1.0),
-                    (comp[3] * mc[2][3]).clamp(0.0, 1.0),
-                ];
-                let c = 1.0 - (1.0 - masked[0]) * (1.0 - masked[1]) * (1.0 - masked[2]) * (1.0 - masked[3]);
-                if c <= 1e-4 {
-                    continue;
-                }
-                let bulge_amp = mc[3][0];
-                let inv_rim = mc[3][1].min(24.0);
-                let eps = 0.018_f32;
-                let mass = (masked[0] + masked[1] + masked[2] + masked[3]).max(1e-6);
-                let slider = (masked[0] * m2[3][0] + masked[1] * m2[3][1] + masked[2] * m2[3][2] + masked[3] * m2[3][3]) / mass;
-                let surface_gain = 0.42 * slider / (0.65 + 0.45 * slider);
-                let load = mc[3][3] * slider;
-                let limit = (masked[0] * m1[0][3] + masked[1] * m1[0][3] + masked[2] * m1[1][3] + masked[3] * m1[2][3]) / mass;
-                let body_out = ((v3(m2[0]) * (masked[0] + masked[1]) + v3(m2[1]) * masked[2] + v3(m2[2]) * masked[3]) / mass
-                    + Vec3::new(1e-6, 0.0, 0.0))
-                .normalize();
-                let mut firm = mc[3][2] * slider.min(1.0);
-                let (mut raw_offset, w_k, normal, gap) = if mc[1][3] < 1.5 {
-                    let p0 = v3(mc[0]);
-                    let patch_r = mc[0][3];
-                    let n_c = v3(mc[1]);
-                    let rel = p_skel - p0;
-                    let z_n = rel.dot(n_c);
-                    let depth_w = wgsl_smoothstep(-0.26, -0.13, z_n);
-                    let tan_v = rel - n_c * z_n;
-                    let r_tan2 = tan_v.length_squared();
-                    let r_over = (r_tan2.sqrt() - patch_r).max(0.0);
-                    let patch_w = (-(r_over * r_over) / (0.068 * 0.068)).exp();
-                    if patch_w <= 1e-3 {
-                        continue;
-                    }
-                    let gap = z_n.max(0.0) / 0.072;
-                    let carried = load * (-gap * gap).exp();
-                    let direct = surface_gain * wgsl_soft_ramp(-z_n, eps.max(0.032)).min(0.055);
-                    let pressure = wgsl_soft_max(carried, direct, 0.010) * depth_w * patch_w;
-                    let pen = limit * (pressure / limit.max(1e-5)).tanh();
-                    let t_smooth = tan_v / (r_tan2 + 0.038 * 0.038).sqrt();
-                    let push_p = (n_c * 0.78 - body_out * 0.28).normalize();
-                    let spread = 0.09 * pen;
-                    let rim = if z_n > 0.0 && bulge_amp > 0.0 {
-                        let env = wgsl_soft_rim(z_n * inv_rim) * patch_w;
-                        (t_smooth * 0.55 + body_out * 0.25) * (bulge_amp * env)
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let cov = c * patch_w * wgsl_smoothstep(-0.28, -0.15, z_n) * (1.0 - wgsl_smoothstep(0.030, 0.18, z_n));
-                    let mut offset = push_p * pen + t_smooth * spread + rim;
-                    if masked[0] + masked[1] > 0.0 {
-                        offset -= n_c * offset.dot(n_c).min(0.0);
-                    }
-                    (offset, cov, n_c, z_n)
-                } else {
-                    let seg_a = v3(mc[0]);
-                    let r_col = mc[0][3];
-                    let breast_sphere = mc[1][3] == 3.0;
-                    let seg_b = if breast_sphere { seg_a } else { v3(mc[1]) };
-                    let ab = seg_b - seg_a;
-                    let ab_len2 = ab.length_squared();
-                    let t_seg = if ab_len2 > 1e-8 {
-                        ((p_skel - seg_a).dot(ab) / ab_len2).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let c_pt = seg_a + ab * t_seg;
-                    let diff = p_skel - c_pt;
-                    let signed_d = diff.length() - r_col;
-                    let out_axis = if breast_sphere {
-                        let surface_out = -v3(mc[1]);
-                        surface_out
-                            .lerp(body_out, wgsl_smoothstep(0.10, 0.85, surface_out.dot(body_out)))
-                            .normalize()
-                    } else {
-                        body_out
-                    };
-                    let z_b = diff.dot(out_axis);
-                    let tan_v = diff - out_axis * z_b;
-                    let r_tan2 = tan_v.length_squared();
-
-                    let fine = 1.0 - wgsl_smoothstep(0.010, 0.032, r_col);
-                    let core_r = (0.45 * r_col + 0.024).clamp(0.026, 0.055);
-                    let t_smooth = tan_v / (r_tan2 + core_r * core_r).sqrt();
-                    let broad_dir = (-out_axis * 0.82 + t_smooth * 0.42).normalize();
-                    let fine_dir = (-out_axis + t_smooth * 0.15).normalize();
-                    let push_dir = broad_dir.lerp(fine_dir, fine).normalize();
-
-                    let broad_eps = eps.max(0.032);
-                    let depth_w_broad = wgsl_smoothstep(-0.28, -0.16, signed_d);
-                    let gap_broad = signed_d.max(0.0) / 0.072;
-                    let carried_broad = load * (-gap_broad * gap_broad).exp();
-                    let direct_broad = surface_gain * wgsl_soft_ramp(-signed_d, broad_eps).min(0.055);
-                    let press_broad = wgsl_soft_max(carried_broad, direct_broad, 0.010) * depth_w_broad;
-
-                    let dimple_sigma = (1.80 * r_col + 0.016).clamp(0.028, 0.050);
-                    let bell_r = (-r_tan2 / (dimple_sigma * dimple_sigma)).exp();
-                    let z_pen = wgsl_soft_ramp(z_b + r_col, 0.028);
-                    let z_gate_fine = wgsl_smoothstep(-r_col - 0.065, -r_col - 0.005, z_b) * (1.0 - wgsl_smoothstep(0.028, 0.095, z_b));
-                    let fine_gain = 0.36 * slider / (0.65 + 0.45 * slider);
-                    let press_fine = wgsl_soft_max(load * 0.92, fine_gain * z_pen, 0.008).min(0.022) * bell_r * z_gate_fine;
-
-                    let pressure = press_broad + (press_fine - press_broad) * fine;
-                    let fine_cap = (0.80 * r_col + 0.008).clamp(0.014, 0.035);
-                    let local_limit = limit + (limit.min(fine_cap) - limit) * fine;
-                    let pen = local_limit * (pressure / local_limit.max(1e-5)).tanh();
-
-                    let r_over_col = (r_tan2.sqrt() - r_col).max(0.0);
-                    let rim_dist = signed_d + (r_over_col - signed_d) * fine;
-                    let rim = if rim_dist > 0.0 && bulge_amp > 0.0 {
-                        let z_rim_gate = 1.0 + ((1.0 - wgsl_smoothstep(0.028, 0.085, z_b.abs())) - 1.0) * fine;
-                        let env = wgsl_soft_rim(rim_dist * inv_rim.min(18.0)) * z_rim_gate;
-                        let rim_dir = (out_axis * 0.70 + t_smooth * 0.45).normalize();
-                        rim_dir * (bulge_amp * env)
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let cov_hi = (3.2 * r_col + 0.065).clamp(0.085, 0.18);
-                    let cov_lo = 0.20 * cov_hi;
-                    let cov_d = signed_d + (r_over_col - signed_d) * fine;
-                    let cov = c * wgsl_smoothstep(-0.28, -0.16, signed_d) * (1.0 - wgsl_smoothstep(cov_lo, cov_hi, cov_d));
-                    firm *= wgsl_smoothstep(0.25 * r_col, 0.75 * r_col, diff.length());
-                    let normal = diff.normalize_or_zero();
-                    let mut offset = push_dir * pen + rim;
-                    if breast_sphere {
-                        offset -= normal * offset.dot(normal).min(0.0) * wgsl_smoothstep(0.30 * r_col, 0.75 * r_col, diff.length());
-                    }
-                    (offset, cov, normal, signed_d)
-                };
-                if firm > 0.0 {
-                    let breast = m0[usize::from(mc[2][0] <= mc[2][1])];
-                    let width = (0.42 / breast[3].max(1e-4)).clamp(0.055, 0.10);
-                    let delta = p_skel - v3(breast);
-                    let tangent = (delta - normal * delta.dot(normal)) / width;
-                    let edge = tangent * (0.5 * (1.0 - tangent.length_squared())).exp();
-                    let band = (-(gap.max(0.0) / 0.065).powi(2)).exp();
-                    let flatten = 0.70 * wgsl_soft_ramp(-gap, 0.016) + (0.34 * load).min(0.54 * limit) * band;
-                    let knee = 0.36 * limit;
-                    let lift = flatten.min(limit) + knee * ((flatten - limit).max(0.0) / knee.max(1e-5)).tanh();
-                    let spread = (0.60 * limit).min(0.18 * load + 1.15 * bulge_amp) * band;
-                    raw_offset = raw_offset.lerp(normal * lift + edge * spread, firm);
-                    firm_room = firm_room.max(0.36 * limit * firm * w_k);
-                }
-                total += raw_offset * w_k;
-                support += w_k;
-            }
-            total /= wgsl_soft_max(support, 1.0, 0.25);
-            let len = total.length();
-            if len <= 1e-6 || max_d_region <= 1e-6 {
-                Vec3::ZERO
-            } else {
-                total * ((max_d_region + firm_room) / len).min(1.0)
-            }
+            crate::scene::soft_surface::SoftSurface::read(pal).map_or(Vec3::ZERO, |s| s.offset(p_skel, glam::Vec2::ONE))
         }
 
         let lib = AvatarLibrary::load();

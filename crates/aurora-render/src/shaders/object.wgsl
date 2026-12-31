@@ -613,8 +613,8 @@ fn avatar_soft_compliance(
     let w2 = soft_dome(q2, m0[2].w);
     let w3 = soft_dome(q3, m1[3].x);
 
-    let g_chest = smoothstep(m2[0].w, m2[0].w + 0.080, dot(p_skel - m1[0].xyz, m2[0].xyz));
-    let g_torso = smoothstep(m2[1].w, m2[1].w + 0.080, dot(p_skel - m1[1].xyz, m2[1].xyz));
+    let g_chest = smoothstep(SOFT_CHEST_START, SOFT_CHEST_START + 0.080, dot(p_skel - m1[0].xyz, m2[0].xyz));
+    let g_torso = smoothstep(SOFT_TORSO_START, SOFT_TORSO_START + 0.080, dot(p_skel - m1[1].xyz, m2[1].xyz));
     let g_butt = smoothstep(m2[2].w, m2[2].w + 0.090, dot(p_skel - m1[2].xyz, m2[2].xyz));
 
     return vec4<f32>(w0 * g_chest, w1 * g_chest, w2 * g_torso, w3 * g_butt) * (m1[3].z * trunk_factor);
@@ -639,7 +639,7 @@ fn avatar_soft_offset(
     base: u32,
     joints: vec4<u32>,
     weights: vec4<f32>,
-    p_skel: vec3<f32>,
+    skinned: vec3<f32>,
     use_prev: bool,
 ) -> vec3<f32> {
     let idx = base + AVATAR_SOFT_DEFORM;
@@ -653,19 +653,27 @@ fn avatar_soft_offset(
         return vec3<f32>(0.0);
     }
     let m1 = soft_palette(idx + 1u, use_prev);
-    let frame = soft_palette(idx + 10u, use_prev);
-    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
-    let stride = cheek_displacement(frame, lobes);
-    if (m1[3].y == 0.0) {
-        return stride;
-    }
     let m2 = soft_palette(idx + 2u, use_prev);
+    // Measure contact gaps on the moving skin. A pressed patch should
+    // follow the collider through the rebound.
+    let chest = chest_motion_offset(soft_palette(idx + CHEST_MOTION_SLOT, use_prev), m0, m1[0].xyz, m2, skinned, factors.x);
+    let frame = soft_palette(idx + 10u, use_prev);
+    let follow = chest + lower_motion_offset(soft_palette(idx + LOWER_MOTION_SLOT, use_prev), m0, m1, m2[1].xyz, frame, skinned, factors);
+    if (m1[3].w == 0.0 && m1[3].y == 0.0) {
+        return follow;
+    }
+    let p_skel = skinned + follow;
+    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
+    let motion = follow + cheek_displacement(frame, lobes);
+    if (m1[3].y == 0.0) {
+        return motion;
+    }
     let part_gain = vec4<f32>(1.0) - m3[2].yyzw;
     var comp = avatar_soft_compliance(m0, m1, m2, p_skel, factors.x) * part_gain;
     comp.w = max(comp.w, (lobes.x + lobes.y) * m1[3].z * part_gain.w * select(0.0, 1.0, m1[3].x > 0.0));
     let c_peak = max(max(comp.x, comp.y), max(comp.z, comp.w));
     if (c_peak <= 1e-4) {
-        return stride;
+        return motion;
     }
     let max_d_region = max(
         max(comp.x * m1[0].w, comp.y * m1[0].w),
@@ -831,7 +839,7 @@ fn avatar_soft_offset(
         support += w_k;
     }
     total /= soft_max(support, 1.0, 0.25);
-    return stride + soft_cap_disp(total, max_d_region + firm_room);
+    return motion + soft_cap_disp(total, max_d_region + firm_room);
 }
 
 fn has_soft_deform(rec: DrawRecord) -> bool {
@@ -1062,13 +1070,14 @@ fn attached_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, n_local: v
         let base = rec.flags.y;
         let idx = base + AVATAR_SOFT_DEFORM;
         let m1 = palettes[idx + 1u];
-        if (m1[3].y > 0.0 || m1[3].w > 1e-4) {
+        let follows = palettes[idx + CHEST_MOTION_SLOT][0].w > 0.0 || palettes[idx + LOWER_MOTION_SLOT][0].w > 0.0;
+        if (m1[3].y > 0.0 || m1[3].w > 1e-4 || follows) {
             let m3 = palettes[idx + 3u];
             let factors = soft_skin_factors(rec.flags.z, m3, in.joints, in.weights);
             if (factors.y > 1e-4) {
                 let p_skel = cached_soft_p_skel;
-                var deform_on = false;
-                if (m1[3].y > 0.0) {
+                var deform_on = follows && dot(cached_soft_d0, cached_soft_d0) > 1e-14;
+                if (!deform_on && m1[3].y > 0.0) {
                     let comp = avatar_soft_compliance(palettes[idx], m1, palettes[idx + 2u], p_skel, factors.x);
                     deform_on = max(max(comp.x, comp.y), max(comp.z, comp.w)) > 1e-4;
                 }

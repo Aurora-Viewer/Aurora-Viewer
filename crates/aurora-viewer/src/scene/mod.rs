@@ -146,6 +146,8 @@ mod shown_bakes;
 mod skin_binds;
 pub mod snow_detail;
 pub mod snow_trail;
+#[cfg(test)]
+mod soft_surface;
 pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
