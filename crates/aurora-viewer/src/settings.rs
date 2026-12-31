@@ -1136,7 +1136,7 @@ pub struct Settings {
     pub windows_tear_off: bool,
     /// The windows outside the viewer's come in front of other programs
     /// whenever the viewer is the active program, without staying topmost
-    /// (`outside::Outside::keep_above`; Windows). Aurora's own, off by
+    /// (`outside::Outside::keep_above`; Windows). Aurora's own, on by
     /// default: the reference viewers' floaters never leave their window.
     pub popouts_above: bool,
     /// Performance opens with the session (Preferences › General, off):
@@ -3223,7 +3223,7 @@ impl Default for Settings {
             windows_stop_bottom: false,
             title_buttons: Default::default(),
             windows_tear_off: false,
-            popouts_above: false,
+            popouts_above: true,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
