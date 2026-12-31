@@ -305,8 +305,8 @@ fn letters_in_order_find_nothing_that_leaves_or_hides() {
         lit()
     };
     let types = aurora_i18n::tr!("render-types-menu");
-    assert_eq!(lit_by("qtuvw", "Me", "Qrs tuvw").as_deref(), Some("Qrs tuvw"));
-    assert_eq!(lit_by("qtuvw", types, "Qrs tuvw"), None);
+    assert_eq!(lit_by("qrtuv", "Me", "Qrs tuvw").as_deref(), Some("Qrs tuvw"));
+    assert_eq!(lit_by("qrtuv", types, "Qrs tuvw"), None);
     let out = aurora_i18n::tr!("ui-bars-log-out");
     if out == "Log out" {
         assert_eq!(lit_by("lgou", "Me", out), None);
