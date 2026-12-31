@@ -3512,9 +3512,9 @@ fn face_glow(emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3
 
 // How much the blended face of `rec` lies on the solid surface in its
 // pixel, `n` its geometry's normal (`shade_material`). A rigged one by the
-// distance alone, as in the lighting depth (`texel_lies`): a layer worn on
-// a body is a few millimetres off it all over, and a strand of hair that
-// stands across the scalp is held to lie on it too.
+// distance alone: a layer worn on a body is a few millimetres off it all
+// over, and a strand of hair that stands across the scalp is held to lie on
+// it too.
 fn face_on_solid(rec: DrawRecord, in: VsOut, n: vec3<f32>) -> f32 {
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
         return on_occlusion_surface(in.clip.xy, in.world_pos);

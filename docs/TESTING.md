@@ -20933,8 +20933,9 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_CAMERA=close,650,615,55` in a 1600 x 1000 window,
   `AURORA_DEMO_SUN=30,50` (or `330,50`), `AURORA_SHADOWS=3` and
   `AURORA_CONTACT_SHADOWS=1`, captures at frames 780 to 900 every 20
-  with `AURORA_BLEND_AO=alt`: nothing on the water in front of the posts
-  changes from one second to the next, nor with `AURORA_RT_SHADOWS=1`.
+  with `AURORA_BLEND_AO=alt`: the water in front of the posts stays the
+  same from one second to the next, but for a pixel or two at their edges
+  (up to ten with `AURORA_RT_SHADOWS=1`, against more than 500 before).
   Before, the water took the posts' own shadow mask: dark dots in front
   of each, or the whole of its foot with the ray-traced shadows, which
   changed with each pixel the camera moved
@@ -20957,7 +20958,8 @@ What the inventory must show with these scenarios:
   beside it, and hard jagged streaks on the pane, white where the glass
   hid the occlusion of what stands behind it. (The pane stands a
   centimetre from the balls and the shelves' edges: there it takes their
-  occlusion, as a face lying on a surface does, see `AURORA_BLEND_AO`.)
+  occlusion where they are turned as it is, as a face lying on a surface
+  does, see `AURORA_BLEND_AO`.)
 - **`AURORA_FONT_FALLBACK=0`**: uses only the embedded fonts, as before the
   system fallback fonts were added: the characters they lack (Georgian,
   CJK, Arabic, mathematical letters…) become squares again. To compare with

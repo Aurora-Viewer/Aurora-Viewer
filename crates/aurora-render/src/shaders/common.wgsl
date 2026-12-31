@@ -2857,7 +2857,7 @@ var<private> contact_share: f32 = 1.0;
 // How much of the traced sun's glass the fragment takes with its shadow
 // (`sun_shadow`): all on the surface the mask was traced for, none on a
 // blended layer that only lies on it (`contact_share` from
-// `on_occlusion_surface`). The glass in that surface's mask is mostly the
+// `lies_on_solid`). The glass in that surface's mask is mostly the
 // layer itself: a sea's foam lying on the sand went dark in its own
 // shadow (2026-11-22, grid report of beta6). As the Legacy Viewer, whose
 // blended face is lit where its own texel casts in the shadow map, the
@@ -3459,7 +3459,7 @@ var<private> surface_occlusion: f32 = 0.0;
 // mode no longer shows a line down the middle (#882). 1 on an opaque
 // surface, 0 on a translucent face, blend_screen_share between; and on a
 // blended face not yet solid, how much it lies on a solid surface
-// (`on_occlusion_surface`) where that is more. A soft layer worn on a body
+// (`lies_on_solid`) where that is more. A soft layer worn on a body
 // (a tattoo, a blush, a second skin) fades out over the skin: taking none,
 // over a skin that takes them, it lit the skin back up as far as the line
 // where it enters that depth and stopped there, a hard edge in every
@@ -3511,15 +3511,21 @@ const SURFACE_TURN: f32 = 0.7;
 // How far off the line of its two neighbours a pixel may lie and still be
 // on their surface: this share of the step to the first one, or this many
 // pixels' widths of depth where that is more. A round thing strays by a
-// quarter of the step in the last pixel before its outline, and the
-// triangles of a coarse one by more; across the edge of a post the whole
-// step is off the line.
+// quarter to a half of the step in the last pixel before its outline, and
+// the triangles of a coarse one by more; across the edge of a post the
+// whole step is off the line.
 const SURFACE_BEND: f32 = 0.5;
 const SURFACE_BEND_PIXELS: f32 = 1.0;
 
+// The solid surfaces' depth in the pixel `px`; 0, as for the sky, off the
+// screen: the last pixel repeated there would pass for a surface that faces
+// the camera, along the edges of the screen.
 fn solid_depth_at(px: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(solid_depth));
-    return textureLoad(solid_depth, clamp(px, vec2<i32>(0), size - vec2<i32>(1)), 0);
+    if (any(px < vec2<i32>(0)) || any(px >= size)) {
+        return 0.0;
+    }
+    return textureLoad(solid_depth, px, 0);
 }
 
 // Where the solid surface of depth `depth` in the pixel `px` stands, from
@@ -3553,7 +3559,7 @@ fn solid_step(px: vec2<i32>, depth: f32, here: vec3<f32>, way: vec2<i32>, width:
 
 // The cosine between a face of the normal `n` (the geometry's, not the
 // normal map's) and the solid surface in the pixel `px`, of depth `depth`;
-// 0 where the depths tell no surface there: a post one or two pixels wide,
+// 0 where the depths tell no surface there: a post up to three pixels wide,
 // or its side seen edge-on, whose one slope left would pass for the
 // water's.
 fn solid_turn(px: vec2<i32>, depth: f32, n: vec3<f32>) -> f32 {
@@ -3567,6 +3573,12 @@ fn solid_turn(px: vec2<i32>, depth: f32, n: vec3<f32>) -> f32 {
         return 0.0;
     }
     return abs(dot(normalize(n), across)) / sqrt(size);
+}
+
+// How much a face of the normal `n` is turned as the solid surface in the
+// pixel `px`.
+fn turned_share(px: vec2<i32>, n: vec3<f32>) -> f32 {
+    return smoothstep(SURFACE_TURN_CLEAR, SURFACE_TURN, solid_turn(px, solid_depth_at(px), n));
 }
 
 // How much a face of the normal `n` lies on the solid surface in its
@@ -3584,7 +3596,7 @@ fn lies_on_solid(frag: vec2<f32>, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     let size = vec2<i32>(textureDimensions(solid_depth));
     let px = clamp(vec2<i32>(screen_uv(frag) * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
-    return near * smoothstep(SURFACE_TURN_CLEAR, SURFACE_TURN, solid_turn(px, solid_depth_at(px), n));
+    return near * turned_share(px, n);
 }
 
 // The opacities from which a blended texel is opaque to the eye, and

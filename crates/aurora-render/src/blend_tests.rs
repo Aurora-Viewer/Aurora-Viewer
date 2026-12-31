@@ -1048,13 +1048,14 @@ fn rule(v: vec4<f32>) -> f32 {
     var n = UP;
     if (v.z == 1.0) { n = -LEVEL; }
     if (v.z == 2.0) { n = solid_point(px, solid_depth_at(px)) - vec3<f32>(0.0, 0.0, 2.0); }
-    return smoothstep(SURFACE_TURN_CLEAR, SURFACE_TURN, solid_turn(px, solid_depth_at(px), n));
+    return turned_share(px, n);
 }";
     [
         seen.to_owned(),
         scene.to_owned(),
         shader_function(&common, "solid_step", &["SURFACE_BEND", "SURFACE_BEND_PIXELS"]),
-        shader_function(&common, "solid_turn", &["SURFACE_TURN_CLEAR", "SURFACE_TURN"]),
+        shader_function(&common, "solid_turn", &[]),
+        shader_function(&common, "turned_share", &["SURFACE_TURN_CLEAR", "SURFACE_TURN"]),
         rule.to_owned(),
     ]
     .concat()
@@ -1107,8 +1108,15 @@ fn a_flat_sheet_does_not_lie_on_the_post_that_stands_in_it_gpu() {
             bed.iter().all(|&share| share > 0.999),
             "the bed beside a post {width} wide: {bed:?}"
         );
+        let across: Vec<[f32; 4]> = beside.iter().map(|&[x, y, _, w]| [x, y, 1.0, w]).collect();
+        let upright = evaluate(&source, &across).expect("the adapter of the first run");
+        assert!(
+            upright.iter().all(|&share| share == 0.0),
+            "an upright face on the bed beside a post {width} wide: {upright:?}"
+        );
         // a sticker on the post, as near to it, lies on it as before (on a
-        // post of a pixel or two there is nothing to see of one)
+        // post of up to three pixels the depths tell no slope, and there is
+        // next to nothing to see of one)
         if width < 4 {
             continue;
         }
@@ -1135,7 +1143,7 @@ fn a_layer_on_a_round_or_creased_surface_still_lies_on_it_gpu() {
         return;
     };
     assert!(shares.iter().all(|&share| share > 0.999), "along the seam: {shares:?}");
-    // a ball 40 cm wide, 2 m off, as far as six pixels from its outline
+    // a ball 40 cm wide, 2 m off, as far as the last pixel before its outline
     let ball = turned_rule(
         "fn wall(ray: vec2<f32>, px: vec2<i32>) -> f32 {
     let dir = vec3<f32>(ray, 1.0);
@@ -1144,9 +1152,21 @@ fn a_layer_on_a_round_or_creased_surface_still_lies_on_it_gpu() {
     return (2.0 - sqrt(inside)) / dot(dir, dir);
 }",
     );
-    let inputs: Vec<[f32; 4]> = (-160..160).map(|x| [x as f32, 3.0, 2.0, 0.0]).collect();
+    let inputs: Vec<[f32; 4]> = (-167..167).map(|x| [x as f32, 3.0, 2.0, 0.0]).collect();
     let shares = evaluate(&ball, &inputs).expect("the adapter of the first run");
     assert!(shares.iter().all(|&share| share > 0.999), "across the ball: {shares:?}");
+    // a floor as far as the edges of the screen, past which there is no depth
+    let edge = turned_rule(
+        "fn wall(ray: vec2<f32>, px: vec2<i32>) -> f32 {
+    if (any(px < vec2<i32>(0)) || any(px >= vec2<i32>(40))) { return 0.0; }
+    return at_plane(ray, UP, -1.0);
+}",
+    );
+    let inputs: Vec<[f32; 4]> = (0..40)
+        .flat_map(|i| [[i, 0], [i, 39], [0, i], [39, i]].map(|[x, y]| [x as f32, y as f32, 0.0, 0.0]))
+        .collect();
+    let shares = evaluate(&edge, &inputs).expect("the adapter of the first run");
+    assert!(shares.iter().all(|&share| share > 0.999), "along the screen's edges: {shares:?}");
 }
 
 /// The same layer in the occlusion's depth: it rises out of the skin it
@@ -1257,6 +1277,14 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
     let face = body(&object, "face_on_solid");
     assert!(face.contains("FLAG_SKINNED"), "a layer worn on a body: by the distance alone");
     assert!(face.contains("return lies_on_solid(in.clip.xy, in.world_pos, n);"));
+    let lies = body(&common, "lies_on_solid");
+    assert!(lies.contains("let near = on_occlusion_surface(frag, world_pos);"), "near it");
+    assert!(lies.contains("return near * turned_share(px, n);"), "and turned as it");
+    let depth = body(&common, "solid_depth_at");
+    assert!(
+        depth.contains("if (any(px < vec2<i32>(0)) || any(px >= size)) {\n        return 0.0;"),
+        "no surface past the edges of the screen"
+    );
     assert!(shade.contains("max(share, on)"), "the larger of the two shares");
     // the solid depth is copied between the solid texels and the others;
     // the rising ones read it and write the depth alone
