@@ -161,6 +161,31 @@ fn type_confirmation_retains_its_scope_while_other_windows_and_folder_jobs_are_a
     assert_eq!(imports.spent, 0);
 }
 
+/// The rows left out are those of the confirmation, not of the moment the
+/// folders are there.
+#[test]
+fn a_reload_that_fails_while_the_folders_are_made_keeps_its_row() {
+    let (mut imports, mut world, inventory, settings, prices) = fixture(false);
+    let unreadable = Entry::new("notes.txt".into(), Err("unsupported".into()), Default::default());
+    let mut reloading = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    // the state `load_again` makes
+    reloading.reloading = true;
+    reloading.status = Status::Preparing;
+    let (unreadable_id, reloading_id) = (unreadable.id, reloading.id);
+    imports.entries.push(unreadable);
+    imports.entries.push(reloading);
+    imports.sync_destinations(&settings, &world, &inventory);
+    imports.start_confirmed(&world, &inventory, &settings, &prices);
+    assert!(imports.pending_confirmed.is_some(), "{}", imports.message);
+    let row = imports.entries.iter_mut().find(|entry| entry.id == reloading_id).expect("row");
+    row.reloading = false;
+    row.status = Status::Error("still unreadable".into());
+    folders(&mut imports, &mut world);
+    assert!(imports.advance_confirmed(&world, &inventory).is_empty());
+    assert_eq!(imports.queue.len(), 1);
+    assert_eq!(imports.left_out, [unreadable_id]);
+}
+
 /// A quick import's folders are made while other files are ticked in the
 /// window: the count is the quick import's from its start.
 #[test]

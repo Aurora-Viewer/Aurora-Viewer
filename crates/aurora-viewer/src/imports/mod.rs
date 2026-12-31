@@ -1599,6 +1599,19 @@ impl Imports {
         permission_prefs: &Preferences,
         prices: &Prices,
     ) {
+        self.start_leaving(world, prefs, permission_prefs, prices, None);
+    }
+
+    /// `start`, for an upload confirmed earlier: `left_out` holds the rows it
+    /// could not read when it was confirmed.
+    fn start_leaving(
+        &mut self,
+        world: &crate::world::World,
+        prefs: &crate::ui::inventory::InventoryPreferences,
+        permission_prefs: &Preferences,
+        prices: &Prices,
+        left_out: Option<Vec<Uuid>>,
+    ) {
         if self.busy() {
             return;
         }
@@ -1726,7 +1739,11 @@ impl Imports {
         // the window's own upload (a quick import has `only`): the files it
         // could not read leave with it (`poll`)
         self.retire_unreadable = false;
-        self.left_out = if self.only.is_none() { self.unreadable_rows() } else { Vec::new() };
+        self.left_out = match left_out {
+            Some(ids) => ids,
+            None if self.only.is_none() => self.unreadable_rows(),
+            None => Vec::new(),
+        };
         self.check = stored::Check::Due;
         self.confirm = false;
         self.spent = 0;

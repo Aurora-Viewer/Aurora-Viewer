@@ -10006,8 +10006,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   its batch with the three files, and nothing is uploaded before its
   confirmation. A real drop from Explorer (Windows), Finder (macOS) or an X11
   file manager (Linux) takes the same way; native Wayland sends no drop events
-  yet, so there files come in through the import window's Add files and Add
-  folder buttons.
+  yet, so there files come in through the import window's Add files and Folder
+  buttons, or through the floating import bar when "Upload with the floating
+  import bar" is on.
 - **`AURORA_DEMO_IMPORTS=icon-bar`** opens the import floating block without
   a disk dialog: a toolbar block of the import buttons, moved by a drag on it.
   Animation and mesh open the import window on their category, reusing
