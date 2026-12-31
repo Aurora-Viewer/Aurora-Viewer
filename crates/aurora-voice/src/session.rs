@@ -147,6 +147,8 @@ enum Outcome {
     /// The region answered the offer, but no connection to its voice server
     /// came up.
     Unreachable,
+    /// The region did not take our candidates, sent after its answer.
+    Refused,
 }
 
 /// When the voice server learns our network addresses (ICE candidates).
@@ -182,13 +184,16 @@ impl OfferOrder {
     }
 
     /// The order of the next attempt: the other one when the voice server
-    /// could not be reached, unless our own link is down.
-    fn after(self, outcome: &Outcome, offline: bool) -> Self {
-        if *outcome == Outcome::Unreachable && !offline {
-            self.other()
-        } else {
-            self
-        }
+    /// could not be reached, or when the region refused our candidates twice
+    /// in a row (`refused_before`: one failed request is no reason to leave
+    /// an order that works). Not when our own link was `down` meanwhile.
+    fn after(self, outcome: &Outcome, refused_before: bool, down: bool) -> Self {
+        let switch = match outcome {
+            Outcome::Unreachable => true,
+            Outcome::Refused => refused_before,
+            Outcome::Retry | Outcome::Shutdown => false,
+        };
+        if switch && !down { self.other() } else { self }
     }
 
     /// For the log.
@@ -235,6 +240,7 @@ pub(crate) async fn run(
     let mut link = http.link.clone();
     let mut delay = Duration::ZERO;
     let mut order = OfferOrder::OfferFirst;
+    let mut refused = false;
     loop {
         tokio::select! {
             biased;
@@ -249,8 +255,8 @@ pub(crate) async fn run(
         if outcome == Outcome::Shutdown {
             break;
         }
-        let offline = http.link.as_ref().is_some_and(|link| *link.borrow());
-        order = used.after(&outcome, offline);
+        order = used.after(&outcome, refused, was_down(link.as_ref()));
+        refused = outcome == Outcome::Refused;
         let next = order.usable(params.signaling_cap_url.as_deref());
         if next != used {
             log::warn!("voice: no connection with {}, next try with {}", used.name(), next.name());
@@ -262,6 +268,12 @@ pub(crate) async fn run(
         delay = (delay + Duration::from_secs_f32(jitter_secs())).min(MAX_RETRY_WAIT);
     }
     shared.set_status(VoiceStatus::Disconnected);
+}
+
+/// Whether our own link is down, or was since [`wait_for_link`] last let an
+/// attempt start: an outage can end before the attempt it broke.
+fn was_down(link: Option<&watch::Receiver<bool>>) -> bool {
+    link.is_some_and(|link| *link.borrow() || link.has_changed().unwrap_or(false))
 }
 
 // A change wakes an existing backoff. Stagger neighbour connections behind
@@ -1192,7 +1204,7 @@ async fn session_loop(
                 Some(Event::CandidatesRefused) => {
                     if connected_at.is_none() {
                         shared.set_status(VoiceStatus::Error("voice connection lost".into()));
-                        return Outcome::Retry;
+                        return Outcome::Refused;
                     }
                 }
                 Some(Event::DataOpen(dc)) => {

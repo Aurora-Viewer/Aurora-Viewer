@@ -561,14 +561,16 @@ fn has_candidates(body: &Llsd) -> bool {
     body.get("jsep").get("sdp").as_str().contains("a=candidate:")
 }
 
-/// The first attempt does not connect, because the region refuses our
-/// candidates or because the voice server never answers our checks: the next
-/// one gives them in the offer, in a session of its own, and connects.
+/// Our candidates sent after the answer do not connect: the region refuses
+/// them at two attempts in a row, or the voice server never answers our
+/// checks at the first. The next attempt gives them in the offer, in a
+/// session of its own, and connects.
 fn check_other_order_after(refused: bool) {
     let server_rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let state = Arc::new(ServerState::default());
     state.refuse_ice.store(refused, Ordering::Relaxed);
-    state.unreachable.store(1, Ordering::Relaxed);
+    let failed = if refused { 2 } else { 1 };
+    state.unreachable.store(failed, Ordering::Relaxed);
     let url = start_fake_server(server_rt.handle().clone(), state.clone(), Uuid::from_u128(0x43));
     let params = VoiceConnectParams {
         provision_cap_url: url.clone(),
@@ -588,10 +590,11 @@ fn check_other_order_after(refused: bool) {
     wait_for("the other order", limit, || session.status() == crate::VoiceStatus::Connected);
     assert_eq!(started.elapsed() < CONNECT_TIMEOUT, refused);
     let offers: Vec<_> = state.provision_bodies.lock().iter().map(has_candidates).collect();
-    assert_eq!(offers, [false, true]);
-    assert_eq!(state.logouts.lock().len(), 1, "the first session is left");
+    assert_eq!(offers.len(), failed + 1);
+    assert!(offers[failed] && !offers[..failed].contains(&true), "{offers:?}");
+    assert_eq!(state.logouts.lock().len(), failed, "the failed sessions are left");
     drop(session);
-    wait_for("logout", Duration::from_secs(10), || state.logouts.lock().len() == 2);
+    wait_for("logout", Duration::from_secs(10), || state.logouts.lock().len() == failed + 1);
     for pc in state.peers.lock().drain(..).collect::<Vec<_>>() {
         let _ = server_rt.block_on(pc.close());
     }
@@ -610,13 +613,38 @@ fn a_silent_voice_server_is_tried_with_the_other_order() {
 fn the_offer_order_changes_only_when_the_server_is_not_reached() {
     use OfferOrder::{CandidatesFirst, OfferFirst};
     for order in [OfferFirst, CandidatesFirst] {
-        assert_eq!(order.after(&Outcome::Unreachable, false), order.other());
-        assert_eq!(order.after(&Outcome::Unreachable, true), order, "our own link is down");
-        assert_eq!(order.after(&Outcome::Retry, false), order, "what connected is kept");
+        for refused_before in [false, true] {
+            assert_eq!(order.after(&Outcome::Unreachable, refused_before, false), order.other());
+            assert_eq!(
+                order.after(&Outcome::Unreachable, refused_before, true),
+                order,
+                "our own link was down"
+            );
+            assert_eq!(order.after(&Outcome::Retry, refused_before, false), order, "what connected is kept");
+        }
+        assert_eq!(order.after(&Outcome::Refused, false, false), order, "one failed request");
+        assert_eq!(order.after(&Outcome::Refused, true, false), order.other());
+        assert_eq!(order.after(&Outcome::Refused, true, true), order);
         assert_eq!(order.usable(Some("http://sim/cap")), order);
         for none in [None, Some("")] {
             assert_eq!(order.usable(none), CandidatesFirst);
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_over_before_the_attempt_ends_is_seen() {
+    let (tx, rx) = watch::channel(false);
+    let mut link = Some(rx);
+    let primary = AtomicBool::new(true);
+    assert!(!was_down(None));
+    for _ in 0..2 {
+        assert!(wait_for_link(&mut link, Duration::ZERO, &primary).await);
+        assert!(!was_down(link.as_ref()));
+        tx.send_replace(true);
+        assert!(was_down(link.as_ref()));
+        tx.send_replace(false);
+        assert!(was_down(link.as_ref()));
     }
 }
 
