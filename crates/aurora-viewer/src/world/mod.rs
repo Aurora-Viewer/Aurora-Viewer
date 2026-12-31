@@ -4672,6 +4672,11 @@ impl World {
                 self.appearance_watch.debug_drop(&mut a);
                 let id = a.avatar_id;
                 self.listed_worn.insert(id, a.attachments.clone());
+                // (for the log line: what the message itself carried)
+                let had_textures = a.texture_entry.is_some();
+                if let Some((old, _)) = self.appearances.get(&id) {
+                    appearance_watch::keep_textures(&mut a, old);
+                }
                 let own = id == self.agent_id;
                 let received = if own {
                     self.appearance_cof_version(&id).max(self.outfit.stepped_cof_version())
@@ -4733,7 +4738,7 @@ impl World {
                     log::info!(
                         "own appearance received: COF version {}, bakes {}, hover height {:+.3} m",
                         a.cof_version,
-                        if a.texture_entry.is_some() { "present" } else { "absent" },
+                        if had_textures { "present" } else { "absent" },
                         a.hover_height
                     );
                 }
@@ -8713,7 +8718,17 @@ mod appearance_tests {
         world.apply(NetEvent::Appearance(appearance(6, 253)));
         assert_eq!(cof(&world), Some((7, true)), "an older one");
         world.apply(NetEvent::Appearance(appearance(7, 253)));
-        assert_eq!(cof(&world), Some((7, true)), "the healthy copy, the textures before kept");
+        assert!(!world.appearance_watch.own_healthy(), "no textures, the broken ones stay");
+        let mut te = aurora_prim::TextureEntry::default();
+        te.faces.resize(45, Default::default());
+        for face in &mut te.faces {
+            face.texture = Uuid::from_u128(9);
+        }
+        world.apply(NetEvent::Appearance(AvatarAppearance {
+            texture_entry: Some(Arc::new(te)),
+            ..appearance(7, 253)
+        }));
+        assert!(world.appearance_watch.own_healthy(), "the healthy copy");
     }
 
     /// A new version came without its bakes (the ones before are kept): the

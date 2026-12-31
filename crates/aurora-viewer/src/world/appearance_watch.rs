@@ -114,16 +114,19 @@ pub fn healthy(a: &AvatarAppearance) -> bool {
         })
 }
 
+/// No textures at all, or unreadable ones: those held stay, and the look is
+/// judged with them.
+pub fn keep_textures(new: &mut AvatarAppearance, old: &AvatarAppearance) {
+    if new.texture_entry.is_none() {
+        new.texture_entry.clone_from(&old.texture_entry);
+    }
+}
+
 /// A bake the new appearance leaves undefined stays the one before
 /// (LLVOAvatar::applyParsedAppearanceMessage, indra/newview/llvoavatar.cpp:
 /// the skirt, left arm, left leg and aux channels may go away).
 pub fn keep_bakes(new: &mut AvatarAppearance, old: &AvatarAppearance) {
-    let Some(old) = old.texture_entry.as_ref() else {
-        return;
-    };
-    // (no textures at all, or unreadable ones: all of those before stay)
-    let Some(new) = new.texture_entry.as_mut() else {
-        new.texture_entry = Some(old.clone());
+    let (Some(new), Some(old)) = (new.texture_entry.as_mut(), old.texture_entry.as_ref()) else {
         return;
     };
     for slot in KEPT_BAKES {
@@ -194,8 +197,8 @@ impl AppearanceWatch {
     /// The new region starts counting again; what is known of our own look
     /// stays.
     pub fn region_changed(&mut self) {
+        // (`broken` stays: it is about the looks held, which stay too)
         self.others.clear();
-        self.broken.clear();
         let repairs = std::mem::take(&mut self.own.repairs);
         // (the wait after a repair goes on in the new region)
         let due = self.own.due.filter(|_| !repairs.is_empty());
@@ -470,6 +473,8 @@ mod tests {
         assert!(!watch.came_broken(&THEM));
         watch.came(THEM, false, &look(0, Uuid::from_u128(9)), now);
         assert!(watch.came_broken(&THEM));
+        watch.region_changed();
+        assert!(watch.came_broken(&THEM), "the old look is still the one held");
         watch.came(THEM, false, &look(200, Uuid::from_u128(9)), now);
         assert!(!watch.came_broken(&THEM));
     }
@@ -479,7 +484,7 @@ mod tests {
         let old = look(200, Uuid::from_u128(9));
         let mut new = look(200, Uuid::nil());
         new.texture_entry = None;
-        keep_bakes(&mut new, &old);
+        keep_textures(&mut new, &old);
         assert_eq!(new.texture_entry.expect("textures").faces[8].texture, Uuid::from_u128(9));
     }
 
