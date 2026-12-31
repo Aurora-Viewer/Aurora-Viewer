@@ -385,10 +385,24 @@ pub(crate) struct Probes {
 
 /// The `enabled` word of the probes' set (`probe_set.enabled` in the
 /// shaders) for a frame with `probes` probes: what [`Probes::upload`] writes,
-/// and what the main view's folded pipelines take as a constant
-/// (pipeline_fold.rs).
+/// also the ordinary values of the folded switch (pipeline_fold.rs).
 pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
     u32::from(enabled && probes > 0)
+}
+
+/// Only the folded main view distinguishes the sky alone. Require a
+/// single allocated slot so that an empty view while local probes are
+/// being captured never requests a second set of pipelines.
+pub(crate) fn folded_probes(enabled: bool, slots: u32, active: &[ProbeGpu]) -> u32 {
+    if enabled
+        && slots == 1
+        && let [sky] = active
+        && sky.slot[0] == 0
+        && sky.params[3] == 0.0
+    {
+        return 2;
+    }
+    enabled_word(enabled, active.len())
 }
 
 /// Whether the view takes the clouds' share of the ambient from the probes,
@@ -401,6 +415,19 @@ pub(crate) fn clouds_read(kept: bool, enabled: bool, probes: usize) -> bool {
 }
 
 impl Probes {
+    // All renderers share the counter. The headset's eyes and a renderer
+    // made again each get their own set.
+    fn next_set() -> u32 {
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// Request a new capture cycle without allocating the textures again.
+    pub(crate) fn restart(&mut self) -> u32 {
+        self.set = Self::next_set();
+        self.set
+    }
+
     /// The cube slots a device can hold of the `slots` asked: six layers
     /// per cube, 256 probes want 1536 (desktop GPUs allow 2048).
     pub fn fitted_slots(device: &wgpu::Device, slots: u32) -> u32 {
@@ -638,12 +665,9 @@ impl Probes {
         };
         let irradiance_bgs = irradiance_from(&cube);
         let irr_source_bgs = irradiance_from(&irr_cube);
-        // (of all renderers: the headset's eyes and a renderer made again
-        // whole hold sets of their own)
-        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         Probes {
             slots,
-            set: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            set: Self::next_set(),
             array_view,
             irradiance_view,
             capture_targets,
@@ -1084,6 +1108,25 @@ mod tests {
             params: [1.0, 1.0, 1.0, kind],
             slot: [0; 4],
             box_inv: box_inv.to_cols_array_2d(),
+        }
+    }
+
+    #[test]
+    fn only_a_single_sky_slot_folds_out_the_local_probes() {
+        let sky = probe(Vec3::Z * 64.0, 4096.0, 0.0, Mat4::IDENTITY);
+        assert_eq!(folded_probes(true, 1, &[sky]), 2);
+        assert_eq!(enabled_word(true, 1), 1);
+        assert_eq!(folded_probes(false, 1, &[sky]), 0);
+        assert_eq!(folded_probes(true, 1, &[]), 0);
+        assert_eq!(folded_probes(true, 8, &[sky]), 1);
+        assert_eq!(folded_probes(true, 1, &[sky, sky]), 1);
+        let mut other = sky;
+        other.slot[0] = 1;
+        assert_eq!(folded_probes(true, 1, &[other]), 1);
+        for kind in [-1.0, 0.5, 1.0] {
+            other = sky;
+            other.params[3] = kind;
+            assert_eq!(folded_probes(true, 1, &[other]), 1);
         }
     }
 

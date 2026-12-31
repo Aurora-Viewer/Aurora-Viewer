@@ -5534,7 +5534,7 @@ impl Settings {
             specular_aa: self.specular_aa,
             water_reflection_scale: Self::reflection_scale(self.water_reflections),
             mirror_scale: Self::reflection_scale(self.mirrors),
-            probe_slots: self.probe_count.clamp(8, 256),
+            probe_slots: crate::scene::probes::request(self.reflection_probes, self.probe_count).1,
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),

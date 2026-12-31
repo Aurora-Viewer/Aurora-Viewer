@@ -8,6 +8,7 @@ fn transparent_pbr_sidedness_matches_colour_and_depth_on_gpu() {
     let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut fragments = String::new();
     for name in [
+        "blend_class",
         "fs_blend",
         "depth_contact",
         "fs_depth_contact",
@@ -32,6 +33,10 @@ const FLAG_ALPHA_MASK:u32={mask}u;
 const PORTAL_SURFACE_SCALE:f32=1.16;
 const BLEND_EARLY_DISCARD:bool=true;
 const BLEND_SPLIT:u32=0u;
+const BLEND_DIFFUSE:bool=false;
+const BLEND_CLASS:u32=0u;
+const FOLD_AVATAR_NO_WATER:bool=false;
+const FOLD_AVATAR_NO_SNOW:bool=false;
 const BLEND_WRITES_DEPTH:bool=true;
 const DEPTH_CONTACT_ALPHA:f32=0.5;
 const TRACE_RECEIVER_PASS:bool=false;
@@ -1479,8 +1484,12 @@ fn blended_faces_take_the_screen_terms_by_their_opacity_without_a_step_on_gpu() 
     // both terms of a blended face go through it
     let shade = &object[object.find("fn shade_material(").expect("shade_material")..];
     let shade = &shade[..shade.find("\n}").expect("shade_material end")];
-    assert!(shade.contains("let coverage = receiver_coverage(rec, in.uv, m.color.a);"));
-    assert!(shade.contains("blend_screen_share(coverage)"), "the shares of a blended fragment");
+    let (_, coverage) = shade.split_once("var coverage = m.color.a;").expect("the material's alpha");
+    let (guard, shares) = coverage
+        .split_once("coverage = receiver_coverage(rec, in.uv, coverage);")
+        .expect("the guide can reduce the coverage");
+    assert!(guard.contains("coverage >= SCREEN_BLEND_ALPHA || (TRACE_PATH && coverage >= 0.5)"));
+    assert!(shares.contains("blend_screen_share(coverage)"), "the shares of a blended fragment");
     assert!(!shade.contains("m.color.a >="), "no step on the opacity");
     // the opacity from which fs_depth_occlusion writes the face into that
     // depth
@@ -2073,6 +2082,14 @@ fn blended_passes_leave_once_after_their_material() {
             "{name}: another way out"
         );
     }
+    // Exact never writes depth. The material and water tests can return
+    // without discarding other lanes of the wave.
+    let once = shader_function(&object, "fs_blend_once", &[]);
+    let (_, after_face) = once.split_once("let portal =").expect("start of the material tests");
+    assert!(
+        !after_face.contains("discard;") && !after_face.contains("water_clip("),
+        "a late discard in Exact"
+    );
     // (never under the test that asks whether an empty texel may glare,
     // wherever it is written)
     for (at, _) in object.match_indices("legacy_may_glare(") {

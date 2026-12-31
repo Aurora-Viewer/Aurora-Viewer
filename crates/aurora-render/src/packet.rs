@@ -227,6 +227,8 @@ pub(crate) struct SceneGpu {
     pub textures: wgpu::BindGroup,
     pub vertices: wgpu::Buffer,
     pub skin: wgpu::Buffer,
+    pub skin_installed: u64,
+    pub skin_slots: Option<std::sync::Arc<Vec<crate::skin_slots::Face>>>,
     pub indices: wgpu::Buffer,
 }
 

@@ -3359,6 +3359,27 @@ impl Scene {
             self.refuse_mesh(key, gfaces, space, |face| renderer.cancel_mesh_upload(face));
             return;
         }
+        // A refused level contributes neither tables nor counts. A job that ran
+        // before device selection still has the final streams in CPU memory.
+        if matches!(key, GeomKey::Mesh { .. }) && renderer.geometry.skin_slots_enabled() {
+            let deferred = geom.skin_slots.is_none();
+            let mut ready = geom.skin_slots.unwrap_or_default().into_vec().into_iter().peekable();
+            for (i, (face, allocation)) in geom.faces.iter().zip(&gfaces).enumerate() {
+                let table = ready.next_if(|(at, _)| *at == i).map(|(_, t)| t);
+                let Some(mesh) = *allocation else { continue };
+                let input = match face {
+                    Some(jobs::FaceUpload::Staged(s)) if s.skinned => None,
+                    Some(jobs::FaceUpload::Memory(g)) => {
+                        let Some(skin) = g.skin.as_deref().filter(|s| s.len() == g.vertices.len()) else {
+                            continue;
+                        };
+                        deferred.then_some((skin, g.indices.as_slice()))
+                    }
+                    _ => continue,
+                };
+                renderer.geometry.remember_skin_slots(mesh, table, input);
+            }
+        }
         let g = Arc::new(GpuGeom {
             faces: gfaces,
             min: geom.min,
@@ -8432,9 +8453,7 @@ impl Scene {
             }),
         );
         self.lists.blend_depth = blend_order::sort(&mut self.blend_tmp, blend_order::rigged_apart());
-        self.lists.blend_depth_mode = blend_order::depth_mode();
-        self.lists.blend_exact_held = blend_order::exact_held();
-        self.lists.blend_precision = blend_order::precision();
+        blend_order::set_order(&mut self.lists);
         if self.lists.blend_depth_mode == aurora_render::RiggedBlendDepth::Exact {
             blend_order::nearest_first(&mut self.blend_tmp, self.lists.blend_depth);
         }

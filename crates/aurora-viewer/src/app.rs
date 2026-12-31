@@ -15894,9 +15894,8 @@ impl App {
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
-            let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
-            // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
-            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
+            let (level, requested) = crate::scene::probes::request(self.settings.reflection_probes, self.settings.probe_count);
+            let slots = gfx.renderer.probe_slots_held(requested);
             self.probes.follow(slots, level, gfx.renderer.probe_set());
             self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
             self.probes.refresh_per_sec = crate::scene::probes::refresh_rate(self.settings.probe_refresh);

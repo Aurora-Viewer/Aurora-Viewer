@@ -7389,6 +7389,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
+| `AURORA_DEMO_ALPHA_MATERIAL=pbr\|legacy\|mixed` | With `AURORA_DEMO_ALPHA_PLANES`, give the panes normal-mapped PBR or Legacy materials, or alternate them starting with Legacy |
 | `AURORA_DEMO_GLASS_PATCH=<percent>[,<alpha>]` | One translucent pane covering that part of the view (10 % by default), the rest holding no blended face: what the stochastic transparency spends outside the transparency |
 | `AURORA_DEMO_OIT_COLUMN=<tubes>[,<alpha>]` | A tall translucent column of nested tubes with a fine woven texture, left of the start view: many curved blended layers for the transparency in each anti-aliasing mode |
 | `AURORA_DEMO_BLEND_AO=1` or `layer` | A face whose two halves differ in alpha mode, under a hat brim, ahead and left of the start position (#882); `layer`: two skin spheres in niches, one under a layer that fades in soft patches |
@@ -8788,6 +8789,10 @@ both open states and the selection count. Capture at frame 620.
   sphere's by its weight. Used to check `AURORA_PROBE_WALK` on the probes
   the plaza does not have otherwise (its only probe is the mirror's, which
   is a hero probe and no cube map).
+  With `AURORA_PROBE_LEVEL` unset, turn local probes off, on and off
+  again. The sky must remain visible in reflective objects after each
+  capture. In a separate run with `AURORA_PROBE_LEVEL=0`, verify that
+  changing the number of local probes has no effect on the sky.
 - **`AURORA_DEMO_FOOT_TRACES=1`**: two layers of spheres (7 × 7 each)
   under the start position (`AURORA_DEMO_POS="132,126"`), their tops
   level just under the avatar's feet. With `AURORA_GROUND_FEET=1` the
@@ -17864,6 +17869,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | Submit even faces excluded by the opacity tests for occlusion depth and the rigged solid, fringe colour and coverage passes, continuously or five seconds in ten, to compare the cost at the same image |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_DRY=off` or `alt` | Disable or alternate the dry-avatar shaders and the Exact material variants |
 | `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the scene's folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
@@ -20579,6 +20585,27 @@ What the inventory must show with these scenarios:
   1600 × 900 and the frame is drawn again in the sorted order (the image
   stays the same as with `AURORA_OIT=0`). In `perf summary`, compare
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
+- **`AURORA_DEMO_ALPHA_MATERIAL=pbr|legacy|mixed`** selects the materials of
+  `AURORA_DEMO_ALPHA_PLANES`. Leaving it unset keeps the plain coloured panes.
+  Both materials use the same normal map. Legacy repeats it twice in each
+  direction and keeps the hue ramp. PBR uses a blue tint, metallic factor
+  0.1 and roughness 0.6. Both use the requested opacity. In `mixed` the
+  nearest pane is Legacy, the next is PBR, and the pair repeats.
+  Compare `AURORA_BLEND_ORDER=0` and `4` in separate runs. Use
+  `AURORA_PIPELINE_FOLD=alt` for a check within each mode. Watch the
+  edges of the cutouts, the highlights and the order of the colours.
+  For an animated case, add `AURORA_DEMO_HAIR_CARDS=100,layered,long`
+  and check dry and wet clothing separately.
+  For a comparison, enable PBR rendering in Graphics, use
+  `AURORA_DEMO_ALPHA_PLANES=6,0.3,0.25` and `AURORA_PROFILE=1`, and run each
+  material choice with the same camera, resolution and transparency mode.
+  Compare `g_transparent` in the `perf summary` after the shaders have
+  compiled. Keep opacity below 0.999 so the Legacy panes stay blended.
+  Repeat `mixed` with PBR lighting off. Look for changes in the blue tint,
+  coverage and glow of the glTF panes when the diffuse set becomes ready.
+  With PBR lighting back on, the mapped highlights should return. Check
+  `calls` as well as `blend` when alternating materials. Exact can issue
+  more draws for the same faces.
 - **`AURORA_LOD_AFTER_LOAD`** (`scene/lod_hold.rs`, `scene/meshes.rs`).
   With either mesh optimization enabled, Aurora can show the uploaded
   geometry first. A cached repair can supply the first geometry of a
@@ -20923,6 +20950,39 @@ What the inventory must show with these scenarios:
   one state give both figures from one session, one place). Measure with
   a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
   comes and goes under both states.
+- **`AURORA_PIPELINE_FOLD_DRY=off|alt`** controls the dry-avatar part of
+  scene folding. With `off`, the shaders keep the avatar weather checks
+  and Exact uses the full materials. Layers and Split keep the general
+  PBR and Legacy shaders but can still specialise a diffuse material
+  with weather checks. With `alt`, the dry path runs
+  in the same half as `AURORA_PIPELINE_FOLD=alt`. Leave that variable unset
+  to measure just the dry path.
+
+  Try `AURORA_DEMO_ALPHA_PLANES=6` or `AURORA_DEMO_HAIR_CARDS=100,layered,long`
+  with `AURORA_BLEND_ORDER=4` and `AURORA_PROFILE=1`. After the last
+  settings change, wait for `pipeline fold: a set made` for Exact and the
+  sets of the visible materials (`a diffuse set made`, `a PBR set made`,
+  `a legacy set made` when enabled). Compare `g_transparent` at the
+  same resolution and check `blend` and `blend_tris_k`. Add
+  `AURORA_DEMO_PROJECTOR=1` to check the path with projectors. Check
+  coverage and glow on both sides of the switch. To measure a rainy view
+  separately, set `AURORA_RAIN=1` and leave `AURORA_SNOW` unset. Check
+  `g_wet_ground` separately from the cost of the transparent faces.
+  Switch rain on while viewing a dry surface through several panes.
+  Distant rain must veil the faces as soon as the rain pass appears.
+  Switch it off again and check the panes while the ground is still wet.
+
+  For the rigged mask, use Exact with a single depth sample and
+  `AURORA_DEMO_HAIR=27,18,60,16` with long layered cards. Test a view
+  with particles in front of and behind the hair. Compare a small and
+  a large crowd at the same resolution. On hardware with blendable
+  RGBA32Float and Depth32Float the larger draw can reuse the mask.
+  A graphics capture should show one triangle for the rigged depth pass.
+  Check the same scene with a lower triangle count and verify that the
+  rigged geometry is drawn for depth again. Both paths use the same
+  half-coverage rule. The GPU test
+  `the_rigged_mask_keeps_raw_half_coverage_even_behind_a_colour_cut_on_gpu`
+  checks a contact behind several layers which together block the light.
 - **`AURORA_PIPELINE_FOLD_BREAK=refused|accepted|water|all`**: every folded set of
   `AURORA_PIPELINE_FOLD` gets an opaque pipeline with a fragment entry
   point its module lacks, which any device refuses: on any PC, what a Mac
@@ -21036,7 +21096,7 @@ What the inventory must show with these scenarios:
   The start's compile is compared between two launches (`off` against the
   default), Aurora's pipeline cache and the driver's emptied before each.
 - **`AURORA_ALT_SECONDS=<n>`**: the length, in seconds, of each half of
-  the alternations of `AURORA_PIPELINE_FOLD=alt`,
+  the alternations of `AURORA_PIPELINE_FOLD=alt`, `AURORA_PIPELINE_FOLD_DRY=alt`,
   `AURORA_PIPELINE_FOLD_MORE=alt`, `AURORA_RT_SUN_MORE_PASS=alt`,
   `AURORA_RT_GLASS=alt`, `AURORA_SHADOW_OCCLUSION=alt` and
   `AURORA_SHADER_PRUNE=alt` or `alt:all` (a whole number from 1 to 3600; five without it): a half is
@@ -22384,6 +22444,24 @@ parts, against the scene without weather. `--scenes` picks some,
     drawn that gave no time (every readback still waiting for the GPU, a
     frame the card refused, or timestamps that made no sense), which are in
     no average;
+  - `blend_draw` reports the transparency paths in the render statistics.
+    `blend_gpu` describes the frames with GPU timings in that summary.
+    Results can arrive later. For a steady comparison in full precision,
+    check that both say `Exact(Full)`. `Mixed` means more than one result,
+    `Unmeasured` means no reading, and `Empty` means no transparent draw.
+    `StandardMemory` and `StandardMsaa` identify fallbacks. `ReversedMemory`
+    and `ReversedMsaa` mark frames drawn by reversing an existing list
+    before a sorted list was available.
+  - Where shared skinning is supported, `skin_faces` and `skin_vertices`
+    give cumulative counts with a table over total uploads. `skin_kb`
+    reports the current CPU table budget in use, in KiB. `skin_samples`
+    counts distinct culling readbacks observed by the main thread in
+    the interval. Several can finish together and only the latest result
+    may reach the summary. `skin_draws`,
+    `skin_tris_k` and `skin_matrices` are averages per such readback for
+    the shared depth path, with triangles in thousands. A loaded table
+    need not be visible or selected. Compare `g_depth`, `g_shadows_depth`
+    and `gpu` at the same camera and geometry load.
   - the GPU time per element (`g_*`), over the same frames. On a Mac, Apple GPUs time only the
     boundaries of a pass: the elements are timed pass by pass (a mark
     between passes is the end of the pass before it, with the

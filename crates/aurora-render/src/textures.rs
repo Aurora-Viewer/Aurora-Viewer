@@ -932,6 +932,15 @@ impl PageStore {
         self.pages.get(page as usize)?.as_ref()
     }
 
+    /// Mirror `rez_still_grey` in object.wgsl. A slot can share the
+    /// loading texel regardless of its index, including after reuse.
+    fn ready_for_blend(&self, slot: u32) -> bool {
+        self.loc
+            .get(slot as usize)
+            .zip(self.loc.get(PLACEHOLDER as usize))
+            .is_some_and(|(base, grey)| base != grey)
+    }
+
     fn set_loc(&mut self, slot: u32, loc: u32) {
         let i = slot as usize;
         if let Some(l) = self.loc.get_mut(i) {
@@ -1862,6 +1871,10 @@ pub(crate) fn vertex_textures(limits: &wgpu::Limits) -> bool {
 }
 
 impl TextureTable {
+    pub(crate) fn ready_for_blend(&self, slot: u32) -> bool {
+        self.store.ready_for_blend(slot)
+    }
+
     /// `capacity`: slots (textures) of the table; `bindable`: elements the
     /// device lets a shader bind in one array, which bounds the pages.
     pub fn new(device: &wgpu::Device, writes: &mut GpuWrites, capacity: u32, bindable: u32, anisotropy: u16) -> Self {
@@ -3295,10 +3308,14 @@ mod tests {
         }
         let waiting = store.create_placeholder().expect("slot");
         let other = store.create_placeholder().expect("slot");
+        assert!(!store.ready_for_blend(waiting));
+        assert!(!store.ready_for_blend(u32::MAX));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
         // the missing grey, without a layer of its own; the others still load
         let (bytes, live) = (store.bytes, store.live);
         assert!(store.show_missing(waiting));
+        assert!(store.ready_for_blend(waiting));
+        assert!(!store.ready_for_blend(other));
         assert_eq!(store.loc[waiting as usize], store.loc[MISSING as usize]);
         assert_ne!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
         assert_eq!(store.loc[other as usize], store.loc[PLACEHOLDER as usize]);
@@ -3317,6 +3334,7 @@ mod tests {
         store.free(waiting);
         assert_eq!(store.loc[waiting as usize], WHITE_LOC);
         assert_eq!(store.create_placeholder(), Some(waiting));
+        assert!(!store.ready_for_blend(waiting));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
     }
 
