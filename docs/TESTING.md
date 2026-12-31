@@ -267,7 +267,8 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
 | `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
-| `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
+| `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces, the photo window's too: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
+| `AURORA_PHOTO_BLEND_ORDER=<0..5>` | The photo window's order alone, over `AURORA_BLEND_ORDER` (see Details) |
 | `AURORA_LOCAL_LIGHTS=0..4096` | Overrides "Maximum nearby lights" (Graphics › Light). Every graphics level keeps 64 (Potato 8), so a scene of more lamps lights the others only with this or the slider. Past 64, the main view takes the longer list (`light_list.rs`), the reflections and the traced lamps its first 64, a reflection probe the 64 nearest to it |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
@@ -478,6 +479,21 @@ with the switch off no object or avatar casts a shadow, whatever the
 quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
 switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
 too.
+
+`AURORA_PHOTO_BLEND_ORDER`: the photo window's own "Transparent surfaces"
+(0 Standard; 1 to 5 are all Exact, whose precision is Preferences', or the
+finest when Preferences are not on Exact: a photo is never drawn in the
+stochastic order). It holds while the window is open, over Preferences'
+order, and it is Exact by default. Under Exact, MSAA gives way to SMAA for as
+long, "Photo quality" included; a card that cannot draw the exact order keeps
+its MSAA and sorts.
+To see it, start with another order in Preferences and MSAA on:
+`AURORA_BLEND_ORDER=0`, `AURORA_PHOTO_BLEND_ORDER=4`, `AURORA_AA=3`,
+`AURORA_DEMO_VEILS=12,0` (curtains that cross) and
+`AURORA_DEMO_SNAPSHOT=viewfinder-drawer`: the crossings are right on both
+sides once the window is open. The log says
+`transparent surfaces: order 4, anti-aliasing 6 (photo window open)` as the
+window opens, and gives Preferences' own back as it closes.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -787,7 +803,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
-| `AURORA_DEMO_ISOLATE=own\|pick[-panel][-opaque][-keep][-back]` | The photo's isolation: our avatar alone on an empty background, or chosen with a click |
+| `AURORA_DEMO_ISOLATE=own\|pick\|hud[-panel][-opaque][-keep][-back][-place][-avatar][-square]` | The photo's isolation: our avatar alone on an empty background, or an avatar or a HUD chosen with a click |
 | `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
@@ -1300,8 +1316,8 @@ takes more at its peak than half of what the budget leaves free. A size goes
 up to 15360 a side and 15360 x 8640 pixels in all: `save:15360x15360` saves
 11520 x 11520. While the window shows the exact order of the transparent
 surfaces, no part is larger than the card has its lists for (54 Mpx with
-bindings of 4 GB), except a photo with the interface or the HUDs that one
-pass draws: it stays whole, as parts leave them out. With
+bindings of 4 GB), except a photo with the interface that one pass draws: it
+stays whole, as parts leave it out (each draws its share of the HUDs). With
 `AURORA_DEMO_SNAPSHOT_TILE=2048`, an 8K photo is drawn in 15 tiles: compare
 it with the same photo in one pass, the tiles must not show (the demo's
 particles and animations make a few levels of difference everywhere). Each
@@ -1492,8 +1508,20 @@ chooses in the scene instead (My choice): the pointer at the middle of the
 window, 70 % down (our avatar in the viewfinder), from frame 640, its name
 beside it, a click there at 650 (outlined from then on), and the choosing
 stopped at 680, unless `-keep`: the log gives `photo isolation: <id>
-chosen` and `isolation demo: choosing stopped, 1 chosen`. `-panel` opens
-the viewfinder's isolation panel. Use `AURORA_FPS_LIMIT=60`
+chosen` and `isolation demo: choosing stopped, 1 chosen`. `hud`, with
+`AURORA_DEMO_HUDS=1`, does the same with the pointer on the HUD left of the
+middle (the log: `photo isolation: HUD <id> chosen`): the eight HUDs show
+while choosing, the chosen one outlined; from 680 it is alone and fills the
+frame, `-place` leaves it where it sits, `-avatar` keeps our avatar with it
+(then it stays in its place). A square photo of it
+(`save:1080x1080:png:<folder>`) must not squeeze it. With
+`AURORA_DEMO_HUDS=faces` the HUD chosen is a see-through blue panel with
+nothing behind it: in the PNG its light tiles must be the blue of the
+viewfinder at 45 % opacity, not a darker one. With
+`AURORA_DEMO_SNAPSHOT_TILE=512` the same photo is drawn in parts and must be
+the same picture. `-square` gives the viewfinder a square frame: while
+choosing, the eight HUDs must sit inside it. `-panel` opens the
+viewfinder's isolation panel. Use `AURORA_FPS_LIMIT=60`
 and capture from frame 700 (`AURORA_AA=3` and `6` for the two edge paths,
 MSAA and SMAA). `-back` returns to the entire scene at frame 1500: with
 `AURORA_DEMO_STREAM=3000,3000`, `AURORA_VRAM_BUDGET_MB=2048` and
@@ -6043,7 +6071,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:bokeh=<highlights>[,<sides>[,<rim>]]][:debug]` | Depth of field at this aperture and focus distance, with this largest blur and the photo mode's bokeh |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
-| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
+| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences and the photo window would: the log gives the longest frame |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW=<0..1>` | Snow of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |
@@ -16106,9 +16134,11 @@ separate searches enabled and disabled; that preference controls only the text.
   Trash); the explorer and the breadcrumb stop at the folder; a search stays
   inside it.
 - `aurora-single-folder-window`: "Open in a new window" on the same folder,
-  beside the narrow main window: the whole inventory at the explorer's width
-  (800 px), on that folder and named after it; the column and the
-  breadcrumb go above it, and its folders' menu has "Open".
+  beside the narrow main window: the explorer on that folder, named after
+  it, without the column; the breadcrumb goes above it, and its folders'
+  menu has "Open". The demo places it at 800 px; opened by hand, it opens
+  narrow (540 px) from a narrow window, and at the explorer's width from any
+  other.
 - `aurora-additional`: the narrow main window, its "Additional inventory
   window" button (a second briefcase, right of CMT) lit, and the additional
   window on its left: the whole inventory with its tabs but no Received
