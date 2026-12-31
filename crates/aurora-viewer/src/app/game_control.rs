@@ -107,7 +107,9 @@ impl App {
             self.game_control.flycam = false;
         }
         self.game_control_demo();
-        let focused = self.focused || self.game_control.demo_started;
+        // while the gamepad profile moves the avatar (in VR, with the desktop
+        // window behind another too), scripts get the gamepad from here only
+        let focused = self.focused || self.game_control.demo_started || (self.settings.gamepad.enabled && self.joystick_input_focused());
         self.game_control
             .engine
             .update_controllers(&self.joystick.snapshot.devices, &self.settings.game_control, focused);
@@ -531,7 +533,7 @@ impl App {
 
     /// The keyboard's flags of this frame, for the next one's GameControlData
     /// (setExternalInput reads them before the controller adds its own):
-    /// `keys` before the joystick's part, `moved` with it.
+    /// `keys` without the joystick's part, `moved` with it.
     pub(super) fn game_control_keyboard(&mut self, keys: &MoveInput, moved: &MoveInput) {
         let i = self.joystick.motion.keys_for_scripts(keys, moved);
         self.game_control.keyboard_flags = self.world.agent.control_flags(i, self.camera.mouselook());

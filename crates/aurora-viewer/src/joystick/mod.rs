@@ -753,8 +753,8 @@ impl Motion {
     /// The movement that GameControlData sends as the keyboard's. A gamepad
     /// is in that message itself: its movement as keys too would push the
     /// stick's axis back and press the D-pad. LLViewerJoystick avoids it by
-    /// refusing gamepads (acceptInitializedDevice); a 3D mouse has no other
-    /// way into the message.
+    /// refusing gamepads (acceptInitializedDevice); a 3D mouse or another
+    /// joystick has no other way into the message.
     pub fn keys_for_scripts<'a>(
         &self,
         keys: &'a crate::agent::MoveInput,

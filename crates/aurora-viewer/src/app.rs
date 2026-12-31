@@ -11810,17 +11810,22 @@ impl App {
             || self.joystick.motion.player_movement_input()
             || (self.mouse_mode == MouseMode::Steer && self.right_drag);
         let crouch_key = i.down;
+        let sitting = self.world.agent.is_sitting();
         i.down |= self.joystick.motion.crouch;
         i.down = self.crouch_toggle.apply(
             self.settings.crouch_toggle,
             // A swimmer descends with the key, as in flight (crouch_toggle.rs).
             self.world.agent.flying || self.movement_runtime.state.swimming(),
-            self.world.agent.is_sitting(),
+            sitting,
             i.down,
             i.up || joystick_up,
         );
-        let mut keys = i;
-        keys.down &= crouch_key || !self.joystick.motion.crouch;
+        // what scripts get as the keyboard's: the gamepad's crouch is
+        // already in `i.down`, its other movement comes next
+        let keys = MoveInput {
+            down: self.crouch_toggle.from_key(crouch_key, i.down, sitting),
+            ..i
+        };
         self.joystick_avatar(&mut i);
         self.game_control_keyboard(&keys, &i);
         self.game_control_avatar(&mut i);
