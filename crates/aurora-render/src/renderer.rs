@@ -2250,7 +2250,7 @@ struct Pipelines {
     /// The same without the slope's bias: the sun's cascades
     /// (shadow_plane.wgsl).
     shadow_exact: wgpu::RenderPipeline,
-    /// Opaque shadow casters: the same vertices, no fragment shader.
+    /// Opaque shadow casters: position and skin inputs only, no fragment shader.
     shadow_depth: wgpu::RenderPipeline,
     /// The same with the faces seen from behind culled: one-sided opaque
     /// casters (`shadow_cull::path::SIDES`).
@@ -4720,6 +4720,16 @@ pub(crate) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+/// Same stream and stride as the full mesh. An opaque shadow never
+/// needs the normal or UV of a vertex, even on an animated face.
+fn position_layout() -> wgpu::VertexBufferLayout<'static> {
+    let mesh = vertex_layout();
+    wgpu::VertexBufferLayout {
+        attributes: &mesh.attributes[..1],
+        ..mesh
+    }
+}
+
 fn particle_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 11] = [
         wgpu::VertexAttribute {
@@ -4790,6 +4800,7 @@ fn particle_layout() -> wgpu::VertexBufferLayout<'static> {
 enum Vb {
     None,
     Mesh,
+    PositionAndSkin,
     Particle,
     Sprite,
     /// Aurora Weather's footprints, one an instance (`vs_snow_print`).
@@ -4910,13 +4921,15 @@ mod pick_bounds;
 #[path = "skin_depth.rs"]
 mod skin_depth;
 
+fn nvidia_vulkan(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Vulkan && info.vendor == 0x10de && info.driver == "NVIDIA"
+}
+
 /// Weight conversion and the invariant position have been compared
 /// between the two vertex shaders on this Vulkan driver family.
 /// A different driver keeps the ordinary depth path until validated.
 pub(crate) fn skin_slots_supported(info: &wgpu::AdapterInfo, device: &wgpu::Device) -> bool {
-    info.backend == wgpu::Backend::Vulkan
-        && info.vendor == 0x10de
-        && info.driver == "NVIDIA"
+    nvidia_vulkan(info)
         && device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
         && GpuCull::supported(device) && !crate::shader_reload::active()
         // The offline demo can read a changed object shader without a reload.
@@ -5398,6 +5411,18 @@ pub(crate) fn fiber_depth_vertices(limits: &wgpu::Limits, src: &str) -> (&'stati
 /// shade-once pass keeps to the scenes with no water nor snow on an avatar.
 fn weather_vertices(limits: &wgpu::Limits) -> bool {
     limits.max_storage_buffers_per_shader_stage >= 12
+}
+
+/// Leave the extra discards out of all other drivers' input, even when
+/// shader pruning is off (object.wgsl, BLEND_WRITES_DEPTH). Only after a
+/// cut or a successful store can we skip blending zeros into both targets.
+/// A contact still needs range.z.
+pub(crate) fn exact_writes(source: String, info: &wgpu::AdapterInfo) -> String {
+    if nvidia_vulkan(info) && !crate::shader_reload::active() && !crate::compute_modules::used_checkout() {
+        source.replace("// BLEND_SKIP_STORED", "if (out.range.z == 0.0) { discard; }")
+    } else {
+        source
+    }
 }
 
 /// The scene's module (`Backend::make_pipelines`): common, object and env
@@ -6390,6 +6415,7 @@ fn make_pipeline_folded(
     optional: bool,
 ) -> wgpu::RenderPipeline {
     let mesh_bufs = [Some(vertex_layout()), Some(skin_layout())];
+    let shadow_bufs = [Some(position_layout()), Some(skin_layout())];
     let part_bufs = [Some(particle_layout())];
     let sprite_bufs = [Some(sprite_layout())];
     let print_bufs = [Some(print_layout())];
@@ -6466,6 +6492,7 @@ fn make_pipeline_folded(
             buffers: match d.vb {
                 Vb::None => &[],
                 Vb::Mesh => &mesh_bufs,
+                Vb::PositionAndSkin => &shadow_bufs,
                 Vb::Particle => &part_bufs,
                 Vb::Sprite => &sprite_bufs,
                 Vb::Print => &print_bufs,
@@ -9991,14 +10018,15 @@ impl Backend {
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
         // `make_st`, when the method is first on)
-        let src = scene_shader_source(device.features(), paths);
+        let adapter_info = device.adapter_info();
+        let src = exact_writes(scene_shader_source(device.features(), paths), &adapter_info);
         let barycentric_wire = device.features().contains(wgpu::Features::SHADER_BARYCENTRICS);
         // (without the code the paths compiled out leave dead; `read`: for
         // the folded sets' own fragment modules)
         // Read and prune the scene once. A refused extension must not take
         // down the ordinary pipelines or leave them an invalid module.
         let make_scene = |text: &str| crate::shader_prune::create_shader_module_read(device, "scene", text);
-        let extended = if skin_slots_supported(&device.adapter_info(), device) {
+        let extended = if skin_slots_supported(&adapter_info, device) {
             let (made, error) = crate::gpu_alloc::scoped_error(device, || {
                 make_scene(&format!("{src}\n{}", include_str!("shaders/skin_weights.wgsl")))
             });
@@ -11722,18 +11750,23 @@ impl Backend {
             ..shadow_desc(label, fs)
         };
         let shadow_exact = batch.add(&module, &shadow_pl, exact_desc("shadow exact", Some("fs_shadow")));
-        // opaque casters: `fs_shadow` discards nothing of them, so the same
-        // vertex shader alone writes the same depth, without a texture read
-        // per fragment
-        let shadow_depth = batch.add(&module, &shadow_pl, exact_desc("shadow depth", None));
-        let shadow_depth_sided = batch.add(
-            &module,
-            &shadow_pl,
-            PipeDesc {
-                cull: Some(wgpu::Face::Back),
-                ..exact_desc("shadow depth sided", None)
-            },
-        );
+        // Only the opaque bins of the cascades guarantee no texture
+        // test and no layer bias. Portals force every caster through
+        // shadow_exact so the fragment shader still clips the opening.
+        // A development shader reload can still supply an older object.wgsl.
+        let (caster_vs, caster_layout) = if entries.has_entry(naga::ShaderStage::Vertex, "vs_shadow_depth") {
+            ("vs_shadow_depth", Vb::PositionAndSkin)
+        } else {
+            ("vs_shadow", Vb::Mesh)
+        };
+        let depth_desc = |label, cull| PipeDesc {
+            vs: caster_vs,
+            vb: caster_layout,
+            cull,
+            ..exact_desc(label, None)
+        };
+        let shadow_depth = batch.add(&module, &shadow_pl, depth_desc("shadow depth", None));
+        let shadow_depth_sided = batch.add(&module, &shadow_pl, depth_desc("shadow depth sided", Some(wgpu::Face::Back)));
         let shadow_terrain = batch.add(
             &module,
             &shadow_pl,
@@ -30403,6 +30436,31 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(u.sky_air[1], [1.0; 4]);
     }
 
+    /// Check what actually reaches a backend after the shader has been
+    /// pruned and specialized. No adapter is needed for this comparison.
+    #[test]
+    fn opaque_shadow_depth_skips_the_material_and_layer_bias() {
+        use crate::shader_prune::{functions_of, prune, staged};
+        use naga::ShaderStage::Vertex;
+        let source = scene_shader_source(wgpu::Features::empty(), ShaderPaths::ALL);
+        let mut module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        prune(&mut module);
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("scene shader");
+        let depth = functions_of(&module, Vertex, "vs_shadow_depth", &[]);
+        for needed in ["skinned_model", "lip_delta"] {
+            assert!(depth.iter().any(|name| name == needed), "{needed}");
+        }
+        for unused in ["layer_push", "cofactor", "vertex_normal", "face_st", "diffuse_uv", "tex_anim_st"] {
+            assert!(!depth.iter().any(|name| name == unused), "{unused}");
+        }
+        let full = staged(&module, &info, Vertex, "vs_shadow", &[]);
+        let lean = staged(&module, &info, Vertex, "vs_shadow_depth", &[]);
+        eprintln!("shadow vertex functions and SPIR-V words, full {full:?}, opaque {lean:?}");
+        assert!(lean.0 < full.0 && lean.1 < full.1);
+    }
+
     /// The scene pass tests its vertices against the depth the prepasses
     /// wrote (`GreaterEqual`): a fragment whose depth is one step under
     /// the prepass's is rejected and shows what is behind (the sky seen
@@ -30412,8 +30470,9 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     /// up, through the prepass's vertex shader and through the scene
     /// pass's (`vs_main`, `vs_terrain`) with 4 samples, and compares the
     /// two depths sample for sample. The thin prepasses (with or without
-    /// motion) and scene must agree at one sample too. Needs a GPU:
-    /// `cargo test -p aurora-render prepass_depth -- --ignored`.
+    /// motion) and scene must agree at one sample too. Compare the opaque
+    /// cascade's depth to the full shadow shader, with layer bias enabled.
+    /// Requires a GPU. Run with `cargo test --workspace prepass_depth -- --ignored`.
     #[test]
     #[ignore]
     fn gpu_prepass_depth_is_the_scene_depth() {
@@ -30465,6 +30524,11 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         });
         // Depth only, including for the single-sample thin vertex shaders.
         let make = |vertex: &wgpu::ShaderModule, vs: &str, fs: Option<&str>, samples| {
+            let mesh = if vs == "vs_shadow_depth" {
+                position_layout()
+            } else {
+                vertex_layout()
+            };
             device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
                 label: Some(vs),
                 layout: None,
@@ -30472,7 +30536,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                     module: vertex,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    buffers: &[Some(mesh), Some(skin_layout())],
                 },
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -30557,6 +30621,12 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         frame.eye = eye.extend(0.0).to_array();
         frame.camera_pos = eye.extend(0.0).to_array();
         let frame_buf = buffer("frame", bytemuck::bytes_of(&frame), wgpu::BufferUsages::UNIFORM);
+        let shadow = ShadowU {
+            vp: frame.view_proj,
+            anim_clock: [0; 4],
+            kind: [0, 0, 1, 0.001f32.to_bits()],
+        };
+        let shadow_buf = buffer("shadow", bytemuck::bytes_of(&shadow), wgpu::BufferUsages::UNIFORM);
 
         // The second palette contains four posed joints and both anchors.
         const SKELETON: u32 = crate::types::PALETTE_STRIDE;
@@ -30680,6 +30750,12 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         let records_buf = buffer("records", bytemuck::cast_slice(&prepared), storage);
         prepared[5].anim[1] += vertices.len() as u32;
         let prepared_buf = buffer("prepared records", bytemuck::cast_slice(&prepared), storage);
+        // BIN_SHADOW never receives a masked or blended caster.
+        let mut casters = prepared;
+        for rec in &mut casters {
+            rec.flags[0] &= !(flags::ALPHA_MASK | flags::ALPHA_BLEND);
+        }
+        let caster_buf = buffer("opaque casters", bytemuck::cast_slice(&casters), storage);
         let mut writes = crate::writes::GpuWrites::default();
         assert!(products.flush(&device, &mut writes, true) > 0);
         writes.replay(&mut crate::writes::QueueSink(&queue));
@@ -30717,6 +30793,15 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         let one = |vs: &str| make_pipeline(vs, false, 1);
         let (scene, ground, thin, thin_n) = (one("vs_main"), one("vs_depth"), one("vs_thin"), one("vs_thin_n"));
         let depth_n = one("vs_depth_normal");
+        let (full_shadow, lean_shadow) = (one("vs_shadow"), one("vs_shadow_depth"));
+        let (shadow_a, shadow_b) = (view("full shadow", 1), view("opaque shadow", 1));
+        let view_group = |p: &wgpu::RenderPipeline| {
+            if std::ptr::eq(p, &full_shadow) || std::ptr::eq(p, &lean_shadow) {
+                (3, &shadow_buf)
+            } else {
+                (0, &frame_buf)
+            }
+        };
         let needs_motion = |p: &wgpu::RenderPipeline| std::ptr::eq(p, &thin_n) || std::ptr::eq(p, &depth_n);
         let models = buffer("previous models", bytemuck::cast_slice(&records.map(|r| r.model)), storage);
         let groups = |p: &wgpu::RenderPipeline, draw_records: &wgpu::Buffer, skin: &crate::skin_products::Frame| {
@@ -30727,11 +30812,12 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
             }
             let motion = needs_motion(p);
+            let (group, uniform) = view_group(p);
             [
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
-                    layout: &p.get_bind_group_layout(0),
-                    entries: &[entry(0, &frame_buf)],
+                    layout: &p.get_bind_group_layout(group),
+                    entries: &[entry(0, uniform)],
                 }),
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
@@ -30762,6 +30848,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             (&forward_motion, [&depth_n, &depth_n], &prepared_buf, &product_frame),
             (&full_mask, [&full_rig, &full_rig], &prepared_buf, &product_frame),
             (&dry_mask, [&dry_rig, &dry_rig], &prepared_buf, &product_frame),
+            (&shadow_a, [&full_shadow, &full_shadow], &caster_buf, &product_frame),
+            (&shadow_b, [&lean_shadow, &lean_shadow], &caster_buf, &product_frame),
         ];
         let mut prepare = crate::skin_products::Prepare::new(&device);
         for (target, [objects, ground], draw_records, skin) in draws {
@@ -30795,7 +30883,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                 let p = if r == TERRAIN { ground } else { objects };
                 let [g0, g1] = groups(p, draw_records, skin);
                 pass.set_pipeline(p);
-                pass.set_bind_group(0, &g0, &[]);
+                pass.set_bind_group(view_group(p).0, &g0, &[]);
                 pass.set_bind_group(1, &g1, &[]);
                 pass.draw_indexed(0..indices.len() as u32, 0, r..r + 1);
             }
@@ -30815,6 +30903,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                  @group(0) @binding(7) var full_rig: texture_depth_2d;
                  @group(0) @binding(8) var dry_rig: texture_depth_2d;
                  @group(0) @binding(9) var forward_motion: texture_depth_2d;
+                 @group(0) @binding(10) var shadow_a: texture_depth_2d;
+                 @group(0) @binding(11) var shadow_b: texture_depth_2d;
                  @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
                      return vec4<f32>(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
                  }
@@ -30823,6 +30913,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                      let z = bitcast<u32>(textureLoad(scene, c, 0));
                      var differ = 0.0;
                      let rig = textureLoad(full_rig, c, 0);
+                     let shadow = textureLoad(shadow_a, c, 0);
+                     if (bitcast<u32>(shadow) != bitcast<u32>(textureLoad(shadow_b, c, 0))) { differ += 1.0; }
                      if (bitcast<u32>(rig) != bitcast<u32>(textureLoad(dry_rig, c, 0))) { differ += 1.0; }
                      if (z != bitcast<u32>(textureLoad(plain, c, 0)) ||
                          z != bitcast<u32>(textureLoad(motion, c, 0)) ||
@@ -30837,7 +30929,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                          if (dm > 0.0) { masked += 1.0; }
                          if (da > 0.0) { drawn += 1.0; }
                      }
-                     return vec4<f32>(differ / 255.0, drawn / 255.0, masked / 255.0, select(0.0, 1.0, rig > 0.0));
+                     let seen = select(0.0, 1.0, rig > 0.0) + select(0.0, 2.0, shadow > 0.0);
+                     return vec4<f32>(differ, drawn, masked, seen) / 255.0;
                  }"
                 .into(),
             ),
@@ -30891,6 +30984,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                 tex(7, &full_mask),
                 tex(8, &dry_mask),
                 tex(9, &forward_motion),
+                tex(10, &shadow_a),
+                tex(11, &shadow_b),
             ],
         });
         {
@@ -30951,10 +31046,15 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(drawn > SIZE * SIZE * SAMPLES / 10, "{drawn} samples drawn");
         assert!(masked > SIZE * SIZE * SAMPLES / 20, "{masked} cutout samples drawn");
         assert!(
-            view.as_chunks::<4>().0.iter().filter(|px| px[3] != 0).count() > 100,
+            view.as_chunks::<4>().0.iter().filter(|px| px[3] & 1 != 0).count() > 100,
             "anchored attachment not visible"
         );
-        assert_eq!(differ, 0, "depth differs for {drawn} solid and {masked} cutout samples");
+        let shadows = view.as_chunks::<4>().0.iter().filter(|px| px[3] & 2 != 0).count();
+        assert!(shadows > (SIZE * SIZE / 10) as usize, "{shadows} opaque shadow samples drawn");
+        assert_eq!(
+            differ, 0,
+            "depth differs for {drawn} solid, {masked} cutout and {shadows} shadow samples"
+        );
     }
 
     /// A normal map's grain no larger than a pixel widens the roughness the

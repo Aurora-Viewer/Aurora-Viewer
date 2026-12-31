@@ -537,6 +537,7 @@ impl Bench {
         }))
         .expect("blend order GPU device");
         let two_sources = device.features().contains(TWO_SOURCES);
+        let source = crate::renderer::exact_writes(source, &adapter.get_info());
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("production exact blend order"),
             source: wgpu::ShaderSource::Wgsl(scene_source(source, device.features()).into()),
@@ -1840,6 +1841,62 @@ fn a_pixel_without_a_page_mixes_the_layers_past_its_slots_on_gpu() {
     bench.lists = grown;
     let got = bench.colour(&shuffled, 0.0, Drawn::Apart, "after growing the pool");
     assert!(near(&got, &sort, EXACT), "{got:?}, sorted {sort:?}");
+}
+
+#[test]
+fn only_the_tested_vulkan_driver_receives_the_extra_discards_on_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    let src = crate::renderer::scene_shader_source(EARLY_TEST, crate::shader_paths::ShaderPaths::ALL).replace("\r\n", "\n");
+    let Some(bench) = Bench::new() else {
+        return;
+    };
+    let mut device = bench.device.adapter_info();
+    device.backend = wgpu::Backend::Vulkan;
+    device.vendor = 0x10de;
+    device.driver = "NVIDIA".into();
+    let writes = |info: &wgpu::AdapterInfo| crate::renderer::exact_writes(src.clone(), info);
+    let fast = writes(&device);
+    let once = function(&fast, "fs_blend_once");
+    let guarded = "if (out.range.z == 0.0) { discard; }";
+    assert_eq!(fast.matches(guarded).count(), 3);
+    assert_eq!(once.matches(guarded).count(), 3);
+    assert!(!once.split_once("let prior =").unwrap().0.contains(guarded));
+    assert_eq!(once.matches("filed);\n            if (out.range.z == 0.0) { discard; }").count(), 2);
+    device.vendor = 0x1002;
+    assert!(writes(&device) == src);
+    device.vendor = 0x10de;
+    device.driver = "NVK".into();
+    assert!(writes(&device) == src);
+    device.driver = "NVIDIA".into();
+    device.backend = wgpu::Backend::Metal;
+    assert!(writes(&device) == src);
+}
+
+/// Adjacent lanes of the same quad take different exits after lighting.
+/// One column files into slots and pages, the next always adds to haze.
+#[test]
+fn stored_layers_leave_neighbouring_haze_and_glow_intact_on_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    let source = shader_source().replace(
+        "return Material(records[v.record].base_color);",
+        "var c = records[v.record].base_color; if ((u32(v.clip.x) & 1u) != 0u) { c.a = 0.02; } return Material(c);",
+    );
+    let Some(bench) = Bench::with_source(POOL, false, source) else {
+        return;
+    };
+    let mut layers: [Layer; 12] = std::array::from_fn(|i| layer([RED, GREEN, BLUE][i % 3], 0.12, 0.1 + 0.06 * i as f32));
+    for i in [4, 5, 6, 11] {
+        layers[i].glow = 0.004;
+    }
+    let stored = filed_in_order(&layers);
+    let haze = filed_in_order(&layers.map(|l| Layer { alpha: 0.02, ..l }));
+    assert!(!near(&stored, &haze, EXACT));
+    for way in EVERY_WAY {
+        for pair in bench.draw(&layers, 0.0, way).as_chunks::<2>().0 {
+            assert!(near(&pair[0], &stored, EXACT), "{way:?}: {pair:?} expected {stored:?}");
+            assert!(near(&pair[1], &haze, EXACT), "{way:?}: {pair:?} expected {haze:?}");
+        }
+    }
 }
 
 #[test]

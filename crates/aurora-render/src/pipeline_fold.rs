@@ -1166,7 +1166,7 @@ fn compile_material(
     // Mapped materials keep the scene vertex shader, layout, and parsed
     // module. Only diffuse needs a new module with narrower inputs.
     let source = if switches.material == BlendClass::Diffuse {
-        let scene = super::scene_shader_source(device.features(), paths);
+        let scene = super::exact_writes(super::scene_shader_source(device.features(), paths), &device.adapter_info());
         Some(if !switches.avatars.any() {
             diffuse_source(scene)?
         } else {

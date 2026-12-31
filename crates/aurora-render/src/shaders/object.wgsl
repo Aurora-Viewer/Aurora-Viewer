@@ -4993,8 +4993,10 @@ struct BlendOnce {
 @early_depth_test(force)
 fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     // No depth write. Zero leaves both targets untouched (sums and
-    // non-negative maxima). Keep any contact in range.z. After the face
-    // test, return without discarding lanes (see BLEND_WRITES_DEPTH).
+    // non-negative maxima). Keep any contact in range.z. At the three
+    // marked exits, colour and glow are hidden or already stored. Only
+    // NVIDIA Vulkan may skip both zero writes when there is no contact
+    // to keep (renderer.rs, BLEND_WRITES_DEPTH).
     var out: BlendOnce;
     out.haze = vec4<f32>(0.0);
     out.range = vec4<f32>(0.0);
@@ -5078,6 +5080,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     let latched = prior >= 256u && (prior & 255u) != 0u;
     if (place < (prior >> 8u) || (prior < 2048u && latched && in.clip.z < bitcast<f32>(96u << 23u))) {
         // under the cut: nothing of it shows
+        // BLEND_SKIP_STORED
         return out;
     }
     // its light: its colour by the alpha its lighting gives it, which is
@@ -5124,6 +5127,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             }
             atomicStore(&blend_front[at + blend_slot_light(rank)], blend_pack(light));
             atomicStore(&blend_front[at], filed);
+            // BLEND_SKIP_STORED
             return out;
         }
         let page = blend_page(head, rank / BLEND_SLOTS - 1u, rank % BLEND_SLOTS == 0u);
@@ -5134,6 +5138,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             }
             atomicStore(&blend_front[page + BLEND_PAGE_LIGHTS + slot], blend_pack(light));
             atomicStore(&blend_front[page + slot], filed);
+            // BLEND_SKIP_STORED
             return out;
         }
         // (no page was left for it: of the haze, as the faint ones)
@@ -6475,6 +6480,26 @@ struct ShadowParams {
 
 @group(3) @binding(0) var<uniform> shadow_params: ShadowParams;
 @group(3) @binding(1) var shadow_clamp: sampler;
+
+// The opaque bins of the cascades need only a position (Second Life
+// viewer, LLPipeline::renderShadow and shadowV.glsl). With no fragment
+// stage a driver can drop the UV output, but it cannot know layer_push
+// is always zero. Keep the world-space skin products, live morphs and
+// matrix order of vs_shadow, even high above the region.
+@vertex
+fn vs_shadow_depth(
+    @location(0) pos: vec3<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @builtin(instance_index) instance: u32,
+    @builtin(vertex_index) vertex: u32,
+) -> @builtin(position) vec4<f32> {
+    let rec = records[instance];
+    let in = VsIn(pos, vec4<f32>(), vec2<f32>(), joints, weights, instance, vertex);
+    let model = skinned_model(rec, in);
+    let wp = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    return shadow_params.vp * wp;
+}
 
 // How far, as a depth, a masked or blended face is drawn behind its place in
 // the sun's cascades: the margins the shadow lookup had for every surface
