@@ -18462,6 +18462,7 @@ vtuber-teach = Apprendre ma voix
 vtuber-teach-again = Apprendre à nouveau ma voix
 vtuber-teach-tip = Environ 15 secondes : un moment de silence, puis cinq voyelles. La bouche suit ensuite les formes de votre propre voix.
 vtuber-teach-done = Apprise sur votre voix : la bouche suit vos voyelles.
+vtuber-teach-unused = La voix apprise anime la bouche avec « { $both } » ou « { $voice } ».
 vtuber-teach-quiet = Restez silencieux un instant…
 vtuber-teach-a = Dites « aaah », comme dans « papa », et tenez le son
 vtuber-teach-i = Dites « iiii », comme dans « lit », et tenez le son

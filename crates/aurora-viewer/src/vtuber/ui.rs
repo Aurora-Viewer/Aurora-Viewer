@@ -430,9 +430,7 @@ fn head_section(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &
     );
     card(ui, p, "microphone-filled", aurora_i18n::tr!("vtuber-part-mouth"), &mut |ui| {
         choice(ui, p, &mut settings.mouth, &MouthSource::ALL.map(|m| (m, m.label())));
-        if settings.mouth.voice() {
-            voice(v, settings, microphone, ui, p);
-        }
+        voice(v, settings, microphone, ui, p);
         // (the voice moves the mouth at its own pace)
         if settings.mouth.camera() {
             smooth(ui, &mut settings.smoothness.mouth);
@@ -588,24 +586,27 @@ fn arms(v: &mut Vtuber, settings: &mut Settings, ui: &mut egui::Ui, p: &Palette)
     }
 }
 
-/// The voice's level, how far it opens the mouth, and its teaching.
+/// The voice's level, how far it opens the mouth, and its teaching, which
+/// stays there whatever moves the mouth: it opens the microphone by itself.
 fn voice(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egui::Ui, p: &Palette) {
     if v.microphone_missing() {
         ui.label(RichText::new(aurora_i18n::tr!("vtuber-mic-silent")).color(p.warn));
     } else if let Some(text) = v.teaching_note {
         ui.label(RichText::new(text).color(p.warn));
-    } else if v.running() || v.teaching.is_some() {
+    } else if (v.running() && settings.mouth.voice()) || v.teaching.is_some() {
         note(ui, p, aurora_i18n::tr!("vtuber-voice-level"));
         let width = ui.available_width();
         widgets::progress(ui, p, "vtuber_voice_level", v.voice_level, width, "", None);
     }
-    slider(
-        ui,
-        &mut settings.voice_sensitivity,
-        0.3..=3.0,
-        aurora_i18n::tr!("vtuber-mouth-sensitivity"),
-        Some(aurora_i18n::tr!("vtuber-mouth-sensitivity-tip")),
-    );
+    if settings.mouth.voice() {
+        slider(
+            ui,
+            &mut settings.voice_sensitivity,
+            0.3..=3.0,
+            aurora_i18n::tr!("vtuber-mouth-sensitivity"),
+            Some(aurora_i18n::tr!("vtuber-mouth-sensitivity-tip")),
+        );
+    }
     teach(v, settings, microphone, ui, p);
 }
 
@@ -756,7 +757,17 @@ fn camera_for_obs(v: &mut Vtuber, settings: &mut Settings, ui: &mut egui::Ui, p:
 fn teach(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egui::Ui, p: &Palette) {
     let Some(t) = &v.teaching else {
         let taught = settings.voice_profile.is_some();
-        if taught {
+        if !settings.mouth.voice() {
+            note(
+                ui,
+                p,
+                aurora_i18n::tr!(
+                    "vtuber-teach-unused",
+                    both = MouthSource::Both.label().to_owned(),
+                    voice = MouthSource::Voice.label().to_owned()
+                ),
+            );
+        } else if taught {
             note(ui, p, aurora_i18n::tr!("vtuber-teach-done"));
         }
         let label = if taught {
@@ -1030,6 +1041,37 @@ fn preview(v: &mut Vtuber, tracked: &Tracked, ui: &mut egui::Ui, p: &Palette) {
                 let (a, c) = (hand.image[a], hand.image[c]);
                 painter.line_segment([at(a.x, a.y), at(c.x, c.y)], Stroke::new(1.5, p.teal));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_voice_can_be_taught_whatever_moves_the_mouth() {
+        let palette = crate::theme::Theme::default().palette();
+        for mouth in MouthSource::ALL {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let mut v = Vtuber::default();
+            let mut settings = Settings {
+                mouth,
+                ..Default::default()
+            };
+            let output = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(400.0);
+                head_section(&mut v, &mut settings, "", ui, &palette);
+            }));
+            let shown = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+            };
+            assert!(shown(aurora_i18n::tr!("vtuber-teach")), "{mouth:?}");
+            assert_eq!(shown(aurora_i18n::tr!("vtuber-mouth-sensitivity")), mouth.voice(), "{mouth:?}");
         }
     }
 }

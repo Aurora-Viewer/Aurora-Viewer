@@ -18448,6 +18448,7 @@ vtuber-teach = Teach it my voice
 vtuber-teach-again = Teach it my voice again
 vtuber-teach-tip = About 15 seconds: a moment of quiet, then five vowel sounds. The mouth then matches the shapes of your own voice.
 vtuber-teach-done = Taught to your voice: the mouth shapes follow your vowels.
+vtuber-teach-unused = Your taught voice moves the mouth with "{ $both }" or "{ $voice }".
 vtuber-teach-quiet = Stay quiet for a moment…
 vtuber-teach-a = Say "aaah", as in "father", and hold it
 vtuber-teach-i = Say "eeee", as in "see", and hold it

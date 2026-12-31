@@ -18161,6 +18161,7 @@ vtuber-teach = 声を学習
 vtuber-teach-again = 声を再学習
 vtuber-teach-tip = 約１５秒：少しの間静かにしてから、５つの母音を発音します。その後、口があなたの声の形に合わせて動きます。
 vtuber-teach-done = あなたの声を学習しました。口があなたの母音に合わせて動きます。
+vtuber-teach-unused = 学習した声は「{ $both }」または「{ $voice }」のときに口を動かします。
 vtuber-teach-quiet = 少しの間、静かにしてください…
 vtuber-teach-a = 「あー」と伸ばして発音してください
 vtuber-teach-i = 「いー」と伸ばして発音してください
