@@ -84,8 +84,8 @@ have chosen a HUD, only the HUDs you chose are on the screen and in the photo,
 whatever the **HUDs** switch says. Choose HUDs alone, with no avatar or
 object, for a picture of the HUD itself:
 
-- **Fill the frame** (on by default) enlarges the HUDs until they fill the
-  photo. Panels that a HUD keeps beyond the edge of the screen are left out.
+- **Fill the frame** (on by default) fits the HUDs to the photo's frame.
+  Panels that a HUD keeps beyond the edge of the screen are left out.
 - With the switch off, the HUDs stay where they sit on your screen.
 
 The buttons of a HUD still work once you have stopped choosing, to open the
