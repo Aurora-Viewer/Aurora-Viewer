@@ -552,17 +552,30 @@ impl Plan {
     }
 }
 
+/// What the readings of the video memory hold of the values `asked` of the
+/// renderer: all of it once it draws them (`ready`, `Renderer::photo_ready`),
+/// no multisampled target before. Their pipelines take seconds the first
+/// time, and the targets are made after them.
+pub fn drawn_yet(asked: Values, ready: bool) -> Values {
+    Values {
+        antialiasing: if ready { asked.antialiasing } else { 0 },
+        ..asked
+    }
+}
+
 /// The step for another order of the transparent surfaces, chosen while the
 /// boost is on. Its [`ladder`] is another one, so the number of the step in
 /// use names nothing there: each step is measured against what is drawn
-/// `now` (in the order before, [`in_order`]), which the readings hold.
+/// `now` (in the order before, [`in_order`], [`drawn_yet`]), which the
+/// readings hold.
 ///
-/// The first step that takes no more than that and fits, or whose addition
-/// fits as a turn-on's does ([`choose`]: doubled, with what it makes anew and
-/// the [`hysteresis`]). The whole boost from a lowered one (not `whole`) needs
-/// all its room again: it loads the textures in view at full resolution. The
-/// exact order's boost holds no multisampled target: switched to the sorted
-/// one, MSAA 8x would come in unmeasured otherwise.
+/// The first step that takes no more than that and fits (with the targets it
+/// makes for more MSAA samples), or whose addition fits as a turn-on's does
+/// ([`choose`]: doubled, with what it makes anew and the [`hysteresis`]). The
+/// whole boost from a lowered one (not `whole`) needs all its room again: it
+/// loads the textures in view at full resolution. The exact order's boost
+/// holds no multisampled target: switched to the sorted one, MSAA 8x would
+/// come in unmeasured otherwise.
 pub fn replan(memory: Option<Memory>, user: Values, now: Values, screen: Screen, whole: bool) -> Plan {
     let steps = ladder(user);
     let last = steps.len() - 1;
@@ -572,7 +585,9 @@ pub fn replan(memory: Option<Memory>, user: Values, now: Values, screen: Screen,
         let (base, more) = if i == 0 && !whole {
             ((m.usage + own).saturating_sub(held), to.saturating_sub(own))
         } else if to <= held {
-            return (m.usage + to).saturating_sub(held) <= ceiling;
+            let more_samples = drawn_samples(&steps[i], screen) > drawn_samples(&now, screen);
+            let made = if more_samples { made_bytes(&now, &steps[i], screen) } else { 0 };
+            return (m.usage + to + made).saturating_sub(held) <= ceiling;
         } else {
             (m.usage, to - held)
         };
@@ -715,7 +730,7 @@ mod tests {
         let ceiling = |m: Option<Memory>| m.map_or(0, |m| m.budget - margin(m));
         // what a plan would bring the readings to
         let after = |m: Option<Memory>, now: &Values, p: &Plan| {
-            m.map_or(0, |m| m.usage) + held_bytes(&p.values, screen).saturating_sub(held_bytes(now, screen))
+            (m.map_or(0, |m| m.usage) + held_bytes(&p.values, screen)).saturating_sub(held_bytes(now, screen))
         };
         // 600 MB left: MSAA 8x at 4K takes 1.1 GB
         let tight = memory(8_000, 6_600, 0);
@@ -746,6 +761,19 @@ mod tests {
         let over = memory(8_000, 9_000, 0);
         let p = replan(over, exact, ladder(sorted)[1], screen, false);
         assert_eq!(p.step, p.steps - 1, "{p:?}");
+        // more samples make new targets while the old ones still live, even
+        // for a step that ends up taking less
+        let light = own(0, MSAA_2X);
+        let p = replan(memory(8_000, 7_150, 0), light, ladder(own(4, MSAA_2X))[1], screen, false);
+        assert_eq!(p.step, p.steps - 1, "{p:?}");
+        // MSAA 8x asked but not drawn yet (its pipelines still to come) is
+        // not in the readings: the way back to the exact order gives back
+        // nothing
+        let asked = ladder(sorted)[0];
+        let near = memory(8_000, 7_300, 0);
+        let p = replan(near, exact, drawn_yet(asked, false), screen, true);
+        assert!(p.reduced() && after(near, &drawn_yet(asked, false), &p) <= ceiling(near), "{p:?}");
+        assert_eq!(replan(near, exact, drawn_yet(asked, true), screen, true).step, 0);
         // without figures from the driver: the whole boost, as at a turn-on
         assert_eq!(replan(None, sorted, whole, screen, true).step, 0);
     }

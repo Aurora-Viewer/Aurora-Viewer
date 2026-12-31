@@ -740,6 +740,14 @@ fn order_open(photo: Option<bool>, window: bool) -> bool {
     photo.unwrap_or(window)
 }
 
+/// Photo quality comes on only once the `photo` under way is complete (begun
+/// with the window closed, and opened meanwhile): its parts would not match,
+/// and MSAA would end the exact order they began in. A preview is drawn
+/// again.
+fn quality_waits(photo: Option<&Purpose>) -> bool {
+    photo.is_some_and(|purpose| !purpose.quiet())
+}
+
 /// The photo quality's step for the video memory, and when it was read and
 /// changed (`App::photo_quality_fit`).
 struct QualityFit {
@@ -4151,6 +4159,7 @@ LUT_3D_SIZE {n}
         }
         let want = self.panels.snapshot && self.settings.snapshot.quality;
         match (&self.settings.photo_held, want) {
+            (None, true) if quality_waits(self.snapshots.job.as_ref().map(|job| &job.purpose)) => {}
             (None, true) => {
                 // marked before the boost: a crash while it is drawn turns
                 // the switch off at the next start
@@ -4370,7 +4379,8 @@ LUT_3D_SIZE {n}
         let plan = if start.is_some() {
             self.photo_quality_plan(renderer, user, start, false)
         } else {
-            let drawn = snapshot::quality::in_order(crate::graphics_presets::Values::read(&self.settings), before);
+            let asked = snapshot::quality::in_order(crate::graphics_presets::Values::read(&self.settings), before);
+            let drawn = snapshot::quality::drawn_yet(asked, renderer.photo_ready());
             let (memory, screen) = (self.photo_memory(renderer), self.photo_quality_screen(renderer));
             snapshot::quality::replan(memory, user, drawn, screen, whole)
         };
@@ -4997,6 +5007,10 @@ mod tests {
         assert!(order_open(None, true) && !order_open(None, false));
         assert!(order_open(Some(true), false), "closed under it");
         assert!(!order_open(Some(false), true), "opened under it");
+        // nor does Photo quality come on under it, with its MSAA
+        assert!(quality_waits(Some(&Purpose::Save(None))));
+        // (a preview is drawn again)
+        assert!(!quality_waits(Some(&Purpose::Preview)) && !quality_waits(None));
     }
 
     /// After two GPU losses within minutes, one more closes the viewer:
