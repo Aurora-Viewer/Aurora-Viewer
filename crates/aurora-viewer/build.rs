@@ -29,6 +29,8 @@ fn main() {
         // table, where the NVIDIA and AMD drivers look for them: a Rust
         // executable exports nothing on its own
         if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            // 8 MiB main-thread stack, matching Linux/macOS (MSVC defaults to 1 MiB).
+            println!("cargo:rustc-link-arg-bin=aurora-viewer=/STACK:8388608");
             for symbol in ["NvOptimusEnablement", "AmdPowerXpressRequestHighPerformance"] {
                 println!("cargo:rustc-link-arg-bin=aurora-viewer=/EXPORT:{symbol},DATA");
             }

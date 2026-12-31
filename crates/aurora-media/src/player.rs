@@ -11,15 +11,16 @@
 //! Video and sound played by the built-in browser: a page of Aurora's own
 //! that holds one `<video>`, instead of a video plugin beside the browser.
 //!
-//! The browser runs in a sandbox and is kept up to date with the pages, and
-//! it loads a media the way it loads any other: from the web only. The page
-//! is a `data:` address the viewer writes itself. It holds the address of
-//! the media, percent-encoded, so nothing of that address can become markup
-//! or script, and it never leads to another page.
+//! The browser is kept up to date with the pages, and it loads a media the
+//! way it loads any other: from the web only. The page is a `data:` address
+//! the viewer writes itself. It holds the address of the media,
+//! percent-encoded, so nothing of that address can become markup or script,
+//! and it never leads to another page.
 //!
 //! The media plugin protocol has no transport for the browser, so:
 //! - orders (pause, seek...) are scripts run in the page, by
-//!   `execute_javascript`;
+//!   `execute_javascript`; on macOS the volume too, which the plugin there
+//!   leaves alone ([`Player::set_volume`]);
 //! - the page tells its state in its title, the one text of a page the
 //!   plugin sends to the viewer ([`Player::report`]).
 //!
@@ -66,10 +67,15 @@ pub(crate) struct Player {
     rate: f64,
     /// A position asked for before the page could take it.
     seek: Option<f64>,
+    /// The volume the page gives its media; `None` where the plugin or the
+    /// viewer sets the sound of the whole browser.
+    volume: Option<f32>,
 }
 
-impl Default for Player {
-    fn default() -> Self {
+impl Player {
+    /// `own_volume`: the page sets the volume of its media, silent until it
+    /// is given one.
+    pub fn new(own_volume: bool) -> Self {
         Player {
             url: String::new(),
             page: 0,
@@ -78,6 +84,7 @@ impl Default for Player {
             looping: false,
             rate: 1.0,
             seek: None,
+            volume: own_volume.then_some(0.0),
         }
     }
 }
@@ -124,12 +131,20 @@ impl Player {
     /// The script that gives the page what is asked now.
     fn order(&self) -> String {
         format!(
-            "set({},{},{},{});",
+            "{}set({},{},{},{});",
+            self.volume_order().unwrap_or_default(),
             self.paused,
             self.looping,
             finite(self.rate, 1.0),
             self.seek.map_or(-1.0, |t| finite(t, 0.0).max(0.0))
         )
+    }
+
+    /// The volume's own part of `order`.
+    fn volume_order(&self) -> Option<String> {
+        let volume = self.volume?;
+        let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.0 };
+        Some(format!("v.volume={volume};"))
     }
 
     /// `order` once the page takes it; before, the page's first report asks
@@ -168,6 +183,13 @@ impl Player {
     pub fn set_loop(&mut self, looping: bool) -> Option<String> {
         self.looping = looping;
         self.say()
+    }
+
+    /// The volume alone, where the page sets it: it changes with every step
+    /// of the avatar, and the whole order would play an ended media again.
+    pub fn set_volume(&mut self, volume: f32) -> Option<String> {
+        *self.volume.as_mut()? = volume;
+        self.volume_order().filter(|_| self.ready)
     }
 
     /// A title of the page: what it says of the media, and the script to run
@@ -276,7 +298,7 @@ mod tests {
             "https://a.example/\\');alert(1);//",
             "https://a.example/été/東京.webm",
         ] {
-            let address = Player::default().load(url);
+            let address = Player::new(false).load(url);
             assert!(!address.contains(['#', '<', '\'', '"', ' ', '\\']), "{address}");
             let (page, media) = opened(&address);
             assert_eq!(media, url);
@@ -288,7 +310,7 @@ mod tests {
 
     #[test]
     fn an_address_without_a_scheme_is_a_web_one() {
-        let media = |url: &str| opened(&Player::default().load(url)).1;
+        let media = |url: &str| opened(&Player::new(false).load(url)).1;
         assert_eq!(media("a.example/film.mp4"), "http://a.example/film.mp4");
         assert_eq!(media("a.example:8000/live"), "http://a.example:8000/live");
         assert_eq!(media(" HTTPS://a.example/x "), "HTTPS://a.example/x");
@@ -320,19 +342,19 @@ mod tests {
             assert_eq!(station(url), None, "{url}");
         }
         // the page is told of it, and only then
-        let (page, media) = opened(&Player::default().load("radio.example:8000"));
+        let (page, media) = opened(&Player::new(false).load("radio.example:8000"));
         assert_eq!(media, "http://radio.example:8000");
         assert!(
             page.contains("next=decodeURIComponent('http%3A%2F%2Fradio.example%3A8000%2F%3B');"),
             "{page}"
         );
-        let (page, _) = opened(&Player::default().load("http://radio.example:8000/stream"));
+        let (page, _) = opened(&Player::new(false).load("http://radio.example:8000/stream"));
         assert!(!page.contains("next=decodeURIComponent("), "{page}");
     }
 
     #[test]
     fn the_page_says_its_state_in_its_title() {
-        let mut p = Player::default();
+        let mut p = Player::new(false);
         p.load("http://a.example/film.mp4");
         let (report, _) = p.report("1|playing|12.5|25.066").expect("a report");
         assert_eq!(
@@ -369,7 +391,7 @@ mod tests {
 
     #[test]
     fn orders_given_while_the_page_loads_wait_for_it() {
-        let mut p = Player::default();
+        let mut p = Player::new(false);
         assert_eq!(p.set_loop(true), None);
         let (page, _) = opened(&p.load("http://a.example/film.mp4"));
         assert!(page.contains("set(false,true,1,-1);"), "{page}");
@@ -390,5 +412,36 @@ mod tests {
         assert!(p.report("1|playing|9.0|20").is_none());
         assert_eq!(p.pause(), None);
         assert_eq!(p.report("2|loading|0.0|NaN").unwrap().1.as_deref(), Some("set(true,true,1,-1);"));
+    }
+
+    #[test]
+    fn a_page_that_sets_its_own_volume_starts_silent_and_keeps_the_last_one() {
+        let mut p = Player::new(true);
+        let (page, _) = opened(&p.load("http://a.example/film.mp4"));
+        assert!(page.contains("v.volume=0;set(false,false,1,-1);"), "{page}");
+        // asked for before the page answers: told at its first report
+        assert_eq!(p.set_volume(0.25), None);
+        let (_, order) = p.report("1|loading|0.0|NaN").unwrap();
+        assert_eq!(order.as_deref(), Some("v.volume=0.25;set(false,false,1,-1);"));
+        // then at once and alone: `set` would play an ended media again
+        assert_eq!(p.set_volume(0.5).as_deref(), Some("v.volume=0.5;"));
+        // a script that throws would lose the orders after it
+        assert_eq!(p.set_volume(3.0).as_deref(), Some("v.volume=1;"));
+        assert_eq!(p.set_volume(-1.0).as_deref(), Some("v.volume=0;"));
+        assert_eq!(p.set_volume(f32::NAN).as_deref(), Some("v.volume=0;"));
+        // the next media starts at the volume of this one
+        p.set_volume(0.5);
+        let (page, _) = opened(&p.load("http://a.example/other.mp4"));
+        assert!(page.contains("v.volume=0.5;set("), "{page}");
+    }
+
+    #[test]
+    fn elsewhere_the_page_leaves_the_volume_alone() {
+        let mut p = Player::new(false);
+        let (page, _) = opened(&p.load("http://a.example/film.mp4"));
+        assert!(!page.contains("volume"), "{page}");
+        p.report("1|playing|0.0|20").unwrap();
+        assert_eq!(p.set_volume(0.5), None);
+        assert_eq!(p.pause().as_deref(), Some("set(true,false,1,-1);"));
     }
 }

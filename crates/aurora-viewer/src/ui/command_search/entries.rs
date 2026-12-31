@@ -277,6 +277,16 @@ fn whereabouts(places: &[SavedPlace]) -> (usize, usize) {
     (places.as_ptr() as usize, places.len())
 }
 
+/// The key of something kept in the inventory. The usage writes the keys to
+/// a file, where no asset id may stand: this one is always the same for an
+/// asset and does not lead back to it.
+fn kept_key(what: &str, asset: uuid::Uuid) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("{what}:{asset}").as_bytes());
+    let short: String = hash[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{what}:{short}")
+}
+
 /// The same number, the same landmarks and environments.
 fn mark(places: &[SavedPlace], environments: Option<&SettingsCatalog>) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -302,7 +312,7 @@ impl Stock {
         ] {
             for choice in self.environments.list(kind) {
                 let run = Run::Act(Action::Environment(EnvAction::Pick(kind, choice.asset)));
-                out.push(Entry::new(format!("environment:{}", choice.asset), icon, &choice.name, place, run));
+                out.push(Entry::new(kept_key("environment", choice.asset), icon, &choice.name, place, run));
             }
         }
         self.places(&mut out);
@@ -328,7 +338,7 @@ impl Stock {
                 name: place.name.clone(),
             };
             let mut entry = Entry::new(
-                format!("place:{}", place.asset),
+                kept_key("place", place.asset),
                 icon,
                 &place.name,
                 &under(head, &place.folders),
@@ -338,7 +348,7 @@ impl Stock {
             out.push(entry);
             if self.can_show_map {
                 out.push(Entry::new(
-                    format!("map:{}", place.asset),
+                    kept_key("map", place.asset),
                     "map",
                     &place.name,
                     &under(tr!("common-show-on-map"), &place.folders),
@@ -349,32 +359,37 @@ impl Stock {
     }
 }
 
-/// The entries of the main menus, with the sub-menus they are in.
+/// The entries of the main menus, with the sub-menus they are in: the other
+/// names of those find what they hold, as in the menus' own search.
 fn menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, status: &StatusInfo<'_>) -> Vec<Entry> {
     let mut child = hidden(ui);
     let mut action = BarAction::None;
     let catalogue = commands::scope(&mut child, None, |ui| {
         bars::main_menus(ui, p, panels, status, &mut action, true);
     });
-    let mut paths: HashMap<&str, String> = HashMap::new();
+    // where each sub-menu is, with its other names and those of the ones above
+    let mut paths: HashMap<&str, (String, Vec<String>)> = HashMap::new();
     let mut out = Vec::new();
     for entry in catalogue.entries.iter().filter(|e| !e.info && !e.separator) {
         let name = toolbar::label(&entry.button);
         // (a sub-menu is listed before what it holds)
-        let above = paths.get(entry.parent.as_str()).cloned().unwrap_or_default();
+        let (above, mut around) = paths.get(entry.parent.as_str()).cloned().unwrap_or_default();
+        let names = search_words::keywords("menu-keywords", commands::key(&entry.button.command));
         if entry.group {
             let path = if above.is_empty() {
                 name.to_owned()
             } else {
                 format!("{above} › {name}")
             };
-            paths.insert(&entry.button.command, path);
+            around.extend(names);
+            paths.insert(&entry.button.command, (path, around));
             continue;
         }
         out.push(Entry {
             text: Text::new(name, &above, &entry.keys)
                 .called(called(name))
-                .also(search_words::keywords("menu-keywords", commands::key(&entry.button.command))),
+                .also(names)
+                .within(&around),
             key: entry.button.command.clone(),
             name: name.to_owned(),
             place: above,

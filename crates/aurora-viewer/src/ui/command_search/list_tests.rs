@@ -188,6 +188,12 @@ fn in_language<T>(english: T, french: T, japanese: T) -> T {
     }
 }
 
+/// Whether the words written by hand (`in_language`) are of the language the
+/// tests run in. In the others a test takes its words from the texts.
+fn has_words_by_hand() -> bool {
+    matches!(aurora_i18n::language(), "en" | "en-GB" | "en-AU" | "fr" | "ja")
+}
+
 #[test]
 fn enter_flips_a_switch_and_the_palette_stays() {
     let mut b = Bench::new();
@@ -364,6 +370,12 @@ fn a_locked_setting_shows_and_does_not_move() {
     b.options.rlva_camera_preset_locked = true;
     b.type_in(tr!("ui-options-camera-preset"));
     let before = b.settings.camera.clone();
+    // (a command may have the same name)
+    for _ in 0..if has_words_by_hand() { 0 } else { 5 } {
+        if b.lit() != tr!("ui-options-camera-preset") {
+            b.press(Key::ArrowDown);
+        }
+    }
     assert_eq!(b.lit(), tr!("ui-options-camera-preset"));
     b.press(Key::Enter);
     b.press(Key::ArrowRight);
@@ -376,8 +388,17 @@ fn a_locked_setting_shows_and_does_not_move() {
 #[test]
 fn letters_in_order_find_a_setting() {
     let mut b = Bench::new();
+    let name = tr!("common-draw-distance");
+    if !has_words_by_hand() {
+        // (all of its letters but the last but one)
+        let mut letters: Vec<char> = name.chars().collect();
+        letters.remove(letters.len() - 2);
+        b.type_in(&letters.into_iter().collect::<String>());
+        assert!(b.search.list.names().iter().any(|listed| listed == name));
+        return;
+    }
     b.type_in(in_language("drdist", "distaffi", "描画離"));
-    assert_eq!(b.lit(), tr!("common-draw-distance"));
+    assert_eq!(b.lit(), name);
 }
 
 #[test]
@@ -504,6 +525,7 @@ fn slot(row: &SettingRow) -> Slot {
         press: Press::Acts,
         size: Vec2::ZERO,
         parts: Vec::new(),
+        goes_in: false,
         reset: None,
     }
 }
@@ -523,7 +545,7 @@ fn every_setting_is_listed_once_where_it_lives() {
     }
     // every path Preferences describes has a row of that name here
     let labels: std::collections::HashSet<&str> = index.iter().map(|r| r.row.label.as_str()).collect();
-    for (path, label, _) in options::describe_settings() {
+    for (path, label, ..) in options::describe_settings() {
         assert!(labels.contains(label.as_str()), "{path} ({label}) is not in the palette");
     }
     assert!(index.len() > 500, "only {} rows", index.len());
@@ -806,8 +828,24 @@ fn choices_one_above_the_other_stay_in_their_row() {
     b.size.y = 3000.0;
     b.idle(2);
     // ("Other", which other rows have in their names too)
-    b.type_in(name.split(' ').next().unwrap());
+    let word = name.split(' ').next().unwrap();
+    b.type_in(word);
     b.idle(20);
+    for cut in (1..if has_words_by_hand() { 0 } else { word.chars().count() }).rev() {
+        // (its start, where the row is the last one of the whole word)
+        if b.search
+            .list
+            .names()
+            .iter()
+            .position(|n| n == name)
+            .is_some_and(|at| at + 1 < b.search.list.names().len())
+        {
+            break;
+        }
+        b.clear();
+        b.type_in(&word.chars().take(cut).collect::<String>());
+        b.idle(20);
+    }
     let row = b.text_at(name).expect("the row is listed");
     let names = b.search.list.names();
     let at = names.iter().position(|n| n == name).expect("the row is listed");
@@ -906,7 +944,13 @@ fn a_row_of_a_series_comes_after_the_settings_and_commands_that_fit_as_well() {
 /// so another wording of it changes nothing here.
 #[test]
 fn the_settled_words_start_with_their_row() {
-    let settled: &[(&str, &str)] = in_language(
+    let whole_names = [
+        (tr!("ui-bars-sit-on-ground"), "menu:common-me/ui-bars-sit-on-ground"),
+        (tr!("common-stand-up"), "menu:common-me/common-stand-up"),
+        (tr!("common-go-home"), "menu:common-me/common-go-home"),
+        (tr!("common-world-map"), "menu:common-world/common-world-map"),
+    ];
+    let by_hand: &[(&str, &str)] = in_language(
         &[
             // the settings and commands, not a key, a button, a sound or a
             // color of that name
@@ -959,6 +1003,7 @@ fn the_settled_words_start_with_their_row() {
             ("マウスルック", "menu:common-world/common-mouselook-m"),
         ][..],
     );
+    let settled = if has_words_by_hand() { by_hand } else { &whole_names[..] };
     let mut b = Bench::new();
     let named = |base: u128, names: &[&str]| -> Vec<crate::world::env_select::SettingsChoice> {
         let choice = |(i, name): (usize, &&str)| crate::world::env_select::SettingsChoice {
@@ -1042,10 +1087,15 @@ fn every_other_name_leads_to_what_it_names() {
     let mut wrong = Vec::new();
     for (prefix, key, languages) in all {
         let label = || aurora_i18n::lookup(key).unwrap_or_default();
+        // (a sub-menu is no row of its own: what it holds is)
+        let inside = format!("/{key}/");
+        let is_command = |id: &str| crate::ui::toolbar::commands::key(id) == key;
         let named: Vec<(String, rank::Text)> = match prefix {
             "menu-keywords" => commands
                 .iter()
-                .filter(|(id, ..)| id.starts_with("menu:") && crate::ui::toolbar::commands::key(id) == key)
+                .filter(|(id, ..)| {
+                    id.starts_with("menu:") && (is_command(id) || !commands.iter().any(|(id, ..)| is_command(id)) && id.contains(&inside))
+                })
                 .map(|(id, _, text)| (id.clone(), text.clone()))
                 .collect(),
             "page-keywords" => commands
@@ -1156,6 +1206,16 @@ fn a_row_found_by_another_name_says_which() {
     assert!(b.text_at(controller).is_some(), "found by its name, it needs no other");
 }
 
+/// A sub-menu is no row here: its other names find what it holds.
+#[test]
+fn the_other_names_of_a_sub_menu_find_what_it_holds() {
+    let mut b = Bench::new();
+    b.type_in("stuck avatar");
+    let listed = b.search.list.listed_keys();
+    let held = listed.iter().filter(|key| key.contains("/avatar-health-menu/")).count();
+    assert!(held >= 5, "{listed:?}");
+}
+
 #[test]
 fn a_command_is_called_without_what_its_menu_writes_behind_it() {
     for (label, called) in [
@@ -1183,7 +1243,34 @@ fn a_command_is_called_without_what_its_menu_writes_behind_it() {
 fn a_switch_found_by_its_help_alone_waits_for_the_arrows() {
     let mut b = Bench::new();
     b.idle(60);
-    b.type_in(in_language("slopes", "valeurs", "地図"));
+    if has_words_by_hand() {
+        b.type_in(in_language("slopes", "valeurs", "傾斜"));
+    } else {
+        // a word of its help that nothing else has
+        let name = tr!("ui-options-aurora-ground-feet");
+        let help = tr!("ui-options-aurora-ground-feet-help");
+        let parts = |text: &str| -> Vec<String> {
+            let words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() > 3);
+            // (Chinese writes no spaces)
+            let cut = |word: &str| -> Vec<String> {
+                let letters: Vec<char> = word.chars().collect();
+                let long = if word.is_ascii() || letters[0] < '\u{3000}' {
+                    letters.len()
+                } else {
+                    3
+                };
+                letters.windows(long).map(|part| part.iter().collect()).collect()
+            };
+            words.flat_map(cut).collect()
+        };
+        let found = parts(help).into_iter().any(|word| {
+            b.clear();
+            b.type_in(&word);
+            b.idle(20);
+            b.search.list.names() == [name] && !rank::Query::new(&word).is_in_name(&rank::Text::new(name, "", ""))
+        });
+        assert!(found, "a word of its own in {help}");
+    }
     assert!(!b.search.list.names().is_empty(), "it is listed");
     assert_eq!(b.search.lit(), None);
     let before = saved(&b);
@@ -1200,9 +1287,31 @@ fn a_switch_found_by_its_help_alone_waits_for_the_arrows() {
 /// controls. A landmark used as often still waits behind the commands.
 #[test]
 fn what_is_used_comes_first_wherever_the_word_is_in_its_name() {
-    let map = tr!("common-world-map");
-    let word = in_language("map", "monde", "マップ");
     let mut b = Bench::new();
+    let (map, word) = if has_words_by_hand() {
+        (tr!("common-world-map"), in_language("map", "monde", "マップ").to_owned())
+    } else {
+        // a word of a command's name, or its start, that another row comes
+        // first with (Chinese writes no spaces: any part)
+        b.idle(60);
+        let parts = |name: &'static str| {
+            let letters: Vec<char> = name.chars().collect();
+            let from = (0..letters.len()).filter(|&at| at == 0 || letters[at - 1] == ' ' || name.starts_with(|c| c >= '\u{3000}'));
+            let of = |at: usize| (at + 1..=letters.len()).rev().map(move |end| (at, end));
+            let text = |(at, end): (usize, usize)| (name, letters[at..end].iter().collect::<String>());
+            from.flat_map(of).map(text).collect::<Vec<_>>()
+        };
+        let names = [tr!("common-world-map"), tr!("ui-bars-sit-on-ground")];
+        let other_first = |(name, part): &(&str, String)| {
+            b.clear();
+            b.type_in(part);
+            b.idle(20);
+            b.search.list.names().iter().any(|n| n == name) && b.lit() != *name && !b.lit().is_empty()
+        };
+        let found = names.into_iter().flat_map(parts).find(other_first);
+        b.clear();
+        found.expect("a part of a name")
+    };
     b.places = vec![crate::world::landmarks::SavedPlace {
         name: format!("{word} 21"),
         asset: uuid::Uuid::from_u128(1),
@@ -1210,7 +1319,7 @@ fn what_is_used_comes_first_wherever_the_word_is_in_its_name() {
         folders: String::new(),
     }];
     b.idle(60);
-    b.type_in(word);
+    b.type_in(&word);
     assert_ne!(b.lit(), map);
     for used in [format!("{word} 21"), map.to_owned()] {
         b.clear();
@@ -1220,7 +1329,7 @@ fn what_is_used_comes_first_wherever_the_word_is_in_its_name() {
         assert!(!b.search.is_open());
         b.search.toggle(&b.ctx.clone(), false);
         b.idle(3);
-        b.type_in(word);
+        b.type_in(&word);
         assert_ne!(b.lit(), format!("{word} 21"));
     }
     assert_eq!(b.lit(), map);
@@ -1645,12 +1754,14 @@ fn only_a_new_press_answers_the_question() {
     assert!(b.text_at(question).is_some(), "still asked");
     // the same with the keyboard on the button itself
     b.press(Key::Escape);
-    for _ in 0..6 {
-        if !b.search.steps_back() {
+    // (past the controls of other rows, where the words find some)
+    let on_it = |b: &Bench| b.search.steps_back() && b.lit() == tr!("ui-options-all-colors");
+    for _ in 0..20 {
+        if !on_it(&b) {
             b.press(Key::Tab);
         }
     }
-    assert!(b.search.steps_back(), "the keyboard is on the button");
+    assert!(on_it(&b), "the keyboard is on the button");
     for _ in 0..90 {
         b.frame(vec![key(Key::Enter, Modifiers::NONE)]);
     }
@@ -1875,6 +1986,24 @@ fn the_controller_asked_about_is_the_one_reset() {
     }
 }
 
+/// A controller connected while the palette is open brings its rows, and
+/// they go with it.
+#[test]
+fn the_rows_of_a_controller_come_and_go_with_it() {
+    for (link, _) in RESTORE_CONTROLLER {
+        let (mut b, _) = two_controllers(link);
+        let index = options::palette_index().expect("built at once in a test");
+        let row = index.iter().map(|r| &r.row).find(|r| r.key.ends_with(&format!(":{link}")));
+        let row = row.expect("the button's row");
+        let both = std::mem::take(&mut b.options.game_control.devices);
+        b.idle(20);
+        assert!(!b.search.list.light(&row.key), "{link}: no controller, no row");
+        b.options.game_control.devices = both;
+        b.idle(20);
+        assert!(b.search.list.light(&row.key), "{link}: connected, its row is there");
+    }
+}
+
 /// The names and the rows the Graphics page has with DLSS or MetalFX are in
 /// the palette when the page shows them, and only then.
 #[test]
@@ -1950,4 +2079,165 @@ fn a_row_of_another_state_comes_back_with_what_is_used_often() {
         reopen(&mut b);
         assert_eq!(b.search.list.names() == [name], listed, "{state:?}: {:?}", b.search.list.names());
     }
+}
+
+/// The file of what is used holds no asset id, and what was used is known
+/// again when it is read back.
+#[test]
+fn no_asset_id_is_kept_with_what_is_used() {
+    use crate::world::env_select::SettingsChoice;
+    let folder = std::env::temp_dir().join(format!("aurora-usage-{}", uuid::Uuid::new_v4()));
+    let ids = [1, 2, 3].map(|n: u128| uuid::Uuid::from_u128(0x5085_7636_aaaa_bbbb_cccc_dddd_eeee_0000 + n));
+    let mut b = Bench::new();
+    b.search.account(Some(&folder));
+    b.places = vec![crate::world::landmarks::SavedPlace {
+        name: "Qxzharbour".into(),
+        asset: ids[0],
+        favorite: false,
+        folders: String::new(),
+    }];
+    let choice = |n: usize, name: &str| SettingsChoice {
+        item: uuid::Uuid::from_u128(n as u128),
+        asset: ids[n],
+        name: name.into(),
+    };
+    b.environments.sky = vec![choice(1, "Qxzsky"), choice(2, "Qxzother")];
+    b.idle(60);
+    // the landmark, its row of the map and one of the two skies
+    let mut chosen = Vec::new();
+    for (name, down) in [("Qxzharbour", 0), ("Qxzharbour", 1), ("Qxzother", 0)] {
+        if !b.search.is_open() {
+            b.search.toggle(&b.ctx.clone(), false);
+            b.idle(60);
+        }
+        b.clear();
+        b.type_in(name);
+        for _ in 0..down {
+            b.press(Key::ArrowDown);
+        }
+        b.press(Key::Enter);
+        chosen.push(b.action.take().expect("it is done"));
+    }
+    let teleport = Action::Teleport {
+        asset: ids[0],
+        name: "Qxzharbour".into(),
+    };
+    assert!(
+        chosen.contains(&teleport) && chosen.contains(&Action::ShowOnMap(ids[0])),
+        "{chosen:?}"
+    );
+    assert!(matches!(&chosen[2], Action::Environment(crate::ui::environment::EnvAction::Pick(_, id)) if *id == ids[2]));
+
+    let file = folder.join("command_search_usage.json");
+    assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
+    let kept = std::fs::read_to_string(&file).unwrap().to_lowercase();
+    assert_eq!(kept.matches("\"key\"").count(), 3, "{kept}");
+    for id in ids {
+        assert!(
+            !kept.contains(&id.to_string()) && !kept.contains(&id.simple().to_string()),
+            "{kept}"
+        );
+    }
+
+    // read back: the sky used comes before its namesake
+    b.search.account(None);
+    b.search.account(Some(&folder));
+    b.search.toggle(&b.ctx.clone(), false);
+    b.idle(60);
+    b.type_in("qxz");
+    let names = b.search.list.names();
+    let at = |name: &str| names.iter().position(|n| n == name).expect("listed");
+    assert!(at("Qxzother") < at("Qxzsky"), "{names:?}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// "shadows", another name of Shadow quality: its slider may be lit, as
+/// Enter only goes into it.
+#[test]
+fn a_slider_found_by_another_name_is_lit_and_enter_goes_into_it() {
+    let mut b = Bench::new();
+    b.idle(60);
+    let name = tr!("ui-options-shadow-quality");
+    b.type_in(in_language("shadows", "ombres", "影"));
+    if !has_words_by_hand() {
+        let index = options::palette_index().expect("built at once in a test");
+        let row = index.iter().find(|r| r.row.label == name).expect("it is a setting");
+        let found = row.row.other_names.iter().any(|word| {
+            b.clear();
+            b.type_in(word);
+            b.search.list.names().first().is_some_and(|first| first == name)
+        });
+        assert!(found, "by one of {:?}", row.row.other_names);
+    }
+    assert_eq!(b.lit(), name);
+    let before = saved(&b);
+    b.press(Key::Enter);
+    assert_eq!(saved(&b), before, "nothing changed yet");
+    assert!(b.search.steps_back(), "the keyboard is on the slider");
+    b.press(Key::ArrowLeft);
+    b.press(Key::ArrowRight);
+    b.press(Key::ArrowRight);
+    assert_ne!(saved(&b), before);
+}
+
+/// Every row that comes first by another of its names or by its help: lit
+/// where Enter changes nothing, and not where it would.
+#[test]
+fn a_row_found_by_another_word_is_lit_only_where_enter_changes_nothing() {
+    let mut b = Bench::new();
+    b.idle(60);
+    let index = options::palette_index().expect("built at once in a test");
+    let (mut lit, mut waiting, mut wrong) = (0, 0, Vec::new());
+    for row in index
+        .iter()
+        .map(|r| &r.row)
+        .filter(|row| row.acts && row.asks.is_none() && !row.opens)
+    {
+        let text = rank::Text::new(&row.label, "", "");
+        let mut helps: Vec<&str> = row.hint.split(|c: char| !c.is_alphanumeric()).collect();
+        helps.sort_by_key(|word| std::cmp::Reverse(word.chars().count()));
+        let words = row.other_names.iter().map(String::as_str).chain(helps.into_iter().take(1));
+        for word in words.filter(|word| !word.is_empty() && !rank::Query::new(word).is_in_name(&text)) {
+            if !b.search.is_open() {
+                b.search.toggle(&b.ctx.clone(), false);
+                b.idle(3);
+            }
+            b.clear();
+            b.type_in(word);
+            if !b.search.list.is_first(&row.key) {
+                continue;
+            }
+            let is_lit = b.search.lit().is_some();
+            let (before, uses) = (saved(&b), b.search.usage.scores(0.0));
+            if !is_lit {
+                b.press(Key::ArrowDown);
+            }
+            b.press(Key::Enter);
+            // (a use is counted when something changed or was pressed)
+            let did = saved(&b) != before || b.search.usage.scores(0.0) != uses;
+            if is_lit {
+                lit += 1;
+            } else {
+                waiting += 1;
+            }
+            // (nothing to press: greyed or no control at all; and a switch
+            // that is not alone in its row, held back as any switch is though
+            // Enter only goes to it: three check boxes, voice with its button)
+            let not_alone = [":windows_stop_left", ":audio.voice_enabled"]
+                .iter()
+                .any(|key| row.key.ends_with(key));
+            let idle = !did && (not_alone || b.search.list.nothing_to_press(row.id));
+            if is_lit == did && !(idle && !is_lit) {
+                wrong.push(format!("{} by {word}: lit {is_lit}, Enter does something {did}", row.key));
+            }
+            while b.search.steps_back() {
+                b.press(Key::Escape);
+            }
+            b.settings = Settings::default();
+            break;
+        }
+    }
+    println!("{lit} lit, {waiting} wait");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(lit > 15 && waiting > 15, "{lit} lit, {waiting} wait");
 }

@@ -301,6 +301,10 @@ impl BuildTool {
         {
             return m.clone();
         }
+        // two edits, and the region has given the face the first one's so far
+        if let Some(sent) = self.newer_than_loaded(id, face, te.material_id) {
+            return sent.clone();
+        }
         let current = if te.material_id.is_nil() {
             None
         } else {

@@ -7,6 +7,7 @@
 
 use crate::ui::options::cx::{anywhere, fold};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// How an entry was found, the best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -27,16 +28,18 @@ pub(crate) enum Tier {
     Inside,
     /// Every word is in the name or in where the entry lives.
     Place,
-    /// Every word starts one of the name, the place, the help, the choices
-    /// or the keys.
+    /// Every word starts one of the name, the place, the help, the choices,
+    /// the keys or the other names of the sub-menus it is in.
     More,
     /// The letters typed come in this order in the name ("drdist": Draw
     /// distance).
     Letters,
 }
 
-/// How well an entry fits: its tier, then (letters only) how scattered the
-/// letters are. Smaller is better.
+/// How well an entry fits: its tier, then how scattered the letters are
+/// (`Tier::Letters`), or whether its own name lacks the words
+/// (`Tier::OtherEquals`: "people" is Nearby people before Contacts). Smaller
+/// is better.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) struct Fit {
     pub tier: Tier,
@@ -54,6 +57,8 @@ pub(crate) struct Text {
     more: String,
     /// Its other names, as written and folded.
     others: Vec<(String, String)>,
+    /// The other names of the sub-menus it is in.
+    around: String,
 }
 
 impl Text {
@@ -64,6 +69,7 @@ impl Text {
             place: fold(place),
             more: fold(more),
             others: Vec::new(),
+            around: String::new(),
         }
     }
 
@@ -76,6 +82,12 @@ impl Text {
                 (name, folded)
             })
             .collect();
+        self
+    }
+
+    /// The entry is in sub-menus found by these names.
+    pub(super) fn within(mut self, names: &[String]) -> Self {
+        self.around = fold(&names.join("\n"));
         self
     }
 
@@ -164,7 +176,11 @@ impl Query {
             matched: WORK.get().matched + 1,
             ..WORK.get()
         });
-        self.tier(text).map(|tier| Fit { tier, scattered: 0 })
+        let own = || self.words.iter().all(|w| starts_word(&text.name, w));
+        self.tier(text).map(|tier| Fit {
+            tier,
+            scattered: u16::from(tier == Tier::OtherEquals && !own()),
+        })
     }
 
     /// The best way `text` is found: the order of [`Tier`] alone says which
@@ -174,7 +190,7 @@ impl Query {
             return None;
         }
         let every = |test: &dyn Fn(&str) -> bool| self.words.iter().all(|w| test(w));
-        let other = |w: &str| text.others.iter().any(|(_, name)| name.contains(w));
+        let other = |w: &str| text.around.contains(w) || text.others.iter().any(|(_, name)| name.contains(w));
         // most entries end here
         if !every(&|w| text.name.contains(w) || text.place.contains(w) || text.more.contains(w) || other(w)) {
             return None;
@@ -189,7 +205,11 @@ impl Query {
             Some(Tier::Inside)
         } else if every(&|w| text.name.contains(w) || text.place.contains(w)) {
             Some(Tier::Place)
-        } else if every(&|w| starts_word(&text.name, w) || starts_word(&text.place, w) || starts_word(&text.more, w)) {
+        } else if every(&|w| {
+            [&text.name, &text.place, &text.more, &text.around]
+                .iter()
+                .any(|part| starts_word(part, w))
+        }) {
             Some(Tier::More)
         } else {
             None
@@ -254,11 +274,12 @@ impl Query {
             ..WORK.get()
         });
         // each folded character with the part of the name it comes from (a
-        // ligature is two)
+        // ligature is two), a letter and the marks written after it together,
+        // as `fold` joins them
         let mut folded = Vec::new();
-        for (at, c) in name.char_indices() {
-            let source = at..at + c.len_utf8();
-            folded.extend(fold(c.encode_utf8(&mut [0; 4])).chars().map(|f| (f, source.clone())));
+        for (at, letter) in name.grapheme_indices(true) {
+            let source = at..at + letter.len();
+            folded.extend(fold(letter).chars().map(|f| (f, source.clone())));
         }
         let chars: Vec<char> = folded.iter().map(|(c, _)| *c).collect();
         let mut lit = vec![false; chars.len()];
@@ -431,6 +452,18 @@ mod tests {
         assert_eq!(found_as(""), None);
     }
 
+    /// Two entries have the word as another name: the one that has it in its
+    /// own name too is the closer one.
+    #[test]
+    fn a_word_of_the_name_and_another_name_is_the_best_other_name() {
+        let named = |name: &str| Text::new(name, "", "").also(vec!["people".to_owned()]);
+        let query = Query::new("people");
+        let (nearby, contacts) = (query.fit(&named("Nearby people")), query.fit(&named("Contacts")));
+        assert_eq!(nearby.map(|fit| fit.tier), Some(Tier::OtherEquals));
+        assert_eq!(contacts.map(|fit| fit.tier), Some(Tier::OtherEquals));
+        assert!(nearby < contacts);
+    }
+
     #[test]
     fn a_few_letters_in_order_find_a_name() {
         for (query, name) in [
@@ -478,6 +511,24 @@ mod tests {
         assert_eq!(lit("区画", "常に表示する区画"), ["区画"]);
         assert!(lit("zz", "Draw distance").is_empty());
         assert!(lit("", "Draw distance").is_empty());
+    }
+
+    /// A name saved on a Mac has its marks apart: what finds it is lit in it,
+    /// each letter with its mark.
+    #[test]
+    fn the_part_found_is_lit_where_its_marks_are_written_apart() {
+        for (typed, name, part) in [
+            ("ガ", "カ\u{3099}ラス", "カ\u{3099}"),
+            ("ぱす", "は\u{309a}す", "は\u{309a}す"),
+            ("ete", "Mon e\u{301}te\u{301} bleu", "e\u{301}te\u{301}"),
+            ("й", "и\u{306}", "и\u{306}"),
+            ("한", "\u{1112}\u{1161}\u{11ab} 글", "\u{1112}\u{1161}\u{11ab}"),
+        ] {
+            let query = Query::new(typed);
+            assert!(query.fit(&Text::new(name, "", "")).is_some(), "{typed} finds {name}");
+            let lit: Vec<&str> = query.lit(name).into_iter().map(|r| &name[r]).collect();
+            assert_eq!(lit, [part], "{typed} in {name}");
+        }
     }
 
     /// The table takes the name and the query as they come: nothing typed or

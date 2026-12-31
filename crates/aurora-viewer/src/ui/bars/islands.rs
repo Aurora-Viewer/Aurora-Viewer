@@ -793,22 +793,21 @@ pub(super) fn system_part_width(ui: &egui::Ui, st: &StatusInfo, item: Item) -> f
     }
 }
 
-/// The frame rate's colour. Held to a rate (`StatusInfo::fps_target`): teal
-/// once it reaches that rate, less one image as Firestorm's status bar does
-/// (FIRE-14482, LLStatusBar::refresh, indra/newview/llstatusbar.cpp:
-/// `fps >= max_fps - 1`), amber from half of it, red below. Not held: teal
-/// from 50 images a second, amber from 25. Red never starts above 25: with a
-/// high target (120, a 144 Hz screen) half of it is still a smooth rate, and
-/// Firestorm shows its "below the limit" colour there. Firestorm (behind
-/// FSStatusBarShowFPSColors) has one colour for a reached limit or vsync
-/// rate, one below it, one when nothing holds the frames and one when the
-/// window is out of focus; Aurora keeps its three steps in every case.
-/// Alchemy's status bar rate has no colour.
-pub(super) fn fps_color(p: &Palette, fps: f32, target: Option<f32>) -> Color32 {
-    let (good, fair) = match target {
-        Some(t) => (t - 1.0, (t / 2.0).min(25.0)),
-        None => (50.0, 25.0),
-    };
+/// The frame rate's colour, wherever the viewer shows it: this bar, the older
+/// top bar, the Performance card and the Resource monitor. It says whether the
+/// world moves smoothly: teal from 50 images a second, amber from 25, red
+/// below. A lower rate the frames are held to (`StatusInfo::fps_target`: 30 on
+/// purpose) is as good as it gets, so it is teal once reached, less one image
+/// as Firestorm's status bar does (FIRE-14482, LLStatusBar::refresh,
+/// indra/newview/llstatusbar.cpp: `fps >= max_fps - 1`), and amber from half
+/// of it. A higher one asks for nothing more: Firestorm shows its "below the
+/// limit" colour under it, and 150 images a second on a 165 Hz screen, which
+/// frame generation always follows, then read as a poor rate. Firestorm
+/// (behind FSStatusBarShowFPSColors) also has a colour of its own when nothing
+/// holds the frames and when the window is out of focus; Aurora keeps its
+/// three steps in every case. Alchemy's status bar rate has no colour.
+pub(crate) fn fps_color(p: &Palette, fps: f32, target: Option<f32>) -> Color32 {
+    let (good, fair) = target.map_or((50.0, 25.0), |t| ((t - 1.0).min(50.0), (t / 2.0).min(25.0)));
     if fps >= good {
         p.teal
     } else if fps >= fair {
@@ -1500,8 +1499,11 @@ pub(crate) mod tests {
             (50.0, Some(50.0), p.teal),
             (49.0, Some(50.0), p.teal),
             (51.0, Some(51.0), p.teal),
-            // a high target: red starts at 25, not at half of it
-            (55.0, Some(120.0), p.amber),
+            // a high target asks for nothing more than 50, nor red over 25
+            (55.0, Some(120.0), p.teal),
+            (150.0, Some(165.0), p.teal),
+            (131.0, Some(131.0), p.teal),
+            (49.0, Some(165.0), p.amber),
             (25.0, Some(120.0), p.amber),
             (24.0, Some(120.0), p.danger),
             (50.0, None, p.teal),

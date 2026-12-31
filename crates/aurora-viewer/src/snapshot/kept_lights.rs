@@ -413,6 +413,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), newer);
     }
 
+    #[test]
+    fn a_light_kept_below_zero_is_back_as_it_was() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let shade = PlacedLight {
+            brightness: -0.4,
+            ..light(0, true)
+        };
+        let (mut file, _) = login(&path);
+        file.save(&mut lights([shade]));
+        assert!(written(&path));
+        assert_eq!(login(&path).1.lights, [shade]);
+    }
+
     /// One bad value costs that value; what could not be read is copied aside
     /// before anything is saved over it.
     #[test]
