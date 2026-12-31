@@ -54,6 +54,7 @@ use crate::gpu_cull::{
     COUNT_PRE1, COUNT_PRE2, CullFrame, GpuCull, MAIN_BINS, REGION_PRE1, REGION_PRE2, SPOT_SHADOWS, frame_flags,
 };
 use crate::helpers::Helpers;
+use crate::light_list::{LightList, LightU, ProjectorU};
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::outside::NoImage;
 use crate::packet::{AvatarMarks, Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture, in_parts};
@@ -70,6 +71,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CASCADES: usize = 3;
+/// Lights of the frame uniform, which every pass reads; the main view of a
+/// frame with more takes them all from light_list.rs.
 const MAX_LIGHTS: usize = 64;
 /// Index in `FrameU::features` of the face-select pattern's texture slot
 /// (common.wgsl FEATURE_FACE_SELECT_SLOT).
@@ -221,29 +224,6 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth3
 // need the sky; when scene A clears depth itself, every sample passes.
 pub(super) const SKY_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::Equal;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct LightU {
-    pos_radius: [f32; 4],
-    color_falloff: [f32; 4],
-}
-
-/// Projector of a light (types.rs `Projector`), kept apart from `LightU`:
-/// every lit fragment reads the lights, few of them are projectors.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ProjectorU {
-    matrix: [[f32; 4]; 4],
-    /// Apex of the frustum, focus.
-    origin: [f32; 4],
-    /// Direction, depth of the frustum.
-    dir: [f32; 4],
-    /// Near distance, ambiance, the light's radius (0: no size).
-    params: [f32; 4],
-    /// Texture slot.
-    tex: [u32; 4],
-}
 
 /// Must match `Frame` in common.wgsl.
 #[repr(C)]
@@ -783,7 +763,10 @@ fn spot_shadow_views(
     let mut views: [Option<(SpotShadow, Mat4)>; SPOT_SHADOWS] = std::array::from_fn(|k| {
         let s = f.spot_shadows[k].filter(|_| k < limit);
         let s = s.filter(|s| f.shadows && projector_map_drawn(cast(s.light)))?;
-        let light = f.lights.get(s.light as usize).filter(|_| (s.light as usize) < MAX_LIGHTS)?;
+        let light = f
+            .lights
+            .get(s.light as usize)
+            .filter(|_| (s.light as usize) < crate::light_list::MAX)?;
         Some((s, light.projector?.shadow_matrix))
     });
     // Aurora Weather: while it rains (or the ground is still wet, see
@@ -3671,6 +3654,8 @@ pub(crate) struct Backend {
     water_gate: crate::water_gate::WaterGate,
     /// The night sky's stars (stars.rs), made once.
     stars: wgpu::Buffer,
+    /// The main view's lights when they are more than the uniform's.
+    light_list: LightList,
     /// The Milky Way map (stars.rs milky_way_texels), made once.
     milky_way: wgpu::TextureView,
     /// The northern lights' sky map, drawn each frame they show; made the
@@ -7958,6 +7943,17 @@ impl Backend {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                 count: None,
             },
+            // the lights past the uniform's (light_list.rs)
+            wgpu::BindGroupLayoutEntry {
+                binding: 49,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -8485,6 +8481,7 @@ impl Backend {
             &crate::stars::buffer_contents(),
             wgpu::BufferUsages::STORAGE,
         );
+        let light_list = LightList::new(&device);
         let milky_way = {
             use crate::stars::{MILKY_WAY_HEIGHT, MILKY_WAY_WIDTH};
             let (texture, view) = make_view(
@@ -8532,6 +8529,7 @@ impl Backend {
             &probes,
             &water_effects,
             &stars,
+            &light_list.buffer,
             &milky_way,
             None,
             None,
@@ -8660,6 +8658,7 @@ impl Backend {
             water_effects,
             water_gate,
             stars,
+            light_list,
             milky_way,
             aurora_map: None,
             aurora_making: None,
@@ -11575,6 +11574,7 @@ impl Backend {
         probes: &crate::probes::Probes,
         water_effects: &crate::water_effects::WaterGpu,
         stars: &wgpu::Buffer,
+        light_list: &wgpu::Buffer,
         milky_way: &wgpu::TextureView,
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         fog_ground: Option<&wgpu::TextureView>,
@@ -11607,6 +11607,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 24,
                         resource: stars.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 49,
+                        resource: light_list.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 25,
@@ -12238,6 +12242,7 @@ impl Backend {
             &self.probes,
             &self.water_effects,
             &self.stars,
+            &self.light_list.buffer,
             &self.milky_way,
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
@@ -15311,18 +15316,9 @@ impl Backend {
             u.cascade_vp[i] = m.to_cols_array_2d();
         }
         for (i, l) in f.lights.iter().take(MAX_LIGHTS).enumerate() {
-            u.lights[i] = LightU {
-                pos_radius: l.position.extend(l.radius).to_array(),
-                color_falloff: l.color.extend(l.falloff).to_array(),
-            };
+            u.lights[i] = LightU::new(l);
             if let Some(p) = &l.projector {
-                u.projectors[i] = ProjectorU {
-                    matrix: p.matrix.to_cols_array_2d(),
-                    origin: p.origin.extend(p.focus).to_array(),
-                    dir: p.direction.extend(p.range).to_array(),
-                    params: [p.near, p.ambiance, p.light_radius, 0.0],
-                    tex: [p.texture, 0, 0, 0],
-                };
+                u.projectors[i] = ProjectorU::new(p);
                 u.light_projectors[i / 32] |= 1 << (i % 32);
             }
         }
@@ -17432,6 +17428,14 @@ impl Backend {
         // cascades, contact or projector maps drawn for shaders that ignore
         // them), `ShaderPaths`
         params.shadows &= self.shader_paths.shadows();
+        // (the lamps whose traced shadow still fades stay where it can,
+        // lamp_casters.rs; a still has its lamps' shadows whole)
+        if params.lights_long && (snapshot.is_none() && params.photo_tile == Mat4::IDENTITY || params.film_job.is_some()) {
+            let planes = crate::gpu_cull::view_planes(params.proj * params.view);
+            if let Some(order) = self.lamp_casters.make_room(&params.lights, &planes) {
+                params.reorder_lights(&order);
+            }
+        }
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -17960,7 +17964,7 @@ impl Backend {
                 self.lamp_casters.still(&f.lights, most);
             } else {
                 let planes = crate::gpu_cull::view_planes(fu.proj * fu.view);
-                self.lamp_casters.update(&f.lights, most, &planes, Instant::now());
+                self.lamp_casters.update(&f.lights, f.lights_long, most, &planes, Instant::now());
             }
         } else {
             self.lamp_casters.clear();
@@ -18123,6 +18127,35 @@ impl Backend {
         // The secondary surface's SSAO also needs view depth with light culling off.
         traced_light_sets.forward = light_tiles::view_forward(fu.view).extend(0.0).to_array();
         stats.light_tiles = light_tiles_on;
+        // more lights than the uniform's, or lamps made one of: all of them for the main view, once
+        // the pipelines that read the list are there (its first ones until then)
+        let long_list = crate::light_list::used(f.lights.len(), !f.lights_merged.is_empty());
+        paths = paths.with(ShaderPaths::LIGHTS, long_list);
+        // (`paths_used` sees the uniform's projectors alone)
+        paths = paths.with(
+            ShaderPaths::SOFTBOX,
+            long_list && crate::light_list::softbox_among(&f.lights, main.spot_lights.as_flattened()),
+        );
+        let lights_shown = if long_list && self.shader_paths.contains(ShaderPaths::LIGHTS) {
+            let camera = crate::light_list::Camera {
+                view: fu.view,
+                proj: fu.proj,
+                eye: Vec3::from_slice(&main.camera_pos[..3]),
+                size: [world_size.0, world_size.1],
+            };
+            let maps = main.spot_lights.as_flattened().iter().enumerate();
+            let maps = maps.filter_map(|(map, &light)| Some((usize::try_from(light).ok()?, map as u32)));
+            self.light_list
+                .write(&self.queue, &camera, &f.lights, &f.lights_merged, light_tiles_on, maps);
+            if !light_tiles_on {
+                // (the fog reads the uniform's sets)
+                main.light_sets = light_tiles::LightSets::everywhere(f.lights.len());
+            }
+            main.light_sets.forward = traced_light_sets.forward;
+            crate::light_list::read_by(&mut main.light_sets, &f.lights)
+        } else {
+            f.lights.len().min(MAX_LIGHTS)
+        };
         // reflection probes by screen tile and depth, for the main view
         // (probes::tiles), and how its fragments walk them (sample_probes_pair)
         let probe_walk = crate::probes::ProbeWalk::from_env();
@@ -18678,7 +18711,7 @@ impl Backend {
         if let Some(c) = &capture {
             let mut cf = f.clone();
             cf.shadows = false;
-            cf.lights.clone_from(&f.probes.lights);
+            cf.lights = std::sync::Arc::new(f.probes.lights.clone());
             // RenderReflectionProbeDrawDistance only culls: setup3DRender keeps
             // the far clip at MAX_FAR_CLIP * 2, so the terrain goes on past it.
             // The objects stop at the probe's reach (below)
@@ -19427,7 +19460,7 @@ impl Backend {
             .chain(&lists.blend_under_water)
             .map(|c| c.index_count as u64 / 3)
             .sum();
-        stats.lights = f.lights.len().min(MAX_LIGHTS) as u32;
+        stats.lights = lights_shown as u32;
         stats.probes = if f.probes.enabled { f.probes.probes.len() as u32 } else { 0 };
         stats.blend_early_discard = match BlendDiscard::from_env() {
             BlendDiscard::Early => true,
@@ -21186,7 +21219,7 @@ impl Backend {
                     &mut encoder,
                     t,
                     &light,
-                    &f.lights,
+                    &f.lights[..f.lights.len().min(MAX_LIGHTS)],
                     &self.lamp_casters,
                     rt_mask_depth,
                     layer.is_some() && rt_blend_receiver,
@@ -22035,6 +22068,7 @@ impl Backend {
                     &self.queue,
                     &mut encoder,
                     &self.frame_buffer,
+                    &self.light_list.buffer,
                     &self.shadow_view,
                     &self.shadow_sampler,
                     &self.lin_clamp,
@@ -22980,6 +23014,7 @@ impl Backend {
                 &self.probes,
                 &self.water_effects,
                 &self.stars,
+                &self.light_list.buffer,
                 &self.milky_way,
                 self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
                 self.fog.as_ref().map(|f| f.ground_view()),

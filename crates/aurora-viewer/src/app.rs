@@ -2210,7 +2210,7 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.max_avatars = v;
     }
     if let Some(v) = std::env::var("AURORA_LOCAL_LIGHTS").ok().and_then(|v| v.parse::<u32>().ok()) {
-        settings.local_light_count = v.min(crate::scene::lights::MAX_LIGHTS as u32);
+        settings.local_light_count = v.min(crate::scene::lights::LIST as u32);
     }
     shadow_overrides(
         settings,
@@ -15741,15 +15741,19 @@ impl App {
             max_lights: self.settings.local_light_count as usize,
             photo: self.snapshots.capturing.is_some(),
         });
-        let (lights, spot_shadows) = match &light_view {
+        let (lights, spot_shadows, mut lights_merged) = match &light_view {
             Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
-            _ => (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS]),
+            _ => (
+                Vec::new(),
+                [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS],
+                Vec::new(),
+            ),
         };
         // (nor do the moments light the Studio's own stage)
         let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             (lights, spot_shadows)
         } else {
-            self.with_moment_light(lights, spot_shadows)
+            self.with_moment_light(lights, spot_shadows, &mut lights_merged)
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
@@ -16032,7 +16036,9 @@ impl App {
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
             shadow_intensity: photo_shadows.1,
-            lights,
+            lights: std::sync::Arc::new(lights),
+            lights_merged: std::sync::Arc::new(lights_merged),
+            lights_long: self.settings.local_light_count as usize > crate::scene::lights::MAX_LIGHTS,
             spot_shadows,
             clear_color: Vec4::new(env.fog_color.x, env.fog_color.y, env.fog_color.z, 1.0),
             sky: aurora_render::SkyParams {
@@ -29533,9 +29539,9 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            // AURORA_DEMO_LIGHTS=<n>: small local lights among the crowd
-            if let Some(n) = crate::demo::lights_count() {
-                for ev in crate::demo::lights_events(n) {
+            // AURORA_DEMO_LIGHTS=<n>[,<layout>]: small local lights among the crowd, or as the layout says
+            if let Some((n, layout)) = crate::demo::lights_count() {
+                for ev in crate::demo::lights_events(n, layout) {
                     self.world.apply(ev);
                 }
             }

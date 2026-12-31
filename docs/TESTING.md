@@ -269,7 +269,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces, the photo window's too: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
 | `AURORA_PHOTO_BLEND_ORDER=<0..5>` | The photo window's order alone, over `AURORA_BLEND_ORDER` (see Details) |
-| `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
+| `AURORA_LOCAL_LIGHTS=0..4096` | Overrides "Maximum nearby lights" (Graphics › Light). Every graphics level keeps 64 (Potato 8), so a scene of more lamps lights the others only with this or the slider. Past 64, the main view takes the longer list (`light_list.rs`), the reflections and the traced lamps its first 64, a reflection probe the 64 nearest to it |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
@@ -7228,7 +7228,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
 | `AURORA_DEMO_CONTACT_SHADOWS=paws`, `fur`, `thin`, `round`, `cape` or `arm`, `[:near]` | Paws whose toes hover over a plate, without or with fur tips, a thin post and panel, a belted ball, the inside of a double-sided sheet, or an arm beside a hip, close up or from 40 cm (contact shadows) |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
-| `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
+| `AURORA_DEMO_LIGHTS=<n>[,stack\|,street\|,same\|,near\|,wall\|,chandelier]` | Local light load: n small lights in the crowd, at one spot, along streets, before a wall, or in a chandelier |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
@@ -8301,12 +8301,28 @@ both open states and the selection count. Capture at frame 620.
   Combine with a load scene (`AURORA_DEMO_ARRIVAL`, `AURORA_DEMO_CROWD`,
   `AURORA_DEMO_STREAM`) and `AURORA_PROFILE=1`, and read the worst frame
   of each second (`max=`, `max:`, `ft=`).
-- **`AURORA_DEMO_LIGHTS=<n>`**: n small local lights (64 if the value
-  is not a number, 256 at most), glowing spheres of 6 cm at
-  head height, spaced 1.6 m apart on the crowd's plaza and beyond,
+- **`AURORA_DEMO_LIGHTS=<n>[,stack|,street|,same|,near|,wall|,chandelier]`**:
+  n small local lights (64 if the value is not a number, 4096 at most), glowing spheres of 6 cm at
+  head height, 256 spaced 1.6 m apart on the crowd's plaza and beyond, the
+  others 2 m apart in a disc around it (72 m for 4096),
   with a 3 m radius (4.5 m once extended like Firestorm's deferred
-  lights): the "face lights" of a crowd and the lamps of a club. The
-  renderer takes 64 (`lights=` in `perf summary`): those that reach the
+  lights): the "face lights" of a crowd and the lamps of a club. `stack`
+  puts them all within a metre of 146,143, so that each reaches every
+  surface around (the worst case; dim, as they add up); `street` along both
+  sides of eight streets, a lamp of 6 m every 7 m before a pale house front,
+  one in eight a projector; `AURORA_DEMO_POS="96,84"` stands in the middle
+  of one and looks along it. `same` puts them all at one point, of one
+  colour (so they make one light), `near` 5 mm from one another; `wall` 4.6 to 5.6 m before a pale wall of 44 by 14 m,
+  just too far to light it but for one in sixteen, seen from
+  `AURORA_DEMO_POS="96,84"`; `chandelier` hangs them in three rings over the
+  grass, 7 m ahead of the same place: with 100, a pixel under it is
+  reached by more than the 64 lamps it counts one by one, and
+  `AURORA_LIGHT_REST=0` shows it without the others.
+  `AURORA_DEMO_LIGHTS_FLOOR=1` adds a floor in
+  front of `147,144` that shows the highlight of each light over it: three
+  strips of metal, polished, satin and rough, and one of Blinn-Phong. The
+  renderer takes as many as "Maximum nearby lights" or `AURORA_LOCAL_LIGHTS`
+  says (`lights=` in `perf summary`): those that reach the
   view first, nearest first, then the nearest of the others. With
   `AURORA_DEMO_POS="129,134"` they are in front of the camera, 9 m away and
   more; with `"140,134"`, the camera is in the middle of them. Used to measure
@@ -17482,6 +17498,10 @@ What the inventory must show with these scenarios:
 | `AURORA_BANDWIDTH_KBPS=<n>` | Bandwidth setting for this launch, without changing the Preferences |
 | `AURORA_THROTTLE_MAX_KBPS=<n>` | Most bandwidth asked from the simulator for this launch (6,000 by default, up to 50,000); development builds only |
 | `AURORA_LIGHT_TILES=0`, `alt` or `check` | Local lights without sorting by screen tile, or check of the sort |
+| `AURORA_LIGHT_GROUPS=0` | With more than 64 lights, keep the list nearest first throughout, rather than lamps that stand together side by side in it |
+| `AURORA_LIGHT_MERGE=0` | With more than 64 lights, keep lamps of one hue at one spot apart, rather than one light as bright as them all |
+| `AURORA_LIGHT_STOP=<n>` | How many lights of a list longer than 64 light one pixel one by one, the nearest to the camera first (64 by default, 0: all that reach it; the first 64 of the list always do). Point lights and projectors are counted apart. Point lights after that light it by groups of 32 or 256 that count as one light each, but for lamps too spread out for that: those go on one by one until eight times as many have reached the pixel (512 by default; with 0 none is left out), and the rest are left out. Projectors have no groups: those after that are left out (one whose beam goes past the pixel counts half) |
+| `AURORA_LIGHT_REST=0` | Leave out the point lights after those of `AURORA_LIGHT_STOP` too, rather than count each block of them as one light |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
 | `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
@@ -19769,12 +19789,12 @@ What the inventory must show with these scenarios:
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
   scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
   `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
-  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `WATER_FX_PATH`, `WEATHER_PATH`, `DEBUG_PATH` and `LIGHTS_PATH` in
   `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). While the photo window is open the
+  Weather's fog, the debug views, more than 64 local lights). While the photo window is open the
   mirror's path is compiled and kept without one in view, for the photo
   quality (`RenderSettings::photo_paths`; before its switch is on, not
   where the quality changes the anti-aliasing, as at Potato and Low, nor
@@ -20025,7 +20045,10 @@ What the inventory must show with these scenarios:
   - `check`: the shaders paint in magenta any fragment that a light of the
     list reaches without being in its sets. There must be none, wherever
     one looks (expensive: each fragment walks the whole list again).
-  - Reflections, probe faces and impostor photos keep the whole list.
+  - Reflections and impostor photos keep the whole list, its first 64
+    lights when it is longer (`light_list.rs`); a probe face has a list of
+    its own, the 64 nearest to the probe. The long list of
+    the main view follows this variable too.
   - In demo: `AURORA_DEMO_LIGHTS=64` with `AURORA_DEMO_CROWD=40`.
 - **`AURORA_BLEND_EARLY_DISCARD=0|alt`**: by default, a fragment of a
   transparent face whose alpha is below 0.004 is discarded before lighting
