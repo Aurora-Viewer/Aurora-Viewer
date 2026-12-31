@@ -74,16 +74,18 @@ impl App {
             };
             self.snapshots.isolate_picks.remove(i);
             // the face in front: a strand of hair before the head
-            let root = drawn
+            let (root, avatar) = drawn
                 .blend
                 .or(drawn.opaque)
                 .and_then(|f| self.scene.record_object(f.record))
                 .and_then(|(idx, _)| isolate::root_of(&self.world, idx))
-                .map(|(_, id)| id);
+                .map(|(idx, id)| (Some(id), self.world.objects.get(idx).is_some_and(|o| o.is_avatar())))
+                .unwrap_or_default();
+            let pickable = self.world.photo_isolation.pickable(avatar);
             match pick {
-                Pick::Hover => self.snapshots.isolate_hover = root,
+                Pick::Hover => self.snapshots.isolate_hover = root.filter(|_| pickable),
                 Pick::Toggle => {
-                    if let Some(id) = root {
+                    if let Some(id) = root.filter(|_| pickable) {
                         let added = self.world.photo_isolation.toggle(id);
                         log::info!("photo isolation: {id} {}", if added { "chosen" } else { "removed" });
                     }
@@ -113,7 +115,7 @@ impl App {
         let wanted: Vec<Uuid> = self
             .world
             .photo_isolation
-            .chosen()
+            .listed()
             .iter()
             .copied()
             .chain(self.snapshots.isolate_hover)
@@ -166,7 +168,7 @@ impl App {
     pub(super) fn photo_isolate_rows(&self) -> (Vec<IsolateRow>, Option<(String, bool)>) {
         let iso = &self.world.photo_isolation;
         let rows = iso
-            .chosen()
+            .listed()
             .iter()
             .map(|id| {
                 let (name, avatar) = self.photo_isolate_name(id);
@@ -176,16 +178,18 @@ impl App {
         let hover = self
             .snapshots
             .isolate_hover
-            .map(|id| (self.photo_isolate_name(&id).0, iso.is_chosen(&id)));
+            .map(|id| (self.photo_isolate_name(&id).0, iso.is_listed(&id)));
         (rows, hover)
     }
 
-    /// AURORA_DEMO_ISOLATE=<own|pick>[-panel][-opaque][-back], with the
+    /// AURORA_DEMO_ISOLATE=<own|pick|avatars[-click]>[-panel][-opaque][-keep][-back], with the
     /// photo mode open (AURORA_DEMO_SNAPSHOT): at frame 640 `own` shows our
     /// avatar alone on an empty background (`-opaque` keeping the sky and
     /// the ground); `pick` chooses in the scene instead, the pointer at the
     /// middle of the window, 70 % down (our avatar in the viewfinder) from
     /// frame 640 and a click there at 650, then stops choosing at 680;
+    /// `avatars` leaves every avatar out of the scene, and `avatars-click`
+    /// picks ours as `pick` does;
     /// `panel` opens the panel; `back` returns to the entire scene at frame
     /// [`DEMO_BACK`], once the memory pressure has had time to lower what
     /// the isolation left out (issue #1374).
@@ -215,19 +219,23 @@ impl App {
             if words[0] == "pick" {
                 iso.set_mode(isolate::Mode::Chosen);
                 iso.set_picking(true);
+            } else if words[0] == "avatars" {
+                iso.set_mode(isolate::Mode::Avatars);
+                iso.set_picking(words.contains(&"click"));
+                log::info!("isolation demo: the scene without avatars");
             } else {
                 iso.set_mode(isolate::Mode::Own);
                 log::info!("isolation demo: our avatar alone");
             }
         }
-        if words[0] == "pick" {
+        if words[0] == "pick" || words.contains(&"click") {
             if frame == 650 {
                 self.snapshots.isolate_point = Some((at, Pick::Toggle));
             } else if frame < 670 {
                 self.snapshots.isolate_point = Some((at, Pick::Hover));
             } else if frame == 680 && !words.contains(&"keep") {
                 iso.set_picking(false);
-                log::info!("isolation demo: choosing stopped, {} chosen", iso.chosen().len());
+                log::info!("isolation demo: choosing stopped, {} chosen", iso.listed().len());
             }
         }
     }
@@ -239,7 +247,8 @@ impl App {
             Isolate::Mode(mode) => {
                 iso.set_mode(mode);
                 // nothing chosen yet: straight to choosing
-                iso.set_picking(mode == isolate::Mode::Chosen && iso.chosen().is_empty());
+                // (not for the avatars shown: nobody is a photo too)
+                iso.set_picking(mode == isolate::Mode::Chosen && iso.listed().is_empty());
             }
             Isolate::Picking(on) => iso.set_picking(on),
             Isolate::Remove(id) => iso.remove(&id),

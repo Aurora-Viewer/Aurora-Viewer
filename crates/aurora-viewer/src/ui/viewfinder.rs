@@ -30,6 +30,7 @@ pub use controls::{CamMode, Pad, roll_text};
 pub use dock::DockTool;
 pub(crate) use dock::{DOCK_SIDE, dock_face, dock_frame, windows_room};
 use dock::{SHUTTER_SIDE, columns_on, dock_left, histogram_place};
+pub(in crate::ui) use isolate::none_listed;
 pub use isolate::{Isolate, IsolateRow};
 pub use presets::{Preset, PresetForm, anchor_icon};
 #[cfg(test)]

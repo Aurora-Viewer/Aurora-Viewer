@@ -16,6 +16,10 @@
 //! followed up to its root. With the transparent background (the default)
 //! the sky, the terrain, the water and the clouds are not drawn either,
 //! and the photo keeps its alpha: a PNG with nothing around the subject.
+//! The other way to choose keeps the scene as it is and leaves out every
+//! avatar but those picked ([`Mode::Avatars`], issue #7672), whoever comes
+//! there meanwhile; its list is its own, so neither choice changes the
+//! other.
 //!
 //! The scene flags what is left out for the GPU lists ([`object_view`]): a
 //! linkset left out is only unseen (`object_flags::UNSEEN`: it still
@@ -37,9 +41,25 @@ pub enum Mode {
     Own,
     /// The avatars and objects chosen.
     Chosen,
+    /// The whole scene, with no avatar but those picked (none picked: no
+    /// avatar at all, ours included).
+    Avatars,
     /// Everything but the other avatars (and what they wear): the outfit
     /// portrait in its region (`snapshot::portrait`).
     OthersHidden,
+}
+
+impl Mode {
+    /// Whether what is around the subjects stays in the photo (the sky, the
+    /// ground, the portals): the background is never left empty then.
+    pub fn keeps_scene(self) -> bool {
+        matches!(self, Mode::Off | Mode::Avatars)
+    }
+
+    /// Whether the mode has a list, picked in the scene.
+    pub fn uses_list(self) -> bool {
+        matches!(self, Mode::Chosen | Mode::Avatars)
+    }
 }
 
 /// The isolation of the photo session.
@@ -49,6 +69,8 @@ pub struct Isolation {
     /// The roots chosen (an avatar, or the root prim of a linkset), in the
     /// order they were chosen.
     chosen: Vec<Uuid>,
+    /// The avatars shown in `Mode::Avatars`, in the order they were picked.
+    avatars: Vec<Uuid>,
     /// Our own avatar (`Mode::Own`).
     own: Uuid,
     /// The background is left empty: no sky, terrain, water or clouds,
@@ -74,6 +96,7 @@ impl Default for Isolation {
         Isolation {
             mode: Mode::Off,
             chosen: Vec::new(),
+            avatars: Vec::new(),
             own: Uuid::nil(),
             transparent: true,
             picking: false,
@@ -105,7 +128,13 @@ impl Isolation {
 
     /// The background is left empty now (and the photo keeps its alpha).
     pub fn empty_background(&self) -> bool {
-        self.applied() && self.transparent
+        self.applied() && self.transparent && !self.mode.keeps_scene()
+    }
+
+    /// The avatars left out take their worn lights with them: the scene is
+    /// in the photo, where a face light without its wearer would show.
+    pub fn drops_worn_lights(&self) -> bool {
+        self.applied() && self.mode == Mode::Avatars
     }
 
     /// Whether the avatar or linkset whose root is `root` is drawn;
@@ -118,26 +147,47 @@ impl Isolation {
             Mode::Off => true,
             Mode::Own => *root == self.own,
             Mode::Chosen => self.chosen.contains(root),
+            Mode::Avatars => !avatar || self.avatars.contains(root),
             Mode::OthersHidden => !avatar || *root == self.own,
         }
     }
 
-    pub fn is_chosen(&self, root: &Uuid) -> bool {
-        self.chosen.contains(root)
+    /// Whether `root` is in the mode's list.
+    pub fn is_listed(&self, root: &Uuid) -> bool {
+        self.listed().contains(root)
     }
 
-    pub fn chosen(&self) -> &[Uuid] {
-        &self.chosen
+    /// The mode's list: the avatars shown in `Mode::Avatars`, else the
+    /// avatars and objects chosen.
+    pub fn listed(&self) -> &[Uuid] {
+        match self.mode {
+            Mode::Avatars => &self.avatars,
+            _ => &self.chosen,
+        }
     }
 
-    /// A click on `root` while choosing: added, or removed when it was
-    /// chosen. True when added.
+    fn listed_mut(&mut self) -> &mut Vec<Uuid> {
+        match self.mode {
+            Mode::Avatars => &mut self.avatars,
+            _ => &mut self.chosen,
+        }
+    }
+
+    /// Whether a root can be picked in the mode (`avatar`: it is an avatar):
+    /// `Mode::Avatars` lists avatars alone.
+    pub fn pickable(&self, avatar: bool) -> bool {
+        avatar || self.mode != Mode::Avatars
+    }
+
+    /// A click on `root` while choosing: added to the mode's list, or
+    /// removed when it was in it. True when added.
     pub fn toggle(&mut self, root: Uuid) -> bool {
-        let added = if let Some(i) = self.chosen.iter().position(|id| *id == root) {
-            self.chosen.remove(i);
+        let list = self.listed_mut();
+        let added = if let Some(i) = list.iter().position(|id| *id == root) {
+            list.remove(i);
             false
         } else {
-            self.chosen.push(root);
+            list.push(root);
             true
         };
         self.choice_changed();
@@ -145,17 +195,19 @@ impl Isolation {
     }
 
     pub fn remove(&mut self, root: &Uuid) {
-        if let Some(i) = self.chosen.iter().position(|id| id == root) {
-            self.chosen.remove(i);
+        let list = self.listed_mut();
+        if let Some(i) = list.iter().position(|id| id == root) {
+            list.remove(i);
             self.choice_changed();
         }
     }
 
     /// Forget the roots that left the scene (a teleport, an avatar gone).
     pub fn retain(&mut self, mut present: impl FnMut(&Uuid) -> bool) {
-        let before = self.chosen.len();
+        let before = self.listed().len();
         self.chosen.retain(|id| present(id));
-        if self.chosen.len() != before {
+        self.avatars.retain(|id| present(id));
+        if self.listed().len() != before {
             self.choice_changed();
         }
     }
@@ -208,7 +260,7 @@ impl Isolation {
     }
 
     fn choice_changed(&mut self) {
-        if self.applied() && self.mode == Mode::Chosen {
+        if self.applied() && self.mode.uses_list() {
             self.bump();
         }
     }
@@ -396,7 +448,7 @@ mod tests {
         world.avatar_studio = false;
         assert!(!object_visible(&world, own), "the original photo choice resumes");
         assert_eq!(world.photo_isolation.version, version);
-        assert_eq!(world.photo_isolation.chosen(), &[id(99)]);
+        assert_eq!(world.photo_isolation.listed(), &[id(99)]);
         assert_eq!((world.agent.position, world.agent.yaw), (position, yaw));
     }
 
@@ -555,7 +607,7 @@ mod tests {
         assert!(iso.root_visible(&id(1), true) && iso.root_visible(&id(2), true));
         assert!(!iso.toggle(id(1)), "a second click removes");
         assert!(!iso.root_visible(&id(1), true));
-        assert_eq!(iso.chosen(), &[id(2)]);
+        assert_eq!(iso.listed(), &[id(2)]);
         iso.set_picking(true);
         assert!(iso.root_visible(&id(1), true), "choosing shows everything");
         assert!(!iso.empty_background());
@@ -573,6 +625,77 @@ mod tests {
         assert!(!iso.root_visible(&id(1), true), "another avatar");
         assert!(iso.root_visible(&id(2), false), "a linkset of the region");
         assert!(!iso.empty_background());
+    }
+
+    #[test]
+    fn only_the_picked_avatars_are_shown_in_the_whole_scene() {
+        let mut iso = opened();
+        assert!(iso.transparent, "the default of the other modes");
+        iso.set_mode(Mode::Avatars);
+        assert!(!iso.empty_background(), "the sky and the ground stay");
+        assert!(iso.root_visible(&id(2), false), "an object of the scene");
+        assert!(!iso.root_visible(&id(9), true), "nobody picked: not even us");
+        assert!(!iso.root_visible(&id(1), true));
+        let before = iso.version;
+        assert!(iso.toggle(id(1)));
+        assert_ne!(iso.version, before, "drawn at once");
+        assert!(iso.root_visible(&id(1), true));
+        assert!(!iso.root_visible(&id(3), true), "whoever comes later stays out");
+        iso.set_picking(true);
+        assert!(iso.root_visible(&id(3), true), "choosing shows everyone, to click them");
+        iso.set_picking(false);
+        iso.retain(|root| *root != id(1));
+        assert!(iso.listed().is_empty(), "gone from the region");
+        assert!(iso.pickable(true) && !iso.pickable(false), "avatars alone are picked");
+    }
+
+    #[test]
+    fn the_avatars_shown_and_my_choice_are_two_lists() {
+        let mut iso = opened();
+        iso.set_mode(Mode::Chosen);
+        iso.toggle(id(2));
+        iso.set_mode(Mode::Avatars);
+        assert!(iso.listed().is_empty());
+        iso.toggle(id(1));
+        iso.remove(&id(2));
+        iso.set_mode(Mode::Chosen);
+        assert_eq!(iso.listed(), &[id(2)]);
+        assert!(iso.pickable(false));
+        iso.set_mode(Mode::Avatars);
+        assert_eq!(iso.listed(), &[id(1)]);
+    }
+
+    #[test]
+    fn an_avatar_left_out_of_the_scene_goes_with_what_it_wears() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let agent = world.agent_id;
+        world.photo_isolation.set_open(true);
+        world.photo_isolation.set_own(agent);
+        world.photo_isolation.set_mode(Mode::Avatars);
+        for shown in [false, true] {
+            if shown {
+                world.photo_isolation.toggle(agent);
+            }
+            let (mut objects, mut others) = (0, 0);
+            for (index, _) in world.objects.iter() {
+                let Some((root_index, root)) = root_of(&world, index) else {
+                    continue;
+                };
+                let avatar = world.objects.get(root_index).is_some_and(|o| o.is_avatar());
+                let expected = if !avatar || (shown && root == agent) {
+                    View::Drawn
+                } else {
+                    View::Gone
+                };
+                assert_eq!(object_view(&world, index), expected);
+                objects += usize::from(!avatar);
+                others += usize::from(avatar && root != agent);
+            }
+            assert!(objects > 0 && others > 0, "the demo has both");
+        }
     }
 
     #[test]
@@ -599,7 +722,7 @@ mod tests {
             "photo mode closed: everything drawn"
         );
         assert_eq!(
-            (iso.version, iso.mode, iso.chosen()),
+            (iso.version, iso.mode, iso.listed()),
             (7, Mode::Own, &[id(4)][..]),
             "the mode and the choices kept"
         );

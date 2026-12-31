@@ -62,11 +62,17 @@ of the photo. The photo is drawn with the same effects, at its resolution.
 ## Isolate your subject
 
 **Isolate**: the dock's button under the shutter shows **All**, **My
-avatar** (alone) or **My choice**: click avatars and objects in the scene to
-add or remove them (a whole avatar with its attachments, a whole linkset),
-listed by name with a cross each. With a transparent background (the
-default) the photo has no sky, ground or water and is saved as a PNG whose
-transparency follows the real edges, soft hair included.
+avatar** (alone), **My choice** or **Avatars**. With **My choice**, click
+avatars and objects in the scene to add or remove them (a whole avatar with
+its attachments, a whole linkset), listed by name with a cross each. With a
+transparent background (the default) the photo has no sky, ground or water
+and is saved as a PNG whose transparency follows the real edges, soft hair
+included.
+
+**Avatars** keeps the whole scene and hides every avatar, yours included and
+anyone who arrives later. Press **Choose in the scene**, click the avatars to
+show, then **Done**. Choose nobody for a photo of the place alone. The
+Director has the same choices for its films.
 
 ## Free camera
 

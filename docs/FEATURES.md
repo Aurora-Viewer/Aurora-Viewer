@@ -295,7 +295,8 @@ simulator's physics.
   and your avatar plays the snapshot animation; one switch keeps both quiet.
 - **Isolate your subject**: your avatar alone, or the avatars and objects you
   click, on a transparent background: a PNG ready for a poster or a profile,
-  with soft hair and glass kept partly transparent.
+  with soft hair and glass kept partly transparent. Or keep the whole scene
+  and hide every avatar except the ones you choose.
 - **Filters and effects, live**: the Legacy Viewer's 30 photo filters, 36 of
   Aurora's own (film grain, teal and orange, instant photo, halation, chromatic
   aberration, cinema bars, VHS, glitch, oil paint, sketch…) and your own `.cube`

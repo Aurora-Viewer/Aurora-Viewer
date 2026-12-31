@@ -634,6 +634,10 @@ impl Scene {
             if dist >= view.range {
                 continue;
             }
+            // (a photo of the scene without some avatars: nor their lights)
+            if world.photo_isolation.drops_worn_lights() && !crate::snapshot::isolate::object_visible(world, idx) {
+                continue;
+            }
             // deferred SL lights reach 1.5x their radius with half the
             // falloff (pipeline.cpp: getLightRadius() * 1.5,
             // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
