@@ -364,7 +364,7 @@ fn provisioning_reply_size_is_bounded() {
     // unbounded, this all-blank body would read as an empty answer
     let reply = rt.block_on(post_llsd(&http, &url, &Llsd::Undef, Duration::from_secs(10)));
     assert!(
-        matches!(reply, Err(PostError::Transport(ref e)) if e.contains("too large")),
+        matches!(reply, Err(PostError::Reply(ref e)) if e.contains("too large")),
         "{reply:?}"
     );
     server.join().unwrap();

@@ -575,13 +575,13 @@ async fn post_llsd_here(http: &reqwest::Client, url: &str, body: &Llsd, timeout:
     if !(200..300).contains(&status) {
         return Err(PostError::Status(status));
     }
-    let too_large = || PostError::Transport("reply too large".into());
+    let too_large = || PostError::Reply("reply too large".into());
     if resp.content_length().is_some_and(|n| n > MAX_REPLY_BYTES as u64) {
         return Err(too_large());
     }
     // read piece by piece so that the size is bounded before it is kept
     let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| PostError::Transport(e.without_url().to_string()))? {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| PostError::Reply(e.without_url().to_string()))? {
         if bytes.len() + chunk.len() > MAX_REPLY_BYTES {
             return Err(too_large());
         }
@@ -590,15 +590,15 @@ async fn post_llsd_here(http: &reqwest::Client, url: &str, body: &Llsd, timeout:
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(Llsd::Undef);
     }
-    aurora_llsd::from_xml(&bytes).map_err(|_| PostError::Reply)
+    aurora_llsd::from_xml(&bytes).map_err(|_| PostError::Reply("bad LLSD".into()))
 }
 
 #[derive(Debug)]
 enum PostError {
     Status(u16),
     Transport(String),
-    /// Accepted, with an answer that is not LLSD.
-    Reply,
+    /// Accepted, with an answer that could not be read.
+    Reply(String),
 }
 
 fn status_for_provision_error(e: &PostError) -> VoiceStatus {
@@ -607,8 +607,7 @@ fn status_for_provision_error(e: &PostError) -> VoiceStatus {
         PostError::Status(409) => VoiceStatus::ChannelFull,
         PostError::Status(401) => VoiceStatus::ChannelLocked,
         PostError::Status(s) => VoiceStatus::Error(format!("voice provisioning failed: HTTP {s}")),
-        PostError::Transport(t) => VoiceStatus::Error(format!("voice provisioning failed: {t}")),
-        PostError::Reply => VoiceStatus::Error("voice provisioning failed: bad LLSD".into()),
+        PostError::Transport(t) | PostError::Reply(t) => VoiceStatus::Error(format!("voice provisioning failed: {t}")),
     }
 }
 
@@ -1088,7 +1087,7 @@ async fn send_candidates(http: &VoiceHttp, url: &str, viewer_session: &Llsd, han
         let list = std::mem::take(&mut *handler.candidates.lock());
         if let Some(body) = protocol::build_ice_request(&list, false, viewer_session)
             && let Err(e) = post_llsd(http, url, &body, HTTP_TIMEOUT).await
-            && !matches!(e, PostError::Reply)
+            && !matches!(e, PostError::Reply(_))
         {
             log::warn!("voice: our addresses were not taken: {e:?}");
             let _ = handler.events.send(Event::CandidatesRefused);
@@ -1214,7 +1213,7 @@ async fn session_loop(
                 Some(Event::CandidatesRefused) => {
                     if connected_at.is_none() {
                         log_end(pc, End::Failed, started).await;
-                        shared.set_status(VoiceStatus::Error("voice signaling failed".into()));
+                        shared.set_status(VoiceStatus::Connecting);
                         return Outcome::Refused;
                     }
                 }
