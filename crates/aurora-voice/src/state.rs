@@ -201,10 +201,25 @@ impl ParticipantTable {
                     },
                 );
             }
+            // `"l": true` — the participant left (OnDataReceivedImpl).
+            // Removed at once so the nearby list does not keep them.
             if up.left {
                 if id != self_id {
                     self.map.remove(&id);
                 }
+                continue;
+            }
+            // Spatial: listed only while this server is their primary
+            // (`"j"."p"`). Walking into a neighbour, this server reports
+            // `"p": false`; a later leave on the neighbour would not clear
+            // this table, and the nearby list would keep them (issue 5589).
+            // The Second Life viewer keeps one list tagged by region and
+            // ignores a leave whose region does not match
+            // (`removeParticipantByID`). Dropping them here is the same
+            // result: the connection that is now their primary still lists
+            // them.
+            if spatial && up.joined == Some(false) && id != self_id {
+                self.map.remove(&id);
                 continue;
             }
             if let Some(p) = self.map.get_mut(&id) {
@@ -294,6 +309,34 @@ mod tests {
         let list = t.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].agent_id, me);
+
+        // a later power update does not bring a departed participant back
+        let msg = format!(r#"{{"{a}":{{"p":64,"v":true}}}}"#);
+        t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, true, me);
+        assert_eq!(t.list().len(), 1);
+        assert_eq!(t.list()[0].agent_id, me);
+
+        // Spatial: no longer primary here, drop them from this connection.
+        // A neighbour that is now their primary still lists them; this table
+        // must not keep them after they leave that neighbour too.
+        let mut t = ParticipantTable::default();
+        let join = format!(r#"{{"{a}":{{"j":{{"p":true}}}}}}"#);
+        t.apply(&parse_data_message(&join).unwrap(), &prefs, true, true, me);
+        assert_eq!(t.list().len(), 1);
+        let demoted = format!(r#"{{"{a}":{{"j":{{"p":false}}}}}}"#);
+        t.apply(&parse_data_message(&demoted).unwrap(), &prefs, true, true, me);
+        assert!(t.list().is_empty(), "non-primary on this spatial server");
+        let power = format!(r#"{{"{a}":{{"p":64,"v":true}}}}"#);
+        t.apply(&parse_data_message(&power).unwrap(), &prefs, true, true, me);
+        assert!(t.list().is_empty(), "a power update does not bring them back");
+        t.apply(&parse_data_message(&join).unwrap(), &prefs, true, true, me);
+        assert_eq!(t.list()[0].agent_id, a, "primary again");
+        // ourselves stay, even if this server reports us as non-primary
+        let own = format!(r#"{{"{me}":{{"j":{{"p":true}}}}}}"#);
+        t.apply(&parse_data_message(&own).unwrap(), &prefs, true, true, me);
+        let own_demoted = format!(r#"{{"{me}":{{"j":{{"p":false}}}}}}"#);
+        t.apply(&parse_data_message(&own_demoted).unwrap(), &prefs, true, false, me);
+        assert!(t.list().iter().any(|p| p.agent_id == me));
 
         // Ad-hoc channels accept non-primary joins.
         let mut t = ParticipantTable::default();
