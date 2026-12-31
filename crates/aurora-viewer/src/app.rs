@@ -14631,11 +14631,12 @@ impl App {
             self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
-                (Some(spec), _) => spec.width as f32 / spec.height.max(1) as f32,
+                (Some(spec), _) => spec.photo.0 as f32 / spec.photo.1.max(1) as f32,
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
                 (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
             };
-            self.world.kept_huds = (!self.huds_wanted()).then(|| self.world.rlva_locked_huds());
+            self.world.kept_huds = self.huds_kept();
+            self.world.hud_fill = self.photo_isolates_huds() && crate::snapshot::isolate::huds_fill_frame(&self.world);
             if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }
@@ -14645,7 +14646,11 @@ impl App {
                 .scene
                 .lists
                 .hud_view
-                .map(|view| self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x));
+                // (one that fills a photo's frame: as it was drawn)
+                .map(|view| match self.world.hud_fill {
+                    true => view,
+                    false => self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x),
+                });
             self.update_hud_drag(drag_view);
             if let Some(view) = drag_view {
                 self.keep_scaled_huds_accessible(view);
@@ -15191,10 +15196,10 @@ impl App {
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
-            self.scene
-                .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
-                    gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
-                });
+            let hud_draw_size = self.hud_draw_size([hud_size.width, hud_size.height]);
+            self.scene.build_huds(&self.world, hud_draw_size, huds_shown, |id| {
+                gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
+            });
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);

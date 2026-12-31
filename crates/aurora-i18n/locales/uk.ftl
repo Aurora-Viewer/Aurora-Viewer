@@ -8071,7 +8071,6 @@ photo-isolate-off-tip = На фото вся сцена
 photo-isolate-own = Мій аватар
 photo-isolate-own-tip = На фото лише ваш аватар із тим, що на ньому вдягнено
 photo-isolate-chosen = Мій вибір
-photo-isolate-chosen-tip = Лише аватари й об'єкти, які ви виберете в сцені
 photo-isolate-none = Ще нічого не вибрано
 photo-isolate-remove = Прибрати з фото
 photo-isolate-pick = Вибрати в сцені

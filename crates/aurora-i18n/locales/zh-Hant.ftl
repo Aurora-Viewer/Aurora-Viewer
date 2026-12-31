@@ -7933,7 +7933,6 @@ photo-isolate-off-tip = 整個場景都在照片中
 photo-isolate-own = 我的化身
 photo-isolate-own-tip = 照片中僅您的化身及其穿戴
 photo-isolate-chosen = 我的選擇
-photo-isolate-chosen-tip = 僅您在場景中選擇的化身與物件
 photo-isolate-none = 尚未選擇任何內容
 photo-isolate-remove = 從照片中移除
 photo-isolate-pick = 在場景中選擇

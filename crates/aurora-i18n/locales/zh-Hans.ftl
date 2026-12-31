@@ -7929,7 +7929,6 @@ photo-isolate-off-tip = 整个场景都在照片中
 photo-isolate-own = 我的化身
 photo-isolate-own-tip = 照片中仅您的化身及其穿戴
 photo-isolate-chosen = 我的选择
-photo-isolate-chosen-tip = 仅您在场景中选择的化身与物件
 photo-isolate-none = 尚未选择任何内容
 photo-isolate-remove = 从照片中移除
 photo-isolate-pick = 在场景中选择

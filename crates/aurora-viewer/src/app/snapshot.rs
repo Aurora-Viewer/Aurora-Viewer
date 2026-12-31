@@ -1352,10 +1352,10 @@ impl App {
         let spec = SnapshotSpec {
             width: tile.width,
             height: tile.height,
-            // tiles are laid out for the whole photo: no interface or HUD,
-            // which the window places on its own screen
+            // tiles are laid out for the whole photo: no interface, which
+            // the window places on its own screen
             interface: job.interface && single,
-            huds: job.huds && single,
+            huds: job.huds,
             photo: job.size,
             cube: None,
             id: job.timed(),
@@ -1452,8 +1452,8 @@ impl App {
         // window's size too (a card over its budget cannot hold the live
         // frame either), and gives the photo up once the parts are down to
         // `snapshot::MIN_REFUSED_PIXELS`
-        let overlays = job.interface || job.huds;
-        let overlaid = job.tiles.len() == 1 && overlays;
+        let interface = job.interface;
+        let overlaid = job.tiles.len() == 1 && interface;
         if snapshot::draw_again(answer.as_ref().map(|(_, _, pixels)| pixels.as_slice()), job.cutout, overlaid)
             && !renderer.device_lost()
             && if answer.is_none() {
@@ -1464,7 +1464,7 @@ impl App {
         {
             let part = (job.next + 1, job.tiles.len());
             let missing = answer.is_none();
-            let tiles = self.photo_tiles(renderer, size, overlays);
+            let tiles = self.photo_tiles(renderer, size, interface);
             log::warn!(
                 "photo: part {} of {} ({} x {}) {}: drawn again in {} part(s)",
                 part.0,
@@ -1913,7 +1913,7 @@ impl App {
         }
         self.snapshots.gpu_cost.new_photo();
         let (interface, huds) = self.photo_overlays(full, window, outfit);
-        let tiles = self.photo_tiles(renderer, size, interface || huds);
+        let tiles = self.photo_tiles(renderer, size, interface);
         if !purpose.quiet() {
             log::info!(
                 "photo: {} x {} planned in {} part(s), at most {} Mpx a pass (memory and GPU time; {} bytes a pixel, {})",
@@ -2178,7 +2178,7 @@ impl App {
     /// this photo gets, its `max_coc` grows with its height) read the image
     /// farther than the screen-space passes, and the contact shadows as far
     /// as their rays reach at this photo's scale. `overlaid`: it shows the
-    /// interface or the HUDs (`photo_overlays`).
+    /// interface (`photo_overlays`).
     fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32), overlaid: bool) -> Vec<snapshot::TilePass> {
         let bloom = if self.settings.bloom { self.settings.bloom_strength } else { 0.0 };
         let dof = self.photo_dof_reach(size, renderer.size());
@@ -2219,9 +2219,9 @@ impl App {
         }
     }
 
-    /// Whether a photo of `full` shows the interface, and the HUDs, which one
-    /// in parts leaves out. An outfit's picture shows the outfit: neither of
-    /// them, whatever the Photo window has chosen.
+    /// Whether a photo of `full` shows the interface, which one in parts
+    /// leaves out, and the HUDs. An outfit's picture shows the outfit:
+    /// neither of them, whatever the Photo window has chosen.
     fn photo_overlays(&self, full: (u32, u32), window: (u32, u32), outfit: bool) -> (bool, bool) {
         let s = &self.settings.snapshot;
         let interface = super::photo_inventory::photo_interface(
@@ -2230,14 +2230,20 @@ impl App {
             outfit,
             self.photo_full_frame(),
         );
-        (interface, !outfit && s.huds)
+        (interface, !outfit && self.photo_huds())
+    }
+
+    /// The photo holds HUDs: all of them (its switch), or those its
+    /// isolation keeps.
+    fn photo_huds(&self) -> bool {
+        self.settings.snapshot.huds || self.photo_isolates_huds()
     }
 
     /// The GPU time a part is planned within (ms).
     fn photo_pass_ms(&self) -> f32 {
         let s = &self.settings.snapshot;
         // (a view that hides the interface takes none: `photo_interface`)
-        if (s.interface && !self.photo_full_frame()) || s.huds {
+        if s.interface && !self.photo_full_frame() {
             snapshot::OVERLAY_PASS_GPU_MS
         } else {
             snapshot::PASS_GPU_MS
@@ -2247,8 +2253,8 @@ impl App {
     /// The most pixels drawn in one pass (`snapshot::pass_pixels`): half of
     /// the free video memory, besides what the window's frame holds, and
     /// what the GPU draws within its time (`snapshot::GpuCost`; longer with
-    /// the interface or the HUDs, which a photo in parts leaves out), never
-    /// fewer than the window's.
+    /// the interface, which a photo in parts leaves out), never fewer than
+    /// the window's.
     fn photo_max_pixels(&self, renderer: &Renderer) -> u64 {
         let ms = self.photo_pass_ms();
         let per_pixel = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
@@ -2928,11 +2934,7 @@ impl App {
             return;
         }
         let window = renderer.size();
-        let key = (
-            self.photo_size(window),
-            self.settings.snapshot.interface,
-            self.settings.snapshot.huds,
-        );
+        let key = (self.photo_size(window), self.settings.snapshot.interface, self.photo_huds());
         let s = &mut self.snapshots;
         if s.preview_for != Some(key) {
             s.preview_wanted = true;
@@ -3516,8 +3518,7 @@ LUT_3D_SIZE {n}
         }
         let window = renderer.size();
         let photo = self.photo_size(window);
-        let (interface, huds) = self.photo_overlays(photo, window, self.outfit_photo_mode());
-        let overlays = interface || huds;
+        let (interface, _) = self.photo_overlays(photo, window, self.outfit_photo_mode());
         // (not while it climbs: it is on its way up, not held back)
         let quality_reduced = self.settings.photo_held.is_some() && self.snapshots.fit.as_ref().is_some_and(|f| f.step > 0 && !f.climbing);
         // (the panel shows it in its own line, the viewfinder once at the top)
@@ -3544,7 +3545,7 @@ LUT_3D_SIZE {n}
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
-            let tiles = self.photo_tiles(renderer, photo, overlays).len();
+            let tiles = self.photo_tiles(renderer, photo, interface).len();
             // (held with this pass's clock, before a progress or the line
             // itself is drawn)
             self.photo_refusals_hold(ctx.input(|i| i.time));
@@ -3636,7 +3637,7 @@ LUT_3D_SIZE {n}
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let mut state = std::mem::take(&mut self.snapshots.ui);
-            let tiles = self.photo_tiles(renderer, photo, overlays).len();
+            let tiles = self.photo_tiles(renderer, photo, interface).len();
             self.photo_folder_text();
             let s = &self.snapshots;
             let busy = if let Some(line) = self.capture_360.busy_line() {
