@@ -725,6 +725,22 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
         assert!(answers.is_empty(), "Moving or collapsing must not answer a script");
         ctx.memory(|m| m.area_rect(window).expect("script dialog window"))
     };
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let placement_pending = || ctx.data_mut(|d| d.get_temp::<bool>(window.with("initial_place"))).unwrap();
+    // A dialog can arrive while a different part of the viewer is being
+    // dragged. Its estimated position is corrected when the button is released.
+    let outside = egui::pos2(10.0, 10.0);
+    frame(vec![egui::Event::PointerMoved(outside), press(outside, true)]);
+    assert!(placement_pending());
+    frame(vec![]);
+    assert!(placement_pending(), "held pointer must not discard measured placement");
+    frame(vec![press(outside, false)]);
+    assert!(!placement_pending());
     for _ in 0..8 {
         frame(vec![]);
     }
@@ -736,18 +752,15 @@ fn script_dialog_floater_moves_and_collapses_without_answering() {
             .rect
             .center()
     };
-    let press = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
     let from = before.min + egui::vec2(20.0, 20.0);
     // Move inward from the right boundary of the permitted workspace.
     let delta = egui::vec2(-80.0, 60.0);
     frame(vec![egui::Event::PointerMoved(from)]);
+    // Exercise a drag while the one-shot placement is still pending.
+    ctx.data_mut(|d| d.insert_temp(window.with("initial_place"), true));
     frame(vec![press(from, true)]);
     frame(vec![egui::Event::PointerMoved(from + delta)]);
+    assert!(!placement_pending(), "dragging the dialog cancels measured placement");
     frame(vec![press(from + delta, false)]);
     let moved = frame(vec![]);
     assert!((moved.min - before.min - delta).length() < 2.0, "{before:?} -> {moved:?}");

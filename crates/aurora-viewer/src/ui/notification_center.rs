@@ -853,7 +853,9 @@ fn show_script_dialogs(
         });
         ctx.data_mut(|d| {
             d.insert_temp(id.with("minimized"), minimized);
-            d.insert_temp(id.with("initial_place"), fresh);
+            // Keep the measured placement pending through a drag elsewhere,
+            // but never move a dialog back after the resident dragged it.
+            d.insert_temp(id.with("initial_place"), fresh || (pending && !place && !shown.response.dragged()));
         });
         occupied.retain(|(other, _)| *other != n.id);
         occupied.push((n.id, shown.response.rect));
