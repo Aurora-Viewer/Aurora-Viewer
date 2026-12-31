@@ -2210,7 +2210,7 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.max_avatars = v;
     }
     if let Some(v) = std::env::var("AURORA_LOCAL_LIGHTS").ok().and_then(|v| v.parse::<u32>().ok()) {
-        settings.local_light_count = v.min(crate::scene::lights::MAX_LIGHTS as u32);
+        settings.local_light_count = v.min(crate::scene::lights::LIST as u32);
     }
     shadow_overrides(
         settings,
@@ -2233,6 +2233,14 @@ fn apply_test_overrides(settings: &mut Settings) {
     }
     if let Some(v) = std::env::var("AURORA_BLEND_ORDER").ok().and_then(|v| v.parse::<u8>().ok()) {
         settings.blend_order = v.min(crate::graphics_presets::BLEND_ORDER_STOCHASTIC);
+    }
+    // (a scenario's photo is drawn in the order it asks for, or in its own)
+    if let Some(v) = ["AURORA_PHOTO_BLEND_ORDER", "AURORA_BLEND_ORDER"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok()?.trim().parse::<u8>().ok())
+    {
+        settings.snapshot.blend_order =
+            crate::graphics_presets::BlendMethod::of(v.min(crate::graphics_presets::BLEND_ORDER_STOCHASTIC)).for_photo();
     }
     if let Ok(v) = std::env::var("AURORA_PROJECTOR_SHADOWS") {
         settings.projector_shadows = v != "0";
@@ -7457,16 +7465,16 @@ impl App {
         // any object: also one we wear, like the scripted attachments the
         // Legacy Viewer lets us touch (its rigged ones are out of the left
         // click's reach); one without an action is not designated, the
-        // click went on behind
+        // click went on behind. Ctrl touches instead of the click action
+        // (`press_target`); Ctrl + Shift and Shift do nothing here
         if !alt
-            && !self.ctrl
             && !self.shift
             && !self.build.open
             && !self.camera.mouselook()
             && let Some(d) = shown
-            && let Some(target) = crate::interaction::target(&self.world, d.idx, &self.interactions.props)
+            && let Some(target) = self.press_target(d.idx)
         {
-            if self.scripted_double_click(double, d.idx, &target, d.hit.point, on_avatar) {
+            if !self.ctrl && self.scripted_double_click(double, d.idx, &target, d.hit.point, on_avatar) {
                 // as the ground path below: the press may still become a
                 // both-buttons walk
                 if picked.tag.is_none() {
@@ -7485,7 +7493,6 @@ impl App {
         // (LLToolPie::handleLeftClickPick: touchable first, then the avatar)
         if shown.is_none()
             && !alt
-            && !self.ctrl
             && !self.shift
             && !self.build.open
             && !self.camera.mouselook()
@@ -7493,9 +7500,9 @@ impl App {
             && let Some(pick_ray) = ray
             && let Some(idx) = self.scene.left_interaction_at_ray(&self.world, point, pick_ray, true)
             && (!on_avatar || self.own_attachment(idx))
-            && let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
+            && let Some(target) = self.press_target(idx)
         {
-            if self.scripted_double_click(double, idx, &target, point, on_avatar) {
+            if !self.ctrl && self.scripted_double_click(double, idx, &target, point, on_avatar) {
                 if picked.tag.is_none() {
                     self.arm_world_mouse_walk();
                 }
@@ -14233,16 +14240,19 @@ impl App {
             .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.stalled_for()))
         {
             self.settings.blend_order = order;
+            self.settings.snapshot.blend_order = crate::graphics_presets::BlendMethod::of(order).for_photo();
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
-        // the order of the blended faces: the user's, the exact one only
-        // where the renderer draws it (not under MSAA, scene/blend_order.rs),
-        // nor while the video memory has no room for it
-        let msaa = match self.settings.antialiasing {
+        // the order of the blended faces: the user's (the photo's while its
+        // window is open), the exact one only where the renderer draws it
+        // (not under MSAA, scene/blend_order.rs), nor while the video memory
+        // has no room for it
+        let (order, antialiasing) = self.photo_order();
+        let msaa = match antialiasing {
             aa @ 2..=4 => gfx.renderer.msaa_supported().iter().any(|&m| m <= 1 << (aa - 1)),
             _ => false,
         };
-        crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
+        crate::scene::blend_order::set_user(order, gfx.renderer.blend_exact_supported(), msaa);
         // (as it was at its start for the parts of a photo, the faces of a 360°
         // picture and the frames of a film rendered to files: they would not
         // match otherwise)
@@ -14621,11 +14631,13 @@ impl App {
             self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
-                (Some(spec), _) => spec.width as f32 / spec.height.max(1) as f32,
+                (Some(spec), _) => spec.photo.0 as f32 / spec.photo.1.max(1) as f32,
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
                 (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
             };
-            self.world.kept_huds = (!self.huds_wanted()).then(|| self.world.rlva_locked_huds());
+            self.world.kept_huds = self.huds_kept();
+            self.world.hud_fill = self.huds_fill();
+            self.world.hud_fill_view = self.snapshots.part_huds().and_then(|huds| huds.view);
             if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }
@@ -14635,7 +14647,11 @@ impl App {
                 .scene
                 .lists
                 .hud_view
-                .map(|view| self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x));
+                // (one that fills a photo's frame: as it was drawn)
+                .map(|view| match self.world.hud_fill {
+                    true => view,
+                    false => self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x),
+                });
             self.update_hud_drag(drag_view);
             if let Some(view) = drag_view {
                 self.keep_scaled_huds_accessible(view);
@@ -15181,10 +15197,11 @@ impl App {
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
-            self.scene
-                .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
-                    gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
-                });
+            let hud_draw_size = self.hud_draw_size([hud_size.width, hud_size.height]);
+            self.scene.build_huds(&self.world, hud_draw_size, huds_shown, |id| {
+                gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
+            });
+            self.snapshots.hold_hud_view(self.scene.lists.hud_view);
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);
@@ -15725,15 +15742,19 @@ impl App {
             max_lights: self.settings.local_light_count as usize,
             photo: self.snapshots.capturing.is_some(),
         });
-        let (lights, spot_shadows) = match &light_view {
+        let (lights, spot_shadows, mut lights_merged) = match &light_view {
             Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
-            _ => (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS]),
+            _ => (
+                Vec::new(),
+                [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS],
+                Vec::new(),
+            ),
         };
         // (nor do the moments light the Studio's own stage)
         let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             (lights, spot_shadows)
         } else {
-            self.with_moment_light(lights, spot_shadows)
+            self.with_moment_light(lights, spot_shadows, &mut lights_merged)
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
@@ -16016,7 +16037,9 @@ impl App {
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
             shadow_intensity: photo_shadows.1,
-            lights,
+            lights: std::sync::Arc::new(lights),
+            lights_merged: std::sync::Arc::new(lights_merged),
+            lights_long: self.settings.local_light_count as usize > crate::scene::lights::MAX_LIGHTS,
             spot_shadows,
             clear_color: Vec4::new(env.fog_color.x, env.fog_color.y, env.fog_color.z, 1.0),
             sky: aurora_render::SkyParams {
@@ -16762,7 +16785,6 @@ impl App {
         if matches!(self.screen, Screen::World)
             && !self.build.open
             && !self.alt
-            && !self.ctrl
             && !self.shift
             && self.mouse_mode == MouseMode::None
             && !self.camera.mouselook()
@@ -19201,8 +19223,11 @@ impl App {
                             None,
                             true,
                         );
-                        self.build.ui.pick_target =
-                            Some(channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap));
+                        let target = channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap);
+                        if target.is_normal_map() {
+                            self.build.ui.picker.blank_is_flat_normal();
+                        }
+                        self.build.ui.pick_target = Some(target);
                     }
                     crate::build::demo::Step::TexturePicker(target, local) => {
                         let current = self
@@ -19226,6 +19251,9 @@ impl App {
                                 Some(aurora_prim::te::DEFAULT_TEXTURE),
                                 false,
                             );
+                            if target.is_normal_map() {
+                                self.build.ui.picker.blank_is_flat_normal();
+                            }
                             self.build.ui.pick_target = Some(target);
                         }
                         if local {
@@ -29517,9 +29545,9 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            // AURORA_DEMO_LIGHTS=<n>: small local lights among the crowd
-            if let Some(n) = crate::demo::lights_count() {
-                for ev in crate::demo::lights_events(n) {
+            // AURORA_DEMO_LIGHTS=<n>[,<layout>]: small local lights among the crowd, or as the layout says
+            if let Some((n, layout)) = crate::demo::lights_count() {
+                for ev in crate::demo::lights_events(n, layout) {
                     self.world.apply(ev);
                 }
             }
@@ -30320,6 +30348,7 @@ impl ApplicationHandler for App {
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.snapshots.order_open(self.panels.snapshot),
                     ));
                 }
                 g.renderer.resize(s.width, s.height);
@@ -30335,6 +30364,7 @@ impl ApplicationHandler for App {
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.snapshots.order_open(self.panels.snapshot),
                     ));
                 }
             }

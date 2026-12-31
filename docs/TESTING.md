@@ -267,8 +267,9 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
 | `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
-| `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
-| `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
+| `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces, the photo window's too: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
+| `AURORA_PHOTO_BLEND_ORDER=<0..5>` | The photo window's order alone, over `AURORA_BLEND_ORDER` (see Details) |
+| `AURORA_LOCAL_LIGHTS=0..4096` | Overrides "Maximum nearby lights" (Graphics › Light). Every graphics level keeps 64 (Potato 8), so a scene of more lamps lights the others only with this or the slider. Past 64, the main view takes the longer list (`light_list.rs`), the reflections and the traced lamps its first 64, a reflection probe the 64 nearest to it |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
@@ -478,6 +479,21 @@ with the switch off no object or avatar casts a shadow, whatever the
 quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
 switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
 too.
+
+`AURORA_PHOTO_BLEND_ORDER`: the photo window's own "Transparent surfaces"
+(0 Standard; 1 to 5 are all Exact, whose precision is Preferences', or the
+finest when Preferences are not on Exact: a photo is never drawn in the
+stochastic order). It holds while the window is open, over Preferences'
+order, and it is Exact by default. Under Exact, MSAA gives way to SMAA for as
+long, "Photo quality" included; a card that cannot draw the exact order keeps
+its MSAA and sorts.
+To see it, start with another order in Preferences and MSAA on:
+`AURORA_BLEND_ORDER=0`, `AURORA_PHOTO_BLEND_ORDER=4`, `AURORA_AA=3`,
+`AURORA_DEMO_VEILS=12,0` (curtains that cross) and
+`AURORA_DEMO_SNAPSHOT=viewfinder-drawer`: the crossings are right on both
+sides once the window is open. The log says
+`transparent surfaces: order 4, anti-aliasing 6 (photo window open)` as the
+window opens, and gives Preferences' own back as it closes.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -787,7 +803,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
-| `AURORA_DEMO_ISOLATE=own\|pick[-panel][-opaque][-keep][-back]` | The photo's isolation: our avatar alone on an empty background, or chosen with a click |
+| `AURORA_DEMO_ISOLATE=own\|pick\|hud[-panel][-opaque][-keep][-back][-place][-avatar][-square]` | The photo's isolation: our avatar alone on an empty background, or an avatar or a HUD chosen with a click |
 | `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
@@ -1238,6 +1254,11 @@ the behind of what stands in a spot's way lighter than what is around it. In the
 fog (`AURORA_FOG=1`, `AURORA_FOG_TIER=lights`) the beam is a dark one by day, and
 not there where the fog has no light. `:shade:panel` shows the slider's mark at
 0, the black tile and the colour's rows greyed out.
+`spot:shade:kept` with `AURORA_DEMO_GLOSSY_BUMPS=1`: the polished panel mirrors
+nothing in the shade, with `AURORA_RT_REFLECTIONS=1` as with the screen-space
+reflections, but on the slopes turned away from the light. `new:shade:kept` with
+`AURORA_DEMO_WATER=high:caustics` and `AURORA_DEMO_TOD=5`: the caustics darken
+with the bed they play on.
 With `AURORA_DEMO_AVATAR_STUDIO` (`1`, or `environment` for the light of the
 place) the same scenarios light the Avatar Studio, from frame 720, with no photo
 mode: capture after frame 900. `:panel` opens its window there, `:only` with the
@@ -1295,8 +1316,8 @@ takes more at its peak than half of what the budget leaves free. A size goes
 up to 15360 a side and 15360 x 8640 pixels in all: `save:15360x15360` saves
 11520 x 11520. While the window shows the exact order of the transparent
 surfaces, no part is larger than the card has its lists for (54 Mpx with
-bindings of 4 GB), except a photo with the interface or the HUDs that one
-pass draws: it stays whole, as parts leave them out. With
+bindings of 4 GB), except a photo with the interface that one pass draws: it
+stays whole, as parts leave it out (each draws its share of the HUDs). With
 `AURORA_DEMO_SNAPSHOT_TILE=2048`, an 8K photo is drawn in 15 tiles: compare
 it with the same photo in one pass, the tiles must not show (the demo's
 particles and animations make a few levels of difference everywhere). Each
@@ -1487,8 +1508,20 @@ chooses in the scene instead (My choice): the pointer at the middle of the
 window, 70 % down (our avatar in the viewfinder), from frame 640, its name
 beside it, a click there at 650 (outlined from then on), and the choosing
 stopped at 680, unless `-keep`: the log gives `photo isolation: <id>
-chosen` and `isolation demo: choosing stopped, 1 chosen`. `-panel` opens
-the viewfinder's isolation panel. Use `AURORA_FPS_LIMIT=60`
+chosen` and `isolation demo: choosing stopped, 1 chosen`. `hud`, with
+`AURORA_DEMO_HUDS=1`, does the same with the pointer on the HUD left of the
+middle (the log: `photo isolation: HUD <id> chosen`): the eight HUDs show
+while choosing, the chosen one outlined; from 680 it is alone and fills the
+frame, `-place` leaves it where it sits, `-avatar` keeps our avatar with it
+(then it stays in its place). A square photo of it
+(`save:1080x1080:png:<folder>`) must not squeeze it. With
+`AURORA_DEMO_HUDS=faces` the HUD chosen is a see-through blue panel with
+nothing behind it: in the PNG its light tiles must be the blue of the
+viewfinder at 45 % opacity, not a darker one. With
+`AURORA_DEMO_SNAPSHOT_TILE=512` the same photo is drawn in parts and must be
+the same picture. `-square` gives the viewfinder a square frame: while
+choosing, the eight HUDs must sit inside it. `-panel` opens the
+viewfinder's isolation panel. Use `AURORA_FPS_LIMIT=60`
 and capture from frame 700 (`AURORA_AA=3` and `6` for the two edge paths,
 MSAA and SMAA). `-back` returns to the entire scene at frame 1500: with
 `AURORA_DEMO_STREAM=3000,3000`, `AURORA_VRAM_BUDGET_MB=2048` and
@@ -3372,7 +3405,7 @@ same colour, intensity, range and falloff, and its projector controls become
 disabled. Cancel instead restores its texture and projector settings. Use
 `features` without the suffix to inspect the light before or after editing.
 
-`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]`:
+`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]|sit[-plain][-ctrl]`:
 install the fixture at frame 600, issue a real left press at 700 and release
 at 701, with the asynchronous GPU pick and input queue. Capture at frame 780
 or later. Add `-seated` to a `worn-*` mode (before any `-moving` / `-held`
@@ -3407,7 +3440,10 @@ texture instead of alpha 0, as a slapper's mesh does: the press must touch
 it too. Add `-held` to a `worn-*` mode to hold the touch and slide the
 cursor over the attachment from 710 to 760, released at 761 (capture at 840): every `demo touch / grab update` line must give a new
 `st` (none repeats the `touch_start` one), which a script reading the touch
-position sees. `photo-touch[-ctrl]` and `photo-hud[-ctrl]` open the photo viewfinder:
+position sees. `sit` sets a scripted cube to sit on a click: the plain
+press must log `demo click action: Sit`, and `sit-ctrl` (Ctrl held)
+`demo touch_start: prim=971` with no Sit. `sit-plain-ctrl`, the same cube
+without a script, must log neither. `photo-touch[-ctrl]` and `photo-hud[-ctrl]` open the photo viewfinder:
 Ctrl + left click touches the scripted cube or the HUD without moving the AF
 point, then releases the touch even if Ctrl is released before the GPU pick
 returns. The plain cube click moves the AF point instead; a visible HUD also
@@ -6035,7 +6071,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:bokeh=<highlights>[,<sides>[,<rim>]]][:debug]` | Depth of field at this aperture and focus distance, with this largest blur and the photo mode's bokeh |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
-| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
+| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences and the photo window would: the log gives the longest frame |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW=<0..1>` | Snow of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |
@@ -7192,7 +7228,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
 | `AURORA_DEMO_CONTACT_SHADOWS=paws`, `fur`, `thin`, `round`, `cape` or `arm`, `[:near]` | Paws whose toes hover over a plate, without or with fur tips, a thin post and panel, a belted ball, the inside of a double-sided sheet, or an arm beside a hip, close up or from 40 cm (contact shadows) |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
-| `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
+| `AURORA_DEMO_LIGHTS=<n>[,stack\|,street\|,same\|,near\|,wall\|,chandelier]` | Local light load: n small lights in the crowd, at one spot, along streets, before a wall, or in a chandelier |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
@@ -8265,12 +8301,28 @@ both open states and the selection count. Capture at frame 620.
   Combine with a load scene (`AURORA_DEMO_ARRIVAL`, `AURORA_DEMO_CROWD`,
   `AURORA_DEMO_STREAM`) and `AURORA_PROFILE=1`, and read the worst frame
   of each second (`max=`, `max:`, `ft=`).
-- **`AURORA_DEMO_LIGHTS=<n>`**: n small local lights (64 if the value
-  is not a number, 256 at most), glowing spheres of 6 cm at
-  head height, spaced 1.6 m apart on the crowd's plaza and beyond,
+- **`AURORA_DEMO_LIGHTS=<n>[,stack|,street|,same|,near|,wall|,chandelier]`**:
+  n small local lights (64 if the value is not a number, 4096 at most), glowing spheres of 6 cm at
+  head height, 256 spaced 1.6 m apart on the crowd's plaza and beyond, the
+  others 2 m apart in a disc around it (72 m for 4096),
   with a 3 m radius (4.5 m once extended like Firestorm's deferred
-  lights): the "face lights" of a crowd and the lamps of a club. The
-  renderer takes 64 (`lights=` in `perf summary`): those that reach the
+  lights): the "face lights" of a crowd and the lamps of a club. `stack`
+  puts them all within a metre of 146,143, so that each reaches every
+  surface around (the worst case; dim, as they add up); `street` along both
+  sides of eight streets, a lamp of 6 m every 7 m before a pale house front,
+  one in eight a projector; `AURORA_DEMO_POS="96,84"` stands in the middle
+  of one and looks along it. `same` puts them all at one point, of one
+  colour (so they make one light), `near` 5 mm from one another; `wall` 4.6 to 5.6 m before a pale wall of 44 by 14 m,
+  just too far to light it but for one in sixteen, seen from
+  `AURORA_DEMO_POS="96,84"`; `chandelier` hangs them in three rings over the
+  grass, 7 m ahead of the same place: with 100, a pixel under it is
+  reached by more than the 64 lamps it counts one by one, and
+  `AURORA_LIGHT_REST=0` shows it without the others.
+  `AURORA_DEMO_LIGHTS_FLOOR=1` adds a floor in
+  front of `147,144` that shows the highlight of each light over it: three
+  strips of metal, polished, satin and rough, and one of Blinn-Phong. The
+  renderer takes as many as "Maximum nearby lights" or `AURORA_LOCAL_LIGHTS`
+  says (`lights=` in `perf summary`): those that reach the
   view first, nearest first, then the nearest of the others. With
   `AURORA_DEMO_POS="129,134"` they are in front of the camera, 9 m away and
   more; with `"140,134"`, the camera is in the middle of them. Used to measure
@@ -16082,9 +16134,11 @@ separate searches enabled and disabled; that preference controls only the text.
   Trash); the explorer and the breadcrumb stop at the folder; a search stays
   inside it.
 - `aurora-single-folder-window`: "Open in a new window" on the same folder,
-  beside the narrow main window: the whole inventory at the explorer's width
-  (800 px), on that folder and named after it; the column and the
-  breadcrumb go above it, and its folders' menu has "Open".
+  beside the narrow main window: the explorer on that folder, named after
+  it, without the column; the breadcrumb goes above it, and its folders'
+  menu has "Open". The demo places it at 800 px; opened by hand, it opens
+  narrow (540 px) from a narrow window, and at the explorer's width from any
+  other.
 - `aurora-additional`: the narrow main window, its "Additional inventory
   window" button (a second briefcase, right of CMT) lit, and the additional
   window on its left: the whole inventory with its tabs but no Received
@@ -17444,6 +17498,10 @@ What the inventory must show with these scenarios:
 | `AURORA_BANDWIDTH_KBPS=<n>` | Bandwidth setting for this launch, without changing the Preferences |
 | `AURORA_THROTTLE_MAX_KBPS=<n>` | Most bandwidth asked from the simulator for this launch (6,000 by default, up to 50,000); development builds only |
 | `AURORA_LIGHT_TILES=0`, `alt` or `check` | Local lights without sorting by screen tile, or check of the sort |
+| `AURORA_LIGHT_GROUPS=0` | With more than 64 lights, keep the list nearest first throughout, rather than lamps that stand together side by side in it |
+| `AURORA_LIGHT_MERGE=0` | With more than 64 lights, keep lamps of one hue at one spot apart, rather than one light as bright as them all |
+| `AURORA_LIGHT_STOP=<n>` | How many lights of a list longer than 64 light one pixel one by one, the nearest to the camera first (64 by default, 0: all that reach it; the first 64 of the list always do). Point lights and projectors are counted apart. Point lights after that light it by groups of 32 or 256 that count as one light each, but for lamps too spread out for that: those go on one by one until eight times as many have reached the pixel (512 by default; with 0 none is left out), and the rest are left out. Projectors have no groups: those after that are left out (one whose beam goes past the pixel counts half) |
+| `AURORA_LIGHT_REST=0` | Leave out the point lights after those of `AURORA_LIGHT_STOP` too, rather than count each block of them as one light |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
 | `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
@@ -19731,12 +19789,12 @@ What the inventory must show with these scenarios:
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
   scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
   `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
-  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `WATER_FX_PATH`, `WEATHER_PATH`, `DEBUG_PATH` and `LIGHTS_PATH` in
   `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). While the photo window is open the
+  Weather's fog, the debug views, more than 64 local lights). While the photo window is open the
   mirror's path is compiled and kept without one in view, for the photo
   quality (`RenderSettings::photo_paths`; before its switch is on, not
   where the quality changes the anti-aliasing, as at Potato and Low, nor
@@ -19987,7 +20045,10 @@ What the inventory must show with these scenarios:
   - `check`: the shaders paint in magenta any fragment that a light of the
     list reaches without being in its sets. There must be none, wherever
     one looks (expensive: each fragment walks the whole list again).
-  - Reflections, probe faces and impostor photos keep the whole list.
+  - Reflections and impostor photos keep the whole list, its first 64
+    lights when it is longer (`light_list.rs`); a probe face has a list of
+    its own, the 64 nearest to the probe. The long list of
+    the main view follows this variable too.
   - In demo: `AURORA_DEMO_LIGHTS=64` with `AURORA_DEMO_CROWD=40`.
 - **`AURORA_BLEND_EARLY_DISCARD=0|alt`**: by default, a fragment of a
   transparent face whose alpha is below 0.004 is discarded before lighting
@@ -20003,9 +20064,10 @@ What the inventory must show with these scenarios:
   Viewer's `materialF.glsl`: its reflections show on its empty texels (the
   wet and shine layers of mesh bodies, #1420). `0` turns the glare off: the
   texture alpha only, and the empty texels discarded before the lighting,
-  as before #3259. For a tester whose card shows squares on blended leaves
-  or streaks in hair: the same place with and without it tells whether the
-  glare is the cause.
+  as before #3259. It tells whether the glare is the cause of a fault. It
+  never told anything of the squares on the leaves and in the hair of AMD
+  cards: those came from their shader compiler (object.wgsl
+  `BLEND_WRITES_DEPTH`).
 - **`AURORA_BLEND_FACE_RANK=0`**: a blended face of an object that is
   neither rigged nor a HUD takes the layer rank of its face number
   (`stacked_layer_rank`, scene/mod.rs), so that blended faces given the

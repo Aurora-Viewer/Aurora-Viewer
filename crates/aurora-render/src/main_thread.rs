@@ -3176,13 +3176,15 @@ fn open_device(
     } else {
         return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
-    // The fragment stage of the world passes reads six storage buffers
-    // (the frame group's 9, 16 and 24, the night sky's stars in stars.rs;
-    // the records and their fades at the draw distance; the texture
-    // pages), two more than wgpu's downlevel minimum. Drivers with
-    // descriptor indexing give far more: say so here rather than fail when
-    // the pipelines are made.
-    const FRAGMENT_STORAGE_BUFFERS: u32 = 6;
+    // The fragment stage of the world passes reads up to eight storage
+    // buffers (the frame group's 9, 16, 24, the night sky's stars in
+    // stars.rs, and 49, the long light list of light_list.rs; the records
+    // and their fades at the draw distance; the texture pages; and one of
+    // the fourth group: the water's gate, the blend order's fronts or the
+    // stochastic transparency's), four more than wgpu's downlevel minimum.
+    // wgpu gives 29 on Metal, drivers with descriptor indexing far more: say
+    // so here rather than fail when the pipelines are made.
+    const FRAGMENT_STORAGE_BUFFERS: u32 = 8;
     if alim.max_storage_buffers_per_shader_stage < FRAGMENT_STORAGE_BUFFERS {
         return Err(RenderError::Device(
             crate::adapter_choice::Lack::StorageBuffers {

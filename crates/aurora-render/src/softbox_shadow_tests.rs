@@ -45,6 +45,7 @@ struct Frame { projectors: array<Apex, 1>, spot_vp: array<mat4x4<f32>, 1> }
 var<private> shadow_face: vec3<f32>;
 var<private> shadow_smooth: vec3<f32>;
 var<private> frame: Frame;
+fn frame_projector(i: i32) -> Apex { return frame.projectors[i]; }
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {

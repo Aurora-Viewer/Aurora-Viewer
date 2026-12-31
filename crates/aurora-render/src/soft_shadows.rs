@@ -994,7 +994,7 @@ mod tests {
         assert!(env.contains("sheen = sunlit * lifted * pow("));
         // (the sheen and glints in the snow's tint: white by default)
         assert!(env.contains("sn, view, world, lifted, clip, false) + (sheen + glint) * tint.rgb + through;"));
-        assert!(env.contains("ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through, a);"));
+        assert!(env.contains("ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through;"));
         // the noise is counted from the photo's corner
         assert!(include_str!("shaders/soft_shadows.wgsl").contains("id.xy + p.size.zw"));
     }

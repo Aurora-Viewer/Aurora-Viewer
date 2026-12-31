@@ -2488,6 +2488,13 @@ fn material_previews_are_larger_above_their_options_and_open_the_correct_picker(
         }
         assert!(inspector.tool.ui.picker.open);
         assert_eq!(inspector.tool.ui.pick_target, Some(targets[1]));
+        // "Blank": the base colour's is white, the normal map's flat
+        let blank = if pbr {
+            aurora_prim::te::BLANK_TEXTURE
+        } else {
+            aurora_prim::te::BLANK_NORMAL
+        };
+        assert_eq!(inspector.tool.ui.picker.blank, blank);
         let (_, labels) = inspector.show(vec![]);
         assert!(
             labels.iter().any(|(label, _)| label == aurora_i18n::tr!("picker-bom")),

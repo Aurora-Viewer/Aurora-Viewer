@@ -1395,19 +1395,13 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
 /// precision comes back as it was left when the exact order is chosen again.
 fn blend_order_choice(ui: &mut egui::Ui, p: &Palette, order: &mut u8) -> bool {
     use crate::graphics_presets::BlendMethod;
-    use aurora_i18n::tr;
     let before = *order;
     let kept = egui::Id::unique("preferences blend order precision");
     let mut method = BlendMethod::of(*order);
     if method == BlendMethod::Exact {
         ui.data_mut(|d| d.insert_temp(kept, *order));
     }
-    let methods = [
-        (BlendMethod::Standard, tr!("ui-options-blend-order-standard")),
-        (BlendMethod::Exact, tr!("ui-options-blend-order-exact")),
-        (BlendMethod::Stochastic, tr!("ui-options-blend-order-stochastic")),
-    ];
-    if combo(ui, &mut method, &methods) {
+    if combo(ui, &mut method, &blend_methods()) {
         let precision = ui.data(|d| d.get_temp::<u8>(kept)).unwrap_or(0);
         *order = method.order(precision);
     }
@@ -1415,6 +1409,18 @@ fn blend_order_choice(ui: &mut egui::Ui, p: &Palette, order: &mut u8) -> bool {
         segmented(ui, p, order, &blend_precisions().map(|(v, label)| (v, label, true)));
     }
     *order != before
+}
+
+/// The methods of the order of the transparent surfaces, here and in the
+/// photo window.
+pub(super) fn blend_methods() -> [(crate::graphics_presets::BlendMethod, &'static str); 3] {
+    use crate::graphics_presets::BlendMethod;
+    use aurora_i18n::tr;
+    [
+        (BlendMethod::Standard, tr!("ui-options-blend-order-standard")),
+        (BlendMethod::Exact, tr!("ui-options-blend-order-exact")),
+        (BlendMethod::Stochastic, tr!("ui-options-blend-order-stochastic")),
+    ]
 }
 
 /// The precisions of the exact order, lightest first.
