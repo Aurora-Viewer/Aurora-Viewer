@@ -1549,15 +1549,24 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                         }
                     }
                     // A read inside a loop whose body writes the
-                    // argument variable sees later iterations' writes,
-                    // not the snapshot taken at the call.
-                    if loop_spans.iter().any(|(start, end)| *start <= *reference && *reference < *end)
-                        && (body.open + 1..body.close).any(|index| {
-                            tokens[index].kind == Kind::Word
-                                && tokens[index].text == *var
-                                && (is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index))
-                        })
-                    {
+                    // argument variable — directly or through a call
+                    // that may write a global — sees later iterations'
+                    // writes, not the snapshot taken at the call.
+                    let in_loop = loop_spans.iter().filter(|(start, end)| *start <= *reference && *reference < *end);
+                    let loop_writes_var = (body.open + 1..body.close).any(|index| {
+                        tokens[index].kind == Kind::Word
+                            && tokens[index].text == *var
+                            && (is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index))
+                    });
+                    let loop_calls = matches!(resolve_var(analysis, call, var), Resolution::Decl(id) if analysis.decls[id].kind == DeclKind::Global)
+                        && in_loop.clone().any(|(start, end)| {
+                            (*start..*end).any(|index| {
+                                tokens[index].kind == Kind::Word
+                                    && tokens.get(index + 1).is_some_and(|t| t.text == "(")
+                                    && is_ref(tokens, index)
+                            })
+                        });
+                    if in_loop.count() > 0 && (loop_writes_var || loop_calls) {
                         disqualified = true;
                     }
                 }
@@ -3457,6 +3466,12 @@ mod tests {
     fn inlining_keeps_a_helper_that_reads_a_global_inside_a_loop_that_writes_it() {
         let source =
             "integer g = 1;\nshow(integer p) { do { llOwnerSay((string)p); ++g; } while (g < 3); }\ndefault { state_entry() { show(g); } }";
+        assert_eq!(inline_helpers(source), source);
+    }
+
+    #[test]
+    fn inlining_keeps_a_helper_whose_loop_calls_write_the_global_argument() {
+        let source = "integer g = 1;\ninteger mutate() { ++g; return 0; }\nshow(integer p) { do { llOwnerSay((string)p); integer z = mutate(); } while (g < 3); }\ndefault { state_entry() { show(g); } }";
         assert_eq!(inline_helpers(source), source);
     }
 
