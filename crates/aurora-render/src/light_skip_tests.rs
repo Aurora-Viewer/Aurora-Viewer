@@ -50,6 +50,7 @@ var<private> lamps_share: vec3<f32> = vec3<f32>(1.0);
 var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
+var<private> lamps_left: f32 = 1.0;
 var<private> classic_mode: bool = true;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;

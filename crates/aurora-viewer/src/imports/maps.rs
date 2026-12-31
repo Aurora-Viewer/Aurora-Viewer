@@ -74,6 +74,9 @@ impl Imports {
         self.map_target = Some((id, slot));
         self.map_picker
             .open_with_defaults(aurora_i18n::tr!("import-texture"), current.unwrap_or_default(), None, true);
+        if slot == 1 {
+            self.map_picker.blank_is_flat_normal();
+        }
         self.map_picker.allow_local = true;
         // The same maps as the material editor takes
         // (LLMaterialEditor::postBuild's setFilterPermissionMasks).
@@ -288,6 +291,7 @@ mod tests {
         };
         imports.open_map_picker(material_id, 1);
         assert!(imports.map_picker.allow_local);
+        assert_eq!(imports.map_picker.blank, aurora_prim::te::BLANK_NORMAL);
         // the material editor's filter (LLMaterialEditor::postBuild)
         assert_eq!(imports.map_picker.required_permissions, {
             use crate::world::inventory::actions;
@@ -348,7 +352,8 @@ mod tests {
         let Some(Source::Material { value, images }) = &imports.entries[0].source else {
             panic!("material")
         };
-        assert_eq!(value.normal_texture, Some(aurora_prim::te::BLANK_TEXTURE));
+        // the slot is the normal map: its "Blank" is the flat one
+        assert_eq!(value.normal_texture, Some(aurora_prim::te::BLANK_NORMAL));
         assert!(images[1].is_none());
         ui.click(aurora_i18n::tr!("common-none-2"), |ctx, p| {
             imports.show_map_picker(ctx, p, &mut world, &HashMap::new())

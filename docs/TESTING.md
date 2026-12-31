@@ -1238,6 +1238,11 @@ the behind of what stands in a spot's way lighter than what is around it. In the
 fog (`AURORA_FOG=1`, `AURORA_FOG_TIER=lights`) the beam is a dark one by day, and
 not there where the fog has no light. `:shade:panel` shows the slider's mark at
 0, the black tile and the colour's rows greyed out.
+`spot:shade:kept` with `AURORA_DEMO_GLOSSY_BUMPS=1`: the polished panel mirrors
+nothing in the shade, with `AURORA_RT_REFLECTIONS=1` as with the screen-space
+reflections, but on the slopes turned away from the light. `new:shade:kept` with
+`AURORA_DEMO_WATER=high:caustics` and `AURORA_DEMO_TOD=5`: the caustics darken
+with the bed they play on.
 With `AURORA_DEMO_AVATAR_STUDIO` (`1`, or `environment` for the light of the
 place) the same scenarios light the Avatar Studio, from frame 720, with no photo
 mode: capture after frame 900. `:panel` opens its window there, `:only` with the
@@ -2574,8 +2579,8 @@ when unfocused") is ignored during a screenshot.
   The Quick Find button (`command_search`), right after Search on the
   default bar and in the built-in interfaces, opens the palette without a
   keyboard; a click on it while the palette is open only closes it, and so
-  does a key given to that button. A bar arranged in an earlier version gets
-  it once at login, after Search on the bar that has it, else at the end of
+  does a key given to that button. The button is lit while the palette is
+  open. A bar arranged in an earlier version gets it once at login, after Search on the bar that has it, else at the end of
   the bottom bar: not when the bottom bar is empty or the button already
   stands somewhere, and never again once removed.
   Preferences' search finds its settings and its shortcut by its former name
@@ -3372,7 +3377,7 @@ same colour, intensity, range and falloff, and its projector controls become
 disabled. Cancel instead restores its texture and projector settings. Use
 `features` without the suffix to inspect the light before or after editing.
 
-`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]`:
+`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]|sit[-plain][-ctrl]`:
 install the fixture at frame 600, issue a real left press at 700 and release
 at 701, with the asynchronous GPU pick and input queue. Capture at frame 780
 or later. Add `-seated` to a `worn-*` mode (before any `-moving` / `-held`
@@ -3407,7 +3412,10 @@ texture instead of alpha 0, as a slapper's mesh does: the press must touch
 it too. Add `-held` to a `worn-*` mode to hold the touch and slide the
 cursor over the attachment from 710 to 760, released at 761 (capture at 840): every `demo touch / grab update` line must give a new
 `st` (none repeats the `touch_start` one), which a script reading the touch
-position sees. `photo-touch[-ctrl]` and `photo-hud[-ctrl]` open the photo viewfinder:
+position sees. `sit` sets a scripted cube to sit on a click: the plain
+press must log `demo click action: Sit`, and `sit-ctrl` (Ctrl held)
+`demo touch_start: prim=971` with no Sit. `sit-plain-ctrl`, the same cube
+without a script, must log neither. `photo-touch[-ctrl]` and `photo-hud[-ctrl]` open the photo viewfinder:
 Ctrl + left click touches the scripted cube or the HUD without moving the AF
 point, then releases the touch even if Ctrl is released before the GPU pick
 returns. The plain cube click moves the AF point instead; a visible HUD also
@@ -8969,6 +8977,8 @@ name in folders of those names.
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Customize interface" window at frame 300;
 `aurora-menu-bottom`, `aurora-menu-left` and `aurora-menu-right` put the Aurora
 menu's button in that bar (see `AURORA_DEMO_MENU_SEARCH`);
+`search=<words>` opens it with those words in its search (`search=parcel borders`
+finds Property lines by its other names, `search=proprty lines` by a typo);
 `split-controls` shows the independent status, balance, clock, FPS and three
 audio controls in the composed top row. `split-controls-side` and
 `split-controls-bottom` move those controls to the sides and bottom;
@@ -9352,6 +9362,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_ANTI_SPAM=1\|off\|global\|text\|burst` | Synthetic offer, script prompt and sound floods with Protections controls; `burst` many sources at once, one grouped notice |
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
+| `AURORA_DEMO_RLVA=burst` | 700 folder locks at once on a large wardrobe, then their release, over and over: the picture never stops |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
 | `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |
@@ -9624,6 +9635,14 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   740 and delivers the matching inventory transaction; by frame 810 the log
   must report `path=~Demo/Cuffs`. The native offer and shared-gift preference
   use the same EN/FR controls as real offers. No grid is contacted.
+  `burst` puts a wardrobe of 500 outfits (4,000 links) under #RLV with 30
+  worn objects, then from frame 900, every 300 frames, a synthetic object
+  locks every folder (700 commands, one per message) or releases them all.
+  The picture must not stop: watch the clouds or turn the camera, and read
+  the time of each burst in the log (`RLVa burst demo: locking 700 commands
+  in … ms`). Similar bursts without a window, with forced wears and queries:
+  `cargo test --workspace rlva_burst_timing -- --ignored --nocapture
+  --test-threads=1`.
   `experience` attaches a synthetic General-rated experience controller,
   applies fly/jump locks and identifies it through attachment resources at
   frame 740. By frame 810 the log reports `blocked=true, fly=false, jump=false`.
@@ -20015,9 +20034,10 @@ What the inventory must show with these scenarios:
   Viewer's `materialF.glsl`: its reflections show on its empty texels (the
   wet and shine layers of mesh bodies, #1420). `0` turns the glare off: the
   texture alpha only, and the empty texels discarded before the lighting,
-  as before #3259. For a tester whose card shows squares on blended leaves
-  or streaks in hair: the same place with and without it tells whether the
-  glare is the cause.
+  as before #3259. It tells whether the glare is the cause of a fault. It
+  never told anything of the squares on the leaves and in the hair of AMD
+  cards: those came from their shader compiler (object.wgsl
+  `BLEND_WRITES_DEPTH`).
 - **`AURORA_BLEND_FACE_RANK=0`**: a blended face of an object that is
   neither rigged nor a HUD takes the layer rank of its face number
   (`stacked_layer_rank`, scene/mod.rs), so that blended faces given the
@@ -21870,7 +21890,7 @@ themselves: none of them is a test setting to choose by hand.
 | `AURORA_GATE_NEXT=<path>` | The compiler wrapper the build gate hands over to (sccache), written by the scripts in `.cargo/config.toml` |
 | `AURORA_COMPILED_VERSION`, `AURORA_LOGIN_VERSION`, `AURORA_BUILD_COMMIT`, `AURORA_UPDATE_TEST_BUILD` | Compile-time values written by `aurora-version`'s build script |
 | `AURORA_BUILD_PROFILE` | Compile-time build profile written by `aurora-viewer`'s build script |
-| `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SANDBOX_FILES_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE` | Set by a unit test on the test process it starts to run itself alone |
+| `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SANDBOX_FILES_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE`, `AURORA_TEST_SEARCH_CATALOGUE_ALONE` | Set by a unit test on the test process it starts to run itself alone |
 | `AURORA_TEXTURE_PACK_TEST` | Set by a unit test of the texture pack on the processes it starts, the other viewers of the same folder |
 
 ### Details
