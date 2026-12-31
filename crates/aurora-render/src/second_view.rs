@@ -337,8 +337,16 @@ pub(crate) struct Target {
     pub texture: wgpu::Texture,
     pub id: egui::TextureId,
     pub size: [u32; 2],
-    /// The last frame drew the view into it.
+    /// It holds a picture of the view ([`holds_picture`]).
     pub drawn: bool,
+}
+
+/// Whether the picture's texture holds a picture after a frame, `held` one
+/// before it: not when the renderer was without its targets (`cleared`: it
+/// only cleared the texture), and one the device did not take (`drew` false)
+/// left the texture as it was.
+pub(crate) fn holds_picture(held: bool, cleared: bool, drew: bool) -> bool {
+    !cleared && (held || drew)
 }
 
 /// Whether the second camera's window still waits for a picture: it asks
@@ -586,6 +594,16 @@ mod tests {
         assert!(!still_to_come(true, true, true), "it is there");
         assert!(!still_to_come(true, false, false), "it never comes: the renderer cannot be made");
         assert!(!still_to_come(false, true, false), "the window is closed or paused");
+    }
+
+    /// A first draw the device rejects leaves the texture empty: the picture
+    /// is still to come. A later one leaves the picture before it.
+    #[test]
+    fn a_rejected_draw_makes_no_picture_and_takes_none_away() {
+        assert!(!holds_picture(false, false, false), "nothing was ever drawn into it");
+        assert!(holds_picture(false, false, true));
+        assert!(holds_picture(true, false, false), "the picture before is still there");
+        assert!(!holds_picture(true, true, false), "the texture was cleared");
     }
 
     /// The picture's texture is there before anything is drawn into it: the

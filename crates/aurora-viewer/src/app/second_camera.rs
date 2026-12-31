@@ -18,11 +18,20 @@ impl CaptureWait {
     /// and its tries again (30 s apart at most) included.
     const LONGEST: Duration = Duration::from_secs(120);
 
+    /// Told at every frame, a capture due or not, whether the picture is
+    /// still to come: once it is not, the wait ends, and the next picture (the
+    /// window opened again) has a whole one of its own.
+    pub fn frame(&mut self, preparing: bool) {
+        if !preparing {
+            self.0 = None;
+        }
+    }
+
     /// Whether a capture due `now` is taken; `preparing`: the picture is
     /// still to come. The wait starts with the first one held.
     pub fn over(&mut self, preparing: bool, now: Instant) -> bool {
+        self.frame(preparing);
         if !preparing {
-            self.0 = None;
             return true;
         }
         self.0.get_or_insert(now);
@@ -186,5 +195,25 @@ mod tests {
         assert!(wait.over(false, at(1130)));
         assert!(!wait.over(true, at(1200)));
         assert!(!wait.given_up(at(1200)));
+    }
+
+    /// The picture came between two captures, with none due to see it: the
+    /// next opening does not take over the wait that ran out before.
+    #[test]
+    fn a_wait_that_ran_out_ends_with_no_capture_due() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut wait = CaptureWait::default();
+        assert!(!wait.over(true, at(0)));
+        assert!(wait.over(true, at(120)));
+        // still none: the captures after it do not wait
+        wait.frame(true);
+        assert!(wait.given_up(at(121)));
+        // it came
+        wait.frame(false);
+        assert!(!wait.given_up(at(130)));
+        assert!(!wait.over(true, at(200)));
+        assert!(!wait.over(true, at(319)));
+        assert!(wait.over(true, at(320)));
     }
 }

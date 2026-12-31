@@ -18087,6 +18087,7 @@ impl App {
             }
         }
         if let Some((files, exit)) = &mut self.capture {
+            self.capture_second_camera.frame(gfx.renderer.second_view_preparing());
             if !self.inventory_images.auto_capture_pending
                 && files.iter().any(|(at, _)| *at <= self.frame_count)
                 && self.inventory_images.capturing.is_none()

@@ -15465,6 +15465,8 @@ impl Backend {
             cull: self.cull.last,
             captured,
             snapshot,
+            // (`render_view_inner` says so of one that was)
+            drew: false,
             equirect: None,
             histogram: self.histogram.take(),
             thumbnails: self.thumbnails.take(),
@@ -16565,10 +16567,9 @@ impl Backend {
         if second.backend.probes.share_cubes(&self.probes) {
             second.backend.remake_frame_groups();
         }
-        let _ = second.backend.render_view(packet);
-        // (without its targets it only cleared the texture)
+        let drew = second.backend.render_view(packet).drew;
         if let Some(target) = &mut second.target {
-            target.drawn = !second.backend.oom.targets;
+            target.drawn = crate::second_view::holds_picture(target.drawn, second.backend.oom.targets, drew);
         }
         // (a renderer waiting to be made again has tried nothing: its
         // refusal is not one more of this size)
@@ -25726,7 +25727,9 @@ impl Backend {
         }
         self.ui_targets_backoff.settle();
         let spent = Spent { writes, lists: draw_lists };
-        self.result(index, stats, captured, spent)
+        let mut result = self.result(index, stats, captured, spent);
+        result.drew = !draw_rejected;
+        result
     }
 
     /// The image of a capture encoded in a frame just submitted.
