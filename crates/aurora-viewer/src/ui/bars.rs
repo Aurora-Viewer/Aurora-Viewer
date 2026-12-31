@@ -5292,8 +5292,7 @@ mod tests {
         status.quick_places.query = "Example".into();
         let mut other_region = status.quick_places.places[0].clone();
         other_region.name = "Example".into();
-        other_region.region = "Other Region".into();
-        other_region.teleport = "Other Region/128/128/30".into();
+        other_region.teleport = "secondlife:///app/teleport/Other%20Region/128/128/30".into();
         let teleport = other_region.teleport.clone();
         status.quick_places.places = vec![other_region].into();
 
