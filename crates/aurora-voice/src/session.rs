@@ -1066,6 +1066,8 @@ async fn negotiate_and_run(
     }
     match outcome {
         Outcome::Retry if !handler.reached.load(Ordering::Relaxed) => Outcome::Unreachable,
+        // it came up while the refusal was handled: its order works
+        Outcome::Refused if handler.reached.load(Ordering::Relaxed) => Outcome::Retry,
         outcome => outcome,
     }
 }
