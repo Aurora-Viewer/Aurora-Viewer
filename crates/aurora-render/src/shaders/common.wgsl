@@ -184,8 +184,13 @@ struct Frame {
     cascade_vp: array<mat4x4<f32>, 3>,
     lights: array<Light, 64>,
     // which of `lights` a fragment walks (light_tiles.rs, LightSets)
-    light_grid: vec4<f32>,      // x, y: columns and rows per pixel
-    light_forward: vec4<f32>,   // camera forward axis (fragment depth)
+    // x, y: columns and rows per pixel; with `light_list`, z: how many lights
+    // it holds, w: how many of them may light a fragment one by one (0: all),
+    // below zero where the rest are left out
+    light_grid: vec4<f32>,
+    // xyz: camera forward axis (fragment depth); with `light_list`, w: how many
+    // of its first lights are the photo mode's (`highlight_most` in object.wgsl)
+    light_forward: vec4<f32>,
     light_mode: vec4<u32>,      // x: 1 = the list narrowed by the sets below, 2 = the lights of `light_list` in their place, y: 1 = checked, z: the view shown instead of the image (debug_view: 1 shadows, 2 ambient occlusion), w: how the probes are walked (PROBE_WALK_*)
     // lights that cover each screen column, each screen row and each slice
     // of depth: two sets per element, each its low then its high 32 lights
@@ -193,8 +198,7 @@ struct Frame {
     light_rows: array<vec4<u32>, 16>,
     light_slices: array<vec4<u32>, 16>,
     // projector of light i, for the lights whose bit is set in
-    // `light_projectors` (x: lights 0..31, y: lights 32..63; z: how many
-    // lights `light_list` holds, w: how many of them may light a fragment)
+    // `light_projectors` (x: lights 0..31, y: lights 32..63)
     projectors: array<ProjectorLight, 64>,
     light_projectors: vec4<u32>,
     // the share of its shadow light i casts in the traced share, four to an
@@ -774,13 +778,6 @@ fn texture_page_index(loc: u32) -> u32 {
 // those first, for the main view: read where `light_mode.x` is 2.
 const LIGHT_LIST_MAX: u32 = 4096u;
 const LIGHT_LIST_ALL: u32 = LIGHT_LIST_MAX + 144u;
-// `light_projectors.w`: the rest of a fragment's lights are left out.
-const LIGHT_REST_DROPPED: u32 = 0x80000000u;
-// Its low half is how many light one; between the two, how many of the first
-// lights of the list are the photo mode's (`highlight_most` in object.wgsl).
-const LIGHT_MOST_BITS: u32 = 0xffffu;
-const LIGHT_PLACED_SHIFT: u32 = 16u;
-const LIGHT_PLACED_BITS: u32 = 0xffu;
 // 32 lights of the list: bit i for the i-th of them.
 struct LightWord {
     columns: array<u32, 32>,
@@ -961,8 +958,8 @@ fn listed_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
     return walk;
 }
 
-// `next_light` in `light_list`, past the lights the uniform holds. After `light_projectors.w` lights that reach
-// the fragment (0: never), the point lights that are left come by whole
+// `next_light` in `light_list`, past the lights the uniform holds. After as many
+// lights that reach the fragment as `light_grid.w` says (0: never), the point lights that are left come by whole
 // words (`next_whole`): thousands of lamps stacked on one spot then light it
 // as they should for little more than 64 cost. The projectors' walk and one
 // of WALK_FIRST end there (a projector whose beam goes past the fragment is
@@ -970,10 +967,10 @@ fn listed_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
 // or a hall.
 fn next_listed(walk: ptr<function, LightWalk>) -> i32 {
     let at = (*walk).at;
-    let most = frame.light_projectors.w & LIGHT_MOST_BITS;
+    let most = u32(abs(frame.light_grid.w));
     var bits = (*walk).bits;
     if (most != 0u && (at & WALK_REACHED) >= most) {
-        if ((at & (WALK_PROJECTORS | WALK_FIRST)) != 0u || (frame.light_projectors.w & LIGHT_REST_DROPPED) != 0u) {
+        if ((at & (WALK_PROJECTORS | WALK_FIRST)) != 0u || frame.light_grid.w < 0.0) {
             return -1;
         }
         // (a word begun is walked to its end first)
@@ -1143,7 +1140,7 @@ fn first_lights(walk: ptr<function, LightWalk>) {
 // colour and its highlight out together (`legacy_local`).
 fn walk_first(walk: LightWalk, i: i32) -> bool {
     if (LIGHTS_PATH && lights_listed()) {
-        let most = frame.light_projectors.w & LIGHT_MOST_BITS;
+        let most = u32(abs(frame.light_grid.w));
         return i < 64 || most == 0u || (walk.at & WALK_REACHED) <= most;
     }
     return true;
@@ -1178,7 +1175,7 @@ fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) ->
     if (LIGHTS_PATH && lights_listed()) {
         let cell = tile_cell(world_pos, frag, frame.light_grid.xy, frame.light_forward.xyz);
         let range = light_list.ranges[cell.z];
-        for (var i = 0u; i < frame.light_projectors.z; i++) {
+        for (var i = 0u; i < u32(frame.light_grid.z); i++) {
             let lt = light_list.lights[i];
             let k = i >> 5u;
             let walked = k >= range.x && k < range.y && ((listed_word(k, cell) >> (i & 31u)) & 1u) != 0u;

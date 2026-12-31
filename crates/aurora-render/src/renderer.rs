@@ -18083,14 +18083,11 @@ impl Backend {
                 // (the fog reads the uniform's sets)
                 main.light_sets = light_tiles::LightSets::everywhere(f.lights.len());
             }
-            main.light_sets.mode[0] = 2;
-            main.light_projectors[3] = crate::light_list::most_on_a_fragment() | crate::light_list::placed_first(&f.lights);
             main.light_sets.forward = traced_light_sets.forward;
-            f.lights.len().min(crate::light_list::MAX)
+            crate::light_list::read_by(&mut main.light_sets, &f.lights)
         } else {
             f.lights.len().min(MAX_LIGHTS)
         };
-        main.light_projectors[2] = lights_shown as u32;
         // reflection probes by screen tile and depth, for the main view
         // (probes::tiles), and how its fragments walk them (sample_probes_pair)
         let probe_walk = crate::probes::ProbeWalk::from_env();

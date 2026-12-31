@@ -126,8 +126,8 @@ impl LampCasters {
         let mut leaving: Vec<usize> = (MOST..lamps.len())
             .filter(|i| cast(i) > 0.0 && reaches(&lamps[*i], planes))
             .collect();
-        // (the photo mode's lights stay the first: common.wgsl
-        // LIGHT_PLACED_SHIFT, and those below zero are among them)
+        // (the photo mode's lights stay the first: `light_forward.w` in
+        // common.wgsl, and those below zero are among them)
         let free = |i: &usize| lamps[*i].source_id < 1 << 24 && cast(i) == 0.0;
         let mut given: Vec<usize> = (0..MOST).rev().filter(free).take(leaving.len()).collect();
         // (more of them than places, as photo lights came too: the deepest shadows)

@@ -77,10 +77,13 @@ impl LightCulling {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct LightSets {
-    /// x, y: columns and rows per pixel.
+    /// x, y: columns and rows per pixel. With the long list, z: how many
+    /// lights it holds, w: how many may light a fragment one by one
+    /// (light_list.rs `most_on_a_fragment`).
     pub grid: [f32; 4],
     /// The camera's forward axis: a fragment's depth is its distance from
-    /// the camera along it.
+    /// the camera along it. With the long list, w: how many of its first lights
+    /// are the photo mode's (light_list.rs `placed_first`).
     pub forward: [f32; 4],
     /// x: 1 when the sets below narrow the list (0: the whole list, one
     /// light after the other, as before); y: 1 to check them

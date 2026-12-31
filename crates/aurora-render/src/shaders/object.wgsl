@@ -3066,13 +3066,12 @@ fn strongest_of(i: i32) -> f32 {
 // each lamp: a lamp of `light_list` that stands for several of its hue at one spot
 // (scene/lights.rs `merge`) has their colours added up, over 1, and its highlight
 // is held to that. A studio light may be over 1 alone, and is held to 1 like any
-// other: those are the first of the list (LIGHT_PLACED_SHIFT). Without the list
+// other: those are the first of the list (`light_forward.w`). Without the list
 // the limit is a constant, which costs nothing.
 fn highlight_most(i: i32, color: vec3<f32>) -> f32 {
     if (LIGHTS_PATH && lights_listed()) {
         let sum = max(color.r, max(color.g, color.b)) / 3.25;
-        let placed = (frame.light_projectors.w >> LIGHT_PLACED_SHIFT) & LIGHT_PLACED_BITS;
-        return select(max(sum, 1.0), 1.0, u32(i) < placed);
+        return select(max(sum, 1.0), 1.0, f32(i) < frame.light_forward.w);
     }
     return 1.0;
 }

@@ -37,7 +37,7 @@
 //! without projectors that skips their walk come from #3246 (RheaMercury);
 //! the walk one word at a time from #7086 (PumpkinSpicePanda).
 
-use crate::light_tiles::{Reach, SLICES, TILES, reach, view_forward};
+use crate::light_tiles::{LightSets, Reach, SLICES, TILES, reach, view_forward};
 use crate::types::PointLight;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -61,21 +61,17 @@ pub fn used(lights: usize, merged: bool) -> bool {
 /// blocks, the projectors not at all; one whose beam goes past the fragment is
 /// half a light in this (`beam_counts` in common.wgsl). AURORA_LIGHT_STOP=<n> for a
 /// comparison, 0 for no end (the uniform's 64 are walked to their end in any
-/// case); AURORA_LIGHT_REST=0 drops the blocks too
-/// ([`REST_DROPPED`]).
-pub(crate) fn most_on_a_fragment() -> u32 {
-    static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+/// case); AURORA_LIGHT_REST=0 drops the blocks too: a number below zero.
+fn most_on_a_fragment() -> f32 {
+    static MOST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {
         let asked = std::env::var("AURORA_LIGHT_STOP").ok();
         let most = asked.and_then(|n| n.trim().parse().ok()).unwrap_or(MOST_ON_A_FRAGMENT);
         let dropped = std::env::var("AURORA_LIGHT_REST").is_ok_and(|v| v.trim() == "0");
-        most.min(MAX as u32) | if dropped { REST_DROPPED } else { 0 }
+        most.min(MAX as u32) as f32 * if dropped { -1.0 } else { 1.0 }
     })
 }
 const MOST_ON_A_FRAGMENT: u32 = crate::light_tiles::LIGHTS as u32;
-/// The bit of [`most_on_a_fragment`] for "and no more" (`LIGHT_REST_DROPPED`
-/// in common.wgsl).
-const REST_DROPPED: u32 = 1 << 31;
 
 /// Whether a light with a shadow map (`maps`: the light of each, below 0 for
 /// none) is a projector with a size, whose shadow takes its own shader path.
@@ -84,12 +80,24 @@ pub(crate) fn softbox_among(lights: &[PointLight], maps: &[i32]) -> bool {
     with_map.filter_map(|l| l.projector.as_ref()).any(|p| p.light_radius > 0.0)
 }
 
-/// How many of the first lights are the photo mode's, for the word of
-/// [`most_on_a_fragment`] (`LIGHT_PLACED_SHIFT` in common.wgsl): their
-/// `source_id` is past those of the objects (rt_shadows.rs `emitter_key`).
-pub(crate) fn placed_first(lights: &[PointLight]) -> u32 {
-    let placed = lights.iter().take(0xff).take_while(|l| l.source_id >= 1 << 24);
-    (placed.count() as u32) << 16
+/// How many of the first lights are the photo mode's (`light_forward.w` in
+/// common.wgsl): their `source_id` is past those of the objects (rt_shadows.rs
+/// `emitter_key`).
+fn placed_first(lights: &[PointLight]) -> usize {
+    lights.iter().take_while(|l| l.source_id >= 1 << 24).count()
+}
+
+/// Have the main view's fragments walk the list, of `lights`, in place of the
+/// uniform's `sets`: how many they are, given back, how many of them light a
+/// fragment and how many are the photo mode's go in words of the sets that are
+/// free. (Not in `light_projectors.zw`: those are `gbuf_steps`.)
+pub(crate) fn read_by(sets: &mut LightSets, lights: &[PointLight]) -> usize {
+    let shown = lights.len().min(MAX);
+    sets.mode[0] = 2;
+    sets.grid[2] = shown as f32;
+    sets.grid[3] = most_on_a_fragment();
+    sets.forward[3] = placed_first(lights) as f32;
+    shown
 }
 
 /// Blocks of 32 lights.
@@ -640,7 +648,7 @@ fn rule(v: vec4<f32>) -> f32 {{ listed_point = v.xyz; return whole_light(0u).col
         use crate::blend_tests::{evaluate, shader_function};
         let common = crate::common_wgsl().replace("\r\n", "\n");
         let mut source = String::from(
-            "struct Frame { light_mode: vec4<u32>, light_projectors: vec4<u32> }
+            "struct Frame { light_mode: vec4<u32>, light_grid: vec4<f32> }
 struct Word { projectors: u32 }
 struct List { words: array<Word, 128> }
 var<private> frame: Frame;
@@ -661,15 +669,7 @@ fn lights_listed() -> bool { return true; }
 fn listed_word(k: u32, cell: vec3<u32>) -> u32 { return 0xffffffffu; }
 ",
         );
-        let constants = [
-            "LIGHT_LIST_MAX",
-            "LIGHT_REST_DROPPED",
-            "LIGHT_MOST_BITS",
-            "WALK_FIRST",
-            "WALK_END_SHIFT",
-            "WALK_PROJECTORS",
-            "WALK_REACHED",
-        ];
+        let constants = ["LIGHT_LIST_MAX", "WALK_FIRST", "WALK_END_SHIFT", "WALK_PROJECTORS", "WALK_REACHED"];
         source += walk_struct(&common);
         // (functions for the spheres and the lights, not kilobytes of them
         // in every thread)
@@ -699,7 +699,7 @@ fn listed_word(k: u32, cell: vec3<u32>) -> u32 { return 0xffffffffu; }
         // among all of them (`walk_first`, a loop of colours and highlights)
         source += "
 fn rule(v: vec4<f32>) -> f32 {
-    frame.light_projectors.w = u32(abs(v.y)) | select(0u, LIGHT_REST_DROPPED, v.y < 0.0);
+    frame.light_grid.w = v.y;
     for (var k = 0u; k < 128u; k++) { light_list.words[k].projectors = 0x11111111u; }
     let words = 2u | (u32(v.x) << WALK_END_SHIFT);
     let uniforms = vec2<u32>(0xffffffffu, select(0u, 0xffffffffu, v.x > 1.0));
@@ -795,27 +795,21 @@ fn rule(v: vec4<f32>) -> f32 {
             ..light(Vec3::ZERO, 1.0, false)
         };
         let list = [near(1 << 24), near((1 << 24) + 3), near(7), near(1 << 24)];
-        let word = most_on_a_fragment() | placed_first(&list);
-        assert_eq!(word >> 16 & 0xff, 2, "those at the start alone");
-        assert_eq!(word & 0xffff, most_on_a_fragment() & 0xffff);
+        let placed = placed_first(&list);
+        assert_eq!(placed, 2, "those at the start alone");
         assert_eq!(placed_first(&list[2..]), 0);
-        let common = crate::common_wgsl().replace("\r\n", "\n");
         let object = crate::object_wgsl().replace("\r\n", "\n");
         let mut source = format!(
-            "struct Frame {{ light_projectors: vec4<u32> }}
+            "struct Frame {{ light_forward: vec4<f32> }}
 var<private> frame: Frame;
 const LIGHTS_PATH: bool = true;
 fn lights_listed() -> bool {{ return true; }}
 fn rule(v: vec4<f32>) -> f32 {{
-    frame.light_projectors.w = {word}u;
+    frame.light_forward.w = {placed}.0;
     return highlight_most(i32(v.x), v.yzw * 3.25);
 }}
 "
         );
-        for name in ["LIGHT_PLACED_SHIFT", "LIGHT_PLACED_BITS"] {
-            let found = common.lines().find(|l| l.starts_with(&format!("const {name}:")));
-            source += &format!("{}\n", found.expect("the constant"));
-        }
         source += &shader_function(&object, "highlight_most", &[]);
         // (the light, its colour in lamps; the most it may add)
         let cases = [
@@ -854,12 +848,10 @@ fn rule(v: vec4<f32>) -> f32 {{
     fn one_lamp_more_on_a_spot_never_dims_its_highlight_gpu() {
         use crate::blend_tests::{evaluate, shader_function};
         let object = crate::object_wgsl().replace("\r\n", "\n");
-        let source = "struct Frame { light_projectors: vec4<u32> }
+        let source = "struct Frame { light_forward: vec4<f32> }
 var<private> frame: Frame;
 var<private> listed: bool;
 const LIGHTS_PATH: bool = true;
-const LIGHT_PLACED_SHIFT: u32 = 16u;
-const LIGHT_PLACED_BITS: u32 = 0xffu;
 fn lights_listed() -> bool { return listed; }
 // v: whether the list is used, the lights drawn, the lamps in each
 fn rule(v: vec4<f32>) -> f32 {
@@ -883,15 +875,13 @@ fn rule(v: vec4<f32>) -> f32 {
     fn one_light_for_several_glares_as_they_do_gpu() {
         use crate::blend_tests::{evaluate, shader_function};
         let object = crate::object_wgsl().replace("\r\n", "\n");
-        let mut source = "struct Frame { light_projectors: vec4<u32>, light_mode: vec4<u32> }
+        let mut source = "struct Frame { light_forward: vec4<f32>, light_mode: vec4<u32> }
 struct List { strongest: array<f32, 2> }
 var<private> frame: Frame;
 var<private> light_list: List;
 var<private> listed: bool;
 var<private> legacy_glare: f32;
 const LIGHTS_PATH: bool = true;
-const LIGHT_PLACED_SHIFT: u32 = 16u;
-const LIGHT_PLACED_BITS: u32 = 0xffu;
 fn lights_listed() -> bool { return listed; }
 fn legacy_glare_on() -> bool { return true; }
 fn not_finite(x: f32) -> bool { return false; }
@@ -1006,7 +996,7 @@ fn rule(v: vec4<f32>) -> f32 {
         use crate::blend_tests::{evaluate, shader_function};
         let common = crate::common_wgsl().replace("\r\n", "\n");
         let mut source = String::from(
-            "struct Frame { light_projectors: vec4<u32> }
+            "struct Frame { light_grid: vec4<f32> }
 struct Word { projectors: u32 }
 struct List { words: array<Word, 128> }
 var<private> frame: Frame;
@@ -1020,15 +1010,7 @@ fn next_whole(walk: ptr<function, LightWalk>, most: u32) -> i32 { return -1; }
 ",
         );
         source += walk_struct(&common);
-        let constants = [
-            "LIGHT_REST_DROPPED",
-            "LIGHT_MOST_BITS",
-            "WALK_FIRST",
-            "WALK_HALF",
-            "WALK_END_SHIFT",
-            "WALK_PROJECTORS",
-            "WALK_REACHED",
-        ];
+        let constants = ["WALK_FIRST", "WALK_HALF", "WALK_END_SHIFT", "WALK_PROJECTORS", "WALK_REACHED"];
         let walk = shader_function(&common, "next_listed", &constants);
         assert!(walk.contains("light_list.within[k]"));
         source += &walk.replace("light_list.within[k]", "within_at(k)");
@@ -1042,7 +1024,7 @@ fn next_whole(walk: ptr<function, LightWalk>, most: u32) -> i32 { return -1; }
         source += &format!(
             "
 fn rule(v: vec4<f32>) -> f32 {{
-    frame.light_projectors.w = {MOST_ON_A_FRAGMENT}u;
+    frame.light_grid.w = {MOST_ON_A_FRAGMENT}.0;
     for (var k = 0u; k < 128u; k++) {{ light_list.words[k].projectors = 0xffffffffu; }}
     let blocks = u32(v.x) / 32u;
     var lights: LightWalk;
@@ -1118,14 +1100,7 @@ fn next_whole(walk: ptr<function, LightWalk>, most: u32) -> i32 { return -1; }
 ",
         );
         source += walk_struct(&common);
-        let constants = [
-            "LIGHT_REST_DROPPED",
-            "LIGHT_MOST_BITS",
-            "WALK_FIRST",
-            "WALK_END_SHIFT",
-            "WALK_PROJECTORS",
-            "WALK_REACHED",
-        ];
+        let constants = ["WALK_FIRST", "WALK_END_SHIFT", "WALK_PROJECTORS", "WALK_REACHED"];
         source += &shader_function(&common, "listed_word", &constants);
         source += "var<private> listed_point: vec3<f32>;\n";
         for name in [
