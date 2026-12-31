@@ -472,6 +472,12 @@ fn skeleton_max_age(owner: &Uuid) -> f32 {
     2.0 + ((owner.as_u128() as u32).wrapping_mul(0x9E37_79B9) >> 22) as f32 / 1024.0
 }
 
+/// An avatar drawn as a picture: neither loading, nor a silhouette, nor in
+/// full (`gpu_cull::avatar_state`).
+fn is_impostor_state(state: u32) -> bool {
+    state & (avatar_state::LOADING | avatar_state::TOO_COMPLEX | avatar_state::FULL) == 0
+}
+
 /// Where the ray `origin + dir * t` (t ≥ 0) enters the upright cylinder of
 /// `radius` around `center`, from `center.z + low` to `center.z + high`.
 pub(crate) fn ray_capsule(origin: Vec3, dir: Vec3, center: Vec3, radius: f32, low: f32, high: f32) -> Option<f32> {
@@ -4061,6 +4067,32 @@ impl Scene {
                 continue;
             };
             if t <= far && best.is_none_or(|(b, _)| t < b) {
+                best = Some((t, idx));
+            }
+        }
+        best.map(|(t, idx)| (idx, origin + dir * t))
+    }
+
+    /// The nearest other avatar drawn as an impostor (a flat picture) that
+    /// the camera ray meets before `limit` along it. The click depth and the
+    /// drawn-face answer skip the impostor's picture, so an Alt click went
+    /// through to whatever stood behind; the Second Life viewer and Firestorm
+    /// test the click against the avatar's body shape, impostor or not
+    /// (LLToolCamera::pickCallback on an LLVOAvatar). Full avatars keep the
+    /// depth pick.
+    pub fn impostor_on_ray(&self, world: &World, (origin, dir): (Vec3, Vec3), limit: f32) -> Option<(usize, Vec3)> {
+        let mut best: Option<(f32, usize)> = None;
+        for (idx, o) in world.objects.avatars() {
+            if o.full_id == world.agent_id {
+                continue;
+            }
+            let Some(g) = self.gpu.get(idx).filter(|g| g.is_avatar && is_impostor_state(g.cull_state)) else {
+                continue;
+            };
+            let Some(t) = ray_capsule(origin, dir, g.center, 0.3, -1.1, 0.95) else {
+                continue;
+            };
+            if t <= limit && best.is_none_or(|(b, _)| t < b) {
                 best = Some((t, idx));
             }
         }
@@ -10166,6 +10198,14 @@ mod tests {
         assert!(!GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(a, 1, 2))));
         assert!(!GeomKey::shape_to_come(Some(sculpt), None));
         assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(mesh(a, 0, 0)));
+    }
+
+    #[test]
+    fn only_a_plain_picture_state_is_an_impostor() {
+        assert!(is_impostor_state(0));
+        assert!(!is_impostor_state(avatar_state::FULL));
+        assert!(!is_impostor_state(avatar_state::LOADING));
+        assert!(!is_impostor_state(avatar_state::TOO_COMPLEX));
     }
 
     /// The generated levels of a mesh are given the error that is

@@ -7517,7 +7517,20 @@ impl App {
             // (our avatar too, to look at a part of it closely); keep holding
             // to zoom, Ctrl to orbit, Ctrl+Shift to pan
             let invisible = self.transparent_focus(&picked);
-            if let (Some(p), Some(ray)) = (invisible.map(|(p, _)| p).or(hit), ray) {
+            // an impostor's picture is not in the depth nor the drawn faces:
+            // its body shape in front of what was hit takes the click
+            let impostor = ray.and_then(|r| {
+                let limit = hit.map_or(f32::INFINITY, |p| (p - r.0).dot(r.1));
+                self.scene.impostor_on_ray(&self.world, r, limit)
+            });
+            if let (Some((i, p)), Some(ray)) = (impostor, ray) {
+                let object = crate::camera::pick_focus_object(&self.world, i, now);
+                let (s, joint) = self.own_follow_joint();
+                self.camera.alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &s);
+                self.camera.begin_drag(false);
+                self.mouse_mode = MouseMode::FocusOrbit;
+                self.hold_focus_cursor();
+            } else if let (Some(p), Some(ray)) = (invisible.map(|(p, _)| p).or(hit), ray) {
                 let idx = match (invisible, picked.drawn.blend.or(picked.drawn.opaque)) {
                     (Some((_, idx)), _) => Some(idx),
                     // Terrain has no object: do not bind the camera to an
