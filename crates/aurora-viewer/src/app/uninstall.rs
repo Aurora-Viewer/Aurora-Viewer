@@ -109,7 +109,20 @@ impl App {
                     }
                     (steps, blender)
                 } else {
-                    uninstall::run(&plan, system.as_mut())
+                    let result = uninstall::run(&plan, system.as_mut());
+                    // The queue drained and writes were disabled so the
+                    // key deletion could not race recreation; if that
+                    // deletion then failed, the key is still there and
+                    // the viewer keeps running — restore writes instead
+                    // of failing every later append until restart. A
+                    // removed or absent key stays disabled.
+                    if result.0.iter().any(|(part, done)| {
+                        matches!(part, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey))
+                            && matches!(done, uninstall::Done::Failed(_))
+                    }) {
+                        crate::ui::scripts::enable_history_writes();
+                    }
+                    result
                 }
             } else {
                 uninstall::run(&plan, system.as_mut())
