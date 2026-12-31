@@ -2331,6 +2331,8 @@ struct Filter {
     top: Option<(RowKey, egui::Rect)>,
     /// The best row found as typed, and the best guess.
     best: [Option<Best>; 2],
+    /// A row was found as typed, and one by a guess.
+    any: [bool; 2],
     /// The entries found as typed.
     as_typed: usize,
     shown: Option<Vec<String>>,
@@ -2388,8 +2390,8 @@ struct Best {
     closeness: Closeness,
     /// Its other names and those of its sub-menus.
     keywords: Vec<String>,
-    /// The row found first.
-    first: RowKey,
+    /// It stands first already: the menus have no other found row before it.
+    first: bool,
 }
 
 /// The row drawn above the others, from frame to frame.
@@ -2727,21 +2729,27 @@ impl Filter {
             Found::No => (true, false, Some(self.query.letters_fit(&text)?)),
         };
         let last = comes_last(&self.path, label, fit);
+        // ("lgou" and Enter does not leave)
+        if letters && last {
+            return None;
+        }
         let closeness = Closeness { last, letters, aside, fit };
         Some((found == Found::Exact, closeness))
     }
 
-    /// The row `row`, found so, may be the best one.
-    fn compare(&mut self, row: &RowKey, as_typed: bool, closeness: Closeness, keywords: Vec<String>) {
-        let best = &mut self.best[usize::from(!as_typed)];
-        if best.as_ref().is_some_and(|best| best.closeness <= closeness) {
+    /// The row `row`, found so, may be the best one; none: it is greyed.
+    fn compare(&mut self, row: Option<&RowKey>, as_typed: bool, closeness: Closeness, keywords: Vec<String>) {
+        let guess = usize::from(!as_typed);
+        let first = !std::mem::replace(&mut self.any[guess], true);
+        let best = &mut self.best[guess];
+        let Some(row) = row.filter(|_| best.as_ref().is_none_or(|best| closeness < best.closeness)) else {
             return;
-        }
+        };
         *best = Some(Best {
-            first: best.take().map_or_else(|| row.clone(), |best| best.first),
             row: row.clone(),
             closeness,
             keywords,
+            first,
         });
     }
 
@@ -2769,8 +2777,8 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str, able: bool) -> Option<Kept>
         let keywords: Vec<String> = f.keywords.iter().flat_map(|(_, names)| names).cloned().collect();
         let (as_typed, closeness) = f.finds(label, &keywords)?;
         let row = able.then(|| f.row_key(label));
-        if let Some(row) = row.as_ref().filter(|_| !f.prefer_exact) {
-            f.compare(row, as_typed, closeness, keywords);
+        if !f.prefer_exact {
+            f.compare(row.as_ref(), as_typed, closeness, keywords);
         }
         if !as_typed && !f.typos {
             return None;
@@ -2924,6 +2932,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         query: Query::new(&state.query),
         top: None,
         best: [None, None],
+        any: [false; 2],
         as_typed: 0,
         shown: None,
         headed: std::collections::HashSet::new(),
@@ -2986,8 +2995,10 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         if query_changed && let Some(best) = &best {
             state.selected = 0;
             state.selected_row = Some(best.row.clone());
+            // (a guess is drawn on the next frame, and Enter there runs it)
+            state.count = state.count.max(1);
         }
-        state.top = best.filter(|best| best.row != best.first).map(|best| Top {
+        state.top = best.filter(|best| !best.first).map(|best| Top {
             row: best.row,
             keywords: best.keywords,
         });

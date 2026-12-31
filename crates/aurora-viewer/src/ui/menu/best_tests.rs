@@ -199,7 +199,7 @@ fn the_arrows_start_at_the_row_on_top() {
 }
 
 /// Enter pressed with the last letter waits for the rows of that query, and
-/// the row on top is the one it runs.
+/// the row on top is the one it runs; right after it too.
 #[test]
 fn enter_with_the_last_letter_runs_the_row_that_comes_on_top() {
     for (typed, ran) in [("map", "Map"), ("wmap", "World map"), ("proprty", "Property lines")] {
@@ -211,9 +211,29 @@ fn enter_with_the_last_letter_runs_the_row_that_comes_on_top() {
             repeat: false,
             modifiers: Modifiers::NONE,
         };
-        b.frame(vec![Event::Text(typed.to_owned()), enter]);
+        b.frame(vec![Event::Text(typed.to_owned()), enter.clone()]);
         b.idle(3);
         assert_eq!(b.ran, [ran], "{typed}");
+        let mut b = Bench::new(&ROWS);
+        b.frame(vec![Event::Text(typed.to_owned())]);
+        b.frame(vec![enter]);
+        b.idle(3);
+        assert_eq!(b.ran, [ran], "{typed}, the frame after");
+    }
+}
+
+/// A greyed row does not stand above the one Enter runs.
+#[test]
+fn a_greyed_row_comes_after_the_one_on_top() {
+    let greyed = Row {
+        enabled: false,
+        ..row_of("Me", "Pose stand")
+    };
+    for typed in ["stand", "stnd", "std"] {
+        let mut b = Bench::new(&[greyed, row_of("Me", "Stand up")]);
+        b.type_in(typed);
+        assert_eq!(b.names(), ["Stand up", "Pose stand"], "{typed}");
+        assert_eq!(lit().as_deref(), Some("Stand up"), "{typed}");
     }
 }
 
@@ -273,6 +293,23 @@ fn what_leaves_or_hides_is_on_top_by_its_whole_name_only() {
         b.type_in(typed);
         assert_eq!(lit().as_deref(), Some(first), "{typed}");
         assert_eq!(b.names().first(), Some(&first), "{typed}");
+    }
+}
+
+/// Letters in order never find what leaves or hides, even alone.
+#[test]
+fn letters_in_order_find_nothing_that_leaves_or_hides() {
+    let lit_by = |typed: &str, path, name| {
+        let mut b = Bench::new(&[row_of(path, name)]);
+        b.type_in(typed);
+        lit()
+    };
+    let types = aurora_i18n::tr!("render-types-menu");
+    assert_eq!(lit_by("qtuvw", "Me", "Qrs tuvw").as_deref(), Some("Qrs tuvw"));
+    assert_eq!(lit_by("qtuvw", types, "Qrs tuvw"), None);
+    let out = aurora_i18n::tr!("ui-bars-log-out");
+    if out == "Log out" {
+        assert_eq!(lit_by("lgou", "Me", out), None);
     }
 }
 
