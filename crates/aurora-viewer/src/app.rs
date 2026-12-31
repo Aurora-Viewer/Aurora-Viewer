@@ -14637,6 +14637,7 @@ impl App {
             };
             self.world.kept_huds = self.huds_kept();
             self.world.hud_fill = self.huds_fill();
+            self.world.hud_fill_view = self.snapshots.part_huds().and_then(|huds| huds.view);
             if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }
@@ -15200,6 +15201,7 @@ impl App {
             self.scene.build_huds(&self.world, hud_draw_size, huds_shown, |id| {
                 gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
             });
+            self.snapshots.hold_hud_view(self.scene.lists.hud_view);
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);

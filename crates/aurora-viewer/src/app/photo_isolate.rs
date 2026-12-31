@@ -43,7 +43,7 @@ pub(super) enum Pick {
 /// Which HUDs a photo shows, and how, as its shutter found them: every part
 /// of it is drawn with these, whatever changes in the panel meanwhile (an 8K
 /// photo in parts takes seconds).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) struct HudChoice {
     /// They show at all (`App::huds_shown`).
     pub shown: bool,
@@ -51,6 +51,8 @@ pub(super) struct HudChoice {
     pub kept: Option<Vec<Uuid>>,
     /// They fill the photo's frame (`World::hud_fill`).
     pub fill: bool,
+    /// The view in which its first part drew them (`World::hud_fill_view`).
+    pub view: Option<aurora_render::HudView>,
 }
 
 /// Points waiting for their answer: past this, the oldest are given up.
@@ -199,6 +201,7 @@ impl App {
             shown: self.huds_shown_live(),
             kept: self.huds_kept_live(),
             fill: self.huds_fill_live(),
+            view: None,
         }
     }
 

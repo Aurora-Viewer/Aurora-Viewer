@@ -117,8 +117,9 @@ impl App {
     }
 
     pub(super) fn keep_scaled_huds_accessible(&mut self, view: HudView) {
-        // (nor does the photo's frame they are laid out in for a while)
-        if self.hud_drag.is_some() || self.build.manip.dragging() || self.photo_frames_huds() || self.world.hud_fill {
+        // (nor does a photo's frame, nor its shape while it is drawn: a HUD
+        // that waits to be measured is at the next frame of the screen alone)
+        if self.hud_drag.is_some() || self.build.manip.dragging() || self.photo_frames_huds() || self.snapshots.capturing.is_some() {
             return;
         }
         // View zoom must only change the projection, not local HUD positions.

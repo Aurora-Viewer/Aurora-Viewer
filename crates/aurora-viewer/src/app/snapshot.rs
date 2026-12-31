@@ -680,6 +680,19 @@ impl Snapshots {
         self.job.as_ref().map(|job| &job.hud_choice)
     }
 
+    /// The HUDs of a part were laid out in `view`: those that fill the
+    /// photo's frame keep the first one for the others.
+    pub(super) fn hold_hud_view(&mut self, view: Option<aurora_render::HudView>) {
+        // (not the small picture of the whole photo that shows none)
+        if self.capturing.is_some_and(|spec| spec.huds && spec.cube.is_none())
+            && let Some(job) = &mut self.job
+            && job.hud_choice.fill
+            && job.hud_choice.view.is_none()
+        {
+            job.hud_choice.view = view;
+        }
+    }
+
     /// The number of the photo begun last.
     pub(super) fn begun(&self) -> u64 {
         self.jobs

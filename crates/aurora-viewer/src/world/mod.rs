@@ -706,6 +706,9 @@ pub struct World {
     /// centred in `hud_area`, the photo's frame (`Scene::hud_fill`). Set at
     /// each frame (`snapshot::isolate::huds_fill_frame`).
     pub hud_fill: bool,
+    /// The view they fill it in, for the parts of a photo after its first:
+    /// a panel that turns or loads meanwhile does not frame them anew.
+    pub hud_fill_view: Option<aurora_render::HudView>,
     /// HUD zoom is local to the current session (LLAgentCamera).
     pub hud_zoom: f32,
     pub hud_scales: hud_scale::HudScales,
@@ -1476,6 +1479,7 @@ impl World {
             hud_aspect: 1.0,
             hud_area: None,
             hud_fill: false,
+            hud_fill_view: None,
             hud_zoom: 1.0,
             hud_scales: Default::default(),
             hud_locks: Default::default(),
