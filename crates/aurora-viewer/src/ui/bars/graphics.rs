@@ -44,6 +44,22 @@ pub(super) fn choices(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &
     }
 }
 
+/// The frames shown and drawn, while frame generation shows frames (the
+/// readout counts the shown ones), and how many are made now: the readout's
+/// tag has no hover of its own under this card.
+fn frame_generation(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo) {
+    let Some(rates) = super::islands::fg_rates_text(st) else {
+        return;
+    };
+    menu::section(ui, p, &tr!("ui-bars-fps-fg", rates = rates.as_str()));
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(menu::PAD as i8, 3))
+        .show(ui, |ui| {
+            let tip = egui::RichText::new(crate::ui::perf::fg_tag_tip()).size(12.0).color(p.muted);
+            ui.add(egui::Label::new(tip).wrap().selectable(false));
+        });
+}
+
 pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
     let p = &p.window();
     // An ordinary egui tooltip closes on wheel input. This card is a
@@ -98,11 +114,7 @@ pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, act
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 ui.set_width(260.0);
-                // the frames shown and drawn, while frame generation shows
-                // frames (the readout counts the shown ones)
-                if let Some(rates) = super::islands::fg_rates_text(st) {
-                    crate::ui::menu::section(ui, p, &tr!("ui-bars-fps-fg", rates = rates.as_str()));
-                }
+                frame_generation(ui, p, st);
                 choices(ui, p, st, &mut picked);
             });
         });
@@ -118,4 +130,34 @@ pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, act
 pub(super) fn is_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("bars_graphics_hover").with("open")))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fps_card_says_what_frame_generation_makes() {
+        let p = crate::theme::Theme::default().palette();
+        let card = |fg_rates: Option<(f32, f32)>| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut st = crate::ui::bars::islands::tests::status(false, false);
+            st.fg_rates = fg_rates;
+            let output = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(260.0);
+                frame_generation(ui, &p, &st);
+            }));
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let tip = crate::ui::perf::fg_tag_tip();
+        assert!(card(Some((120.0, 30.0))).contains(&tip), "how many frames are made now");
+        assert!(card(None).is_empty(), "nothing without frame generation");
+    }
 }
