@@ -101,6 +101,12 @@ function Get-QaVariables($Scene, [string]$Folder, [string]$Picture) {
 
 # --- The versions --------------------------------------------------------------
 
+# Whether $Path is in the folder $Dir (both whole paths).
+function Test-QaInside([string]$Path, [string]$Dir) {
+    $kind = if ((Get-QaSystem) -eq 'linux') { 'Ordinal' } else { 'OrdinalIgnoreCase' }
+    [IO.Path]::GetFullPath($Path).StartsWith([IO.Path]::GetFullPath($Dir).TrimEnd('/', '\') + [IO.Path]::DirectorySeparatorChar, [StringComparison]$kind)
+}
+
 # windows, linux or macos. $IsWindows is unset on Windows PowerShell 5.1.
 function Get-QaSystem {
     if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) { return 'windows' }

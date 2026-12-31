@@ -152,6 +152,14 @@ function Test-Hang {
     'still running'
 }
 
+# Whether this process still keeps the computer awake. Windows answers with what
+# was asked for before.
+function Test-Awake {
+    if ($system -eq 'windows' -and ('AuroraQa.Awake' -as [type])) { return [AuroraQa.Awake]::SetThreadExecutionState([uint32]2147483648) -ne 2147483648 }
+    if ($system -eq 'macos') { return [bool](pgrep -f "caffeinate.*-w $PID") }
+    $false
+}
+
 $keep = @{}
 foreach ($name in 'QA_STAND_IN', 'QA_HOME', 'QA_PICTURE', 'QA_PID', 'AURORA_STRAY') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
@@ -178,6 +186,7 @@ try {
         mirror = 'it took no picture|the photo was not taken in best quality, so the mirror was off'
     }
     foreach ($scene in $run.Json.scenes) { Test-Is "scene $($scene.name)" (@($scene.new.why) -join '|') $expected[$scene.name] }
+    Test-Is 'the computer may sleep again after a run' (Test-Awake) 'False'
     Test-Is 'every scene is in the results' @($run.Json.scenes).Count $expected.Count
     Test-Is "the user's variable is back" $env:AURORA_STRAY 'mine'
     # not even an empty one: check.ps1 runs the viewer's own tests after this
@@ -228,6 +237,7 @@ try {
     Test-Is 'and stopped' (Test-Hang) 'stopped'
 
     # Ctrl+C in the middle of a scene: it stops the pipeline, as Stop does here
+    $root0 = "$(Test-Path Env:AURORA_UPDATE_TEST_ROOT) $env:AURORA_UPDATE_TEST_ROOT"
     $inner = [PowerShell]::Create()
     [void]$inner.AddCommand($qa).AddParameters(@{ Round = 'beta'; Folder = "$root/qa"; New = $new; Old = 'none'; Scenes = 'sea'; Limit = 50 })
     $going = $inner.BeginInvoke()
@@ -236,7 +246,7 @@ try {
     $inner.Stop()
     Test-Is 'Ctrl+C does not wait for the viewer' ($going.IsCompleted -and $watch.Elapsed.TotalSeconds -lt 20) 'True'
     Test-Is 'Ctrl+C stops the viewer' (Test-Hang) 'stopped'
-    Test-Is 'and gives the variables back' "$env:AURORA_STRAY $(Test-Path Env:AURORA_UPDATE_TEST_ROOT)" 'mine False'
+    Test-Is 'and gives the variables back' "$env:AURORA_STRAY $(Test-Path Env:AURORA_UPDATE_TEST_ROOT) $env:AURORA_UPDATE_TEST_ROOT" "mine $root0"
     $inner.Dispose()
 
     # a viewer whose log names another version than it printed
@@ -244,7 +254,20 @@ try {
     $run = Invoke-Qa @{ New = $new; Old = 'none'; Scenes = 'sea,fog' }
     Test-Is 'a wrong version in the log stops the run' "$($run.Code) $(@($run.Json.scenes).Count)" '2 1'
     Test-Has 'and says so' $run.Said 'its log says 0.0.1'
+    Test-Is 'the computer may sleep again after a run that stopped' (Test-Awake) 'False'
     $env:QA_STAND_IN = ''
+
+    # a folder "work/new" that is somebody else's, and the routine's own copy
+    Remove-Item -LiteralPath "$root/qa/work/new" -Recurse -Force
+    New-Item -ItemType Directory -Force -Path "$root/qa/work/new" | Out-Null
+    [IO.File]::WriteAllText("$root/qa/work/new/mine.txt", 'mine')
+    $run = Invoke-Qa @{ New = $new; Old = 'none'; Scenes = 'sea' }
+    Test-Is "somebody else's folder stays" "$($run.Code) $(Test-Path -LiteralPath "$root/qa/work/new/mine.txt")" '2 True'
+    Remove-Item -LiteralPath "$root/qa/work/new" -Recurse -Force
+    $run = Invoke-Qa @{ New = $new; Old = 'none'; Scenes = 'sea' }
+    $copy = @(Get-ChildItem -LiteralPath "$root/qa/work/new/install" -File)[0].FullName
+    $run = Invoke-Qa @{ New = $copy; Old = 'none'; Scenes = 'sea' }
+    Test-Has "the routine's own copy is not tested, nor deleted" "$($run.Code) $(Test-Path -LiteralPath $copy) $($run.Said)" "is this routine's own copy"
 
     # GitHub, replaced: a function is found before the command of that name
     $tag = 'v0.9.16-beta.20261230.2'
@@ -285,6 +308,7 @@ try {
     $global:QaTest.Cut = $false; $global:QaTest.Offline = $true
     $run = Invoke-Qa @{ Old = $old; Scenes = 'sea' }
     Test-Has 'so does no network' "$($run.Code) $($run.Said)" 'Check the internet connection and start again.'
+    Test-Is 'and nothing of a download stays' (Test-Path -LiteralPath "$root/qa/versions/part") 'False'
     if ($system -eq 'linux') {
         # downloaded before: nothing is asked of GitHub (it is offline here)
         New-Item -ItemType Directory -Force -Path "$root/packages/$tag" | Out-Null
@@ -307,6 +331,15 @@ try {
         Test-Has 'and says so' $run.Said 'Wrong version: 0.9.16-beta.20261230.2 was asked for, but the viewer says it is 0.9.15.'
         Test-Is 'a version already there is not downloaded again' $global:QaTest.Asked.Count 0
     }
+    # the betas of earlier runs go, but never one that is asked for by its path
+    # (the runs themselves stop: the viewer in these folders is none)
+    $older = "$root/qa/versions/v0.9.16-beta.20261201.1"
+    New-Item -ItemType Directory -Force -Path $older, "$root/qa/versions/$tag" | Out-Null
+    Copy-Item -LiteralPath $old -Destination $older
+    $run = Invoke-Qa @{ Old = "$older/$(Split-Path $old -Leaf)"; Scenes = 'sea' }
+    Test-Is 'an older beta asked for by its path stays' (Test-Path -LiteralPath "$older/$(Split-Path $old -Leaf)") 'True'
+    $run = Invoke-Qa @{ Old = $tag; Scenes = 'sea' }
+    Test-Is 'the betas of earlier runs go' (Test-Path -LiteralPath $older) 'False'
 } finally {
     Remove-Item function:Invoke-RestMethod, function:Invoke-WebRequest -ErrorAction SilentlyContinue
     Remove-Variable QaTest -Scope Global -ErrorAction SilentlyContinue

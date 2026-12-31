@@ -113,9 +113,10 @@ function Expand-Package([string]$Package, [string]$Dir) {
     if ($system -eq 'windows') { Expand-Archive -LiteralPath $Package -DestinationPath $Dir -ErrorAction Stop; return }
     if ($system -eq 'linux') { Invoke-Checked 'unpacking the download' { tar -xzf $Package -C $Dir }; return }
     $mount = Join-Path ([IO.Path]::GetTempPath()) "aurora-qa-$PID"
-    Invoke-Checked 'opening the download' { hdiutil attach -nobrowse -readonly -quiet -mountpoint $mount $Package }
-    try { Invoke-Checked 'copying the app' { ditto "$mount/Aurora Viewer.app" "$Dir/Aurora Viewer.app" } }
-    finally { hdiutil detach -quiet $mount | Out-Null }
+    try {
+        Invoke-Checked 'opening the download' { hdiutil attach -nobrowse -readonly -quiet -mountpoint $mount $Package }
+        Invoke-Checked 'copying the app' { ditto "$mount/Aurora Viewer.app" "$Dir/Aurora Viewer.app" }
+    } finally { hdiutil detach -quiet $mount 2>$null | Out-Null }
 }
 
 # The folder of a published version, downloaded unless it is there already. A
@@ -146,14 +147,12 @@ function Get-Version($Release) {
     $expected = Get-QaSum ([IO.File]::ReadAllText("$package.sha256")) $Release.Package
     $got = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
     if (-not $expected -or $got -ne $expected) {
-        Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
         throw "The download of $($Release.Tag) is not the file that was published, so it was deleted. Start again; if it happens twice, tell the team."
     }
     $unpacked = Join-Path $part 'viewer'
     Expand-Package $package $unpacked
     if (-not (Find-Viewer $unpacked)) { throw "There is no viewer in the download of $($Release.Tag). Tell the team." }
     Move-Item -LiteralPath $unpacked -Destination $dir -ErrorAction Stop
-    Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
     $dir
 }
 
@@ -203,14 +202,19 @@ function Find-Name([string]$Exe, [string[]]$Names) {
 # settings.
 function New-Place([string]$Side, [string]$Exe, [string]$Expected) {
     $dir = Join-Path $work $Side
-    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    $own = Join-Path $dir 'aurora-update-test.json'
+    # -Folder can name a folder that has a "work" of its own
+    if ((Test-Path -LiteralPath $dir) -and -not (Test-Path -LiteralPath $own)) { throw "The folder $dir is not one of this routine: it stays as it is, and nothing was tested. Choose another -Folder." }
+    if (Test-QaInside $Exe $dir) { throw "The viewer at $Exe is this routine's own copy, which each run replaces. Choose the one it was copied from." }
+    # all but the marker: should a file not go, the folder is still known as ours
+    Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'aurora-update-test.json' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'install') -ErrorAction Stop | Out-Null
+    $marker = @{ schema = 1; feed = 'http://127.0.0.1:9/releases.json'; public_key = '0' * 64 } | ConvertTo-Json
+    [IO.File]::WriteAllText($own, $marker, $utf8)
     $copy = Join-Path $dir "install/aurora-viewer$([IO.Path]::GetExtension($Exe))"
     # a second name for the same file when the disk allows it: no copy to wait for
     try { New-Item -ItemType HardLink -Path $copy -Target $Exe -ErrorAction Stop | Out-Null }
     catch { Copy-Item -LiteralPath $Exe -Destination $copy -ErrorAction Stop }
-    $marker = @{ schema = 1; feed = 'http://127.0.0.1:9/releases.json'; public_key = '0' * 64 } | ConvertTo-Json
-    [IO.File]::WriteAllText((Join-Path $dir 'aurora-update-test.json'), $marker, $utf8)
     $place = [pscustomobject]@{ Side = $Side; Dir = $dir; Exe = $copy; Version = $Expected; Known = @() }
     $found = Get-ExeVersion $copy
     if (-not $found -and $system -eq 'macos' -and (Get-ExeVersion $Exe)) {
@@ -355,20 +359,22 @@ function Measure-Pair($Pairs) {
     if (-not $python) { $report.Notes += 'The pictures were not compared by the computer: Python is not installed. They are all in the report.'; return }
     $tool = Join-Path $PSScriptRoot 'compare-demo-frames.py'
     $busy = @(); $count = 0
-    while ($todo.Count -or $busy.Count) {
-        while ($todo.Count -and $busy.Count -lt [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount))) {
-            $pair = $todo.Dequeue(); $count++
-            $out = Join-Path $work "compare-$count.txt"
-            $arguments = "`"$tool`" `"$(Join-Path $results $pair.Old.PictureFile)`" `"$(Join-Path $results $pair.New.PictureFile)`""
-            $process = Start-Process -FilePath $python -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
-            $busy += [pscustomobject]@{ Pair = $pair; Process = $process; Out = $out }
+    try {
+        while ($todo.Count -or $busy.Count) {
+            while ($todo.Count -and $busy.Count -lt [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount))) {
+                $pair = $todo.Dequeue(); $count++
+                $out = Join-Path $work "compare-$count.txt"
+                $arguments = "`"$tool`" `"$(Join-Path $results $pair.Old.PictureFile)`" `"$(Join-Path $results $pair.New.PictureFile)`""
+                $process = Start-Process -FilePath $python -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+                $busy += [pscustomobject]@{ Pair = $pair; Process = $process; Out = $out }
+            }
+            Start-Sleep -Milliseconds 100
+            # (asked once: one that ends between two questions would be lost)
+            $ended = @($busy | Where-Object { $_.Process.HasExited })
+            foreach ($job in $ended) { $job.Process.WaitForExit(); $job.Pair.Share = Get-QaShare (Read-Text $job.Out) }
+            $busy = @($busy | Where-Object { $ended -notcontains $_ })
         }
-        Start-Sleep -Milliseconds 100
-        # (asked once: one that ends between two questions would be lost)
-        $ended = @($busy | Where-Object { $_.Process.HasExited })
-        foreach ($job in $ended) { $job.Process.WaitForExit(); $job.Pair.Share = Get-QaShare (Read-Text $job.Out) }
-        $busy = @($busy | Where-Object { $ended -notcontains $_ })
-    }
+    } finally { foreach ($job in $busy) { try { if (-not $job.Process.HasExited) { $job.Process.Kill() } } catch { } } }
 }
 
 # --- The computer ---
@@ -392,16 +398,21 @@ function Get-Computer {
     (@("$cpu".Trim(), $(if ($memory) { '{0:0} GB of memory' -f ($memory / 1GB) }), "$os".Trim()) | Where-Object { $_ }) -join ', '
 }
 
-# A screen that sleeps shows no window, and the scene then never ends.
+# A screen that sleeps shows no window, and the scene then never ends. Until
+# Disable-Awake: the PowerShell this runs in can stay open for days.
 function Enable-Awake {
-    if ($system -eq 'macos') { Start-Process caffeinate -ArgumentList "-d -i -w $PID" | Out-Null }
+    if ($system -eq 'macos') { $script:awake = Start-Process caffeinate -ArgumentList "-d -i -w $PID" -PassThru }
     if ($system -eq 'windows') {
         try {
-            $awake = Add-Type -PassThru -Name Awake -Namespace AuroraQa -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
-            # until this process ends: system and display required
+            $script:awake = Add-Type -PassThru -Name Awake -Namespace AuroraQa -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
+            # from now on: system and display required
             [void]$awake::SetThreadExecutionState([uint32]2147483651)
         } catch { }
     }
+}
+function Disable-Awake {
+    if (-not $awake) { return }
+    try { if ($system -eq 'windows') { [void]$awake::SetThreadExecutionState([uint32]2147483648) } else { $awake.Kill() } } catch { }
 }
 
 function Write-Report {
@@ -420,6 +431,8 @@ function Write-Report {
 
 $saved = @{}
 $report = $null
+$awake = $null
+$versions = $null
 $code = 2
 try {
     $list = @(Select-QaScene ($system -eq 'macos') $Scenes)
@@ -461,7 +474,8 @@ try {
     if ($Plan) { exit 0 }
 
     foreach ($s in $sides.Values) { if (-not $s.Exe) { $s.Exe = Find-Viewer (Get-Version $s.Release) } }
-    if (-not $New) { Remove-OldBeta @($sides.Values | Where-Object { $_.Release } | ForEach-Object { $_.Release.Tag }) }
+    # not when a side is a viewer on this computer: it can be in one of them
+    if (-not $New -and -not @($sides.Values | Where-Object { -not $_.Release }).Count) { Remove-OldBeta @($sides.Values | ForEach-Object { $_.Release.Tag }) }
 
     # No variable of the user's may change a scene: the viewer's own, its log's
     # and the graphics library's.
@@ -527,6 +541,9 @@ try {
         Write-Say "What was done before is in $(Join-Path $results 'report.html')"
     }
 } finally {
+    # also after Ctrl+C: nothing of a run stays behind but the files it is for
     foreach ($name in $saved.Keys) { Set-Env $name $saved[$name] }
+    Disable-Awake
+    if ($versions) { Remove-Item -LiteralPath (Join-Path $versions 'part') -Recurse -Force -ErrorAction SilentlyContinue }
 }
 exit $code
