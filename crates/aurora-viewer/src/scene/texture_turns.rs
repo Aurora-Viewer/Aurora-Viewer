@@ -1,6 +1,7 @@
 //! The pass over very many textures that takes some of them in each frame
 //! (`TextureStreamer::recompute_wants_in_turns`).
 
+use super::fit::Card;
 use super::tests::entry;
 use super::*;
 
@@ -239,4 +240,287 @@ fn textures_may_come_and_go_during_a_pass_in_turns() {
     in_turns(&mut s);
     assert_eq!(s.entries[&id(MANY)].need_px, 450.0);
     assert_eq!(s.wants_passes(), 3);
+}
+
+/// The frames of a place on a clock of its own: in each the pass, or its part
+/// of it, then the memory as it is read a few times a second, short all along.
+struct Frames {
+    start: Instant,
+    fps: f64,
+    frame: u32,
+    read: Option<Instant>,
+    at_once: bool,
+    /// How many times the memory had every texture looked at during a pass in
+    /// turns.
+    during: usize,
+}
+
+impl Frames {
+    fn of(fps: f64, at_once: bool) -> Self {
+        Self {
+            start: Instant::now(),
+            fps,
+            frame: 0,
+            read: None,
+            at_once,
+            during: 0,
+        }
+    }
+
+    fn next(&mut self, s: &mut TextureStreamer) {
+        let now = self.start + Duration::from_secs_f64(f64::from(self.frame) / self.fps);
+        let begins = self.frame.is_multiple_of(30);
+        if !self.at_once {
+            s.recompute_wants_in_turns_at(begins, now);
+        } else if begins {
+            s.recompute_wants_with(true, now);
+        }
+        if self.read.is_none_or(|at| now.duration_since(at) >= BUDGET_EVERY) {
+            self.read = Some(now);
+            let (passes, under_way) = (s.wants_passes(), s.turns.is_some());
+            s.crowd(now);
+            if s.wants_passes() > passes {
+                self.during += usize::from(under_way);
+            }
+        }
+        self.frame += 1;
+    }
+}
+
+/// On a card short of memory that has every texture looked at again and again
+/// between two passes: whatever the frame where that comes, each size that
+/// nothing tells of any more is halved once in 30 frames.
+#[test]
+fn each_size_is_halved_once_in_a_pass_where_the_memory_stays_short() {
+    const PASSES: i32 = 8;
+    // (rates at which the memory asks in the middle of a pass, and one where it
+    // never does)
+    for (textures, fps, during) in [
+        (12_000, 30.0, false),
+        (12_000, 25.0, true),
+        (48_000, 28.0, true),
+        (48_000, 10.0, true),
+    ] {
+        let mut s = place(textures, true);
+        for n in 0..textures {
+            s.note_usage_waited(&id(n), size(n), size(n), false);
+            s.note_usage_away(&id(n), size(n));
+        }
+        let mut frames = Frames::of(fps, false);
+        for _ in 0..30 * PASSES {
+            frames.next(&mut s);
+        }
+        assert_eq!(frames.during > 0, during, "{textures} textures, {fps} fps");
+        let once_a_pass = |n: u128, px: f32| px == size(n) / 2f32.powi(PASSES);
+        for n in 0..textures {
+            let e = &s.entries[&id(n)];
+            let halved = [e.need_px, e.away_px, e.waited_px].iter().all(|px| once_a_pass(n, *px));
+            assert!(halved && !e.sight.again(), "{textures} textures, {fps} fps: {n}");
+        }
+    }
+}
+
+/// The objects tell their sizes in turn, a thirtieth of them in each frame. At
+/// rest nothing changes, in no frame, however the memory asks.
+#[test]
+fn a_still_place_short_of_memory_keeps_its_levels_in_every_frame() {
+    for (textures, fps) in [(12_000, 60.0), (12_000, 25.0), (12_000, 10.0)] {
+        let (mut once, mut turns) = (place(textures, true), place(textures, true));
+        let (mut at_once, mut in_turns) = (Frames::of(fps, true), Frames::of(fps, false));
+        // (a file that is not there yet has its level from each size told, too)
+        (once.follow_growth, turns.follow_growth) = (false, false);
+        let mut wants = Vec::new();
+        // (the cut comes down once it could for four seconds)
+        let settled = 30 * (fps as u32 / 5 + 2);
+        for frame in 0..settled + 30 * 8 {
+            for s in [&mut once, &mut turns] {
+                // (each on two faces, the larger one in another frame)
+                for n in (0..textures).filter(|n| (n % 30) as u32 == frame % 30) {
+                    s.note_usage(&id(n), size(n));
+                }
+                for n in (0..textures).filter(|n| ((n / 30 + n) % 30) as u32 == frame % 30) {
+                    s.note_usage(&id(n), size(n) / 3.0);
+                }
+            }
+            at_once.next(&mut once);
+            in_turns.next(&mut turns);
+            let now = |s: &TextureStreamer| found(s).iter().map(|(_, want, _, cut)| (*want, *cut)).collect::<Vec<_>>();
+            if frame == settled {
+                wants = now(&once);
+                assert!(wants.iter().any(|(_, cut)| *cut > f32::NEG_INFINITY));
+            }
+            if frame >= settled {
+                assert!(now(&once) == wants, "at once, {fps} fps, frame {frame}");
+                assert!(now(&turns) == wants, "in turns, {fps} fps, frame {frame}");
+            }
+        }
+    }
+}
+
+/// Its file of unknown size passes for one of 512 pixels.
+#[test]
+fn a_header_that_arrives_during_a_pass_in_turns_counts_in_its_level() {
+    let (mut once, mut turns) = (place(MANY, false), place(MANY, false));
+    let read = |s: &mut TextureStreamer| {
+        let unknown = s.entries.values_mut().filter(|e| e.decoded.is_none());
+        unknown.for_each(|e| e.info = Some(super::tests::file(2048)));
+    };
+    in_turns(&mut turns);
+    sees(&mut turns, MANY);
+    turns.recompute_wants_in_turns(true);
+    while !turns.turns.as_ref().unwrap().looked() {
+        turns.recompute_wants_in_turns(false);
+    }
+    read(&mut turns);
+    while turns.turns.is_some() {
+        turns.recompute_wants_in_turns(false);
+    }
+    once.recompute_wants();
+    sees(&mut once, MANY);
+    read(&mut once);
+    once.recompute_wants();
+    let other = found(&once).iter().zip(&found(&turns)).filter(|(a, b)| a.1 != b.1).count();
+    assert_eq!(other, 0, "of {MANY} have another level");
+}
+
+/// One that is out of view for some time counts with what it would cover: in
+/// full, also where something of it changed since its look.
+#[test]
+fn a_texture_out_of_view_counts_in_full_where_it_is_looked_at_twice() {
+    let now = Instant::now();
+    let (mut once, mut turns) = (place(MANY, true), place(MANY, true));
+    once.recompute_wants_with(true, now);
+    turns.recompute_wants_with(true, now);
+    let later = now + Duration::from_secs(20);
+    let away = |s: &mut TextureStreamer| (0..MANY).for_each(|n| s.note_usage_away(&id(n), 4.0 * size(n)));
+    let another = |s: &mut TextureStreamer| s.entries.values_mut().for_each(|e| e.refs += 1);
+    away(&mut once);
+    another(&mut once);
+    once.recompute_wants_with(true, later);
+    away(&mut turns);
+    turns.recompute_wants_in_turns_at(true, later);
+    while !turns.turns.as_ref().unwrap().looked() {
+        turns.recompute_wants_in_turns_at(false, later);
+    }
+    another(&mut turns);
+    while turns.turns.is_some() {
+        turns.recompute_wants_in_turns_at(false, later);
+    }
+    assert!(found(&once).iter().any(|(.., cut)| *cut > f32::NEG_INFINITY));
+    let levels = |s: &TextureStreamer| s.reductions.iter().map(|r| (r.id, r.keep)).collect::<Vec<_>>();
+    assert_eq!(levels(&once), levels(&turns));
+    assert!(found(&once) == found(&turns));
+}
+
+fn empty_card(room: u64) -> Card {
+    Card {
+        target: room,
+        pages: 0,
+        live: 0,
+        usage: 0,
+        budget: 0,
+        refused: 0,
+    }
+}
+
+/// Textures of which the card has a coarse level.
+fn coarse(textures: u128) -> TextureStreamer {
+    let mut s = TextureStreamer::new(PathBuf::new());
+    for n in 0..textures {
+        let mut e = entry(Some(4), 0.0);
+        e.gpu_format = TexelFormat::Bc7;
+        s.entries.insert(id(n), e);
+    }
+    s
+}
+
+/// Half of them get smaller and the others larger, as where the camera goes
+/// from one place to the next: the card has room for all of them before and
+/// after, and would have none for each at the larger of its two sizes.
+#[test]
+fn the_cut_of_a_pass_in_turns_comes_from_the_sizes_of_now() {
+    let now = Instant::now();
+    let (mut once, mut turns) = (coarse(MANY), coarse(MANY));
+    once.press_share(now, empty_card(3 << 30));
+    turns.press_share(now, empty_card(3 << 30));
+    let covers = |s: &mut TextureStreamer, half: u128| {
+        for n in 0..MANY {
+            s.note_usage(&id(n), if n % 2 == half { 512.0 } else { 256.0 });
+        }
+    };
+    for (pass, half) in [0, 0, 1, 1].into_iter().enumerate() {
+        let now = now + Duration::from_secs(pass as u64);
+        covers(&mut once, half);
+        covers(&mut turns, half);
+        once.recompute_wants_with(true, now);
+        turns.recompute_wants_in_turns_at(true, now);
+        while turns.turns.is_some() {
+            turns.recompute_wants_in_turns_at(false, now);
+        }
+        let cut = |s: &TextureStreamer| s.share.as_ref().unwrap().cut();
+        assert_eq!(cut(&once), cut(&turns), "pass {pass}");
+        assert!(found(&once) == found(&turns), "pass {pass}");
+    }
+}
+
+/// The objects that tell their size between a texture's look and its turn to
+/// have its level (more than a third of them, of 48,000) are not counted at half
+/// of it. That shows where hardly anything has to be given up.
+#[test]
+fn the_cut_of_a_still_place_is_the_same_in_turns() {
+    for textures in [12_000, 48_000] {
+        let start = Instant::now();
+        let (mut once, mut turns) = (coarse(textures), coarse(textures));
+        let mut cuts = Vec::new();
+        for frame in 0..30 * 12 {
+            let now = start + Duration::from_secs_f64(f64::from(frame) / 30.0);
+            for s in [&mut once, &mut turns] {
+                for n in (0..textures).filter(|n| (n % 30) as u32 == frame % 30) {
+                    s.note_usage(&id(n), if n / 30 % 2 == 0 { 512.0 } else { 256.0 });
+                }
+            }
+            if frame % 30 == 0 {
+                once.recompute_wants_with(true, now);
+            }
+            turns.recompute_wants_in_turns_at(frame % 30 == 0, now);
+            if frame == 89 {
+                // (room for all of them but a twentieth)
+                let room = once.share.as_ref().unwrap().wants();
+                once.press_share(now, empty_card(room));
+                turns.press_share(now, empty_card(room));
+            }
+            if frame > 90 && frame % 30 == 29 {
+                let cut = |s: &TextureStreamer| s.share.as_ref().unwrap().cut();
+                cuts.push((cut(&once), cut(&turns)));
+            }
+        }
+        assert!(
+            cuts.iter().all(|(once, turns)| *once > f32::NEG_INFINITY && once == turns),
+            "{cuts:?}"
+        );
+    }
+}
+
+/// The memory gets short once some of the textures have their level: what is to
+/// be lowered is found among all of them, not only those whose turn is to come.
+#[test]
+fn what_is_lowered_is_found_among_all_where_the_memory_gets_short_during_a_pass() {
+    let now = Instant::now();
+    for frames in 1..6 {
+        let (mut once, mut turns) = (place(MANY, false), place(MANY, false));
+        once.recompute_wants_with(true, now);
+        once.crowd(now + Duration::from_secs(2));
+        turns.recompute_wants_in_turns_at(true, now);
+        for _ in 1..frames {
+            turns.recompute_wants_in_turns_at(false, now);
+        }
+        turns.crowd(now + Duration::from_secs(2));
+        while turns.turns.is_some() {
+            turns.recompute_wants_in_turns_at(false, now + Duration::from_secs(2));
+        }
+        let mut listed = [&once, &turns].map(|s| s.reductions.iter().map(|r| (r.id, r.keep)).collect::<Vec<_>>());
+        listed.iter_mut().for_each(|listed| listed.sort_unstable());
+        assert_eq!(listed[0].len(), listed[1].len(), "in frame {frames}");
+        assert!(!listed[0].is_empty() && listed[0] == listed[1], "in frame {frames}");
+    }
 }

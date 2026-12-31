@@ -83,6 +83,7 @@ impl Entry {
             [self.need_px, self.fixed_px, self.away_px, self.seen_px, self.sight.px()],
             (self.decoded, self.making, self.slot, self.refs, self.epoch),
             [self.decoding, self.boosted, self.sight.again()],
+            self.info,
         )
     }
 
@@ -210,6 +211,9 @@ pub(super) struct Turns {
     /// Those that have their level.
     pub done: usize,
     pub found: Found,
+    /// All were looked at again since the first of them had theirs: what is
+    /// to be lowered was found there, from the cut of then.
+    pub listed: bool,
 }
 
 /// What a pass finds, put together once it is over.
@@ -230,6 +234,7 @@ impl Turns {
             ids,
             done: 0,
             found: Found::default(),
+            listed: false,
         }
     }
 
@@ -249,9 +254,11 @@ impl Turns {
                 e.seen_px = e.fixed_px.max(e.capped(e.need_px));
             }
             if e.noted() != noted {
-                let away = look.away;
+                // (what it would cover was halved after its look)
+                let away = e.away_px;
+                e.away_px = away.max(look.away);
                 look = sizes.look(id, e);
-                look.away = look.away.max(away);
+                e.away_px = away;
             }
             give(&look, id, e);
         });
@@ -265,7 +272,7 @@ impl Turns {
 }
 
 /// What a texture's look comes from that changes from frame to frame.
-type Noted = ([f32; 5], (Option<u8>, u8, u32, u32, u32), [bool; 3]);
+type Noted = ([f32; 5], (Option<u8>, u8, u32, u32, u32), [bool; 3], Option<J2kInfo>);
 
 /// Each of these textures, the first of them the one at `from` in the table
 /// when they were listed. The table is walked as long as it is still in that
@@ -337,10 +344,22 @@ impl TextureStreamer {
         let to = (from + turns.each).min(turns.ids.len());
         in_table(&mut self.entries, &turns.ids[from..to], from, |_, id, e| {
             looks.push(e.map(|e| {
+                let again = e.sight.again();
                 e.sight.pass(now);
+                // (`need_px` was halved at its turn in the last pass, and some
+                // of the faces told their size before that: `sight` has them
+                // all. What is of a fixed size keeps the one of the last pass)
+                let before = e.seen_px;
+                if !e.keep_pixels {
+                    let told = if again { e.sight.px() } else { 0.0 };
+                    let fixed = if e.fixed_px > 0.0 { before } else { 0.0 };
+                    e.seen_px = e.capped(e.need_px.max(told)).max(e.fixed_px).max(fixed);
+                }
                 let look = sizes.look(id, e);
                 e.away_px *= 0.5;
-                (look, e.noted())
+                let noted = e.noted();
+                e.seen_px = before;
+                (look, noted)
             }));
         });
         if turns.looks.len() < turns.ids.len() {
@@ -366,6 +385,9 @@ impl TextureStreamer {
             // A whole visibility pass takes 30 frames. Reuse its sizes
             // immediately without ageing them.
             self.recompute_wants_with(false, now);
+            if let Some(turns) = &mut self.turns {
+                turns.listed = turns.done > 0;
+            }
         }
         let Some(share) = &self.share else { return false };
         let (short, step) = (share.short(), share.step());

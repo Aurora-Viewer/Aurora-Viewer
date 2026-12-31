@@ -5080,6 +5080,7 @@ impl TextureStreamer {
     /// lowered then loaded again as the camera sways). Those loaded finer
     /// than the maximum resolution are listed too, pressure or not.
     pub fn recompute_wants(&mut self) {
+        self.turns = None;
         self.recompute_wants_with(true, Instant::now());
     }
 
@@ -5088,15 +5089,18 @@ impl TextureStreamer {
     /// clothes) it takes some of them in each frame: 10,000 of them at once took
     /// about 5 ms of a frame on a fast processor, up to 13, twice a second.
     pub fn recompute_wants_in_turns(&mut self, begins: bool) {
+        self.recompute_wants_in_turns_at(begins, Instant::now());
+    }
+
+    fn recompute_wants_in_turns_at(&mut self, begins: bool, now: Instant) {
         if begins {
             if !self.takes_turns() || self.entries.len() <= fit::IN_TURN {
-                self.recompute_wants();
+                self.recompute_wants_with(true, now);
                 return;
             }
             self.turns = Some(Turns::of(self.entries.keys().copied().collect()));
         }
         let Some(mut turns) = self.turns.take() else { return };
-        let now = Instant::now();
         if !self.takes_turns() {
             // (a photo, gaming mode: at once, from the sizes as they are)
             self.recompute_wants_with(false, now);
@@ -5238,12 +5242,14 @@ impl TextureStreamer {
     /// follow the budget and the pause (`drops_all`) from the sizes as the
     /// last drawn frames left them.
     pub fn recompute_wants_frozen(&mut self) {
+        // (a pass in turns that was under way is over)
+        self.turns = None;
         self.recompute_wants_with(false, Instant::now());
     }
 
+    /// (A pass in turns that is under way goes on: each texture's sizes are
+    /// halved in its turn, once, whatever comes in between.)
     fn recompute_wants_with(&mut self, decay: bool, now: Instant) {
-        // (one in turns that was under way is over)
-        self.turns = None;
         // (in the order of the table; none with the steps)
         let looks = self.share_out(decay, now);
         self.give_levels(decay, now, &looks, None);
@@ -5504,17 +5510,24 @@ impl TextureStreamer {
                 };
                 return false;
             }
+            if self.scene_priority {
+                self.uploads.rerank(entries, now);
+            }
+            if turns.listed {
+                self.pass_over(decay && !drops_all, now);
+                return true;
+            }
         } else {
             for (n, (id, e)) in entries.iter_mut().enumerate() {
                 give(alone.zip(looks.get(n)), id, e);
+            }
+            if self.scene_priority {
+                self.uploads.rerank(entries, now);
             }
         }
         let resume = reductions.back().filter(|_| self.reductions_blocked).copied();
         reductions.clear();
         reductions.extend(listed);
-        if self.scene_priority {
-            self.uploads.rerank(entries, now);
-        }
         // (memory comes back soonest from the largest; the id settles ties,
         // the table has no order of its own)
         if stage == Recovery::Normal {
@@ -5545,14 +5558,18 @@ impl TextureStreamer {
         self.bytes_below = bytes_below;
         self.pending_in_view = pending;
         self.pending_scenery = pending_scenery;
+        self.pass_over(decay && !drops_all, now);
+        true
+    }
+
+    fn pass_over(&mut self, looks_around: bool, now: Instant) {
         self.wants_passes += 1;
         self.passes_at_step = self.passes_at_step.saturating_add(1);
         self.decodes_to_revisit = true;
         self.revisit_decodes(now);
-        if decay && !drops_all {
+        if looks_around {
             self.look_around(now);
         }
-        true
     }
 
     /// The maximum texture resolution of Preferences, each frame; a change
