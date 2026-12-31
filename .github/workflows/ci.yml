@@ -180,6 +180,30 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      # compiling the viewer's tests takes about 17 GB and this machine has
+      # 16: where GitHub gives it no swap, the job dies in "Tests" with exit
+      # 143 or "lost communication with the server". Needed by the test
+      # builds only, but added on pull requests too, so that a change of this
+      # step is tried before the queue. The build folder takes about 10 GB:
+      # with less than 20 GB free the job goes on without
+      - name: Swap space for the test build
+        if: steps.changes.outputs.needed == 'true'
+        continue-on-error: true
+        run: |
+          free -m; swapon --show; df -h /
+          swap=$(awk '/^SwapTotal/ { print int($2 / 1048576) }' /proc/meminfo)
+          free=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
+          if [ "$swap" -ge 8 ]; then
+            echo "Enough swap already"
+          elif [ "$free" -lt 20 ]; then
+            echo "::warning::Only $free GB free: no swap added, the test build may run out of memory"
+          else
+            sudo fallocate -l 8G /swapfile-tests
+            sudo chmod 600 /swapfile-tests
+            sudo mkswap /swapfile-tests
+            sudo swapon /swapfile-tests
+            free -m
+          fi
       - name: Rust stable
         if: steps.changes.outputs.needed == 'true'
         run: |
