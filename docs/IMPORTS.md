@@ -16,7 +16,9 @@ Reference consulted: the Legacy Viewer `d942e1118d01c3383ef7d6b64f248af77452b0dc
 
 - Files and folders dragged from the system's file manager onto the viewer
   open in the window's queue (Windows, macOS, Linux X11; not Wayland yet).
-  Nothing is uploaded before the window's own confirmation.
+  Nothing is uploaded before the window's own confirmation. Log in and show
+  the interface first: a drop at the login screen or while the interface is
+  hidden does nothing.
 - Choose one or more files; name and description; destination folder per
   type, including the five existing custom folders.
   The destination picker offers a filter by name, without changing the

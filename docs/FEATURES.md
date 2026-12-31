@@ -369,7 +369,7 @@ simulator's physics.
   waveform and can be trimmed, split and made louder or quieter.
 - **Drag and drop to import**: drop files or folders from your file manager
   onto the viewer to open them in the Import window, then confirm the upload
-  (Windows, macOS, Linux X11).
+  (Windows, macOS, Linux X11), once in world with the interface shown.
 
 ## An interface made for today
 
