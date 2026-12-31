@@ -137,6 +137,9 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
   Medium, High) that keeps every traced effect on; per-section resets
   when you want to start over. Save your own settings as named graphics
   profiles and switch between them from Preferences or the FPS counter.
+- **Places with hundreds of lamps**: 64 nearby lights shine at once (8 in
+  Potato), and up to 4,096 with "Maximum nearby lights" in Preferences ›
+  Graphics › Light, for those who want them all: many lamps cost frame rate.
 - **HDR, or the older look**: the Legacy Viewer's HDR and Emissive switch,
   on by default, in Preferences › Graphics › Image.
 - **A real night sky**: the 8,920 stars you can see with the naked eye, in
@@ -295,7 +298,8 @@ simulator's physics.
   and your avatar plays the snapshot animation; one switch keeps both quiet.
 - **Isolate your subject**: your avatar alone, or the avatars and objects you
   click, on a transparent background: a PNG ready for a poster or a profile,
-  with soft hair and glass kept partly transparent.
+  with soft hair and glass kept partly transparent. Your HUDs too: choose one
+  alone and it fills the frame, a clean picture for a shop or a guide.
 - **Filters and effects, live**: the Legacy Viewer's 30 photo filters, 36 of
   Aurora's own (film grain, teal and orange, instant photo, halation, chromatic
   aberration, cinema bars, VHS, glitch, oil paint, sketch…) and your own `.cube`
@@ -304,8 +308,11 @@ simulator's physics.
   drag. Some read the scene's depth: a haze that grows with distance, a true 3D
   miniature, a blurred background, the subject standing out. What you see in
   the viewfinder is what the photo gets, at full resolution.
-- **Photo quality**: a maximum-quality mode with 8× MSAA for the capture, a
-  keyboard free camera, and one Controls window for the camera and movement.
+- **Photo quality**: a maximum-quality mode, a keyboard free camera, and one
+  Controls window for the camera and movement.
+- **Hair, lace and glass in their true order**: transparent surfaces are drawn
+  in their Exact order in the photo mode, on every graphics level, with a
+  choice of Standard. A Mac cannot draw Exact and keeps Standard.
 
 [How to use the photo mode](PHOTO_MODE.md).
 

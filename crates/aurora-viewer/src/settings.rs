@@ -2171,10 +2171,9 @@ pub struct Settings {
     pub others_attached_lights: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). 0 to the 4096 the renderer holds, where the
+    /// Legacy Viewer's slider goes to 8192 with 256 by default. 8 in Potato,
+    /// as the Legacy Viewer's Low, and 64 in every other level.
     pub local_light_count: u32,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
@@ -4667,7 +4666,7 @@ impl Settings {
         self.max_particles = self.max_particles.min(8192);
         self.max_avatars = self.max_avatars.clamp(1, 100);
         self.autotune.sanitize();
-        self.local_light_count = self.local_light_count.min(crate::scene::lights::MAX_LIGHTS as u32);
+        self.local_light_count = self.local_light_count.min(crate::scene::lights::LIST as u32);
         self.complexity_mode = self.complexity_mode.min(2);
         self.avatar_physics_detail = if self.avatar_physics_detail.is_finite() {
             self.avatar_physics_detail.clamp(0.0, 1.0)
@@ -8703,12 +8702,12 @@ mod tests {
         Preset::Potato.apply(&mut chosen);
         chosen.local_light_count = all;
         assert_eq!(chosen.sanitized().local_light_count, all);
-        // more than the renderer holds: its 64
+        // more than the renderer holds: its 4096
         let odd = Settings {
-            local_light_count: 500,
+            local_light_count: 5000,
             ..Settings::default()
         };
-        assert_eq!(odd.sanitized().local_light_count, all);
+        assert_eq!(odd.sanitized().local_light_count, 4096);
     }
 
     #[test]

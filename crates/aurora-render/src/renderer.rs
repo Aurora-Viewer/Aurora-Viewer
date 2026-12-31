@@ -54,6 +54,7 @@ use crate::gpu_cull::{
     COUNT_PRE1, COUNT_PRE2, CullFrame, GpuCull, MAIN_BINS, REGION_PRE1, REGION_PRE2, SPOT_SHADOWS, frame_flags,
 };
 use crate::helpers::Helpers;
+use crate::light_list::{LightList, LightU, ProjectorU};
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::outside::NoImage;
 use crate::packet::{AvatarMarks, Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture, in_parts};
@@ -70,6 +71,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CASCADES: usize = 3;
+/// Lights of the frame uniform, which every pass reads; the main view of a
+/// frame with more takes them all from light_list.rs.
 const MAX_LIGHTS: usize = 64;
 /// Index in `FrameU::features` of the face-select pattern's texture slot
 /// (common.wgsl FEATURE_FACE_SELECT_SLOT).
@@ -176,6 +179,32 @@ fn gbuf_drawn(gbuf: Option<wgpu::TextureFormat>, rr: bool) -> Option<wgpu::Textu
     gbuf.or(rr.then_some(GBUF_STANDARD))
 }
 
+/// The steps of the metallic and of what the lights below zero leave of a
+/// surface they dim, which share the fourth channel of a G-buffer of `format`
+/// with the metallic of the others (common.wgsl `metal_and_left`): the
+/// reflections laid over the image later are dimmed by it, as the image was.
+/// While such a light shines (`takes`) and there are reflections (`ssr`) only:
+/// otherwise the metallic has the channel whole, as it always had. Twice their
+/// product is all the values of the channel.
+pub(crate) fn gbuf_steps(format: wgpu::TextureFormat, ssr: bool, takes: bool) -> [u32; 2] {
+    if !(ssr && takes) {
+        [0; 2]
+    } else if format == wgpu::TextureFormat::Rgba16Unorm {
+        [64, 512]
+    } else {
+        // (8 bits in all: a 16-bit float holds each of them exactly too. A
+        // metallic is seldom but 0 or 1)
+        [4, 32]
+    }
+}
+
+/// What a channel of these `steps` ([`gbuf_steps`]) holds of a face that is no
+/// metal and is not dimmed: what the G-buffer is cleared to.
+pub(crate) fn gbuf_matte([metal, left]: [u32; 2]) -> f64 {
+    let half = f64::from(metal * left);
+    if half > 0.0 { half / (2.0 * half - 1.0) } else { 0.0 }
+}
+
 /// The base colour beside the G-buffer, for DLSS Ray Reconstruction's guides.
 pub(crate) const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -195,29 +224,6 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth3
 // need the sky; when scene A clears depth itself, every sample passes.
 pub(super) const SKY_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::Equal;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct LightU {
-    pos_radius: [f32; 4],
-    color_falloff: [f32; 4],
-}
-
-/// Projector of a light (types.rs `Projector`), kept apart from `LightU`:
-/// every lit fragment reads the lights, few of them are projectors.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ProjectorU {
-    matrix: [[f32; 4]; 4],
-    /// Apex of the frustum, focus.
-    origin: [f32; 4],
-    /// Direction, depth of the frustum.
-    dir: [f32; 4],
-    /// Near distance, ambiance, the light's radius (0: no size).
-    params: [f32; 4],
-    /// Texture slot.
-    tex: [u32; 4],
-}
 
 /// Must match `Frame` in common.wgsl.
 #[repr(C)]
@@ -293,6 +299,7 @@ struct FrameU {
     /// Projector of light `i`, for the lights of `light_projectors`.
     projectors: [ProjectorU; MAX_LIGHTS],
     /// Bit `i` (low word, then high word): light `i` is a projector.
+    /// (z, w: `gbuf_steps`)
     light_projectors: [u32; 4],
     /// The share of its shadow each light casts in the traced share
     /// (lamp_casters.rs); read with `LOCAL_TRACED` only.
@@ -756,7 +763,10 @@ fn spot_shadow_views(
     let mut views: [Option<(SpotShadow, Mat4)>; SPOT_SHADOWS] = std::array::from_fn(|k| {
         let s = f.spot_shadows[k].filter(|_| k < limit);
         let s = s.filter(|s| f.shadows && projector_map_drawn(cast(s.light)))?;
-        let light = f.lights.get(s.light as usize).filter(|_| (s.light as usize) < MAX_LIGHTS)?;
+        let light = f
+            .lights
+            .get(s.light as usize)
+            .filter(|_| (s.light as usize) < crate::light_list::MAX)?;
         Some((s, light.projector?.shadow_matrix))
     });
     // Aurora Weather: while it rains (or the ground is still wet, see
@@ -1772,7 +1782,12 @@ impl Coverage {
 // `fs_blend` with split 2 discards the half-covered texels. If even one
 // reserved full-alpha texel was lost, keep every fringe draw from then
 // on, including views which replay no writes of their own.
-const FRINGE_CONSTANTS: &[(&str, f64)] = &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 2.0), ("WATER_CLIP", 1.0)];
+const FRINGE_CONSTANTS: &[(&str, f64)] = &[
+    ("BLEND_EARLY_DISCARD", 1.0),
+    ("BLEND_SPLIT", 2.0),
+    ("BLEND_WRITES_DEPTH", 0.0),
+    ("WATER_CLIP", 1.0),
+];
 
 fn fringe_after_uploads(lost_fixed_alpha: &AtomicBool, lost: &[u32]) -> Coverage {
     if lost.iter().copied().any(RiggedCoverage::fixed_alpha) {
@@ -3568,6 +3583,9 @@ pub(crate) struct Backend {
     previews: crate::preview::Cache,
     selection: Option<crate::selection::Overlay>,
     hud_selection: Option<crate::selection::Overlay>,
+    /// The HUDs of the cut-out photo being drawn (hud_layer.rs), let go
+    /// with it.
+    hud_layer: Option<crate::hud_layer::HudLayer>,
     prim_outlines: Option<crate::selection::PrimOutlines>,
     hud_prim_outlines: Option<crate::selection::PrimOutlines>,
     prim_outlines_idle: u32,
@@ -3636,6 +3654,8 @@ pub(crate) struct Backend {
     water_gate: crate::water_gate::WaterGate,
     /// The night sky's stars (stars.rs), made once.
     stars: wgpu::Buffer,
+    /// The main view's lights when they are more than the uniform's.
+    light_list: LightList,
     /// The Milky Way map (stars.rs milky_way_texels), made once.
     milky_way: wgpu::TextureView,
     /// The northern lights' sky map, drawn each frame they show; made the
@@ -6053,6 +6073,12 @@ fn make_pipeline_folded(
             write_mask,
         }));
     }
+    // (a fragment that leaves without `discard` would write its depth)
+    debug_assert!(
+        !(d.depth_write && d.constants.contains(&("BLEND_WRITES_DEPTH", 0.0))),
+        "{}: writes depth, and tells its shader that it does not",
+        d.label
+    );
     let options = wgpu::PipelineCompilationOptions {
         constants: d.constants,
         ..Default::default()
@@ -7917,6 +7943,17 @@ impl Backend {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                 count: None,
             },
+            // the lights past the uniform's (light_list.rs)
+            wgpu::BindGroupLayoutEntry {
+                binding: 49,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -8444,6 +8481,7 @@ impl Backend {
             &crate::stars::buffer_contents(),
             wgpu::BufferUsages::STORAGE,
         );
+        let light_list = LightList::new(&device);
         let milky_way = {
             use crate::stars::{MILKY_WAY_HEIGHT, MILKY_WAY_WIDTH};
             let (texture, view) = make_view(
@@ -8491,6 +8529,7 @@ impl Backend {
             &probes,
             &water_effects,
             &stars,
+            &light_list.buffer,
             &milky_way,
             None,
             None,
@@ -8590,6 +8629,7 @@ impl Backend {
             cube_keep: false,
             cube_step: None,
             hud_selection: None,
+            hud_layer: None,
             prim_outlines: None,
             hud_prim_outlines: None,
             prim_outlines_idle: 0,
@@ -8618,6 +8658,7 @@ impl Backend {
             water_effects,
             water_gate,
             stars,
+            light_list,
             milky_way,
             aurora_map: None,
             aurora_making: None,
@@ -9187,7 +9228,7 @@ impl Backend {
                         write_mask: wgpu::ColorWrites::ALL,
                         depth_write: false,
                         depth_compare: wgpu::CompareFunction::GreaterEqual,
-                        constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
+                        constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_WRITES_DEPTH", 0.0), ("WATER_CLIP", 1.0)],
                         samples: pass_samples,
                         ..base("stochastic accumulation", "vs_main", "fs_blend")
                     },
@@ -9586,7 +9627,11 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write,
                 depth_compare,
-                constants: &[("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }), ("WATER_CLIP", clip)],
+                constants: &[
+                    ("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }),
+                    ("BLEND_WRITES_DEPTH", if depth_write { 1.0 } else { 0.0 }),
+                    ("WATER_CLIP", clip),
+                ],
                 ..base(label, "vs_main", "fs_blend")
             })
         };
@@ -9659,7 +9704,7 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::GreaterEqual,
-                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
+                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_WRITES_DEPTH", 0.0), ("WATER_CLIP", 1.0)],
                 ..base("blend rigged colour", "vs_main", "fs_blend")
             },
         );
@@ -9675,7 +9720,12 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write: true,
                 depth_compare: wgpu::CompareFunction::GreaterEqual,
-                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 1.0), ("WATER_CLIP", 1.0)],
+                constants: &[
+                    ("BLEND_EARLY_DISCARD", 1.0),
+                    ("BLEND_SPLIT", 1.0),
+                    ("BLEND_WRITES_DEPTH", 1.0),
+                    ("WATER_CLIP", 1.0),
+                ],
                 ..base("blend rigged solid", "vs_main", "fs_blend")
             },
         );
@@ -10837,6 +10887,11 @@ impl Backend {
             blend: Some(premultiplied()),
             depth_write,
             depth_compare,
+            constants: if depth_write {
+                &[("BLEND_WRITES_DEPTH", 1.0)]
+            } else {
+                &[("BLEND_WRITES_DEPTH", 0.0)]
+            },
             ..base(label, "vs_main", "fs_reflect_blend")
         };
         let refl_blend_rigged = pipe(refl_blend_desc("reflection blended rigged", true, wgpu::CompareFunction::Greater));
@@ -11519,6 +11574,7 @@ impl Backend {
         probes: &crate::probes::Probes,
         water_effects: &crate::water_effects::WaterGpu,
         stars: &wgpu::Buffer,
+        light_list: &wgpu::Buffer,
         milky_way: &wgpu::TextureView,
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         fog_ground: Option<&wgpu::TextureView>,
@@ -11551,6 +11607,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 24,
                         resource: stars.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 49,
+                        resource: light_list.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 25,
@@ -12182,6 +12242,7 @@ impl Backend {
             &self.probes,
             &self.water_effects,
             &self.stars,
+            &self.light_list.buffer,
             &self.milky_way,
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
@@ -12911,6 +12972,7 @@ impl Backend {
         self.rlva_scaled = None;
         self.selection = None;
         self.hud_selection = None;
+        self.hud_layer = None;
         self.prim_outlines = None;
         self.hud_prim_outlines = None;
         self.transparent_prim_outlines = None;
@@ -15254,18 +15316,9 @@ impl Backend {
             u.cascade_vp[i] = m.to_cols_array_2d();
         }
         for (i, l) in f.lights.iter().take(MAX_LIGHTS).enumerate() {
-            u.lights[i] = LightU {
-                pos_radius: l.position.extend(l.radius).to_array(),
-                color_falloff: l.color.extend(l.falloff).to_array(),
-            };
+            u.lights[i] = LightU::new(l);
             if let Some(p) = &l.projector {
-                u.projectors[i] = ProjectorU {
-                    matrix: p.matrix.to_cols_array_2d(),
-                    origin: p.origin.extend(p.focus).to_array(),
-                    dir: p.direction.extend(p.range).to_array(),
-                    params: [p.near, p.ambiance, p.light_radius, 0.0],
-                    tex: [p.texture, 0, 0, 0],
-                };
+                u.projectors[i] = ProjectorU::new(p);
                 u.light_projectors[i / 32] |= 1 << (i % 32);
             }
         }
@@ -17375,6 +17428,14 @@ impl Backend {
         // cascades, contact or projector maps drawn for shaders that ignore
         // them), `ShaderPaths`
         params.shadows &= self.shader_paths.shadows();
+        // (the lamps whose traced shadow still fades stay where it can,
+        // lamp_casters.rs; a still has its lamps' shadows whole)
+        if params.lights_long && (snapshot.is_none() && params.photo_tile == Mat4::IDENTITY || params.film_job.is_some()) {
+            let planes = crate::gpu_cull::view_planes(params.proj * params.view);
+            if let Some(order) = self.lamp_casters.make_room(&params.lights, &planes) {
+                params.reorder_lights(&order);
+            }
+        }
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -17578,6 +17639,17 @@ impl Backend {
                     self.fit_clip = None;
                 }
             }
+        }
+        if f.cutout && lists.hud_view.is_some() && snapshot.is_some_and(|s| s.huds) {
+            let (size, format) = ((self.config.width, self.config.height), self.config.format);
+            if self.hud_layer.as_ref().is_none_or(|layer| !layer.fits(size, format)) {
+                // (refused, the HUDs go straight into the photo)
+                self.hud_layer = extra(&mut self.oom, &self.device, self.lost.get(), "photo HUDs", |device| {
+                    crate::hud_layer::HudLayer::new(device, format, size)
+                });
+            }
+        } else {
+            self.hud_layer = None;
         }
         if !lists.hud_select_faces.is_empty() {
             let size = [self.config.width, self.config.height];
@@ -17892,7 +17964,7 @@ impl Backend {
                 self.lamp_casters.still(&f.lights, most);
             } else {
                 let planes = crate::gpu_cull::view_planes(fu.proj * fu.view);
-                self.lamp_casters.update(&f.lights, most, &planes, Instant::now());
+                self.lamp_casters.update(&f.lights, f.lights_long, most, &planes, Instant::now());
             }
         } else {
             self.lamp_casters.clear();
@@ -18055,6 +18127,35 @@ impl Backend {
         // The secondary surface's SSAO also needs view depth with light culling off.
         traced_light_sets.forward = light_tiles::view_forward(fu.view).extend(0.0).to_array();
         stats.light_tiles = light_tiles_on;
+        // more lights than the uniform's, or lamps made one of: all of them for the main view, once
+        // the pipelines that read the list are there (its first ones until then)
+        let long_list = crate::light_list::used(f.lights.len(), !f.lights_merged.is_empty());
+        paths = paths.with(ShaderPaths::LIGHTS, long_list);
+        // (`paths_used` sees the uniform's projectors alone)
+        paths = paths.with(
+            ShaderPaths::SOFTBOX,
+            long_list && crate::light_list::softbox_among(&f.lights, main.spot_lights.as_flattened()),
+        );
+        let lights_shown = if long_list && self.shader_paths.contains(ShaderPaths::LIGHTS) {
+            let camera = crate::light_list::Camera {
+                view: fu.view,
+                proj: fu.proj,
+                eye: Vec3::from_slice(&main.camera_pos[..3]),
+                size: [world_size.0, world_size.1],
+            };
+            let maps = main.spot_lights.as_flattened().iter().enumerate();
+            let maps = maps.filter_map(|(map, &light)| Some((usize::try_from(light).ok()?, map as u32)));
+            self.light_list
+                .write(&self.queue, &camera, &f.lights, &f.lights_merged, light_tiles_on, maps);
+            if !light_tiles_on {
+                // (the fog reads the uniform's sets)
+                main.light_sets = light_tiles::LightSets::everywhere(f.lights.len());
+            }
+            main.light_sets.forward = traced_light_sets.forward;
+            crate::light_list::read_by(&mut main.light_sets, &f.lights)
+        } else {
+            f.lights.len().min(MAX_LIGHTS)
+        };
         // reflection probes by screen tile and depth, for the main view
         // (probes::tiles), and how its fragments walk them (sample_probes_pair)
         let probe_walk = crate::probes::ProbeWalk::from_env();
@@ -18196,6 +18297,13 @@ impl Backend {
             if self.targets.gbuf.as_ref().is_some_and(|g| g.texture().format() == HDR_FORMAT) {
                 main.light_sets.mode[3] |= 0x40000;
             }
+        }
+        // (common.wgsl `metal_and_left`. A light's brightness slides through
+        // 0: in a uniform the folded pipelines read, not in one of the mode
+        // words, each of whose values has pipelines made)
+        if let Some(gbuf) = &self.targets.gbuf {
+            let takes = f.lights.iter().take(MAX_LIGHTS).any(|l| l.takes_light());
+            main.light_projectors[2..].copy_from_slice(&gbuf_steps(gbuf.texture().format(), self.settings.ssr, takes));
         }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
@@ -18446,7 +18554,8 @@ impl Backend {
             let mut hud = main;
             // (its group binds no soft shadow mask)
             hud.soft[0] = 0.0;
-            hud.view_proj = view.matrix().to_cols_array_2d();
+            // (a part of a photo: its share of the whole photo's HUDs)
+            hud.view_proj = (f.photo_tile * view.matrix()).to_cols_array_2d();
             // (HUD records are in screen space: nothing to take away)
             hud.eye_view_proj = hud.view_proj;
             hud.eye = [0.0; 4];
@@ -18602,7 +18711,7 @@ impl Backend {
         if let Some(c) = &capture {
             let mut cf = f.clone();
             cf.shadows = false;
-            cf.lights.clone_from(&f.probes.lights);
+            cf.lights = std::sync::Arc::new(f.probes.lights.clone());
             // RenderReflectionProbeDrawDistance only culls: setup3DRender keeps
             // the far clip at MAX_FAR_CLIP * 2, so the terrain goes on past it.
             // The objects stop at the probe's reach (below)
@@ -19351,7 +19460,7 @@ impl Backend {
             .chain(&lists.blend_under_water)
             .map(|c| c.index_count as u64 / 3)
             .sum();
-        stats.lights = f.lights.len().min(MAX_LIGHTS) as u32;
+        stats.lights = lights_shown as u32;
         stats.probes = if f.probes.enabled { f.probes.probes.len() as u32 } else { 0 };
         stats.blend_early_discard = match BlendDiscard::from_env() {
             BlendDiscard::Early => true,
@@ -21090,6 +21199,7 @@ impl Backend {
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                 larger_bounce: self.settings.rt_tuning.larger_bounce,
+                gbuf_steps: [main.light_projectors[2], main.light_projectors[3]],
                 traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
@@ -21109,7 +21219,7 @@ impl Backend {
                     &mut encoder,
                     t,
                     &light,
-                    &f.lights,
+                    &f.lights[..f.lights.len().min(MAX_LIGHTS)],
                     &self.lamp_casters,
                     rt_mask_depth,
                     layer.is_some() && rt_blend_receiver,
@@ -21958,6 +22068,7 @@ impl Backend {
                     &self.queue,
                     &mut encoder,
                     &self.frame_buffer,
+                    &self.light_list.buffer,
                     &self.shadow_view,
                     &self.shadow_sampler,
                     &self.lin_clamp,
@@ -22090,7 +22201,7 @@ impl Backend {
                             r: 0.5,
                             g: 0.5,
                             b: 1.0,
-                            a: 0.0,
+                            a: gbuf_matte([main.light_projectors[2], main.light_projectors[3]]),
                         }),
                         store: if gr.is_some() {
                             wgpu::StoreOp::Discard
@@ -22497,6 +22608,7 @@ impl Backend {
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                         larger_bounce: self.settings.rt_tuning.larger_bounce,
+                        gbuf_steps: [main.light_projectors[2], main.light_projectors[3]],
                         traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
@@ -22902,6 +23014,7 @@ impl Backend {
                 &self.probes,
                 &self.water_effects,
                 &self.stars,
+                &self.light_list.buffer,
                 &self.milky_way,
                 self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
                 self.fog.as_ref().map(|f| f.ground_view()),
@@ -23502,6 +23615,7 @@ impl Backend {
                             near: f.near,
                             far: f.far,
                             fov_y: f.fov_y,
+                            gbuf_steps: [main.light_projectors[2], main.light_projectors[3]],
                         },
                     )
                 });
@@ -24789,17 +24903,30 @@ impl Backend {
         let draws_hud_solid = draw_huds && (hud_outline_root.1 > 0 || hud_outline_child.1 > 0) && self.hud_prim_outlines.is_some();
         let draws_hud_transparent = draw_huds && !hud_outline_layers.is_empty() && self.hud_transparent_prim_outlines.is_some();
         let draws_hud_outlines = draws_hud_solid || draws_hud_transparent;
+        // a cut-out photo's: over nothing first, then over the photo
+        let hud_layer = self.hud_layer.as_ref().filter(|_| draw_huds);
+        let hud_timestamps = match (&self.timer, timer_slot) {
+            (Some(t), Some(_)) if !draws_hud_selection && !draws_hud_outlines => Some(wgpu::RenderPassTimestampWrites {
+                query_set: &t.query_set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: Some(1),
+            }),
+            _ => None,
+        };
         // HUDs retain their original texture colors and never inherit world
         // depth, fog, shadows, exposure or post effects (render_hud_attachments).
         if draw_huds && let Some((_, _, depth)) = &self.hud_depth {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("HUD attachments"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &surface_view,
+                    view: hud_layer.map_or(&surface_view, |layer| &layer.view),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: match hud_layer {
+                            Some(_) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            None => wgpu::LoadOp::Load,
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -24811,14 +24938,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: match (&self.timer, timer_slot) {
-                    (Some(t), Some(_)) if !draws_hud_selection && !draws_hud_outlines => Some(wgpu::RenderPassTimestampWrites {
-                        query_set: &t.query_set,
-                        beginning_of_pass_write_index: None,
-                        end_of_pass_write_index: Some(1),
-                    }),
-                    _ => None,
-                },
+                timestamp_writes: if hud_layer.is_none() { hud_timestamps.clone() } else { None },
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -24834,6 +24954,11 @@ impl Backend {
                 hud_wire_root,
                 [self.config.width, self.config.height],
             );
+        }
+        if let Some(layer) = hud_layer {
+            let photo = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
+            layer.encode(&mut encoder, photo, &surface_view, hud_timestamps);
+            calls.set(calls.get() + 1);
         }
         // the HUD faces' pattern, whatever "Show highlight" says (as the world's
         // in the scene pass); only when
