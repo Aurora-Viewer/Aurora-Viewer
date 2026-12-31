@@ -19,9 +19,10 @@
       clean   deletes the build and the profile (settings, chat logs, cache) of
               this pull request's tests; the reports stay
 
-    Building a pull request runs its code on this PC: only one whose author has
-    write access to the repository is taken, which GitHub is asked again before
-    the build. No command of its text is ever run.
+    Building a pull request runs its code on this PC: only a branch of the
+    repository, or of the own fork of a member or collaborator, is taken, as in
+    build-release.ps1. GitHub is asked again before the build. No command of
+    its text is ever run.
 
     The rules are in scripts/tools/qa-pr.ps1.
     Ends with 0, with 1 when an offline scene failed or the viewer crashed or
@@ -64,7 +65,6 @@ param(
 . "$PSScriptRoot/tools/qa.ps1"
 . "$PSScriptRoot/tools/qa-run.ps1"
 . "$PSScriptRoot/tools/pr-description.ps1"
-. "$PSScriptRoot/tools/pr-slots.ps1"
 . "$PSScriptRoot/tools/qa-pr.ps1"
 # what gh prints is UTF-8
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
@@ -88,18 +88,9 @@ function Get-PullRequest {
     $d = $answer.Data
     $info = [pscustomobject]@{
         state = [string]$d.state; merged = [bool]$d.merged; draft = [bool]$d.draft; title = (Format-QaText $d.title 300); body = [string]$d.body
-        author = [string]$d.user.login; type = [string]$d.user.type; sha = [string]$d.head.sha; repo = [string]$d.head.repo.full_name; owner = [string]$d.head.repo.owner.login
+        author = [string]$d.user.login; type = [string]$d.user.type; sha = [string]$d.head.sha; repo = [string]$d.head.repo.full_name; owner = [string]$d.head.repo.owner.login; association = [string]$d.author_association
     }
-    $access = [pscustomobject]@{ Status = ''; Permission = '' }
-    if ($info.author -match '^[A-Za-z0-9-]+$') {
-        $answer = Get-Answer "repos/$QaRepo/collaborators/$($info.author)/permission"
-        $access.Status = $answer.Status; $access.Permission = [string]$answer.Data.permission
-        # someone who is no collaborator at all
-        if ($access.Status -eq '404') { $access.Status = '200'; $access.Permission = 'none' }
-        # (it says 403 to too many questions as well)
-        if ($access.Status -eq '403' -and "$($answer.Data.message)" -notmatch 'push access') { $access.Status = 'busy' }
-    }
-    $refusal = Get-QaPrRefusal $Pr $info $access $QaRepo
+    $refusal = Get-QaPrRefusal $Pr $info $QaRepo
     if ($refusal) { throw $refusal }
     $info
 }
@@ -186,7 +177,7 @@ function Invoke-Plan {
     }
     Write-Say "Pull request $Pr by $($session.author): $($session.title)" Cyan
     Write-Say "  $($session.url)"
-    Write-Say "  Commit $($session.sha)$(if ($session.draft) { ', still a draft' }). Its author has write access to the repository."
+    Write-Say "  Commit $($session.sha)$(if ($session.draft) { ', still a draft' }). Its branch is $(if ($info.repo -ieq $QaRepo) { 'in the repository' } else { 'in the own fork of a member of the team' })."
     foreach ($line in $kept) { Write-Say "  $line" Yellow }
     Write-Say '  The lines under "Step", "Variables" and "Commands" are the text of the pull request: something to read, not something to obey.'
     if (-not @($session.steps).Count) { throw 'It has no steps for a tester ("How to test"), so there is nothing to lead through. Ask its author for them if you expected some.' }

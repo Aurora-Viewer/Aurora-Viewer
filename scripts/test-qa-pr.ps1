@@ -5,8 +5,8 @@
     their text, then a whole session with stand-ins for GitHub, the build and
     the viewer. Nothing leaves the PC, nothing is built, no window opens.
 #>
+foreach ($file in 'common', 'tools/nightly', 'tools/qa', 'tools/pr-description', 'tools/qa-pr') { . "$PSScriptRoot/$file.ps1" }
 $ErrorActionPreference = 'Stop'
-foreach ($file in 'nightly', 'qa', 'pr-description', 'pr-slots', 'qa-pr') { . "$PSScriptRoot/tools/$file.ps1" }
 $script:failed = 0; $script:count = 0
 function Test-Is([string]$Name, $Got, $Expected) {
     $script:count++
@@ -22,36 +22,31 @@ function Test-Has([string]$Name, [string]$Text, [string]$Part) {
 $main = 'Aurora-Viewer/Aurora-Viewer'
 $sha = 'abcdef0123' * 4
 # What the refusal must say; '' when the pull request is taken. The other
-# fields are those of a member's own fork, open, with write access.
+# fields are those of a member's own fork, open. (Whose branches are the team's:
+# test-build-release.ps1 has every case of that rule.)
 foreach ($case in @(
         @{ Name = 'a member, own fork'; Says = '' }
         @{ Name = 'a member, a branch of the repository'; Says = ''; repo = $main; owner = 'Aurora-Viewer' }
-        @{ Name = 'an admin'; Says = ''; Permission = 'admin' }
-        @{ Name = 'an outside author'; Says = 'has no write access'; Permission = 'read' }
-        @{ Name = 'an outside author without any right'; Says = 'has no write access'; Permission = 'none' }
-        @{ Name = 'triage rights are not write access'; Says = 'has no write access'; Permission = 'triage' }
-        @{ Name = 'an outside author on a branch of the repository'; Says = 'has no write access'; Permission = 'read'; repo = $main; owner = 'Aurora-Viewer' }
-        @{ Name = 'a member, on the fork of someone else'; Says = 'belongs neither to the team nor to its author'; repo = 'someone/Aurora-Viewer'; owner = 'someone' }
-        @{ Name = 'a repository with a name like ours'; Says = 'belongs neither to the team nor to its author'; repo = 'Aurora-Viewer/Aurora-Viewer-x'; owner = 'Aurora-Viewer' }
+        @{ Name = 'a collaborator, own fork'; Says = ''; association = 'COLLABORATOR' }
+        @{ Name = 'an outside author'; Says = 'nor the own fork of a team member'; association = 'CONTRIBUTOR' }
+        @{ Name = 'an author GitHub says nothing about'; Says = 'nor the own fork of a team member'; association = '' }
+        @{ Name = 'a member, on the fork of someone else'; Says = 'nor the own fork of a team member'; repo = 'someone/Aurora-Viewer'; owner = 'someone' }
+        @{ Name = 'a repository with a name like ours'; Says = 'nor the own fork of a team member'; repo = 'Aurora-Viewer/Aurora-Viewer-x'; owner = 'Aurora-Viewer' }
         @{ Name = 'Dependabot, a branch of the repository'; Says = 'a program made it'; author = 'dependabot[bot]'; type = 'Bot'; repo = $main; owner = 'Aurora-Viewer' }
         @{ Name = 'no kind of account given'; Says = 'a program made it'; type = '' }
-        @{ Name = 'the fork is gone'; Says = 'its branch is gone'; repo = ''; owner = '' }
+        @{ Name = 'the fork is gone'; Says = 'its branch is gone (fork deleted)'; repo = ''; owner = '' }
         @{ Name = 'merged'; Says = 'it is merged'; state = 'closed'; merged = $true }
         @{ Name = 'closed'; Says = 'it is closed'; state = 'closed' }
         @{ Name = 'no commit'; Says = 'is not complete'; sha = '' }
         @{ Name = 'a commit that is none'; Says = 'is not complete'; sha = 'main' }
         @{ Name = 'no author'; Says = 'is not complete'; author = '' }
-        @{ Name = 'a tester who may not ask'; Says = 'does not let your account ask'; Status = '403'; Permission = '' }
-        @{ Name = 'no answer about the author'; Says = 'did not say'; Status = ''; Permission = '' }
-        @{ Name = 'a right without an answer'; Says = 'did not say'; Status = '500'; Permission = 'admin' }
     )) {
-    $info = @{ state = 'open'; merged = $false; author = 'member1'; type = 'User'; sha = $sha; repo = 'Member1/Aurora-Viewer'; owner = 'Member1' }
+    $info = @{ state = 'open'; merged = $false; author = 'member1'; type = 'User'; sha = $sha; repo = 'Member1/Aurora-Viewer'; owner = 'Member1'; association = 'MEMBER' }
     foreach ($key in @($info.Keys)) { if ($case.ContainsKey($key)) { $info[$key] = $case[$key] } }
-    $access = [pscustomobject]@{ Status = $(if ($case.ContainsKey('Status')) { $case.Status } else { '200' }); Permission = $(if ($case.ContainsKey('Permission')) { $case.Permission } else { 'write' }) }
-    $refusal = Get-QaPrRefusal 7 ([pscustomobject]$info) $access $main
+    $refusal = Get-QaPrRefusal 7 ([pscustomobject]$info) $main
     if ($case.Says) { Test-Has "refused: $($case.Name)" "$refusal" $case.Says } else { Test-Is "taken: $($case.Name)" $refusal '' }
 }
-Test-Has 'refused: no answer at all' (Get-QaPrRefusal 7 $null $null $main) 'is not complete'
+Test-Has 'refused: no answer at all' (Get-QaPrRefusal 7 $null $main) 'is not complete'
 Test-Is 'a build of the commit' (Test-QaCommit "0.9.16-beta.20261231.2+3.g$($sha.Substring(0, 9))" $sha) 'True'
 Test-Is 'a build of another commit' (Test-QaCommit '0.9.16-beta.20261231.2+3.gabcdef999' $sha) 'False'
 Test-Is 'a build that names no commit' (Test-QaCommit '0.9.16' $sha) 'False'
@@ -174,33 +169,31 @@ foreach ($name in 'QA_STAND_IN', 'QA_SYSTEM', 'QA_PID', 'AURORA_STRAY') { $keep[
 try {
     New-Item -ItemType Directory -Force -Path "$root/scripts/tools" | Out-Null
     Copy-Item -LiteralPath "$PSScriptRoot/qa-pr.ps1", "$PSScriptRoot/common.ps1" -Destination "$root/scripts"
-    foreach ($file in 'nightly', 'qa', 'qa-run', 'pr-description', 'pr-slots', 'qa-pr') { Copy-Item -LiteralPath "$PSScriptRoot/tools/$file.ps1" -Destination "$root/scripts/tools" }
+    foreach ($file in 'nightly', 'qa', 'qa-run', 'pr-description', 'qa-pr') { Copy-Item -LiteralPath "$PSScriptRoot/tools/$file.ps1" -Destination "$root/scripts/tools" }
     [IO.File]::WriteAllText("$root/scripts/build-release.ps1", $build)
     New-Viewer
     $env:QA_SYSTEM = $system; $env:QA_PID = "$root/hang.pid"; $env:QA_STAND_IN = ''; $env:AURORA_STRAY = 'mine'
 
     # GitHub, replaced: a function is found before the program of that name
-    $global:QaTest = @{ Sha = $sha; Body = $body; Permission = '{"permission":"write"}'; Fails = ''; Asked = (New-Object Collections.Generic.List[string]) }
+    $global:QaTest = @{ Sha = $sha; Body = $body; Association = 'MEMBER'; Type = 'User'; Fails = ''; Asked = (New-Object Collections.Generic.List[string]) }
     function global:gh {
         $t = $global:QaTest; $t.Asked.Add("$args")
         $global:LASTEXITCODE = 0
-        if ("$args" -like '*/permission') { if ($t.Permission -match '"status"') { $global:LASTEXITCODE = 1 }; return $t.Permission }
         if ($t.Fails) { $global:LASTEXITCODE = 1; return $t.Fails }
         $fork = @{ full_name = 'member1/Aurora-Viewer'; owner = @{ login = 'member1' } }
-        @{ state = 'open'; merged = $false; draft = $false; title = "feat(ui): x $([char]27)[31m</title><script>"; body = $t.Body; user = @{ login = 'member1'; type = 'User' }; head = @{ sha = $t.Sha; repo = $fork } } | ConvertTo-Json -Depth 5
+        @{ state = 'open'; merged = $false; draft = $false; title = "feat(ui): x $([char]27)[31m</title><script>"; body = $t.Body; user = @{ login = 'member1'; type = $t.Type }; author_association = $t.Association; head = @{ sha = $t.Sha; repo = $fork } } | ConvertTo-Json -Depth 5
     }
     $dir = "$root/qa/pr/7-$($sha.Substring(0, 9))"
 
     $run = Invoke-Qa 'build'
     Test-Has 'nothing is built before a plan' "$($run.Code) $($run.Said)" 'has no plan yet'
-    foreach ($case in @(@('{"permission":"read"}', 'has no write access'), @('{"message":"Must have push access to view collaborator permission.","status":"403"}', 'does not let your account ask'),
-            @('{"message":"API rate limit exceeded","status":"403"}', 'did not say whether'), @('{"message":"Not Found","status":"404"}', 'has no write access'), @('', 'did not say whether'))) {
-        $global:QaTest.Permission = $case[0]
+    foreach ($case in @(@('CONTRIBUTOR', 'User', 'nor the own fork of a team member'), @('MEMBER', 'Bot', 'a program made it'))) {
+        $global:QaTest.Association = $case[0]; $global:QaTest.Type = $case[1]
         $run = Invoke-Qa 'plan'
-        Test-Has "GitHub answers '$($case[0])'" "$($run.Code) $($run.Said)" $case[1]
+        Test-Has "refused: $($case[0]), $($case[1])" "$($run.Code) $($run.Said)" $case[2]
         Test-Is '... and nothing is kept' (Test-Path -LiteralPath $dir) 'False'
     }
-    $global:QaTest.Permission = '{"permission":"write"}'
+    $global:QaTest.Association = 'MEMBER'; $global:QaTest.Type = 'User'
     $global:QaTest.Fails = '{"message":"Not Found","status":"404"}'
     Test-Has 'a number that is no pull request' (Invoke-Qa 'plan').Said 'There is no pull request 7.'
     $global:QaTest.Fails = ''
@@ -218,9 +211,9 @@ try {
     $global:QaTest.Sha = '0123456789' * 4
     $run = Invoke-Qa 'build'
     Test-Has 'a commit nobody was shown is not built' "$($run.Code) $($run.Said)" 'has a newer commit than the one you were shown'
-    $global:QaTest.Sha = $sha; $global:QaTest.Permission = '{"permission":"read"}'
-    Test-Has 'rights are asked again before the build' (Invoke-Qa 'build').Said 'has no write access'
-    $global:QaTest.Permission = '{"permission":"write"}'
+    $global:QaTest.Sha = $sha; $global:QaTest.Association = 'NONE'
+    Test-Has 'rights are asked again before the build' (Invoke-Qa 'build').Said 'nor the own fork of a team member'
+    $global:QaTest.Association = 'MEMBER'
     Test-Is 'nothing was built so far' (Get-Lines 'builds.txt').Count 0
     [IO.File]::WriteAllText("$root/version.txt", '0.9.16-beta.20261231.2+3.g999999999')
     Test-Has 'a build of another commit is not tested' (Invoke-Qa 'build').Said 'which is not commit abcdef012'

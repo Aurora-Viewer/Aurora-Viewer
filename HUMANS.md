@@ -863,11 +863,12 @@ nothing is posted until you say yes. Without Claude:
 ./scripts/qa-pr.ps1 7711 clean        # deletes the build and the test's profile, keeps the report
 ```
 
-- **Only the team's pull requests**, for now: building one runs its code on
-  your PC. GitHub is asked whether the author has write access, before the
-  plan and again before the build. It only answers that to someone who has
-  write access too: with another account every pull request is refused, so ask
-  a maintainer. No command written in a pull request is ever run.
+- **Only the team's pull requests**, as with `build-release.bat <number>`,
+  because building one runs its code on your PC: a branch of the repository, or
+  of the own fork of a member or collaborator. Others, and those a program made,
+  are refused with the reason. GitHub is asked before the plan and again before
+  the build. It names a member whose membership is private only to other members.
+  No command written in a pull request is ever run.
 - **One commit**: the test is of the commit you were shown. The script stops
   if the pull request has moved on before the build, checks that the viewer is
   that build each time it starts, and the report names the commit and says

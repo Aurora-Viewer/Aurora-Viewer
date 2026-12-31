@@ -5,33 +5,23 @@
 # starts a program or writes a file. scripts/qa-pr.ps1 applies them,
 # scripts/test-qa-pr.ps1 tests them.
 #
-# Needs scripts/tools/qa.ps1, tools/pr-description.ps1 (the steps of "How to
-# test") and tools/pr-slots.ps1 (which permission is the team's).
+# Needs scripts/common.ps1 (whose pull requests are built), tools/qa.ps1 and
+# tools/pr-description.ps1 (the steps of "How to test").
 
 # --- Whose pull request --------------------------------------------------------
 
 # Why pull request $Number may not be tested here, or nothing when it may.
-# Building it runs its code on the tester's PC, so: a person with write access
-# to the repository wrote it, and its branch is in the repository or in that
-# person's own fork. $Info is GitHub's answer about the pull request, $Access
-# its answer about its author (Status: 200, or why there is none; Permission).
-# Never a label or the text: anyone can write there. What is missing refuses.
-function Get-QaPrRefusal([int]$Number, $Info, $Access, [string]$MainRepo) {
+# Building it runs its code on the tester's PC, so it follows the rule of
+# build-release.ps1 (Get-PrBuildRefusal, common.ps1): its branch is in the
+# repository, or in the own fork of a member or collaborator. Nothing a program
+# made. $Info is GitHub's answer about the pull request. Never a label or the
+# text: anyone can write there. What is missing refuses.
+function Get-QaPrRefusal([int]$Number, $Info, [string]$MainRepo) {
     $no = "Pull request ${Number} is not tested here:"
     if (-not $Info -or -not $Info.author -or "$($Info.sha)" -notmatch '^[0-9a-f]{40}$') { return "$no GitHub's answer about it is not complete. Try again in a few minutes." }
     if ($Info.state -cne 'open') { return "$no it is $(if ($Info.merged) { 'merged: test the next beta instead (/qa beta)' } else { 'closed' })." }
     if ($Info.type -cne 'User') { return "$no a program made it ($($Info.author)), and building it would run code nobody in the team wrote." }
-    if (-not $Info.repo) { return "$no its branch is gone." }
-    if ($Info.repo -ine $MainRepo -and (-not $Info.owner -or $Info.owner -ine $Info.author)) {
-        return "$no its branch is on $($Info.repo), which belongs neither to the team nor to its author, so someone else may have pushed to it."
-    }
-    if ("$($Access.Status)" -eq '403') {
-        return "$no GitHub does not let your account ask who has write access, so nobody can say here whether its author is in the team. Ask a maintainer to test it, or for a build."
-    }
-    if ("$($Access.Status)" -ne '200') { return "$no GitHub did not say whether its author has write access. Try again in a few minutes." }
-    if (-not (Test-PrSlotTeamPermission $Access.Permission)) {
-        return "$no its author ($($Info.author)) has no write access to the repository. Building it would run its code on this PC, so for now this routine takes the team's pull requests only."
-    }
+    Get-PrBuildRefusal $Number $Info $MainRepo
 }
 
 # Whether $Version, as the viewer prints it, was built from commit $Sha.
@@ -145,7 +135,7 @@ function Get-QaPrVerdict($Report) {
 
 # A start of the viewer in one line.
 function Format-QaPrRun($Run) {
-    $what = if ($Run.kind -eq 'demo') { 'offline scene' } elseif ($Run.offline) { 'viewer open, offline' } else { 'viewer open, with a login by the tester' }
+    $what = if ($Run.kind -eq 'demo') { 'offline scene' } elseif ($Run.offline) { 'viewer open, offline' } else { 'viewer open for the tester' }
     $time = if ($Run.seconds -ge 120) { "$([Math]::Round($Run.seconds / 60)) min" } else { "$($Run.seconds) s" }
     $with = if ($Run.set) { ", with $($Run.set)" } else { '' }
     $end = if (@($Run.why | Where-Object { $_ }).Count) { @($Run.why) -join '; ' } else { 'ended well' }
