@@ -171,14 +171,17 @@ impl App {
             }
             picks.push((renderer.request_drawn(x, y, DrawnMode::Visible), pick));
         }
-        self.world.photo_isolation.hover =
-            if !self.director_filming() && self.world.photo_isolation.picking && self.world.photo_isolation.mode.uses_list() {
-                let iso = &self.world.photo_isolation;
-                self.snapshots.isolate_hover.filter(|id| iso.pickable(id))
-            } else {
-                None
-            };
         let capturing = self.snapshots.has_job() || self.capture_360.capturing();
+        self.world.photo_isolation.hover = if !self.director_filming()
+            && !capturing
+            && self.world.photo_isolation.picking
+            && self.world.photo_isolation.mode.uses_list()
+        {
+            let iso = &self.world.photo_isolation;
+            self.snapshots.isolate_hover.filter(|id| iso.pickable(id))
+        } else {
+            None
+        };
         if self.director_filming()
             || capturing
             || !self.world.photo_isolation.mode.uses_list()
@@ -322,7 +325,11 @@ impl App {
     /// (with whether it is chosen).
     pub(super) fn photo_isolate_rows(&self) -> (Vec<IsolateRow>, Option<(String, bool)>) {
         let iso = &self.world.photo_isolation;
-        let huds = if self.panels.snapshot { iso.huds() } else { &[] };
+        let huds = if self.panels.snapshot && iso.mode == isolate::Mode::Chosen {
+            iso.huds()
+        } else {
+            &[]
+        };
         let rows = iso
             .listed()
             .iter()
@@ -420,7 +427,7 @@ impl App {
 
     /// What the viewfinder's panel asks (`ppp`: pixels per point).
     pub(super) fn photo_isolate_out(&mut self, o: Isolate, ppp: f32) {
-        let filming = self.director_filming();
+        let busy = self.director_filming() || self.snapshots.has_job() || self.capture_360.capturing();
         // (the HUDs are the photo mode's: the Director shows none of them)
         let photo = self.panels.snapshot;
         let iso = &mut self.world.photo_isolation;
@@ -429,10 +436,10 @@ impl App {
                 iso.set_mode(mode);
                 // nothing listed yet: straight to choosing
                 let nothing = iso.listed().is_empty() && !(photo && iso.huds_alone());
-                iso.set_picking(mode.uses_list() && nothing);
+                iso.set_picking(!busy && mode.uses_list() && nothing);
             }
             Isolate::FillFrame(on) => iso.fill_huds = on,
-            Isolate::Picking(on) => iso.set_picking(on),
+            Isolate::Picking(on) => iso.set_picking(on && !busy),
             Isolate::Remove(id) => {
                 if iso.list_hover == Some(id) {
                     iso.list_hover = None;
@@ -446,7 +453,7 @@ impl App {
                 if matches!(self.snapshots.isolate_point, Some((_, Pick::Toggle(_, _)))) {
                     self.snapshots.isolate_point = None;
                 }
-                if iso.mode == isolate::Mode::Chosen && !iso.picking {
+                if !busy && iso.mode == isolate::Mode::Chosen && !iso.picking {
                     iso.set_picking(true);
                 }
             }
@@ -469,8 +476,7 @@ impl App {
                 iso.hover = None;
             }
             Isolate::ListHover(id) => {
-                let capturing = self.snapshots.has_job() || self.capture_360.capturing();
-                iso.list_hover = if !filming && !capturing && iso.open && iso.mode.uses_list() {
+                iso.list_hover = if !busy && iso.open && iso.mode.uses_list() {
                     id.filter(|id| iso.listed().contains(id))
                 } else {
                     None

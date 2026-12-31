@@ -344,6 +344,14 @@ impl App {
             renderer.max_texture_dimension(),
             dest,
         );
+        self.world.photo_isolation.set_picking(false);
+        self.world.photo_isolation.hover = None;
+        self.world.photo_isolation.list_hover = None;
+        self.snapshots.isolate_hover = None;
+        self.snapshots.isolate_hover_gen = self.snapshots.isolate_hover_gen.wrapping_add(1);
+        if matches!(self.snapshots.isolate_point, Some((_, super::photo_isolate::Pick::Hover(_)))) {
+            self.snapshots.isolate_point = None;
+        }
         self.world.photo_isolation.set_hide_avatars(settings.hide_avatars);
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
