@@ -8784,7 +8784,7 @@ both open states and the selection count. Capture at frame 620.
 |---|---|
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
 | `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|place\|missing` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `place` one held without full permissions, `missing` shows the button of an item the inventory does not have. |
-| `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
+| `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|beacons\|selected-beacons\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
 | `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
 
@@ -8816,7 +8816,11 @@ agent's parcel, `sale` to what is for sale, `search` searches the localized
 fountain name, `menu` right-clicks the second row, `filters` opens the filters,
 `regex` a wrong expression, `owners`, `table`, `all-columns`, `distance`,
 `sale-list` and `3d` grow that tile (or show that tab), and `link` round-trips a
-fountain search through the SLapp parser. Capture after frame 740 in English,
+fountain search through the SLapp parser. `beacons` enables the closest 64
+eligible filtered Object Beacons; `selected-beacons` enables the uncapped
+selected-object mode. Check names, distances, off-screen directions, HUD
+exclusion before the cap, and that closing Area Search clears both modes.
+Capture after frame 740 in English,
 French and Japanese, at `AURORA_TEXT_SIZE=1`, `1.5` and `2`, at its first and its least size. Check
 the chart's handles (drag, arrows, Shift + arrows), a drag over the bars, the
 kinds' three states and the chips, the sort of every column, the sideways scroll

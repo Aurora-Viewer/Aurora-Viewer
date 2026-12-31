@@ -18741,3 +18741,7 @@ prefs-keywords-update-interval = 自動更新, アップデートの確認
 prefs-keywords-ui-options-backup-save = 設定を書き出す, 設定を保存
 prefs-keywords-received-auto-accept = 自動で受け取る, 持ち物を自動で受け取る
 prefs-keywords-ui-options-confirm-delete-items = 削除の確認, 削除前に確認
+
+area-search-object-beacons = オブジェクトビーコン
+area-search-object-beacons-tip = 絞り込み結果のうち近い順に最大６４個のビーコンの表示・非表示を切り替えます。
+area-search-selected-beacons = 選択オブジェクトビーコン

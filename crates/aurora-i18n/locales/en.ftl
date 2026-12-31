@@ -19073,3 +19073,7 @@ prefs-keywords-update-interval = auto update, check for updates
 prefs-keywords-ui-options-backup-save = export settings, save settings
 prefs-keywords-received-auto-accept = auto accept, accept inventory automatically
 prefs-keywords-ui-options-confirm-delete-items = delete confirmation, ask before delete
+
+area-search-object-beacons = Object Beacons
+area-search-object-beacons-tip = Toggle world markers for the nearest 64 filtered objects
+area-search-selected-beacons = Selected Object Beacons

@@ -19084,3 +19084,7 @@ prefs-keywords-update-interval = mise à jour automatique, rechercher les mises 
 prefs-keywords-ui-options-backup-save = exporter les réglages, enregistrer les réglages
 prefs-keywords-received-auto-accept = accepter automatiquement, accepter l'inventaire automatiquement
 prefs-keywords-ui-options-confirm-delete-items = confirmation de suppression, demander avant de supprimer
+
+area-search-object-beacons = Balises d’objets
+area-search-object-beacons-tip = Afficher ou masquer les balises des 64 objets filtrés les plus proches
+area-search-selected-beacons = Balises des objets sélectionnés

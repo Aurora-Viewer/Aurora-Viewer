@@ -21,6 +21,7 @@
 //! The right-click menu of the results follows menu_fs_area_search.xml and
 //! FSPanelAreaSearchList::onContextMenuItemClick / onContextMenuItemEnable.
 
+pub(crate) mod beacons;
 mod chart;
 mod list;
 pub(crate) mod model;
@@ -55,6 +56,15 @@ const FILLING: f64 = 10.0;
 #[derive(Default)]
 pub struct AreaSearchUi {
     pub(crate) table: Table,
+    /// Session-only, local world markers for these search results.
+    pub(crate) object_beacons: bool,
+    /// Distance-ordered row indices for the prepared table generation; world
+    /// eligibility is still resolved live on every frame.
+    beacon_order: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
+    /// Explicit context-menu selection captured at the command, not tied to
+    /// subsequent filters or to the draw distance.
+    selected_beacons: Vec<(Uuid, String)>,
+    demo_selected_beacons: bool,
     visible_columns: Option<[bool; 10]>,
     pub(crate) save_defaults: bool,
     pub(crate) selection: Selection,
@@ -132,6 +142,8 @@ pub struct Env<'a> {
     pub neighbours: bool,
     /// Zoom is enabled within it (onContextMenuItemEnable "in_dd").
     pub draw_distance: f32,
+    /// Whether private world markers are permitted in the current state.
+    pub beacons_allowed: bool,
     /// What RLVa refuses on the rows a menu opens on.
     pub locks: &'a dyn Fn(&[Uuid]) -> MenuLocks,
     pub pics: &'a HashMap<Uuid, TextureHandle>,
@@ -197,6 +209,7 @@ impl AreaSearchUi {
     /// The window is closed: what it keeps only while shown goes.
     pub(crate) fn closed(&mut self) {
         self.digest = None;
+        self.clear_beacons();
         self.several = false;
         self.asked = None;
         self.menu_at = None;
@@ -213,6 +226,75 @@ impl AreaSearchUi {
         }
     }
 
+    /// There is just one visible mode at a time; the header returns to the
+    /// normal bounded search view even if selected-only markers are active.
+    pub(crate) fn toggle_header_beacons(&mut self) {
+        self.selected_beacons.clear();
+        self.object_beacons = !self.object_beacons;
+    }
+
+    pub(crate) fn clear_beacons(&mut self) {
+        self.object_beacons = false;
+        *self.beacon_order.get_mut() = None;
+        self.selected_beacons.clear();
+        self.demo_selected_beacons = false;
+    }
+
+    pub(crate) fn beacons_enabled(&self) -> bool {
+        self.object_beacons || !self.selected_beacons.is_empty()
+    }
+
+    /// The explicit command captures all selected UUIDs, including Select All.
+    /// Their names are snapshots of the visible search, not extra requests.
+    /// Sort by distance only for label overlap priority, never truncate.
+    fn show_selected_beacons(&mut self) {
+        let ids: HashSet<_> = self.selection.ids.iter().copied().collect();
+        let mut rows: Vec<_> = self.table.rows.iter().filter(|row| ids.contains(&row.id)).collect();
+        rows.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then_with(|| a.id.cmp(&b.id)));
+        self.selected_beacons = rows.into_iter().map(|row| (row.id, row.name.clone())).collect();
+        self.object_beacons = false;
+    }
+
+    fn selected_beacons_match(&self) -> bool {
+        !self.selected_beacons.is_empty()
+            && self.selected_beacons.len() == self.selection.ids.len()
+            && self.selected_beacons.iter().map(|(id, _)| *id).collect::<HashSet<_>>()
+                == self.selection.ids.iter().copied().collect::<HashSet<_>>()
+    }
+
+    /// Resolve live, displayable targets before counting them towards the cap.
+    /// Search mode visits the closest filtered rows first; explicit selections
+    /// are never capped. An ineligible row (e.g. a HUD) consumes no slot.
+    pub(crate) fn beacon_targets<'a, T>(&'a self, mut resolve: impl FnMut(Uuid, &'a str) -> Option<T>) -> Vec<T> {
+        const MOST: usize = 64;
+        if self.object_beacons {
+            let mut cache = self.beacon_order.borrow_mut();
+            if cache.as_ref().is_none_or(|(generation, _)| *generation != self.table.generation) {
+                let mut ordered = self.table.visible.clone();
+                ordered.retain(|&i| i < self.table.rows.len());
+                ordered.sort_unstable_by(|&a, &b| {
+                    let (a, b) = (&self.table.rows[a], &self.table.rows[b]);
+                    a.distance.total_cmp(&b.distance).then_with(|| a.id.cmp(&b.id))
+                });
+                *cache = Some((self.table.generation, ordered));
+            }
+            // Only row order is cached: the resolver still checks current
+            // visibility and transforms before counting each marker.
+            let (_, ordered) = cache.as_ref().expect("the current generation has a cached order");
+            ordered
+                .iter()
+                .filter_map(|&i| self.table.rows.get(i))
+                .filter_map(|row| resolve(row.id, row.name.as_str()))
+                .take(MOST)
+                .collect()
+        } else {
+            self.selected_beacons
+                .iter()
+                .filter_map(|(id, name)| resolve(*id, name.as_str()))
+                .collect()
+        }
+    }
+
     /// The objects the 3D view shows: the selected ones, a few at most.
     pub(crate) fn staged(&self) -> &[Uuid] {
         const MOST: usize = 12;
@@ -221,6 +303,9 @@ impl AreaSearchUi {
 
     pub(crate) fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, env: &Env<'_>) -> Option<Action> {
         let mut action = None;
+        if !env.beacons_allowed {
+            self.clear_beacons();
+        }
         self.scopes = model::Scope::here(env.parcel_part, env.neighbours);
         let mut window = Floater::new(
             WINDOW,
@@ -247,7 +332,9 @@ impl AreaSearchUi {
             self.table.filters.normalize();
             if let Some(pos) = self.menu_at {
                 let mut chosen = None;
-                menu::context_menu_at(ui, menu_id(), pos, p, |ui| chosen = self.menu(ui, p, env.draw_distance));
+                menu::context_menu_at(ui, menu_id(), pos, p, |ui| {
+                    chosen = self.menu(ui, p, env.draw_distance, env.beacons_allowed)
+                });
                 if !egui::Popup::is_id_open(ui.ctx(), menu_id()) {
                     self.menu_at = None;
                 }
@@ -274,6 +361,12 @@ impl AreaSearchUi {
             self.demo_select = false;
             self.selection
                 .click(self.table.rows[self.table.visible[2]].id, false, false, Vec::new);
+        }
+        if self.demo_selected_beacons && !self.table.visible.is_empty() && self.table.pending == 0 {
+            self.demo_selected_beacons = false;
+            self.selection
+                .select_all(self.table.visible.iter().map(|&i| self.table.rows[i].id).collect());
+            self.show_selected_beacons();
         }
         self.check_selection();
         let generation = self.table.generation;
@@ -384,6 +477,8 @@ impl AreaSearchUi {
                 "sale-list" => self.grown = Some(wide::Tile::Sale),
                 "3d" => self.grown = Some(wide::Tile::Stage),
                 "card" => self.card_open = true,
+                "beacons" => self.object_beacons = true,
+                "selected-beacons" => self.demo_selected_beacons = true,
                 "all-columns" => {
                     self.grown = Some(wide::Tile::Objects);
                     self.visible_columns = Some([true; 10]);
@@ -540,7 +635,7 @@ impl AreaSearchUi {
     /// the object to be for sale; the Legacy Viewer only says it is not
     /// after the click. The third field of an entry: RLVa hides it
     /// (`MenuLocks`, the `on_visible` parameter of each).
-    fn menu(&mut self, ui: &mut egui::Ui, p: &Palette, draw_distance: f32) -> Option<Action> {
+    fn menu(&mut self, ui: &mut egui::Ui, p: &Palette, draw_distance: f32, beacons_allowed: bool) -> Option<Action> {
         let l = self.menu_locks;
         let ids = &self.selection.ids;
         let any = !ids.is_empty();
@@ -642,6 +737,17 @@ impl AreaSearchUi {
             }
         }
         menu::separator(ui, p);
+        if beacons_allowed {
+            let active = self.selected_beacons_match();
+            if menu::check(ui, p, "crosshair", aurora_i18n::tr!("area-search-selected-beacons"), active, any) {
+                if active {
+                    self.clear_beacons();
+                } else {
+                    self.show_selected_beacons();
+                }
+                ui.ctx().request_repaint();
+            }
+        }
         if menu::item(ui, p, "filter-filled", aurora_i18n::tr!("area-search-filter-mine")) {
             action = Some(Action::FilterMine);
         }

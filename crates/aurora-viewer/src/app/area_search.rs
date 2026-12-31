@@ -274,6 +274,17 @@ fn placement(store: &ObjectStore, original: &Object) -> Option<Placement> {
     }
     None
 }
+/// Additional local world markers must never bypass the viewer's location,
+/// resident visibility or floating-text restrictions.
+fn object_beacons_allowed(world: &World) -> bool {
+    !world.rlva.has("showloc")
+        && !world.rlva.has("shownames")
+        && !world.rlva.has("shownearby")
+        && !world.rlva.has("interact")
+        && !world.rlva.has("showhovertextall")
+        && !world.rlva.has("showhovertextworld")
+}
+
 impl App {
     pub(super) fn area_search_build_properties(&self, props: Vec<ObjectProps>, area_reads: &HashSet<Uuid>) -> Vec<ObjectProps> {
         if area_reads.is_empty() {
@@ -368,6 +379,9 @@ impl App {
             self.area_search_feed.reset();
             self.area_search_feed.region = self.world.main_region;
             self.area_search_ui.selection.reset();
+            if !self.demo {
+                self.area_search_ui.clear_beacons();
+            }
         }
         if !self.area_search_feed.seeded {
             self.area_search_feed
@@ -414,6 +428,7 @@ impl App {
             parcel_part,
             neighbours,
             draw_distance,
+            beacons_allowed: object_beacons_allowed(world),
             locks: &|ids: &[Uuid]| menu_locks(world, ids, now),
             pics: &self.avatar_pics,
             facts,
@@ -436,6 +451,43 @@ impl App {
             self.settings.area_search.columns = columns;
             self.settings.save();
         }
+    }
+
+    /// Inspired by Firestorm's FSAreaSearch::draw (indra/newview/fsareasearch.cpp),
+    /// which marks all results with their descriptions. Aurora independently
+    /// resolves live world positions, labels names and distances, and indicates
+    /// off-screen directions. The normal mode caps eligible markers at the
+    /// nearest 64 for readability and bounded overlay work; explicit selections
+    /// remain uncapped. No tracking requests, resident locations or HUD markers.
+    pub(super) fn draw_area_search_beacons(&self, ctx: &egui::Context, p: &crate::theme::Palette, projector: &ui::hud::Projector) {
+        let world = &self.world;
+        if !self.panels.area_search
+            || !self.area_search_ui.beacons_enabled()
+            || self.area_search_feed.region != world.main_region
+            || !object_beacons_allowed(world)
+        {
+            return;
+        }
+        let now = Instant::now();
+        let markers = self.area_search_ui.beacon_targets(|id, name| {
+            let idx = world.objects.index_of_uuid(&id)?;
+            let object = world.objects.get(idx)?;
+            placement(&world.objects, object)?;
+            if world.is_local_copy(&id)
+                || !world.parcel_object_visible(idx)
+                || !crate::snapshot::isolate::object_visible(world, idx)
+                || !world.rlva.hover_visible(id, false)
+            {
+                return None;
+            }
+            let (position, _, hud) = Scene::object_transform(world, idx, now, 0)?;
+            if hud || !position.is_finite() {
+                return None;
+            }
+            let distance = position.distance(world.agent.position);
+            distance.is_finite().then_some((position, name, distance))
+        });
+        ui::area_search::beacons::draw(ctx, p, projector, markers);
     }
 
     /// Keep the 3D view of the wide window up to date with the selection.

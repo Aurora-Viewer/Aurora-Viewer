@@ -294,6 +294,7 @@ fn objects(
         action = list::details(state, &mut child, p, env, d, row);
     }
     // the order: nearest or heaviest first
+    let mut button_limit = list.right() - 10.0 - board::TITLE - 6.0;
     if form == Form::Usual {
         let nearest = state.table.sort != super::Column::LandImpact;
         let label = if nearest {
@@ -306,6 +307,7 @@ fn objects(
             egui::pos2(list.right() - 10.0 - board::TITLE - 6.0 - width, list.top() + 7.0),
             Vec2::new(width, 26.0),
         );
+        button_limit = at.left() - 6.0;
         let mut child = ui.new_child(egui::UiBuilder::new().id_salt("area_search_order").max_rect(at));
         let flat = widgets::ActionKind::Flat;
         // (the tile's surface is painted under it first)
@@ -333,7 +335,67 @@ fn objects(
             list::table(state, ui, p, env)
         }
     });
+    // The title and count are painted using the same measurements as board::title.
+    // The beacons button follows the count, not the right-aligned sorting control.
+    if form != Form::Small {
+        beacon_toggle(state, ui, p, env, list, form, title, &n, button_limit);
+    }
     (toggled, asked.or(action))
+}
+
+fn beacon_toggle(
+    state: &mut AreaSearchUi,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    env: &Env<'_>,
+    list: Rect,
+    form: Form,
+    title: &str,
+    count: &str,
+    limit: f32,
+) {
+    let title_font = egui::FontId::new(if form == Form::Grown { 16.0 } else { 12.5 }, crate::ui::fonts::semibold(ui.ctx()));
+    let title_width = ui.painter().layout_no_wrap(title.to_owned(), title_font, p.ink).size().x;
+    let count_width = ui
+        .painter()
+        .layout_no_wrap(count.to_owned(), egui::FontId::proportional(11.5), p.muted)
+        .size()
+        .x;
+    let x = list.left() + 10.0 + title_width + 7.0 + count_width + 8.0;
+    let room = limit - x;
+    let label = aurora_i18n::tr!("area-search-object-beacons");
+    let icon = "crosshair";
+    let fitted = widgets::action_button_fit(ui, icon, label);
+    let (shown, width) = if fitted <= room {
+        (label, fitted)
+    } else {
+        ("", widgets::action_button_fit(ui, icon, ""))
+    };
+    if room < width {
+        return;
+    }
+    let at = Rect::from_min_size(egui::pos2(x, list.top() + 8.0), Vec2::new(width, board::TITLE));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("area_search_beacons_button").max_rect(at));
+    child.set_clip_rect(list.intersect(ui.clip_rect()));
+    let kind = if state.object_beacons {
+        widgets::ActionKind::Primary
+    } else {
+        widgets::ActionKind::Flat
+    };
+    let response = widgets::action_button_if(&mut child, p, icon, shown, kind, at.size(), env.beacons_allowed);
+    // Keep an accessible name and toggle state when only the icon fits.
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            env.beacons_allowed && child.is_enabled(),
+            state.object_beacons,
+            label,
+        )
+    });
+    if response.on_hover_text(aurora_i18n::tr!("area-search-object-beacons-tip")).clicked() {
+        state.toggle_header_beacons();
+        ui.ctx().request_repaint();
+    }
 }
 
 fn distance(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, d: &Digest, id: egui::Id, rect: Rect, form: Form) -> bool {
