@@ -745,6 +745,11 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
             )
         })
         .inner;
+    // As in the integrated field, a pre-edit choice cannot outlive this
+    // frame's text edit.
+    if field.changed() {
+        take = None;
+    }
     // the field takes the keyboard as the menu opens: a click on the place,
     // paste, Enter teleports, as the Legacy Viewer's location field does
     // (LLLocationInputCtrl, #1569); once only, so a click elsewhere in the

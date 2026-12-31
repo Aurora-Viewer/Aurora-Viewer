@@ -41,7 +41,8 @@
 //! its field). The location field's suggestions: `locations`
 //! (the place menu opened at frame 300, "Aur" typed in its destination
 //! field: the landmarks and places it names; with `legacy`, typed in the
-//! location field).
+//! location field); `quick-places` opens the integrated field with a
+//! synthetic online result above matching landmarks, without a grid request.
 //! `reshown` (with either bars): the interface hidden at frame 600 and shown
 //! again at 660, then the first button of the left toolbar clicked at 720
 //! (its window opens), for the bars that come back
@@ -131,6 +132,10 @@ pub struct DemoBars {
     /// "Aur" typed in the place menu's destination field (the location
     /// field with `legacy`) at frame 300: its suggestions shown.
     pub locations: bool,
+    /// A synthetic online Places result in the integrated location field.
+    pub quick_places: bool,
+    /// Preview the actual first-use consent card without saving its answer.
+    pub quick_places_consent: bool,
 }
 
 /// How the Conversations window stands when the `window…` scenarios press
@@ -225,6 +230,8 @@ pub fn parse(value: &str) -> DemoBars {
                 d.open = Some(Open::Place);
                 d.locations = true;
             }
+            "quick-places" => d.quick_places = true,
+            "quick-places-consent" => d.quick_places_consent = true,
             "netgraph" => d.net_stats = Some(true),
             "nobalance" => d.show_balance = Some(false),
             "balancemenu" => d.open = Some(Open::Account),
@@ -338,6 +345,11 @@ mod tests {
         assert_eq!(parse("legacy").classic, Some(true));
         let typed = parse("locations");
         assert!(typed.locations && typed.open == Some(Open::Place));
+        let quick = parse("quick-places");
+        assert!(quick.quick_places && !quick.locations && quick.open.is_none());
+        let consent = parse("legacy,quick-places-consent");
+        assert!(consent.quick_places_consent && !consent.quick_places);
+        assert_eq!(consent.classic, Some(true));
         let clock = parse("clocklocal,noseconds");
         assert_eq!(clock.clock_zone, Some(crate::settings::ClockZone::Local));
         assert_eq!(clock.clock_seconds, Some(false));

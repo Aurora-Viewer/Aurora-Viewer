@@ -19078,3 +19078,11 @@ prefs-keywords-update-interval = auto update, check for updates
 prefs-keywords-ui-options-backup-save = export settings, save settings
 prefs-keywords-received-auto-accept = auto accept, accept inventory automatically
 prefs-keywords-ui-options-confirm-delete-items = delete confirmation, ask before delete
+
+ui-bars-quick-places-unavailable = World Places search unavailable
+quick-places-consent-title = Allow online place suggestions?
+quick-places-consent-body = While you type a place name in the integrated location bar, Aurora sends the typed text and selected maturity/access scope to the Linden Lab Second Life Places search service using the existing search session. Landmark and teleport history names are not automatically sent as search queries. Local suggestions and manual navigation still work without permission.
+quick-places-consent-remember = Your choice is saved and can be changed in Preferences > Privacy.
+quick-places-consent-deny = Don't Allow
+quick-places-privacy-label = Online place suggestions while typing
+quick-places-privacy-hint = Sends the text typed in the integrated location field to the Second Life Places search service. Off until you allow it. Similar names from landmarks and teleport history are suggested locally, not automatically searched online.

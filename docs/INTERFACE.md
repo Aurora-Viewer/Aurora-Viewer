@@ -145,6 +145,34 @@ the current SLURL for copying or entering a destination, independently of the
 integrated navigation field. **Ctrl+L** opens integrated navigation; this shortcut is configurable. Location
 privacy restrictions still apply.
 
+In the integrated navigation field, enter at least three characters of a
+place name. On the main grid, Aurora first asks whether online suggestions
+are allowed. **Allow** sends the manually typed text and selected maturity/access
+scope to the Linden Lab Second Life Places search service as you type, using
+the existing search session (authenticated when the session cookie is available).
+**Don't Allow** keeps local suggestions
+and manual navigation available without these online requests. The choice
+is saved and can be changed in Preferences > Privacy > **Online place
+suggestions while typing**. Turning it off cancels pending requests and
+clears online results and their short-lived cache.
+
+The [Aurora privacy policy](https://auroraviewer.com/privacy/) describes
+search data sent to Linden Lab or the selected grid. Maintainers should review
+the published policy for explicit coverage of incremental typed suggestions
+and the existing authenticated search session; this feature does not amend it.
+
+With permission, up to three Places results appear above matching inventory
+landmarks. The server's first result may be replaced by a name beginning with
+the query and with higher known traffic; a separate exact or close match
+remains visible. After an empty response, or with online suggestions disabled,
+similar landmark and history names may appear locally. No name from a
+landmark or history is automatically sent as a corrected search query.
+Choose an online result explicitly unless its exact name and destination region
+both match the input; approximate local suggestions also require explicit choice.
+Enter can accept a matching local landmark or teleport-history row. If no row
+is accepted, Enter submits the typed region or SLURL. Other location pickers
+and the separate Search window retain their original behaviour.
+
 Buttons, menu order, presentation and lock are shared by all accounts in the same
 local profile. Lock prevents moving or removing commands and changing individual
 button overrides. The catalogue restores

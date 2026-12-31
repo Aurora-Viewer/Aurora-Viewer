@@ -479,6 +479,14 @@ simulator's physics.
 - **One search for everything**: type once and residents, places, events,
   groups and classifieds come back together, with type chips, filters on
   one line and the details beside the results.
+- **Quick place search**: type a place name in the integrated navigation
+  field on the main grid to see up to three Places results above matching
+  landmarks: the server's first relevance-ranked place (or a leading-name
+  match with higher known traffic), an exact or close name match, then the
+  next distinct result. Online suggestions are off until allowed on first use
+  or in Preferences > Privacy. Local spelling suggestions and manual navigation
+  still work; private landmark and history names are never automatically sent
+  as search queries.
 - **Places with a preview**: favourites, landmarks and history in one list,
   with parcel snapshots, a star to add a favourite and, widened, folders and
   a preview of the selected place. Hold the back arrow of the top bar to

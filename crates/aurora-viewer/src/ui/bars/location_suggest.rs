@@ -16,7 +16,10 @@
 //! whose name holds the text and the places of the teleport history whose
 //! title does, in dictionary order, one of them chosen at once so that
 //! Enter goes to it (a landmark to its exact position), and the typed text
-//! taken as a SLURL or a region's name only when nothing matches.
+//! taken as a SLURL or a region's name when no matching row can be accepted.
+//! Quick Places also shows online results and approximate local names:
+//! unrelated online results and approximate local names
+//! require deliberate selection.
 //! Port of LLLocationInputCtrl::onLocationPrearrange,
 //! findTeleportItemsByTitle and addLocationHistoryEntry
 //! (indra/newview/lllocationinputctrl.cpp), LLComboBox::updateSelection
@@ -42,6 +45,12 @@ pub enum Target {
     /// TeleportLandmarkRequest with the landmark's asset
     /// (LLAgent::teleportViaLandmark).
     Landmark(Uuid),
+    /// Search service result, in its server-provided relevance order.
+    Online {
+        teleport: String,
+        region: String,
+        traffic: Option<u64>,
+    },
     /// TeleportLocationRequest to a place of the teleport history
     /// (LLAgent::teleportViaLocation).
     Place {
@@ -61,6 +70,7 @@ impl Suggestion {
     pub fn action(&self) -> BarAction {
         match &self.target {
             Target::Landmark(asset) => BarAction::TeleportLandmark(*asset),
+            Target::Online { teleport, .. } => BarAction::TeleportTo(teleport.clone()),
             Target::Place { region, handle, position } => BarAction::TeleportPlace {
                 region: region.clone(),
                 handle: *handle,
@@ -69,9 +79,29 @@ impl Suggestion {
         }
     }
 
+    /// Bind pointer interaction to the destination and label, not its current
+    /// position in a list that may change when online results arrive.
+    fn widget_scope(&self, parent: egui::Id) -> egui::Id {
+        let id = parent.with(("location_suggestion", &self.label));
+        match &self.target {
+            Target::Landmark(asset) => id.with(("landmark", asset)),
+            Target::Online { teleport, region, .. } => id.with(("online", teleport, region)),
+            Target::Place { region, handle, position } => id.with(("history", region, handle, position.to_array().map(f32::to_bits))),
+        }
+    }
+
+    fn row(&self, ui: &mut egui::Ui, p: &Palette, detail: &str, selected: bool) -> egui::Response {
+        let scope = self.widget_scope(ui.scope_id());
+        ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+            menu::suggestion_row(ui, p, self.icon(), &self.label, detail, selected)
+        })
+        .inner
+    }
+
     fn icon(&self) -> &'static str {
         match self.target {
             Target::Landmark(_) => "map-pin-filled",
+            Target::Online { .. } => "map-pin-filled",
             Target::Place { .. } => "history",
         }
     }
@@ -112,6 +142,39 @@ pub fn suggestions(landmarks: &[Named], history: &[TpEntry], typed: &str) -> Vec
     }
     // sortByName: a stable sort in dictionary order
     out.sort_by(|a, b| compare_dict(&a.label, &b.label));
+    out
+}
+
+/// Local-only suggestions for a misspelled query after the online search
+/// finishes without a result. Do not change the Legacy pickers or the text.
+fn similar_local_suggestions(landmarks: &[Named], history: &[TpEntry], typed: &str, existing: &[Suggestion]) -> Vec<Suggestion> {
+    let query = typed.trim().to_lowercase();
+    if query.chars().count() < crate::ui::search_words::TYPO_MIN {
+        return Vec::new();
+    }
+    let mut labels: std::collections::HashSet<_> = existing.iter().map(|s| s.label.to_lowercase()).collect();
+    let mut out = Vec::new();
+    let mut push = |label: String, target: Target| {
+        let lower = label.to_lowercase();
+        if crate::ui::search_words::every_word_near(&query, &lower, "") && labels.insert(lower) {
+            out.push(Suggestion { label, target });
+        }
+    };
+    for lm in landmarks {
+        push(lm.name.clone(), Target::Landmark(lm.asset));
+    }
+    for entry in history {
+        push(
+            entry.title(),
+            Target::Place {
+                region: entry.region.clone(),
+                handle: entry.handle,
+                position: entry.position,
+            },
+        );
+    }
+    out.sort_by(|a, b| compare_dict(&a.label, &b.label));
+    out.truncate(3);
     out
 }
 
@@ -207,9 +270,11 @@ pub const DEMO_FRAME: u64 = 320;
 /// `pick`'s, again for each new list.
 #[derive(Clone, Default)]
 pub struct Picker {
-    key: Option<(String, usize, u64)>,
+    key: Option<(String, usize, u64, u64, bool, bool)>,
     list: std::sync::Arc<[Suggestion]>,
     chosen: usize,
+    /// Approximate local matches require an explicit click or arrow choice.
+    fuzzy_start: usize,
     /// The row the arrows chose, for this text.
     explicit: Option<Target>,
 }
@@ -226,10 +291,39 @@ impl Picker {
     /// The list for `text` (empty when `enabled` is false: the location
     /// hidden, the SLURL the field opens with).
     pub fn refresh(&mut self, landmarks: &std::sync::Arc<[Named]>, history: &[TpEntry], text: &str, enabled: bool) {
+        self.refresh_with_places(landmarks, history, text, enabled, &[], false, false);
+    }
+
+    /// Aurora's online suggestions precede matching inventory landmarks in
+    /// their existing Legacy dictionary order. Other pickers retain their
+    /// existing landmark and teleport-history suggestions.
+    pub fn refresh_with_places(
+        &mut self,
+        landmarks: &std::sync::Arc<[Named]>,
+        history: &[TpEntry],
+        text: &str,
+        enabled: bool,
+        remote: &[crate::world::search::web_places::Place],
+        online: bool,
+        local_fallback: bool,
+    ) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for place in remote {
+            place.id.hash(&mut h);
+            place.name.hash(&mut h);
+            place.teleport.hash(&mut h);
+            place.traffic.hash(&mut h);
+        }
+        let online_query = online && crate::world::search::quick_query(text).is_some();
+        let history = if online_query && !local_fallback { &[][..] } else { history };
         let key = (
             if enabled { text.to_owned() } else { String::new() },
             std::sync::Arc::as_ptr(landmarks).cast::<u8>() as usize,
             history_print(history),
+            h.finish(),
+            online,
+            local_fallback,
         );
         if self.key.as_ref() == Some(&key) {
             return;
@@ -238,7 +332,27 @@ impl Picker {
             // new text: the arrows' choice was for the old one
             self.explicit = None;
         }
-        self.list = suggestions(landmarks, history, &key.0).into();
+        let mut rows = Vec::new();
+        if enabled && online {
+            for place in remote.iter().take(3) {
+                if let Some(location) = crate::slurl::parse(&place.teleport) {
+                    rows.push(Suggestion {
+                        label: place.name.clone(),
+                        target: Target::Online {
+                            teleport: place.teleport.clone(),
+                            region: location.region,
+                            traffic: place.traffic,
+                        },
+                    });
+                }
+            }
+        }
+        rows.extend(suggestions(landmarks, history, &key.0));
+        self.fuzzy_start = rows.len();
+        if enabled && local_fallback {
+            rows.extend(similar_local_suggestions(landmarks, history, &key.0, &rows));
+        }
+        self.list = rows.into();
         self.chosen = self
             .explicit
             .as_ref()
@@ -256,24 +370,36 @@ impl Picker {
         self.chosen
     }
 
-    /// The arrows move the choice, Enter takes it, while the list has rows
-    /// and `field` the keyboard. Read before the field, which would lose its
-    /// focus on Enter; the field keeps the keyboard and egui does not move
-    /// it on (as the chat's suggestions, `chat/suggest.rs`). Returns the
-    /// row Enter took, and whether the arrows moved the choice.
+    /// An exact online region destination or matching local row can be accepted
+    /// by Enter. Other online results and approximate local matches need a deliberate
+    /// arrow choice (or a click). Otherwise let the field submit the text.
+    fn enter_target(&self) -> Option<&Suggestion> {
+        let row = self.list.get(self.chosen)?;
+        if self.explicit.as_ref() == Some(&row.target) {
+            return Some(row);
+        }
+        let eligible = match &row.target {
+            Target::Online { region, .. } => self.key.as_ref().is_some_and(|key| {
+                let query = key.0.trim().to_lowercase();
+                !query.is_empty() && row.label.to_lowercase() == query && region.to_lowercase() == query
+            }),
+            _ => self.chosen < self.fuzzy_start,
+        };
+        eligible.then_some(row)
+    }
+
+    /// The arrows move the choice, Enter takes an eligible row, while the
+    /// list has rows and `field` the keyboard. Read before the field, which
+    /// would lose its focus on Enter. If no row can be accepted, leave Enter
+    /// for the normal TextEdit destination submission. The caller must drop
+    /// an accepted row if the text changes later in this frame.
     pub fn keys(&mut self, ui: &egui::Ui, field: egui::Id) -> (Option<Suggestion>, bool) {
         let n = self.list.len();
         if n == 0 {
             return (None, false);
         }
         let none = egui::Modifiers::NONE;
-        let (down, up, enter) = ui.input_mut(|i| {
-            (
-                i.consume_key(none, egui::Key::ArrowDown),
-                i.consume_key(none, egui::Key::ArrowUp),
-                i.consume_key(none, egui::Key::Enter),
-            )
-        });
+        let (down, up) = ui.input_mut(|i| (i.consume_key(none, egui::Key::ArrowDown), i.consume_key(none, egui::Key::ArrowUp)));
         if down {
             self.chosen = (self.chosen + 1) % n;
         }
@@ -284,13 +410,17 @@ impl Picker {
         if moved {
             self.explicit = self.list.get(self.chosen).map(|s| s.target.clone());
         }
-        if moved || enter {
+        let take = self
+            .enter_target()
+            .filter(|_| ui.input_mut(|i| i.consume_key(none, egui::Key::Enter)))
+            .cloned();
+        if moved || take.is_some() {
             ui.ctx().memory_mut(|m| {
                 m.request_focus(field);
                 m.move_focus(egui::FocusDirection::None);
             });
         }
-        (enter.then(|| self.list[self.chosen.min(n - 1)].clone()), moved)
+        (take, moved)
     }
 }
 
@@ -315,6 +445,17 @@ const ROW_HEIGHT: f32 = 26.0;
 /// The rows, the chosen one lit and scrolled into view when the arrows
 /// `moved` it; the row clicked, if any.
 pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
+    rows_with_status(ui, p, list, chosen, moved, None)
+}
+
+fn rows_with_status(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    list: &[Suggestion],
+    chosen: usize,
+    moved: bool,
+    status: Option<&str>,
+) -> Option<usize> {
     let mut clicked = None;
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("location_suggestions")
@@ -322,8 +463,30 @@ pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, 
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(status) = status {
+                ui.label(egui::RichText::new(status).size(12.0).color(p.muted));
+                if !list.is_empty() {
+                    menu::separator(ui, p);
+                }
+            }
             for (i, s) in list.iter().enumerate() {
-                let row = menu::suggestion_row(ui, p, s.icon(), &s.label, "", i == chosen);
+                if i > 0 && !matches!(&s.target, Target::Online { .. }) && matches!(&list[i - 1].target, Target::Online { .. }) {
+                    menu::separator(ui, p);
+                }
+                let detail = match &s.target {
+                    Target::Online {
+                        region,
+                        traffic: Some(traffic),
+                        ..
+                    } => format!(
+                        "{region} · {}: {}",
+                        aurora_i18n::tr!("search-col-traffic"),
+                        aurora_i18n::integer(*traffic as i64)
+                    ),
+                    Target::Online { region, .. } => region.clone(),
+                    _ => String::new(),
+                };
+                let row = s.row(ui, p, &detail, i == chosen);
                 if i == chosen && moved {
                     row.scroll_to_me(None);
                 }
@@ -337,7 +500,16 @@ pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, 
 
 /// The rows in a list of their own under `field` (the Legacy bars' location
 /// field); the row clicked, if any.
-pub fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
+pub fn list_area(
+    ui: &egui::Ui,
+    p: &Palette,
+    id: egui::Id,
+    field: Rect,
+    list: &[Suggestion],
+    chosen: usize,
+    moved: bool,
+    status: Option<&str>,
+) -> Option<usize> {
     let p = &p.window();
     crate::ui::bar_scale::mark_local(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
@@ -350,7 +522,11 @@ pub fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, list: &[
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.set_min_width(field.width().max(240.0));
                 ui.set_max_width(field.width().max(240.0));
-                rows(ui, p, list, chosen, moved)
+                if status.is_some() {
+                    rows_with_status(ui, p, list, chosen, moved, status)
+                } else {
+                    rows(ui, p, list, chosen, moved)
+                }
             })
             .inner
         })
@@ -385,6 +561,130 @@ mod tests {
 
     fn labels(list: &[Suggestion]) -> Vec<&str> {
         list.iter().map(|s| s.label.as_str()).collect()
+    }
+
+    #[test]
+    fn location_suggestion_press_cannot_move_to_new_online_row() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let landmark = Suggestion {
+            label: "Example".into(),
+            target: Target::Landmark(Uuid::from_u128(42)),
+        };
+        let online = Suggestion {
+            label: "Example".into(),
+            target: Target::Online {
+                teleport: "Other Region/128/128/30".into(),
+                region: "Other Region".into(),
+                traffic: Some(100),
+            },
+        };
+        let before = [landmark.clone()];
+        let after = [online, landmark];
+        let frame = |list: &[Suggestion], events| {
+            let mut first = None;
+            let mut last = None;
+            let mut clicked = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for s in list {
+                        let row = s.row(ui, &p, "", false);
+                        first.get_or_insert((row.id, row.rect));
+                        last = Some((row.id, row.rect));
+                        if row.clicked() {
+                            clicked = Some(s.target.clone());
+                        }
+                    }
+                },
+            )
+            .textures_delta
+            .clear();
+            (first.expect("first row"), last.expect("last row"), clicked)
+        };
+        frame(&before, vec![]);
+        let ((landmark_id, rect), _, _) = frame(&before, vec![]);
+        let pos = rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // A normal click works before the list changes.
+        frame(&before, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let (_, _, clicked) = frame(&before, vec![button(false)]);
+        assert_eq!(clicked, Some(before[0].target.clone()));
+
+        frame(&before, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let ((online_id, _), (moved_id, _), _) = frame(&after, vec![]);
+        assert_ne!(online_id, landmark_id);
+        assert_eq!(moved_id, landmark_id);
+        let (_, _, clicked) = frame(&after, vec![button(false)]);
+        assert!(clicked.is_none() || clicked == Some(after[1].target.clone()));
+    }
+
+    #[test]
+    fn online_relevance_result_precedes_inventory_landmarks() {
+        let lms: std::sync::Arc<[Named]> = named(&[("Aurora Landmark", 9)]).into();
+        let history = [place("Aurora History", "Demo", 7)];
+        let view = crate::world::search::QuickPlacesView::demo();
+        let mut picker = Picker::default();
+        picker.refresh_with_places(&lms, &history, "Aur", true, view.places_for("Aur"), true, false);
+        assert_eq!(
+            labels(picker.list()),
+            [
+                "Aurora Demo Place 1",
+                "Aurora Demo Place 2",
+                "Aurora Demo Place 3",
+                "Aurora Landmark"
+            ]
+        );
+        assert!(matches!(picker.list()[0].target, Target::Online { traffic: Some(9000), .. }));
+        assert!(matches!(picker.list()[3].target, Target::Landmark(_)));
+        picker.refresh_with_places(&lms, &history, "other", true, view.places_for("other"), true, false);
+        assert!(picker.list().is_empty(), "old server results must not follow changed text");
+    }
+    #[test]
+    fn empty_online_query_offers_local_typo_matches_without_changing_other_pickers() {
+        let lms: std::sync::Arc<[Named]> = named(&[("Exampleo", 9)]).into();
+        let history = [place("Demo Place", "Demo", 7)];
+        let mut picker = Picker::default();
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, false);
+        assert!(picker.list().is_empty(), "no fuzzy results while the online search is pending");
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], true, true);
+        assert_eq!(labels(picker.list()), ["Exampleo"]);
+        assert_eq!(picker.fuzzy_start, 0, "an approximate suggestion needs deliberate selection");
+        assert!(picker.explicit.is_none());
+        picker.refresh_with_places(&lms, &history, "Examplea", true, &[], false, true);
+        assert_eq!(
+            labels(picker.list()),
+            ["Exampleo"],
+            "declining online search keeps local suggestions"
+        );
+        assert!(
+            picker.enter_target().is_none(),
+            "fuzzy local matches still require explicit selection"
+        );
+        picker.refresh(&lms, &history, "Examplea", true);
+        assert!(picker.list().is_empty(), "Legacy matching is unchanged");
+        picker.refresh_with_places(&lms, &history, "Demo Plaec", true, &[], true, true);
+        assert!(picker.list().iter().any(|s| s.label.contains("Demo Place")));
+    }
+
+    #[test]
+    fn short_queries_keep_local_history_when_online_is_enabled() {
+        let lms = Vec::<Named>::new().into();
+        let history = [place("Demo Place", "Demo", 7)];
+        let mut picker = Picker::default();
+        for query in ["D", "De"] {
+            picker.refresh_with_places(&lms, &history, query, true, &[], true, false);
+            assert_eq!(labels(picker.list()), ["Demo Place, Demo"]);
+        }
     }
 
     #[test]

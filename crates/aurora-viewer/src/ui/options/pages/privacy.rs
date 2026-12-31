@@ -251,6 +251,20 @@ pub(super) fn page(cx: &mut Cx) {
         );
     });
     cx.group(tr!("ui-options-scripts-and-content"), |cx| {
+        let p = cx.p;
+        cx.row(
+            tr!("quick-places-privacy-label"),
+            tr!("quick-places-privacy-hint"),
+            &field!(search.quick_places_consent),
+            |ui, s| {
+                let mut enabled = s.search.quick_places_consent == Some(true);
+                let changed = toggle(ui, &p, &mut enabled);
+                if changed {
+                    s.search.quick_places_consent = Some(enabled);
+                }
+                changed
+            },
+        );
         cx.toggle(tr!("language-share"), tr!("language-share-help"), &field!(language_is_public));
         // the account's ceiling, while logged in
         if let Some(access) = cx.st.maturity {

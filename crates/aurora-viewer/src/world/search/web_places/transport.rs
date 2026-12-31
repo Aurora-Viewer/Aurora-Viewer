@@ -1,6 +1,6 @@
 //! HTTP transport for the main grid's Places search. A client belongs to one login.
 
-use super::{Page, Sort, parse, selector};
+use super::{Page, Sort, parse_document, selector};
 use crate::world::search::SearchGrid;
 use reqwest::{Url, cookie::Jar, redirect::Policy};
 use std::{sync::Arc, time::Duration};
@@ -157,7 +157,7 @@ fn parse_checked(html: &str, maturity: Maturity) -> Result<Page, &'static str> {
     {
         return Err("Places server did not grant requested maturity");
     }
-    let page = parse(html)?;
+    let page = parse_document(&document)?;
     if page.places.iter().any(|place| !maturity.allows(place.maturity)) {
         return Err("Places response contains an unexpected maturity");
     }

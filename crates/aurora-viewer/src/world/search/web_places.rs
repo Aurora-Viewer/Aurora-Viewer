@@ -134,8 +134,12 @@ fn parse_place(element: ElementRef<'_>) -> Result<Place, &'static str> {
     })
 }
 
+#[cfg(test)]
 pub fn parse(html: &str) -> Result<Page, &'static str> {
-    let document = Html::parse_document(html);
+    parse_document(&Html::parse_document(html))
+}
+
+pub(super) fn parse_document(document: &Html) -> Result<Page, &'static str> {
     let total = document
         .select(&selector(".role_results_counter"))
         .next()

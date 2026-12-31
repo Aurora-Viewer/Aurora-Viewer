@@ -162,6 +162,9 @@ pub struct SearchSettings {
     /// The G / M / A toggles of Aurora's window, one set for every type
     /// (the Legacy Viewer's defaults: General only).
     pub aurora_ratings: RatingBoxes,
+    /// None until the resident explicitly answers the first-use prompt.
+    /// Only Some(true) permits online suggestions while typing.
+    pub quick_places_consent: Option<bool>,
 }
 
 impl Default for SearchSettings {
@@ -178,6 +181,7 @@ impl Default for SearchSettings {
             land_type: 0,
             teleport_action: 1,
             aurora_ratings: RatingBoxes::default(),
+            quick_places_consent: None,
         }
     }
 }
@@ -670,6 +674,7 @@ impl Request {
 }
 
 mod native_places;
+pub use native_places::{QuickPhase, QuickPlacesView, quick_query};
 
 pub struct Search {
     web: native_places::State,

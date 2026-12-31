@@ -12590,6 +12590,24 @@ impl App {
         let cookie = self.media.openid.cookie();
         self.world.search.poll_web_places(self.net.runtime(), cookie.as_ref());
         let now = Instant::now();
+        let access = self.world.agent_access();
+        let permitted_context = matches!(self.screen, Screen::World) && !self.demo && !self.world.rlva.has("showloc");
+        let input = self.panels.nav_edit.as_deref().filter(|_| permitted_context);
+        self.world.search.poll_quick_places(
+            self.net.runtime(),
+            cookie.as_ref(),
+            input,
+            self.settings.search.aurora_ratings.ratings(),
+            access,
+            if permitted_context {
+                self.settings.search.quick_places_consent
+            } else {
+                Some(false)
+            },
+            now,
+        );
+        // Only the resident's typed text may reach Places. Private landmark
+        // and history names remain in the local picker, never this transport.
         if self.world.movement_complete
             && let Some(source) = self.demo_place.take()
         {
@@ -18581,10 +18599,15 @@ impl App {
                 self.demo_friend_join_flight = Some((Instant::now() + Duration::from_millis(400), true));
             }
         }
-        // AURORA_DEMO_NAVEDIT=1: click in the location field at frame 230
-        if self.demo && self.frame_count == 230 && std::env::var_os("AURORA_DEMO_NAVEDIT").is_some() {
-            self.panels.nav_edit = Some(crate::slurl::make(&self.world.region_name(), self.world.agent.position));
-            self.panels.nav_edit_new = true;
+        // Open the integrated location field in the offline navigation demos.
+        if self.demo && self.frame_count == 230 {
+            if ui::bars::demo::get().quick_places || ui::bars::demo::get().quick_places_consent {
+                self.panels.nav_edit = Some(crate::world::search::QuickPlacesView::demo().query);
+                self.panels.nav_edit_new = true;
+            } else if std::env::var_os("AURORA_DEMO_NAVEDIT").is_some() {
+                self.panels.nav_edit = Some(crate::slurl::make(&self.world.region_name(), self.world.agent.position));
+                self.panels.nav_edit_new = true;
+            }
         }
         // AURORA_DEMO_SIT=n: the toolbar sit button clicked n times, at
         // frames 240, 300, 360…
@@ -21975,7 +21998,11 @@ impl App {
         let lens = self.settings.lend_own_fov();
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
+        let quick_places_before = self.settings.search.quick_places_consent;
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        if quick_places_before != self.settings.search.quick_places_consent && self.settings.search.quick_places_consent != Some(true) {
+            self.world.search.clear_quick_places();
+        }
         crate::frame_profile::step("options_show", shown);
         let _after = crate::frame_profile::Scope::new("options_after");
         if res.show_contacts_tab_on {
@@ -22322,11 +22349,37 @@ impl App {
         }
         self.follow_shader_notice(&ctx);
         self.toolbar_ui.notecards.library.retry();
+        let demo_consent_id = egui::Id::unique("quick-places-demo-consent-answered");
+        let demo_consent = self.demo
+            && ui::bars::demo::get().quick_places_consent
+            && self.frame_count >= 230
+            && !ctx.data(|d| d.get_temp::<bool>(demo_consent_id).unwrap_or(false));
         // (none of the notices while the UI is not drawn: Ctrl+Alt+F1)
         if !self.interface.ui_off {
             self.busy_pause_notice(&ctx, &p);
             self.video_memory_notice(&ctx, &p);
             self.media_pack_card(&ctx, &p);
+            if (demo_consent
+                || (!self.demo && self.settings.search.quick_places_consent.is_none() && self.world.search.quick_places_view().ask_consent))
+                && matches!(self.screen, Screen::World)
+                && !self.updater.open
+                && !self.exit_prompt.open
+            {
+                ui::bars::remember_quick_places_caret(&ctx);
+                if let Some(allow) = ui::bars::quick_places_consent_card(&ctx, &p) {
+                    if demo_consent {
+                        // An offline illustration never changes the resident's saved choice.
+                        ctx.data_mut(|d| d.insert_temp(demo_consent_id, true));
+                    } else {
+                        self.settings.search.quick_places_consent = Some(allow);
+                        self.settings.save();
+                        self.world.search.clear_quick_places();
+                    }
+                    // Modal focus must not discard the typed text.
+                    ui::bars::resume_quick_places_edit(&ctx, &mut self.panels);
+                    ctx.request_repaint();
+                }
+            }
         }
         // the far avatars posed for Inspect's 3D view, named again while it
         // is drawn (not with the interface off)
@@ -23035,6 +23088,16 @@ impl App {
                     tp_forward: self.world.tp_history.forward_name(),
                     tp_session: self.world.tp_history.session(),
                     landmarks: location_landmarks,
+                    quick_places: if demo_consent {
+                        crate::world::search::QuickPlacesView {
+                            ask_consent: true,
+                            ..Default::default()
+                        }
+                    } else if self.demo && ui::bars::demo::get().quick_places {
+                        crate::world::search::QuickPlacesView::demo()
+                    } else {
+                        self.world.search.quick_places_view()
+                    },
                     status: self.world.status.modes(),
                     local_env: self.world.eep.has_local(),
                     env_keys: self.env_keys(),
