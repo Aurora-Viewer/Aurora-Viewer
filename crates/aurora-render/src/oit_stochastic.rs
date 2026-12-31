@@ -363,7 +363,7 @@ pub(crate) fn st_scene_source(device: &wgpu::Device) -> String {
     format!(
         "{}{}\n{}\n{}",
         enable_directive(device),
-        crate::common_shader_source(),
+        crate::renderer::common_shader_for(crate::shader_paths::ShaderPaths::ALL),
         object,
         crate::env_shader_source(device.features())
     )

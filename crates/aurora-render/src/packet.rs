@@ -326,6 +326,9 @@ pub(crate) struct FrameResult {
     /// The frame was a photo (`Capture::Snapshot`): `captured` is its image,
     /// None when it could not be drawn.
     pub snapshot: bool,
+    /// The scene was drawn and the device took it: false for a frame skipped,
+    /// one without its targets, and one whose submit was rejected.
+    pub drew: bool,
     /// The oldest panorama asked whose readback is over (width, height,
     /// RGBA8); Some(None) when it could not be made.
     pub equirect: Option<crate::equirect::Answer>,

@@ -961,6 +961,12 @@ ui-options-prompts-friends-hint = Friend requests from anyone appear in the cent
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
 
+command-search-asks-colors = Press Enter again to reset all colours
+command-search-asks-interface-colors = Press Enter again to reset all interface colours
+
+# (a measuring device is a meter here too)
+menu-keywords-perf = lag, fps, frame rate, framerate, slow, improve performance, complexity, show fps, fps counter, lag meter, statistics, stats, ping, benchmark
+menu-keywords-toolbar-interface-edit = toolbars, customise toolbar, edit toolbar
 menu-keywords-ui-bars-reset-camera-esc = camera stuck, recentre camera, camera behind avatar
 menu-keywords-world-land-owners = land owner colours, owned land overlay, who owns this land
 prefs-keywords-ui-options-accent-color = theme, ui colour, colour theme

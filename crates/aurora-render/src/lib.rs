@@ -179,8 +179,10 @@ mod histogram;
 mod host_memory;
 mod host_pool;
 pub mod hud;
+mod hud_layer;
 mod label_depth;
 mod lamp_casters;
+pub mod light_list;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
@@ -596,11 +598,13 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
     )
 }
 
-/// The common shader of the modules that compile every optional path
-/// (fog, the stochastic transparency's): without their tests, as before
-/// the paths (`ShaderPaths::apply`).
+/// The common shader of the modules that compile every optional path (fog,
+/// the debris): without their tests, as before the paths
+/// (`ShaderPaths::apply`). The long light list alone is left out: they take
+/// the lights of the frame uniform.
 pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
-    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
+    use shader_paths::ShaderPaths;
+    ShaderPaths::ALL.without(ShaderPaths::LIGHTS).apply(&common_shader_text()).into()
 }
 
 /// The line of object.wgsl that lights a legacy face with the local lights
@@ -1930,6 +1934,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn cutout_shader_is_valid() {
         validate(include_str!("shaders/cutout.wgsl"));
+        validate(include_str!("shaders/hud_layer.wgsl"));
     }
 
     #[test]

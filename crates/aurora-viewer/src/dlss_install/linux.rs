@@ -17,12 +17,12 @@ const SDK: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0
 const VULKAN: &str = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.341.0";
 /// sl-ngx at the commit scripts/dlss-setup.sh builds (`SL_NGX_COMMIT`,
 /// which a test keeps the same).
-const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/305c8a934cbd2904e068f63e3e1f37c784143337";
+const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/4d3cdb22b63b8d5558abd7aaa7236cc09aaec653";
 /// The same library by its commit's first 12 digits, as the script installs
 /// it: the viewer loads it before `libsl_ngx.so` and, when it is missing,
 /// runs the script with `--update` at start (aurora-render's dlss.rs,
 /// `versioned_shim`).
-const SL_NGX_LIB: &str = "libsl_ngx.305c8a934cbd.so";
+const SL_NGX_LIB: &str = "libsl_ngx.4d3cdb22b63b.so";
 
 const LICENCE: Remote = remote(
     "LICENSE.txt",
@@ -294,7 +294,7 @@ const VULKAN_HEADERS: [Remote; 15] = [
         "be6d2495d19e96aca6aa5c11e5c418d1cd72beac23fe19eb9169c06e2843f0af",
     ),
 ];
-const SL_NGX_FILES: [Remote; 21] = [
+const SL_NGX_FILES: [Remote; 22] = [
     remote(
         "LICENSE",
         "sl-ngx/LICENSE",
@@ -310,20 +310,20 @@ const SL_NGX_FILES: [Remote; 21] = [
     remote(
         "src/sl_ngx.cpp",
         "sl-ngx/src/sl_ngx.cpp",
-        75992,
-        "adab57dcce679b5af8557dd2bf7004b9409957c02eabca3931183f4cf47c7f74",
+        98351,
+        "738208de890a93c2ff6fc70f959561645197c98ba53d15114a92e42d2103fb22",
     ),
     remote(
         "src/presenter.cpp",
         "sl-ngx/src/presenter.cpp",
-        83580,
-        "35cb568994d32f8c43ec530de27b773a37aa8b4e621321864ef09167afed962f",
+        110557,
+        "05b0d1212387df97c2e3808e21ad56859d793635a2ff4479555a4e5548b69552",
     ),
     remote(
         "src/internal.h",
         "sl-ngx/src/internal.h",
-        1288,
-        "134db1705af904f2e38e0783cb8b1f5a6a84badd88db6fad458be66012b08e2c",
+        1876,
+        "b3fcb73adf958c78be3da2ca773dd8ee88febc0161f6af000271527a17b38877",
     ),
     remote(
         "include/sl/LICENSE-Streamline.txt",
@@ -416,10 +416,16 @@ const SL_NGX_FILES: [Remote; 21] = [
         "2a43f565b45a07d4a4259dc61038ec93a7fb8ce7cb3509ea1fbeeb217f9a1ce8",
     ),
     remote(
+        "include/sl_ngx/number.h",
+        "sl-ngx/include/sl_ngx/number.h",
+        2608,
+        "e8e6aad0158d48084a837f5c949839438f744c803a8c821e0791b74133a766b8",
+    ),
+    remote(
         "include/sl_ngx/present.h",
         "sl-ngx/include/sl_ngx/present.h",
-        18645,
-        "e76f2d5847bdf0b5cd925a013cd4851b97ed45397b6610b2fcca8185ce120b5e",
+        26340,
+        "4fe861b9bdb6fb0bf754fedfa9b36d296cbd05b4eea6f55ff94d02a8c111b3d9",
     ),
 ];
 
