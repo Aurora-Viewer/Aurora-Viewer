@@ -147,11 +147,9 @@ impl App {
             return;
         }
         let result = if let Some(wait) = &self.slot_import.applying {
-            match wait.try_recv() {
-                Ok(true) => Some(Outcome::Imported),
-                Err(mpsc::TryRecvError::Empty) => None,
-                _ => Some(Outcome::Failed),
-            }
+            self.camera_slots
+                .poll_import(wait)
+                .map(|ok| if ok { Outcome::Imported } else { Outcome::Failed })
         } else {
             self.slot_import.receiver.as_ref().and_then(|rx| match rx.try_recv() {
                 Ok(result) => Some(result),

@@ -596,6 +596,7 @@ impl ControlsUi {
                 if !ready || view.quick_write_failed {
                     ui.label(match view.quick_state {
                         State::Loading => aurora_i18n::tr!("camera-account-loading"),
+                        State::Importing => aurora_i18n::tr!("camera-legacy-applying"),
                         State::Failed => aurora_i18n::tr!("camera-account-load-error"),
                         State::Ready => aurora_i18n::tr!("camera-account-save-error"),
                         State::Inactive => aurora_i18n::tr!("camera-account-login"),

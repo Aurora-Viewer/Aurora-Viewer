@@ -2166,6 +2166,22 @@ impl Camera {
         self.fov_zoom != 0.0 || self.current_fov_zoom != 0.0 || self.focus_geom.is_some_and(|g| !g.avatar && !self.focus_on_avatar)
     }
 
+    /// Save the lens handed back by flycam as well as an active flight.
+    /// Keep temporary object zoom out of the slot, as with the zoom keys.
+    pub(crate) fn quick_view_fov(&self, settings: &CameraSettings, world: &World, aspect: f32) -> f32 {
+        if let Some(flight) = &self.flycam {
+            return flight.fov;
+        }
+        self.retained_fov(settings.fov, world, aspect)
+            .unwrap_or_else(|| world.rlva.camera_settings(settings, aspect).fov)
+    }
+
+    /// A saved zoom wins even when it equals the current preference.
+    /// Clearing the whole flycam here would also level the restored roll.
+    pub(crate) fn release_quick_view_lens_override(&mut self) {
+        self.flycam_lens = None;
+    }
+
     /// The retained ordinary lens, if its original preference is still current.
     pub(crate) fn photo_framing_return_lens(&self, fov: f32) -> Option<(f32, f32)> {
         self.flycam_lens
@@ -5652,6 +5668,30 @@ mod tests {
             assert!((cam.fov_y - saved_fov).abs() < 1e-6);
             assert!(cam.position.distance(eye) < 0.01);
         }
+    }
+
+    #[test]
+    fn quick_views_save_the_handed_back_lens_and_restore_zoom_without_leveling_roll() {
+        let s = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut world, &s);
+        cam.start_flycam(&s, false);
+        let zoom = 0.6 * s.fov;
+        cam.flycam.as_mut().unwrap().set_fov(zoom);
+        assert_eq!(cam.quick_view_fov(&s, &world, 1.5), zoom);
+        cam.retain_flycam_view(&mut world.agent, &s);
+        assert_eq!(cam.quick_view_fov(&s, &world, 1.5), zoom);
+        let edited = CameraSettings {
+            fov: 0.8 * s.fov,
+            ..s.clone()
+        };
+        assert_eq!(cam.quick_view_fov(&edited, &world, 1.5), edited.fov);
+        cam.roll = 0.4;
+        cam.release_quick_view_lens_override();
+        assert_eq!(cam.roll, 0.4);
+        settle(&mut cam, &mut world, &s);
+        assert!((cam.fov_y - s.fov).abs() < 1e-6);
     }
 
     #[test]

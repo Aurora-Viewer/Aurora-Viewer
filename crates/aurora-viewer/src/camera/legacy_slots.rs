@@ -1,10 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Aperture Viewer sources (indra/):
-//   newview/llagentcamera.cpp
+//   [Aperture Viewer] newview/llagentcamera.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_phototools_camera.xml
-//   newview/app_settings/settings_per_account.xml
+//   [Aperture Viewer] newview/skins/default/xui/en/floater_phototools_camera.xml
+//   [Aperture Viewer] newview/app_settings/settings_per_account.xml
 //     No individual copyright notice in these files; LGPL 2.1 under the
 //     Aperture Viewer repository's LICENSE.
 //

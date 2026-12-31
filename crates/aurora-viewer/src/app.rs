@@ -9234,7 +9234,7 @@ impl App {
         crate::autoreplace::save_before_exit();
         crate::ui::command_search::usage::save_before_exit();
         crate::tolerant::save_before_exit();
-        if !self.camera_slots.flush() {
+        if !self.camera_slots.save_before_exit() {
             log::warn!("camera slot saves did not finish before shutdown");
         }
         // once everything is saved: an encoder may need a while, and a quit
@@ -22721,6 +22721,7 @@ impl App {
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
                     // the Build tools, while Edit is on
                     self.build_over_photo(&ctx, &p);
+                    self.camera_slots_dialog(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // the restart's countdown above the window it stands on

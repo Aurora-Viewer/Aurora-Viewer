@@ -135,7 +135,7 @@ impl App {
         use crate::camera::account_slots::State;
         use crate::ui::widgets;
         let state = self.camera_slots.state;
-        if !self.camera_slots.prompt_open || (state != State::Failed && !self.camera_slots.write_failed) {
+        if state == State::Importing || !self.camera_slots.prompt_open || (state != State::Failed && !self.camera_slots.write_failed) {
             return;
         }
         let mut retry = false;
@@ -190,10 +190,7 @@ impl App {
         shot.roll = Some(self.camera.roll);
         // An extension of storeCameraPosition: keep LLZoomer's lens too,
         // without opting into the photo preset's DOF and exposure bundle.
-        shot.quick_fov = Some(self.camera.flycam.as_ref().map_or_else(
-            || self.world.rlva.camera_settings(&self.settings.camera, self.view_aspect()).fov,
-            |flight| flight.fov,
-        ));
+        shot.quick_fov = Some(self.camera.quick_view_fov(&self.settings.camera, &self.world, self.view_aspect()));
         presets::store(&mut self.camera_slots.slots, shot);
         self.camera_slots.save();
         self.refresh_camera_shots();
@@ -362,6 +359,9 @@ impl App {
     pub(super) fn delete_camera_preset(&mut self, i: usize) {
         if let Some(gone) = self.camera_shots.get(i).cloned() {
             if let Some(slot) = gone.quick_slot {
+                if self.camera_slots.state != crate::camera::account_slots::State::Ready {
+                    return;
+                }
                 self.camera_slots.slots.retain(|s| s.quick_slot != Some(slot));
                 self.camera_slots.save();
                 self.controls_ui.reset_quick_names();
@@ -417,6 +417,7 @@ impl App {
             && shot.anchor.is_some()
             && let Some(fov) = shot.quick_fov
         {
+            self.camera.release_quick_view_lens_override();
             // Use the same window and RLVa bounds as Ctrl-0/Ctrl-8.
             let aspect = self.view_aspect();
             self.world.rlva.user_chose_fov();

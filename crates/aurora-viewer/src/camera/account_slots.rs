@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Aperture Viewer sources (indra/):
-//   newview/llagentcamera.cpp
+//   [Aperture Viewer] newview/llagentcamera.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //
@@ -33,6 +33,7 @@ pub enum State {
     #[default]
     Inactive,
     Loading,
+    Importing,
     Ready,
     Failed,
 }
@@ -41,6 +42,7 @@ enum Request {
     Load(u64, PathBuf),
     Save(u64, PathBuf, Document),
     Flush(Sender<bool>),
+    RetryAtExit(Sender<bool>),
     Import(PathBuf, Document, Document, Sender<bool>),
     Restore(Vec<(PathBuf, String)>, Sender<bool>),
 }
@@ -132,6 +134,9 @@ impl Store {
 
     pub fn import(&mut self, slots: Vec<CameraShot>) -> Receiver<bool> {
         let (done, wait) = mpsc::channel();
+        // Until the UI consumes the result, the live slots still describe
+        // the pre-import file. No window may queue that snapshot over it.
+        self.state = State::Importing;
         let before = Document {
             version: 1,
             slots: self.slots.clone(),
@@ -139,6 +144,17 @@ impl Store {
         let after = Document { version: 1, slots };
         self.send(Request::Import(self.path.clone(), before, after, done));
         wait
+    }
+
+    /// Only the UI thread calls this, immediately before updating the live slots.
+    pub fn poll_import(&mut self, wait: &Receiver<bool>) -> Option<bool> {
+        let success = match wait.try_recv() {
+            Ok(success) => success,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        };
+        self.state = State::Ready;
+        Some(success)
     }
 
     pub fn restore(&mut self, files: Vec<(PathBuf, String)>) -> Receiver<bool> {
@@ -186,6 +202,10 @@ impl Store {
                                         && crate::atomic_file::write(path, text.as_bytes()).is_ok()
                                 });
                             let _ = done.send(ok);
+                        }
+                        Request::RetryAtExit(done) => {
+                            unsaved.retain(|path, document| write(path, document).is_err());
+                            let _ = done.send(unsaved.is_empty());
                         }
                         Request::Flush(done) => {
                             let _ = done.send(unsaved.is_empty());
@@ -309,6 +329,16 @@ impl Store {
         let (done, wait) = mpsc::channel();
         self.send(Request::Flush(done));
         wait
+    }
+
+    /// Retry the latest failed write for each account once, including
+    /// accounts we logged out of. A backup barrier must never do this.
+    pub fn save_before_exit(&mut self) -> bool {
+        if self.worker.is_none() {
+            return true;
+        }
+        let (done, wait) = mpsc::channel();
+        self.send(Request::RetryAtExit(done)) && matches!(wait.recv_timeout(std::time::Duration::from_secs(5)), Ok(true))
     }
 
     pub fn flush(&mut self) -> bool {
@@ -481,7 +511,14 @@ mod tests {
         settle(&mut store);
         assert!(done.recv().unwrap());
         assert_eq!(store.slots[0].name, "Restored");
-        assert!(store.import(vec![shot("Imported", 0)]).recv().unwrap());
+        let imported = store.import(vec![shot("Imported", 0)]);
+        assert!(store.state == State::Importing);
+        store.save(); // a stale save before the UI polls must not undo the import
+        assert!(store.flush());
+        store.save();
+        assert!(store.flush());
+        assert_eq!(store.poll_import(&imported), Some(true));
+        assert!(store.state == State::Ready);
         assert_eq!(read(&path).unwrap().unwrap().slots[0].name, "Imported");
         let backup = std::fs::read_dir(&root)
             .unwrap()
@@ -490,6 +527,31 @@ mod tests {
             .find(|p| *p != path)
             .unwrap();
         assert_eq!(read(&backup).unwrap().unwrap().slots[0].name, "Restored");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn exit_retries_the_newest_unsaved_views_even_after_logout() {
+        let root = directory();
+        let path = root.join("account").join(FILE);
+        let mut store = Store::default();
+        store.select(Some(Uuid::from_u128(1)), path.clone());
+        settle(&mut store);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(path.parent().unwrap(), b"blocks directory").unwrap();
+        for name in ["Older", "Newest"] {
+            store.slots = vec![shot(name, 0)];
+            store.save();
+        }
+        store.select(None, PathBuf::new());
+        assert!(!store.save_before_exit());
+        std::fs::remove_file(path.parent().unwrap()).unwrap();
+        assert!(!store.flush());
+        assert!(!path.exists());
+        assert!(store.save_before_exit());
+        assert!(store.flush());
+        assert_eq!(read(&path).unwrap().unwrap().slots[0].name, "Newest");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -516,7 +578,10 @@ mod tests {
         assert!(store.write_failed);
         assert_eq!(store.slots[0].name, "Unsaved");
         std::fs::remove_file(path.parent().unwrap()).unwrap();
-        assert!(!store.import(vec![shot("Import", 0)]).recv().unwrap());
+        let imported = store.import(vec![shot("Import", 0)]);
+        assert!(!store.flush());
+        assert_eq!(store.poll_import(&imported), Some(false));
+        assert!(store.state == State::Ready);
         assert!(!path.exists());
         store.save();
         settle(&mut store);
