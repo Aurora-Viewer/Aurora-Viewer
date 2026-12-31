@@ -55,7 +55,7 @@ impl CrouchToggle {
     /// The keyboard's part of `down`, this frame's result of `apply`: the key
     /// is held, or it set the latch. A gamepad's crouch is not in it, held or
     /// latched (GameControlData carries the gamepad's own button).
-    pub fn from_key(&mut self, key: bool, down: bool, sitting: bool) -> bool {
+    pub fn keyboard_down(&mut self, key: bool, down: bool, sitting: bool) -> bool {
         self.latched_by_key = self.latched && (self.latched_by_key || key);
         down && (key || (self.latched_by_key && !sitting))
     }
@@ -151,7 +151,7 @@ mod tests {
         // one frame: (avatar crouches, crouch counts as the keyboard's)
         let mut frame = |on: bool, sitting: bool, key: bool, pad: bool| {
             let down = c.apply(on, false, sitting, key || pad, false);
-            (down, c.from_key(key, down, sitting))
+            (down, c.keyboard_down(key, down, sitting))
         };
         // toggle off: as held
         assert_eq!(frame(false, false, false, true), (true, false));

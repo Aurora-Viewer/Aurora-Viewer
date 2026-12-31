@@ -11823,7 +11823,7 @@ impl App {
         // what scripts get as the keyboard's: the gamepad's crouch is
         // already in `i.down`, its other movement comes next
         let keys = MoveInput {
-            down: self.crouch_toggle.from_key(crouch_key, i.down, sitting),
+            down: self.crouch_toggle.keyboard_down(crouch_key, i.down, sitting),
             ..i
         };
         self.joystick_avatar(&mut i);
