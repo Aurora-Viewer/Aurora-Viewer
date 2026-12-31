@@ -36,12 +36,21 @@ pub(crate) fn user_step(ctx: &egui::Context, tool: &mut BuildTool, step: impl Fn
             _ => tool.open && tool.tool_window_open(which),
         })
     };
+    let prev_tool = tool.tool;
     let before = shown(tool);
     step(tool);
+    let mut focused_any = false;
     for ((which, was), is) in ALL.into_iter().zip(before).zip(shown(tool)) {
         if was && !is {
             widgets::closed_by_user(ctx, floater_id(which));
+        } else if !was && is {
+            widgets::focus_floater_if_keyboard(ctx, floater_id(which));
+            focused_any = true;
         }
+    }
+    if !focused_any && tool.open && tool.tool != prev_tool {
+        let target = if tool.ui.legacy() { INSPECTOR_ID } else { floater_id(tool.tool) };
+        widgets::focus_floater_if_keyboard(ctx, target);
     }
 }
 
@@ -91,7 +100,7 @@ pub(super) fn show(
             _ => 3.0,
         };
         let mut floater = Floater::new(id, title, egui::pos2(beside, 40.0 + 36.0 * slot), default_size(which))
-            .help(aurora_i18n::tr!("floater-quick-jump-help"))
+            .help(aurora_i18n::tr!("build-compact-help"))
             .silent();
         floater.min_size = Vec2::new(240.0, 140.0);
         // The Create window as tall as what it shows (human request,

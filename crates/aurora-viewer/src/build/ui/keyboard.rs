@@ -130,6 +130,32 @@ impl Shortcut {
             && crate::keybinds::native_shortcut_key(key, code).is_some_and(|key| Self::from_key(key, mods, open, photo).is_some())
     }
 
+    /// Build navigation shortcuts (`Ctrl+B`, `Ctrl+1..5`) that still run when
+    /// a non-text control inside a Build floater holds keyboard focus.
+    pub fn runs_under_build_focus(self) -> bool {
+        matches!(self, Self::ToggleBuild | Self::Open(_))
+    }
+
+    pub fn take_build_nav_key(
+        key: &NativeKey,
+        code: KeyCode,
+        mods: Mods,
+        open: bool,
+        photo: bool,
+        down: &mut HashSet<Input>,
+    ) -> Option<Self> {
+        let key = crate::keybinds::native_shortcut_key(key, code)?;
+        let command = Self::from_key(key, mods, open, photo).filter(|s| s.runs_under_build_focus())?;
+        down.remove(&Input::key(code));
+        Some(command)
+    }
+
+    pub fn takes_build_nav_press(key: &NativeKey, code: KeyCode, mods: Mods, open: bool, photo: bool) -> bool {
+        crate::keybinds::native_shortcut_key(key, code)
+            .and_then(|key| Self::from_key(key, mods, open, photo))
+            .is_some_and(Self::runs_under_build_focus)
+    }
+
     /// Whether the shortcut keeps its key from the gestures. Menu
     /// accelerators go before gestures, but a disabled menu item lets its
     /// key through (LLViewerWindow::handleKey, LLMenuItemCallGL::
@@ -584,5 +610,340 @@ mod tests {
         output.textures_delta.clear();
         assert!(!tool.open, "a real quote key does not open Create");
         assert_ne!(tool.tool, Tool::Create);
+    }
+
+    #[test]
+    fn keyboard_build_flow_opens_create_rezzes_in_front_and_toggles_physical_and_temp() {
+        use aurora_net::build::BuildCmd;
+        use std::sync::Arc;
+
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::selection_cycle_events()) {
+            world.apply(event);
+        }
+        let mut tool = BuildTool::default();
+        let mut settings = BuildSettings::default();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+
+        let run_shortcuts = |tool: &mut BuildTool, world: &mut World, settings: &mut BuildSettings, events: Vec<egui::Event>| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::shortcuts(ui.ctx(), tool, world, settings);
+                },
+            );
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        // 1. Ctrl+4 opens Build directly in Create mode, even with create_opens_main = false.
+        settings.create_opens_main = false;
+        run_shortcuts(
+            &mut tool,
+            &mut world,
+            &mut settings,
+            vec![egui::Event::Key {
+                key: Key::Num4,
+                physical_key: Some(Key::Num4),
+                pressed: true,
+                repeat: false,
+                modifiers: ctrl,
+            }],
+        );
+        assert!(tool.open, "Ctrl+4 opens Build");
+        assert!(
+            !tool.main_open,
+            "create_opens_main = false leaves inspector closed before placement"
+        );
+        assert_eq!(tool.tool, Tool::Create, "Ctrl+4 activates Create tool");
+
+        // 2. Activating Create's placement (`place_in_front`, called by the Create button)
+        //    rezzes a selected prim ~1.5 m in front of the avatar, opens main_open, and switches to Object tab (5).
+        let before_pos = world.agent.position;
+        let fwd = world.agent.body_rotation() * Vec3::X;
+        let flat_fwd = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
+        tool.out.clear();
+        assert!(tool.place_in_front(&mut world, &settings), "place_in_front succeeds");
+        let added = tool.out.iter().find_map(|cmd| match cmd {
+            aurora_net::NetCommand::Build(BuildCmd::Add(prim)) => Some(prim.clone()),
+            _ => None,
+        });
+        let added = added.expect("place_in_front emits BuildCmd::Add");
+        assert!(tool.main_open, "successful placement opens inspector when keep_tool is false");
+        assert_ne!(
+            added.add_flags & crate::build::FLAGS_CREATE_SELECTED,
+            0,
+            "new prim requests selection"
+        );
+        assert!(added.bypass_raycast, "keyboard placement bypasses pointer raycast");
+        assert_eq!(added.ray_start, added.ray_end, "matches App::rez_platform ObjectAdd contract");
+        let off = world.region_offset(added.handle).unwrap_or(Vec3::ZERO);
+        let placed = added.ray_end + off;
+        let delta = Vec3::new(placed.x - before_pos.x, placed.y - before_pos.y, 0.0);
+        assert!((delta.length() - 1.5).abs() < 0.05, "placed ~1.5 m ahead: {delta:?}");
+        assert!(delta.normalize().dot(flat_fwd) > 0.99, "placed in front of avatar");
+        assert!(
+            placed.z >= before_pos.z - 1e-3,
+            "never pushed downward below avatar/platform height: placed={placed:?}, agent={before_pos:?}"
+        );
+        assert_eq!(tool.tab, 5, "switches to Object tab so Tab reaches Physical/Temporary");
+
+        // Select an editable demo object and verify copy_selection = true duplicates instead of adding.
+        let idx = world
+            .objects
+            .index_of_uuid(&crate::demo::action_id(99610))
+            .expect("demo editable object");
+        let key = {
+            let obj = world.objects.get_mut(idx).unwrap();
+            obj.parent_id = 0;
+            obj.update_flags |= crate::ui::context::flags::OBJECT_MODIFY | crate::ui::context::flags::OBJECT_COPY;
+            obj.update_flags &= !(crate::build::edits::FLAGS_USE_PHYSICS | crate::build::edits::FLAGS_TEMPORARY_ON_REZ);
+            obj.key
+        };
+        tool.selection = vec![key];
+        tool.out.clear();
+        settings.copy_selection = true;
+        tool.set_tool(Tool::Create);
+        assert!(tool.place_in_front(&mut world, &settings));
+        assert!(
+            tool.out
+                .iter()
+                .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(BuildCmd::DuplicateOnRay { .. }))),
+            "copy_selection = true emits DuplicateOnRay on keyboard placement"
+        );
+        settings.copy_selection = false;
+        tool.out.clear();
+
+        let key_event = |k: Key| egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let run_flags = |tool: &mut BuildTool, world: &mut World, events: Vec<egui::Event>| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::object::show_flags(ui, &p, tool, world);
+                },
+            );
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        // Initial layout: checkboxes are [Locked, Physical, Temporary, Phantom].
+        run_flags(&mut tool, &mut world, Vec::new());
+        // Tab into Locked (or Physical if Locked is disabled) -> press Space on Physical and Temporary.
+        let mut saw_physics = false;
+        let mut saw_temp = false;
+        for _ in 0..5 {
+            run_flags(&mut tool, &mut world, vec![key_event(Key::Tab)]);
+            run_flags(&mut tool, &mut world, vec![key_event(Key::Space)]);
+            for cmd in tool.out.drain(..) {
+                if let aurora_net::NetCommand::Build(BuildCmd::SetFlags { physics, temporary, .. }) = cmd {
+                    saw_physics |= physics;
+                    saw_temp |= temporary;
+                }
+            }
+            if saw_physics && saw_temp {
+                break;
+            }
+        }
+        assert!(saw_physics, "keyboard Tab+Space toggles Physical (FLAGS_USE_PHYSICS)");
+        assert!(saw_temp, "keyboard Tab+Space toggles Temporary (FLAGS_TEMPORARY_ON_REZ)");
+    }
+
+    #[test]
+    fn build_nav_shortcuts_run_with_non_text_build_focus_only() {
+        use std::sync::Arc;
+
+        let ctrl = Mods {
+            ctrl: true,
+            shift: false,
+            alt: false,
+        };
+        let none = Mods::default();
+        let mut down = HashSet::new();
+        assert_eq!(
+            Shortcut::take_build_nav_key(&NativeKey::Character("b".into()), KeyCode::KeyB, ctrl, true, false, &mut down),
+            Some(Shortcut::ToggleBuild)
+        );
+        assert_eq!(
+            Shortcut::take_build_nav_key(&NativeKey::Character("4".into()), KeyCode::Digit4, ctrl, true, false, &mut down),
+            Some(Shortcut::Open(Tool::Create))
+        );
+        assert!(Shortcut::takes_build_nav_press(
+            &NativeKey::Character("b".into()),
+            KeyCode::KeyB,
+            ctrl,
+            true,
+            false
+        ));
+        assert!(Shortcut::takes_build_nav_press(
+            &NativeKey::Character("4".into()),
+            KeyCode::Digit4,
+            ctrl,
+            true,
+            false
+        ));
+        for (k, c, m) in [
+            (NativeKey::Character("g".into()), KeyCode::KeyG, none),
+            (NativeKey::Character("d".into()), KeyCode::KeyD, ctrl),
+            (NativeKey::Named(winit::keyboard::NamedKey::Delete), KeyCode::Delete, none),
+            (NativeKey::Named(winit::keyboard::NamedKey::Escape), KeyCode::Escape, none),
+        ] {
+            assert!(!Shortcut::takes_build_nav_press(&k, c, m, true, false));
+            assert_eq!(Shortcut::take_build_nav_key(&k, c, m, true, false, &mut down), None);
+        }
+
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut tool = BuildTool::default();
+        let mut settings = BuildSettings::default();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let ctrl_mod = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let btn_in_build = std::cell::Cell::new(egui::Id::NULL);
+        let btn_outside = std::cell::Cell::new(egui::Id::NULL);
+        let field_in_build = std::cell::Cell::new(egui::Id::NULL);
+        let mut text = String::new();
+        let mut open = true;
+        let mut frame = |tool: &mut BuildTool, world: &mut World, settings: &mut BuildSettings, events: Vec<egui::Event>| {
+            let out =
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        super::super::shortcuts(ui.ctx(), tool, world, settings);
+                        crate::ui::widgets::Floater::new(
+                            super::super::INSPECTOR_ID,
+                            "Build",
+                            egui::pos2(20.0, 20.0),
+                            egui::vec2(260.0, 180.0),
+                        )
+                        .show(ui.ctx(), &p, &mut open, |ui| {
+                            btn_in_build.set(ui.button("Action").id);
+                            field_in_build.set(ui.text_edit_singleline(&mut text).id);
+                        });
+                        let mut other_open = true;
+                        crate::ui::widgets::Floater::new("unrelated_floater", "Other", egui::pos2(320.0, 20.0), egui::vec2(220.0, 120.0))
+                            .show(ui.ctx(), &p, &mut other_open, |ui| {
+                                btn_outside.set(ui.button("Outside").id);
+                            });
+                    },
+                );
+            let _ = crate::ui::login::test_output(out);
+        };
+        let tap = |key: Key, physical: Option<Key>, modifiers: egui::Modifiers| {
+            vec![
+                egui::Event::Key {
+                    key,
+                    physical_key: physical,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Key {
+                    key,
+                    physical_key: physical,
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+            ]
+        };
+
+        tool.open = true;
+        tool.main_open = true;
+        tool.tool = Tool::Edit;
+        frame(&mut tool, &mut world, &mut settings, Vec::new());
+
+        // Non-text button in Build: Ctrl+4 switches to Create; non-nav shortcuts (Ctrl+Shift+B) stay blocked.
+        ctx.memory_mut(|m| m.request_focus(btn_in_build.get()));
+        frame(&mut tool, &mut world, &mut settings, Vec::new());
+        assert!(super::super::non_text_focus_in_build(&ctx));
+        let ctrl_shift = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(!tool.ui.grid_options_open);
+        frame(&mut tool, &mut world, &mut settings, tap(Key::B, None, ctrl_shift));
+        assert!(
+            !tool.ui.grid_options_open,
+            "Ctrl+Shift+B stays blocked while Build button has focus"
+        );
+        frame(&mut tool, &mut world, &mut settings, tap(Key::Num4, Some(Key::Num4), ctrl_mod));
+        assert_eq!(tool.tool, Tool::Create, "Ctrl+4 switches to Create while Build button has focus");
+        assert!(tool.tool_window_open(Tool::Create));
+
+        // Ctrl+B closes Build (and Create, since create_closes_with_main defaults to true).
+        frame(&mut tool, &mut world, &mut settings, tap(Key::B, None, ctrl_mod));
+        assert!(!tool.open && !tool.main_open, "Ctrl+B closes Build while Build button has focus");
+
+        // Text field inside Build blocks Ctrl+4 and Ctrl+B.
+        tool.open = true;
+        tool.main_open = true;
+        tool.tool = Tool::Edit;
+        ctx.memory_mut(|m| m.request_focus(field_in_build.get()));
+        frame(&mut tool, &mut world, &mut settings, Vec::new());
+        assert!(!super::super::non_text_focus_in_build(&ctx));
+        frame(&mut tool, &mut world, &mut settings, tap(Key::Num4, Some(Key::Num4), ctrl_mod));
+        assert_eq!(tool.tool, Tool::Edit);
+
+        // Button in an unrelated floater outside Build blocks Ctrl+4 and Ctrl+B.
+        ctx.memory_mut(|m| m.request_focus(btn_outside.get()));
+        frame(&mut tool, &mut world, &mut settings, Vec::new());
+        assert!(!super::super::non_text_focus_in_build(&ctx));
+        frame(&mut tool, &mut world, &mut settings, tap(Key::Num4, Some(Key::Num4), ctrl_mod));
+        assert_eq!(tool.tool, Tool::Edit);
+    }
+
+    #[test]
+    fn legacy_user_step_targets_inspector_when_switching_tools() {
+        let ctx = egui::Context::default();
+        let mut tool = BuildTool {
+            open: true,
+            tool: Tool::Edit,
+            ..Default::default()
+        };
+        tool.ui.legacy_window = true;
+        {
+            let _kb = crate::ui::widgets::scope_keyboard_trigger(&ctx);
+            super::super::tool_floaters::user_step(&ctx, &mut tool, |t| t.set_tool(Tool::Create));
+        }
+        assert_eq!(tool.tool, Tool::Create);
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(super::super::INSPECTOR_ID).with("auto_focus"))),
+            Some(true),
+            "Legacy Build targets INSPECTOR_ID on tool switch"
+        );
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(super::super::tool_floaters::floater_id(Tool::Create)).with("auto_focus"))),
+            None,
+            "Legacy Build must not target build_tool_create"
+        );
     }
 }

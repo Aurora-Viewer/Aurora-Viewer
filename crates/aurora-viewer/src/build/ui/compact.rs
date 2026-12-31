@@ -839,6 +839,11 @@ pub(super) fn tool_panel(
                     tool.shape_capture = false;
                     tool.activate(Tool::Create);
                 }
+                Some(tools::CreateClick::RezHere) => {
+                    if tool.place_in_front(world, s) && !s.keep_tool {
+                        crate::ui::widgets::focus_floater(ui.ctx(), super::INSPECTOR_ID);
+                    }
+                }
                 Some(tools::CreateClick::KeepCreating) | None => {}
             }
         }

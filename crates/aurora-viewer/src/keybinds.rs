@@ -2031,6 +2031,7 @@ pub fn native_shortcut_key(key: &winit::keyboard::Key, code: KeyCode) -> Option<
         Key::Character(letter) => E::from_name(letter),
         Key::Named(NamedKey::Escape) => Some(E::Escape),
         Key::Named(NamedKey::Delete) => Some(E::Delete),
+        Key::Named(NamedKey::Enter) => Some(E::Enter),
         Key::Named(_) => return None,
         _ => None,
     };

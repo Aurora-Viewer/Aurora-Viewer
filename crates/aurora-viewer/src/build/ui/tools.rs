@@ -142,6 +142,22 @@ pub enum CreateClick {
     /// "Keep creating" just turned on (Aurora window only): Create is put
     /// in use, as the option says (human request, 2026-11-25).
     KeepCreating,
+    /// Keyboard-accessible "Create" button: rez the chosen shape in front of
+    /// the avatar without needing a mouse click in the world.
+    RezHere,
+}
+
+fn create_action_button(ui: &mut egui::Ui, p: &Palette, height: f32) -> bool {
+    let width = ui.available_width();
+    crate::ui::widgets::action_button(
+        ui,
+        p,
+        "wand",
+        aurora_i18n::tr!("build-compact-create"),
+        crate::ui::widgets::ActionKind::Primary,
+        Vec2::new(width, height),
+    )
+    .clicked()
 }
 
 /// The Aurora Create panel, `active` while Create is the tool in use, with
@@ -154,6 +170,10 @@ pub fn create_panel(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, activ
         // the Legacy style's window keeps it
         s.copy_selection = false;
         let mut picked = create_shapes(ui, p, s, cell, active, Some(capturing));
+        ui.add_space(6.0);
+        if create_action_button(ui, p, 24.0) {
+            picked = Some(CreateClick::RezHere);
+        }
         if s.create_options_shown {
             ui.add_space(12.0);
             if create_options(ui, p, s, false) && picked.is_none() {
@@ -187,7 +207,7 @@ pub fn create_panel(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, activ
 }
 
 /// floater_tools.xml: the 5 × 3 shape grid to the left of the rez options.
-pub(super) fn create_legacy_panel(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
+pub(super) fn create_legacy_panel(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) -> bool {
     let rect = ui.max_rect();
     let middle = rect.left() + rect.width() * 0.5;
     let mut shapes = super::legacy::pane(
@@ -203,6 +223,8 @@ pub(super) fn create_legacy_panel(ui: &mut egui::Ui, p: &Palette, s: &mut BuildS
         "legacy-create-options",
     );
     create_options(&mut options, p, s, true);
+    options.add_space(4.0);
+    create_action_button(&mut options, p, 22.0)
 }
 
 /// The shape grid. The chosen shape is lit in the accent while Create is

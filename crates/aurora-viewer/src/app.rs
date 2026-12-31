@@ -4302,13 +4302,14 @@ impl App {
     }
 
     /// Whether the build tools run this key press, as the key handler
-    /// decides it (`build_keyboard` there; `Shortcut::takes_press`).
+    /// decides it (`build_keyboard` / `build_nav` there; `Shortcut::takes_press`
+    /// and `Shortcut::takes_build_nav_press`).
     fn build_takes_press(&self, key: &winit::keyboard::Key, code: KeyCode, mods: Mods) -> bool {
-        let build_keyboard = self.in_world()
-            && self.build_reads_keys()
-            && !self.egui_ctx.egui_wants_keyboard_input()
-            && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
+        let base = self.in_world() && self.build_reads_keys() && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
+        let build_keyboard = base && !self.egui_ctx.egui_wants_keyboard_input();
+        let build_nav = base && !build_keyboard && crate::build::ui::non_text_focus_in_build(&self.egui_ctx);
         crate::build::ui::Shortcut::takes_press(key, code, mods, self.build.open, self.photo_full_frame(), build_keyboard)
+            || (build_nav && crate::build::ui::Shortcut::takes_build_nav_press(key, code, mods, self.build.open, self.photo_full_frame()))
     }
 
     /// The build tools read their shortcuts this frame: with the interface's
@@ -30778,10 +30779,9 @@ impl ApplicationHandler for App {
                     // The command table is shared with egui's dispatcher:
                     // an editing accelerator must never become a held move.
                     let input = Input::key(code);
-                    let build_keyboard = self.in_world()
-                        && !altgr_text
-                        && !self.egui_ctx.egui_wants_keyboard_input()
-                        && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
+                    let build_base = self.in_world() && !altgr_text && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
+                    let build_keyboard = build_base && !self.egui_ctx.egui_wants_keyboard_input();
+                    let build_nav = build_base && !build_keyboard && crate::build::ui::non_text_focus_in_build(&self.egui_ctx);
                     // The build tools run their shortcuts with the
                     // interface's windows (`build::ui::shortcuts`, in
                     // `draw_ui`): where none is drawn, a key kept for them
@@ -30800,6 +30800,20 @@ impl ApplicationHandler for App {
                                 build_keyboard,
                                 &mut self.down,
                             )
+                            .or_else(|| {
+                                build_nav
+                                    .then(|| {
+                                        crate::build::ui::Shortcut::take_build_nav_key(
+                                            &ke.logical_key,
+                                            code,
+                                            mods,
+                                            self.build.open,
+                                            self.photo_full_frame(),
+                                            &mut self.down,
+                                        )
+                                    })
+                                    .flatten()
+                            })
                         })
                         .flatten();
                     let ui_shortcut = build_shortcut.is_some();
