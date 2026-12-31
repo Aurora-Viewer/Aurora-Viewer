@@ -247,6 +247,12 @@ fn editing(cx: &mut Cx) {
             }
             changed
         });
+        // the six arrows of LLManipTranslate, which has no setting for them
+        cx.toggle(
+            tr!("build-move-arrows-both-sides"),
+            tr!("ui-options-build-move-arrows-both-sides-hint"),
+            &field!(build.move_arrows_both_sides),
+        );
         // LimitDragDistance and MaxDragDistance (Build 1 preferences)
         cx.keywords("LimitDragDistance").toggle(
             tr!("ui-options-build-limit-drag"),

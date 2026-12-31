@@ -2963,6 +2963,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_BUILD_FRAME=<n>` | Start frame of the build script |
 | `AURORA_DEMO_BUILD_FOCUS=off\|on` | Focus and camera following while editing |
 | `AURORA_DEMO_BUILD_HANDLES=<percent>` | Size of the edit handles |
+| `AURORA_DEMO_BUILD_ARROWS=both\|opposite` | Move arrows on both sides of each axis |
 | `AURORA_DEMO_BUILD_EDGE=<edge>` | Move to the edge, hold then release |
 | `AURORA_DEMO_BUILD_ECHO=<ms>` | The demo answers transform edits a round trip late |
 | `AURORA_DEMO_MATERIAL_DELAY=<seconds>` | With `AURORA_DEMO_BUILD_TAB=texture:bp-loading`, when the region gives the edited object's Blinn-Phong material (15 by default) |
@@ -3047,6 +3048,12 @@ example `AURORA_DEMO_BUILD=move,object:151` with `150`. Compare the arrows,
 plane squares, rotation rings (`rotate`) and stretch handles (`stretch`)
 with a 100 % capture: everything grows by the same factor, strokes
 included, and a handle can be grabbed anywhere on its larger shape.
+
+`AURORA_DEMO_BUILD_ARROWS=both` turns on "Move arrows on both sides" when the
+script opens the build tools: with `AURORA_DEMO_BUILD=move,object:151`, six
+arrows instead of three, the plane squares outside them. `opposite` also makes
+the script drag by the negative end: `move,object:151,x,80,0` moves the object
+as the positive arrow does, and both arrows of the axis stay lit.
 
 `AURORA_DEMO_OBJECT_SNAP=1` adds six boxes 6 m along the start view (use
 `AURORA_DEMO_POS="80,100"` for open land): a slab, a blue cube floating

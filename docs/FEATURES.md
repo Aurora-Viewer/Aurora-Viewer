@@ -340,7 +340,8 @@ simulator's physics.
 - **Build tools that stay out of the way**: a compact editor you can arrange
   yourself, larger material previews for Blinn-Phong and PBR, a live preview
   of the prim you are about to create, outlines that stay visible while you
-  move transparent objects, edit handles you can make bigger, and parcel
+  move transparent objects, edit handles you can make bigger, move arrows on
+  both sides of each axis if you want them (Preferences › Build), and parcel
   boundary shortcuts in the terrain menus. Default permissions (Inventory ›
   New) apply to everything you create or import. In a busy sandbox, select
   only your own objects, or only the ones you may move; prefer the classic

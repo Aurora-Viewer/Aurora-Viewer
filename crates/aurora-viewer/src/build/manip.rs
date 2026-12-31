@@ -31,7 +31,8 @@
 //! 80 pt move arrows and separated plane handles for easier picking, a 100 pt
 //! rotation sphere, thicker strokes and 14 pt stretch boxes. The "Manipulator
 //! size" setting (`gizmo_scale`) scales the whole manipulator, pick areas
-//! included. Objects follow the mouse locally;
+//! included. One move arrow per axis, or one at both ends like the reference
+//! viewers (`move_arrows_both_sides`). Objects follow the mouse locally;
 //! MultipleObjectUpdate goes out on release (stretching also every
 //! 0.1 s like LLManipScale::sendUpdates).
 
@@ -110,6 +111,17 @@ fn unit(i: usize) -> Vec3 {
     v
 }
 
+/// The ends that carry a move arrow, as an axis and the direction of its
+/// arrow in the grid's frame: the positive ends, then the negative ones when
+/// both sides are shown, as the six arrow handles of
+/// LLManipTranslate::highlightManipulators and renderTranslationHandles
+/// (the same in the Second Life viewer, Firestorm and Alchemy). Both arrows
+/// of an axis are the same `Part`: they move, light up and grow together.
+fn arrow_ends(both_sides: bool) -> impl Iterator<Item = (usize, Vec3)> {
+    let signs: &[f32] = if both_sides { &[1.0, -1.0] } else { &[1.0] };
+    signs.iter().flat_map(|&sign| (0..3).map(move |i| (i, unit(i) * sign)))
+}
+
 /// Corners of the square handle of the plane whose normal is grid axis `i`,
 /// on the side of the pivot that faces the camera (`signs`), `scale` times
 /// its size at rest.
@@ -134,8 +146,8 @@ fn translate_arrow_bounds(cam: &Cam, f: &Frame, len: f32) -> Option<egui::Rect> 
         Some(())
     };
     include(f.pivot)?;
-    for i in 0..3 {
-        let axis = f.grid.rotation * unit(i);
+    for (_, end) in arrow_ends(f.both_sides) {
+        let axis = f.grid.rotation * end;
         let height = len * ARROW_HEAD.0 * SELECTED_ARROW_SCALE;
         let radius = len * ARROW_HEAD.1 * SELECTED_ARROW_SCALE;
         let base = f.pivot + axis * (len - height * 0.5);
@@ -362,6 +374,8 @@ pub(super) struct Frame {
     prims: usize,
     /// `BuildSettings::gizmo_scale`: factor of every on-screen size.
     pub(super) size: f32,
+    /// `BuildSettings::move_arrows_both_sides`.
+    both_sides: bool,
 }
 
 impl Frame {
@@ -429,6 +443,7 @@ pub(super) fn frame(
         grid,
         prims,
         size: s.gizmo_scale(),
+        both_sides: s.move_arrows_both_sides,
     })
 }
 
@@ -845,8 +860,9 @@ impl Manip {
     }
 
     /// Aurora look of LLManipTranslate::renderTranslationHandles: pale axes
-    /// with one positive arrow per axis and two-color plane handles outside
-    /// their envelope. Hover keeps both axis colors and accents the outline.
+    /// with one positive arrow per axis (or one at both ends,
+    /// `move_arrows_both_sides`) and two-color plane handles outside their
+    /// envelope. Hover keeps both axis colors and accents the outline.
     fn draw_translate(&self, p: &mut Painter3d, s: &BuildSettings, f: &Frame, drag: Option<&Drag>) {
         let cam = p.cam;
         let pal = p.pal;
@@ -885,11 +901,14 @@ impl Manip {
             let hl = self.hover == Some(Part::Plane(i)) || active == Some(Part::Plane(i));
             paint_plane_handle(&p.painter, &pal, q, i, hl, k);
         }
-        // Only positive ends have handles; guidelines show the full axes.
-        let mut arrows: [(f32, usize); 3] = std::array::from_fn(|i| (cam.depth(piv + g * unit(i) * len), i));
+        // Only the ends of `arrow_ends` have handles; guidelines show the
+        // full axes. The farthest arrow is painted first.
+        let mut arrows: Vec<(f32, usize, Vec3)> = arrow_ends(f.both_sides)
+            .map(|(i, end)| (cam.depth(piv + g * end * len), i, g * end))
+            .collect();
         arrows.sort_by(|a, b| b.0.total_cmp(&a.0));
         let (head_h, head_r) = (len * ARROW_HEAD.0, len * ARROW_HEAD.1);
-        for (_, i) in arrows {
+        for (_, i, a) in arrows {
             let selected = active == Some(Part::Arrow(i)) || self.hover == Some(Part::Arrow(i));
             if active.is_some() && !selected {
                 continue;
@@ -899,7 +918,6 @@ impl Manip {
             } else {
                 (fade(GRIDLINE, 0.85), axis_color(&pal, i), STROKE_PX.0 * k)
             };
-            let a = g * unit(i);
             let sc = self.arrow_scale[i].max(1.0);
             let base = piv + a * (len - head_h * 0.5 * sc);
             p.line_cased(piv, base, shaft, width);
@@ -1320,11 +1338,13 @@ fn pick_translate(cam: &Cam, f: &Frame, m: Pos2) -> Option<Part> {
     // Prefer the axis when a plane projects over its shaft or head. The
     // larger move arrows must remain safe to grab from an oblique view.
     // (depth of the end, part, start, end)
-    let mut segs: [(f32, Part, Vec3, Vec3); 3] = std::array::from_fn(|i| {
-        let a = g * unit(i);
-        let (s0, s1) = (piv + a * len * HOTSPOT_START, piv + a * len * HOTSPOT_END);
-        (cam.depth(s1), Part::Arrow(i), s0, s1)
-    });
+    let mut segs: Vec<(f32, Part, Vec3, Vec3)> = arrow_ends(f.both_sides)
+        .map(|(i, end)| {
+            let a = g * end;
+            let (s0, s1) = (piv + a * len * HOTSPOT_START, piv + a * len * HOTSPOT_END);
+            (cam.depth(s1), Part::Arrow(i), s0, s1)
+        })
+        .collect();
     segs.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (_, part, s0, s1) in segs {
         let (Some(a), Some(b)) = (cam.project(s0), cam.project(s1)) else {
@@ -2906,8 +2926,37 @@ mod tests {
             },
             prims: 1,
             size,
+            both_sides: false,
         };
         (piv, cam, f)
+    }
+
+    /// The six arrows of LLManipTranslate, on request only: the negative
+    /// ends are picked as their axis, and the plane squares stay usable
+    /// outside the larger envelope.
+    #[test]
+    fn both_sides_adds_an_arrow_at_the_negative_end_of_each_axis() {
+        assert!(!BuildSettings::default().move_arrows_both_sides);
+        assert_eq!(arrow_ends(false).count(), 3);
+        assert_eq!(arrow_ends(true).count(), 6);
+        for size in [0.5, 1.0, 3.0] {
+            for rotation in [Quat::IDENTITY, Quat::from_euler(EulerRot::XYZ, 0.4, 0.7, -0.2)] {
+                let (piv, cam, mut one) = translate_view(size);
+                one.grid.rotation = rotation;
+                let both = Frame { both_sides: true, ..one };
+                let len = arrow_length(&cam, &one, piv);
+                for i in 0..3 {
+                    // the arrow's head, clear of the other axes' shafts
+                    let tip = |sign: f32| cam.project(piv + rotation * unit(i) * len * 1.1 * sign).unwrap();
+                    assert_eq!(pick_translate(&cam, &one, tip(1.0)), Some(Part::Arrow(i)));
+                    assert_ne!(pick_translate(&cam, &one, tip(-1.0)), Some(Part::Arrow(i)));
+                    for sign in [1.0, -1.0] {
+                        assert_eq!(pick_translate(&cam, &both, tip(sign)), Some(Part::Arrow(i)), "{i} {sign}");
+                    }
+                }
+                assert_plane_anchors_outside_arrows(&cam, &both);
+            }
+        }
     }
 
     #[test]
@@ -2964,9 +3013,9 @@ mod tests {
         }
         // Sample actual arrow clicks and their tolerance, independently of
         // the envelope calculation: none may ever grab a plane.
-        for i in 0..3 {
+        for (_, end) in arrow_ends(f.both_sides) {
             for along in [0.2, 0.5, 0.9, 1.13, 1.2] {
-                let at = cam.project(f.pivot + f.grid.rotation * unit(i) * len * along).unwrap();
+                let at = cam.project(f.pivot + f.grid.rotation * end * len * along).unwrap();
                 for offset in [egui::Vec2::ZERO, egui::vec2(9.0, 0.0), egui::vec2(0.0, -9.0)] {
                     assert!(!matches!(pick_translate(cam, f, at + offset * f.size), Some(Part::Plane(_))));
                 }

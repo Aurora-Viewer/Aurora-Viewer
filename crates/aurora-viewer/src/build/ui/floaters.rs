@@ -300,7 +300,7 @@ pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettin
 }
 
 /// Aurora: the size of the edit handles, in percent of the Legacy Viewer's
-/// fixed screen sizes (#1328).
+/// fixed screen sizes (#1328), and its move arrows on both sides (#7702).
 pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
     ui.spacing_mut().slider_width = slider_width(ui, aurora_i18n::tr!("build-ui-floaters-handle-size"));
     let range = crate::build::GIZMO_SCALE_RANGE;
@@ -318,6 +318,16 @@ pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSetti
             s.gizmo_scale = percent / 100.0;
         }
     });
+    if let Some(v) = check(
+        ui,
+        p,
+        s.move_arrows_both_sides,
+        false,
+        aurora_i18n::tr!("build-move-arrows-both-sides"),
+        true,
+    ) {
+        s.move_arrows_both_sides = v;
+    }
 }
 
 /// What Shift+click and Ctrl+click on an object do with the Edit tool

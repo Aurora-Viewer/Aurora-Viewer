@@ -78,6 +78,8 @@
 //! Aurora style; the last one is the tool in use), `+edit` gives the tool
 //! back to Edit, their windows staying.
 //! `AURORA_DEMO_BUILD_HANDLES=<percent>` sets the edit handle size.
+//! `AURORA_DEMO_BUILD_ARROWS=both|opposite` shows the move arrows on both
+//! sides; `opposite` also drags x, y or z by its negative end.
 //! `AURORA_DEMO_BUILD_FOCUS=off|on` focuses the selected object before the
 //! drag, with edit camera tracking disabled/enabled.
 //! `AURORA_DEMO_BUILD_EDGE=left|right|top|bottom` moves the cursor to an
@@ -207,7 +209,10 @@ fn handle_px(tool: &BuildTool, world: &World, s: &BuildSettings, part: Part) -> 
         v
     };
     let p = match part {
-        Part::Arrow(i) => c + g.rotation * unit(i) * len * 0.9,
+        Part::Arrow(i) => {
+            let sign = if demo_arrows().as_deref() == Some("opposite") { -1.0 } else { 1.0 };
+            c + g.rotation * unit(i) * len * 0.9 * sign
+        }
         Part::Plane(i) => {
             let q = super::manip::plane_handles(cam, &f)[i]?;
             let p = q[0].lerp(q[2], 0.5);
@@ -239,13 +244,22 @@ fn handle_px(tool: &BuildTool, world: &World, s: &BuildSettings, part: Part) -> 
     cam.project_px(p)
 }
 
-/// AURORA_DEMO_BUILD_HANDLES: the edit handle size, in percent.
+/// AURORA_DEMO_BUILD_ARROWS=both|opposite: the move arrows on both sides.
+fn demo_arrows() -> Option<String> {
+    std::env::var("AURORA_DEMO_BUILD_ARROWS").ok().map(|v| v.trim().to_owned())
+}
+
+/// AURORA_DEMO_BUILD_HANDLES: the edit handle size, in percent; and
+/// AURORA_DEMO_BUILD_ARROWS.
 pub fn apply_handle_size(s: &mut BuildSettings) {
     if let Some(percent) = std::env::var("AURORA_DEMO_BUILD_HANDLES")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
     {
         s.gizmo_scale = percent / 100.0;
+    }
+    if matches!(demo_arrows().as_deref(), Some("both" | "opposite")) {
+        s.move_arrows_both_sides = true;
     }
 }
 
