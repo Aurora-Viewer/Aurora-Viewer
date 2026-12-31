@@ -838,7 +838,50 @@ scripts is disabled, start it as
   and a picture and a log per scene. They name your computer's processor,
   graphics card, driver and system. Your home folder, your account's name and
   your sound devices are taken out, so the folder can be shared.
-- Testing a pull request, or on the grid, is not part of it yet.
+
+### Testing a pull request
+
+Builds a pull request of the team, starts it beside your own viewer, and goes
+through the steps of its "How to test" with you, one at a time. In Claude Code,
+with the pull request's number:
+
+```
+/qa 7711
+```
+
+Claude shows you the steps before anything is built, does the offline ones it
+can do alone, opens the viewer for the others, writes down what you see, and
+makes a report like the beta's. **You** log in when a step needs the grid, and
+nothing is posted until you say yes. Without Claude:
+
+```powershell
+./scripts/qa-pr.ps1 7711              # who wrote it, its steps; builds nothing
+./scripts/qa-pr.ps1 7711 build        # 10 to 40 minutes the first time
+./scripts/qa-pr.ps1 7711 open         # the viewer, for the steps; -Offline: the demo
+./scripts/qa-pr.ps1 7711 result -Step 1 -Result ok      # or failed, unsure, skipped, with -Note "what you saw"
+./scripts/qa-pr.ps1 7711 report
+./scripts/qa-pr.ps1 7711 clean        # deletes the build and the test's profile, keeps the report
+```
+
+- **Only the team's pull requests**, for now: building one runs its code on
+  your PC. GitHub is asked whether the author has write access, before the
+  plan and again before the build. It only answers that to someone who has
+  write access too: with another account every pull request is refused, so ask
+  a maintainer. No command written in a pull request is ever run.
+- **One commit**: the test is of the commit you were shown. The script stops
+  if the pull request has moved on before the build, checks that the viewer is
+  that build each time it starts, and the report names the commit and says
+  whether newer ones came.
+- **Your settings stay as they are**: the viewer has settings, cache and chat
+  logs of its own, so it starts like a new installation (on Linux without
+  DLSS, which has to be set up per profile). Only the password store of the PC
+  is shared: leave "remember password" off. Say no to an update it offers.
+- **It needs** what a build needs ([docs/BUILDING.md](docs/BUILDING.md)) and
+  GitHub CLI, logged in. The build shares `RELEASE\src` with
+  `build-release.bat`; your viewer in `RELEASE\Aurora-Viewer` is not touched.
+- Everything is in `QA\pr\<number>-<commit>\`: `report\` can be shared, its
+  steps and notes are in it word for word. The logs of a login name people and
+  places: they stay in `profile\` and are in no report.
 
 ## Where the files are
 

@@ -209,6 +209,22 @@ them. Its table of scenes and its checks are in `scripts/tools/qa.ps1`.
   its exit code: for a desktop where the windows need a place of their own.
 - `scripts/test-qa.ps1` tests it with a stand-in for the viewer.
 
+`scripts/qa-pr.ps1` (HUMANS.md, "Testing a pull request"; `/qa <number>`) does
+the same for the steps of a pull request; its rules are in
+`scripts/tools/qa-pr.ps1`, its tests in `scripts/test-qa-pr.ps1`.
+
+- Its offline scenes (`demo`, `open -Offline`) run like those above. `-With`
+  passes variables of this file on, except those the routine sets itself and
+  those that name a file, a folder or an address.
+- For a login, `AURORA_UPDATE_TEST_ROOT` is no help: it turns the login off.
+  `open` moves the user's folders instead, for that process alone: `USERPROFILE`,
+  `APPDATA` and `LOCALAPPDATA` on Windows, `HOME` on macOS, the four `XDG_*_HOME`
+  on Linux. It stops the viewer when no log appears there. The password store
+  is the system's and stays shared.
+- "How to test" is read as the PR description check reads it: numbered steps
+  with an `Expect:` line. Variables written there as `AURORA_NAME=value` are
+  listed for the tester; commands are only shown.
+
 ## Main window account title
 
 Inspect the native title bar or query the title of the viewer window by
