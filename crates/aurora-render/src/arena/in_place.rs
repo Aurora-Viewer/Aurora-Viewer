@@ -8,8 +8,9 @@
 //! and the terrain, whose frames lie there) have blocks of their own. The
 //! others have no memory in that stream: a third of what a vertex takes.
 //!
-//! A long mesh gets several blocks at once. Where memory is short a mesh
-//! may also use the end of one run and the beginning of its neighbour:
+//! A long mesh gets several blocks at once. Where memory is short, runs
+//! can be smaller than a block so even a full card can give some back
+//! without a copy. A mesh may span a run and its neighbour:
 //! the addresses are contiguous even when their backing memory is not.
 //! Each run keeps its own ranges and can give back its empty pages (squeeze.rs).
 
@@ -24,6 +25,18 @@ pub(crate) mod squeeze;
 pub(crate) const VERTEX_BLOCK: u32 = 1 << 19;
 /// Indices in a block: 8 MB.
 pub(crate) const INDEX_BLOCK: u32 = 1 << 22;
+/// The finest division that leaves whole pages in every stream. One
+/// unit of the 6 MiB second stream covers three 64 KiB pages.
+const UNITS: u32 = 32;
+/// Under pressure a quarter comes at a time (3, 4.5 or 2 MiB). For a
+/// mesh already waiting, a few runs per buffer can be smaller still.
+/// They can empty even when no whole quarter does, leaving the driver
+/// room for the first copy of a squeeze.
+const QUARTER: u32 = UNITS / 4;
+const FINE_RUNS: usize = 8;
+/// Limit the extra Vulkan allocations. A run can own two allocations
+/// after a refill, and the renderer also needs room for other buffers.
+const SMALL_RUNS: usize = 384;
 /// The memory of a buffer comes by pages of this size at most on the cards
 /// that have it (what Vulkan's standard sparse blocks take): a block is a
 /// whole number of them in each buffer.
@@ -69,6 +82,10 @@ impl Kind {
         }
     }
 
+    fn unit(self) -> u32 {
+        self.block() / UNITS
+    }
+
     /// The buffers where it lies.
     fn streams(self) -> &'static [Stream] {
         match self {
@@ -111,20 +128,20 @@ pub(crate) fn bytes_of(parts: &[Part]) -> u64 {
     parts.iter().map(|&(_, _, len)| len).sum()
 }
 
-/// Blocks side by side that come and go together: a single one, or as many as
-/// a mesh longer than a block needs.
+/// A contiguous range that comes and goes together. Its size may vary,
+/// but the units of its address stay the same as the pressure changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Run {
     pub kind: Kind,
-    /// The first block, counted from the start of the buffers.
+    /// The first unit, counted from the start of the buffers.
     pub first: u32,
-    pub blocks: u32,
+    pub units: u32,
 }
 
 impl Run {
     /// Its memory, in all the streams of its kind.
     pub fn bytes(self) -> u64 {
-        u64::from(self.blocks) * u64::from(self.kind.block()) * self.kind.element()
+        u64::from(self.elements()) * self.kind.element()
     }
 
     /// Where its memory lies, buffer by buffer.
@@ -136,11 +153,11 @@ impl Run {
 
     /// The first element.
     fn start(self) -> u32 {
-        self.first * self.kind.block()
+        self.first * self.kind.unit()
     }
 
     fn elements(self) -> u32 {
-        self.blocks * self.kind.block()
+        self.units * self.kind.unit()
     }
 }
 
@@ -227,9 +244,13 @@ impl Open {
 
 /// The blocks of the vertices, or those of the indices.
 struct Space {
-    /// For each block, whether a run has it: asked for, open, or on its way
-    /// back to the driver.
-    taken: Vec<bool>,
+    /// Virtual addresses reserved by runs that are pending, open or on
+    /// their way back to the driver. Index the gaps as we do for meshes.
+    addresses: RangeAllocator,
+    /// Runs smaller than a block, and those smaller than a quarter.
+    /// Both include pending requests and runs on their way back.
+    small: usize,
+    fine: usize,
     /// In their order in the buffers.
     open: Vec<Open>,
     asked: Vec<Run>,
@@ -238,7 +259,9 @@ struct Space {
 impl Space {
     fn new(blocks: u32) -> Self {
         Space {
-            taken: vec![false; blocks as usize],
+            addresses: RangeAllocator::new(blocks * UNITS),
+            small: 0,
+            fine: 0,
             open: Vec::new(),
             asked: Vec::new(),
         }
@@ -252,7 +275,7 @@ impl Space {
             || b.longest == 0
             || a.longest + b.longest < need
             || a.run.kind != b.run.kind
-            || a.run.first + a.run.blocks != b.run.first
+            || a.run.first + a.run.units != b.run.first
         {
             return None;
         }
@@ -265,29 +288,48 @@ impl Space {
     }
 
     /// A retry should not evict a mesh for a face that fits across a join.
-    fn longest(&self, pack: bool) -> u32 {
-        let longest = self.open.iter().map(|o| o.longest).max().unwrap_or(0);
-        if !pack {
-            return longest;
+    fn available(&self, pack: bool) -> (u32, u32) {
+        let (mut free, mut longest) = (0, 0);
+        let mut previous: Option<&Open> = None;
+        for open in &self.open {
+            free += open.run.elements() - open.ranges.used();
+            longest = longest.max(open.longest);
+            if pack
+                && open.longest > 0
+                && let Some(a) = previous
+                && let Some((_, span)) = Self::joined(a, open, longest + 1)
+            {
+                longest = span;
+            }
+            previous = Some(open);
         }
-        self.open.windows(2).fold(longest, |best, pair| {
-            Self::joined(&pair[0], &pair[1], best + 1).map_or(best, |(_, span)| span)
-        })
+        (free, longest)
     }
 
-    /// On a small card, use the tail before starting a fresh run. Several
-    /// thousand large faces otherwise strand almost a face in every block.
-    fn across(&mut self, kind: Kind, len: u32, first_fit: Option<usize>) -> Option<u32> {
-        let end = first_fit.map_or(self.open.len(), |i| i + 1);
-        let pair = self.open[..end].windows(2).enumerate().find_map(|(i, pair)| {
-            let [a, b] = pair else { return None };
-            if a.run.kind != kind {
+    /// The lowest room available, including a tail that joins the
+    /// next run when packing. Look for both in a single walk.
+    fn take(&mut self, kind: Kind, len: u32, pack: bool) -> Option<u32> {
+        let join = pack && len <= kind.block();
+        let (i, tail) = self.open.iter().enumerate().find_map(|(i, a)| {
+            if a.longest == 0 || a.run.kind != kind {
                 return None;
             }
-            let (tail, _) = Self::joined(a, b, len)?;
-            (tail < len).then_some((i, tail))
+            if a.longest >= len {
+                return Some((i, 0));
+            }
+            if !join {
+                return None;
+            }
+            let (tail, _) = Self::joined(a, self.open.get(i + 1)?, len)?;
+            Some((i, tail))
         })?;
-        let (i, tail) = pair;
+        if tail == 0 {
+            let open = &mut self.open[i];
+            let at = open.ranges.alloc(len)?;
+            open.longest = open.ranges.largest();
+            open.empty_since = None;
+            return Some(open.run.start() + at);
+        }
         let [a, b] = &mut self.open[i..=i + 1] else { unreachable!() };
         a.ranges.take_at(a.run.elements() - tail, tail);
         b.ranges.take_at(0, len - tail);
@@ -296,22 +338,6 @@ impl Space {
         a.empty_since = None;
         b.empty_since = None;
         Some(b.run.start() - tail)
-    }
-
-    /// The lowest room available, so the higher runs empty by themselves.
-    fn take(&mut self, kind: Kind, len: u32, pack: bool) -> Option<u32> {
-        let first = self.open.iter().position(|o| o.run.kind == kind && o.longest >= len);
-        if pack
-            && len <= kind.block()
-            && let Some(at) = self.across(kind, len, first)
-        {
-            return Some(at);
-        }
-        let open = &mut self.open[first?];
-        let at = open.ranges.alloc(len)?;
-        open.longest = open.ranges.largest();
-        open.empty_since = None;
-        Some(open.run.start() + at)
     }
 
     /// What lay there is freed; its kind.
@@ -349,17 +375,13 @@ impl Space {
         self.asked.iter().any(|r| r.kind == kind && r.elements() >= len) || self.open.iter().any(filled)
     }
 
-    /// The lowest place for that many blocks side by side, starting at
-    /// a preferred address. This is virtual space: a gap costs no blocks.
-    fn place_from(&self, mut at: usize, blocks: u32) -> Option<u32> {
-        let blocks = blocks as usize;
-        while at + blocks <= self.taken.len() {
-            match self.taken[at..at + blocks].iter().rposition(|&taken| taken) {
-                Some(last) => at += last + 1,
-                None => return Some(at as u32),
-            }
-        }
-        None
+    /// The lowest place for that many units side by side, starting at
+    /// a preferred address. Gaps in this virtual space cost no memory.
+    fn place_from(&self, start: u32, units: u32) -> Option<u32> {
+        self.addresses.holes().find_map(|(first, len)| {
+            let at = start.max(first);
+            (at + units <= first + len).then_some(at)
+        })
     }
 
     /// This run is no longer waited for; whether it was.
@@ -370,7 +392,18 @@ impl Space {
     }
 
     fn mark(&mut self, run: Run, taken: bool) {
-        self.taken[run.first as usize..(run.first + run.blocks) as usize].fill(taken);
+        if taken {
+            self.addresses.take_at(run.first, run.units);
+        } else {
+            self.addresses.free(run.first, run.units);
+        }
+        let count = |n: usize| if taken { n + 1 } else { n - 1 };
+        if run.units < UNITS {
+            self.small = count(self.small);
+        }
+        if run.units < QUARTER {
+            self.fine = count(self.fine);
+        }
     }
 
     /// Elements that the meshes of a kind can still take, those of the runs
@@ -407,6 +440,9 @@ pub(super) struct InPlace<M> {
     full: bool,
     squeeze: Squeeze,
     squeezed_at: Instant,
+    /// A large squeeze could not start. Return even empty runs kept
+    /// ahead of arrivals until the driver has room for a copy.
+    release_ahead: bool,
     /// The pressure from which on runs are squeezed; None for never.
     squeezes_from: Option<u8>,
     /// The last [`Self::tell`], and what was squeezed since.
@@ -434,6 +470,7 @@ impl<M: Memory> InPlace<M> {
             full: false,
             squeeze: Squeeze::Rest(now),
             squeezed_at: now,
+            release_ahead: false,
             squeezes_from: squeeze::wanted(std::env::var("AURORA_GEOMETRY_SQUEEZE").ok().as_deref()),
             told: None,
             count: Count::default(),
@@ -525,14 +562,16 @@ impl<M: Memory> InPlace<M> {
         let empty = self.empty_pieces().map(|bytes| mb(bytes).to_string()).join(" ");
         let squeezed = std::mem::take(&mut self.count);
         Some(format!(
-            "{} MB, {} used, empty by whole blocks, halves and so on to 1/{}: {empty}; squeezed {} times since, {} MB to {}, {} given again",
+            "{} MB, {} used, empty by whole blocks, halves and so on to 1/{}: {empty}; squeezed {} times since, {} MB to {}, {} given again, {} stalled, {} MB returned empty",
             mb(self.bytes()),
             mb(self.used_bytes()),
             1 << (PIECES - 1),
             squeezed.times,
             mb(squeezed.from),
             mb(squeezed.to),
-            mb(squeezed.again)
+            mb(squeezed.again),
+            squeezed.stalled,
+            mb(squeezed.returned)
         ))
     }
 
@@ -545,13 +584,14 @@ impl<M: Memory> InPlace<M> {
     /// What is free in the blocks that have their memory, whatever the kind:
     /// more than one mesh may find there, never less.
     pub fn available(&self) -> MeshSpace {
-        let free = |space: &Space| space.open.iter().map(|o| o.run.elements() - o.ranges.used()).sum();
         let pack = self.pressure() > 0;
+        let (vertices, vertex_span) = self.vertices.available(pack);
+        let (indices, index_span) = self.indices.available(pack);
         MeshSpace {
-            vertices: free(&self.vertices),
-            indices: free(&self.indices),
-            vertex_span: self.vertices.longest(pack),
-            index_span: self.indices.longest(pack),
+            vertices,
+            indices,
+            vertex_span,
+            index_span,
         }
     }
 
@@ -559,8 +599,8 @@ impl<M: Memory> InPlace<M> {
     /// waited out, or one of the buffers has no block left. What waits for
     /// room would otherwise be prepared over and over for nothing.
     pub fn refused(&self, now: Instant) -> bool {
-        let left = |space: &Space| space.place_from(0, 1).is_some();
-        !(left(&self.vertices) && left(&self.indices) && self.backoff.ready(now))
+        let left = |space: &Space| space.addresses.largest() >= self.minimum(space, false) || space.open.iter().any(Open::refillable);
+        !(self.backoff.ready(now) && left(&self.vertices) && left(&self.indices))
     }
 
     /// Ranges for a mesh of `vertices`, that fills the second stream or not,
@@ -651,28 +691,48 @@ impl<M: Memory> InPlace<M> {
         }
     }
 
-    /// Asks for room for that many elements side by side: a block, or as many
-    /// as it takes. False while a refusal is waited out, or when no place is
-    /// left.
+    /// Smallest grant allowed even in the last gap in a buffer. An
+    /// advance request must leave space large enough to count as room.
+    fn minimum(&self, space: &Space, ahead: bool) -> u32 {
+        if self.vertices.small + self.indices.small >= SMALL_RUNS {
+            UNITS
+        } else if ahead || space.fine >= FINE_RUNS {
+            QUARTER
+        } else {
+            1
+        }
+    }
+
+    /// Ask for that many elements together, or a run ahead when len is zero.
+    /// Keep a full block as the normal increment. The smaller increments
+    /// change only new runs, never the addresses of meshes already drawn.
     fn ask(&mut self, kind: Kind, len: u32, now: Instant) -> bool {
         if !self.backoff.ready(now) {
             return false;
         }
-        if self.fill(kind, len) {
-            return true;
-        }
-        let blocks = len.div_ceil(kind.block());
+        let space = self.of(kind);
+        let minimum = self.minimum(space, len == 0);
+        let step = if self.pressure() < 2 { UNITS } else { minimum };
+        let need = len.div_ceil(kind.unit()).max(minimum);
+        let units = need.next_multiple_of(step);
         // Interleaving plain and skinned runs prevents both from using
         // their neighbours' tails. On a tight card start new plain runs
         // halfway up the address space, still letting either use it all.
-        let space = self.of(kind);
         let high = kind == Kind::Plain && self.pressure() > 0;
-        let preferred = if high {
-            space.place_from(space.taken.len() / 2, blocks)
-        } else {
-            None
+        let place = |units| {
+            let middle = space.addresses.capacity() / (2 * UNITS) * UNITS;
+            let preferred = high.then(|| space.place_from(middle, units)).flatten();
+            preferred
+                .or_else(|| space.place_from(0, units))
+                .map(|first| Run { kind, first, units })
         };
-        let Some(first) = preferred.or_else(|| space.place_from(0, blocks)) else {
+        // A return to full blocks can leave only shorter gaps between runs.
+        let run = place(units).or_else(|| if need < units { place(need) } else { None });
+        let limit = run.map_or(if len == 0 { step } else { UNITS }, |r| r.units);
+        if self.fill(kind, len, limit) {
+            return true;
+        }
+        let Some(run) = run else {
             if !std::mem::replace(&mut self.full, true) {
                 log::warn!(
                     "geometry memory: no place left at {} MB, in the largest buffers of this GPU: the meshes that do not fit wait",
@@ -681,7 +741,6 @@ impl<M: Memory> InPlace<M> {
             }
             return false;
         };
-        let run = Run { kind, first, blocks };
         let space = self.space(kind);
         space.mark(run, true);
         space.asked.push(run);
@@ -733,7 +792,10 @@ impl<M: Memory> InPlace<M> {
             }
             Answer::Gone(run, bytes) => {
                 self.bytes -= bytes;
+                self.count.returned += bytes;
                 self.space(run.kind).mark(run, false);
+                // A failed squeeze may now have room for its first copy.
+                self.room_returned(now);
                 log::debug!("geometry memory: {} MB, {run:?} given back", self.bytes >> 20);
             }
             Answer::Squeezed(runs) => self.squeezed(&runs, now),
@@ -752,8 +814,10 @@ impl<M: Memory> InPlace<M> {
         match self.pressure() {
             0 => 2 * block,
             1 => block,
-            // (as long as a face can be)
-            _ => block / 8,
+            _ if self.release_ahead => 0,
+            // A full face and part of the next. With quarter blocks
+            // asking only at the last face makes uploads wait more often.
+            _ => 3 * block / 16,
         }
     }
 
@@ -767,7 +831,9 @@ impl<M: Memory> InPlace<M> {
         for kind in Kind::ALL {
             let arriving = self.arriving(kind, now);
             let ahead = self.ahead(kind);
-            while arriving && self.space(kind).room(kind) < ahead && self.ask(kind, 1, now) {}
+            // Once refused, let an actual mesh use the next try.
+            let prefetch = arriving && ahead != 0 && !(self.pressure() >= 2 && self.backoff.waiting());
+            while prefetch && self.space(kind).room(kind) < ahead && self.ask(kind, 0, now) {}
             let keep = match self.pressure() {
                 _ if arriving => ahead,
                 0 => u64::from(kind.block()),
@@ -785,14 +851,21 @@ impl<M: Memory> InPlace<M> {
     fn leave(&mut self, kind: Kind, keep: u64, now: Instant, left: &mut Vec<Run>) {
         let long = if self.pressure() >= 2 { EMPTY_WHEN_SHORT } else { EMPTY };
         let space = self.space(kind);
+        let mut room = None;
         for n in (0..space.open.len()).rev() {
             let open = &space.open[n];
             let empty = open.empty_since.is_some_and(|at| now.saturating_duration_since(at) >= long);
             if open.run.kind != kind || !empty || open.change.is_some() {
                 continue;
             }
-            if space.room(kind) - u64::from(open.room()) < keep {
-                return;
+            if keep != 0 && open.room() != 0 {
+                let available = room.get_or_insert_with(|| space.room(kind));
+                let after = *available - u64::from(open.room());
+                if after < keep {
+                    // A smaller empty run may still be returned.
+                    continue;
+                }
+                *available = after;
             }
             left.push(space.open.remove(n).run);
         }

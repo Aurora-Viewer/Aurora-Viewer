@@ -179,7 +179,7 @@ impl Card {
 
 impl Memory for Card {
     fn ask(&mut self, run: Run) {
-        let taken = |a: &Run, b: &Run| a.first < b.first + b.blocks && b.first < a.first + a.blocks;
+        let taken = |a: &Run, b: &Run| a.first < b.first + b.units && b.first < a.first + a.units;
         let same = |a: &Run, b: &Run| (a.kind == Kind::Indices) == (b.kind == Kind::Indices);
         assert!(!self.given.iter().any(|g| same(g, &run) && taken(g, &run)), "{run:?} asked twice");
         self.asked.push_back(Asked::Give(run, run.parts().collect()));
@@ -275,14 +275,22 @@ const MB: u64 = 1 << 20;
 #[test]
 fn a_block_is_whole_pages_of_the_card() {
     for kind in Kind::ALL {
-        let run = Run { kind, first: 3, blocks: 2 };
+        let run = Run { kind, first: 3, units: 1 };
         let parts: Vec<_> = run.parts().collect();
         assert_eq!(parts.iter().map(|p| p.2).sum::<u64>(), run.bytes());
         for (_, at, bytes) in parts {
             assert!(at.is_multiple_of(PAGE) && bytes.is_multiple_of(PAGE), "{kind:?}");
         }
     }
-    let bytes = |kind| Run { kind, first: 0, blocks: 1 }.bytes() / MB;
+    let bytes = |kind| {
+        Run {
+            kind,
+            first: 0,
+            units: UNITS,
+        }
+        .bytes()
+            / MB
+    };
     assert_eq!((bytes(Kind::Plain), bytes(Kind::Skinned), bytes(Kind::Indices)), (12, 18, 8));
 }
 
@@ -304,7 +312,7 @@ fn the_log_says_what_smaller_blocks_would_give_back() {
     assert_eq!(
         line,
         "38 MB, 0 used, empty by whole blocks, halves and so on to 1/128: 18 22 30 34 36 37 37 37; \
-         squeezed 0 times since, 0 MB to 0, 0 given again"
+         squeezed 0 times since, 0 MB to 0, 0 given again, 0 stalled, 0 MB returned empty"
     );
     assert_eq!(a.tell(start + TELL / 2), None);
     assert!(a.tell(start + TELL).is_some());
@@ -353,7 +361,8 @@ fn plain_and_skinned_runs_grow_side_by_side_without_a_partition() {
         a.reserve(whole, false, 0, false).expect("upper half");
     }
     let lower = a.reserve(whole, false, 0, false).expect("also the lower half");
-    assert_eq!(lower.vertex_offset, 3 * whole);
+    // The short skinned run above took only one unit of block 2.
+    assert_eq!(lower.vertex_offset, 2 * whole + Kind::Skinned.unit());
 }
 
 #[test]
@@ -415,8 +424,8 @@ fn the_end_of_a_plain_run_has_no_skin_and_a_gap_is_not_memory() {
     let mut block = |first| {
         let run = Run {
             kind: Kind::Plain,
-            first,
-            blocks: 1,
+            first: first * UNITS,
+            units: UNITS,
         };
         s.open.push(Open::new(run, Instant::now()));
     };
@@ -434,9 +443,9 @@ fn large_faces_leave_less_than_a_block_of_tails_per_stream() {
     for _ in 0..count {
         a.reserve(60_000, true, 180_000, false).expect("space");
     }
-    let blocks = |kind| a.memory.given.iter().filter(|r| r.kind == kind).map(|r| r.blocks).sum::<u32>();
-    assert_eq!(blocks(Kind::Skinned), (count * 60_000u32).div_ceil(VERTEX_BLOCK));
-    assert_eq!(blocks(Kind::Indices), (count * 180_000u32).div_ceil(INDEX_BLOCK));
+    let units = |kind| a.memory.given.iter().filter(|r| r.kind == kind).map(|r| r.units).sum::<u32>();
+    assert_eq!(units(Kind::Skinned), (count * 60_000u32).div_ceil(VERTEX_BLOCK) * UNITS);
+    assert_eq!(units(Kind::Indices), (count * 180_000u32).div_ceil(INDEX_BLOCK) * UNITS);
 }
 
 #[test]
@@ -513,7 +522,7 @@ fn a_mesh_longer_than_a_block_gets_several_side_by_side() {
     let mut a = arena();
     let long = a.reserve(3 * VERTEX_BLOCK - 5, true, 2 * INDEX_BLOCK + 1, false).expect("room");
     assert_eq!(long.vertex_offset % VERTEX_BLOCK, 0);
-    let run = |a: &Arena, blocks| a.memory.given.iter().filter(|r| r.blocks == blocks).count();
+    let run = |a: &Arena, blocks| a.memory.given.iter().filter(|r| r.units == blocks * UNITS).count();
     assert_eq!((run(&a, 3), run(&a, 1)), (2, 3));
     // what is left at its end serves too
     let small = a.reserve(5, true, 2, false).expect("room");
@@ -522,7 +531,7 @@ fn a_mesh_longer_than_a_block_gets_several_side_by_side() {
     assert_eq!(a.used(), (0, 0));
     // and they leave together
     let left = a.frame(later(6.0));
-    assert_eq!(left.iter().filter(|r| r.blocks == 3).count(), 2);
+    assert_eq!(left.iter().filter(|r| r.units == 3 * UNITS).count(), 2);
     a.went_back(&left);
     a.frame(later(6.0));
     assert_eq!(a.bytes(), a.held());
@@ -573,6 +582,181 @@ fn what_nothing_uses_goes_back_after_a_while() {
     a.frame(later(8.0));
     let blocks = |a: &Arena| a.vertices.open.iter().chain(&a.indices.open).filter(|o| o.used() == 0).count();
     assert_eq!(blocks(&a), 0);
+}
+
+#[test]
+fn a_full_card_can_start_squeezing_after_a_small_run_leaves() {
+    let mut a = arena();
+    a.set_pressure(2);
+    let (v, i) = (Kind::Skinned.unit(), Kind::Indices.unit());
+    a.reserve(VERTEX_BLOCK, false, 0, false).unwrap();
+    let keep = a.reserve(v, true, INDEX_BLOCK, false).unwrap();
+    let large = a.reserve(VERTEX_BLOCK - v, true, 0, false).unwrap();
+    let unit = u64::from(v) * 36 + u64::from(i) * 2;
+    a.memory.left = Some(2 * unit);
+    let small = a.reserve(v, true, i, false).unwrap();
+    let tail = a.reserve(v, true, i, false).unwrap();
+    a.memory.write(1, keep, true);
+    a.memory.write(2, tail, true);
+    assert_eq!(a.memory.left, Some(0));
+    a.free(small);
+    a.free(large);
+
+    let now = later(3.0);
+    let left = a.frame(now);
+    assert_eq!(left.iter().map(|r| r.bytes()).sum::<u64>(), unit);
+    a.frame(now);
+    assert_eq!(a.count.stalled, 1, "no room for the first copy");
+    assert_eq!(a.vertices.fine, 2, "still held until the GPU is done");
+    a.went_back(&left);
+    a.listen(now);
+    assert_eq!(a.vertices.fine, 1);
+    a.squeezed_whole(now + EVERY_ONE);
+    assert_eq!(a.count.times, 1);
+    assert_eq!(a.held(), a.used_bytes());
+    assert!(a.memory.has(1, keep, true) && a.memory.has(2, tail, true));
+}
+
+#[test]
+fn a_stalled_squeeze_can_use_the_empty_run_kept_for_arrivals() {
+    let mut a = arena();
+    a.reserve(VERTEX_BLOCK, false, INDEX_BLOCK, false).unwrap();
+    let mut leave = Vec::new();
+    for _ in 0..5 {
+        a.reserve(VERTEX_BLOCK / 16, true, 0, false).unwrap();
+        leave.push(a.reserve(15 * VERTEX_BLOCK / 16, true, 0, false).unwrap());
+    }
+    for m in leave {
+        a.free(m);
+    }
+    a.set_pressure(2);
+    assert!(a.ask(Kind::Plain, 0, Instant::now()));
+    a.memory.answers();
+    a.listen(Instant::now());
+    a.memory.left = Some(0);
+    let now = later(3.0);
+    a.came[Kind::Plain as usize] = Some(now);
+    assert!(a.frame(now).is_empty(), "keep the empty run ahead for now");
+    let left = a.frame(now);
+    assert_eq!(a.count.stalled, 1);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].kind, Kind::Plain);
+    a.went_back(&left);
+    a.listen(now);
+    assert_eq!(a.count.returned, 3 * MB);
+    a.squeezed_whole(now + EVERY_ONE);
+    assert_eq!(a.count.times, 1);
+    assert!(a.ahead(Kind::Plain) > 0, "prefetch resumes after the copy");
+}
+
+#[test]
+fn the_best_saving_cannot_block_a_copy_that_fits() {
+    let mut a = arena();
+    a.reserve(VERTEX_BLOCK, false, 0, false).unwrap();
+    let keep = a.reserve(145_600, true, 1_835_008, false).unwrap();
+    a.memory.write(1, keep, true);
+    // The vertices give more back per byte copied, but need over 5 MiB.
+    // The indices need 3.5 MiB and their saving pays for the vertices.
+    a.memory.left = Some(4 * MB);
+    a.set_pressure(2);
+    let now = later(3.0);
+    a.squeezed_whole(now);
+    assert_eq!(a.count.from, 8 * MB);
+    a.squeezed_whole(now + EVERY_ONE);
+    assert_eq!(a.count.from, 26 * MB);
+    assert!(a.memory.has(1, keep, true));
+}
+
+#[test]
+fn a_return_to_full_blocks_can_reuse_a_short_gap() {
+    let mut a = InPlace::new(Card::default(), 3, 2).unwrap();
+    a.reserve(VERTEX_BLOCK, false, 0, false).unwrap();
+    let keep = a.reserve(VERTEX_BLOCK, true, INDEX_BLOCK, false).unwrap();
+    a.memory.write(1, keep, true);
+    a.set_pressure(2);
+    let (v, i) = (Kind::Skinned.unit(), Kind::Indices.unit());
+    let next = a.reserve(v, true, i, false).unwrap();
+    a.memory.write(2, next, true);
+    a.set_pressure(0);
+    let last = a.reserve(v, true, i, false).unwrap();
+    a.memory.write(3, last, true);
+    assert_eq!(last.vertex_offset, next.vertex_offset + v);
+    assert_eq!(last.index_offset, next.index_offset + i);
+    for (name, mesh) in [(1, keep), (2, next), (3, last)] {
+        assert!(a.memory.has(name, mesh, true));
+    }
+}
+
+#[test]
+fn short_gaps_respect_both_limits_and_a_small_squeeze_can_be_refilled() {
+    let mut a = InPlace::new(Card::default(), 3, 2).unwrap();
+    a.reserve(VERTEX_BLOCK, false, 0, false).unwrap();
+    a.reserve(VERTEX_BLOCK, true, INDEX_BLOCK, false).unwrap();
+    a.set_pressure(2);
+    let v = Kind::Skinned.unit();
+    // Leave one unit less than a quarter of address space.
+    let first = UNITS - FINE_RUNS as u32 - (QUARTER - 1);
+    a.reserve(first * v, true, 0, false).unwrap();
+    for _ in 1..FINE_RUNS {
+        a.reserve(v, true, 0, false).unwrap();
+    }
+    let keep = a.reserve(v / 8, true, 0, false).unwrap();
+    a.memory.write(1, keep, true);
+    let now = later(3.0);
+    assert_eq!(a.vertices.fine, FINE_RUNS);
+    assert!(a.refused(now));
+    assert!(!a.ask(Kind::Skinned, 0, now), "no fine runs ahead");
+    assert!(!a.ask(Kind::Skinned, 1, now), "no ninth fine run");
+
+    a.squeezed_whole(now);
+    assert!(!a.refused(now), "a retry can restore the small run");
+    let bytes = a.held();
+    a.memory.left = Some(0);
+    assert!(a.reserve(v / 4, true, 0, true).is_none());
+    assert_eq!(a.held(), bytes);
+    assert!(a.memory.has(1, keep, true));
+    a.memory.left = Some(2 * MB);
+    a.set_pressure(0);
+    assert!(a.ask(Kind::Skinned, v / 4, now + EMPTY));
+    a.memory.answers();
+    let next = a.reserve(v / 4, true, 0, true).unwrap();
+    a.memory.write(2, next, true);
+    assert_eq!(next.vertex_offset, keep.vertex_offset + keep.vertex_count);
+    assert!(a.memory.has(1, keep, true) && a.memory.has(2, next, true));
+}
+
+#[test]
+fn pending_small_runs_count_against_the_limit_until_refused() {
+    let mut a = arena();
+    a.set_pressure(2);
+    let now = Instant::now();
+    for _ in 0..SMALL_RUNS {
+        assert!(a.ask(Kind::Indices, 0, now));
+    }
+    assert_eq!(a.indices.small, SMALL_RUNS);
+    assert!(a.ask(Kind::Skinned, 1, now));
+    assert_eq!(a.vertices.asked[0].units, UNITS);
+    a.memory.left = Some(0);
+    a.memory.answers();
+    a.listen(now);
+    assert_eq!(a.indices.small, 0);
+    assert!(a.indices.asked.is_empty());
+}
+
+#[test]
+fn after_a_refusal_the_next_try_is_for_a_mesh() {
+    let mut a = arena();
+    a.set_pressure(2);
+    a.reserve(VERTEX_BLOCK, true, 0, true).unwrap();
+    a.memory.left = Some(0);
+    assert!(a.reserve(10, true, 0, true).is_none());
+    let now = later(3.0);
+    a.came[Kind::Skinned as usize] = Some(now);
+    assert!(!a.refused(now));
+    a.frame(now);
+    assert!(a.vertices.asked.is_empty(), "no speculative retry");
+    assert!(a.ask(Kind::Skinned, 10, now));
+    assert_eq!(a.vertices.asked[0].units, 1);
 }
 
 #[test]
@@ -682,7 +866,11 @@ const EVERY_ONE: Duration = Duration::from_millis(1_001);
 /// eight stays; the next squeeze after [`EVERY_ONE`].
 fn half_empty(a: &mut Arena, now: Instant) -> Vec<MeshAlloc> {
     a.without_bones(now);
+    // Start with full blocks, even when they will be squeezed at pressure 2.
+    let pressure = a.pressure;
+    a.set_pressure(pressure.min(1));
     let all: Vec<_> = (0..340).map(|_| a.reserve(4_000, false, 6, false).expect("room")).collect();
+    a.set_pressure(pressure);
     let (stay, leave): (Vec<_>, Vec<_>) = all.into_iter().enumerate().partition(|(n, _)| n % 8 == 0);
     leave.into_iter().for_each(|(_, mesh)| a.free(mesh));
     a.squeeze = Squeeze::Rest(now + EVERY_ONE);
@@ -711,7 +899,7 @@ fn half_empty_runs_keep_the_pages_in_use_only() {
     let Squeeze::Asked(runs) = &a.squeeze else { panic!("time for one") };
     let mut squeezed: Vec<_> = runs.iter().map(|m| (m.run.kind, m.run.first)).collect();
     squeezed.sort_by_key(|run| run.1);
-    let of = |n: usize| (Kind::Plain, stay[n].vertex_offset / VERTEX_BLOCK);
+    let of = |n: usize| (Kind::Plain, stay[n].vertex_offset / VERTEX_BLOCK * UNITS);
     assert_eq!(
         squeezed,
         [of(0), of(20)],
@@ -760,6 +948,7 @@ fn a_squeezed_run_gets_its_memory_again_before_a_new_block_comes() {
     // (nothing comes any more: all of them are worth it)
     let now = start + ARRIVING + EVERY_ONE;
     a.squeezed_whole(now);
+    a.set_pressure(1);
     let (held, runs, waits) = (a.held(), a.memory.given.len(), a.memory.waits);
     assert_eq!(a.bytes(), held);
     let least = a.vertices.open.iter().filter(|o| o.run.kind == Kind::Plain).map(Open::backed).min();
@@ -785,7 +974,7 @@ fn a_squeezed_run_gets_its_memory_again_before_a_new_block_comes() {
 fn the_one_with_the_least_left_gets_its_memory_again() {
     let mut a = arena();
     let start = Instant::now();
-    a.set_pressure(2);
+    a.set_pressure(1);
     a.without_bones(start);
     // three blocks in eighths, of which five, two and one stay
     let part = VERTEX_BLOCK / 8;
@@ -859,7 +1048,7 @@ fn a_run_on_its_way_neither_leaves_nor_fills() {
     let mut left = a.frame(later);
     assert!(left.iter().all(|run| a.vertices.open.iter().all(|o| o.run != *run)));
     assert!(a.vertices.open.iter().any(|o| o.change == Some(Change::Squeeze)));
-    assert!(!a.fill(Kind::Plain, len), "nor does it get anything");
+    assert!(!a.fill(Kind::Plain, len, UNITS), "nor does it get anything");
     a.memory.settle();
     left.extend(a.frame(later));
     assert!(a.vertices.open.iter().chain(&a.indices.open).all(|o| o.used() > 0), "then they do");
@@ -872,7 +1061,7 @@ fn a_run_on_its_way_neither_leaves_nor_fills() {
 fn what_a_frame_copies_is_bounded_and_the_emptiest_come_first() {
     let mut a = arena();
     let start = Instant::now();
-    a.set_pressure(2);
+    a.set_pressure(1);
     a.without_bones(start);
     // ten blocks, of which one part of ten to nine of ten stays
     let blocks: Vec<Vec<_>> = (0..10)

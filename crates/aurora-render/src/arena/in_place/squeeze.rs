@@ -20,7 +20,7 @@
 //! with little left gets it again before a new block comes. The small ones still
 //! fill what is free in the pages that kept theirs.
 
-use super::{Change, InPlace, Kind, Memory, Open, PAGE, Part, Run, bytes_of};
+use super::{Change, InPlace, Kind, Memory, Open, PAGE, Part, Run, UNITS, bytes_of};
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// What a frame copies at most (3 to 5 ms of a GTX 660), but for a run that is
 /// longer by itself.
 const AT_ONCE: u64 = 32 << 20;
+/// Each run also takes two separate binds on the geometry thread.
+const RUNS_AT_ONCE: usize = 8;
 /// A run is worth it once it holds this part of its memory for nothing, and
 /// this much.
 const LOST_PART: u64 = 8;
@@ -69,6 +71,10 @@ pub(super) enum Squeeze {
 #[derive(Default)]
 pub(super) struct Count {
     pub times: u32,
+    /// Batches where even the first copy did not get memory.
+    pub stalled: u32,
+    /// Bytes returned in whole runs without copying anything.
+    pub returned: u64,
     /// What the runs had, and what they have.
     pub from: u64,
     pub to: u64,
@@ -94,6 +100,12 @@ impl Open {
     /// Bytes of memory behind it.
     pub(super) fn backed(&self) -> u64 {
         self.run.bytes() - bytes_of(&self.holes)
+    }
+
+    /// There is memory to restore, and the run kept less than half of
+    /// its own. A long mesh has a run of its own that is never refilled.
+    pub(super) fn refillable(&self) -> bool {
+        self.change.is_none() && !self.holes.is_empty() && self.run.units <= UNITS && 2 * self.backed() < self.run.bytes()
     }
 
     /// The elements where no mesh lies, with memory or without, in order.
@@ -176,11 +188,12 @@ impl<M: Memory> InPlace<M> {
     /// Memory again for the run that has the least left, under half of its own,
     /// among those where that leaves room for `len` elements side by side.
     /// False when there is none.
-    pub(super) fn fill(&mut self, kind: Kind, len: u32) -> bool {
-        let need = len.max(kind.block() / 8);
+    pub(super) fn fill(&mut self, kind: Kind, len: u32, units: u32) -> bool {
+        let need = if len == 0 { kind.block() / 8 } else { len };
         let fits = |o: &&mut Open| {
-            let squeezed = o.run.kind == kind && o.run.blocks == 1 && 2 * o.backed() < o.run.bytes();
-            squeezed && o.change.is_none() && o.longest_empty() >= need
+            // Do not refill a large run for a mesh that could have a small
+            // one. If virtual space runs out, a whole block is allowed again.
+            o.run.kind == kind && o.run.units <= units && o.run.elements() >= need && o.refillable() && o.longest_empty() >= need
         };
         let least = self.space(kind).open.iter_mut().filter(fits).min_by_key(|o| o.backed());
         let Some(open) = least else { return false };
@@ -188,6 +201,16 @@ impl<M: Memory> InPlace<M> {
         let (run, holes) = (open.run, open.holes.clone());
         self.memory.fill(run, holes);
         true
+    }
+
+    /// A run has gone back to the driver. Shorten only the longer pause
+    /// after a refusal, leaving the normal copy rate unchanged.
+    pub(super) fn room_returned(&mut self, now: Instant) {
+        if self.pressure() >= 2
+            && let Squeeze::Rest(next) = &mut self.squeeze
+        {
+            *next = (*next).min(now + EVERY);
+        }
     }
 
     /// The driver has answered for it: `given` or not. The bytes that came.
@@ -201,7 +224,7 @@ impl<M: Memory> InPlace<M> {
     /// least to give back, as many as the room ahead takes. (Squeezed, they
     /// would need their memory again at once.)
     fn spared(&self, kind: Kind, now: Instant) -> Vec<Run> {
-        if !self.arriving(kind, now) {
+        if !self.arriving(kind, now) || self.ahead(kind) == 0 {
             return Vec::new();
         }
         let mut with: Vec<&Open> = self.of(kind).open.iter().filter(|o| o.run.kind == kind && o.room() > 0).collect();
@@ -239,9 +262,19 @@ impl<M: Memory> InPlace<M> {
             }
         }
         worth.sort_by_key(|&(_, _, kept, lost)| Reverse(lost * 1024 / kept));
+        // The driver stops at the first refusal. On a tight card start
+        // with the smallest copy so a larger one cannot block it forever.
+        if self.pressure() >= 2
+            && let Some((at, _)) = worth.iter().enumerate().min_by_key(|(_, (_, _, kept, _))| *kept)
+        {
+            worth[..=at].rotate_right(1);
+        }
         let mut copied = 0;
         let (mut moving, mut asked) = (Vec::new(), Vec::new());
         for (run, holes, size, _) in worth {
+            if moving.len() == RUNS_AT_ONCE {
+                break;
+            }
             if copied > 0 && copied + size > AT_ONCE {
                 continue;
             }
@@ -261,6 +294,8 @@ impl<M: Memory> InPlace<M> {
             self.squeezed_at = now;
             self.squeeze = Squeeze::Asked(moving);
             self.memory.squeeze(asked);
+        } else {
+            self.release_ahead = false;
         }
     }
 
@@ -278,7 +313,12 @@ impl<M: Memory> InPlace<M> {
                 open.change = None;
             }
         }
-        if !moved.is_empty() {
+        if moved.is_empty() {
+            self.count.stalled += 1;
+            // Give up the advance reservation only for a substantial
+            // backlog. During the initial load most bytes are still used.
+            self.release_ahead = self.bytes().saturating_sub(self.used_bytes()) >= 2 * AT_ONCE;
+        } else {
             let more: u64 = moved.iter().map(|m| bytes_of(&m.kept)).sum();
             self.bytes += more;
             self.grown += more;
@@ -304,12 +344,12 @@ impl<M: Memory> InPlace<M> {
     /// Both sets of buffers have the same behind them again: what the runs had
     /// before went back.
     pub(super) fn settled(&mut self, now: Instant) {
-        let next = Squeeze::Rest((self.squeezed_at + EVERY).max(now + EVERY / 2));
-        let Squeeze::Over(runs) = std::mem::replace(&mut self.squeeze, next) else {
+        let Squeeze::Over(runs) = std::mem::replace(&mut self.squeeze, Squeeze::Rest(now)) else {
             debug_assert!(false, "no frame went over");
             return;
         };
         self.count.times += 1;
+        self.release_ahead = false;
         for Moving { run, kept, before } in runs {
             let had = run.bytes() - bytes_of(&before);
             self.bytes -= had;
@@ -319,5 +359,10 @@ impl<M: Memory> InPlace<M> {
                 open.change = None;
             }
         }
+        // Catch up after many meshes leave together. Keep the same limit
+        // per frame and count only the gap after the old backing has gone.
+        let many = self.pressure() >= 2 && self.bytes().saturating_sub(self.used_bytes()) >= 4 * AT_ONCE;
+        let interval = if many { EVERY / 2 } else { EVERY };
+        self.squeeze = Squeeze::Rest((self.squeezed_at + interval).max(now + interval / 2));
     }
 }

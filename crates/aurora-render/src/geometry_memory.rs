@@ -1221,12 +1221,12 @@ mod tests {
         Run {
             kind: Kind::Plain,
             first: 0,
-            blocks: 1,
+            units: 1,
         },
         Run {
             kind: Kind::Indices,
             first: 4,
-            blocks: 2,
+            units: 2,
         },
     ];
 
@@ -1296,7 +1296,7 @@ mod tests {
     #[test]
     fn a_run_covers_whole_pages_of_each_buffer() {
         for kind in [Kind::Plain, Kind::Skinned, Kind::Indices] {
-            let run = Run { kind, first: 3, blocks: 2 };
+            let run = Run { kind, first: 3, units: 2 };
             let sum: u64 = run.parts().map(|(_, _, len)| len).sum();
             assert_eq!(sum, run.bytes());
             assert!(run.parts().all(|(_, at, len)| at.is_multiple_of(PAGE) && len.is_multiple_of(PAGE)));

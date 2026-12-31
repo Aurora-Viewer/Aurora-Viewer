@@ -18847,8 +18847,10 @@ What the inventory must show with these scenarios:
   a minute.
 - **`AURORA_GEOMETRY_IN_PLACE=0|1|whole`**: with NVIDIA's driver on Vulkan,
   the three buffers of the meshes are made once, as large as they may ever be,
-  and get their video memory by blocks: 12 MB of vertices (18 with bones), 8 MB
-  of indices (`aurora-render/src/geometry_memory.rs`, `arena/in_place.rs`).
+  and usually grow by 12 MiB of vertices (18 with bones) or 8 MiB of
+  indices (`aurora-render/src/geometry_memory.rs`, `arena/in_place.rs`). With
+  severe memory pressure, new runs usually grow by quarters of a block.
+  A limited number of smaller runs help start compaction on a full card.
   Nothing is copied when the meshes need more, and a block that stays empty for
   5 s goes back to the driver (1 s when video memory is short). `0` makes a
   larger buffer and copies the full one, as with the other drivers, on Metal,
@@ -18868,16 +18870,20 @@ What the inventory must show with these scenarios:
   with and without ray tracing.
 - **`AURORA_GEOMETRY_SQUEEZE=0|1`**: a block of the meshes goes back to the
   driver once it is empty, and in a crowd few of them are. Where video memory is
-  short (a card under 2 GB, or textures cut for want of room on the card), those
-  that hold the most for nothing keep memory behind the pages (64 KB) where
-  something lies, and only there: once a second at most, 32 MB copied at a time
+  short (a card under 2 GB, or textures cut for want of room on the card), compaction
+  retains the 64 KiB pages that still hold data. Each batch takes up to eight
+  runs and normally copies at most 32 MiB. A single longer run can exceed that
+  limit. The usual interval is one second. Under severe pressure with at least
+  128 MiB still unused after a batch, it can fall to half a second
   (`aurora-render/src/arena/in_place/squeeze.rs`). `0` never does it, `1` does it
   on any card, to try it on a large one. Nothing moves in the scene: an object
   that shows holes or spikes, or blinks, is a fault. In `memory summary:`,
   `geometry_mb` comes closer to `geometry_used_mb`, and the `geometry blocks:`
   line (`AURORA_PROFILE=1`) counts the squeezes since the one before it, what
   those blocks held before and after, and what was given again to the blocks that
-  meshes came back to. The orders are the thread's as above, one block at a time.
+  meshes came back to. `stalled` counts batches where even the first copy could
+  not get memory. `returned empty` reports memory released without a copy.
+  The orders are the thread's as above, one run at a time.
 - **`AURORA_MAPPABLE_MB=<n>`**: the size of the video memory the CPU can
   map is taken as n MB (`aurora-render/src/vram.rs`, `mappable_mb`). A
   discrete GPU with no Resizable BAR gives the CPU a window of about
