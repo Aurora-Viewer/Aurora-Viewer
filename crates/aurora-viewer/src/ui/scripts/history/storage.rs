@@ -465,6 +465,18 @@ pub(super) fn clear_incomplete(scope: &Scope) -> bool {
 }
 
 pub(super) fn note_clear_incomplete(scope: &Scope, token: &str) -> io::Result<()> {
+    // Take the account lock so publication is atomic against a clear
+    // removing its own marker (`clear_grid` holds the lock across its
+    // check-and-remove): without it, a clear could read its token, this
+    // publication could overwrite the marker, and the clear would then
+    // delete the newer clear's marker. Waiting for the lock only waits
+    // for the one running job, never the whole writer queue.
+    let _lock = scope.lock()?;
+    note_clear_incomplete_locked(scope, token)
+}
+
+/// `note_clear_incomplete` for callers already holding the account lock.
+fn note_clear_incomplete_locked(scope: &Scope, token: &str) -> io::Result<()> {
     let folder = scope.folder();
     fs::create_dir_all(&folder)?;
     crate::atomic_file::write(&folder.join(CLEAR_INCOMPLETE), token.as_bytes())
@@ -525,7 +537,7 @@ pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
             match remove_clear_marker(scope, token) {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    let _ = note_clear_incomplete(scope, token);
+                    let _ = note_clear_incomplete_locked(scope, token);
                     Err(error)
                 }
             }
@@ -534,7 +546,7 @@ pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
             // Published here, on the writer thread and under the account
             // lock, in queue order: a partial failure stays visible on
             // the next launch, and a later successful clear retires it.
-            let _ = note_clear_incomplete(scope, token);
+            let _ = note_clear_incomplete_locked(scope, token);
             Err(error)
         }
     }
