@@ -95,6 +95,7 @@ mod growth_watch;
 mod hand_ik;
 pub mod hover;
 pub mod hud;
+mod hud_fill;
 pub(crate) mod ik;
 pub mod impostors;
 pub mod inspect;

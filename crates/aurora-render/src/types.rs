@@ -1492,7 +1492,8 @@ pub struct SnapshotSpec {
     /// The interface drawn over the scene, scaled from the window by
     /// `height / window height` (RenderUIInSnapshot).
     pub interface: bool,
-    /// HUD attachments drawn (RenderHUDInSnapshot).
+    /// HUD attachments drawn (RenderHUDInSnapshot), laid out for the whole
+    /// `photo`.
     pub huds: bool,
     /// The whole photo's size, which a tile's GTAO resolution follows:
     /// tiles of different sizes, at full and half resolution side by

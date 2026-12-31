@@ -1729,7 +1729,7 @@ mod tests {
             let mut settings = own.clone();
             let mut held = quality::boost(&mut settings);
             if lowered {
-                let steps = quality::ladder(held.user());
+                let steps = quality::ladder(held.photo(&settings));
                 held.retarget(&mut settings, steps[steps.len() - 1]);
             }
             settings.photo_held = Some(held);

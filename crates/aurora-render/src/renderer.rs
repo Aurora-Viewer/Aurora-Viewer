@@ -3648,6 +3648,9 @@ pub(crate) struct Backend {
     previews: crate::preview::Cache,
     selection: Option<crate::selection::Overlay>,
     hud_selection: Option<crate::selection::Overlay>,
+    /// The HUDs of the cut-out photo being drawn (hud_layer.rs), let go
+    /// with it.
+    hud_layer: Option<crate::hud_layer::HudLayer>,
     prim_outlines: Option<crate::selection::PrimOutlines>,
     hud_prim_outlines: Option<crate::selection::PrimOutlines>,
     prim_outlines_idle: u32,
@@ -8676,6 +8679,7 @@ impl Backend {
             cube_keep: false,
             cube_step: None,
             hud_selection: None,
+            hud_layer: None,
             prim_outlines: None,
             hud_prim_outlines: None,
             prim_outlines_idle: 0,
@@ -13044,6 +13048,7 @@ impl Backend {
         self.rlva_scaled = None;
         self.selection = None;
         self.hud_selection = None;
+        self.hud_layer = None;
         self.prim_outlines = None;
         self.hud_prim_outlines = None;
         self.transparent_prim_outlines = None;
@@ -17712,6 +17717,17 @@ impl Backend {
                 }
             }
         }
+        if f.cutout && lists.hud_view.is_some() && snapshot.is_some_and(|s| s.huds) {
+            let (size, format) = ((self.config.width, self.config.height), self.config.format);
+            if self.hud_layer.as_ref().is_none_or(|layer| !layer.fits(size, format)) {
+                // (refused, the HUDs go straight into the photo)
+                self.hud_layer = extra(&mut self.oom, &self.device, self.lost.get(), "photo HUDs", |device| {
+                    crate::hud_layer::HudLayer::new(device, format, size)
+                });
+            }
+        } else {
+            self.hud_layer = None;
+        }
         if !lists.hud_select_faces.is_empty() {
             let size = [self.config.width, self.config.height];
             if self.hud_selection.as_ref().is_none_or(|selection| selection.size != size) {
@@ -18586,7 +18602,8 @@ impl Backend {
             let mut hud = main;
             // (its group binds no soft shadow mask)
             hud.soft[0] = 0.0;
-            hud.view_proj = view.matrix().to_cols_array_2d();
+            // (a part of a photo: its share of the whole photo's HUDs)
+            hud.view_proj = (f.photo_tile * view.matrix()).to_cols_array_2d();
             // (HUD records are in screen space: nothing to take away)
             hud.eye_view_proj = hud.view_proj;
             hud.eye = [0.0; 4];
@@ -24983,17 +25000,30 @@ impl Backend {
         let draws_hud_solid = draw_huds && (hud_outline_root.1 > 0 || hud_outline_child.1 > 0) && self.hud_prim_outlines.is_some();
         let draws_hud_transparent = draw_huds && !hud_outline_layers.is_empty() && self.hud_transparent_prim_outlines.is_some();
         let draws_hud_outlines = draws_hud_solid || draws_hud_transparent;
+        // a cut-out photo's: over nothing first, then over the photo
+        let hud_layer = self.hud_layer.as_ref().filter(|_| draw_huds);
+        let hud_timestamps = match (&self.timer, timer_slot) {
+            (Some(t), Some(_)) if !draws_hud_selection && !draws_hud_outlines => Some(wgpu::RenderPassTimestampWrites {
+                query_set: &t.query_set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: Some(1),
+            }),
+            _ => None,
+        };
         // HUDs retain their original texture colors and never inherit world
         // depth, fog, shadows, exposure or post effects (render_hud_attachments).
         if draw_huds && let Some((_, _, depth)) = &self.hud_depth {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("HUD attachments"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &surface_view,
+                    view: hud_layer.map_or(&surface_view, |layer| &layer.view),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: match hud_layer {
+                            Some(_) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            None => wgpu::LoadOp::Load,
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -25005,14 +25035,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: match (&self.timer, timer_slot) {
-                    (Some(t), Some(_)) if !draws_hud_selection && !draws_hud_outlines => Some(wgpu::RenderPassTimestampWrites {
-                        query_set: &t.query_set,
-                        beginning_of_pass_write_index: None,
-                        end_of_pass_write_index: Some(1),
-                    }),
-                    _ => None,
-                },
+                timestamp_writes: if hud_layer.is_none() { hud_timestamps.clone() } else { None },
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -25028,6 +25051,11 @@ impl Backend {
                 hud_wire_root,
                 [self.config.width, self.config.height],
             );
+        }
+        if let Some(layer) = hud_layer {
+            let photo = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
+            layer.encode(&mut encoder, photo, &surface_view, hud_timestamps);
+            calls.set(calls.get() + 1);
         }
         // the HUD faces' pattern, whatever "Show highlight" says (as the world's
         // in the scene pass); only when

@@ -119,12 +119,18 @@ impl App {
     /// HUDs show (and take clicks): every one of them while they are wanted
     /// (`huds_wanted`), else those RLVa locks, alone (`World::kept_huds`);
     /// in the viewfinder the photo's own choice, so that the screen shows
-    /// what the photo will hold; none while the Director's track plays
-    /// with "Hide HUDs" (a HUD locked by RLVa still shows).
+    /// what the photo will hold: its HUDs switch, or the HUDs its isolation
+    /// keeps, and all of them while they are being chosen
+    /// (`app::photo_isolate`); none while the Director's track plays
+    /// with "Hide HUDs" (a HUD locked by RLVa still shows). A part of a
+    /// photo keeps the answer its photo began with.
     pub(super) fn huds_shown(&self) -> bool {
-        (self.huds_wanted() || self.world.rlva_has_locked_hud())
-            && (!self.viewfinder_on() || self.settings.snapshot.huds)
-            && !self.director_hides_huds()
+        self.snapshots.part_huds().map_or_else(|| self.huds_shown_live(), |huds| huds.shown)
+    }
+
+    pub(super) fn huds_shown_live(&self) -> bool {
+        let shown = (self.huds_wanted() || self.world.rlva_has_locked_hud()) && (!self.viewfinder_on() || self.settings.snapshot.huds);
+        (shown || self.photo_frames_huds()) && !self.director_hides_huds()
     }
 
     /// The user's choice: Show HUDs and, in immersive mode, its button
