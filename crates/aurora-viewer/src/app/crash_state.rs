@@ -262,12 +262,22 @@ impl Timeline {
 /// from one that is not. Conditions follow the renderer: the contact and the
 /// soft shadows need the shadows, the indirect light needs the GTAO, ray
 /// tracing needs the shadows and its reflections SSR (what the settings ask:
-/// the graphics card may trace none). `drawn` is the shadow quality and the
-/// ambient occlusion the world is drawn with (the photo window's over
-/// Preferences', `App::photo_shadow_quality`).
+/// the graphics card may trace none). `levels` is the shadow quality and the
+/// ambient occlusion the world is drawn with ([`Drawn`]).
 #[cfg(test)]
-pub(super) fn effects(settings: &crate::settings::Settings, drawn: (u8, u8), vr: bool) -> String {
-    effects_drawn(settings, drawn, vr, None)
+pub(super) fn effects(settings: &crate::settings::Settings, levels: (u8, u8), vr: bool) -> String {
+    let order = (settings.blend_order, settings.antialiasing);
+    effects_drawn(settings, Drawn { levels, order }, vr, None)
+}
+
+/// What the world is drawn with where the photo window has choices of its
+/// own over Preferences' (`App::photo_choices_drawn`).
+#[derive(Clone, Copy)]
+pub(super) struct Drawn {
+    /// The shadow quality and the ambient occlusion.
+    pub(super) levels: (u8, u8),
+    /// The order of the transparent surfaces and the anti-aliasing.
+    pub(super) order: (u8, u8),
 }
 
 /// [`effects`], with what drew in FSR 3.1's place: `aa-dlss` (with FSR's
@@ -277,7 +287,7 @@ pub(super) fn effects(settings: &crate::settings::Settings, drawn: (u8, u8), vr:
 /// and FSR stands in for a DLSS that failed or is still being made).
 pub(super) fn effects_drawn(
     settings: &crate::settings::Settings,
-    drawn: (u8, u8),
+    drawn: Drawn,
     vr: bool,
     dlss: Option<aurora_render::DlssDrawing>,
 ) -> String {
@@ -291,7 +301,8 @@ pub(super) fn effects_drawn(
             let _ = out.write_fmt(text);
         }
     };
-    let (shadow_quality, ssao) = drawn;
+    let (shadow_quality, ssao) = drawn.levels;
+    let (blend_order, antialiasing) = drawn.order;
     let shadows = shadow_quality > 0;
     let ao = ssao > 0;
     word(shadows, format_args!("shadows{shadow_quality}"));
@@ -309,7 +320,7 @@ pub(super) fn effects_drawn(
     word(ao && settings.ao_method == 0, format_args!("ao-legacy{ssao}"));
     word(ao && settings.ao_method == 1, format_args!("ao-gtao{}", settings.gtao_quality));
     word(settings.ssr, format_args!("ssr"));
-    match settings.antialiasing {
+    match antialiasing {
         1 => word(true, format_args!("aa-fxaa")),
         2 => word(true, format_args!("aa-msaa2")),
         3 => word(true, format_args!("aa-msaa4")),
@@ -327,7 +338,7 @@ pub(super) fn effects_drawn(
     }
     // DLSS frame generation presenting two frames for each drawn
     word(aurora_render::dlss_fg_running(), format_args!("dlss-fg"));
-    word(settings.blend_order > 0, format_args!("blend-exact{}", settings.blend_order));
+    word(blend_order > 0, format_args!("blend-exact{blend_order}"));
     word(settings.bloom, format_args!("bloom"));
     word(settings.planet_curvature, format_args!("curvature"));
     word(crate::far_terrain::wanted(settings).is_some(), format_args!("far-terrain"));
@@ -834,8 +845,12 @@ impl App {
             regions: self.world.regions.len(),
             ..Default::default()
         };
-        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
-        state.effects = effects_drawn(&self.settings, drawn, renderer.vr_engaged(), renderer.dlss_drawing());
+        state.effects = effects_drawn(
+            &self.settings,
+            self.photo_choices_drawn(),
+            renderer.vr_engaged(),
+            renderer.dlss_drawing(),
+        );
         state.options = options(&self.settings, renderer.gpu_culling());
         live.apply(&mut state);
         state.window_state = if window.is_minimized().unwrap_or(false) {
@@ -1304,6 +1319,36 @@ mod tests {
         assert!(!list.contains("vr"), "{list}");
     }
 
+    /// Without the photo window: Preferences' own.
+    fn drawn_by(settings: &crate::settings::Settings) -> Drawn {
+        Drawn {
+            levels: (settings.shadow_quality, settings.ssao),
+            order: (settings.blend_order, settings.antialiasing),
+        }
+    }
+
+    /// The photo window's order and the anti-aliasing it brings are named, not
+    /// Preferences'.
+    #[test]
+    fn a_frame_in_the_photos_order_is_named_for_it() {
+        let settings = crate::settings::Settings {
+            antialiasing: 3,
+            blend_order: 0,
+            ..Default::default()
+        };
+        let words = |open: bool| {
+            let drawn = Drawn {
+                order: crate::snapshot::light::drawn_order(&settings, open),
+                ..drawn_by(&settings)
+            };
+            effects_drawn(&settings, drawn, false, None)
+        };
+        let has = |list: &str, word: &str| list.split(',').any(|w| w == word);
+        let (open, closed) = (words(true), words(false));
+        assert!(has(&open, "blend-exact4") && has(&open, "aa-smaa"), "{open}");
+        assert!(has(&closed, "aa-msaa4") && !closed.contains("blend-exact"), "{closed}");
+    }
+
     #[test]
     fn a_dlss_frame_is_named_for_what_drew_it() {
         let settings = crate::settings::Settings {
@@ -1312,7 +1357,7 @@ mod tests {
             dlss: true,
             ..Default::default()
         };
-        let drawn = (settings.shadow_quality, settings.ssao);
+        let drawn = drawn_by(&settings);
         let words = |dlss| effects_drawn(&settings, drawn, false, dlss);
         let dlss = words(Some(aurora_render::DlssDrawing::Dlss));
         assert!(dlss.split(',').any(|w| w == "aa-dlss2") && !dlss.contains("aa-fsr"), "{dlss}");
@@ -1334,7 +1379,7 @@ mod tests {
             metalfx: true,
             ..Default::default()
         };
-        let drawn = (settings.shadow_quality, settings.ssao);
+        let drawn = drawn_by(&settings);
         let words = effects_drawn(&settings, drawn, false, Some(aurora_render::DlssDrawing::MetalFx));
         assert!(words.split(',').any(|w| w == "aa-metalfx1") && !words.contains("aa-fsr"), "{words}");
         assert!(crate::crash::summary_state_value(&words).is_some(), "{words}");
@@ -1348,7 +1393,7 @@ mod tests {
             dlss: true,
             ..Default::default()
         };
-        let drawn = (settings.shadow_quality, settings.ssao);
+        let drawn = drawn_by(&settings);
         let rr = effects_drawn(&settings, drawn, false, Some(aurora_render::DlssDrawing::Rr));
         assert!(rr.split(',').any(|w| w == "aa-dlss-rr3"), "{rr}");
         assert!(!rr.contains("aa-fsr") && !rr.split(',').any(|w| w == "aa-dlss3"), "{rr}");

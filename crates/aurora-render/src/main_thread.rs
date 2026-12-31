@@ -578,6 +578,8 @@ pub struct Renderer {
     /// `order_pending` of the frame `captured` shows: `last_stats` may be a
     /// later frame's when the picture came late (`CAPTURE_WAIT`).
     captured_order_pending: bool,
+    /// Its `second_view_preparing`, likewise.
+    captured_second_preparing: bool,
     /// A frame of a film for the next frame (film_readback.rs): not waited
     /// for, its pixels come in `films` with a later frame. A photo asked
     /// meanwhile goes first.
@@ -1110,6 +1112,7 @@ impl Renderer {
             device: device.clone(),
             queue,
             surface: Some(Arc::new(surface)),
+            surface_caps: None,
             window: crate::present::WindowHandles::wayland(&instance, &*window),
             external: false,
             output_format: None,
@@ -1264,6 +1267,7 @@ impl Renderer {
             capture_scene: false,
             captured: None,
             captured_order_pending: false,
+            captured_second_preparing: false,
             film_request: None,
             films: Vec::new(),
             films_sent: 0,
@@ -1863,10 +1867,22 @@ impl Renderer {
         self.last_stats.order_pending
     }
 
+    /// The second camera's picture is still to come: its renderer is being
+    /// made on a worker, or waits for video memory (second_view.rs). For as
+    /// long as that memory stays full.
+    pub fn second_view_preparing(&self) -> bool {
+        self.last_stats.second_view_preparing
+    }
+
     /// [`Self::order_pending`] for the frame the last picture in `captured`
     /// shows.
     pub fn captured_order_pending(&self) -> bool {
         self.captured_order_pending
+    }
+
+    /// [`Self::second_view_preparing`] for that frame.
+    pub fn captured_second_preparing(&self) -> bool {
+        self.captured_second_preparing
     }
 
     /// Enhanced water's settings last applied (the scene's camera waterline,
@@ -2072,6 +2088,7 @@ impl Renderer {
         } else if let Some(c) = r.captured {
             self.captured = Some(c);
             self.captured_order_pending = r.stats.order_pending;
+            self.captured_second_preparing = r.stats.second_view_preparing;
             self.capture_request = false;
             self.capture_scene = false;
         }
@@ -3163,13 +3180,15 @@ fn open_device(
     } else {
         return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
-    // The fragment stage of the world passes reads six storage buffers
-    // (the frame group's 9, 16 and 24, the night sky's stars in stars.rs;
-    // the records and their fades at the draw distance; the texture
-    // pages), two more than wgpu's downlevel minimum. Drivers with
-    // descriptor indexing give far more: say so here rather than fail when
-    // the pipelines are made.
-    const FRAGMENT_STORAGE_BUFFERS: u32 = 6;
+    // The fragment stage of the world passes reads up to eight storage
+    // buffers (the frame group's 9, 16, 24, the night sky's stars in
+    // stars.rs, and 49, the long light list of light_list.rs; the records
+    // and their fades at the draw distance; the texture pages; and one of
+    // the fourth group: the water's gate, the blend order's fronts or the
+    // stochastic transparency's), four more than wgpu's downlevel minimum.
+    // wgpu gives 29 on Metal, drivers with descriptor indexing far more: say
+    // so here rather than fail when the pipelines are made.
+    const FRAGMENT_STORAGE_BUFFERS: u32 = 8;
     if alim.max_storage_buffers_per_shader_stage < FRAGMENT_STORAGE_BUFFERS {
         return Err(RenderError::Device(
             crate::adapter_choice::Lack::StorageBuffers {
