@@ -443,3 +443,52 @@ fn blank_and_transparent_textures_are_allowed_on_tattoo_skin_and_universal_layer
         }
     }
 }
+
+#[test]
+fn opening_keeps_omitted_params_and_does_not_override_the_worn_shape() {
+    // Filling catalog defaults into the draft made preview_shape replace the
+    // server appearance with morph defaults as soon as editing started.
+    let (mut world, mut state, id) = fixture(4);
+    let worn = world.avatar_lib.shape_params.values_with(&[(33, 1.5), (80, 0.8)]);
+    world.apply(aurora_net::NetEvent::Appearance(aurora_net::AvatarAppearance {
+        avatar_id: world.agent_id,
+        visual_params: worn.clone(),
+        texture_entry: None,
+        cof_version: 1,
+        appearance_version: 1,
+        hover_height: 0.0,
+        attachments: Vec::new(),
+    }));
+    let item = world.inventory.items[&id].clone();
+    let sparse = format!(
+        "LLWearable version 22\nSparse Shirt\n\npermissions 0\n{{\nbase_mask 7fffffff\nowner_mask 7fffffff\ngroup_mask 00000000\neveryone_mask 00000000\nnext_owner_mask 7fffffff\ncreator_id {}\nowner_id {}\nlast_owner_id {}\ngroup_id {}\n}}\nsale_info 0\n{{\nsale_type not\nsale_price 10\n}}\ntype 4\nparameters 0\ntextures 1\n1 {}\n",
+        world.agent_id,
+        world.agent_id,
+        world.agent_id,
+        Uuid::nil(),
+        aurora_prim::te::BLANK_TEXTURE
+    );
+    state.loading = Some((item.id, item.asset_id));
+    assert!(state.loaded(&mut world, item.id, item.asset_id, &Ok(sparse.into_bytes())));
+    let draft = state.draft.as_ref().expect("draft");
+    assert!(draft.edited.params.is_empty(), "omitted params stay omitted");
+    assert!(
+        color_params(4)
+            .expect("shirt tint")
+            .iter()
+            .all(|channel| !draft.edited.params.contains_key(channel)),
+        "tint channels are not invented as white"
+    );
+    for param in catalog::PARAMS.iter().filter(|param| param.kind == 4) {
+        assert!(
+            !draft.edited.params.contains_key(&param.id),
+            "catalog default for {} must not be written into the draft",
+            param.id
+        );
+    }
+    assert_eq!(
+        world.visual_params(&world.agent_id).expect("preview"),
+        worn.as_slice(),
+        "opening a sparse shirt must keep the worn visual params"
+    );
+}
