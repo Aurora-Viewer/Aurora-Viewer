@@ -3467,14 +3467,11 @@ fn shade(in: VsOut, front: bool) -> Shaded {
     return shade_material(in, eval_material(in, front));
 }
 
-// What a face shows under a classic sky: its light `lit` (`legacy_light`, a PBR
-// face's `ll_classic_pbr`), its emissive and the local lights. One below zero
-// leaves its glow: the emissive, and the share `unlit` of its colour `base` that
-// its emissive mask shows whatever the light, but for what mirrors the
-// environment over it.
-fn face_shown(lit: vec3<f32>, local: vec3<f32>, emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3<f32> {
-    let glow = emissive + base * clamp(unlit, 0.0, 1.0) * (1.0 - clamp(env, 0.0, 1.0));
-    return darkened((lit + emissive) * ll_final_scale() + local, glow * ll_final_scale());
+// What a light below zero leaves of a face: its emissive, and the share `unlit`
+// of its colour `base` that its emissive mask shows whatever the light, but for
+// what mirrors the environment over it.
+fn face_glow(emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3<f32> {
+    return emissive + base * clamp(unlit, 0.0, 1.0) * (1.0 - clamp(env, 0.0, 1.0));
 }
 
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
@@ -3647,12 +3644,12 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
             local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
         }
-        col = face_shown(col, local, m.emissive, m.color.rgb, m.unlit, m.legacy_env);
-        // the snow's glints on an avatar, in the sun only (avatar_snow_on)
-        col += snow_glint * sh;
+        // (and the snow's glints on an avatar, in the sun only: avatar_snow_on)
+        col = (col + m.emissive) * ll_final_scale() + local + snow_glint * sh + caustic_light;
+        col = darkened(col, face_glow(m.emissive, m.color.rgb, m.unlit, m.legacy_env) * ll_final_scale());
         // (ll_haze scales what it is given by a.atten, then adds its glow)
-        own = (local + m.emissive * ll_final_scale()) * a.atten;
-        col = ll_haze(col + caustic_light, a);
+        own = (local * lamps_left + m.emissive * ll_final_scale()) * a.atten;
+        col = ll_haze(col, a);
         hazed = true;
     } else {
         let v = normalize(frame.camera_pos.xyz - in.world_pos);
@@ -3668,7 +3665,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         let legacy = !pbr_lit;
         let seen = seen_as_traced(m, in.clip, in.world_pos);
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, legacy) + m.emissive;
-        own += shade_pbr_local;
+        var lamps = shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
             // emissive mask and the environment as the rest
@@ -3679,10 +3676,15 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
                                frame.sun_color.rgb * sun_glass / 3.0, 1.0);
             let local_spec = legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
             col += local_spec + m.emissive;
-            own = m.emissive + shade_pbr_local * (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0)) + local_spec;
+            // (what a light below zero takes, by the share that a lamp gives)
+            let share = (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0));
+            lamps = lamps * share + local_spec;
+            lamps_taken *= share;
         }
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
         col += snow_glint * sh + caustic_light;
+        col = darkened(col, face_glow(m.emissive, m.color.rgb, m.unlit, m.legacy_env));
+        own += lamps * lamps_left;
     }
     if ((rec.flags.x & FLAG_HIGHLIGHT) != 0u) {
         col = mix(col, vec3<f32>(0.55, 0.36, 0.96), 0.35);
@@ -3765,7 +3767,12 @@ fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
 }
 
 fn gbuffer(s: Shaded) -> vec4<f32> {
-    return vec4<f32>(oct_encode(normalize(s.n)), s.roughness, s.metallic);
+    return vec4<f32>(oct_encode(normalize(s.n)), s.roughness, metal_and_left(s.metallic, lamps_left));
+}
+
+// The same of a matte surface that is no metal, facing `n`.
+fn gbuffer_matte(n: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(oct_encode(n), 1.0, metal_and_left(0.0, lamps_left));
 }
 
 // The alpha tests of masked faces keep every texel at or above the cutoff,
@@ -6376,7 +6383,7 @@ fn fs_impostor_g(in: SpriteOut) -> GOut {
     var o: GOut;
     o.color = impostor_color(in);
     // matte, not metallic: no screen-space reflection on the card
-    o.gbuf = vec4<f32>(oct_encode(in.normal), 1.0, 0.0);
+    o.gbuf = gbuffer_matte(in.normal);
     // (the picture was taken lit: its colour stands for the albedo)
     o.albedo = vec4<f32>(min(o.color.rgb, vec3<f32>(1.0)), 1.0);
     return o;

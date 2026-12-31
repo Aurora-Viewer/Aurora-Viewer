@@ -176,6 +176,32 @@ fn gbuf_drawn(gbuf: Option<wgpu::TextureFormat>, rr: bool) -> Option<wgpu::Textu
     gbuf.or(rr.then_some(GBUF_STANDARD))
 }
 
+/// The steps of the metallic and of what the lights below zero leave of a
+/// surface they dim, which share the fourth channel of a G-buffer of `format`
+/// with the metallic of the others (common.wgsl `metal_and_left`): the
+/// reflections laid over the image later are dimmed by it, as the image was.
+/// While such a light shines (`takes`) and there are reflections (`ssr`) only:
+/// otherwise the metallic has the channel whole, as it always had. Twice their
+/// product is all the values of the channel.
+pub(crate) fn gbuf_steps(format: wgpu::TextureFormat, ssr: bool, takes: bool) -> [u32; 2] {
+    if !(ssr && takes) {
+        [0; 2]
+    } else if format == wgpu::TextureFormat::Rgba16Unorm {
+        [64, 512]
+    } else {
+        // (8 bits in all: a 16-bit float holds each of them exactly too. A
+        // metallic is seldom but 0 or 1)
+        [4, 32]
+    }
+}
+
+/// What a channel of these `steps` ([`gbuf_steps`]) holds of a face that is no
+/// metal and is not dimmed: what the G-buffer is cleared to.
+pub(crate) fn gbuf_matte([metal, left]: [u32; 2]) -> f64 {
+    let half = f64::from(metal * left);
+    if half > 0.0 { half / (2.0 * half - 1.0) } else { 0.0 }
+}
+
 /// The base colour beside the G-buffer, for DLSS Ray Reconstruction's guides.
 pub(crate) const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -293,6 +319,7 @@ struct FrameU {
     /// Projector of light `i`, for the lights of `light_projectors`.
     projectors: [ProjectorU; MAX_LIGHTS],
     /// Bit `i` (low word, then high word): light `i` is a projector.
+    /// (z, w: `gbuf_steps`)
     light_projectors: [u32; 4],
     /// The share of its shadow each light casts in the traced share
     /// (lamp_casters.rs); read with `LOCAL_TRACED` only.
@@ -18222,6 +18249,13 @@ impl Backend {
                 main.light_sets.mode[3] |= 0x40000;
             }
         }
+        // (common.wgsl `metal_and_left`. A light's brightness slides through
+        // 0: in a uniform the folded pipelines read, not in one of the mode
+        // words, each of whose values has pipelines made)
+        if let Some(gbuf) = &self.targets.gbuf {
+            let takes = f.lights.iter().take(MAX_LIGHTS).any(|l| l.takes_light());
+            main.light_projectors[2..].copy_from_slice(&gbuf_steps(gbuf.texture().format(), self.settings.ssr, takes));
+        }
         // AURORA_READ_SKIP=off|alt: the main view's faces read the normal,
         // specular and emissive maps they do not have, and work out the
         // sky's reflection they do not show (#5563), as before, or five
@@ -21115,6 +21149,7 @@ impl Backend {
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                 larger_bounce: self.settings.rt_tuning.larger_bounce,
+                gbuf_steps: [main.light_projectors[2], main.light_projectors[3]],
                 traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
@@ -22115,7 +22150,7 @@ impl Backend {
                             r: 0.5,
                             g: 0.5,
                             b: 1.0,
-                            a: 0.0,
+                            a: gbuf_matte([main.light_projectors[2], main.light_projectors[3]]),
                         }),
                         store: if gr.is_some() {
                             wgpu::StoreOp::Discard
@@ -22522,6 +22557,7 @@ impl Backend {
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                         larger_bounce: self.settings.rt_tuning.larger_bounce,
+                        gbuf_steps: [main.light_projectors[2], main.light_projectors[3]],
                         traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
@@ -23527,6 +23563,7 @@ impl Backend {
                             near: f.near,
                             far: f.far,
                             fov_y: f.fov_y,
+                            gbuf_steps: [main.light_projectors[2], main.light_projectors[3]],
                         },
                     )
                 });

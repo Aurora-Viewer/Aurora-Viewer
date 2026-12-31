@@ -1238,6 +1238,11 @@ the behind of what stands in a spot's way lighter than what is around it. In the
 fog (`AURORA_FOG=1`, `AURORA_FOG_TIER=lights`) the beam is a dark one by day, and
 not there where the fog has no light. `:shade:panel` shows the slider's mark at
 0, the black tile and the colour's rows greyed out.
+`spot:shade:kept` with `AURORA_DEMO_GLOSSY_BUMPS=1`: the polished panel mirrors
+nothing in the shade, with `AURORA_RT_REFLECTIONS=1` as with the screen-space
+reflections, but on the slopes turned away from the light. `new:shade:kept` with
+`AURORA_DEMO_WATER=high:caustics` and `AURORA_DEMO_TOD=5`: the caustics darken
+with the bed they play on.
 With `AURORA_DEMO_AVATAR_STUDIO` (`1`, or `environment` for the light of the
 place) the same scenarios light the Avatar Studio, from frame 720, with no photo
 mode: capture after frame 900. `:panel` opens its window there, `:only` with the

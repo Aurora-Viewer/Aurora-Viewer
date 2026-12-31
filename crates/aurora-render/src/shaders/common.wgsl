@@ -193,7 +193,7 @@ struct Frame {
     light_rows: array<vec4<u32>, 16>,
     light_slices: array<vec4<u32>, 16>,
     // projector of light i, for the lights whose bit is set in
-    // `light_projectors` (x: lights 0..31, y: lights 32..63)
+    // `light_projectors` (x: lights 0..31, y: lights 32..63; zw: `metal_and_left`)
     projectors: array<ProjectorLight, 64>,
     light_projectors: vec4<u32>,
     // the share of its shadow light i casts in the traced share, four to an
@@ -3537,6 +3537,8 @@ fn capture_alpha(alpha: f32) -> f32 {
     return alpha;
 }
 
+// (without what the lights below zero take: the surface's own shader adds what
+// else it shows, then `darkened`)
 fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in: f32, mat_ao: f32, n: vec3<f32>, v: vec3<f32>,
              world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, legacy: bool) -> vec3<f32> {
     let roughness = clamp(roughness_in, 0.04, 1.0);
@@ -3667,9 +3669,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let bounced = screen_indirect(frag) * traced_bounced();
     col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);
     if (legacy) {
-        let left = lamps_leave(col);
-        capture_sky *= left;
-        return col * left;
+        return col;
     }
     let m = mirror_tap(world_pos, r, 1.0 - clamp(env_roughness_in, 0.0, 1.0));
     if (m.a > 0.0) {
@@ -3677,10 +3677,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl = mix(occl, 1.0, m.a);
     }
     col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;
-    // (the sky's part with the rest: the captures take it from the colour)
-    let left = lamps_leave(col);
-    capture_sky *= left;
-    return col * left;
+    return col;
 }
 
 // Normal mapping without precomputed tangents (Mikkelsen 2010 / SchÃ¼ler).
@@ -4365,13 +4362,60 @@ fn lamps_leave(lit: vec3<f32>) -> f32 {
     return max(1.0 - taken / max(dot(lit, luminance), 1e-6), 0.0);
 }
 
+// What the lights below zero left of the surface darkened last: for the share
+// of it that the water's depth leaves alone (`water_scene_lit`), and for the
+// reflections laid over it later (`metal_and_left`).
+var<private> lamps_left: f32 = 1.0;
+
 // The light `lit` of a surface, its own `glow` in it, without what the lights
 // below zero take (`lamps_leave`). The glow stays, all that shows of it (a
-// mirrored environment may hide more of it than `glow` says).
+// mirrored environment may hide more of it than `glow` says). Once for a
+// surface, when all it shows is summed: what it mirrors, the sun's caustics,
+// the wet ground's sheen. What was added after stayed as bright in the shade.
 fn darkened(lit: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
     let kept = min(glow, lit);
-    let left = lamps_leave(lit - kept);
-    return select(kept + (lit - kept) * left, lit, left == 1.0);
+    lamps_left = lamps_leave(lit - kept);
+    // (the sky's part with the rest: the captures take it from the colour)
+    capture_sky *= lamps_left;
+    return select(kept + (lit - kept) * lamps_left, lit, lamps_left == 1.0);
+}
+
+// The G-buffer's fourth channel holds the metallic; and, while a light below
+// zero shines (`light_projectors.zw`: the steps of the metallic and of `left` on
+// a dimmed surface, 0 otherwise; renderer.rs `gbuf_steps`), what such lights
+// leave of the surface, `left`, which the reflections laid over it take too
+// (ssr.wgsl). An undimmed surface has the upper half of the channel for its
+// metallic; the lower half goes down from there, darker and darker, for what is
+// no metal, then for each step of the metallic. So with multisampling, whose
+// resolve averages the channel over a pixel's samples, the edge between two
+// undimmed surfaces is not dimmed, and the edge of a shade over what is no metal
+// is by half: a pure metal, at the far ends, is never dimmed. (Between two
+// surfaces partly metal, one of them dimmed, the mean may read as no metal.) So
+// a plain 0 is no matte face's: `gbuffer_matte`, and what clears the G-buffer.
+fn metal_and_left(metallic: f32, left: f32) -> f32 {
+    let steps = frame.light_projectors.zw;
+    if (steps.x == 0u) { return metallic; }
+    let half = steps.x * steps.y;
+    let metal = clamp(metallic, 0.0, 1.0);
+    let dark = u32((1.0 - clamp(left, 0.0, 1.0)) * f32(steps.y) + 0.5);
+    var code = half + u32(metal * f32(half - 1u) + 0.5);
+    if (dark > 0u) {
+        code = half - (u32(metal * f32(steps.x - 1u) + 0.5) * steps.y + dark);
+    }
+    return f32(code) / f32(2u * half - 1u);
+}
+
+// x the metallic and y `left`, back from the channel. The passes that have no
+// use for `left` read the metallic by `metal_of` (rt_reflect.wgsl,
+// dlss_guides.wgsl).
+fn metal_left_of(held: f32) -> vec2<f32> {
+    let steps = frame.light_projectors.zw;
+    if (steps.x == 0u) { return vec2<f32>(held, 1.0); }
+    let half = steps.x * steps.y;
+    let code = u32(clamp(held, 0.0, 1.0) * f32(2u * half - 1u) + 0.5);
+    if (code >= half) { return vec2<f32>(f32(code - half) / f32(half - 1u), 1.0); }
+    let under = half - 1u - code;
+    return vec2<f32>(f32(under / steps.y) / f32(steps.x - 1u), 1.0 - f32(under % steps.y + 1u) / f32(steps.y));
 }
 
 // One local light on a PBR surface (shade_pbr).
@@ -4646,10 +4690,11 @@ fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: v
 }
 
 // Diffuse lighting of a classic surface without specular or emissive (the
-// terrain): sun and sky with the final scale, plus the local lights.
+// snow): sun and sky with the final scale, plus the local lights. (As
+// `shade_pbr`, for the caller to darken.)
 fn ll_classic_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
     let local = ll_local_diffuse(base, n, world_pos, frag);
-    return darkened(ll_classic_sun_ambient(base, n, shadow, frag, a) * ll_final_scale() + local, vec3<f32>(0.0));
+    return ll_classic_sun_ambient(base, n, shadow, frag, a) * ll_final_scale() + local;
 }
 
 // calcDiffuseSpecular (deferredUtil.glsl): base x (1 - F0) x (1 - metallic).
