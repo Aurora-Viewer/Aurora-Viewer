@@ -448,6 +448,18 @@ impl Layer {
     }
 }
 
+/// How far the upper eyelid comes down, 0..1. Looking down lowers a
+/// person's lid, which the face model counts as part of a blink: that part
+/// is taken off, and the avatar's lid only follows its eye a little. A real
+/// blink goes past it and still closes the eye.
+fn lid_closed(blink: f32, look_down: f32) -> f32 {
+    let down = look_down.clamp(0.0, 1.0);
+    let lowered = 0.6 * down;
+    // (0.85: as far as the model goes on many closed eyes)
+    let closed = ((blink - lowered) / (0.85 - lowered)).clamp(0.0, 1.0);
+    closed.max(0.2 * down)
+}
+
 /// The body's axes as the person facing the camera shares them, from how
 /// the chest is turned. Slouching in a chair keeps the head and the arms
 /// level, as the person's are; lying down, they go with the body.
@@ -548,7 +560,7 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
         let look = Quat::from_rotation_z(y * 0.4 * (shown.shape(&format!("eyeLookOut{l}")) - shown.shape(&format!("eyeLookIn{l}"))))
             * Quat::from_rotation_y(0.35 * (shown.shape(&format!("eyeLookDown{l}")) - shown.shape(&format!("eyeLookUp{l}"))));
         set(joints.eyes[side], Drive::Local(look, upper_face));
-        let blink = shown.shape(&format!("eyeBlink{l}"));
+        let blink = lid_closed(shown.shape(&format!("eyeBlink{l}")), shown.shape(&format!("eyeLookDown{l}")));
         let squint = shown.shape(&format!("eyeSquint{l}"));
         let wide = shown.shape(&format!("eyeWide{l}"));
         set(
@@ -757,6 +769,23 @@ mod tests {
         let brow = rig.names["mFaceEyebrowInnerLeft"];
         assert!(p[brow].distance(positions[brow]) < 1e-5);
         assert!(r[jaw].angle_between(rotations[jaw]) > 0.15);
+    }
+
+    #[test]
+    fn looking_down_does_not_close_the_eyes_and_a_blink_does() {
+        // looking down: the lid follows the eye, no more
+        assert!(lid_closed(0.5, 0.8) < 0.25);
+        assert!(lid_closed(0.6, 0.9) < 0.25);
+        // a blink, looking ahead or down
+        assert!(lid_closed(0.8, 0.1) > 0.9);
+        assert!(lid_closed(0.8, 0.7) > 0.8);
+        assert_eq!(lid_closed(1.0, 1.0), 1.0);
+        assert_eq!(lid_closed(0.0, 0.0), 0.0);
+        // never less closed for a stronger blink
+        for down in [0.0, 0.5, 1.0] {
+            let lids: Vec<f32> = (0..=20).map(|i| lid_closed(i as f32 / 20.0, down)).collect();
+            assert!(lids.windows(2).all(|w| w[1] >= w[0]));
+        }
     }
 
     #[test]
