@@ -3025,7 +3025,7 @@ mod room_wait_tests {
 
 #[cfg(test)]
 mod mask_depth_tests {
-    use super::MaskDepth;
+    use super::{MaskDepth, MaskSource, mask_source};
     use wgpu::CompareFunction::{Equal, GreaterEqual};
 
     #[test]
