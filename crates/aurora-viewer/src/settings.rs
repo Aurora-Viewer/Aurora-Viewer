@@ -1829,6 +1829,9 @@ pub struct Settings {
     /// Its menus stand under the empty field, to browse them; off by
     /// default, it opens as the field alone. The toggle in the field.
     pub command_search_menus: bool,
+    /// What is used often in Command Search comes first there
+    /// (`ui/command_search/usage.rs`, kept in a file of its own).
+    pub command_search_usage: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2185,10 +2188,9 @@ pub struct Settings {
     pub others_attached_lights: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). 0 to the 4096 the renderer holds, where the
+    /// Legacy Viewer's slider goes to 8192 with 256 by default. 8 in Potato,
+    /// as the Legacy Viewer's Low, and 64 in every other level.
     pub local_light_count: u32,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
@@ -2724,7 +2726,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 62;
+const SETTINGS_VERSION: u32 = 63;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3473,6 +3475,7 @@ impl Default for Settings {
             classic_bars: false,
             command_search: true,
             command_search_menus: false,
+            command_search_usage: true,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -4661,7 +4664,8 @@ impl Settings {
             // never had them, so it takes the new default
             self.conversation_options.plain_text = false;
         }
-        // version 62 (Preferences › Accessibility › Screen reader:
+        // version 62 (`command_search_usage`) migrates nothing, as version 60
+        // version 63 (Preferences › Accessibility › Screen reader:
         // `screen_reader`) migrates nothing: its number tells an earlier
         // Aurora, which reads the file as newer, to keep this choice when
         // it saves
@@ -4684,7 +4688,7 @@ impl Settings {
         self.max_particles = self.max_particles.min(8192);
         self.max_avatars = self.max_avatars.clamp(1, 100);
         self.autotune.sanitize();
-        self.local_light_count = self.local_light_count.min(crate::scene::lights::MAX_LIGHTS as u32);
+        self.local_light_count = self.local_light_count.min(crate::scene::lights::LIST as u32);
         self.complexity_mode = self.complexity_mode.min(2);
         self.avatar_physics_detail = if self.avatar_physics_detail.is_finite() {
             self.avatar_physics_detail.clamp(0.0, 1.0)
@@ -4959,6 +4963,8 @@ impl Settings {
         // button comes from here
         if let (Some(selection), Some(bars)) = (&mut self.toolbar_selection, &self.toolbar) {
             changed |= selection.migrate_command_search_button(bars);
+            // (a renewed icon is no edit of the interface)
+            changed |= selection.baseline.toolbar.migrate_build_icons();
         }
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
@@ -4969,6 +4975,7 @@ impl Settings {
         // the bars kept for "Previous interface"
         if let Some(previous) = &mut self.toolbar_previous {
             changed |= previous.toolbar.migrate_command_search_button();
+            changed |= previous.toolbar.migrate_build_icons();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();
@@ -7778,6 +7785,8 @@ mod tests {
         // version 58 build would read this file as its own and drop the
         // palette's values on save
         const _: () = assert!(SETTINGS_VERSION > 58);
+        // 61 is the last without `command_search_usage`
+        const _: () = assert!(SETTINGS_VERSION > 61);
         use crate::keybinds::Action::ShowHuds;
         let mut saved = Settings {
             settings_version: 58,
@@ -8715,12 +8724,12 @@ mod tests {
         Preset::Potato.apply(&mut chosen);
         chosen.local_light_count = all;
         assert_eq!(chosen.sanitized().local_light_count, all);
-        // more than the renderer holds: its 64
+        // more than the renderer holds: its 4096
         let odd = Settings {
-            local_light_count: 500,
+            local_light_count: 5000,
             ..Settings::default()
         };
-        assert_eq!(odd.sanitized().local_light_count, all);
+        assert_eq!(odd.sanitized().local_light_count, 4096);
     }
 
     #[test]

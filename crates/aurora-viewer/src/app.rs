@@ -1737,6 +1737,8 @@ pub struct App {
     /// AURORA_CAPTURE: file, frames to capture (several: one file each,
     /// `<name>-<frame>.png`), quit after the last one.
     capture: Option<(Vec<(u64, std::path::PathBuf)>, bool)>,
+    /// Its wait for the second camera's picture.
+    capture_second_camera: second_camera::CaptureWait,
     /// The camera of a sky scenario (AURORA_DEMO_CLOUDS, _SKY_OPTICS,
     /// _NIGHT_SKY) in an automated capture, held until its last frame
     /// (`hold_demo_sky_view`): eye and target.
@@ -2229,7 +2231,7 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.max_avatars = v;
     }
     if let Some(v) = std::env::var("AURORA_LOCAL_LIGHTS").ok().and_then(|v| v.parse::<u32>().ok()) {
-        settings.local_light_count = v.min(crate::scene::lights::MAX_LIGHTS as u32);
+        settings.local_light_count = v.min(crate::scene::lights::LIST as u32);
     }
     shadow_overrides(
         settings,
@@ -2252,6 +2254,14 @@ fn apply_test_overrides(settings: &mut Settings) {
     }
     if let Some(v) = std::env::var("AURORA_BLEND_ORDER").ok().and_then(|v| v.parse::<u8>().ok()) {
         settings.blend_order = v.min(crate::graphics_presets::BLEND_ORDER_STOCHASTIC);
+    }
+    // (a scenario's photo is drawn in the order it asks for, or in its own)
+    if let Some(v) = ["AURORA_PHOTO_BLEND_ORDER", "AURORA_BLEND_ORDER"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok()?.trim().parse::<u8>().ok())
+    {
+        settings.snapshot.blend_order =
+            crate::graphics_presets::BlendMethod::of(v.min(crate::graphics_presets::BLEND_ORDER_STOCHASTIC)).for_photo();
     }
     if let Ok(v) = std::env::var("AURORA_PROJECTOR_SHADOWS") {
         settings.projector_shadows = v != "0";
@@ -2716,6 +2726,7 @@ impl App {
             render_info: Default::default(),
             startup_windows: ui::StartupWindows::new(&panels),
             panels,
+            // (a demo neither reads nor writes what the user uses often)
             command_search: Default::default(),
             chat_ui,
             toolbar_ui: Default::default(),
@@ -3232,6 +3243,7 @@ impl App {
                     std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
                 )
             }),
+            capture_second_camera: Default::default(),
             demo_sky_view: None,
         }))
     }
@@ -4636,6 +4648,7 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.command_search.close();
+        self.command_search.account(None);
         self.vf_end_session();
         self.director.session_ended();
         self.attention.title.set_account(None);
@@ -5777,6 +5790,8 @@ impl App {
                 } else {
                     ui::emoji::recent::Recent::load(crate::settings::account_dir(&l.agent_id))
                 };
+                let folder = crate::settings::account_dir(&l.agent_id);
+                self.command_search.account((!self.demo).then_some(folder.as_path()));
                 // the bars drawn before this frame's copy of the choice
                 // find it already (no arrow flashing in or out at login)
                 self.chat_ui.recent_emojis.control = self.recent_emojis_control();
@@ -7478,16 +7493,16 @@ impl App {
         // any object: also one we wear, like the scripted attachments the
         // Legacy Viewer lets us touch (its rigged ones are out of the left
         // click's reach); one without an action is not designated, the
-        // click went on behind
+        // click went on behind. Ctrl touches instead of the click action
+        // (`press_target`); Ctrl + Shift and Shift do nothing here
         if !alt
-            && !self.ctrl
             && !self.shift
             && !self.build.open
             && !self.camera.mouselook()
             && let Some(d) = shown
-            && let Some(target) = crate::interaction::target(&self.world, d.idx, &self.interactions.props)
+            && let Some(target) = self.press_target(d.idx)
         {
-            if self.scripted_double_click(double, d.idx, &target, d.hit.point, on_avatar) {
+            if !self.ctrl && self.scripted_double_click(double, d.idx, &target, d.hit.point, on_avatar) {
                 // as the ground path below: the press may still become a
                 // both-buttons walk
                 if picked.tag.is_none() {
@@ -7506,7 +7521,6 @@ impl App {
         // (LLToolPie::handleLeftClickPick: touchable first, then the avatar)
         if shown.is_none()
             && !alt
-            && !self.ctrl
             && !self.shift
             && !self.build.open
             && !self.camera.mouselook()
@@ -7514,9 +7528,9 @@ impl App {
             && let Some(pick_ray) = ray
             && let Some(idx) = self.scene.left_interaction_at_ray(&self.world, point, pick_ray, true)
             && (!on_avatar || self.own_attachment(idx))
-            && let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
+            && let Some(target) = self.press_target(idx)
         {
-            if self.scripted_double_click(double, idx, &target, point, on_avatar) {
+            if !self.ctrl && self.scripted_double_click(double, idx, &target, point, on_avatar) {
                 if picked.tag.is_none() {
                     self.arm_world_mouse_walk();
                 }
@@ -9228,6 +9242,7 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::snapshot::kept_lights::save_before_exit();
         crate::autoreplace::save_before_exit();
+        crate::ui::command_search::usage::save_before_exit();
         crate::tolerant::save_before_exit();
         // once everything is saved: an encoder may need a while, and a quit
         // over a stalled graphics card ends the process after 10 s
@@ -14267,16 +14282,19 @@ impl App {
             .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.stalled_for()))
         {
             self.settings.blend_order = order;
+            self.settings.snapshot.blend_order = crate::graphics_presets::BlendMethod::of(order).for_photo();
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
-        // the order of the blended faces: the user's, the exact one only
-        // where the renderer draws it (not under MSAA, scene/blend_order.rs),
-        // nor while the video memory has no room for it
-        let msaa = match self.settings.antialiasing {
+        // the order of the blended faces: the user's (the photo's while its
+        // window is open), the exact one only where the renderer draws it
+        // (not under MSAA, scene/blend_order.rs), nor while the video memory
+        // has no room for it
+        let (order, antialiasing) = self.photo_order();
+        let msaa = match antialiasing {
             aa @ 2..=4 => gfx.renderer.msaa_supported().iter().any(|&m| m <= 1 << (aa - 1)),
             _ => false,
         };
-        crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
+        crate::scene::blend_order::set_user(order, gfx.renderer.blend_exact_supported(), msaa);
         // (as it was at its start for the parts of a photo, the faces of a 360°
         // picture and the frames of a film rendered to files: they would not
         // match otherwise)
@@ -14655,11 +14673,13 @@ impl App {
             self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
-                (Some(spec), _) => spec.width as f32 / spec.height.max(1) as f32,
+                (Some(spec), _) => spec.photo.0 as f32 / spec.photo.1.max(1) as f32,
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
                 (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
             };
-            self.world.kept_huds = (!self.huds_wanted()).then(|| self.world.rlva_locked_huds());
+            self.world.kept_huds = self.huds_kept();
+            self.world.hud_fill = self.huds_fill();
+            self.world.hud_fill_view = self.snapshots.part_huds().and_then(|huds| huds.view);
             if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }
@@ -14669,7 +14689,11 @@ impl App {
                 .scene
                 .lists
                 .hud_view
-                .map(|view| self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x));
+                // (one that fills a photo's frame: as it was drawn)
+                .map(|view| match self.world.hud_fill {
+                    true => view,
+                    false => self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x),
+                });
             self.update_hud_drag(drag_view);
             if let Some(view) = drag_view {
                 self.keep_scaled_huds_accessible(view);
@@ -15215,10 +15239,11 @@ impl App {
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
-            self.scene
-                .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
-                    gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
-                });
+            let hud_draw_size = self.hud_draw_size([hud_size.width, hud_size.height]);
+            self.scene.build_huds(&self.world, hud_draw_size, huds_shown, |id| {
+                gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
+            });
+            self.snapshots.hold_hud_view(self.scene.lists.hud_view);
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);
@@ -15758,15 +15783,19 @@ impl App {
             max_lights: self.settings.local_light_count as usize,
             photo: self.snapshots.capturing.is_some(),
         });
-        let (lights, spot_shadows) = match &light_view {
+        let (lights, spot_shadows, mut lights_merged) = match &light_view {
             Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
-            _ => (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS]),
+            _ => (
+                Vec::new(),
+                [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS],
+                Vec::new(),
+            ),
         };
         // (nor do the moments light the Studio's own stage)
         let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             (lights, spot_shadows)
         } else {
-            self.with_moment_light(lights, spot_shadows)
+            self.with_moment_light(lights, spot_shadows, &mut lights_merged)
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
@@ -16049,7 +16078,9 @@ impl App {
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
             shadow_intensity: photo_shadows.1,
-            lights,
+            lights: std::sync::Arc::new(lights),
+            lights_merged: std::sync::Arc::new(lights_merged),
+            lights_long: self.settings.local_light_count as usize > crate::scene::lights::MAX_LIGHTS,
             spot_shadows,
             clear_color: Vec4::new(env.fog_color.x, env.fog_color.y, env.fog_color.z, 1.0),
             sky: aurora_render::SkyParams {
@@ -16795,7 +16826,6 @@ impl App {
         if matches!(self.screen, Screen::World)
             && !self.build.open
             && !self.alt
-            && !self.ctrl
             && !self.shift
             && self.mouse_mode == MouseMode::None
             && !self.camera.mouselook()
@@ -17034,7 +17064,8 @@ impl App {
         // not (Loading, interface hidden), and the cross of their window
         // outside while their code does not run (`outside::keep`)
         let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
-        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
+        let palette_changed = self.command_search.take_unsaved();
+        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) || palette_changed {
             self.settings.save();
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
@@ -18118,6 +18149,7 @@ impl App {
             }
         }
         if let Some((files, exit)) = &mut self.capture {
+            self.capture_second_camera.frame(gfx.renderer.second_view_preparing());
             if !self.inventory_images.auto_capture_pending
                 && files.iter().any(|(at, _)| *at <= self.frame_count)
                 && self.inventory_images.capturing.is_none()
@@ -18127,21 +18159,31 @@ impl App {
                 // asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
                 && !gfx.renderer.order_pending()
+                // (nor a second camera's window still without its picture)
+                && self
+                    .capture_second_camera
+                    .over(gfx.renderer.second_view_preparing(), Instant::now())
             {
                 gfx.renderer.capture_request = true;
                 self.inventory_images.auto_capture_pending = true;
             }
             // the picture of the earliest pending capture (its own frame may
-            // have been the first to want the stochastic order: then dropped
-            // here, and asked again above once the order is drawn)
+            // have been the first to want the stochastic order, or the second
+            // camera's picture: then dropped here, and asked again above once
+            // that is drawn)
             let picture = gfx.renderer.captured.take();
             if picture.is_some() {
                 self.inventory_images.auto_capture_pending = false;
             }
-            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.captured_order_pending())
-                && !files.is_empty()
+            let second_missing = gfx.renderer.captured_second_preparing();
+            if let Some((w, h, px)) = picture.filter(|_| {
+                !gfx.renderer.captured_order_pending() && (!second_missing || self.capture_second_camera.given_up(Instant::now()))
+            }) && !files.is_empty()
             {
                 let (at, file) = files.remove(0);
+                if second_missing {
+                    log::warn!("frame {at} captured without the second camera's picture: it did not come in time");
+                }
                 match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
                     Err(e) => log::warn!("capture failed: {e}"),
@@ -19229,8 +19271,11 @@ impl App {
                             None,
                             true,
                         );
-                        self.build.ui.pick_target =
-                            Some(channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap));
+                        let target = channel.map_or(crate::build::ui::PickTarget::Diffuse, crate::build::ui::PickTarget::PbrMap);
+                        if target.is_normal_map() {
+                            self.build.ui.picker.blank_is_flat_normal();
+                        }
+                        self.build.ui.pick_target = Some(target);
                     }
                     crate::build::demo::Step::TexturePicker(target, local) => {
                         let current = self
@@ -19254,6 +19299,9 @@ impl App {
                                 Some(aurora_prim::te::DEFAULT_TEXTURE),
                                 false,
                             );
+                            if target.is_normal_map() {
+                                self.build.ui.picker.blank_is_flat_normal();
+                            }
                             self.build.ui.pick_target = Some(target);
                         }
                         if local {
@@ -21931,10 +21979,13 @@ impl App {
             }
         }
         self.options_ui.maturity = self.world.login.is_some().then(|| self.world.agent_access());
-        // the account settings the grid keeps, asked at each opening
+        // the account settings the grid keeps, asked at each opening, and
+        // when the command palette lists one of them
         // (AURORA_DEMO_USERINFO=opensim: another grid's)
         let second_life = self.second_life();
-        self.world.follow_preferences(self.panels.settings, second_life);
+        let looked_at = self.panels.settings || self.command_search.shows_account();
+        self.world.follow_preferences(looked_at, second_life);
+        self.options_ui.logged_out = self.world.login.is_none();
         self.options_ui.account = self.world.login.is_some().then(|| ui::options::privacy::Account {
             info: self.world.user_info.info.clone(),
             show_in_search: self.world.show_in_search(),
@@ -22033,6 +22084,9 @@ impl App {
                 res.changed = true;
                 log::info!("demo text size: frame={} scale={scale:.1}", self.frame_count);
             }
+        }
+        if res.clear_command_search {
+            self.command_search.forget_usage();
         }
         if res.reset_anti_spam {
             self.world.anti_spam.reset();
@@ -23208,7 +23262,22 @@ impl App {
                         generation: self.world.inventory.generation,
                         menus: self.settings.command_search_menus,
                     };
-                    let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
+                    let time_of_day = self.settings.time_of_day;
+                    // (`draw_options` comes later in the frame)
+                    self.options_ui.rlva_camera_preset_locked = self.world.rlva.camera_preset_locked(uuid::Uuid::nil());
+                    self.options_ui.rlva_sendim_locked = self.world.rlva.has("sendim");
+                    // the palette draws controls of Preferences: what
+                    // `draw_options` does around its window for the settings
+                    // another place holds too
+                    let (bar, action) = command_search::edit_as_preferences(&mut self.settings, &mut self.world.rlva, |settings| {
+                        let state = &mut self.options_ui;
+                        let preferences = ui::command_search::Preferences { settings, state };
+                        self.command_search
+                            .show_with(&ctx, &p, &mut self.panels, &status, sources, Some(preferences))
+                    });
+                    if self.settings.time_of_day != time_of_day {
+                        self.panels.time_of_day = self.settings.time_of_day;
+                    }
                     if !self.command_search.is_open() {
                         self.command_search.mark_closed(self.frame_count);
                     }
@@ -23217,6 +23286,8 @@ impl App {
                     }
                     a.command_search = action;
                 }
+                ui::command_search::copied(&ctx, &p);
+                self.toolbar_ui.command_search_active = self.command_search.is_open();
                 // the chat bar it was opened from, which "Shown when typing"
                 // puts away while it has no keyboard, takes the keyboard back
                 // itself (a bar always shown has it back by its id, caret
@@ -25394,7 +25465,7 @@ impl App {
                 self.camera_position_window(&ctx, &p);
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
-                self.second_camera_window(&ctx, &p);
+                self.second_camera_window(&ctx, &p, renderer.second_view_preparing());
                 // (over the Avatar Studio's stage, `studio_overlay` draws them)
                 if !self.avatar_studio.active {
                     self.studio_lights(&ctx, projector);
@@ -29586,9 +29657,9 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
             }
-            // AURORA_DEMO_LIGHTS=<n>: small local lights among the crowd
-            if let Some(n) = crate::demo::lights_count() {
-                for ev in crate::demo::lights_events(n) {
+            // AURORA_DEMO_LIGHTS=<n>[,<layout>]: small local lights among the crowd, or as the layout says
+            if let Some((n, layout)) = crate::demo::lights_count() {
+                for ev in crate::demo::lights_events(n, layout) {
                     self.world.apply(ev);
                 }
             }
@@ -30389,6 +30460,7 @@ impl ApplicationHandler<AppEvent> for App {
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.snapshots.order_open(self.panels.snapshot),
                     ));
                 }
                 g.renderer.resize(s.width, s.height);
@@ -30404,6 +30476,7 @@ impl ApplicationHandler<AppEvent> for App {
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.snapshots.order_open(self.panels.snapshot),
                     ));
                 }
             }
@@ -30457,12 +30530,11 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                // back where it was opened from, as Escape leaves it: egui
-                // keeps the focus while the window is away; left open with
-                // the interface hidden (`command_search_input`), no focus to
-                // give back until it shows again
+                // the palette stays as it is; one left open with the
+                // interface hidden (`command_search_input`) does not come
+                // back with it
                 if self.windows_drawn() {
-                    self.command_search.dismiss(&self.egui_ctx);
+                    self.command_search.window_left(&self.egui_ctx);
                 } else {
                     self.command_search.close();
                 }
@@ -30534,11 +30606,14 @@ impl ApplicationHandler<AppEvent> for App {
                     // The color dialog and an emoji picker own Escape before
                     // camera shortcuts. egui already received the event above.
                     // The palette, drawn over them all, closes first: it
-                    // gives the focus back (`command_search_input` below).
+                    // gives the focus back (`command_search_input` below). Open
+                    // while the keys come from a window outside, it leaves
+                    // them alone.
+                    let palette_hears = self.command_search.is_open() && !from_outside;
                     let eyedropper = ui::widgets::color::pipette::armed(&self.egui_ctx);
                     if pressed
                         && code == KeyCode::Escape
-                        && !self.command_search.is_open()
+                        && !palette_hears
                         && (self.build.ui.color_picker.is_open()
                             || self.script_editors.color_open()
                             || eyedropper
@@ -30552,9 +30627,7 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                     // Escape ends the spinning cat's show, and nothing else;
                     // the palette over it closes first, giving the focus back.
-                    if pressed
-                        && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), self.command_search.is_open())
-                    {
+                    if pressed && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), palette_hears) {
                         self.oiia.stop();
                         return;
                     }
@@ -30609,13 +30682,13 @@ impl ApplicationHandler<AppEvent> for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
-                    if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
-                        // the Escape that dismissed the palette is not also the
-                        // window's below it on the next frame (the shape
-                        // editor would close, or ask to)
+                    if palette_hears && self.command_search_input(code, ke, mods) {
+                        // the palette's Escape, whether it closed it or only
+                        // took a step back in it, is not also the window's
+                        // below it on the next frame (the shape editor would
+                        // close, or ask to)
                         if pressed
-                            && code == KeyCode::Escape
-                            && !self.command_search.is_open()
+                            && command_search::dismisses(code, &ke.logical_key)
                             && let Some(g) = self.gfx.as_mut()
                         {
                             g.egui_state.egui_input_mut().events.truncate(first_event);

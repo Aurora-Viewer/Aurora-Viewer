@@ -95,6 +95,7 @@ mod growth_watch;
 mod hand_ik;
 pub mod hover;
 pub mod hud;
+mod hud_fill;
 pub(crate) mod ik;
 pub mod impostors;
 pub mod inspect;
@@ -4134,7 +4135,7 @@ impl Scene {
             }
             if !id.is_nil() {
                 self.textures.note_usage_fixed(id, 2048.0);
-                if self.textures.is_loaded(id) || self.textures.is_local(id) {
+                if self.textures.is_ready(id) {
                     out[i] = self.env_tex[i].1;
                 }
             }

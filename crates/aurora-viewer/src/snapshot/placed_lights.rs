@@ -123,6 +123,12 @@ impl Kind {
     pub fn beams(self) -> bool {
         matches!(self, Kind::Spot | Kind::Softbox)
     }
+
+    /// What `brightness` is to it: never below 0 for a cloud, which is only
+    /// seen. The lamp it was, or will be again, keeps its own.
+    pub fn strength(self, brightness: f32) -> f32 {
+        if self == Kind::Bokeh { brightness.max(0.0) } else { brightness }
+    }
 }
 
 /// A light's colour.
@@ -474,14 +480,9 @@ impl PlacedLight {
         }
     }
 
-    /// Its brightness, never below 0 for a cloud, which is only seen: the lamp
-    /// it was, or will be again, keeps its own.
+    /// Its brightness, as its type has it ([`Kind::strength`]).
     pub fn strength(&self) -> f32 {
-        if self.kind == Kind::Bokeh {
-            self.brightness.max(0.0)
-        } else {
-            self.brightness
-        }
+        self.kind.strength(self.brightness)
     }
 
     /// Whether it takes light away.
