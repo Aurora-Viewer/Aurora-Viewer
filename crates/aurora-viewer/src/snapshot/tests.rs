@@ -160,6 +160,20 @@ fn the_fields_show_the_size_of_the_photo_whatever_is_typed() {
 }
 
 #[test]
+fn the_photos_order_is_kept_and_exact_where_none_was_saved() {
+    use crate::graphics_presets::BlendMethod;
+    let read = |json: &str| serde_json::from_str::<Settings>(json).expect("read").blend_order;
+    assert_eq!(read("{}"), BlendMethod::Exact);
+    for blend_order in [BlendMethod::Standard, BlendMethod::Exact, BlendMethod::Stochastic] {
+        let saved = Settings {
+            blend_order,
+            ..Default::default()
+        };
+        assert_eq!(read(&serde_json::to_string(&saved).expect("written")), blend_order);
+    }
+}
+
+#[test]
 fn a_16k_photo_keeps_the_exact_order_of_its_transparent_surfaces() {
     let drawn = |tiles: &[TilePass]| tiles.iter().map(|t| u64::from(t.draw.width) * u64::from(t.draw.height)).max();
     // a card with the memory and the time for any photo in one pass, and the
@@ -844,6 +858,13 @@ fn profile_posts_escape_their_caption_like_lluri() {
         Some("https://my.secondlife.com/")
     );
     assert_eq!(profile::grid_web_profile(&crate::settings::GridChoice::Custom, ""), None);
+    let custom = |url| profile::grid_web_profile(&crate::settings::GridChoice::Custom, url);
+    assert_eq!(
+        custom("https://grid.example/profiles/").as_deref(),
+        Some("https://grid.example/profiles/")
+    );
+    assert_eq!(custom("file://computer/folder/"), None);
+    assert_eq!(custom("//computer/folder/"), None);
 }
 
 #[test]

@@ -516,7 +516,9 @@ pub(crate) fn reconcile(
     let Some(toolbar) = settings.toolbar.as_ref() else {
         return Reconciled::Unchanged;
     };
-    if profile::snapshot(toolbar, layout, !settings.classic_bars) != selection.baseline {
+    // (the login comes before the frame that adds the Command Search button)
+    selection.migrate_command_search_button(toolbar);
+    if !selection.untouched(&profile::snapshot(toolbar, layout, !settings.classic_bars)) {
         return Reconciled::Unchanged;
     }
     let Ok(profile) = profile::read(&entry.text) else {
@@ -874,6 +876,181 @@ mod tests {
         assert_eq!(reconcile(&mut edited, &library, &layout, true), Reconciled::Unchanged);
         assert_eq!(edited.toolbar, kept);
         assert_eq!(edited.toolbar_selection.as_ref().map(|selection| selection.revision), Some(0));
+    }
+
+    /// The Command Search button the update gives an account's bars is no
+    /// change of its own: another account's version still comes in, at the
+    /// first login after the update as at the next ones.
+    #[test]
+    fn the_command_search_button_does_not_keep_another_accounts_version_out() {
+        let layout = Layout::default();
+        for migrated in [false, true] {
+            let mut library = Library::memory();
+            let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            // as an earlier version saved them
+            let selection = settings.toolbar_selection.as_mut().expect("selected");
+            for bars in [settings.toolbar.as_mut().expect("bars"), &mut selection.baseline.toolbar] {
+                let bottom = bars.buttons.as_mut().expect("bottom bar");
+                bottom.retain(|button| button.command != "command_search");
+                bars.command_search_button_migrated = false;
+            }
+            if migrated {
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+                assert!(settings.toolbar.as_ref().expect("bars").placed("command_search", &layout));
+            }
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "after the button came: {migrated}"
+            );
+        }
+    }
+
+    /// The keyboard of a Quick Find button saved before it had its bolt is no
+    /// change of the user's: another account's version comes in at the first
+    /// login, whether the update added the button or the interface had it.
+    #[test]
+    fn the_quick_find_buttons_former_icon_does_not_keep_another_accounts_version_out() {
+        let layout = Layout::default();
+        for added in [false, true] {
+            let mut library = Library::memory();
+            let before = if added {
+                text_without_command_search(Preset::Photographer)
+            } else {
+                text(Preset::Photographer)
+            };
+            let (studio, _) = library.put(None, "Studio", before);
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            if added {
+                settings = from_an_earlier_version(&settings);
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+            }
+            // as the version with the keyboard saved them
+            let selection = settings.toolbar_selection.as_mut().expect("selected");
+            let mut keyboards = 0;
+            for bars in [settings.toolbar.as_mut().expect("bars"), &mut selection.baseline.toolbar] {
+                let bottom = bars.buttons.as_mut().expect("bottom bar");
+                for button in bottom.iter_mut().filter(|button| button.command == "command_search") {
+                    button.icon = "keyboard-filled".into();
+                    keyboards += 1;
+                }
+            }
+            assert_eq!(keyboards, if added { 1 } else { 2 }, "added by the update: {added}");
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "added by the update: {added}"
+            );
+        }
+    }
+
+    /// `preset` as an interface saved without the Command Search button.
+    fn text_without_command_search(preset: Preset) -> String {
+        let layout = Layout::default();
+        let mut bars = preset.layout(&layout);
+        let bottom = bars.buttons.as_mut().expect("bottom bar");
+        bottom.retain(|button| button.command != "command_search");
+        profile::write(&bars, &layout, true).expect("interface")
+    }
+
+    /// The user puts Command Search right after Search, where the update
+    /// would have put it.
+    fn add_command_search(settings: &mut crate::settings::Settings) {
+        let bars = settings.toolbar.as_mut().expect("bars");
+        assert!(!bars.placed("command_search", &Layout::default()));
+        let bottom = bars.buttons.as_mut().expect("bottom bar");
+        let search = bottom.iter().position(|button| button.command == "search").expect("Search");
+        bottom.insert(search + 1, crate::ui::bars::top::button("command_search", "keyboard-filled"));
+    }
+
+    /// The bars and the interface they came from as a version from before
+    /// the Command Search button saved them, read at the next start.
+    fn from_an_earlier_version(settings: &crate::settings::Settings) -> crate::settings::Settings {
+        let mut saved = serde_json::to_value(settings).expect("settings");
+        for bars in ["/toolbar_common", "/toolbar_selection/baseline/toolbar"] {
+            let fields = saved.pointer_mut(bars).and_then(|bars| bars.as_object_mut()).expect("bars");
+            assert!(fields.remove("command_search_button_migrated").is_some(), "{bars}");
+        }
+        let read: crate::settings::Settings = serde_json::from_value(saved).expect("restart");
+        assert!(read.toolbar_selection.is_some(), "the selected interface still reads");
+        read
+    }
+
+    /// A Command Search button the user added, not the update, is a change
+    /// of their own like any other: another account's version does not
+    /// replace it, whenever it was added.
+    #[test]
+    fn a_command_search_button_added_by_hand_keeps_another_accounts_version_out() {
+        let layout = Layout::default();
+        for case in [
+            "this version",
+            "earlier version, at its login",
+            "earlier version, later",
+            "after an update",
+        ] {
+            let mut library = Library::memory();
+            let (studio, _) = library.put(None, "Studio", text_without_command_search(Preset::Photographer));
+            let mut settings = crate::settings::Settings::default();
+            selected(&mut settings, &library, studio, Uuid::nil());
+            if case == "after an update" {
+                // the update gave its button, then another account's version
+                // without one came in
+                settings = from_an_earlier_version(&settings);
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+                library.put(Some(studio), "Studio", text_without_command_search(Preset::Light));
+                assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Updated);
+            }
+            add_command_search(&mut settings);
+            if case.starts_with("earlier version") {
+                settings = from_an_earlier_version(&settings);
+            }
+            if case == "earlier version, later" {
+                assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+            }
+            library.put(Some(studio), "Studio", text_without_command_search(Preset::OldSchool));
+            let (bars, revision) = (settings.toolbar.clone(), settings.toolbar_selection.as_ref().map(|s| s.revision));
+            assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Unchanged, "{case}");
+            assert_eq!(settings.toolbar, bars, "{case}");
+            assert_eq!(settings.toolbar_selection.as_ref().map(|s| s.revision), revision, "{case}");
+            // shown as unsaved until saved
+            let mut view = selection::View::default();
+            view.refresh(settings.toolbar.as_ref().expect("bars"), &layout, true);
+            assert!(view.dirty(settings.toolbar_selection.as_ref()), "{case}");
+        }
+    }
+
+    /// The button the update gave is still no change of the user's after a
+    /// restart, and the interface shows it as unsaved until it is saved or
+    /// removed.
+    #[test]
+    fn the_command_search_button_of_the_update_is_remembered_through_a_restart() {
+        let layout = Layout::default();
+        let mut library = Library::memory();
+        let (studio, _) = library.put(None, "Studio", text_without_command_search(Preset::Photographer));
+        let mut settings = crate::settings::Settings::default();
+        selected(&mut settings, &library, studio, Uuid::nil());
+        settings = from_an_earlier_version(&settings);
+        assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+        let saved = serde_json::to_string(&settings).expect("settings");
+        settings = serde_json::from_str(&saved).expect("restart");
+        assert!(!settings.migrate_toolbar(Uuid::from_u128(1)), "once");
+        let bars = settings.toolbar.as_ref().expect("bars");
+        assert!(bars.placed("command_search", &layout));
+        let mut view = selection::View::default();
+        view.refresh(bars, &layout, true);
+        assert!(view.dirty(settings.toolbar_selection.as_ref()));
+        let mut removed = bars.clone();
+        let bottom = removed.buttons.as_mut().expect("bottom bar");
+        bottom.retain(|button| button.command != "command_search");
+        view.refresh(&removed, &layout, true);
+        assert!(!view.dirty(settings.toolbar_selection.as_ref()));
+        library.put(Some(studio), "Studio", text(Preset::OldSchool));
+        assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Updated);
     }
 
     #[test]

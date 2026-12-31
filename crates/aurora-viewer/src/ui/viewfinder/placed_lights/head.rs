@@ -1,5 +1,6 @@
 //! The head of a studio light's row (`super`): its eye, its colour under its
-//! type's icon, its name, its brightness and its distance.
+//! type's icon, its name, a pin when it is kept on, its brightness and its
+//! distance.
 
 use super::super::{bold, icon, keep_keys, regular};
 use crate::snapshot::placed_lights::{self as placed, Kind, PlacedLight};
@@ -13,6 +14,8 @@ const HEIGHT: f32 = 40.0;
 const SIDE: f32 = 28.0;
 const GAP: f32 = 8.0;
 const ARROW: f32 = 16.0;
+/// The pin of a light kept on.
+const PIN: f32 = 14.0;
 
 /// What was pressed on a head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,7 @@ fn kind_icon(kind: Kind) -> &'static str {
         Kind::Bulb => "bulb-filled",
         Kind::Spot => "cone-2-filled",
         Kind::Softbox => "rectangle-filled",
+        Kind::Bokeh => "circles-filled",
     }
 }
 
@@ -45,16 +49,17 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Bulb => tr!("photo-placed-bulb"),
         Kind::Spot => tr!("photo-placed-spot"),
         Kind::Softbox => tr!("photo-placed-softbox"),
+        Kind::Bokeh => tr!("photo-placed-bokeh"),
     }
 }
 
-/// What a closed row tells of its light: how bright, and how far from its
-/// subject (m).
+/// What a closed row tells of its light: how bright, below 0 how much it
+/// darkens, and how far from its subject (m).
 fn summary(light: &PlacedLight, distance: f32) -> String {
     if !light.on {
         return tr!("photo-vf-off").to_owned();
     }
-    let percent = number(f64::from(light.brightness * 100.0), 0);
+    let percent = number(f64::from(light.strength() * 100.0), 0);
     let distance = number(f64::from(distance), 1);
     tr!("photo-placed-summary", brightness = percent, distance = distance).to_string()
 }
@@ -82,6 +87,11 @@ fn mark_color(p: &Palette, rgb: [u8; 3], on: bool) -> Color32 {
     } else {
         p.on_accent
     }
+}
+
+/// The colour its tile shows: its own, black for one that darkens.
+fn shown_color(light: &PlacedLight) -> [u8; 3] {
+    if light.darkens() { [0; 3] } else { placed::tint_srgb(light.tint) }
 }
 
 /// The head of `light`, `distance` metres from its subject, its row `open`
@@ -112,7 +122,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
 
     // its colour, dim when it is off
     let tile = square(eye.right() + GAP, SIDE);
-    let rgb = placed::tint_srgb(light.tint);
+    let rgb = shown_color(light);
     painter.rect_filled(tile, radius, tile_color(p, rgb, light.on));
     let mark = mark_color(p, rgb, light.on);
     icon(painter, kind_icon(light.kind), tile.shrink(6.0), mark);
@@ -121,8 +131,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
     let arrow = square(rect.right() - 8.0 - ARROW, ARROW);
     icon(painter, if open { "chevron-down" } else { "chevron-right" }, arrow, p.muted);
     let told = painter.layout_no_wrap(summary(light, distance), regular(12.0), p.muted);
-    let told_left = arrow.left() - 6.0 - told.size().x;
+    let mut told_left = arrow.left() - 6.0 - told.size().x;
     painter.galley(Pos2::new(told_left, middle - told.size().y / 2.0), told, p.muted);
+    if light.keep {
+        told_left -= PIN + 5.0;
+        icon(painter, "pin-filled", square(told_left, PIN), p.muted);
+    }
 
     let name = tr!("photo-placed-number", number = slot);
     let color = if light.on { p.ink } else { p.muted };
@@ -140,7 +154,15 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
     }
 
     switch.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, light.on, &*name));
-    head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name}, {kind}, {}", summary(light, distance))));
+    head.widget_info(|| {
+        let kept = if light.keep {
+            format!(", {}", tr!("studio-lights-keep"))
+        } else {
+            String::new()
+        };
+        let told = format!("{name}, {kind}, {}{kept}", summary(light, distance));
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, told)
+    });
     ui.ctx().accesskit_node_builder(head.id, |node| node.set_expanded(open));
     let tip = if light.on {
         tr!("photo-placed-switch-off", number = slot)
@@ -170,6 +192,27 @@ mod tests {
         assert_eq!(summary(&l, 2.04), expected);
         l.on = false;
         assert_eq!(summary(&l, 2.04), tr!("photo-vf-off"));
+        // how much it darkens; a cloud does not
+        (l.on, l.brightness) = (true, -0.5);
+        let told = |percent: f64| {
+            let distance = aurora_i18n::number_text("2.0");
+            tr!("photo-placed-summary", brightness = number(percent, 0), distance = distance)
+        };
+        assert_eq!(summary(&l, 2.04), told(-50.0));
+        l.kind = Kind::Bokeh;
+        assert_eq!(summary(&l, 2.04), told(0.0));
+    }
+
+    /// Black while it darkens, whatever its colour.
+    #[test]
+    fn the_tile_shows_what_a_light_gives() {
+        let mut l = PlacedLight {
+            tint: placed::Tint::Rgb([255, 128, 0]),
+            ..Default::default()
+        };
+        assert_eq!(shown_color(&l), [255, 128, 0]);
+        l.brightness = -0.5;
+        assert_eq!(shown_color(&l), [0; 3]);
     }
 
     #[test]
@@ -197,10 +240,12 @@ mod tests {
 
     #[test]
     fn every_type_has_its_icon() {
-        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox];
-        assert_eq!(kinds.map(kind_icon), ["bulb-filled", "cone-2-filled", "rectangle-filled"]);
+        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox, Kind::Bokeh];
+        let icons = ["bulb-filled", "cone-2-filled", "rectangle-filled", "circles-filled"];
+        assert_eq!(kinds.map(kind_icon), icons);
         for kind in kinds {
             assert!(crate::ui::icons::embedded(kind_icon(kind)), "{kind:?}");
         }
+        assert!(crate::ui::icons::embedded("pin-filled"));
     }
 }

@@ -395,6 +395,9 @@ async fn upload_with(
         Llsd::Integer(n) if *n >= 0 => *n,
         _ => request.expected_cost,
     };
+    if cost != request.expected_cost {
+        log::warn!("import: {}: L$ {cost} paid, L$ {} confirmed", request.name, request.expected_cost);
+    }
     Ok(Receipt { item, cost })
 }
 
@@ -465,14 +468,21 @@ async fn send_once(http: &reqwest::Client, cap: &str, body: &[u8], request: &Req
     if offer["state"].as_str() != "upload" || offer["uploader"].as_str().is_empty() {
         return Err(Error::Rejected);
     }
-    // LLViewerAssetUpload::AssetInventoryUploadCoproc (indra/newview/llviewerassetupload.cpp)
-    // reads the paid price after the binary upload. The preliminary response can
-    // still carry the base texture fee before the server knows the image size.
-    // Keep the confirmed expected_upload_cost; only an increase needs reconfirmation.
+    // LLViewerAssetUpload::AssetInventoryUploadCoproc (Second Life viewer,
+    // indra/newview/llviewerassetupload.cpp) never reads this answer's
+    // upload_price, given before the server has the data: it can be the base
+    // texture fee whatever the image or the account. It neither stops the
+    // upload nor replaces the account's price: the server was sent the
+    // confirmed one (expected_upload_cost), and its last answer says what was
+    // paid. The log keeps it, to explain a price that surprises.
     if let Llsd::Integer(n) = &offer["upload_price"]
-        && (*n < 0 || *n > request.expected_cost)
+        && *n != request.expected_cost
     {
-        return Err(if *n >= 0 { Error::PriceChanged(Some(*n)) } else { Error::Response });
+        log::info!(
+            "import: {}: L$ {n} announced before the data, L$ {} confirmed",
+            request.name,
+            request.expected_cost
+        );
     }
     let response = http
         .post(offer["uploader"].as_str())

@@ -73,6 +73,9 @@ struct VertexOutput {
     // In pixels (y down), how far `vs_moved` drew the vertex from where
     // this frame's own pass drew it (0 there)
     @location(3) @interpolate(linear) shift: vec2<f32>,
+    // The part of the way back to the last frame that `vs_moved`'s frame
+    // stands at: a half with one frame generated between the two
+    @location(4) @interpolate(flat) back: f32,
     @builtin(position) position: vec4<f32>,
 }
 
@@ -108,12 +111,13 @@ fn unpack_color(color: u32) -> vec4<f32> {
 }
 
 // A vertex `shift` pixels (y down) from where egui laid it.
-fn vertex(pos: vec2<f32>, tex_coord: vec2<f32>, color: u32, depth: f32, shift: vec2<f32>) -> VertexOutput {
+fn vertex(pos: vec2<f32>, tex_coord: vec2<f32>, color: u32, depth: f32, shift: vec2<f32>, back: f32) -> VertexOutput {
     var out: VertexOutput;
     out.tex_coord = tex_coord;
     out.color = unpack_color(color);
     out.depth = depth;
     out.shift = shift;
+    out.back = back;
     out.position = vec4<f32>(
         2.0 * pos.x / locals.screen_size.x - 1.0 + 2.0 * shift.x / locals.screen_px.x,
         1.0 - 2.0 * pos.y / locals.screen_size.y - 2.0 * shift.y / locals.screen_px.y,
@@ -130,21 +134,30 @@ fn vs_main(
     @location(2) a_color: u32,
     @location(3) a_depth: f32,
 ) -> VertexOutput {
-    return vertex(a_pos, a_tex_coord, a_color, a_depth, vec2<f32>(0.0));
+    return vertex(a_pos, a_tex_coord, a_color, a_depth, vec2<f32>(0.0), 0.0);
+}
+
+// Where frame generation's frame has a vertex: `shift` pixels from its place
+// in this frame. The instance says which generated frame it is, of how many
+// between two drawn (label_depth.rs `instance_of`): 0, the only one.
+struct Moved {
+    @location(4) shift: vec2<f32>,
+    @builtin(instance_index) instance: u32,
 }
 
 // Frame generation's frame (label_depth.rs `render_moved`): the vertex
-// drawn `a_shift` pixels from its place in this frame, where that frame has
-// it.
+// drawn where that frame has it.
 @vertex
 fn vs_moved(
     @location(0) a_pos: vec2<f32>,
     @location(1) a_tex_coord: vec2<f32>,
     @location(2) a_color: u32,
     @location(3) a_depth: f32,
-    @location(4) a_shift: vec2<f32>,
+    moved: Moved,
 ) -> VertexOutput {
-    return vertex(a_pos, a_tex_coord, a_color, a_depth, a_shift);
+    let nth = f32(moved.instance % 8u + 1u);
+    let count = f32(moved.instance / 8u + 1u);
+    return vertex(a_pos, a_tex_coord, a_color, a_depth, moved.shift, 1.0 - nth / (count + 1.0));
 }
 
 // The scene's depth around a pixel, compared with a label's.
@@ -386,26 +399,26 @@ struct Stood {
     farthest: f32,
 }
 
-// Frame generation's frame has everything half the way back to its place in
-// the last frame: what it shows at `frag` stands in this frame half its own
-// motion further, which only this frame's depth and motion tell, at that
-// very place. So look at `start`, go to where what is there would have to
-// stand to be at `frag`, and look again, `steps` times. Where two things
+// Frame generation's frame has everything a part (`back`) of the way back to
+// its place in the last frame: what it shows at `frag` stands in this frame
+// that part of its own motion further, which only this frame's depth and
+// motion tell, at that very place. So look at `start`, go to where what is
+// there would have to stand to be at `frag`, and look again, `steps` times. Where two things
 // that move apart meet, the search can end on one that is somewhere else on
 // the generated frame (just behind a head that moved away): it counts only
-// when its half way back does end at `frag`.
-fn stood(frag: vec2<f32>, start: vec2<f32>, depth: f32, steps: i32) -> Stood {
+// when its own way back does end at `frag`.
+fn stood(frag: vec2<f32>, start: vec2<f32>, depth: f32, steps: i32, back: f32) -> Stood {
     var at = start;
     var n = nearest_at(at);
     var farthest = n.depth;
     for (var k = 0; k < steps; k++) {
-        at = frag + 0.5 * motion_of(at, n);
+        at = frag + back * motion_of(at, n);
         n = nearest_at(at);
         farthest = min(farthest, n.depth);
     }
     // (within a texel of the depth, the motion's own step)
     let texel = locals.screen_px / vec2<f32>(textureDimensions(scene_depth));
-    let miss = length(at - 0.5 * motion_of(at, n) - frag);
+    let miss = length(at - back * motion_of(at, n) - frag);
     let leads_back = miss <= max(1.0, max(texel.x, texel.y));
     return Stood(at, leads_back, leads_back && n.depth > depth, farthest);
 }
@@ -429,11 +442,11 @@ const AROUND: array<vec2<f32>, 8> = array<vec2<f32>, 8>(
     vec2<f32>(12.0, 0.0), vec2<f32>(-12.0, 0.0), vec2<f32>(0.0, 12.0), vec2<f32>(0.0, -12.0),
 );
 
-// A first place for `stood`: half the motion of the nearest thing at `frag`
-// or close to it. Along the side of a head it moves toward, the generated
+// A first place for `stood`: that part of the motion of the nearest thing at
+// `frag` or close to it. Along the side of a head it moves toward, the generated
 // frame's head covers pixels this frame shows the background at, and the
 // background alone would never lead to it.
-fn start_around(frag: vec2<f32>) -> vec2<f32> {
+fn start_around(frag: vec2<f32>, back: f32) -> vec2<f32> {
     let size = vec2<f32>(textureDimensions(scene_depth));
     let last = vec2<i32>(size) - 1;
     let reach = max(1.0, locals.screen_px.y / 1080.0);
@@ -448,7 +461,7 @@ fn start_around(frag: vec2<f32>) -> vec2<f32> {
             from_px = at;
         }
     }
-    return frag + 0.5 * motion_of(from_px, n);
+    return frag + back * motion_of(from_px, n);
 }
 
 // `shown` for a fragment of frame generation's frame (`vs_moved`): the part
@@ -463,8 +476,8 @@ fn shown_moved(in: VertexOutput) -> f32 {
         return 1.0;
     }
     let frag = in.position.xy;
-    let near = stood(frag, start_around(frag), in.depth, 1);
-    let along = stood(frag, frag - in.shift, in.depth, 2);
+    let near = stood(frag, start_around(frag, in.back), in.depth, 1, in.back);
+    let along = stood(frag, frag - in.shift, in.depth, 2, in.back);
     var part = uncovered(near, along, in.depth);
     if near.hides {
         part = shown(near.at, in.depth);
@@ -483,8 +496,8 @@ fn steady_moved(in: VertexOutput) -> f32 {
         return 1.0;
     }
     let frag = in.position.xy;
-    let near = stood(frag, start_around(frag), in.depth, 1);
-    let along = stood(frag, frag - in.shift, in.depth, 2);
+    let near = stood(frag, start_around(frag, in.back), in.depth, 1, in.back);
+    let along = stood(frag, frag - in.shift, in.depth, 2, in.back);
     var part = uncovered(near, along, in.depth);
     if near.hides {
         part = steady(near.at, in.depth);

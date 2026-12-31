@@ -53,6 +53,14 @@ impl Editor {
             .get(&self.poser.subject)
             .is_none_or(|s| s.pose.enabled.get(bone).copied().unwrap_or(true))
     }
+    /// What a joint's checkbox shows, and what its next click turns round:
+    /// on the Mirror side one row stands for both joints, so it is on only
+    /// when both are posed. A pair with one side off shows as off, and the
+    /// click switches both on.
+    pub(super) fn joint_shown_posed(&self, bone: usize) -> bool {
+        self.joint_posed(bone)
+            && (self.poser.side != Side::Mirror || self.mirrors.counterpart(bone).is_none_or(|other| self.joint_posed(other)))
+    }
     /// Whether `bone` is the selected joint or one of its followers.
     pub(super) fn in_selection(&self, bone: usize) -> bool {
         self.selected == Some(bone) || self.poser.together.contains(&bone)

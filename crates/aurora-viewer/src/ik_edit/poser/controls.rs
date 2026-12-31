@@ -182,7 +182,7 @@ pub(super) enum Operation {
 impl Editor {
     /// One undo step for the chosen joint and, in Mirror mode, its counterpart.
     pub(super) fn toggle_pose_joint(&mut self, bone: usize) {
-        let on = !self.joint_posed(bone);
+        let on = !self.joint_shown_posed(bone);
         self.set_pose_joints(&[bone], on);
     }
     /// The joint pane's switch: the selected joint and those selected with
@@ -192,7 +192,7 @@ impl Editor {
     /// each joint on its own, here they follow the one switch shown).
     pub(super) fn toggle_selected_pose_joints(&mut self) {
         let Some(bone) = self.selected else { return };
-        let on = !self.joint_posed(bone);
+        let on = !self.joint_shown_posed(bone);
         let joints: Vec<usize> = std::iter::once(bone).chain(self.followers()).collect();
         self.set_pose_joints(&joints, on);
     }
@@ -817,14 +817,16 @@ impl Editor {
                 };
                 ui.label(egui::RichText::new(title).size(16.0).strong().color(p.ink));
                 ui.label(egui::RichText::new(name).size(11.5).monospace().color(p.muted_dim));
-                let mut joint_enabled = enabled;
+                // (as the joint's checkbox: a Mirror pair with one side off
+                // shows as off, while the values below stay this joint's own)
+                let mut joint_enabled = self.joint_shown_posed(bone);
                 if widgets::switch_labeled(ui, p, &mut joint_enabled, aurora_i18n::tr!("poser-joint-pose"))
                     .on_hover_text(aurora_i18n::tr!("poser-joints-pose-tip"))
                     .changed()
                 {
                     self.toggle_selected_pose_joints();
                 }
-                if !joint_enabled {
+                if !self.joint_posed(bone) {
                     ui.label(egui::RichText::new(aurora_i18n::tr!("poser-joint-off")).size(11.5).color(p.muted));
                 }
                 let followers = self.followers();

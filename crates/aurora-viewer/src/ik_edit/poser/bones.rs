@@ -416,7 +416,7 @@ impl Editor {
                 .map(|b| rig.canonical_names[*b].as_str())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            let enabled = self.poser.sessions.get(&self.poser.subject).is_none_or(|s| s.pose.enabled[bone]);
+            let enabled = self.joint_shown_posed(bone);
             let (selected, toggled) = self.joint_row(ui, p, &label(&base), selected, edited, enabled, &names);
             if toggled {
                 self.toggle_pose_joint(bone);
@@ -556,7 +556,7 @@ impl Editor {
                         self.in_selection(bone) || self.poser.side == Side::Mirror && other.is_some_and(|o| self.in_selection(o));
                     let edited =
                         self.subject_edited(bone) || self.poser.side == Side::Mirror && other.is_some_and(|o| self.subject_edited(o));
-                    let enabled = self.poser.sessions.get(&self.poser.subject).is_none_or(|s| s.pose.enabled[bone]);
+                    let enabled = self.joint_shown_posed(bone);
                     let (rect, allocation) = ui.allocate_exact_size(egui::vec2(cell_w, CELL_H), Sense::hover());
                     let check = check_rect(ui, rect);
                     let selection = egui::Rect::from_min_max(rect.min, egui::pos2(check.left() - 4.0, rect.bottom()));

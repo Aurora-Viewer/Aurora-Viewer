@@ -459,7 +459,7 @@ pub(crate) fn ever_left_behind() -> bool {
 /// 1 MB frame of its own under the renderer's, about 0.9 MB in December 2026
 /// and growing: Rust's default 2 MB overflowed (#5946). This much leaves the
 /// renderer room to grow; only the pages the thread touches are used.
-const RENDER_STACK: usize = 16 << 20;
+pub(crate) const RENDER_STACK: usize = 16 << 20;
 
 thread_local! {
     // no destructor and nothing to set up: readable inside the allocator
@@ -506,7 +506,7 @@ pub(crate) fn on_render_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T
 /// queue may panic on its last wait (#3915, device_lost.rs).
 /// AURORA_DEMO_GPU_DROP_FAIL=1 (with AURORA_DEMO and AURORA_DEMO_GPU_LOST):
 /// that panic, as wgpu gives it, for the lost backend the recovery drops.
-fn drop_backend(backend: Backend) {
+pub(crate) fn drop_backend(backend: Backend) {
     let lost = backend.device_lost();
     let demo_fail = lost && std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_GPU_DROP_FAIL").is_some();
     crate::device_lost::drop_guarded(lost, move || {

@@ -42,9 +42,9 @@
 //! * The media filter (`filter.rs`): nothing loads from a site the
 //!   account's list does not allow before the resident answered.
 //!
-//! Plugins run out of process through `aurora-media` (SLPlugin + the
-//! CEF / LibVLC plugins of Aurora's pack, `pack.rs`, or of a folder chosen
-//! in the preferences).
+//! Plugins run out of process through `aurora-media` (SLPlugin + the CEF
+//! plugin of Aurora's pack, `pack.rs`, or of a folder chosen in the
+//! preferences), which shows the pages and plays video and sound.
 //!
 //! Derived from indra/newview (llviewermedia.cpp, llviewerparcelmedia.cpp,
 //! llviewerparcelmediaautoplay.cpp, llviewermediafocus.cpp, llvovolume.cpp),
@@ -279,18 +279,15 @@ impl MediaImpl {
         self.plugin.is_some()
     }
 
-    /// Time-based media (video / audio through LibVLC, GStreamer on Linux):
-    /// pause / play.
     /// The system id of the plugin process playing this media, while one
     /// runs (the resource monitor reads its load).
     pub fn process_id(&self) -> Option<u32> {
         self.plugin.as_ref().and_then(MediaPlugin::pid)
     }
 
+    /// Time-based media (video and sound), with pause and play.
     pub fn is_time_media(&self) -> bool {
-        self.plugin
-            .as_ref()
-            .is_some_and(|p| p.plugin_name == aurora_media::TIME_MEDIA_PLUGIN)
+        self.plugin.as_ref().is_some_and(MediaPlugin::is_time_media)
     }
 
     /// navigateTo: a new URL; the plugin is kept when its type still fits.
@@ -636,12 +633,11 @@ pub fn browser_settings(cache_dir: &std::path::Path, language: &str, media: &Med
             .as_ref()
             .map(|endpoint| (endpoint.host().to_string(), endpoint.port())),
         browser_refused: proxy_refusal(aurora_proxy::rule().browser_allowed()),
-        video_refused: proxy_refusal(aurora_proxy::rule().video_allowed()),
     }
 }
 
-/// Why a media plugin may not start behind the proxy. Stricter than the
-/// Legacy Viewer, whose browser (without its HTTP proxy) and video plugin
+/// Why the browser may not start behind the proxy. Stricter than
+/// Firestorm, whose browser (without its HTTP proxy) and video plugin
 /// connect directly and show the real address: off while a proxy is on,
 /// unless the user turns direct media on (Preferences › Network › Proxy), and
 /// always while the proxy settings cannot be used.
@@ -660,10 +656,10 @@ fn proxy_refusal(allowed: bool) -> Option<String> {
 fn page_stop_text(stop: PageStop) -> String {
     use aurora_i18n::tr;
     match stop {
-        PageStop::NoSandbox => tr!("media-page-no-protection").to_string(),
-        PageStop::Administrator => tr!("media-page-administrator").to_string(),
-        PageStop::OtherPlugins => tr!("media-page-other-plugins").to_string(),
-        PageStop::NotStarted => tr!("media-page-not-started").to_string(),
+        PageStop::NoSandbox => tr!("media-video-no-protection").to_string(),
+        PageStop::Administrator => tr!("media-video-administrator").to_string(),
+        PageStop::OtherPlugins => tr!("media-video-other-plugins").to_string(),
+        PageStop::NotStarted => tr!("media-video-not-started").to_string(),
         PageStop::Memory => tr!("media-page-memory").to_string(),
     }
 }
@@ -695,7 +691,7 @@ impl Failure {
     /// not a change of the system.
     pub fn ended(p: &MediaPlugin, stop: PageStop) -> Failure {
         if stop == PageStop::NoSandbox && p.plugins_too_old() {
-            return aurora_i18n::tr!("media-page-old-plugins").to_string().into();
+            return aurora_i18n::tr!("media-video-old-plugins").to_string().into();
         }
         stop.into()
     }

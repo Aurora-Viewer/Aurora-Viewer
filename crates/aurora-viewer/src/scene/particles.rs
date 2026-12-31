@@ -664,11 +664,7 @@ impl ParticleManager {
                         });
                         *image.drawn_slot.get_or_insert_with(|| {
                             textures.note_usage(&texture, 128.0);
-                            if textures.is_loaded(&texture) || textures.is_local(&texture) {
-                                image.slot
-                            } else {
-                                0
-                            }
+                            if textures.is_ready(&texture) { image.slot } else { 0 }
                         })
                     };
                 }

@@ -715,6 +715,37 @@ fn poser_joint_rework_row_and_finger_checkboxes_toggle_without_selecting_and_mir
     }
 }
 
+/// On the Mirror side one checkbox stands for both joints: with either side
+/// off it shows off, and a click switches both on; the Left and Right sides
+/// each show their own joint.
+#[test]
+fn poser_mirror_checkbox_shows_and_turns_round_both_sides() {
+    for name in ["mElbow", "mHandIndex1"] {
+        for off in ["Left", "Right"] {
+            let (world, mut editor) = selected_fixture();
+            let rig = &world.avatar_lib.rig;
+            let frame = editor.editor_frame(&world).unwrap();
+            let [left, right] = ["Left", "Right"].map(|side| rig.names[format!("{name}{side}").as_str()]);
+            let single = if off == "Left" { Side::Left } else { Side::Right };
+            editor.set_pose_side(single, rig, &frame);
+            editor.toggle_pose_joint(if off == "Left" { left } else { right });
+            assert_eq!([left, right].map(|b| editor.joint_shown_posed(b)), [off != "Left", off != "Right"]);
+            editor.set_pose_side(Side::Mirror, rig, &frame);
+            assert_eq!(
+                [left, right].map(|b| editor.joint_shown_posed(b)),
+                [false; 2],
+                "{name}: {off} is off"
+            );
+            for on in [true, false] {
+                editor.toggle_pose_joint(left);
+                let session = &editor.poser.sessions[&world.agent_id];
+                assert_eq!([left, right].map(|b| session.pose.enabled[b]), [on; 2], "{name}: {off} was off");
+                assert_eq!(editor.joint_shown_posed(left), on);
+            }
+        }
+    }
+}
+
 #[test]
 fn poser_joint_rework_duplicate_pelvis_rows_have_independent_checkbox_hit_targets() {
     use crate::ui::widgets::elide_tests::Frames;

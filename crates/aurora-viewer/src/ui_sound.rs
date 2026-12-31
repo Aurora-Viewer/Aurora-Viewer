@@ -103,6 +103,8 @@ pub enum UiSound {
     StartIm,
     TeleportOffer,
     TeleportOut,
+    /// A timer of Quick Find is over (an Aurora addition).
+    TimerEnded,
     TrackerBeacon,
     Typing,
     WindowClose,
@@ -161,7 +163,7 @@ use UiSound as S;
 
 /// Every interface sound, in the order of the preferences list.
 #[rustfmt::skip]
-pub const CATALOG: [Entry; 57] = [
+pub const CATALOG: [Entry; 58] = [
     e!(S::Click, "Click", aurora_i18n::tr!("ui-sound-click-button-pressed"), CLICK, true),
     e!(S::ClickRelease, "ClickRelease", aurora_i18n::tr!("ui-sound-click-button-released"), CLICK, true),
     e!(S::BadKeystroke, "BadKeystroke", aurora_i18n::tr!("ui-sound-key-rejected"), u(0x2ca849ba_2885_4bc3_90ef_d4987a5b983a), true),
@@ -182,6 +184,7 @@ pub const CATALOG: [Entry; 57] = [
     e!(S::PieMenuSlice(6), "PieMenuSliceHighlight6", aurora_i18n::tr!("ui-sound-menu-option-7-hovered"), u(0x242af82b_43c2_9a3b_e108_3b0c7e384981), true),
     e!(S::PieMenuSlice(7), "PieMenuSliceHighlight7", aurora_i18n::tr!("ui-sound-menu-option-8-hovered"), u(0xc1f334fb_a5be_8fe7_22b3_29631c21cf0b), true),
     e!(S::Alert, "Alert", aurora_i18n::tr!("ui-sound-alert"), ALERT, true),
+    e!(S::TimerEnded, "TimerEnded", aurora_i18n::tr!("command-search-timer-ended"), ALERT, true),
     e!(S::Restart, "Restart", aurora_i18n::tr!("ui-sound-region-restart"), u(0xb92a0f64_7709_8811_40c5_16afd624a45f), true),
     e!(S::RestartOpenSim, "RestartOpenSim", aurora_i18n::tr!("ui-sound-region-restart-opensim"), u(0x4174f859_0d3d_c517_c424_72923dc21f65), true),
     e!(S::TeleportOut, "TeleportOut", aurora_i18n::tr!("common-teleport-2"), u(0xd7a9a565_a013_2a69_797d_5332baa1a947), true),
