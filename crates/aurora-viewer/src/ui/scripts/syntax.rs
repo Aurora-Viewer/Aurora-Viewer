@@ -745,6 +745,14 @@ fn sections_for_tokens(tokens: &[Token], style: &Style) -> Vec<LayoutSection> {
     sections
 }
 
+/// SLua semantic colors for read-only previews.
+pub(super) fn highlight_lua(source: &str) -> Vec<(Range<usize>, ColorRole)> {
+    tokens(source, true)
+        .into_iter()
+        .map(|token| (token.bytes, token.kind.role()))
+        .collect()
+}
+
 impl Highlighter {
     #[cfg(test)]
     pub(super) fn layout(&mut self, source: &str, p: &Palette, font: FontId) -> LayoutJob {

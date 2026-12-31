@@ -171,10 +171,13 @@ pub struct ScriptSettings {
     /// The output console's height in points, as dragged; 0 keeps the
     /// default height.
     pub console_height: u16,
+    pub local_history: bool,
+    pub local_history_limit: u16,
 }
 
 /// ExternalWebsocketSyncPort's default.
 pub const WEBSOCKET_PORT: u16 = 9020;
+pub const MAX_HISTORY_REVISIONS: usize = 100;
 
 /// Single window mode's default, shared by the settings and the
 /// editors' own mirror of it: scripts open as tabs in one window.
@@ -225,6 +228,8 @@ impl Default for ScriptSettings {
             websocket_port: WEBSOCKET_PORT,
             websocket_forward_debug: true,
             console_height: 0,
+            local_history: true,
+            local_history_limit: 50,
         }
     }
 }

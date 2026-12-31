@@ -78,6 +78,10 @@ impl App {
         let settings = self.settings.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
+        let has_history_key = plan
+            .parts
+            .iter()
+            .any(|p| matches!(p, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey)));
         let spawned = std::thread::Builder::new().name("aurora-uninstall".into()).spawn(move || {
             let mut system = uninstall::system::for_run();
             log::info!(
@@ -85,7 +89,31 @@ impl App {
                 plan.parts.len(),
                 if system.dry_run() { " (dry run)" } else { "" }
             );
-            let (steps, blender) = uninstall::run(&plan, system.as_mut());
+            let (steps, blender) = if has_history_key && !system.dry_run() {
+                // Drain off-frame, then block recreation before key deletion.
+                crate::ui::scripts::disable_history_writes();
+                let drained = crate::ui::scripts::flush_history_storage(std::time::Duration::from_secs(5));
+                if !drained {
+                    crate::ui::scripts::enable_history_writes();
+                    log::warn!("removal from this computer: history writes did not drain; key not deleted");
+                    let (key_parts, rest): (Vec<_>, Vec<_>) = plan
+                        .parts
+                        .into_iter()
+                        .partition(|p| matches!(p, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey)));
+                    let (mut steps, blender) = uninstall::run(&uninstall::Plan { parts: rest }, system.as_mut());
+                    for part in key_parts {
+                        steps.push((
+                            part,
+                            uninstall::Done::Failed(aurora_i18n::tr!("uninstall-script-history-drain-timeout").into()),
+                        ));
+                    }
+                    (steps, blender)
+                } else {
+                    uninstall::run(&plan, system.as_mut())
+                }
+            } else {
+                uninstall::run(&plan, system.as_mut())
+            };
             let (remaining, kept) = uninstall::left(&settings, &blender);
             let _ = tx.send(Report {
                 steps,
