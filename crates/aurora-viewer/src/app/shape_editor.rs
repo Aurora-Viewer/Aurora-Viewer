@@ -252,8 +252,10 @@ impl App {
                 aurora_i18n::tr!("shape-save-interrupted")
             );
         }
-        if mode == "ghost-compact" {
-            self.shape_ui.hints = false;
+        match mode.as_str() {
+            "ghost" => self.shape_ui.hints = true,
+            "ghost-compact" => self.shape_ui.hints = false,
+            _ => {}
         }
         self.shape_ui.changed(&mut self.world);
         // AURORA_DEMO_SHAPE_XML=<file>: the Import button's path without its dialog.
