@@ -2889,6 +2889,12 @@ it stands for, a setting's key or a landmark's asset), so a list that changes
 under the same query never lets Enter run another row, not even a namesake: a
 lit row that goes lights nothing. An Enter typed with the query's last key runs
 the row that query selects.
+`ui/command_search/help.rs` draws the help in place of the rows, asked for by the
+`?` of the field or by `?` typed alone. Its words to try are one table
+(`EXAMPLES`), and `list_tests/help.rs` types each to check the row it brings: a
+new kind of word is a line in both. A word chosen goes into the field only; the
+press that chose it, held down or doubled, does nothing to the row it brings
+(`List::just_tried`).
 `ui/command_search/entries.rs` lists everything but the settings; the menus list
 their own entries (`ui/toolbar/commands.rs`, `scope`) and run the one chosen, so a
 command keeps its rules and its handler.

@@ -315,7 +315,7 @@ fn clock(left: Duration) -> String {
 }
 
 /// "20 minutes 20 seconds".
-fn in_words(length: Duration) -> String {
+pub(super) fn in_words(length: Duration) -> String {
     let seconds = i64::try_from(length.as_secs()).unwrap_or(i64::MAX);
     let mut words = String::new();
     for part in [

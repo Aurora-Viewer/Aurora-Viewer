@@ -2690,6 +2690,16 @@ when unfocused") is ignored during a screenshot.
   `log` then Enter opens the exit dialog and `teleport home` then Enter asks
   under "Ask before teleporting"; with many landmarks or presets their
   sub-menus scroll and "Show on map" stays reachable.
+  The help: `'AURORA_DEMO_COMMAND_SEARCH=?'` (quoted: a shell reads a bare `?`)
+  shows it in place of the list, as the `?` at the field's right end does. With
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=down,enter` the second example, `world map`,
+  goes into the field and its row is lit; with `escape` the field is empty
+  again, with `escape,escape` Quick Find is closed. An example never runs its
+  row: that takes another Enter, half a second later at the earliest. A saved
+  place is an example where the avatar has a landmark
+  (`AURORA_DEMO_MAP=landmarks`), and `t` can be chosen while a timer runs
+  (`AURORA_DEMO_TIMERS=5m tea`). Everything fits without scrolling, except with
+  a larger text (Preferences › Accessibility).
   The calculator: `AURORA_DEMO_COMMAND_SEARCH=1+1` lists "= 2" first, lit, and
   `1234567*2` lists "= 2,469,134" (`2 469 134` with `--language fr`, where
   `1,5+2` is 3,5). `1+1,run` copies it: "Copied: 2" stands where the palette

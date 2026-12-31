@@ -9,6 +9,7 @@
 
 mod calc;
 mod entries;
+mod help;
 mod list;
 #[cfg(test)]
 mod list_tests;
