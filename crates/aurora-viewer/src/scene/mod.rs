@@ -8887,11 +8887,20 @@ impl Scene {
     /// Shared by the pose pass and the next frame's first-pose budget. What
     /// the second camera saw last frame is posed too: past the main camera's
     /// range, it is still drawn there (`object_visibility`), and stood still.
+    /// Any of its parts counts: they are drawn each for its own sphere, the
+    /// root of an animated object out of the picture or not.
     fn can_pose_remote(&self, world: &World, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
         let range = self.draw_distance + 32.0;
+        let second = self.last_cull.as_ref().filter(|v| v.second.is_some());
+        let seen = |v: &CullView, i: usize| {
+            self.gpu.get(i).is_some_and(|g| {
+                let (c, r) = g.sphere();
+                second_within(v, c, r, range)
+            })
+        };
         let near = |g: &ObjGpu| {
-            let (c, r) = g.sphere();
-            g.center.distance(eye) < range || self.last_cull.as_ref().is_some_and(|v| second_within(v, c, r, range))
+            g.center.distance(eye) < range
+                || second.is_some_and(|v| seen(v, idx) || animesh::members(&world.objects, idx).iter().any(|&i| seen(v, i)))
         };
         (!self.drawing_paused && self.gpu.get(idx).is_none_or(near)) || self.watched.contains(owner) || self.recorded(world, idx)
     }
@@ -10483,21 +10492,35 @@ mod tests {
 
     #[test]
     fn what_the_second_camera_sees_is_posed_past_the_main_range() {
-        let (_, mut scene, front, _) = super::picking::tests::scene_with_two_objects();
+        let (mut world, mut scene, front, _) = super::picking::tests::scene_with_two_objects();
         let view = far_main_with_close_second();
         let owner = Uuid::from_u128(7);
+        let region = world.objects.get(front).expect("front").key.region;
         // 40 m from the main camera, past the 32 m kept over the distance
         scene.draw_distance = 4.0;
         scene.gpu[front].center = Vec3::new(0.0, 0.0, 1.6);
         scene.gpu[front].radius = 0.5;
-        assert!(!scene.can_pose_remote(&owner, front, view.eye), "no second camera");
+        assert!(!scene.can_pose_remote(&world, &owner, front, view.eye), "no second camera");
         scene.last_cull = Some(view);
-        assert!(scene.can_pose_remote(&owner, front, view.eye));
+        assert!(scene.can_pose_remote(&world, &owner, front, view.eye));
         scene.gpu[front].center = Vec3::new(-6.0, 0.0, 1.6);
-        assert!(!scene.can_pose_remote(&owner, front, view.eye), "behind it");
+        assert!(!scene.can_pose_remote(&world, &owner, front, view.eye), "behind it");
+        // an animated object (demo.rs `animesh_objects`): its root out of the
+        // picture, a child in it
+        for o in crate::demo::animesh_objects(Uuid::from_u128(1)) {
+            world.objects.upsert(region, o);
+        }
+        let index = |local: u32| world.objects.iter().find(|(_, o)| o.key.local_id == local).expect("demo object").0;
+        let (root, child) = (index(9201), index(9202));
+        scene.gpu.resize_with(scene.gpu.len().max(root.max(child) + 1), Default::default);
+        scene.gpu[root].center = Vec3::new(-6.0, 0.0, 1.6);
+        scene.gpu[child].center = Vec3::new(-6.0, 0.0, 1.6);
+        assert!(!scene.can_pose_remote(&world, &owner, root, view.eye), "all of it behind");
+        scene.gpu[child].center = Vec3::new(0.0, 0.0, 1.6);
+        assert!(scene.can_pose_remote(&world, &owner, root, view.eye), "its child");
         scene.gpu[front].center = Vec3::new(0.0, 0.0, 1.6);
         scene.drawing_paused = true;
-        assert!(!scene.can_pose_remote(&owner, front, view.eye), "nothing is drawn");
+        assert!(!scene.can_pose_remote(&world, &owner, front, view.eye), "nothing is drawn");
     }
 
     #[test]
