@@ -297,6 +297,9 @@ pub struct Object {
     /// from a fresh one, while a repeated packet (a second honk) does
     /// restamp it.
     pub sound_asked: Option<Instant>,
+    /// The filter consumed this one-shot. Keep its wire identity so a
+    /// repeated full update cannot turn it into a fresh request.
+    pub sound_discarded: bool,
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
@@ -482,6 +485,7 @@ impl Object {
             sound: u.sound,
             sound_update: true,
             sound_asked: Some(Instant::now()),
+            sound_discarded: false,
             media_url: u.media_url,
         };
         object.bake_still_frame();
@@ -548,6 +552,7 @@ impl Object {
             }
         }
         if u.sound.id != self.sound.id || u.sound.flags != self.sound.flags {
+            self.sound_discarded = false;
             self.sound_asked = Some(Instant::now());
         }
         self.sound = u.sound;
@@ -2973,6 +2978,26 @@ mod tests {
         object.apply_full(update);
         assert!(object.render.click_pick_dirty);
         assert!(!object.material_dirty);
+    }
+
+    #[test]
+    fn discarded_sound_survives_repeated_snapshots_but_not_a_new_request() {
+        let mut full = update(1, AVATAR, "");
+        full.sound.id = Uuid::from_u128(22);
+        let mut object = Object::from_update(1, full.clone());
+        let asked = object.sound_asked;
+        object.sound_discarded = true;
+        full.sound.gain = 0.25;
+        object.apply_full(full.clone());
+        assert!(object.sound_discarded);
+        assert_eq!(object.sound_asked, asked);
+        full.sound.flags = 1;
+        object.apply_full(full.clone());
+        assert!(!object.sound_discarded);
+        object.sound_discarded = true;
+        full.sound.id = Uuid::from_u128(23);
+        object.apply_full(full);
+        assert!(!object.sound_discarded);
     }
 
     #[test]

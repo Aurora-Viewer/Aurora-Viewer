@@ -18823,3 +18823,6 @@ page-keywords-joystick-gamepad = コントローラー, ジョイパッド
 page-keywords-game-control-title = ゲームパッド, コントローラー, ジョイパッド
 page-keywords-ui-options-aurora-notifications = ポップアップ, お知らせ
 page-keywords-ui-options-tab-ray-tracing = ＲＴＸ, パストレーシング
+
+ui-options-friends-sounds = ジェスチャーと装着物の音をフレンドのみに制限
+ui-options-friends-sounds-help = 自分とフレンドのジェスチャー・装着物の音だけを再生します。ワールドに置かれた通常のオブジェクトには影響しません。アカウントごとに保存されます。
