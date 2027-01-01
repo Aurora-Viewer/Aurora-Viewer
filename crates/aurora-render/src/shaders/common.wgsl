@@ -1240,6 +1240,15 @@ fn mirrored_pass() -> bool {
     return frame_misc().w > 1.5;
 }
 
+// Planar water reflection: mirrored view clipped by a near-horizontal plane
+// facing up (renderer.rs `refl_frame` with `Vec3::Z`). Hero mirrors use
+// tilted planes and keep their own fog.
+fn water_reflection_pass() -> bool {
+    return mirrored_pass()
+        && frame.clip_plane.z > 0.9
+        && abs(frame.clip_plane.x) + abs(frame.clip_plane.y) < 0.05;
+}
+
 // frame.light_mode.z, the capture of a probe that lights its surfaces with
 // the probes as LLReflectionMapManager::updateUniforms does: the radiance
 // capture with both, the irradiance capture (PROBE_CAPTURE_AMBIANCE too)
@@ -2445,6 +2454,10 @@ fn fog_ign(p: vec2<f32>) -> f32 {
 fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     let mode = fog_mode();
     if (mode == FOG_MODE_OFF) { return col_in; }
+    // The water surface applies this fog once (env.wgsl `water_pixel`).
+    // Fogging the planar water reflection as well washed dark reflections
+    // toward the fog's light (houseboats and docks over water).
+    if (water_reflection_pass()) { return col_in; }
     // (a surface's colour below zero, as the void sea's far off at night,
     // would come out darker than the fog in front of it)
     let col = max(col_in, vec3<f32>(0.0));

@@ -2619,13 +2619,14 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
         color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
         // the weather's fog over the surface, once: what is seen through it
-        // took the water's fog alone (apply_fog). Measured at the still
-        // water's height (`in.level`), not the waves': the fog thins with the
-        // height over the water it pools on (6 m to a third by default), so
-        // a trough below the still water took it at full density all the
-        // way and a crest's top metres above it far less, and in a gale the
-        // crests' tops showed dark through a fog bank as dashes that moved
-        // with the waves (the human, 2026-11-29)
+        // took the water's fog alone (apply_fog), and the planar reflection
+        // leaves weather fog to this call (common.wgsl `weather_fog`).
+        // Measured at the still water's height (`in.level`), not the waves':
+        // the fog thins with the height over the water it pools on (6 m to a
+        // third by default), so a trough below the still water took it at
+        // full density all the way and a crest's top metres above it far
+        // less, and in a gale the crests' tops showed dark through a fog
+        // bank as dashes that moved with the waves (the human, 2026-11-29)
         color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
     }
     return vec4<f32>(color, 1.0);

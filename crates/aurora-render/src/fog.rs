@@ -1659,4 +1659,45 @@ mod tests {
         // the fine octave repeats on the tile too
         assert!(include_str!("shaders/fog.wgsl").contains("q / (FOG_NOISE_PERIOD * 0.25)"));
     }
+
+    /// Affine fog `c * t + light * (1 - t)` applied twice to a dark colour
+    /// moves it further toward the fog's light than a single pass: that is
+    /// what washed dark water reflections when the planar reflection and
+    /// `water_pixel` both fogged them.
+    #[test]
+    fn fogging_a_dark_colour_twice_lightens_it_more_than_once() {
+        let t = 0.55_f32;
+        let light = 0.85_f32;
+        let dark = 0.04_f32;
+        let once = dark * t + light * (1.0 - t);
+        let twice = once * t + light * (1.0 - t);
+        assert!(twice > once, "second pass must lift a dark colour further: {once} -> {twice}");
+        assert!(
+            (twice - dark) > (once - dark) * 1.25,
+            "double fog must add clear extra light over a single pass"
+        );
+    }
+
+    #[test]
+    fn weather_fog_leaves_the_planar_water_reflection_to_the_water_surface() {
+        let common = crate::common_wgsl();
+        let weather = {
+            let start = common.find("fn weather_fog(").expect("weather_fog");
+            let rest = &common[start + 1..];
+            let end = rest.find("\nfn ").expect("function after weather_fog");
+            &common[start..start + 1 + end]
+        };
+        assert!(
+            weather.contains("water_reflection_pass()"),
+            "weather fog must skip the planar water reflection so water_pixel fogs once"
+        );
+        assert!(
+            crate::common_wgsl().contains("fn water_reflection_pass()"),
+            "detector for the water reflection's horizontal clip plane"
+        );
+        assert!(
+            crate::env_wgsl().contains("weather_fog(color, vec3<f32>(in.world_pos.xy, in.level))"),
+            "the water surface still applies weather fog once"
+        );
+    }
 }
