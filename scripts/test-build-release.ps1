@@ -98,6 +98,12 @@ try {
         $said = try { & "$clone/scripts/build-release.ps1" -Pr 42 -Commit $c.Commit -Out "$own/out" 6>$null | Out-Null; 'built' } catch { "$($_.Exception.Message)" }
         if ($said -notlike $c.Says -or "$($global:AuroraTest.Built)" -ne $c.Built) { Write-Host "FAIL -Commit, $($c.Name): built '$($global:AuroraTest.Built)', said '$said'" -ForegroundColor Red; $failed++ }
     }
+    # -Out from PowerShell's folder, which is not the process's: a viewer that is
+    # open there is seen all the same
+    [IO.File]::AppendAllText("$clone/scripts/common.ps1", "`nfunction Test-InUse([string]`$Dir) { [IO.Path]::GetFullPath(`$Dir) -eq [IO.Path]::GetFullPath('$own/out') }`n")
+    Push-Location -LiteralPath $own
+    $said = try { & "$clone/scripts/build-release.ps1" -Pr 42 -Out 'out' 6>$null | Out-Null; 'built' } catch { "$($_.Exception.Message)" } finally { Pop-Location }
+    if ($said -notlike 'The viewer in *out is open*') { Write-Host "FAIL -Out, a relative one whose viewer is open: said '$said'" -ForegroundColor Red; $failed++ }
 } finally {
     Remove-Item function:gh, function:cargo -ErrorAction SilentlyContinue
     Remove-Variable AuroraTest -Scope Global -ErrorAction SilentlyContinue

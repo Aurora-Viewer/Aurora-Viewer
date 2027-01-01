@@ -140,7 +140,7 @@ else { "$env:XDG_DATA_HOME/auroraviewer/logs" }
 if ($fault -eq 'elsewhere') { [IO.File]::WriteAllText($env:QA_PID, "$PID"); Start-Sleep 60 }
 New-Item -ItemType Directory -Force $logs | Out-Null
 [IO.File]::WriteAllText("$logs/aurora-$(if ($env:AURORA_DEMO) { 'demo-' })test.log", "[t INFO  aurora_viewer::logging] Aurora Viewer $([IO.File]::ReadAllText("$PSScriptRoot/version.txt")) starting (stand-in), log: x`n[t INFO  a] GPU: Stand-in card (Vulkan, driver 1)`n[t INFO  a] teleport to Secret Place`n")
-if ($env:AURORA_CAPTURE) { [IO.File]::WriteAllBytes($env:AURORA_CAPTURE, [byte[]](1, 2, 3)) }
+if ($env:AURORA_CAPTURE -and $fault -ne 'no picture') { [IO.File]::WriteAllBytes($env:AURORA_CAPTURE, [byte[]](1, 2, 3)) }
 if ($fault -eq 'crash') {
     $to = if ($env:AURORA_DEMO) { $env:AURORA_DEMO_CRASH_DIR } else { "$logs/crashes/sessions/1" }
     New-Item -ItemType Directory -Force $to | Out-Null
@@ -187,6 +187,17 @@ function Invoke-Qa([string]$Do, [hashtable]$With = @{}) {
     $said = & "$root/scripts/qa-pr.ps1" 7 $Do -Folder "$root/qa" @With *>&1 | Out-String -Width 4096
     [pscustomobject]@{ Code = $LASTEXITCODE; Said = $said }
 }
+# Runs another command of the routine, as from a second window, at the moment the
+# one that runs says $Text or writes its report ($Text is empty). It gets four
+# seconds, and goes on by itself when it has to wait longer. Then $Look.
+function Set-Meanwhile([string]$Text, [string]$Arguments, [scriptblock]$Look) { $global:QaTest.Meanwhile = @{ Text = $Text; Arguments = $Arguments; Look = $Look; Saw = ''; Process = $null } }
+function global:Invoke-QaMeanwhile([string]$Text) {
+    $m = $global:QaTest.Meanwhile
+    if (-not $m -or $m.Process -or ($m.Text -and $Text -notlike $m.Text) -or (-not $m.Text -and $Text)) { return }
+    $m.Process = Start-Process $global:QaTest.Shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$($global:QaTest.Root)/scripts/qa-pr.ps1`" 7 $($m.Arguments) -Folder `"$($global:QaTest.Root)/qa`"" -NoNewWindow -PassThru -RedirectStandardOutput "$($global:QaTest.Root)/meanwhile.txt"
+    [void]$m.Process.WaitForExit(4000)
+    if ($m.Look) { $m.Saw = "$(& $m.Look)" }
+}
 function Get-Lines([string]$Name) { , @(if (Test-Path -LiteralPath "$root/$Name") { [IO.File]::ReadAllLines("$root/$Name") }) }
 
 $keep = @{}
@@ -197,11 +208,17 @@ try {
     Copy-Item -LiteralPath "$PSScriptRoot/qa-pr.ps1", "$PSScriptRoot/common.ps1" -Destination "$root/scripts"
     foreach ($file in 'nightly', 'qa', 'qa-run', 'pr-description', 'qa-pr') { Copy-Item -LiteralPath "$PSScriptRoot/tools/$file.ps1" -Destination "$root/scripts/tools" }
     [IO.File]::WriteAllText("$root/scripts/build-release.ps1", $build)
+    # where a second command can come in between (Set-Meanwhile)
+    [IO.File]::AppendAllText("$root/scripts/tools/qa-run.ps1", @'
+
+function Get-Computer { if ($global:QaTest) { Invoke-QaMeanwhile '' }; 'Stand-in computer' }
+function Write-Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text; if ($global:QaTest) { Invoke-QaMeanwhile $Text } }
+'@)
     New-Viewer
     $env:QA_SYSTEM = $system; $env:QA_PID = "$root/hang.pid"; $env:QA_STAND_IN = ''; $env:AURORA_STRAY = 'mine'
 
     # GitHub, replaced: a function is found before the program of that name
-    $global:QaTest = @{ Sha = $sha; Body = $body; Association = 'MEMBER'; Type = 'User'; Fails = ''; Asked = (New-Object Collections.Generic.List[string]) }
+    $global:QaTest = @{ Sha = $sha; Body = $body; Association = 'MEMBER'; Type = 'User'; Fails = ''; Meanwhile = $null; Root = $root; Shell = $shell; Asked = (New-Object Collections.Generic.List[string]) }
     function global:gh {
         $t = $global:QaTest; $t.Asked.Add("$args")
         $global:LASTEXITCODE = 0
@@ -266,6 +283,11 @@ try {
     Test-Is 'none of these started the viewer' (Get-Lines 'starts.txt').Count $starts
     $env:QA_STAND_IN = 'crash'
     Test-Is 'a scene that crashes ends with 1' (Invoke-Qa 'demo' @{ Step = 1 }).Code 1
+    # a scene that was stopped after its picture, and is drawn again
+    $env:QA_STAND_IN = 'no picture'
+    foreach ($kind in 'png', 'log', 'crash.txt') { [IO.File]::WriteAllText("$dir/report/demo/step-2-1.$kind", 'of the one before') }
+    $run = Invoke-Qa 'demo' @{ Step = 2 }
+    Test-Is 'the picture of a scene that was stopped is not the next one''s' "$($run.Code) $($run.Said.Contains('The picture:')) $(@(Get-ChildItem -LiteralPath "$dir/report/demo" -Filter 'step-2-1.*').Name)" '1 False step-2-1.log'
 
     # the viewer for a tester who logs in
     $env:QA_STAND_IN = ''
@@ -323,8 +345,49 @@ try {
     Test-Has 'the summary names the commit' $summary "Commit tested: $sha"
     Test-Has 'and what was seen' $summary 'Step 1, failed: No waves "at all"'
 
+    # a result written down while the report of another command is being written
+    Set-Meanwhile '' 'result -Step 2 -Result ok -Note later'
+    [void](Invoke-Qa 'result' @{ Step = 1; Result = 'failed'; Note = 'No waves' })
+    [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000); $global:QaTest.Meanwhile = $null
+    $json = [IO.File]::ReadAllText("$dir/report/results.json") | ConvertFrom-Json
+    Test-Is 'the report has the last result, whoever wrote it' "$($json.steps[0].result) $($json.steps[1].result)" 'failed ok'
+
+    # cleaning up at the moment the viewer is about to start
+    Set-Meanwhile 'Close it when you are done*' 'clean' { Test-Path -LiteralPath "$($global:QaTest.Root)/qa/pr/7-abcdef012/profile" }
+    [void](Invoke-Qa 'open')
+    [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000)
+    Test-Is 'the profile of a viewer that is about to start is not deleted' $global:QaTest.Meanwhile.Saw 'True'
+    $global:QaTest.Meanwhile = $null; $global:QaTest.Sha = $sha
+    [void](Invoke-Qa 'build')
+
+    # session.json is always there for those who only read it
+    $own = @(foreach ($file in 'qa-pr.ps1', 'tools/qa-run.ps1') {
+            [Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot/$file", [ref]$null, [ref]$null).FindAll({ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in 'Save-Session', 'Read-Session', 'Wait-Session', 'Get-SessionDir', 'Read-Text' }, $true) | ForEach-Object { $_.Extent.Text }
+        }) -join "`n"
+    . ([scriptblock]::Create($own))
+    $utf8 = New-Object Text.UTF8Encoding $false
+    $one = "$root/read/7-abcdef012"
+    New-Item -ItemType Directory -Force -Path $one | Out-Null
+    Save-Session $one @{ n = 0 }
+    $seen = [hashtable]::Synchronized(@{ Home = "$root/read"; Stop = $false; Reads = 0; Missing = 0; Said = '' })
+    $reader = [PowerShell]::Create().AddScript($own)
+    [void]$reader.Invoke(); $reader.Commands.Clear()
+    [void]$reader.AddScript({
+            param($s)
+            $Pr = 7; $home_ = $s.Home
+            while (-not $s.Stop) {
+                $s.Reads++
+                try { $dir = @(Get-SessionDir)[0]; if (-not $dir) { throw 'not there' }; if ($null -eq (Read-Session $dir).n) { throw 'empty' } }
+                catch { $s.Missing++; $s.Said = "$($_.Exception.Message)" }
+            }
+        }).AddArgument($seen)
+    $reading = $reader.BeginInvoke()
+    for ($i = 1; $i -le 400 -or -not $seen.Reads; $i++) { Save-Session $one @{ n = $i } }
+    $seen.Stop = $true; [void]$reader.EndInvoke($reading); $reader.Dispose()
+    Test-Is 'session.json is replaced without a gap' "$($seen.Missing) missing $($seen.Said)" '0 missing '
+
     # going on later: the results stay, also when the description changed
-    $global:QaTest.Sha = $sha; $global:QaTest.Body = $body.Replace('Open the map', 'Open the door')
+    $global:QaTest.Body = $body.Replace('Open the map', 'Open the door')
     $run = Invoke-Qa 'plan'
     Test-Has 'a plan again keeps the results' $run.Said 'Look at the sea. [2J  [failed]'
     Test-Has 'and says that the steps changed' $run.Said 'Its steps were changed on GitHub'

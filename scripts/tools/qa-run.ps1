@@ -192,6 +192,11 @@ function Invoke-Scene($Scene, $Place) {
     }
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'crash'), (Join-Path $dir 'photo'), (Join-Path $results $Place.Side) | Out-Null
     $picture = Join-Path $results "$($Place.Side)/$($Scene.Name).png"
+    # a run that was stopped may have left files of this name: they are not this one's
+    foreach ($kind in 'png', 'log', 'crash.txt') {
+        $file = Join-Path $results "$($Place.Side)/$($Scene.Name).$kind"
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction Stop }
+    }
     $set = Get-QaVariables $Scene $dir $picture
     $set.AURORA_UPDATE_TEST_ROOT = $dir
     $arguments = "--language en --title `"Test QA $($Place.Side) $($Scene.Name) [AUTOMATION - DO NOT TOUCH]`""

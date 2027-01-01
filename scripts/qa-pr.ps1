@@ -101,28 +101,55 @@ function Get-PullRequest {
 # The folders of this pull request's tests, the last one used first.
 function Get-SessionDir {
     Get-ChildItem -LiteralPath $home_ -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match "^$Pr-[0-9a-f]{9}$" -and (Test-Path -LiteralPath (Join-Path $_.FullName 'session.json')) } |
-        Sort-Object { (Get-Item -LiteralPath (Join-Path $_.FullName 'session.json')).LastWriteTimeUtc } -Descending | ForEach-Object { $_.FullName }
+        Where-Object { $_.Name -match "^$Pr-[0-9a-f]{9}$" } | ForEach-Object {
+            $file = Wait-Session $_.FullName { param($f) Get-Item -LiteralPath $f -ErrorAction SilentlyContinue }
+            if ($file) { [pscustomobject]@{ Dir = $_.FullName; Used = $file.LastWriteTimeUtc } }
+        } | Sort-Object Used -Descending | ForEach-Object { $_.Dir }
 }
-function Read-Session([string]$Dir) { Read-Text (Join-Path $Dir 'session.json') | ConvertFrom-Json }
+# What $Read gets of a session.json. Tried again for a moment when that is
+# nothing: on Windows the file is away or locked while another command replaces it.
+function Wait-Session([string]$Dir, [scriptblock]$Read) {
+    for ($i = 0; $i -lt 10; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 20 }
+        $got = try { & $Read (Join-Path $Dir 'session.json') } catch { }
+        if ($got) { return $got }
+    }
+}
+function Read-Session([string]$Dir) {
+    $session = Wait-Session $Dir { param($f) Read-Text $f | ConvertFrom-Json }
+    if (-not $session) { throw "$Dir/session.json cannot be read." }
+    $session
+}
+
+# Keeps every other command of this test out until what it returns is disposed of.
+function Lock-Session([string]$Dir) {
+    for ($i = 0; ; $i++) {
+        try { return Open-Alone (Join-Path $Dir 'session.lock') }
+        catch { if ($i -ge 300) { throw "Another command is still at work in $Dir. Try again when it is done. ($($_.Exception.Message))" }; Start-Sleep -Milliseconds 100 }
+    }
+}
+
+# Lets go of the sessions that a command holds longer than one change ($held).
+function Unlock-All { foreach ($one in $script:held) { $one.Dispose() }; $script:held = @() }
 
 # Changes the session: read again first, since a viewer can be open for an
-# hour while results are written down.
-function Edit-Session([string]$Dir, [scriptblock]$Change) {
-    $held = $null
-    for ($i = 0; -not $held; $i++) { try { $held = Open-Alone (Join-Path $Dir 'session.lock') } catch { if ($i -ge 100) { throw }; Start-Sleep -Milliseconds 100 } }
+# hour while results are written down. $Report: the report is written with it,
+# before another command can change it again; then that is returned.
+function Edit-Session([string]$Dir, [scriptblock]$Change, [switch]$Report) {
+    $held = Lock-Session $Dir
     try {
         $session = Read-Session $Dir
         & $Change $session
         Save-Session $Dir $session
+        if ($Report) { Write-Report $session } else { $session }
     } finally { $held.Dispose() }
-    $session
 }
-# (whole or not at all)
+# (whole or not at all: Move-Item -Force would delete the old one first, and
+# others read it without the lock)
 function Save-Session([string]$Dir, $Session) {
     $file = Join-Path $Dir 'session.json'
     [IO.File]::WriteAllText("$file.new", ($Session | ConvertTo-Json -Depth 6), $utf8)
-    Move-Item -LiteralPath "$file.new" -Destination $file -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $file) { [IO.File]::Replace("$file.new", $file, [NullString]::Value) } else { [IO.File]::Move("$file.new", $file) }
 }
 
 # The session that goes on, or why there is none.
@@ -254,7 +281,7 @@ function Invoke-Demo {
     Enable-Awake
     $end = Invoke-Scene $list[0] $place
     $run.seconds = $end.Seconds; $run.why = @($end.Why); $run.crashed = [bool]$end.CrashFile; $run.card = "$(Get-QaCard $end.Log)"; $run.picture = "$($end.PictureFile)"; $run.log = "$($end.LogFile)"
-    [void](Write-Report (Edit-Session $dir { param($s) $s.runs = @($s.runs) + $run }))
+    [void](Edit-Session $dir { param($s) $s.runs = @($s.runs) + $run } -Report)
     Write-Say "  $(Format-QaPrRun $run)" $(if ($end.Result -eq 'ok') { 'Green' } else { 'Red' })
     if ($run.picture) { Write-Say "  The picture: $(Join-Path $results $run.picture)" }
     Write-Say "Look at the picture, then write down the result: ./scripts/qa-pr.ps1 $Pr result -Step $Step -Result ok|failed|unsure|skipped -Note `"...`""
@@ -285,6 +312,8 @@ function Test-Folders($Set) {
 }
 
 function Invoke-Open {
+    # until the viewer runs: "clean" looks for a running one before it deletes
+    if ($dir) { $script:held += Lock-Session $dir }
     $session = Get-Session -Built
     $exe = Get-Built $session
     $set = Get-Given ([bool]$Offline)
@@ -323,11 +352,13 @@ function Invoke-Open {
     $script:found = $false
     $watch = {
         param($Since)
+        Unlock-All
         if ($script:found) { return }
         $script:found = [bool]@(Get-New $logs $old 'aurora*.log').Count
         if (-not $script:found -and ((Get-Date) - $Since).TotalSeconds -gt [Math]::Min(90, $Limit)) { throw "The viewer did not use the separate profile in $at, so it was stopped: it may have been on your own settings. Tell the team." }
     }
     $end = Invoke-Viewer $exe "--title `"QA $Pr`"" $at $all 0 -While $watch
+    Unlock-All
     $log = Get-New $logs $old 'aurora*.log' | Where-Object { $_.Name -notlike '*.previous.log' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $text = if ($log) { Read-Text $log.FullName } else { '' }
     $run.seconds = $end.Seconds; $run.card = "$(Get-QaCard $text)"
@@ -340,7 +371,7 @@ function Invoke-Open {
         $errors = Measure-QaError $text
         if ($errors.Apple + $errors.Other) { "$($errors.Apple + $errors.Other) graphics error(s) in its log" }
     )
-    [void](Write-Report (Edit-Session $dir { param($s) $s.runs = @($s.runs) + $run }))
+    [void](Edit-Session $dir { param($s) $s.runs = @($s.runs) + $run } -Report)
     Write-Say "  $(Format-QaPrRun $run)" $(if ($run.why.Count) { 'Yellow' } else { 'Green' })
     if ($log -and -not $Offline) { Write-Say "  Its log stays on this PC and is in no report: $($log.FullName)" }
     if ($run.crashed) { Write-Say "  The crash report is in $crashes. Read it before you share it." }
@@ -355,8 +386,7 @@ function Invoke-Result {
     if (-not $Result) { throw '-Result is missing: ok, failed, unsure or skipped.' }
     if ($Result -in 'failed', 'unsure' -and -not $Note.Trim()) { throw "A step that is '$Result' needs a -Note: what was seen, in a few words." }
     $one = [pscustomobject]@{ step = $Step; result = $Result; note = (Format-QaText $Note); when = (Get-Date -Format 'yyyy-MM-dd HH:mm') }
-    $session = Edit-Session $dir { param($s) $s.results = @($s.results) + $one }
-    $report = Write-Report $session
+    $report = Edit-Session $dir { param($s) $s.results = @($s.results) + $one } -Report
     Write-Say "Step ${Step}: $Result. $(Get-QaPrVerdict $report)" Green
     $next = @($report.Steps | Where-Object { $_.Result -eq 'not tried' })[0]
     if ($next) { Write-Say "Next, step $($next.Number): $($next.Step)"; if ($next.Expect) { Write-Say "    Expect: $($next.Expect)" } }
@@ -367,12 +397,11 @@ function Invoke-Report {
     $session = Get-Session -Built
     $answer = Get-Answer "repos/$QaRepo/pulls/$Pr"
     $now = "$($answer.Data.head.sha)"
-    $session = Edit-Session $dir {
+    $report = Edit-Session $dir {
         param($s)
         $s.newer = if ($now -and $now -cne $s.sha) { $now } else { '' }
         $s.notes = @(if (-not $now) { 'GitHub could not be asked whether the pull request has newer commits.' })
-    }
-    $report = Write-Report $session
+    } -Report
     Write-Say (Get-QaPrVerdict $report) Green
     foreach ($text in $report.Notes) { Write-Say $text Yellow }
     Write-Say "The report: $(Join-Path $results 'report.html')" Cyan
@@ -381,6 +410,7 @@ function Invoke-Report {
 
 function Invoke-Clean {
     $left = @(); $all = @(Get-SessionDir)
+    foreach ($one in $all) { $script:held += Lock-Session $one }
     foreach ($one in $all) { if (Test-InUse $one) { throw "A viewer of this test is still open (in $one), so nothing was deleted. Close it and try again." } }
     # the one used last goes last, so that it stays the one that goes on
     [array]::Reverse($all)
@@ -390,13 +420,16 @@ function Invoke-Clean {
             Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $path) { $left += $path }
         }
-        [void](Edit-Session $one { param($s) $s.exe = $null; $s.hash = $null })
+        $session = Read-Session $one
+        $session.exe = $null; $session.hash = $null
+        Save-Session $one $session
         Write-Say "Cleaned: $one (its report stays)"
     }
     if ($left.Count) { throw "Something in these folders is still open, so not all of it was deleted. Close the viewer, or the window it shows after a crash, and try again: $($left -join ', ')" }
 }
 
 $saved = @{}
+$held = @()
 $awake = $null
 $dir = $null
 $list = @()
@@ -421,6 +454,7 @@ try {
     $code = 2
     Write-Say "$($_.Exception.Message)" Red
 } finally {
+    Unlock-All
     foreach ($name in $saved.Keys) { Set-Env $name $saved[$name] }
     Disable-Awake
 }
