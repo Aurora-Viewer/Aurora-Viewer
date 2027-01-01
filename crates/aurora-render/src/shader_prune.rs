@@ -1736,6 +1736,34 @@ mod tests {
         );
     }
 
+    /// The drivers inline every call, so a heavy function written twice is
+    /// compiled twice: these are each called from one place.
+    #[test]
+    fn the_scene_shaders_heavy_code_is_called_from_one_place() {
+        let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), crate::shader_paths::ShaderPaths::ALL);
+        let module = parsed(&source);
+        let named = |name: &str| {
+            module
+                .functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no `{name}` in the scene's module"))
+        };
+        for (caller, callee) in [
+            ("shade_material", "sun_shadow"),
+            ("shade_material", "legacy_light"),
+            ("avatar_wet_on", "sun_shadow"),
+            ("avatar_wet_on", "avatar_wet_env"),
+            ("sun_shadow", "shadow_factor"),
+            ("shadow_factor", "cascade_shadow"),
+            ("apply_fog_known", "weather_fog"),
+            ("weather_fog", "fog_segment"),
+        ] {
+            let n = copies(&module, named(caller).1, named(callee).0, &mut std::collections::HashMap::new());
+            assert_eq!(n, 1, "`{caller}` holds `{callee}` {n} times");
+        }
+    }
+
     /// Each set of paths the settings can ask for, in the scene's module
     /// and in the screen-space reflections': valid once pruned, and every
     /// entry point translated.
