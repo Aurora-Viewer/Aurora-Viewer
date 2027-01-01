@@ -17897,6 +17897,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD_DRY=off` or `alt` | Disable or alternate the dry-avatar shaders and the Exact material variants |
 | `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the scene's folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
+| `AURORA_PIPELINES_BREAK=<from>[-<to>]` | These sets of the scene's pipelines, counted from the start's, get an opaque pipeline the device refuses, as Apple's compiler failing does on some Macs: the set dropped, compiled again a few times, then done without (Details) |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD_DRY=off` or `alt` | The folded pipelines keep the code of the avatars' water and snow where no avatar has any, always or five seconds in ten: same image, to compare the cost |
@@ -21065,6 +21066,25 @@ What the inventory must show with these scenarios:
   scene's sets still draw. `all`: the scene's and the water's are: each
   turns its own folding off, the water's at the first refusal and the
   scene's at the second.
+- **`AURORA_PIPELINES_BREAK=<from>[-<to>]`**: those sets of the scene's own
+  pipelines (not the folded ones above), counted from the start's, which is
+  the first, get an opaque pipeline with a fragment entry point its module
+  lacks: on any PC, what a Mac meets when Apple's compiler fails on one. One
+  number breaks every set from that one on. The second camera's sets, and
+  one given up while it compiled, count too. A set without some shader paths
+  is dropped, and every path kept from then on. One with every path is
+  dropped too, the frames keeping the set they have, and compiled again 2 s
+  later, then 4 s later (`failed to compile (1 of 3): dropped`); after the
+  third failure the frames do without what it was for, such as a photo's
+  MSAA. The start's set is drawn with all the same, having no other, and
+  replaced by the first whole one. To see it, a photo in best quality, whose
+  MSAA needs a second set: `AURORA_SHADER_PATHS=all`,
+  `AURORA_DEMO_SNAPSHOT=save-quality:1280x800:png:<folder>` and
+  `AURORA_DEMO_SNAPSHOT_FRAME=900`. With `2-2` the photo waits for the second
+  try and has its MSAA; with `2` it is taken without, after the third
+  failure, instead of never; with `1-1` a whole set takes the start's place
+  about 3 s later. Before, a broken set with every path was said `ready` and
+  drawn with: the window went black, and the photo never came.
 - **`AURORA_PIPELINE_FOLD_WATER=off|alt`**: the water's surface has folded
   sets of its own, made like the scene's (`AURORA_PIPELINE_FOLD`) while a
   frame draws water: the frame's switches, and two of the water's, the eye

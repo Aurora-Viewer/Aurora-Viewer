@@ -15,7 +15,7 @@
 use super::{PipeDesc, make_pipeline_folded};
 use std::cell::RefCell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// At most this many workers: drivers compile in parallel, but each
@@ -160,7 +160,8 @@ impl Owned {
     }
 
     /// This description with a fragment entry point no module has, which
-    /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs).
+    /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs,
+    /// and [`Batch::break_for_test`]).
     pub(super) fn without_fragment_entry(&self) -> Self {
         Self {
             fs: Some("fs_absent_for_a_test".to_owned()),
@@ -280,6 +281,29 @@ impl<'a> Batch<'a> {
             },
         });
         Slot(jobs.len() - 1)
+    }
+
+    /// Debug: `AURORA_PIPELINES_BREAK=<from>[-<to>]` has the device refuse the
+    /// opaque pipeline of those sets of the scene's, counted from the start's
+    /// (docs/TESTING.md): on any PC, what a Mac whose compiler fails meets.
+    pub(super) fn break_for_test(&self) {
+        static AT: OnceLock<Option<std::ops::RangeInclusive<u64>>> = OnceLock::new();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let Some(at) = AT.get_or_init(|| crate::dlss::fg_fail_range(&std::env::var("AURORA_PIPELINES_BREAK").ok()?)) else {
+            return;
+        };
+        let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        if at.contains(&n) {
+            log::warn!("AURORA_PIPELINES_BREAK: set {n} of the scene's pipelines made with one to be refused");
+            self.break_pipeline("opaque");
+        }
+    }
+
+    /// The pipeline `label` made so that every device refuses it.
+    fn break_pipeline(&self, label: &str) {
+        for job in self.jobs.borrow_mut().iter_mut().filter(|j| j.desc.label == label) {
+            job.desc = job.desc.without_fragment_entry();
+        }
     }
 
     /// A background fold has no settings receiver that can withdraw it.
