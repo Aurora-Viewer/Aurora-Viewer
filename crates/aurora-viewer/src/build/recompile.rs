@@ -250,7 +250,19 @@ struct Current {
     asked: Instant,
     running: bool,
     experience: Uuid,
-    /// The asset its text was read from ([`Recompile::reading`]).
+    /// The asset its experience and its text were read from
+    /// ([`Recompile::reading`]).
+    asset: Option<Uuid>,
+}
+
+/// A save sent for a script of an object taken out since.
+struct LetGo {
+    object: Uuid,
+    /// The object's name and the script's, for the log.
+    name: String,
+    script: String,
+    since: Instant,
+    compile: CompileTarget,
     asset: Option<Uuid>,
 }
 
@@ -318,10 +330,9 @@ pub struct Recompile {
     pub objects: Vec<Object>,
     /// Objects to list again (`Listing::Stale`), taken by the app.
     pub relist: Vec<(Uuid, String)>,
-    /// Saves sent for scripts of objects taken out since: the object, the
-    /// script and when it was let go, to log their answer; and what it was
-    /// compiled for.
-    let_go: HashMap<Uuid, (String, String, Instant, CompileTarget)>,
+    /// Saves sent for scripts of objects taken out since, until their
+    /// answer.
+    let_go: HashMap<Uuid, LetGo>,
     next_id: u64,
     settings: ScriptSettings,
     environment: Environment,
@@ -451,20 +462,40 @@ impl Recompile {
 
     /// What the save sent as `request` compiles its script for.
     pub fn compiles_for(&self, request: Uuid) -> Option<CompileTarget> {
-        if let Some((.., compile)) = self.let_go.get(&request) {
-            return Some(*compile);
+        if let Some(let_go) = self.let_go.get(&request) {
+            return Some(let_go.compile);
         }
         let current = self.current.as_ref()?;
         matches!(current.stage, Stage::Saving(r) if r == request).then(|| self.rows[current.row].compile)
     }
 
-    /// The text asked for as `request` is that of `asset`.
-    pub fn reading(&mut self, request: Uuid, asset: Uuid) {
+    /// The experience or the text asked for as `request` is that of `asset`.
+    /// False when the script was saved (or replaced) between the two: the
+    /// experience read is that of the older one, so it is to start over
+    /// ([`Recompile::start_over`]) and not to be loaded.
+    #[must_use]
+    pub fn reading(&mut self, request: Uuid, asset: Uuid) -> bool {
         if let Some(c) = self.current.as_mut()
-            && matches!(c.stage, Stage::Loading(r) if r == request)
+            && matches!(c.stage, Stage::Experiences(r) | Stage::Loading(r) if r == request)
         {
-            c.asset = Some(asset);
+            return *c.asset.get_or_insert(asset) == asset;
         }
+        true
+    }
+
+    /// The script saved as `request` was saved again since, by its editor:
+    /// the asset it has now (`asset`) is neither the one the save was made
+    /// from nor the one it gave (`saved`).
+    pub fn superseded(&self, request: Uuid, asset: Uuid, saved: Uuid) -> bool {
+        let read = match self.let_go.get(&request) {
+            Some(let_go) => let_go.asset,
+            None => self
+                .current
+                .as_ref()
+                .filter(|c| matches!(c.stage, Stage::Saving(r) if r == request))
+                .and_then(|c| c.asset),
+        };
+        asset != saved && read.is_some_and(|read| read != asset)
     }
 
     /// The script about to be saved as `request` was read from another asset
@@ -511,8 +542,17 @@ impl Recompile {
                         "recompile: \"{object}\" taken out while \"{script}\" was compiling: its save was sent, its answer is logged when it comes; {} other script(s) not started",
                         untouched - 1
                     );
-                    self.let_go
-                        .insert(request, (object, script, Instant::now(), self.rows[c.row].compile));
+                    self.let_go.insert(
+                        request,
+                        LetGo {
+                            object: id,
+                            name: object,
+                            script,
+                            since: Instant::now(),
+                            compile: self.rows[c.row].compile,
+                            asset: c.asset,
+                        },
+                    );
                 } else {
                     log::info!(
                         "recompile: \"{object}\" taken out while \"{script}\" was at {:?}: nothing was sent for it, it is unchanged; {} other script(s) not started",
@@ -533,11 +573,12 @@ impl Recompile {
     /// teleport, the region gone) is given up, logged; true while some
     /// are still awaited.
     pub fn expire_let_go(&mut self, now: Instant) -> bool {
-        self.let_go.retain(|_, (object, script, since, _)| {
-            let keep = now.saturating_duration_since(*since) <= STEP_TIMEOUT;
+        self.let_go.retain(|_, let_go| {
+            let keep = now.saturating_duration_since(let_go.since) <= STEP_TIMEOUT;
             if !keep {
+                let LetGo { name, script, .. } = let_go;
                 log::warn!(
-                    "recompile: \"{script}\" of \"{object}\", taken out while compiling: no answer to its save within {} s",
+                    "recompile: \"{script}\" of \"{name}\", taken out while compiling: no answer to its save within {} s",
                     STEP_TIMEOUT.as_secs()
                 );
             }
@@ -949,16 +990,21 @@ impl Recompile {
     /// The save's answer: compiled, or the compiler's errors.
     pub fn saved(&mut self, request: Uuid, result: &Result<ScriptSaved, String>) -> bool {
         // a script of an object taken out while it compiled
-        if let Some((object, script, ..)) = self.let_go.remove(&request) {
+        if let Some(LetGo { object, name, script, .. }) = self.let_go.remove(&request) {
             match result {
                 Ok(saved) if saved.compiled => {
-                    log::info!("recompile: \"{script}\" of \"{object}\", taken out while compiling: compiled")
+                    log::info!("recompile: \"{script}\" of \"{name}\", taken out while compiling: compiled")
                 }
                 Ok(saved) => log::warn!(
-                    "recompile: \"{script}\" of \"{object}\", taken out while compiling: failed: {}",
+                    "recompile: \"{script}\" of \"{name}\", taken out while compiling: failed: {}",
                     saved.errors.iter().map(|e| e.trim_end()).collect::<Vec<_>>().join(" | ")
                 ),
-                Err(reason) => log::warn!("recompile: \"{script}\" of \"{object}\", taken out while compiling: not saved: {reason}"),
+                Err(reason) => log::warn!("recompile: \"{script}\" of \"{name}\", taken out while compiling: not saved: {reason}"),
+            }
+            // the object is back in the tree with scripts still to go: the
+            // listing this save is owed waits for the last of them
+            if !self.object_finished(object) && !self.saved_unlisted.contains(&object) {
+                self.saved_unlisted.push(object);
             }
             return true;
         }
@@ -1637,7 +1683,7 @@ mod tests {
         let [Need::Load { request, .. }] = needs[..] else {
             panic!("{needs:?}")
         };
-        q.reading(request, asset);
+        assert!(q.reading(request, asset));
         assert!(q.loaded(request, Ok(text.into()), now));
         let needs = next(q, now);
         let [Need::Save { request, ref source, .. }] = needs[..] else {
@@ -1669,6 +1715,80 @@ mod tests {
         assert!(!q.outdated(save, newer));
         assert!(q.saved(save, &saved(true, &[])));
         assert!(q.finished());
+    }
+
+    /// Saved by its editor while its experience is asked: the text that
+    /// follows is another revision's, so both are read again.
+    #[test]
+    fn a_script_saved_while_its_experience_is_asked_starts_over() {
+        let now = Instant::now();
+        let (older, newer) = (Uuid::from_u128(50), Uuid::from_u128(51));
+        let none = || ScriptExperiences {
+            associated: Ok(Uuid::nil()),
+            available: Ok(Vec::new()),
+        };
+        let mut q = queue(CompileTarget::Lsl2, false);
+        q.add(q.target, [script(1, 0, true, true)]);
+        next(&mut q, now);
+        for (asked, loaded) in [(older, newer), (newer, newer)] {
+            let [Need::Experiences { request, .. }] = next(&mut q, now)[..] else {
+                panic!()
+            };
+            assert!(q.reading(request, asked));
+            assert!(q.experiences(request, none(), now));
+            let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+                panic!()
+            };
+            assert_eq!(q.reading(request, loaded), asked == loaded);
+            if asked != loaded {
+                q.start_over(now);
+                assert!(!q.owns(request));
+            }
+        }
+        assert_eq!(q.step_of(0), Step::Loading);
+    }
+
+    /// An editor's save that ended before the recompile's answer came.
+    #[test]
+    fn a_save_followed_by_a_newer_one_is_superseded() {
+        let now = Instant::now();
+        let [read, newer, given] = [50, 51, 52].map(Uuid::from_u128);
+        let (door, scripts) = object(100, &[1]);
+        let mut q = queue(CompileTarget::Lsl2, false);
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        q.listed(door, scripts);
+        next(&mut q, now);
+        let save = to_its_save(&mut q, read, "text", now);
+        for _ in 0..2 {
+            assert!(!q.superseded(save, read, given), "as it was read");
+            assert!(!q.superseded(save, given, given), "a listing told it already");
+            assert!(q.superseded(save, newer, given));
+            // the same once its object is taken out
+            q.remove_object(door);
+        }
+    }
+
+    /// Taken out while a script of it compiles, then added again: the
+    /// listing the older save is owed comes at the end of the new run, even
+    /// when that run saves nothing.
+    #[test]
+    fn an_object_added_again_is_still_listed_for_its_older_save() {
+        let now = Instant::now();
+        let (door, scripts) = object(100, &[1]);
+        let mut q = queue(CompileTarget::Lsl2, false);
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        q.listed(door, scripts.clone());
+        next(&mut q, now);
+        let save = to_its_save(&mut q, Uuid::from_u128(50), "text", now);
+        q.remove_object(door);
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        q.listed(door, scripts);
+        next(&mut q, now);
+        assert!(q.saved(save, &saved(true, &[])));
+        assert!(!q.object_finished(door), "the app does not list it yet");
+        q.abandon("no".into());
+        assert_eq!(next(&mut q, now), [Need::ListSaved(door)]);
+        assert!(next(&mut q, now).is_empty(), "once");
     }
 
     #[test]

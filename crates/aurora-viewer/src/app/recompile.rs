@@ -109,6 +109,20 @@ impl App {
         }
     }
 
+    /// The script being worked on was saved or replaced since it was read:
+    /// its running state, its experience and its text are asked again.
+    fn recompile_read_again(&mut self, slot: usize, target: ScriptTarget) {
+        log::info!(
+            "recompile: item {} of object {} changed since it was read: read again",
+            target.item,
+            target.object
+        );
+        if let Some(r) = self.recompile_mut(slot) {
+            r.start_over(Instant::now());
+        }
+        self.recompile_send(slot, Need::AskRunning(target));
+    }
+
     fn recompile_send(&mut self, slot: usize, need: Need) {
         let no_permission = || aurora_i18n::tr!("script-no-permission").to_string();
         match need {
@@ -139,17 +153,30 @@ impl App {
                 }));
             }
             Need::Experiences { request, target } => match self.script_info(target) {
-                Some(info) => self.send(NetCommand::LoadScriptExperiences {
-                    request,
-                    target,
-                    handle: info.handle,
-                }),
+                Some(info) => {
+                    if let Some(r) = self.recompile_mut(slot)
+                        && !r.reading(request, info.asset)
+                    {
+                        self.recompile_read_again(slot, target);
+                        return;
+                    }
+                    self.send(NetCommand::LoadScriptExperiences {
+                        request,
+                        target,
+                        handle: info.handle,
+                    })
+                }
                 None => self.recompile_abandon(slot, no_permission()),
             },
             Need::Load { request, target } => match self.script_info(target).filter(|i| i.can_read) {
                 Some(info) => {
-                    if let Some(r) = self.recompile_mut(slot) {
-                        r.reading(request, info.asset);
+                    // saved since its experience was asked: that one may be
+                    // the older save's
+                    if let Some(r) = self.recompile_mut(slot)
+                        && !r.reading(request, info.asset)
+                    {
+                        self.recompile_read_again(slot, target);
+                        return;
                     }
                     self.send(NetCommand::LoadScript {
                         request,
@@ -200,20 +227,13 @@ impl App {
                         // newer one. The grid has no such check: a change
                         // this viewer has not heard of is still lost.
                         if self.script_editors.saving(target) || self.recompile_ref(slot).is_some_and(|r| r.outdated(request, info.asset)) {
-                            log::info!(
-                                "recompile: item {} of object {} changed since it was read: read again",
-                                target.item,
-                                target.object
-                            );
-                            if let Some(r) = self.recompile_mut(slot) {
-                                r.start_over(Instant::now());
-                            }
-                            self.recompile_send(slot, Need::AskRunning(target));
+                            self.recompile_read_again(slot, target);
                             return;
                         }
-                        // started or stopped since it was asked
-                        if let Some((on, _)) = self.build.contents.running.get(&(target.object, target.item)) {
-                            options.running = *on;
+                        // started or stopped since it was asked (a Run or
+                        // Stop not confirmed yet included)
+                        if let Some(on) = self.build.script_running_wanted(target.object, target.item) {
+                            options.running = on;
                         }
                         log::info!(
                             "recompile: saving item {} of object {} for {:?}",
@@ -256,6 +276,7 @@ impl App {
     pub(super) fn recompile_saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
         let mut finished = None;
         let mut compile = None;
+        let asset_now = self.script_info(target).map(|i| i.asset);
         for r in self
             .object_menu
             .queues
@@ -263,7 +284,12 @@ impl App {
             .filter_map(|w| w.recompile.as_mut())
             .chain(self.object_menu.held.iter_mut())
         {
-            let target_of_save = r.compiles_for(request);
+            // its editor saved it again before this answer came: that save's
+            // target and asset stand
+            let newer = result
+                .as_ref()
+                .is_ok_and(|saved| asset_now.is_some_and(|now| r.superseded(request, now, saved.asset)));
+            let target_of_save = r.compiles_for(request).filter(|_| !newer);
             if r.saved(request, result) {
                 compile = target_of_save;
                 finished = Some(r.object_finished(target.object));
@@ -288,12 +314,13 @@ impl App {
             if target.object.is_nil() {
                 self.script_asset_saved(target, saved);
             } else {
-                if let Some(item) = self
-                    .build
-                    .contents
-                    .objects
-                    .get_mut(&target.object)
-                    .and_then(|inv| inv.items.iter_mut().find(|it| it.item_id == target.item))
+                if compile.is_some()
+                    && let Some(item) = self
+                        .build
+                        .contents
+                        .objects
+                        .get_mut(&target.object)
+                        .and_then(|inv| inv.items.iter_mut().find(|it| it.item_id == target.item))
                 {
                     item.asset_id = saved.asset;
                 }
