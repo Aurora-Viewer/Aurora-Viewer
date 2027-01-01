@@ -186,14 +186,15 @@ struct Line {
     group: &'static str,
     left: Left,
     says: String,
-    /// The word it puts into the field.
-    word: Option<String>,
+    /// The word it puts into the field, and its place in [`EXAMPLES`].
+    word: Option<(usize, String)>,
 }
 
 /// The help while it is shown.
 #[derive(Default)]
 pub(super) struct Help {
-    /// The lit word, among those that can be chosen.
+    /// The lit word, by its place in [`EXAMPLES`]. One that cannot be chosen
+    /// any more lights nothing until the arrows or the pointer light another.
     lit: usize,
     /// It is brought into view.
     scroll: bool,
@@ -203,22 +204,31 @@ impl Help {
     /// The word chosen, by Enter or by a click (true).
     pub(super) fn show(&mut self, ui: &mut egui::Ui, p: &Palette, now: &Now<'_>, (step, enter): (isize, bool)) -> Option<(String, bool)> {
         let width = ui.available_width();
-        let words: Vec<(&Example, Typed)> = EXAMPLES.iter().filter_map(|e| Some((e, (e.typed)(now)?))).collect();
-        let tried: Vec<&str> = words
+        let examples = EXAMPLES.iter().enumerate();
+        let words: Vec<(usize, &Example, Typed)> = examples.filter_map(|(n, e)| Some((n, e, (e.typed)(now)?))).collect();
+        let tried: Vec<(usize, &str)> = words
             .iter()
-            .filter(|(_, typed)| matches!(typed, Typed::Try(_)))
-            .map(|(_, typed)| typed.text())
+            .filter(|(_, _, typed)| matches!(typed, Typed::Try(_)))
+            .map(|(n, _, typed)| (*n, typed.text()))
             .collect();
         let last = tried.len().checked_sub(1)?;
-        self.lit = match step {
-            0 => self.lit.min(last),
+        // (from one that went, to the ones around its place)
+        let before = tried.partition_point(|(n, _)| *n < self.lit);
+        let upto = tried.partition_point(|(n, _)| *n <= self.lit);
+        let to = match step {
+            0 => None,
             // (as in the list: one step wraps around, a page stops at the end)
-            1 => (self.lit + 1) % tried.len(),
-            -1 => (self.lit.min(last) + last) % tried.len(),
-            _ => self.lit.saturating_add_signed(step).min(last),
+            1 => Some(upto % tried.len()),
+            -1 => Some(before.checked_sub(1).unwrap_or(last)),
+            _ => Some(before.saturating_add_signed(step).min(last)),
         };
-        self.scroll |= step != 0;
-        let mut chosen = enter.then(|| (tried[self.lit].to_owned(), false));
+        if let Some(to) = to {
+            self.lit = tried[to].0;
+            self.scroll = true;
+        }
+        let lit_word = tried.iter().find(|(n, _)| *n == self.lit);
+        let mut chosen = lit_word.filter(|_| enter).map(|(_, word)| ((*word).to_owned(), false));
+        let (first, last) = (tried[0].0, tried[last].0);
 
         let font = FontId::proportional(TEXT_SIZE);
         let about = ui
@@ -230,7 +240,7 @@ impl Help {
 
         let mut lines: Vec<Line> = words
             .iter()
-            .map(|(example, typed)| {
+            .map(|(n, example, typed)| {
                 let tried = matches!(typed, Typed::Try(_));
                 let word = egui::RichText::new(typed.text())
                     .font(font.clone())
@@ -239,7 +249,7 @@ impl Help {
                     group: (example.group)(),
                     left: Left::Word(widgets::elided_galley(ui, word, width * 0.3)),
                     says: (example.says)(),
-                    word: tried.then(|| typed.text().to_owned()),
+                    word: tried.then(|| (*n, typed.text().to_owned())),
                 }
             })
             .collect();
@@ -271,7 +281,6 @@ impl Help {
         let says = left + widest(&mut lines.iter().map(|line| line.left.width())) + GAP;
 
         let mut group = "";
-        let mut at = 0;
         let mut lit = None;
         let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         for (line, name) in lines.iter().zip(groups) {
@@ -294,24 +303,23 @@ impl Help {
                 widgets::paint_row_text(ui.painter(), name, rect.left() + PAD, center, p.muted);
             }
             let mut ink = p.muted;
-            if let Some(word) = &line.word {
+            if let Some((at, word)) = &line.word {
                 let id = ui.layer_id().id.with(("command_search_help", at));
                 // (not a stop of the Tab key: the arrows light one)
                 let resp = ui.interact(row, id, Sense::CLICK);
                 if resp.hovered() && moved {
-                    self.lit = at;
+                    self.lit = *at;
                 }
                 if resp.clicked() {
                     chosen = Some((word.clone(), true));
                 }
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{word}: {}", line.says)));
-                if self.lit == at {
+                if self.lit == *at {
                     ink = p.ink;
                     lit = Some(rect);
                     let radius = ui.visuals().window_corner_radius;
                     ui.painter().rect_filled(row, radius, p.violet.gamma_multiply(0.35));
                 }
-                at += 1;
             } else {
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line.says));
             }
@@ -335,7 +343,7 @@ impl Help {
             && let Some(mut rect) = lit
         {
             // what is only read stands before the first word and after the last
-            if self.lit == 0 {
+            if self.lit == first {
                 rect = rect.union(top);
             }
             if self.lit == last {

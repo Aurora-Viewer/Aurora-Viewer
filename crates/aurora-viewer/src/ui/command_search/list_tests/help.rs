@@ -287,3 +287,46 @@ fn the_help_fits_the_list_and_scrolls_with_a_larger_text() {
     b.idle(40);
     assert!(visible(&b, first), "and back");
 }
+
+/// A word that goes while it is lit: Enter takes no other one, and the arrows
+/// go on from its place.
+#[test]
+fn enter_takes_no_other_word_than_the_lit_one() {
+    // the timer ends while `t`, the last word, is lit
+    let mut b = bench();
+    b.type_in("?");
+    b.press(Key::ArrowUp);
+    b.search.timers.stop(1);
+    b.idle(20);
+    b.press(Key::Enter);
+    assert!(about(&b), "{}", b.search.list.query());
+    b.press(Key::ArrowUp);
+    b.press(Key::Enter);
+    assert!(b.search.list.query().starts_with("t 5m "), "{}", b.search.list.query());
+
+    // a word above the lit one goes
+    let mut b = bench();
+    b.type_in("?");
+    for _ in 0..4 {
+        b.press(Key::ArrowDown);
+    }
+    b.places.clear();
+    b.idle(40);
+    assert!(b.text_at(PLACE).is_none());
+    b.press(Key::Enter);
+    assert_eq!(b.search.list.query(), "1+1");
+
+    // the lit place goes: down is the word that moved up into its line
+    let mut b = bench();
+    b.type_in("?");
+    b.press(Key::ArrowDown);
+    b.press(Key::ArrowDown);
+    b.places.clear();
+    b.idle(40);
+    b.press(Key::Enter);
+    assert!(about(&b), "{}", b.search.list.query());
+    b.press(Key::ArrowDown);
+    b.press(Key::ArrowDown);
+    b.press(Key::Enter);
+    assert_eq!(b.search.list.query(), "1+1");
+}
