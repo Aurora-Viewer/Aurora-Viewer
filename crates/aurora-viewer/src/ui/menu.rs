@@ -268,18 +268,12 @@ fn menu_side(ui: &Ui) -> Option<Side> {
 /// (`popup_at`: the Command Search palette, its top fixed under the top of
 /// the screen) has the room under that top: as tall as the screen, its list
 /// would push it up to the top for a broad query and back down for a narrow
-/// one. The palette's list takes no more than its `MOST_ROWS` rows of it,
-/// headings included.
+/// one.
 fn list_room(ui: &Ui) -> f32 {
     let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().bottom() - ui.max_rect().top(), |side| side.room);
     // (what stands above the list in the menu, wherever the menu is)
     let above = ui.cursor().top() - ui.max_rect().top();
-    let room = (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H);
-    if ui.layer_id() == super::command_search::layer() {
-        room.min(super::command_search::MOST_ROWS * row_height(ui))
-    } else {
-        room
-    }
+    (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H)
 }
 
 /// Least width a row is cut to: its icon, a few letters and its right end.
@@ -882,6 +876,13 @@ fn row_chosen_id() -> Id {
     Id::unique("aurora_menu_row_chosen")
 }
 
+/// Notes that a menu's row, or one drawn elsewhere that stands for it, was
+/// clicked in this frame.
+pub(crate) fn note_row_chosen(ctx: &egui::Context) {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(row_chosen_id(), now));
+}
+
 /// A menu row, in a menu or one of its sub-menus, was clicked in this frame.
 pub(crate) fn row_chosen(ctx: &egui::Context) -> bool {
     let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
@@ -1158,8 +1159,7 @@ fn drawn_row(
     // noted before the visibility return: Enter also runs a row scrolled out
     // of view
     if resp.clicked() {
-        let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-        ui.ctx().data_mut(|d| d.insert_temp(row_chosen_id(), now));
+        note_row_chosen(ui.ctx());
     }
     track(ui, hot && resp.hovered());
     if !ui.is_rect_visible(rect) {
@@ -2718,20 +2718,6 @@ fn search_state_id(popup: Id) -> Id {
 }
 
 pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, prefer_exact: bool, body: impl FnOnce(&mut Ui)) {
-    searchable_with_toggle(ui, p, prompt, prefer_exact, None, body);
-}
-
-/// [`searchable_with_prompt`] with a toggle in its field, `menus`: whether
-/// the menu's entries show while nothing is typed (Command Search); without
-/// them the menu is its field alone. A search finds the same either way.
-pub(crate) fn searchable_with_toggle(
-    ui: &mut Ui,
-    p: &Palette,
-    prompt: &str,
-    prefer_exact: bool,
-    mut menus: Option<&mut bool>,
-    body: impl FnOnce(&mut Ui),
-) {
     let p = &p.window();
     let id = search_state_id(ui.layer_id().id);
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
@@ -2741,7 +2727,7 @@ pub(crate) fn searchable_with_toggle(
         state = SearchState::default();
     }
     // taken before the field sees them, and only while it has the keyboard
-    // (Tab onto its toggle leaves Enter to that button): a one-line
+    // (Tab onto its clear button leaves Enter to that button): a one-line
     // field has no use for the arrows, and Enter, even on an empty query or
     // with nothing found, would only drop its focus; the arrows only move
     // through a filtered list
@@ -2759,13 +2745,7 @@ pub(crate) fn searchable_with_toggle(
     };
     let before = state.query.clone();
     let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let field = ui.horizontal(|ui| match menus.as_deref_mut() {
-        None => super::widgets::clearable_search_box(ui, p, &mut state.query, prompt, w),
-        Some(on) => {
-            let toggle = ("menu-2-filled", aurora_i18n::tr!("command-search-menus"));
-            super::widgets::clearable_search_box_with_toggle(ui, p, &mut state.query, prompt, w, toggle, on)
-        }
-    });
+    let field = ui.horizontal(|ui| super::widgets::clearable_search_box(ui, p, &mut state.query, prompt, w));
     if opened {
         field.inner.request_focus();
     }
@@ -2799,11 +2779,8 @@ pub(crate) fn searchable_with_toggle(
     state.frame = frame;
     keep_open_on(ui, field.response.rect);
     ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
-    let words = query_words(&state.query);
-    if words.is_empty() && menus.is_some_and(|on| !*on) {
-        return;
-    }
     ui.add_space(4.0);
+    let words = query_words(&state.query);
     if words.is_empty() {
         body(ui);
         return;

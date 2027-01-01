@@ -182,6 +182,33 @@ alone. Whichever claims first owns the session, so this is expected, not a
 regression; give each test viewer its own crash root (`AURORA_DEMO_CRASH_DIR`)
 to avoid it.
 
+## The QA routine
+
+`scripts/qa.ps1` (HUMANS.md, "The QA routine"; Claude Code: `/qa`) draws about
+twenty of the scenes of this file with two versions of the viewer and compares
+them. Its table of scenes and its checks are in `scripts/tools/qa.ps1`.
+
+- It runs **published** versions, the last stable one included. Before a run
+  it looks for each scene's variables in the viewer's file: a version that
+  lacks one is not started for that scene, and the report says "not in
+  <version>". A scene whose variable is renamed or removed here is changed in
+  the table in the same PR. A variable that stays and takes a new value is not
+  seen: an older version then draws the plain plaza.
+- It reads these log lines, so a change of their words is made there too:
+  `Aurora Viewer <version> starting`, `GPU: <card> (Vulkan, …)`,
+  `perf settings:`, `ray tracing on:`, `photo quality: on`,
+  `projector shadow maps active:`, `MetalFX: temporal scaler … made in`,
+  `world resolution: … (output …`.
+- Each viewer gets settings, cache and logs of its own through
+  `AURORA_UPDATE_TEST_ROOT` ("Isolated real installation" below).
+- `-Packages <folder>` takes the versions from files downloaded before
+  (`<folder>/<tag>/<package>` and its `.sha256`, still checked), for a PC
+  without a network. With `-New <tag> -Old <tag>`, GitHub is not asked.
+- `-Launcher <program>` starts the viewer through a program of yours, which
+  gets the viewer's path and its arguments, and must wait for it and end with
+  its exit code: for a desktop where the windows need a place of their own.
+- `scripts/test-qa.ps1` tests it with a stand-in for the viewer.
+
 ## Main window account title
 
 Inspect the native title bar or query the title of the viewer window by
@@ -269,7 +296,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces, the photo window's too: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
 | `AURORA_PHOTO_BLEND_ORDER=<0..5>` | The photo window's order alone, over `AURORA_BLEND_ORDER` (see Details) |
-| `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
+| `AURORA_LOCAL_LIGHTS=0..4096` | Overrides "Maximum nearby lights" (Graphics › Light). Every graphics level keeps 64 (Potato 8), so a scene of more lamps lights the others only with this or the slider. Past 64, the main view takes the longer list (`light_list.rs`), the reflections and the traced lamps its first 64, a reflection probe at most 64: the studio lights first, then the lamps nearest to it |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
@@ -1043,6 +1070,9 @@ then of a later frame than `AURORA_CAPTURE_FRAMES` says, the scene having gone
 on. With warm shader caches there is next to nothing to wait for. When the
 driver refuses the stochastic order's pipelines, the screenshot is taken in
 the sorted order, and the log says so (`oit stochastic: no pipelines for …`).
+It waits for the second camera's first picture too, when its window is open, for
+120 s at most: with a video memory that stays full, the screenshot is then taken
+without it, and the log says so (`captured without the second camera's picture`).
 A photo (`AURORA_DEMO_SNAPSHOT`) does not wait for that order.
 
 `AURORA_CAPTURE` with a sky scenario (`AURORA_DEMO_CLOUDS`,
@@ -1714,6 +1744,8 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
 | `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
+| `AURORA_DEMO_TIMERS=<time> [name];…` | Timers that already run when `AURORA_DEMO_COMMAND_SEARCH` opens Quick Find, such as `5s tea;20:20` |
+| `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` | Then presses `enter`, `page`, `up`, `down`, `left`, `right`, `tab`, `escape` or `clear` in it, one every 20 frames |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -1749,9 +1781,18 @@ when unfocused") is ignored during a screenshot.
   inside their tile; red for shallow water, the land ahead and a collision
   course.
 - **`AURORA_DEMO_SECOND_CAMERA=face|body|back`**: at frame 300, the second
-  camera's window (View › Second camera) opens on that framing, the main
+  camera's window (World › Second camera) opens on that framing, the main
   camera staying behind our avatar (`second camera demo: Face` in the log,
-  then `second camera: renderer made (… ms)` with the first picture). Look
+  then `second camera: its renderer is made on a worker`, and `second
+  camera: renderer made (… ms)` with the first picture). While it is made the
+  window says "Preparing the preview…", the 3D view goes on, no `slow
+  frame:` line comes with `AURORA_PROFILE=1`, and `AURORA_CAPTURE` waits.
+  To see it for long, `AURORA_RT_SHADOWS=1` with empty shader caches: the
+  second camera's pipelines are not the window's then. It says so until a
+  picture is there: between two tries with the video memory full too, and
+  while that memory refuses the picture's own texture. Closed meanwhile,
+  the log says `second camera: renderer not wanted any more` about two
+  seconds later. Look
   for the face, the whole body or the back in the window, with the colours
   of the 3D view, its own shadows, and the hair's blended faces in front of
   the face; hovered, the window shows its three framings over the bottom of
@@ -2616,17 +2657,30 @@ when unfocused") is ignored during a screenshot.
   `AURORA_DEMO_OPTIONS="shortcuts:search=command search"` lists four rows, all
   called Quick Find. In French the former name is "recherche de commandes", in
   Japanese "コマンド検索".
-  "Enable Quick Find" turns the shortcut off, not the button. The palette
-  does not open while the interface is hidden (Ctrl+Alt+F1) and closes when it
-  is hidden.
-  The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
+  "Enable Quick Find" turns the shortcut off, not the button. The palette does not open while the
+  interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
+  The palette also lists every row of Preferences with its own control, and
+  finds a name by a few of its letters in order (`drdist`). `gamepad`,
+  `hotkeys`, `gpu` and `backup` find rows by another name, which stands
+  behind the name of the row, lit.
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` presses one key every 20 frames
+  from frame 660: `enter`, `page` (Ctrl+Enter), `up`, `down`, `left`, `right`,
+  `tab`, `escape`, or `clear` (empties the field). In English, `snap windows`
+  with `enter` flips the switch, `draw distance` with `enter,left,left`
+  moves the slider, `anti-aliasing` with `enter,down` opens the list, and
+  `snap windows,menus` with `enter,clear` shows what is used often, above the
+  menus. The window
+  counts as focused for the run, so that a slider follows its keys. A demo
+  neither reads nor writes `command_search_usage.json`; its changes to the
+  settings follow the demo's own rules.
+  The palette is 640 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
   gives it its own opacity for the run (Preferences › Appearance › Skin,
   "Override Quick Find's opacity"), while the other menus keep theirs.
   It opens as its field alone; the toggle at the field's right end shows the
-  menus under it, and is remembered (`command_search_menus`). For this run
+  menus under it, what is used often first, and is remembered (`command_search_menus`). For this run
   only, `AURORA_DEMO_COMMAND_SEARCH=,menus` shows them. With
   `AURORA_DEMO_MAP=landmarks`, 204 more landmarks fill Landmarks and the
-  lists of a search, which end after 16 rows.
+  list of a search, which ends after 9 rows.
   Sky environment, Water environment and Day/Night also search the Environment
   selector's presets. After its background inventory scan completes, search a
   preset name and press Enter. Check the local sky, water or cycle changes and
@@ -2636,6 +2690,27 @@ when unfocused") is ignored during a screenshot.
   `log` then Enter opens the exit dialog and `teleport home` then Enter asks
   under "Ask before teleporting"; with many landmarks or presets their
   sub-menus scroll and "Show on map" stays reachable.
+  The calculator: `AURORA_DEMO_COMMAND_SEARCH=1+1` lists "= 2" first, lit, and
+  `1234567*2` lists "= 2,469,134" (`2 469 134` with `--language fr`, where
+  `1,5+2` is 3,5). `1+1,run` copies it: "Copied: 2" stands where the palette
+  was, for a second, from frame 651 on. It writes the clipboard of the desktop
+  it runs on. `2+`, `1/0`, `pi`, `42` and `3-4 people` get no result row,
+  only what a search finds.
+  The timers: `AURORA_DEMO_COMMAND_SEARCH=t 5s tea,run` starts one at frame 650
+  ("Timer started: tea" where the palette was) and it ends five seconds later:
+  the alert sound (Preferences › Sound and voice › Interface sounds, "Timer
+  ended"; `AURORA_DEMO_SOUND=ui` to hear it in the demo), a notice under the
+  bell, which never goes to the notifications' history, and the log line `timer
+  ended`. `AURORA_DEMO_TIMERS=5m tea;20:20` with `AURORA_DEMO_COMMAND_SEARCH=t`
+  lists two that run, the first to end first, each with its time left; `t,run`
+  stops the first. `t 20` offers 20 minutes, `t 1h30`, `t 1.5h` and `t 1:30:00`
+  an hour and a half; `tea`, `t5m`, `t 5x` and `t 1:5` stay a search. In
+  mouselook, and while the interface is hidden or do not disturb is on, a timer
+  sounds and its notice waits under the bell. One that ends on the login screen
+  shows the system's notification then, where one is allowed, and its sound and
+  its notice come once in world. `AURORA_DEMO_ATTENTION=1` shows the system's
+  notification in a demo (Windows and Linux: the viewer has none on macOS). The
+  time a computer sleeps does not count on Linux and macOS.
 - **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu is clicked at
   frames 540–541, wherever its button is (the islands or the Legacy bars),
   and `query` is typed into its search field at 560 (the field takes the
@@ -7228,7 +7303,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
 | `AURORA_DEMO_CONTACT_SHADOWS=paws`, `fur`, `thin`, `round`, `cape` or `arm`, `[:near]` | Paws whose toes hover over a plate, without or with fur tips, a thin post and panel, a belted ball, the inside of a double-sided sheet, or an arm beside a hip, close up or from 40 cm (contact shadows) |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
-| `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
+| `AURORA_DEMO_LIGHTS=<n>[,stack\|,street\|,same\|,near\|,wall\|,chandelier]` | Local light load: n small lights in the crowd, at one spot, along streets, before a wall, or in a chandelier |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
@@ -8301,12 +8376,28 @@ both open states and the selection count. Capture at frame 620.
   Combine with a load scene (`AURORA_DEMO_ARRIVAL`, `AURORA_DEMO_CROWD`,
   `AURORA_DEMO_STREAM`) and `AURORA_PROFILE=1`, and read the worst frame
   of each second (`max=`, `max:`, `ft=`).
-- **`AURORA_DEMO_LIGHTS=<n>`**: n small local lights (64 if the value
-  is not a number, 256 at most), glowing spheres of 6 cm at
-  head height, spaced 1.6 m apart on the crowd's plaza and beyond,
+- **`AURORA_DEMO_LIGHTS=<n>[,stack|,street|,same|,near|,wall|,chandelier]`**:
+  n small local lights (64 if the value is not a number, 4096 at most), glowing spheres of 6 cm at
+  head height, 256 spaced 1.6 m apart on the crowd's plaza and beyond, the
+  others 2 m apart in a disc around it (72 m for 4096),
   with a 3 m radius (4.5 m once extended like Firestorm's deferred
-  lights): the "face lights" of a crowd and the lamps of a club. The
-  renderer takes 64 (`lights=` in `perf summary`): those that reach the
+  lights): the "face lights" of a crowd and the lamps of a club. `stack`
+  puts them all within a metre of 146,143, so that each reaches every
+  surface around (the worst case; dim, as they add up); `street` along both
+  sides of eight streets, a lamp of 6 m every 7 m before a pale house front,
+  one in eight a projector; `AURORA_DEMO_POS="96,84"` stands in the middle
+  of one and looks along it. `same` puts them all at one point, of one
+  colour (so they make one light), `near` 5 mm from one another; `wall` 4.6 to 5.6 m before a pale wall of 44 by 14 m,
+  just too far to light it but for one in sixteen, seen from
+  `AURORA_DEMO_POS="96,84"`; `chandelier` hangs them in three rings over the
+  grass, 7 m ahead of the same place: with 100, a pixel under it is
+  reached by more than the 64 lamps it counts one by one, and
+  `AURORA_LIGHT_REST=0` shows it without the others.
+  `AURORA_DEMO_LIGHTS_FLOOR=1` adds a floor in
+  front of `147,144` that shows the highlight of each light over it: three
+  strips of metal, polished, satin and rough, and one of Blinn-Phong. The
+  renderer takes as many as "Maximum nearby lights" or `AURORA_LOCAL_LIGHTS`
+  says (`lights=` in `perf summary`): those that reach the
   view first, nearest first, then the nearest of the others. With
   `AURORA_DEMO_POS="129,134"` they are in front of the camera, 9 m away and
   more; with `"140,134"`, the camera is in the middle of them. Used to measure
@@ -17484,6 +17575,10 @@ What the inventory must show with these scenarios:
 | `AURORA_BANDWIDTH_KBPS=<n>` | Bandwidth setting for this launch, without changing the Preferences |
 | `AURORA_THROTTLE_MAX_KBPS=<n>` | Most bandwidth asked from the simulator for this launch (6,000 by default, up to 50,000); development builds only |
 | `AURORA_LIGHT_TILES=0`, `alt` or `check` | Local lights without sorting by screen tile, or check of the sort |
+| `AURORA_LIGHT_GROUPS=0` | With more than 64 lights, keep the list nearest first throughout, rather than lamps that stand together side by side in it |
+| `AURORA_LIGHT_MERGE=0` | With more than 64 lights, keep lamps of one hue at one spot apart, rather than one light as bright as them all |
+| `AURORA_LIGHT_STOP=<n>` | How many lights of a list longer than 64 light one pixel one by one, the nearest to the camera first (64 by default, 0: all that reach it; the first 64 of the list always do). Point lights and projectors are counted apart. Point lights after that light it by groups of 32 or 256 that count as one light each, but for lamps too spread out for that: those go on one by one until eight times as many have reached the pixel (512 by default; with 0 none is left out), and the rest are left out. Projectors have no groups: those after that are left out (one whose beam goes past the pixel counts half) |
+| `AURORA_LIGHT_REST=0` | Leave out the point lights after those of `AURORA_LIGHT_STOP` too, rather than count each block of them as one light |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
 | `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
@@ -17508,7 +17603,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS=<1/0>`, `AURORA_DLSS_DIR=<folder>`, `AURORA_DLSS_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS in FSR's place for this launch whatever the DLSS setting (with FSR chosen: `AURORA_AA=7`), 0 keeps NVIDIA's files out of it; the folder of the user's DLSS files (a viewer whose sl-ngx, `libsl_ngx.<commit>.so`, it lacks builds it there in the background at its start: put a test build there under that name too); NVIDIA's render preset number for this launch (11 K, 12 L, 13 M, 0 its own) |
 | `AURORA_DLSS_RR=<1/0>`, `AURORA_DLSS_RR_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS Ray Reconstruction with DLSS for this launch whatever the setting, 0 keeps it out, its device extensions too; NVIDIA's Ray Reconstruction preset number for this launch (4 D, 5 E, 6 F, 0 its own) |
 | `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1\|snapshot:<from>[-<to>]` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
-| `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
+| `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); `AURORA_DLSS_FG_FRAMES`: `n` generated frames per frame drawn, 1 to 5, whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frames shown per frame drawn) and however few that leaves drawn, fewer where the card, the presenter or the video memory does not allow them (docs/DLSS.md, *How many frames*); on Windows, `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default), the last two for each generated frame (`between-1of3`…) when there are several |
 | `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_EXPOSURE=dlss`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_FG_FAIL=<from>[-<to>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; DLSS's own exposure instead of the viewer's (Details); those evaluates failed (counted from the first), to see DLSS made again and then given up; those frame generations failed (Details); a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
@@ -19771,12 +19866,12 @@ What the inventory must show with these scenarios:
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
   scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
   `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
-  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `WATER_FX_PATH`, `WEATHER_PATH`, `DEBUG_PATH` and `LIGHTS_PATH` in
   `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). While the photo window is open the
+  Weather's fog, the debug views, more than 64 local lights). While the photo window is open the
   mirror's path is compiled and kept without one in view, for the photo
   quality (`RenderSettings::photo_paths`; before its switch is on, not
   where the quality changes the anti-aliasing, as at Potato and Low, nor
@@ -20027,7 +20122,10 @@ What the inventory must show with these scenarios:
   - `check`: the shaders paint in magenta any fragment that a light of the
     list reaches without being in its sets. There must be none, wherever
     one looks (expensive: each fragment walks the whole list again).
-  - Reflections, probe faces and impostor photos keep the whole list.
+  - Reflections and impostor photos keep the whole list, its first 64
+    lights when it is longer (`light_list.rs`); a probe face has a list of
+    its own, at most 64: the studio lights first, then the lamps nearest to
+    the probe. The long list of the main view follows this variable too.
   - In demo: `AURORA_DEMO_LIGHTS=64` with `AURORA_DEMO_CROWD=40`.
 - **`AURORA_BLEND_EARLY_DISCARD=0|alt`**: by default, a fragment of a
   transparent face whose alpha is below 0.004 is discarded before lighting

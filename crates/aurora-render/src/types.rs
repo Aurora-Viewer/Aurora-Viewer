@@ -2049,9 +2049,12 @@ pub struct RenderSettings {
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
     pub dlss_rr: bool,
-    /// With DLSS: its frame generation shows a frame made between each two
+    /// With DLSS: its frame generation shows frames made between each two
     /// drawn, paced by the screen ([`Self::frame_generation`]).
     pub dlss_fg: bool,
+    /// How many: 1 to 5 for each one drawn (2x to 6x), fewer where they
+    /// cannot be had (fg_count.rs).
+    pub dlss_fg_frames: u32,
     /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
     /// ([`DlssReflex::with_fg`]).
     pub dlss_reflex: DlssReflex,
@@ -2178,7 +2181,8 @@ impl RenderSettings {
     /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
     /// otherwise): DLSS draws the FSR frames and Streamline, started on the
     /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
-    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// draws the frame aside and presents it after the generated ones, under
+    /// Fifo (dlss_fg.rs); on
     /// Windows Streamline, which loaded it at its start, makes the frames
     /// at the present (dlss.rs, `Dlss::fg_present`).
     pub fn frame_generation(&self) -> bool {
@@ -2206,6 +2210,7 @@ impl Default for RenderSettings {
             metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
@@ -2965,7 +2970,15 @@ pub struct FrameParams {
     /// How dark the sun's shadows are, 1 = as before, 0 = no shadow (the
     /// Preferences' value, or the photo's own).
     pub shadow_intensity: f32,
-    pub lights: Vec<PointLight>,
+    /// Shared: the passes of a frame copy its parameters, not the list.
+    pub lights: std::sync::Arc<Vec<PointLight>>,
+    /// Those of `lights` that stand for several lamps at one spot, their
+    /// colours added up ([`crate::light_list::used`]), by their place, and the
+    /// part of that colour that the strongest of the lamps gives.
+    pub lights_merged: std::sync::Arc<Vec<(u32, f32)>>,
+    /// The user allows more lights than the frame's uniform holds, so another
+    /// frame's `lights` may be more, however few these are (lamp_casters.rs).
+    pub lights_long: bool,
     /// The projectors of `lights` that cast shadows (drawn with `shadows`).
     pub spot_shadows: [Option<SpotShadow>; crate::projector_shadows::MAX_PROJECTOR_SHADOWS],
     pub clear_color: Vec4,
@@ -3068,6 +3081,32 @@ pub struct FrameParams {
     /// Whether squares are surveyed at all: the surveyor stays, its pictures
     /// still on their way are delivered. Off, it is dropped.
     pub surveying: bool,
+}
+
+impl FrameParams {
+    /// Put `lights` in another order ([`reorder`]).
+    pub(crate) fn reorder_lights(&mut self, order: &[usize]) {
+        reorder(&mut self.lights, &mut self.spot_shadows, &mut self.lights_merged, order);
+    }
+}
+
+/// Put `lights` in another order: the place each had, `order` holding all.
+/// What names a light by its place, a shadow map and one that stands for
+/// several, follows it.
+fn reorder(
+    lights: &mut std::sync::Arc<Vec<PointLight>>,
+    shadows: &mut [Option<SpotShadow>],
+    merged: &mut std::sync::Arc<Vec<(u32, f32)>>,
+    order: &[usize],
+) {
+    *lights = std::sync::Arc::new(order.iter().map(|&from| lights[from]).collect());
+    let place = |was: u32| order.iter().position(|&from| from == was as usize).map_or(was, |at| at as u32);
+    for shadow in shadows.iter_mut().flatten() {
+        shadow.light = place(shadow.light);
+    }
+    if !merged.is_empty() {
+        *merged = std::sync::Arc::new(merged.iter().map(|&(light, part)| (place(light), part)).collect());
+    }
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera
@@ -3414,6 +3453,11 @@ pub struct RenderStats {
     /// pipelines being made or waiting for others to compile first. False
     /// again once they are there, or cannot be made.
     pub order_pending: bool,
+    /// The second camera's window asks for a picture and has none to show
+    /// yet: its renderer is being made on a worker, or what it needs waits
+    /// for video memory (`second_view::still_to_come`). False once its
+    /// renderer cannot be made at all.
+    pub second_view_preparing: bool,
     /// The video memory refused the targets of the exact order
     /// (`RiggedBlendDepth::Exact`): the blended faces are to come sorted, as
     /// for a device that cannot draw it, until there is room for them.
@@ -3789,6 +3833,40 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// The renderer may put a lamp whose shadow fades in another's place
+    /// (lamp_casters.rs `make_room`): its shadow map and its part come along.
+    #[test]
+    fn a_light_in_another_place_keeps_its_shadow_map() {
+        use super::{PointLight, SpotShadow, Vec3, reorder};
+        let light = |id: u32| PointLight {
+            position: Vec3::ZERO,
+            radius: 1.0,
+            color: Vec3::ONE,
+            falloff: 0.5,
+            projector: None,
+            source_radius: 0.0,
+            source_id: id,
+        };
+        let mut lights = std::sync::Arc::new((0..5).map(light).collect::<Vec<_>>());
+        let mut shadows = [
+            Some(SpotShadow { light: 1, fade: 0.5 }),
+            None,
+            Some(SpotShadow { light: 4, fade: 1.0 }),
+        ];
+        let mut merged = std::sync::Arc::new(vec![(0, 0.25), (4, 0.5)]);
+        let named = |lights: &[PointLight], shadows: &[Option<SpotShadow>], merged: &[(u32, f32)]| {
+            let id = |at: u32| lights[at as usize].source_id;
+            let maps: Vec<_> = shadows.iter().map(|s| s.map(|s| (id(s.light), s.fade))).collect();
+            let parts: Vec<_> = merged.iter().map(|&(at, part)| (id(at), part)).collect();
+            (maps, parts)
+        };
+        let before = named(&lights, &shadows, &merged);
+        reorder(&mut lights, &mut shadows, &mut merged, &[0, 2, 4, 3, 1]);
+        assert_eq!(lights.iter().map(|l| l.source_id).collect::<Vec<_>>(), [0, 2, 4, 3, 1]);
+        assert_eq!(named(&lights, &shadows, &merged), before);
+        assert_eq!(shadows[2].map(|s| s.light), Some(2));
+    }
+
     #[test]
     fn only_plain_rigged_blends_with_reserved_maps_qualify() {
         use super::{DrawRecord, flags::*};
