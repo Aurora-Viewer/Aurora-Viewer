@@ -1001,7 +1001,8 @@ pub(crate) fn interface_apart() -> bool {
 /// the interface are interpolated apart. `ui` is drawn after the interface
 /// from a copy of the frame as shown (`shown`), by
 /// shaders/dlss_fg_ui.wgsl: the pixels the interface changed, opaque, the
-/// rest transparent, as the Linux frames mix them (dlss_fg_mix.wgsl).
+/// rest transparent (as `fs` in dlss_fg_mix.wgsl takes them, on Linux, for a
+/// frame whose interface's coverage is not kept).
 /// Streamline reads `hudless` and `ui` at the present, on its own queue:
 /// they go through `dlss::after_streamline`, as the whole.
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows' frame generation only"))]

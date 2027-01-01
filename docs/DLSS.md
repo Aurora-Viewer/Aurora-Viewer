@@ -606,7 +606,7 @@ Windows.
   before the interface (a copy of it, in the window's format), and the
   interface alone (Streamline's "UI colour and alpha": the frame as shown
   where it differs from the image before the interface, opaque, transparent
-  elsewhere, as the Linux frames mix them), all four tagged valid until the
+  elsewhere), all four tagged valid until the
   present, so Streamline copies none of them. With the interface given,
   Streamline's interface recomposition is on: the scene and the interface
   are interpolated apart and the interface laid over the generated frame,

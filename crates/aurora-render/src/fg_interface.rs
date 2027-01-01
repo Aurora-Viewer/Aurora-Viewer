@@ -20,14 +20,15 @@
 //! interface over the generated one then changes the world under it by what
 //! changed between the two, as far as it shows through (`over_generated` in
 //! shaders/dlss_fg_mix.wgsl, frame_gen_present.wgsl and fg_interface.wgsl).
-//! Nothing is drawn twice.
+//! Without a drag nothing is drawn twice.
 //!
 //! A window being dragged is: it goes to an image of its own (`moving`), laid
 //! on each generated frame at the place between the last two that this frame's
 //! moment asks for, in whole pixels: its text stays as sharp. What is under it
 //! is copied before it is drawn (`under`), and what is drawn over it (a
 //! tooltip, a bar) is drawn again on the generated frame itself. All of that
-//! only on the pixels it passes.
+//! only on the pixels it passes. Its two images are made at the first drag and
+//! let go once none has been for a while ([`IDLE`]).
 //!
 //! Only a drag moves a window this way: the pointer holds it, its size is that
 //! of the last frame, and it went no further than the pointer. The windows glued
@@ -48,7 +49,7 @@ use crate::gpu_alloc::Backoff;
 use egui::epaint::{ClippedPrimitive, Primitive};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// `AURORA_FG_INTERFACE=0` (or `off`): the interface of the next real frame
 /// laid over the generated one, as before, for a comparison (read once).
@@ -329,10 +330,26 @@ struct Shown {
 /// offset: they are written before the frame's one submission.
 const STEP: u64 = 256;
 
-/// What a dragged window needs, made at the first drag.
+/// How long a dragged window's images are kept after the last drag: who drags
+/// one window after another has them made once.
+const IDLE: Duration = Duration::from_secs(10);
+
+/// What draws, for the window's format: made with the first frame generated,
+/// so that a drag's first frame waits for none of it.
+struct Passes {
+    format: wgpu::TextureFormat,
+    /// Empties the window's alpha.
+    empty: wgpu::RenderPipeline,
+    /// Lays the dragged windows on a generated frame.
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+
+/// The images of a dragged window and its places, made at the first drag.
 struct Drag {
     size: wgpu::Extent3d,
-    format: wgpu::TextureFormat,
+    /// The last frame with a drag.
+    used: Instant,
     /// The real frame without the dragged windows, where they are and where
     /// they come from ([`Moving::way`]).
     under: wgpu::Texture,
@@ -340,15 +357,12 @@ struct Drag {
     /// The dragged windows alone.
     moving: wgpu::TextureView,
     shown: wgpu::Buffer,
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
 }
 
 /// The windows over the generated frames.
 #[derive(Default)]
 pub(crate) struct FgInterface {
-    /// What empties the window's alpha, for its format.
-    empty: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    passes: Option<Passes>,
     drag: Option<Drag>,
     /// A refusal of the video memory is tried again later; meanwhile a
     /// dragged window moves at the rate of the frames drawn.
@@ -426,8 +440,8 @@ fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView) -> 
     })
 }
 
-impl Drag {
-    fn new(device: &wgpu::Device, size: wgpu::Extent3d, format: wgpu::TextureFormat) -> Drag {
+impl Passes {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Passes {
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -459,6 +473,18 @@ impl Drag {
         });
         let shader = include_str!("shaders/fg_interface.wgsl");
         let pipeline = full_screen(device, shader, Some(&layout), format, wgpu::ColorWrites::ALL);
+        let shader = include_str!("shaders/fg_interface_empty.wgsl");
+        Passes {
+            format,
+            empty: full_screen(device, shader, None, format, wgpu::ColorWrites::ALPHA),
+            layout,
+            pipeline,
+        }
+    }
+}
+
+impl Drag {
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d, format: wgpu::TextureFormat, used: Instant) -> Drag {
         let under = image(
             device,
             "frame gen under a dragged window",
@@ -475,7 +501,7 @@ impl Drag {
         );
         Drag {
             size,
-            format,
+            used,
             under_view: under.create_view(&Default::default()),
             under,
             moving: moving.create_view(&Default::default()),
@@ -485,8 +511,6 @@ impl Drag {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            layout,
-            pipeline,
         }
     }
 }
@@ -550,29 +574,29 @@ impl FgInterface {
         if !enabled() || !taken || !window.opaque {
             return;
         }
-        if self.empty.as_ref().is_none_or(|(made, _)| *made != format) {
-            let shader = include_str!("shaders/fg_interface_empty.wgsl");
-            let pipeline = full_screen(device, shader, None, format, wgpu::ColorWrites::ALPHA);
-            self.empty = Some((format, pipeline));
+        if self.passes.as_ref().is_some_and(|passes| passes.format != format) {
+            (self.passes, self.drag) = (None, None);
         }
-        let Some((_, empty)) = &self.empty else { return };
+        let passes = self.passes.get_or_insert_with(|| Passes::new(device, format));
         let mut pass = over(encoder, window.view);
-        pass.set_pipeline(empty);
+        pass.set_pipeline(&passes.empty);
         pass.draw(0..3, 0..1);
         drop(pass);
         self.apart = true;
         WANTED.store(true, Ordering::Relaxed);
+        let now = Instant::now();
+        self.let_go(size, now);
         // (a window image that cannot be copied: as the glass, not there)
         let Some(moving) = moving.filter(|_| window.texture.usage().contains(wgpu::TextureUsages::COPY_SRC)) else {
             return;
         };
-        if !self.drag.as_ref().is_some_and(|d| d.size == size && d.format == format) {
-            self.drag = None;
-            let now = Instant::now();
+        if let Some(drag) = &mut self.drag {
+            drag.used = now;
+        } else {
             if !self.backoff.ready(now) {
                 return;
             }
-            let (made, refused) = crate::gpu_alloc::scoped(device, || Drag::new(device, size, format));
+            let (made, refused) = crate::gpu_alloc::scoped(device, || Drag::new(device, size, format, now));
             if refused {
                 if !lost {
                     log::warn!(
@@ -586,6 +610,12 @@ impl FgInterface {
             self.drag = Some(made);
         }
         self.moving = Some(moving);
+    }
+
+    /// The images of a dragged window go once no drag has used them for
+    /// [`IDLE`], or the window has another `size`.
+    fn let_go(&mut self, size: wgpu::Extent3d, now: Instant) {
+        self.drag.take_if(|drag| drag.size != size || now.duration_since(drag.used) > IDLE);
     }
 
     /// The windows drawn into the window's image by `draw`, once; the
@@ -660,7 +690,7 @@ impl FgInterface {
         primitives: Option<&mut [ClippedPrimitive]>,
         draw: DrawUi,
     ) {
-        let (Some(moving), Some(drag)) = (&self.moving, &self.drag) else {
+        let (Some(moving), Some(drag), Some(passes)) = (&self.moving, &self.drag, &self.passes) else {
             return;
         };
         let Some([x, y, width, height]) = moving.way_in(drag.size) else {
@@ -679,7 +709,7 @@ impl FgInterface {
         };
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame gen interface"),
-            layout: &drag.layout,
+            layout: &passes.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -697,7 +727,7 @@ impl FgInterface {
         });
         let mut pass = over(encoder, target);
         pass.set_scissor_rect(x, y, width, height);
-        pass.set_pipeline(&drag.pipeline);
+        pass.set_pipeline(&passes.pipeline);
         pass.set_bind_group(0, &group, &[at as u32]);
         pass.draw(0..3, 0..1);
         drop(pass);
@@ -1026,6 +1056,59 @@ mod tests {
 
     const SIDE: u32 = 64;
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+    /// A dragged window's images outlive a drag by a while, not by the rest of
+    /// the run, and what draws them is there before the first drag.
+    #[test]
+    fn a_dragged_windows_images_go_once_idle_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let size = |width| wgpu::Extent3d {
+            width,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        };
+        let usage = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let texture = image(&device, "window", size(SIDE), FORMAT, usage);
+        let view = texture.create_view(&Default::default());
+        let window = Window {
+            texture: &texture,
+            view: &view,
+            opaque: true,
+        };
+        let moving = || Moving {
+            windows: Vec::new(),
+            went: [1, 0],
+            at: [0, 0, 8, 8],
+            over: None,
+            way: [0, 0, 8, 8],
+            scale: 1.0,
+        };
+        let mut windows = FgInterface::default();
+        let frame = |windows: &mut FgInterface, moving| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            windows.begin(&device, &mut encoder, &window, moving, false);
+        };
+        frame(&mut windows, None);
+        assert!(windows.passes.is_some() && windows.drag.is_none(), "no drag yet");
+        frame(&mut windows, Some(moving()));
+        let first = windows.drag.as_ref().map(|d| d.used).expect("dragged");
+        frame(&mut windows, Some(moving()));
+        let used = windows.drag.as_ref().map(|d| d.used).expect("dragged on");
+        assert!(used > first, "used again");
+        frame(&mut windows, None);
+        assert_eq!(windows.drag.as_ref().map(|d| d.used), Some(used), "kept for the next drag");
+        windows.let_go(size(SIDE), used + IDLE);
+        assert!(windows.drag.is_some(), "not yet idle");
+        windows.let_go(size(SIDE), used + IDLE + Duration::from_millis(1));
+        assert!(windows.drag.is_none(), "idle");
+        frame(&mut windows, Some(moving()));
+        assert!(windows.drag.is_some(), "dragged again");
+        windows.let_go(size(SIDE * 2), used);
+        assert!(windows.drag.is_none(), "the window resized");
+    }
 
     /// The three shaders that lay the real frame's interface over a generated
     /// one do it by the same rule.
