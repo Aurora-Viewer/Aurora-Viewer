@@ -18,10 +18,17 @@
 //!   Nova's history of more than one page, which covers the transcript
 //!   and the offline messages (each line shows once), Orion's without an
 //!   open conversation (listed in the conversation log) and Tess's; the
-//!   service's folder starts empty at each run;
+//!   service's folder starts empty at each run; `service:refine` simulates
+//!   a slow login and a later quick clock reading (#6215);
 //! - `restore`: saved private and group conversations, reopened without
 //!   an incoming message, including the old untyped file format; `restore:slow`
 //!   holds the mute reply until frame 1100 to check immediate display;
+//!   `restore:echo` then gives the reopened group chat one message both as
+//!   IM_SESSION_SEND and in an invitation (#6319), then a sentence sent twice;
+//!   `restore:senders` gives the reopened group chat a history written by a
+//!   member whose name is not cached, who speaks at frame 900 (#6539);
+//!   `restore:senders:history` opens its History window too, and `:alone`
+//!   after it closes the conversation;
 //! - `import`: the import window of Preferences › Chat over a synthetic
 //!   Legacy Viewer folder (`import:run` imports and shows the merged
 //!   History, `import:again` imports twice, `import:login` as the import at
@@ -39,7 +46,7 @@
 use crate::world::chat_log::{conversations, format, names, store};
 use aurora_net::{InstantMessage, NetEvent};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 /// The resident of the scenario's conversation ("Nova" for the demo's name
@@ -99,6 +106,7 @@ pub fn mode() -> Option<Mode> {
             on: arg.split(':').any(|part| part == "on"),
             log: arg.split(':').any(|part| part == "log"),
         },
+        // `restore:slow`, `:echo` and `:senders` are the same scenario, timed
         "restore" => Mode::Restore,
         "import" => Mode::Import(match arg {
             "run" => ImportStage::Run,
@@ -129,6 +137,43 @@ pub fn service_skew() -> bool {
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:skew")
 }
 
+/// `service:refine`: a slow login initially stamps the live IM 8 s early.
+pub fn service_refine() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:refine")
+}
+
+static REFINE_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Supply a synthetic, quick HTTP Date after the live IM and its history
+/// copy have had time to reach the conversation. No network is involved.
+pub fn poll_service_clock() {
+    if !service_refine() {
+        return;
+    }
+    let ready = if let Ok(mut at) = REFINE_AT.lock() {
+        if at.is_some_and(|deadline| Instant::now() >= deadline) {
+            at.take().is_some()
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if ready {
+        let now = SystemTime::now();
+        let date = chrono::DateTime::<chrono::Utc>::from(now)
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string();
+        crate::ui::bars::clock::grid_reply_date(&aurora_net::caps::GridDate {
+            date: &date,
+            sent: now,
+            received: now,
+            round_trip: Duration::ZERO,
+            source: aurora_net::caps::GridReply::ChatService,
+        });
+    }
+}
+
 /// `service:self` (#4499): `service` whose conversation list also holds a
 /// direct conversation with the demo account itself, as the grid listed
 /// for one account.
@@ -136,14 +181,20 @@ fn service_self() -> bool {
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:self")
 }
 
-/// When `service:skew`'s live IM was received, on the grid's clock, in
-/// seconds: the service's copy of it.
+/// When the clock scenario's live IM was received, on the grid's clock,
+/// in seconds: the service's copy of it.
 static LIVE_RECEIVED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
-/// `service:skew`'s live IM, its service copy stamped on the grid's clock
-/// when it is sent, as the grid records it.
-pub fn skewed_live_message(agent: Uuid) -> NetEvent {
-    let grid = crate::ui::bars::clock::now_unix().saturating_add(SKEW_SECS);
+/// The clock scenario's live IM, its service copy stamped on the grid's
+/// clock when it is sent, as the grid records it.
+pub fn service_live_message(agent: Uuid) -> NetEvent {
+    let skew = if service_skew() { SKEW_SECS } else { 0 };
+    let grid = crate::ui::bars::clock::now_unix().saturating_add(skew);
+    if service_refine()
+        && let Ok(mut at) = REFINE_AT.lock()
+    {
+        *at = Some(Instant::now() + Duration::from_secs(30));
+    }
     if let Ok(mut live) = LIVE_RECEIVED.lock() {
         *live = Some(u64::try_from(grid).unwrap_or(0));
     }
@@ -249,6 +300,268 @@ pub fn delayed_mute_list(frame: u64) -> Option<NetEvent> {
         return None;
     }
     DELAYED_MUTES.lock().ok()?.take()
+}
+
+/// `restore:echo` (#6319): `restore`, then the reopened group chat gets
+/// Nova's message both as IM_SESSION_SEND and, half a second later, in a
+/// ChatterBoxInvitation, as the grid sent it to a chat rejoined at login;
+/// then Nova sends one sentence twice, both shown.
+pub fn restore_echo() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:echo")
+}
+
+/// `restore:senders` (#6539): the reopened group chat has a history written
+/// by a member the name cache does not know, until they speak.
+pub fn restore_senders() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG")
+        .is_ok_and(|value| value == "restore:senders" || value == "restore:senders:history" || value == "restore:senders:history:alone")
+}
+
+/// `restore:senders:history:alone`: the History window without the
+/// conversation, and the member's name comes without a word of theirs:
+/// nothing but that window draws them, so their picture is there only if it
+/// asked for it.
+pub fn restore_senders_alone() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders:history:alone")
+}
+
+/// `restore:senders:history`: whether to open the group's History window as
+/// well. True once.
+pub fn restore_senders_history_due() -> bool {
+    static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders:history" || value == "restore:senders:history:alone")
+        && !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The group member of `restore:senders`, seen nowhere else in the demo: no
+/// lookup caches their name before they speak.
+const WREN: Uuid = Uuid::from_u128(0xA0E0_A6E1_0000_0000_0000_0000_0000_6539);
+
+/// The name service's answer for `restore:senders`' member: first, last and
+/// display name.
+pub fn sender_name(id: &Uuid) -> Option<(&'static str, &'static str, &'static str)> {
+    (restore_senders() && *id == WREN).then_some(("Wren", "Field", "Wren"))
+}
+
+/// Their picture, for the history lines that find their sender.
+pub fn has_sender_picture(id: &Uuid) -> bool {
+    restore_senders() && *id == WREN
+}
+
+/// Write `restore:senders`' group transcript: the member's lines as Aurora
+/// writes them, with their display name and username, one of ours, and one
+/// of a resident whose name never comes. Only in the demo account's own
+/// folder: a transcript anywhere else (a folder picked in Preferences, a
+/// folder shared with Firestorm or the Second Life viewer) is never written over.
+pub fn seed_restore_senders(dir: &Path, agent: Uuid, own_name: &str) -> std::io::Result<()> {
+    if !restore_senders() {
+        return Ok(());
+    }
+    if !is_own_demo_folder(dir, &demo_transcripts_dir(&crate::settings::accounts_dir(), agent)) {
+        return Err(std::io::Error::other("not the demo account's own folder"));
+    }
+    std::fs::create_dir_all(dir)?;
+    let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
+    let path = names::file_path(dir, &stem, None).ok_or_else(|| std::io::Error::other("no file name"))?;
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(scenario_now());
+    let day = Duration::from_secs(86_400);
+    let s = sentences();
+    let mut text = String::new();
+    for (minutes, from, line) in [
+        (30, "Wren (wren.field)", s[0]),
+        (28, own_name, s[1]),
+        (26, "Ash Meadow", s[2]),
+        (24, "Wren (wren.field)", s[4]),
+    ] {
+        let stamp = format::stamp(now - day - Duration::from_secs(60 * minutes), true);
+        text.push_str(&format::format_line(Some(&stamp), from, line).replace('\n', store::EOL));
+        text.push_str(store::EOL);
+    }
+    write_new(&path, &text)?;
+    let _ = SENDERS_SEEDED.set(dir.to_path_buf());
+    Ok(())
+}
+
+/// The folder `restore:senders`' transcript was written in, in this run.
+static SENDERS_SEEDED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Write a transcript that is not there yet: one `clear_restore_group` could
+/// not remove is kept as it is, and this fails. A file only partly written
+/// is removed.
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let written = file.write_all(text.as_bytes());
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// Whether the history was written (`seeded`) and the transcripts still go
+/// into its folder.
+fn history_is_in(seeded: Option<&Path>, dir: Option<&Path>) -> bool {
+    seeded.is_some() && seeded == dir
+}
+
+/// Whether `restore:senders`' member has spoken.
+static SENDER_SPOKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `restore:senders`: the member speaks once, from frame 900. The view then
+/// looks their name up, as on a grid, and the history lines they wrote get
+/// their picture and their profile. Never without that history
+/// (`seed_restore_senders`) in `dir`, the transcripts' folder now: their line
+/// would only go into a transcript that was kept, or into another folder's,
+/// one picked since the start included. With `alone`, only their name comes
+/// (`restore_senders_alone`).
+pub fn restore_senders_event(frame: u64, agent: Uuid, dir: Option<&Path>) -> Option<NetEvent> {
+    senders_event(frame, agent, SENDERS_SEEDED.get().map(PathBuf::as_path), dir, &SENDER_SPOKE)
+}
+
+/// `restore_senders_event` for the history written in `seeded`; `spoke`:
+/// whether the member has spoken.
+fn senders_event(
+    frame: u64,
+    agent: Uuid,
+    seeded: Option<&Path>,
+    dir: Option<&Path>,
+    spoke: &std::sync::atomic::AtomicBool,
+) -> Option<NetEvent> {
+    if frame < 900 || !history_is_in(seeded, dir) {
+        return None;
+    }
+    if spoke.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    if restore_senders_alone() {
+        return Some(NetEvent::Names(vec![(WREN, "Wren".to_owned(), "Field".to_owned())]));
+    }
+    Some(NetEvent::InstantMessage(InstantMessage {
+        from_agent_id: WREN,
+        from_name: "Wren Field".to_owned(),
+        to_agent_id: agent,
+        dialog: crate::world::groups::dialog::SESSION_SEND,
+        session_id: super::DEMO_GROUP2,
+        message: sentences()[3].to_owned(),
+        offline: false,
+        from_group: false,
+        binary_bucket: Vec::new(),
+        timestamp: 0,
+    }))
+}
+
+/// `restore:echo` and `restore:senders` start their group chat's transcript
+/// empty at each run: the lines the last run wrote would come back as
+/// history (greyed) and blur what the run shows.
+pub fn clear_restore_group(dir: &Path, agent: Uuid) {
+    if restore_echo() || restore_senders() {
+        let own = demo_transcripts_dir(&crate::settings::accounts_dir(), agent);
+        clear_group_transcript(dir, &own);
+    }
+}
+
+/// Remove the demo group chat's transcripts from `dir`, the undated one and
+/// the dated ones ("Date in file names" writes `…-YYYY-MM.txt`, and the
+/// history reads the newest of them), only when `dir` is the demo account's
+/// own folder `own`. Transcripts anywhere else (a folder picked in
+/// Preferences, a shared Legacy Viewer folder) are never removed: a warning
+/// is logged and the files are kept. Returns how many files were removed.
+fn clear_group_transcript(dir: &Path, own: &Path) -> usize {
+    if !is_own_demo_folder(dir, own) {
+        log::warn!(
+            "restore: transcripts in {}, not the demo account's own {}: the group transcripts are kept",
+            dir.display(),
+            own.display()
+        );
+        return 0;
+    }
+    let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
+    let mut removed = 0;
+    for path in names::all_files_for_stem(dir, &stem) {
+        if path.parent() != Some(dir) || !path.is_file() {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                log::info!("restore: removed {}", path.display());
+                removed += 1;
+            }
+            Err(e) => log::warn!("restore: {} not removed: {e}", path.display()),
+        }
+    }
+    removed
+}
+
+/// The demo account's own transcripts folder,
+/// `<accounts>\<demo account uuid>\chat_logs\demo` (docs/TESTING.md).
+fn demo_transcripts_dir(accounts: &Path, agent: Uuid) -> PathBuf {
+    store::folder(
+        accounts,
+        &store::Identity {
+            grid: crate::world::chat_log::grid_name(&crate::settings::GridChoice::SecondLife, "", true),
+            agent,
+        },
+    )
+}
+
+/// Whether `dir` is the demo account's own folder `own`: the same path, or
+/// the same folder once both are resolved (case, `..`, links).
+fn is_own_demo_folder(dir: &Path, own: &Path) -> bool {
+    if dir == own {
+        return true;
+    }
+    match (std::fs::canonicalize(dir), std::fs::canonicalize(own)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `restore:echo`'s steps sent so far.
+static ECHO_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `restore:echo`'s next step once the group chat has rejoined (from frame
+/// 600), one per call: the social poll calls every half second, so the
+/// invitation's copy comes about 0.5 s after the IM, well within the
+/// minute the fix compares (`session_echo::WINDOW`).
+pub fn restore_echo_events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
+    if !restore_echo() {
+        return Vec::new();
+    }
+    let group = super::DEMO_GROUP2;
+    let s = sentences();
+    let send = |text: &str| {
+        NetEvent::InstantMessage(InstantMessage {
+            from_agent_id: PEER,
+            from_name: peer_name(),
+            to_agent_id: agent,
+            dialog: crate::world::groups::dialog::SESSION_SEND,
+            session_id: group,
+            message: text.to_owned(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        })
+    };
+    use std::sync::atomic::Ordering;
+    if frame < 600 || ECHO_SENT.load(Ordering::Relaxed) >= 4 {
+        return Vec::new();
+    }
+    match ECHO_SENT.fetch_add(1, Ordering::Relaxed) {
+        0 => vec![send(s[2])],
+        1 => vec![NetEvent::SessionInvite(aurora_net::SessionInvite {
+            session: group,
+            from: PEER,
+            from_name: peer_name(),
+            message: s[2].to_owned(),
+            session_name: aurora_i18n::tr!("demo-northern-wolves").to_owned(),
+            offline: false,
+            timestamp: 0,
+        })],
+        2 | 3 => vec![send(s[3])],
+        _ => Vec::new(),
+    }
 }
 
 /// Exercise the actual account-file reader and login restoration path.
@@ -665,7 +978,7 @@ fn service_history(agent: Uuid, resident: Uuid) -> Vec<aurora_net::chat_service:
             Duration::from_secs(2 * 3600),
             aurora_i18n::tr!("demo-chatlog-offline-3"),
         );
-        // service:skew's live IM, on the grid's clock
+        // the clock scenario's live IM, on the grid's clock
         if let Some(at) = LIVE_RECEIVED.lock().ok().and_then(|live| *live) {
             n += 1;
             let text = aurora_i18n::tr!("demo-chatlog-new");
@@ -768,6 +1081,82 @@ pub fn service_reply(agent: Uuid, id: u64, url: &str, body: Option<&aurora_llsd:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `restore:echo` empties its group's transcripts, undated and dated,
+    /// only in the demo account's own folder: the other conversations there
+    /// and every transcript in any other folder (a folder picked in
+    /// Preferences, a shared Legacy Viewer one) are kept.
+    #[test]
+    fn restore_echo_never_removes_a_transcript_outside_the_demo_folder() {
+        let root = std::env::temp_dir().join(format!("aurora-echo-clear-{}", Uuid::new_v4()));
+        let agent = Uuid::from_u128(0xdec0);
+        let own = demo_transcripts_dir(&root.join("accounts"), agent);
+        assert!(own.ends_with(std::path::Path::new(&agent.to_string()).join("chat_logs").join("demo")));
+        let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
+        let other = names::group("Builders");
+        let shared = root.join("my chat logs");
+        // per folder: the group's undated file, two dated ones, another group
+        let mut files = Vec::new();
+        for dir in [&own, &shared] {
+            std::fs::create_dir_all(dir).expect("test folder");
+            let paths = [
+                names::file_path(dir, &stem, None),
+                names::file_path(dir, &stem, Some((2026, 11, 30))),
+                names::file_path(dir, &stem, Some((2026, 12, 11))),
+                names::file_path(dir, &other, Some((2026, 12, 11))),
+            ];
+            for path in paths {
+                let path = path.expect("group file name");
+                std::fs::write(&path, "[2026/12/11 10:00] Nova: kept\r\n").expect("test transcript");
+                files.push(path);
+            }
+        }
+        let (own_files, shared_files) = files.split_at(4);
+        assert!(own_files[1].to_string_lossy().ends_with("-2026-11.txt"), "{:?}", own_files[1]);
+        // the transcripts are elsewhere: refused, every file is kept
+        assert_eq!(clear_group_transcript(&shared, &own), 0);
+        assert!(shared_files.iter().all(|f| f.is_file()));
+        // a folder that only looks like the demo's, elsewhere: refused too
+        let lookalike = root.join("elsewhere").join(agent.to_string()).join("chat_logs").join("demo");
+        assert_eq!(clear_group_transcript(&lookalike, &own), 0);
+        // the demo account's own folder: the group's three files go, the
+        // other group's stays
+        assert_eq!(clear_group_transcript(&own, &own), 3);
+        assert!(own_files[..3].iter().all(|f| !f.exists()), "{own_files:?}");
+        assert!(own_files[3].is_file());
+        assert!(shared_files.iter().all(|f| f.is_file()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `restore:senders` writes its transcript only where there is none: one
+    /// that could not be removed is kept as it is.
+    #[test]
+    fn restore_senders_never_writes_over_a_transcript() {
+        let root = std::env::temp_dir().join(format!("aurora-senders-new-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("test folder");
+        let path = root.join("group.txt");
+        write_new(&path, "first").expect("a new transcript");
+        let again = write_new(&path, "second").expect_err("a transcript is there");
+        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).expect("kept"), "first");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Without `restore:senders`' own transcript, or once the transcripts go
+    /// into another folder, its resident says nothing.
+    #[test]
+    fn restore_senders_is_silent_without_its_transcript() {
+        let (own, other) = (Path::new("own"), Path::new("other"));
+        let spoke = std::sync::atomic::AtomicBool::new(false);
+        let event = |frame, seeded, dir| senders_event(frame, Uuid::from_u128(1), seeded, dir, &spoke);
+        assert!(event(10_000, None, Some(own)).is_none(), "no transcript written");
+        assert!(event(10_000, None, None).is_none(), "nor a folder");
+        assert!(event(10_000, Some(own), Some(other)).is_none(), "another folder picked");
+        assert!(event(10_000, Some(own), None).is_none(), "no folder any more");
+        assert!(event(899, Some(own), Some(own)).is_none(), "too early");
+        assert!(event(900, Some(own), Some(own)).is_some(), "its own transcript");
+        assert!(event(901, Some(own), Some(own)).is_none(), "once only");
+    }
 
     /// Each offline message's sent time is its service row's to the second,
     /// and the service answers the same rows every time: the history then

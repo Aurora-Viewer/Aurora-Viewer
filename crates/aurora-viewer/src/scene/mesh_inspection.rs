@@ -5,6 +5,7 @@
 //   newview/llviewerwindow.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, mesh information, LOD in edit)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -136,17 +137,26 @@ impl Scene {
         if id == self.inspected_mesh {
             return;
         }
-        if let Some(old) = self.inspected_mesh.take() {
-            for lod in 0..4 {
-                self.geom_unref(GeomKey::Mesh { id: old, lod, alt: 0 });
-            }
-        }
+        self.release_inspected_mesh();
         self.inspected_mesh = id;
         if let (Some(id), Some(object)) = (id, object) {
             for lod in 0..4 {
                 let key = GeomKey::Mesh { id, lod, alt: 0 };
-                self.request_geom(key, object, MeshNeed { px: 512.0, own: false });
+                self.request_geom(key, object, || MeshNeed {
+                    px: 512.0,
+                    own: false,
+                    high: Default::default(),
+                });
                 self.geom_ref(key);
+            }
+        }
+    }
+
+    /// Let the inspected mesh's four levels go.
+    pub(super) fn release_inspected_mesh(&mut self) {
+        if let Some(old) = self.inspected_mesh.take() {
+            for lod in 0..4 {
+                self.geom_unref(GeomKey::Mesh { id: old, lod, alt: 0 });
             }
         }
     }

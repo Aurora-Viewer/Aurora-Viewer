@@ -123,7 +123,7 @@ pub(super) fn pane(ui: &mut egui::Ui, p: &Palette, salt: (&str, Key), buttons: &
     // the layout also puts its spacing around the gap before the buttons
     let gaps = 8.0 + 2.0 * ui.spacing().item_spacing.y;
     let body_h = (ui.available_height() - buttons_h - gaps).max(60.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
         .max_height(body_h)

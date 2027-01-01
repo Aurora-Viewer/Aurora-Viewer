@@ -18,7 +18,7 @@
 //! Attachment lock recovery, following RlvAttachmentLockWatchdog (rlvlocks.cpp,
 //! originally LGPL 2.1). Restore requests use the exact lost item and point;
 //! they never grant a general exception to scripted or user wear operations.
-use super::inventory::LockInputs;
+use super::inventory::{FolderLocks, LockInputs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -56,10 +56,16 @@ pub struct Watchdog {
     pub rejected: BTreeSet<Uuid>,
     pub wears: BTreeMap<Uuid, Wear>,
     pub expected_detach: BTreeMap<Uuid, Instant>,
+    /// Attachments killed since the last pass while locked, some by their
+    /// own `@detach=n`, which goes with them.
+    pub locked_kills: BTreeMap<Uuid, Attachment>,
     pub next_seq: u64,
     saved: BTreeMap<Uuid, Instant>,
     initialized: bool,
     pub(super) checked: Option<Checked>,
+    /// How many times what is worn was gone through.
+    #[cfg(test)]
+    pub(super) passes: usize,
 }
 
 /// The lock checks of a pass and what they read: they run again only when
@@ -117,6 +123,13 @@ impl Watchdog {
         }
     }
 
+    /// Whether an object came on or went off since the last pass, or left
+    /// while locked. RlvAttachmentLockWatchdog (rlvlocks.cpp) judges an object
+    /// when it comes on or goes off (onAttach, onDetach), not at each command.
+    fn due(&self, current: &BTreeMap<Uuid, Attachment>) -> bool {
+        !self.initialized || !self.locked_kills.is_empty() || self.known != *current
+    }
+
     pub fn observe(
         &mut self,
         current: BTreeMap<Uuid, Attachment>,
@@ -130,18 +143,37 @@ impl Watchdog {
             .retain(|_, at| now.saturating_duration_since(*at).as_secs() <= 60);
         self.pending.retain(|item, _| item_exists(item));
         self.saved.retain(|_, at| now.saturating_duration_since(*at).as_secs() <= 60);
+        // one worn again since is no longer to be put back
+        let mut locked_kills = std::mem::take(&mut self.locked_kills);
+        locked_kills.retain(|item, _| !current.contains_key(item));
+        let mut notices = Vec::new();
+        // killed before any pass saw it worn (at the login, or come and gone
+        // between two passes): the kill alone tells it
+        for (&item, &attachment) in &locked_kills {
+            if self.known.contains_key(&item) || self.expected_detach.remove(&item).is_some() || !item_exists(&item) {
+                continue;
+            }
+            self.pending.entry(item).or_insert(Reattach {
+                attachment,
+                due: now + Duration::from_secs(15),
+            });
+            notices.push(Notice {
+                verb: "detached",
+                point: attachment.point,
+                allowed: false,
+            });
+        }
         if !self.initialized {
             self.known = current;
             self.initialized = true;
-            return Vec::new();
+            return notices;
         }
-        let mut notices = Vec::new();
         for (&item, &attachment) in &self.known {
             if current.get(&item).is_some_and(|a| a.point == attachment.point) {
                 continue;
             }
             let expected = self.expected_detach.remove(&item).is_some();
-            let locked = !expected && locked_removed.contains(&item);
+            let locked = !expected && (locked_removed.contains(&item) || locked_kills.contains_key(&item));
             if locked && item_exists(&item) {
                 self.pending.entry(item).or_insert(Reattach {
                     attachment,
@@ -281,6 +313,13 @@ impl super::super::World {
             aurora_net::NetCommand::DetachAttachments(items) => self.rlva.watchdog.requested_detach(items, now),
             aurora_net::NetCommand::RezAttachments(items) if actor != ACTOR => {
                 let previous = self.rlva_attachment_snapshot();
+                // the locks are the same for every object of the request
+                let locks = FolderLocks::default();
+                let preserve: BTreeSet<Uuid> = previous
+                    .keys()
+                    .filter(|id| !self.rlva_can_remove_in(&locks, **id, actor))
+                    .copied()
+                    .collect();
                 for item in items.iter().take(256) {
                     // (the viewer's bridge is no wear to watch: fRlvForce
                     // keeps it out of onWearAttachment)
@@ -294,7 +333,7 @@ impl super::super::World {
                         .attach_points
                         .keys()
                         .copied()
-                        .filter(|point| self.rlva_can_add(item.item_id, *point, actor))
+                        .filter(|point| self.rlva_can_add_in(&locks, item.item_id, *point, actor))
                         .collect();
                     self.rlva.watchdog.next_seq += 1;
                     let seq = self.rlva.watchdog.next_seq;
@@ -303,7 +342,7 @@ impl super::super::World {
                         Wear {
                             seq,
                             replace: !item.add,
-                            preserve: previous.keys().filter(|id| !self.rlva_can_remove(**id, actor)).copied().collect(),
+                            preserve: preserve.clone(),
                             allowed,
                             previous: previous.clone(),
                             at: now,
@@ -315,11 +354,38 @@ impl super::super::World {
         }
     }
 
+    /// After each message of commands: what came on or went off before it is
+    /// judged by the locks of this moment, not by those of the next frame.
+    /// The locks of everything worn are not read again for a command alone
+    /// (#7458): with nothing on or off they change nothing here. What is being
+    /// corrected and is gone since is forgotten all the same.
+    pub fn rlva_watchdog_command(&mut self, now: Instant) {
+        if !self.rlva.enabled() || !self.movement_complete {
+            return;
+        }
+        let current = self.rlva_attachment_snapshot();
+        self.rlva_bind_sources();
+        if self.rlva.watchdog.due(&current) {
+            self.rlva_watchdog_pass(current, now);
+            return;
+        }
+        let inventory = &self.inventory.items;
+        self.rlva.watchdog.pending.retain(|item, _| inventory.contains_key(item));
+        self.rlva_forget_rejected(&current);
+    }
+
+    /// Once a frame.
     pub fn rlva_watchdog_tick(&mut self, now: Instant) {
         if !self.rlva.enabled() || !self.movement_complete {
             return;
         }
         let current = self.rlva_attachment_snapshot();
+        self.rlva_bind_sources();
+        self.rlva_watchdog_pass(current, now);
+    }
+
+    /// Notes the attachment each issuer is part of, while it is there.
+    fn rlva_bind_sources(&mut self) {
         let bindings: Vec<_> = self
             .rlva
             .rules
@@ -328,6 +394,29 @@ impl super::super::World {
             .collect();
         self.rlva.watchdog.sources.extend(bindings);
         self.rlva.watchdog.sources.retain(|source, _| self.rlva.rules.contains_key(source));
+    }
+
+    /// Forgets the rejected objects that are gone, their outfit links with
+    /// them. Returns the links of the outfit, while something is rejected.
+    fn rlva_forget_rejected(&mut self, current: &BTreeMap<Uuid, Attachment>) -> Option<Vec<aurora_net::outfits::OutfitLink>> {
+        // The links only matter for rejected items: most passes have none.
+        let cof = super::super::appearance::cof(&self.inventory)
+            .filter(|id| !self.rlva.watchdog.rejected.is_empty() && super::super::appearance::loaded(&self.inventory, *id));
+        let links = cof.map(|id| super::super::appearance::folder_links(&self.inventory, id));
+        if let Some(links) = &links {
+            self.rlva
+                .watchdog
+                .rejected
+                .retain(|item| current.contains_key(item) || links.iter().any(|link| link.target == *item));
+        }
+        links
+    }
+
+    fn rlva_watchdog_pass(&mut self, current: BTreeMap<Uuid, Attachment>, now: Instant) {
+        #[cfg(test)]
+        {
+            self.rlva.watchdog.passes += 1;
+        }
         let inputs = self.rlva_lock_inputs(current.iter().map(|(item, attachment)| (*item, attachment.point)));
         let known: Vec<_> = self.rlva.watchdog.known.iter().map(|(item, a)| (*item, a.point)).collect();
         let pending: Vec<_> = self
@@ -341,7 +430,7 @@ impl super::super::World {
             Some(checked) if checked.inputs == inputs && checked.known == known && checked.pending == pending => checked,
             _ => {
                 // the folder locks are resolved once for every attachment
-                let locks = super::inventory::FolderLocks::default();
+                let locks = FolderLocks::default();
                 // The viewer's own bridge is never put back nor taken off
                 // (RlvAttachmentLockWatchdog::onDetach asks
                 // FSLSLBridge::canDetach first, indra/newview/rlvlocks.cpp;
@@ -402,16 +491,7 @@ impl super::super::World {
                 point
             ));
         }
-        // The links only matter for rejected items: most passes have none.
-        let cof = super::super::appearance::cof(&self.inventory)
-            .filter(|id| !self.rlva.watchdog.rejected.is_empty() && super::super::appearance::loaded(&self.inventory, *id));
-        let links = cof.map(|id| super::super::appearance::folder_links(&self.inventory, id));
-        if let Some(links) = &links {
-            self.rlva
-                .watchdog
-                .rejected
-                .retain(|item| current.contains_key(item) || links.iter().any(|link| link.target == *item));
-        }
+        let links = self.rlva_forget_rejected(&current);
         // Detach rejected objects promptly. The COF cleanup is serialized with
         // other outfit transactions, so a late reply cannot reintroduce them.
         let rejected: Vec<_> = self

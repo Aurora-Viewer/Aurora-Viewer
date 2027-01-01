@@ -3,6 +3,7 @@
 //   newview/skins/default/xui/en/menu_inventory.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by minerjr (FS:MJR, Copy Name menu item)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -43,8 +44,15 @@ pub(crate) enum Direction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     Action(usize),
+    /// Opens a sub-menu of its own content (Folder color's swatches) in place
+    /// of commands; arranged as an action is. The index of its command, which
+    /// the content is made for.
+    Panel(usize),
     Lock,
-    Group { direction: Direction, open: bool },
+    Group {
+        direction: Direction,
+        open: bool,
+    },
     IconBar,
     Separator,
 }
@@ -414,7 +422,7 @@ pub(crate) fn hide_empty_groups(resolved: &mut Resolved) {
             return false;
         }
         match entry.kind {
-            Kind::Action(_) | Kind::Lock => true,
+            Kind::Action(_) | Kind::Panel(_) | Kind::Lock => true,
             Kind::Separator => false,
             Kind::Group { .. } | Kind::IconBar => entry
                 .owned_zone()
@@ -745,7 +753,7 @@ impl Layout {
         let location = member.and_then(|id| {
             current.iter().find_map(|(z, list)| {
                 list.iter()
-                    .find(|e| e.id == id && matches!(e.kind, Kind::Action(_) | Kind::Lock))
+                    .find(|e| e.id == id && matches!(e.kind, Kind::Action(_) | Kind::Panel(_) | Kind::Lock))
                     .map(|_| z.clone())
             })
         });

@@ -199,7 +199,7 @@ impl ConversationLogUi {
                 return;
             }
             let filter = self.filter.trim_start().to_string();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("conversation_log_rows")
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW_H, order.len(), |ui, range| {
@@ -499,7 +499,11 @@ fn actions_menu(ui: &mut egui::Ui, p: &Palette, world: &World, c: &Conversation,
     if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), mappable) {
         act(CtxAction::ShowOnMap(id));
     }
-    menu::todo(ui, p, "share", aurora_i18n::tr!("common-share"));
+    // can_share: a resident's conversation
+    let shareable = private && context::can_share_with(world, id);
+    if menu::item_if(ui, p, "share", aurora_i18n::tr!("common-share"), shareable) {
+        act(CtxAction::Share(id));
+    }
     if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("common-pay"), private) {
         act(CtxAction::PayResident(id));
     }
@@ -575,6 +579,35 @@ mod tests {
             .iter()
             .map(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].to_owned())
             .collect()
+    }
+
+    /// LLConversationLogList::isActionEnabled, can_share: a resident's
+    /// conversation, not a group's nor a conference's.
+    #[test]
+    fn only_a_resident_s_conversation_can_share() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let id = Uuid::from_u128(7);
+        let p = crate::theme::Theme::default().palette();
+        for kind in [Kind::Private, Kind::Group, Kind::Conference] {
+            let c = Conversation {
+                time: 0,
+                kind,
+                name: "Nova".into(),
+                history_file: "Nova".into(),
+                session: conversations::private_session(world.agent_id, id),
+                participant: id,
+                offline: false,
+            };
+            let asked = context::click_row(aurora_i18n::text("common-share"), &mut |ui| {
+                actions_menu(ui, &p, &world, &c, &mut None);
+            });
+            if kind == Kind::Private {
+                assert!(matches!(&asked[..], [CtxAction::Share(i)] if *i == id), "{asked:?}");
+            } else {
+                assert!(asked.is_empty(), "{kind:?}: {asked:?}");
+            }
+        }
     }
 
     #[test]

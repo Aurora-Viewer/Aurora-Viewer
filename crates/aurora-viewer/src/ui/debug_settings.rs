@@ -3,6 +3,7 @@
 //   newview/llfloatersettingsdebug.cpp, newview/llfloatersettingsdebug.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, changed-setting marker and filter)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -27,6 +28,7 @@
 //! is refused with the reason. No sanity warning (SanityCheck): the bounds
 //! already apply.
 
+use super::options::cx::fold;
 use super::widgets::{self, ActionKind, Floater};
 use crate::settings::Settings;
 use crate::settings::registry::{self, Entry, Kind, Locks};
@@ -51,8 +53,9 @@ const REFRESH: Duration = Duration::from_millis(500);
 /// "Copied" stays on the button this long.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// What Preferences says of a setting: its row's label and hint.
-type Words = (String, String);
+/// What Preferences says of a setting: its row's label, its hint and the
+/// label's other names (`prefs-keywords-<key>`, lower case).
+type Words = (String, String, Vec<String>);
 
 #[derive(Default)]
 pub struct DebugSettingsUi {
@@ -63,9 +66,13 @@ pub struct DebugSettingsUi {
     /// Every setting, as of `read_at`.
     entries: Vec<Entry>,
     read_at: Option<Instant>,
-    /// By path, in the language `words_language` (`describe_settings`).
+    /// By path, as the catalogue and the money write them
+    /// (`describe_settings`).
     words: HashMap<String, Words>,
-    words_language: String,
+    /// The `aurora_i18n::changes` the words were read at.
+    words_changes: u64,
+    /// The settings the search finds, whatever their values.
+    found: Option<Found>,
     /// The warning was answered since the window opened.
     warned: bool,
     was_open: bool,
@@ -74,6 +81,16 @@ pub struct DebugSettingsUi {
     /// Why the last value was refused.
     refused: Option<String>,
     copied: Option<Instant>,
+}
+
+/// What a search finds, kept until the search, the settings or their words
+/// change: indices of `entries`.
+struct Found {
+    /// The search, folded.
+    query: String,
+    typed: Vec<usize>,
+    /// The second look (`near`), taken once nothing listed matches as typed.
+    near: Option<Vec<usize>>,
 }
 
 /// The words of `key`: its own row's, or those of the nearest row that edits
@@ -89,10 +106,34 @@ fn words_of<'a>(words: &'a HashMap<String, Words>, key: &str) -> Option<&'a Word
 }
 
 /// `onUpdateFilter`: the name or the comment holds the search, in any case.
-fn matches(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
-    lower_query.is_empty()
-        || entry.key.to_lowercase().contains(lower_query)
-        || words.is_some_and(|(label, hint)| label.to_lowercase().contains(lower_query) || hint.to_lowercase().contains(lower_query))
+/// Aurora also reads the other names Preferences' search knows the row by
+/// ("view distance" finds `draw_distance`), and folds the texts as it does:
+/// without accents, and "fps" finds the full width ＦＰＳ of Japanese.
+fn matches(entry: &Entry, words: Option<&Words>, query: &str) -> bool {
+    query.is_empty()
+        || fold(&entry.key).contains(query)
+        || words.is_some_and(|(label, hint, keywords)| {
+            fold(label).contains(query) || fold(hint).contains(query) || keywords.iter().any(|k| fold(k).contains(query))
+        })
+}
+
+/// The second look, once nothing matches as typed: every word of the query
+/// is in the name, the label, the other names or the hint, or one letter off
+/// a word of the first three ("shadwos"), as in Preferences. The hint only
+/// as typed: its many words would find a near one for almost any typo.
+fn near(entry: &Entry, words: Option<&Words>, query: &str) -> bool {
+    let mut text = fold(&entry.key);
+    let mut hint = String::new();
+    if let Some((label, row_hint, keywords)) = words {
+        text.push(' ');
+        text.push_str(&fold(label));
+        for k in keywords {
+            text.push(' ');
+            text.push_str(&fold(k));
+        }
+        hint = fold(row_hint);
+    }
+    crate::ui::search_words::every_word_near(query, &text, &hint)
 }
 
 /// A value as the list and the default line write it. A float is an `f32`
@@ -144,6 +185,7 @@ impl DebugSettingsUi {
                 self.was_open = false;
                 self.warned = false;
                 self.entries = Vec::new();
+                self.found = None;
                 self.read_at = None;
                 self.typing = None;
                 self.refused = None;
@@ -191,15 +233,17 @@ impl DebugSettingsUi {
     }
 
     /// Reads the values when they may have moved, and the words when the
-    /// interface changed language.
+    /// interface changed catalogue (the user's file may have the bundled
+    /// one's language) or money.
     fn refresh(&mut self, settings: &Settings) {
-        let language = aurora_i18n::language().to_string();
-        if self.words.is_empty() || self.words_language != language {
+        let changes = aurora_i18n::changes();
+        if self.words.is_empty() || self.words_changes != changes {
             self.words = crate::ui::options::describe_settings()
                 .into_iter()
-                .map(|(path, label, hint)| (path, (label, hint)))
+                .map(|(path, label, hint, keywords)| (path, (label, hint, keywords)))
                 .collect();
-            self.words_language = language;
+            self.words_changes = changes;
+            self.found = None;
         }
         if self.read_at.is_none_or(|at| at.elapsed() >= REFRESH) {
             self.read_entries(settings);
@@ -208,20 +252,38 @@ impl DebugSettingsUi {
 
     fn read_entries(&mut self, settings: &Settings) {
         let defaults = self.defaults.get_or_insert_with(registry::defaults);
-        self.entries = registry::entries(settings, defaults);
+        let entries = registry::entries(settings, defaults);
+        // the search reads their names, not their values
+        if !entries.iter().map(|e| &e.key).eq(self.entries.iter().map(|e| &e.key)) {
+            self.found = None;
+        }
+        self.entries = entries;
         self.read_at = Some(Instant::now());
     }
 
     /// The indices of the listed settings.
-    fn shown(&self, changed_only: bool) -> Vec<usize> {
-        let query = self.filter.trim().to_lowercase();
-        self.entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !changed_only || e.changed())
-            .filter(|(_, e)| matches(e, words_of(&self.words, &e.key), &query))
-            .map(|(i, _)| i)
-            .collect()
+    fn shown(&mut self, changed_only: bool) -> Vec<usize> {
+        let listed = |i: &usize| !changed_only || self.entries[*i].changed();
+        let query = fold(self.filter.trim());
+        if query.is_empty() {
+            return (0..self.entries.len()).filter(listed).collect();
+        }
+        let search = |found: fn(&Entry, Option<&Words>, &str) -> bool| -> Vec<usize> {
+            let found = |e: &Entry| found(e, words_of(&self.words, &e.key), &query);
+            (0..self.entries.len()).filter(|i| found(&self.entries[*i])).collect()
+        };
+        let mut kept = self.found.take().filter(|f| f.query == query).unwrap_or_else(|| Found {
+            query: query.clone(),
+            typed: search(matches),
+            near: None,
+        });
+        let mut shown: Vec<usize> = kept.typed.iter().copied().filter(listed).collect();
+        if shown.is_empty() {
+            let near = kept.near.get_or_insert_with(|| search(near));
+            shown = near.iter().copied().filter(listed).collect();
+        }
+        self.found = Some(kept);
+        shown
     }
 
     fn select(&mut self, key: Option<String>) {
@@ -238,7 +300,7 @@ impl DebugSettingsUi {
         // what a selectable row takes, for the scroll bar to be true
         let row_h = ui.spacing().interact_size.y;
         let selected_row = shown.iter().position(|i| Some(&self.entries[*i].key) == self.selected.as_ref());
-        widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, row_h)
+        widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, row_h)
             .id_salt("debug_settings_list")
             .auto_shrink([false, false])
             .show_rows(ui, row_h, shown.len(), |ui, rows| {
@@ -275,7 +337,7 @@ impl DebugSettingsUi {
         ui.label(RichText::new(kind_name(&entry)).size(11.5).color(p.muted));
         ui.add_space(4.0);
         match words_of(&self.words, &entry.key) {
-            Some((label, hint)) => {
+            Some((label, hint, _)) => {
                 ui.label(RichText::new(label).color(p.ink));
                 if !hint.is_empty() {
                     ui.label(RichText::new(hint).size(11.5).color(p.muted));
@@ -444,7 +506,11 @@ mod tests {
     #[test]
     fn search_reads_the_name_and_the_words_in_any_case() {
         let e = entry("camera.fov", json!(""), json!(""));
-        let words = ("Field of view".to_owned(), "The angle the camera sees".to_owned());
+        let words = (
+            "Field of view".to_owned(),
+            "The angle the camera sees".to_owned(),
+            vec!["zoom level".to_owned()],
+        );
         assert!(matches(&e, None, ""));
         assert!(matches(&e, None, "fov"));
         assert!(matches(&e, None, "camera.f"));
@@ -452,11 +518,119 @@ mod tests {
         assert!(matches(&e, Some(&words), "angle"));
         assert!(matches(&e, Some(&words), "field"));
         assert!(!matches(&e, Some(&words), "brightness"));
+        assert!(matches(&e, Some(&words), "zoom"));
+        // one letter off the name or the label, never the hint
+        assert!(near(&e, Some(&words), "feild"));
+        assert!(near(&e, None, "camere"));
+        assert!(!near(&e, Some(&words), "angel"));
+        // a word of the hint as typed, beside one letter off the label
+        assert!(near(&e, Some(&words), "angle feild"));
+    }
+
+    /// The list finds a setting by the other names Preferences knows its row
+    /// by, and by a typo only once nothing matches as typed.
+    #[test]
+    fn search_finds_a_setting_by_its_other_names_and_forgives_a_typo() {
+        let s = Settings::default();
+        let mut st = DebugSettingsUi::default();
+        st.refresh(&s);
+        let mut listed = |query: &str| -> Vec<String> {
+            st.filter = query.to_owned();
+            st.shown(false).into_iter().map(|i| st.entries[i].key.clone()).collect()
+        };
+        let view = listed("view distance");
+        assert!(view.iter().any(|k| k == "draw_distance"), "{view:?}");
+        let jelly = listed("jelly dolls");
+        assert!(jelly.iter().any(|k| k.ends_with("max_complexity")), "{jelly:?}");
+        let shadows = listed("shadwos");
+        assert!(shadows.iter().any(|k| k.contains("shadow")), "{shadows:?}");
+        assert!(listed("qzxwvk").is_empty());
+    }
+
+    /// The search is kept from frame to frame: the values read again and the
+    /// "changed only" box still count, another search starts over.
+    #[test]
+    fn a_kept_search_follows_the_values_and_the_text() {
+        let mut s = Settings::default();
+        let mut st = DebugSettingsUi::default();
+        st.read_entries(&s);
+        let keys = |st: &mut DebugSettingsUi, changed_only: bool| -> Vec<String> {
+            st.shown(changed_only).into_iter().map(|i| st.entries[i].key.clone()).collect()
+        };
+        st.filter = "show_huds".to_owned();
+        assert_eq!(keys(&mut st, false), ["show_huds"]);
+        assert!(!keys(&mut st, true).contains(&"show_huds".to_owned()));
+        s.show_huds = !s.show_huds;
+        st.read_entries(&s);
+        assert!(st.found.is_some(), "the same settings: the search is kept");
+        assert_eq!(keys(&mut st, true), ["show_huds"]);
+        st.filter = "draw_distnace".to_owned();
+        assert!(keys(&mut st, false).contains(&"draw_distance".to_owned()), "a letter off");
+        st.filter.clear();
+        assert_eq!(keys(&mut st, true), ["show_huds"]);
+        assert_eq!(keys(&mut st, false).len(), st.entries.len());
+    }
+
+    /// The user's language file may have the code of the catalogue it
+    /// replaces (`en`), and a grid a money of its own: the words, and the
+    /// search kept, are taken again at both.
+    #[test]
+    fn the_words_follow_the_language_file_and_the_money() {
+        // the catalogue and the money are shared by every test of a run: a
+        // process of its own
+        const ALONE: &str = "AURORA_TEST_SEARCH_CATALOGUE_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::the_words_follow_the_language_file_and_the_money");
+            let (_, name) = path.split_once("::").expect("test module path");
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the run on its own failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the run on its own ran this test:\n{stdout}");
+            return;
+        }
+        let s = Settings::default();
+        let mut st = DebugSettingsUi::default();
+        let mut listed = |query: &str| -> Vec<String> {
+            st.refresh(&s);
+            st.filter = query.to_owned();
+            st.shown(false).into_iter().map(|i| st.entries[i].key.clone()).collect()
+        };
+
+        // `en.ftl`: the language of the bundled catalogue it stands in for
+        aurora_i18n::install_user_catalog("en", "prefs-keywords-common-draw-distance = qzxwvk").expect("a readable file");
+        for file in [false, true, false] {
+            aurora_i18n::select_with("en", file, None);
+            assert_eq!(aurora_i18n::language(), "en");
+            let found = listed("qzxwvk").contains(&"draw_distance".to_owned());
+            assert_eq!(found, file, "with the language file: {file}");
+        }
+
+        assert!(listed("KC balance").is_empty());
+        aurora_i18n::set_currency("KC");
+        let label = tr!("ui-options-show-balance");
+        assert!(label.contains("KC balance"), "{label}");
+        assert_eq!(listed("KC balance").len(), 1, "{label}");
+        aurora_i18n::set_currency("");
+        aurora_i18n::select("default", None);
+    }
+
+    /// Japanese writes abbreviations full width; they are typed either way.
+    #[test]
+    fn search_reads_full_width_letters_as_plain_ones() {
+        let e = entry("camera.fov", json!(""), json!(""));
+        let words = ("フレームレート".to_owned(), String::new(), vec!["ｆｐｓ上限".to_owned()]);
+        assert!(matches(&e, Some(&words), &fold("FPS上限")));
+        assert!(matches(&e, Some(&words), &fold("ＦＰＳ上限")));
     }
 
     #[test]
     fn a_setting_takes_the_words_of_its_section_row() {
-        let words = HashMap::from([("camera".to_owned(), ("Camera".to_owned(), String::new()))]);
+        let words = HashMap::from([("camera".to_owned(), ("Camera".to_owned(), String::new(), Vec::new()))]);
         assert_eq!(words_of(&words, "camera.fov").map(|w| w.0.as_str()), Some("Camera"));
         assert_eq!(words_of(&words, "camera").map(|w| w.0.as_str()), Some("Camera"));
         assert!(words_of(&words, "cameras").is_none());
@@ -476,7 +650,7 @@ mod tests {
     fn preferences_describe_settings_of_the_list() {
         let words: HashMap<String, Words> = crate::ui::options::describe_settings()
             .into_iter()
-            .map(|(path, label, hint)| (path, (label, hint)))
+            .map(|(path, label, hint, keywords)| (path, (label, hint, keywords)))
             .collect();
         assert!(words_of(&words, "camera.fov").is_some());
         let defaults = registry::defaults();
@@ -538,7 +712,8 @@ mod tests {
         s.show_huds = !s.show_huds;
         st.read_entries(&s);
         assert_eq!(st.shown(true).len(), 1);
-        assert_eq!(st.entries[st.shown(true)[0]].key, "show_huds");
+        let first = st.shown(true)[0];
+        assert_eq!(st.entries[first].key, "show_huds");
         assert!(st.shown(false).len() > 1);
         st.filter = "NO SUCH SETTING".to_owned();
         assert!(st.shown(false).is_empty());

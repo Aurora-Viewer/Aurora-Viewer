@@ -7,6 +7,7 @@
 //   newview/featuretable.txt, newview/featuretable_mac.txt
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (the preset controls list)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -50,6 +51,9 @@
 //! Potato, 0.75 in Low, 1 above); the physics switch itself is not a level's.
 //! So does the maximum texture resolution (RenderMaxTextureResolution: 512
 //! in Potato, 1024 in Low, 2048 above).
+//! Aurora simplifies PBR materials on objects and terrain in Potato to save
+//! video memory. The Second Life viewer, Firestorm and Alchemy have a separate
+//! HDR and emissive option, which remains independent here.
 //!
 //! What a level does not touch: the texture memory (sized from the video
 //! memory), the frame rate limits and vertical sync (comfort, not quality),
@@ -139,6 +143,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 0.0,
                 hdr_emissive: false,
+                pbr_enabled: false,
                 max_texture_resolution: 512,
                 // RenderLocalLightCount 8
                 local_light_count: 8,
@@ -171,6 +176,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 0.75,
                 hdr_emissive: false,
+                pbr_enabled: true,
                 max_texture_resolution: 1024,
                 local_light_count: ALL_LIGHTS,
                 effects: Effects::OFF,
@@ -203,6 +209,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 1.0,
                 hdr_emissive: true,
+                pbr_enabled: true,
                 max_texture_resolution: MAX_TEXTURE_RESOLUTION,
                 local_light_count: ALL_LIGHTS,
                 effects: Effects::OFF,
@@ -237,6 +244,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 1.0,
                 hdr_emissive: true,
+                pbr_enabled: true,
                 max_texture_resolution: MAX_TEXTURE_RESOLUTION,
                 local_light_count: ALL_LIGHTS,
                 effects: Effects::HIGH,
@@ -292,16 +300,18 @@ impl Preset {
     /// like the slider of the page). The Glow switch stays the user's
     /// (module comment).
     pub fn apply(self, s: &mut Settings) {
-        Values {
-            glow: s.glow,
-            ..self.values()
-        }
-        .write(s);
-        crate::settings::autotune::Hold::chosen(s);
-        s.graphics_saved_active = None;
-        // the weather's quality follows the level, but is not one of its
-        // values: choosing it in the Weather section keeps the level shown
-        s.weather.quality = self.weather_quality();
+        s.choose(|s| {
+            Values {
+                glow: s.glow,
+                ..self.values()
+            }
+            .write(s);
+            crate::settings::autotune::Hold::chosen(s);
+            s.graphics_saved_active = None;
+            // the weather's quality follows the level, but is not one of its
+            // values: choosing it in the Weather section keeps the level shown
+            s.weather.quality = self.weather_quality();
+        });
     }
 
     /// The Weather quality a level sets.
@@ -352,8 +362,10 @@ pub(crate) mod mac_mid_high {
     /// Writes the Mac default (a new Mac profile's level, and the one-time
     /// move of a Mac profile still exactly on the former Medium default).
     pub(crate) fn apply(s: &mut Settings) {
-        values().write(s);
-        s.graphics_saved_active = None;
+        s.choose(|s| {
+            values().write(s);
+            s.graphics_saved_active = None;
+        });
     }
 
     /// Whether the profile is exactly the Mac default.
@@ -439,6 +451,7 @@ pub(crate) fn deluxe_v45() -> Values {
         glow: true,
         avatar_physics_detail: 1.0,
         hdr_emissive: true,
+        pbr_enabled: true,
         max_texture_resolution: MAX_TEXTURE_RESOLUTION,
         local_light_count: ALL_LIGHTS,
         effects: Effects::DELUXE_V45,
@@ -615,6 +628,7 @@ pub(crate) fn upgrade_physics_detail(s: &mut Settings) {
         let current = Values {
             avatar_physics_detail: level.avatar_physics_detail,
             hdr_emissive: level.hdr_emissive,
+            pbr_enabled: level.pbr_enabled,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -637,6 +651,7 @@ pub(crate) fn upgrade_hdr_emissive(s: &mut Settings) {
         // (files of then have no maximum texture resolution either)
         let current = Values {
             hdr_emissive: level.hdr_emissive,
+            pbr_enabled: level.pbr_enabled,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -658,6 +673,7 @@ pub(crate) fn upgrade_max_texture_resolution(s: &mut Settings) {
         let level = preset.values();
         let current = Values {
             max_texture_resolution: level.max_texture_resolution,
+            pbr_enabled: level.pbr_enabled,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
             ..Values::read(s)
@@ -678,6 +694,7 @@ pub(crate) fn upgrade_tree_detail(s: &mut Settings) {
     for level in [Preset::Potato.values(), deluxe_v45()] {
         let current = Values {
             tree_lod_factor: level.tree_lod_factor,
+            pbr_enabled: level.pbr_enabled,
             local_light_count: level.local_light_count,
             ..Values::read(s)
         };
@@ -696,6 +713,7 @@ pub(crate) fn upgrade_local_light_count(s: &mut Settings) {
     let level = Preset::Potato.values();
     let current = Values {
         local_light_count: level.local_light_count,
+        pbr_enabled: level.pbr_enabled,
         ..Values::read(s)
     };
     if current.as_shown() == level.as_shown() {
@@ -712,6 +730,7 @@ pub(crate) fn upgrade_blend_order(s: &mut Settings) {
         let level = level.values();
         let current = Values {
             blend_order: level.blend_order,
+            pbr_enabled: level.pbr_enabled,
             ..Values::read(s)
         };
         current.as_shown() == level.as_shown()
@@ -721,6 +740,20 @@ pub(crate) fn upgrade_blend_order(s: &mut Settings) {
     } else {
         BLEND_ORDER_FULL
     };
+}
+
+/// Before settings version 56 all profiles had full PBR. Only an exact
+/// match for the old Potato level takes the new default. Earlier upgrades
+/// also ignore the missing switch when recognizing this level.
+pub(crate) fn upgrade_pbr(s: &mut Settings) {
+    let level = Preset::Potato.values();
+    let current = Values {
+        pbr_enabled: level.pbr_enabled,
+        ..Values::read(s)
+    };
+    if current.as_shown() == level.as_shown() {
+        s.pbr_enabled = level.pbr_enabled;
+    }
 }
 
 /// Aurora's effects beyond the Legacy Viewer's levels, which High and
@@ -828,22 +861,27 @@ pub struct Values {
     pub avatar_physics_detail: f32,
     /// RenderDisableVintageMode: off in Low and LowMid, on above (a backup
     /// written before it holds none: on, the default then).
-    #[serde(default = "hdr_on")]
+    #[serde(default = "enabled")]
     pub hdr_emissive: bool,
+    /// Older named presets and safe graphics backups used full PBR.
+    #[serde(default = "enabled")]
+    pub pbr_enabled: bool,
     /// RenderMaxTextureResolution: 512 in Low, 1024 in LowMid, 2048 above
     /// (a backup or a saved preset written before it holds none: 2048, the
     /// default then).
     #[serde(default = "max_texture_resolution")]
     pub max_texture_resolution: u32,
-    /// RenderLocalLightCount: 8 in Low, all the lights the renderer holds
-    /// above (the Legacy Viewer's 256 to 8192 are more than its 64; a backup
-    /// or a saved preset written before it holds none: all, the default).
+    /// RenderLocalLightCount: 8 in Potato, 64 in every level above (the
+    /// Legacy Viewer's have 256 to 8192, which here only the user asks for:
+    /// they cost frame rate). A backup or a saved preset written before it
+    /// holds none: 64, the default.
     #[serde(default = "all_lights")]
     pub local_light_count: u32,
     pub effects: Effects,
 }
 
-/// Every local light the renderer holds: the levels above Potato.
+/// The nearby lights of the levels above Potato: all those the frame's uniform
+/// holds, past which they cost more (aurora-render light_list.rs).
 const ALL_LIGHTS: u32 = crate::scene::lights::MAX_LIGHTS as u32;
 
 fn all_lights() -> u32 {
@@ -863,10 +901,12 @@ fn blend_order_full() -> u8 {
 
 /// The method behind a `Settings::blend_order`, as the preferences show it:
 /// one choice for the exact order, whose precision (1 fast to 4 full) is
-/// set beside it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum BlendMethod {
+/// set beside it. Also the photo window's own choice
+/// (`snapshot::Settings::blend_order`), exact by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum BlendMethod {
     Standard,
+    #[default]
     Exact,
     Stochastic,
 }
@@ -890,6 +930,17 @@ impl BlendMethod {
             Self::Stochastic => BLEND_ORDER_STOCHASTIC,
         }
     }
+
+    /// The method as a photo has it: the stochastic order is drawn in the
+    /// window only (aurora-render `Renderer::begin_snapshot`), a photo would
+    /// come out sorted under a view that is not. It is not offered there, and
+    /// reads as the exact one.
+    pub(crate) fn for_photo(self) -> Self {
+        match self {
+            Self::Standard => Self::Standard,
+            Self::Exact | Self::Stochastic => Self::Exact,
+        }
+    }
 }
 
 fn default_projector_shadow_limit() -> u8 {
@@ -900,12 +951,47 @@ fn tree_lod_factor() -> f32 {
     0.5
 }
 
-fn hdr_on() -> bool {
+fn enabled() -> bool {
     true
 }
 
 fn max_texture_resolution() -> u32 {
     MAX_TEXTURE_RESOLUTION
+}
+
+impl Default for Values {
+    fn default() -> Self {
+        Self {
+            draw_distance: 96.0,
+            lod_factor: 2.0,
+            tree_lod_factor: 0.5,
+            max_avatars: 16,
+            max_complexity: 350_000,
+            max_particles: 4096,
+            shadow_quality: 3,
+            projector_shadows: true,
+            projector_shadow_limit: 2,
+            ssao: 1,
+            ao_method: 0,
+            gtao_quality: 2,
+            water_reflections: 1,
+            mirrors: 1,
+            ssr: false,
+            reflection_probes: 3,
+            probe_count: 256,
+            antialiasing: 6,
+            blend_order: BLEND_ORDER_FULL,
+            anisotropy: 8,
+            sharpen: 0.4,
+            glow: true,
+            avatar_physics_detail: 1.0,
+            hdr_emissive: true,
+            pbr_enabled: true,
+            max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            local_light_count: ALL_LIGHTS,
+            effects: Effects::OFF,
+        }
+    }
 }
 
 impl Values {
@@ -1008,6 +1094,7 @@ impl Values {
             glow: s.glow,
             avatar_physics_detail: s.avatar_physics_detail,
             hdr_emissive: s.hdr_emissive,
+            pbr_enabled: s.pbr_enabled,
             max_texture_resolution: s.max_texture_resolution,
             local_light_count: s.local_light_count,
             effects: Effects {
@@ -1051,10 +1138,11 @@ impl Values {
         s.glow = self.glow;
         s.avatar_physics_detail = self.avatar_physics_detail;
         s.hdr_emissive = self.hdr_emissive;
+        s.pbr_enabled = self.pbr_enabled;
         // (a saved profile edited by hand: the nearest choice of the combo)
         s.max_texture_resolution = crate::settings::max_texture_resolution_choice(self.max_texture_resolution);
         // (a saved profile edited by hand: no more than the renderer holds)
-        s.local_light_count = self.local_light_count.min(ALL_LIGHTS);
+        s.local_light_count = self.local_light_count.min(crate::scene::lights::LIST as u32);
         s.bloom = self.effects.bloom;
         s.bloom_strength = self.effects.bloom_strength;
         s.contact_shadows = self.effects.contact_shadows;
@@ -1068,6 +1156,20 @@ impl Values {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_profiles_and_safe_graphics_restore_their_pbr_choice() {
+        let mut s = Settings::default();
+        Preset::Potato.apply(&mut s);
+        let saved = saved::Saved::capture(&s);
+        Preset::High.apply(&mut s);
+        saved.apply(&mut s);
+        assert!(!s.pbr_enabled);
+        let mut old = serde_json::to_value(Values::read(&s)).expect("backup");
+        old.as_object_mut().expect("fields").remove("pbr_enabled");
+        serde_json::from_value::<Values>(old).expect("older backup").write(&mut s);
+        assert!(s.pbr_enabled);
+    }
+
     #[test]
     fn the_soft_shadows_are_off_in_every_level_at_the_default_size() {
         for preset in Preset::ALL {
@@ -1456,9 +1558,30 @@ mod tests {
         assert_eq!(read.local_light_count, ALL_LIGHTS);
         // a saved profile edited by hand: no more than the renderer holds
         let mut odd = Preset::Medium.values();
-        odd.local_light_count = 256;
+        odd.local_light_count = 10_000;
         odd.write(&mut s);
-        assert_eq!(s.local_light_count, ALL_LIGHTS);
+        assert_eq!(s.local_light_count, 4096);
+    }
+
+    /// More nearby lights than a level's are the user's own choice: that alone
+    /// makes the profile a custom one, which a file and a saved preset keep.
+    #[test]
+    fn more_nearby_lights_than_the_level_has_are_a_custom_profile() {
+        for level in [Preset::High, Preset::Deluxe] {
+            let mut s = Settings::default();
+            level.apply(&mut s);
+            assert_eq!((s.local_light_count, Preset::matching(&s)), (64, Some(level)));
+            for count in [65, 256, 4096] {
+                s.local_light_count = count;
+                assert_eq!(Preset::matching(&s), None, "{level:?} with {count}");
+                assert_eq!(s.clone().sanitized().local_light_count, count);
+                let mut other = Settings::default();
+                Values::read(&s).write(&mut other);
+                assert_eq!(other.local_light_count, count);
+            }
+            s.local_light_count = 64;
+            assert_eq!(Preset::matching(&s), Some(level), "back at the level's");
+        }
     }
 
     #[test]

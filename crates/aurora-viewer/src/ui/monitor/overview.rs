@@ -37,7 +37,7 @@ struct Tile {
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
     super::heading(ui, p, tr!("monitor-tab-overview"), tr!("monitor-overview-sub"), |_| {});
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-overview")
         .auto_shrink([false, false])
         .show(ui, |ui| body(ui, p, m, s));
@@ -122,7 +122,9 @@ fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
             Tab::Memory,
             false,
         );
-    } else if t.pressure > 0 {
+    } else if t.pressure > 1 {
+        // (at 1 hardly anything is lost on screen: a small card is there all
+        // the time)
         push(
             tr!(
                 "monitor-alert-texture-pressure",
@@ -215,7 +217,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "device-desktop-analytics",
         label: tr!("monitor-tile-gpu"),
-        right_tag: s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+        right_tag: s.fg_shown_fps.map(|_| super::fps_color(p, s)),
         right: super::fps_text(s),
         value: gpu.map_or("–".into(), |v| aurora_i18n::number(f64::from(v), 1)),
         unit: tr!("monitor-unit-ms-frame").to_owned(),
@@ -485,7 +487,7 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
             p,
             tr!("monitor-frame-time"),
             &super::fps_text(s),
-            s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+            s.fg_shown_fps.map(|_| super::fps_color(p, s)),
             &format!("{limit}{thread} ·"),
         );
         let names = crate::ui::perf::cpu_part_names();

@@ -9,10 +9,17 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//     with changes by Beq Janus (FIRE-10549, hypergrid address)
 //   newview/llagentui.cpp, newview/llagentui.h, newview/llslurl.cpp,
 //   newview/llslurl.h, llui/llurlentry.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, region-local positions in place links
+//     on OpenSim), Beq Janus (FIRE-10549, place links with the hypergrid address)
+//     and Kitty Barnett (RLVa:KB, hidden region under @showloc)
 //   newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

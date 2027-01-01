@@ -1,6 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llinventory/llfoldertype.cpp, newview/llinventorybridge.cpp,
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Second Life viewer] newview/llinventoryfilter.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llinventory/llfoldertype.cpp, newview/llinventorybridge.cpp,
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
 //   newview/llinventoryfunctions.cpp, newview/llinventoryobserver.cpp,
 //   newview/llinventoryobserver.h, newview/llinventorypanel.cpp,
@@ -8,11 +11,19 @@
 //   newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/app_settings/settings.xml
+//     with changes by Kadah Coba (FS:KC, #FS folders sorting)
+//   [Firestorm] newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Alchemy] newview/llinventoryfilter.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llcommon/lltimer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -522,6 +533,8 @@ pub struct InventoryPreferences {
     pub dual_panel: bool,
     /// Folder icon colors (`folder_colors.rs`): this viewer only, on by default.
     pub folder_colors_enabled: bool,
+    /// A folder created inside a colored one takes its color (off by default).
+    pub folder_colors_inherit: bool,
     pub folder_colors: std::collections::BTreeMap<Uuid, [u8; 3]>,
     /// The folders pinned to the explorer's column (Quick access), in their
     /// order. Aurora's.
@@ -585,6 +598,7 @@ impl Default for InventoryPreferences {
             preview_pane: false,
             dual_panel: false,
             folder_colors_enabled: true,
+            folder_colors_inherit: false,
             folder_colors: Default::default(),
             pinned: Vec::new(),
             view_per_folder: false,
@@ -964,8 +978,12 @@ pub(super) fn recent_cutoff(prefs: &InventoryPreferences, time: i64) -> i64 {
     }
 }
 
+/// The grid's time now, in seconds: the items' creation dates are the
+/// server's, and LLInventoryFilter compares them with time_corrected()
+/// (indra/newview/llinventoryfilter.cpp), not the computer's clock. A
+/// computer ahead of the grid would otherwise hide the newest items (#5891).
 pub fn now() -> i64 {
-    std::time::SystemTime::now()
+    crate::ui::bars::clock::grid_time(std::time::SystemTime::now())
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
@@ -1263,10 +1281,12 @@ impl ViewCache {
 
     /// Build every entry again, then sort them.
     fn rebuild(&mut self, inv: &Inventory, sort: Sort) {
+        let timed = std::time::Instant::now();
         // Trash and outfits by folder, once each; an item is where its folder is.
         let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
         self.trash = within(inv, &roots(&[14]));
         self.outfits = within(inv, &roots(&[46, 48]));
+        let timed = crate::frame_profile::step("view_scopes", timed);
         // A folder has no server creation date: the Legacy Viewer uses its
         // newest descendant. Each folder's newest item climbs its ancestors
         // until one is already as new (they are then all as new above it).
@@ -1295,6 +1315,7 @@ impl ViewCache {
         }
         self.newest = newest;
         self.folder_dates = dates;
+        let timed = crate::frame_profile::step("view_dates", timed);
         let this = &*self;
         let list: Vec<Entry> = inv
             .folders
@@ -1302,10 +1323,12 @@ impl ViewCache {
             .map(|(id, f)| this.folder_entry(inv, *id, f))
             .chain(inv.items.par_iter().map(|(id, it)| this.item_entry(inv, *id, it)))
             .collect();
+        let timed = crate::frame_profile::step("view_entries", timed);
         self.shapes = inv.folders.iter().map(|(id, f)| (*id, FolderShape::of(f))).collect();
         self.folders = inv.folders.keys().copied().collect();
         self.items_revision = inv.items.revision();
         self.entries = IdMap::default();
+        crate::frame_profile::step("view_shapes", timed);
         self.order_entries(inv, sort, list);
     }
 
@@ -1319,11 +1342,14 @@ impl ViewCache {
     /// folder's children and the index by id. The list is sorted where it
     /// lies, then indexed: sorting through the index was twice as slow.
     fn order_entries(&mut self, inv: &Inventory, sort: Sort, mut list: Vec<Entry>) {
+        let timed = std::time::Instant::now();
         if let Some(column) = sort.column {
             let this = &*self;
             list.par_iter_mut().for_each(|e| this.sort_key(inv, column, e));
         }
+        let timed = crate::frame_profile::step("view_keys", timed);
         list.par_sort_unstable_by(|a, b| compare(a, b, sort));
+        let timed = crate::frame_profile::step("view_sort", timed);
         self.order = list.iter().map(|e| e.id).collect();
         // Keep the lists' memory: a folder gone keeps an empty list.
         self.children.values_mut().for_each(Vec::clear);
@@ -1337,6 +1363,7 @@ impl ViewCache {
         self.entries = entries;
         self.library_last(inv);
         self.query = None;
+        crate::frame_profile::step("view_index", timed);
     }
 
     /// The library stays last, without modifying its server parent or
@@ -1742,7 +1769,11 @@ impl ViewCache {
             // Refresh relative dates once a minute, not once per frame.
             _ => time / 60 * 60 - i64::from(filters.hours.min(876_000)) * 3600,
         };
-        let text = text.trim().to_lowercase();
+        // LLInventoryFilter::setFilterSubString and check (Second Life viewer,
+        // Firestorm and Alchemy, llinventoryfilter.cpp) trim only the head of
+        // a name query and keep spaces in each + term (#6103).
+        let name_search = prefs.search_field == SearchField::Name;
+        let text = if name_search { text.trim_start() } else { text.trim() }.to_lowercase();
         let smart = filters.smart.as_ref();
         // Advanced Date rules read the clock (`Matcher` rounds it to the
         // minute): the key follows it, as the age filter's cutoff does.
@@ -1766,7 +1797,11 @@ impl ViewCache {
         // LLGestureBridge::getLabelSuffix (llinventorybridge.cpp): `+worn`
         // finds what the avatar wears (#4423). The same text as the rows'
         // tag (`Facts::worn_label`), lowercase like the searched names.
-        let worn_tags = if smart.is_none() && !text.is_empty() && matches!(prefs.search_field, SearchField::Name | SearchField::All) {
+        let uses_name_label = match smart {
+            Some(q) => q.uses_name_label(),
+            None => !text.is_empty() && matches!(prefs.search_field, SearchField::Name | SearchField::All),
+        };
+        let worn_tags = if uses_name_label {
             facts
                 .worn
                 .iter()
@@ -1897,6 +1932,7 @@ impl ViewCache {
                             id: e.id,
                             folder: true,
                             name: &e.name,
+                            name_label: &e.name,
                             desc: "",
                             parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
                             creator: Uuid::nil(),
@@ -1910,9 +1946,9 @@ impl ViewCache {
                     }
                     return !filters.active()
                         && match query.field {
-                            SearchField::Name => matches_text(&e.name, &query.text),
-                            SearchField::Uuid => matches_text(&e.id.to_string(), &query.text),
-                            SearchField::All => matches_text(&format!("{} {}", e.name, e.id), &query.text),
+                            SearchField::Name => matches_text(&e.name, &query.text, true),
+                            SearchField::Uuid => matches_text(&e.id.to_string(), &query.text, false),
+                            SearchField::All => matches_text(&format!("{} {}", e.name, e.id), &query.text, false),
                             SearchField::Description | SearchField::Creator => query.text.is_empty(),
                         };
                 }
@@ -1920,11 +1956,33 @@ impl ViewCache {
                     return false;
                 };
                 let linked = matches!(it.asset_type, 24 | 25);
+                let original_id = rules::original(inv, e.id).unwrap_or(e.id);
+                // LLItemBridge::buildSearchableName: the same label for quick
+                // Name searches and Smart Search rules converted from them.
+                let name = || {
+                    let rights = rules::label_missing_rights(it, inv.owner);
+                    let worn = query.worn_tags.get(&original_id);
+                    if !linked && rights == 0 && worn.is_none() {
+                        return std::borrow::Cow::Borrowed(e.name.as_str());
+                    }
+                    let mut label = e.name.clone();
+                    if linked {
+                        label.push_str(&link_suffix);
+                    }
+                    for (bit, suffix) in &rights_suffixes {
+                        if rights & bit != 0 {
+                            label.push_str(suffix);
+                        }
+                    }
+                    if let Some(worn) = worn {
+                        label.push_str(worn);
+                    }
+                    std::borrow::Cow::Owned(label)
+                };
                 if let Some(matcher) = &matcher {
                     if query.target.is_some_and(|target| !linked || it.asset_id != target) {
                         return false;
                     }
-                    let original_id = rules::original(inv, e.id).unwrap_or(e.id);
                     let original = inv.items.get(&original_id).unwrap_or(it);
                     if recent_limit && (e.date <= 0 || e.date < recent) {
                         return false;
@@ -1938,10 +1996,16 @@ impl ViewCache {
                     if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
                         return false;
                     }
+                    let name_label = if matcher.uses_name_label {
+                        name()
+                    } else {
+                        std::borrow::Cow::Borrowed(e.name.as_str())
+                    };
                     return matcher.matches(&Subject {
                         id: e.id,
                         folder: false,
                         name: &e.name,
+                        name_label: &name_label,
                         desc: &e.desc,
                         parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
                         creator: original.creator,
@@ -1959,7 +2023,6 @@ impl ViewCache {
                 if query.target.is_some_and(|target| !linked || it.asset_id != target) {
                     return false;
                 }
-                let original_id = rules::original(inv, e.id).unwrap_or(e.id);
                 let original = inv.items.get(&original_id).unwrap_or(it);
                 let kind = if original.inv_type == 17 { 6 } else { original.inv_type };
                 if filters.types != u32::MAX && !(0..32).contains(&kind) {
@@ -1989,35 +2052,12 @@ impl ViewCache {
                     return false;
                 }
                 let creator = || query.names.get(&original.creator).map(|s| s.to_lowercase()).unwrap_or_default();
-                // LLItemBridge::buildSearchableName: the name and its label's
-                // suffix (getLabelSuffix), in its order: the link tag, or the
-                // rights the agent lacks on its own item, then the worn tag.
-                let name = || {
-                    let rights = rules::label_missing_rights(it, inv.owner);
-                    let worn = query.worn_tags.get(&original_id);
-                    if !linked && rights == 0 && worn.is_none() {
-                        return std::borrow::Cow::Borrowed(e.name.as_str());
-                    }
-                    let mut label = e.name.clone();
-                    if linked {
-                        label.push_str(&link_suffix);
-                    }
-                    for (bit, suffix) in &rights_suffixes {
-                        if rights & bit != 0 {
-                            label.push_str(suffix);
-                        }
-                    }
-                    if let Some(worn) = worn {
-                        label.push_str(worn);
-                    }
-                    std::borrow::Cow::Owned(label)
-                };
                 match query.field {
-                    SearchField::Name => matches_text(&name(), &query.text),
-                    SearchField::Description => matches_text(&e.desc, &query.text),
-                    SearchField::Creator => matches_text(&creator(), &query.text),
-                    SearchField::Uuid => matches_text(&e.id.to_string(), &query.text),
-                    SearchField::All => matches_text(&format!("{} {} {} {}", name(), e.desc, creator(), e.id), &query.text),
+                    SearchField::Name => matches_name_label(&name(), e.name.len(), &query.text),
+                    SearchField::Description => matches_text(&e.desc, &query.text, false),
+                    SearchField::Creator => matches_text(&creator(), &query.text, false),
+                    SearchField::Uuid => matches_text(&e.id.to_string(), &query.text, false),
+                    SearchField::All => matches_text(&format!("{} {} {} {}", name(), e.desc, creator(), e.id), &query.text, false),
                 }
             })
             .map(|e| e.id)
@@ -2117,6 +2157,13 @@ impl ViewCache {
     pub fn result_folders(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.result_children.keys().copied()
     }
+
+    /// Whether the result tree lists `id`: under its parent, or at the top
+    /// (`root`, where Favorites' flat list and Received Items put theirs).
+    pub fn lists(&self, inv: &Inventory, root: Uuid, id: Uuid) -> bool {
+        let under = |parent: Uuid| self.result_children.get(&parent).is_some_and(|children| children.contains(&id));
+        rules::parent(inv, id).is_some_and(under) || under(root)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2131,11 +2178,20 @@ pub struct TreeRow {
     pub branches: bool,
 }
 
+/// A number no other rebuild of a row list (`TreeState`, `rows::PlainTree`)
+/// has had: a row found in a list stays its row while the list keeps it.
+pub fn rebuild_stamp() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Flatten only the expanded branches for virtual drawing. Collapsed folders
 /// belong to each tab, independently of the unfiltered inventory tree.
 #[derive(Default)]
 pub struct TreeState {
     key: Option<(u64, Uuid, usize, bool)>,
+    /// This list's last rebuild (`rebuild_stamp`).
+    pub(super) stamp: u64,
     closed: [HashSet<Uuid>; 5],
     /// The folders listed so far with Always show folders, and those of them
     /// closed because no matching item was below them.
@@ -2145,6 +2201,15 @@ pub struct TreeState {
     pub order: Vec<Uuid>,
 }
 impl TreeState {
+    /// No list: its rows are gone until the next `prepare`.
+    pub fn clear(&mut self) {
+        if self.key.take().is_some() || !self.order.is_empty() {
+            self.rows.clear();
+            self.order.clear();
+            self.stamp = rebuild_stamp();
+        }
+    }
+
     pub fn collapse_folders(&mut self, folders: impl IntoIterator<Item = Uuid>, tab: usize) {
         self.closed[tab.min(4)].extend(folders);
         self.key = None;
@@ -2175,6 +2240,7 @@ impl TreeState {
         if self.key == Some(key) {
             return false;
         }
+        self.stamp = rebuild_stamp();
         self.rows.clear();
         self.order.clear();
         let mut todo = vec![(root, 0)];
@@ -2229,6 +2295,11 @@ impl TreeState {
 
     pub fn is_open(&self, id: Uuid, tab: usize) -> bool {
         !self.closed[tab.min(4)].contains(&id)
+    }
+
+    /// The last rebuild of the rows (`rebuild_stamp`).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     /// Whether the folder's row is listed with a caret.
@@ -2411,11 +2482,32 @@ fn rights_rank(inv: &Inventory, id: Uuid) -> u32 {
 }
 
 /// Inventory text matching on a label and query already folded to the same case.
-pub(crate) fn matches_text(value: &str, query: &str) -> bool {
-    if let Some(exact) = query.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
-        return value.split_whitespace().any(|word| word == exact);
+pub(crate) fn matches_text(value: &str, query: &str, preserve_spaces: bool) -> bool {
+    if let Some(exact) = query.trim_end().strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
+        return matches_quoted_word(value, exact);
     }
-    query.split('+').all(|token| value.contains(token.trim()))
+    query
+        .split('+')
+        .all(|token| value.contains(if preserve_spaces { token } else { token.trim() }))
+}
+
+/// Quoted quick Name terms match one complete whitespace-separated word;
+/// interior spaces are significant and a multiword term cannot match.
+pub(super) fn matches_quoted_word(value: &str, exact: &str) -> bool {
+    value.split_whitespace().any(|word| word == exact)
+}
+
+/// Preserve literal name spaces, but allow padded + terms to match generated label tags.
+fn matches_name_label(value: &str, name_len: usize, query: &str) -> bool {
+    let trimmed = query.trim_end();
+    if !query.contains('+') || (trimmed.starts_with('"') && trimmed.ends_with('"')) {
+        return matches_text(value, query, true);
+    }
+    query.split('+').all(|token| matches_name_term(value, name_len, token, true))
+}
+
+pub(super) fn matches_name_term(value: &str, name_len: usize, term: &str, tags: bool) -> bool {
+    value.contains(term) || (tags && !term.trim().is_empty() && value[name_len..].contains(term.trim()))
 }
 
 #[cfg(test)]
@@ -2503,6 +2595,68 @@ mod tests {
     }
 
     #[test]
+    fn name_search_preserves_trailing_spaces_and_invalidates_cached_results() {
+        let (mut inv, facts) = fixture();
+        inv.add_items(vec![
+            item(91, id(2), "Teegle horse", 100),
+            item(92, id(2), "Teeglepet horse", 100),
+            item(93, id(2), "[Teegle] horse", 100),
+            item(94, id(2), "Teegle  horse", 100),
+        ]);
+        let root = inv.root;
+        folder(&mut inv, 95, root, -1, "Teegle folder");
+        folder(&mut inv, 96, root, -1, "Teeglepet folder");
+        let prefs = InventoryPreferences::default();
+        let mut view = ViewCache::default();
+        for (text, expected) in [
+            ("teegle", &[91, 92, 93, 94, 95, 96][..]),
+            ("  TEEGLE ", &[91, 94, 95][..]),
+            ("teegle  ", &[94][..]),
+            ("teegle +horse", &[91, 94][..]),
+            ("teegle+ horse", &[91, 92, 93, 94][..]),
+            ("teegle", &[91, 92, 93, 94, 95, 96][..]),
+            ("\"teegle\"", &[91, 94, 95][..]),
+        ] {
+            view.search(
+                &inv,
+                inv.root,
+                text,
+                &prefs,
+                &Filters::default(),
+                0,
+                None,
+                &facts,
+                facts.agent,
+                1000,
+            );
+            let actual: HashSet<_> = view.results.iter().copied().collect();
+            assert_eq!(
+                actual,
+                expected.iter().copied().map(id).collect::<std::collections::HashSet<_>>(),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn name_search_preserves_spaces_without_changing_other_search_modes() {
+        assert!(matches_text("teeglepet horse", "teegle + horse", false));
+        assert!(!matches_text("teeglepet horse", "teegle + horse", true));
+        assert!(matches_text("teegle horse", "teegle + horse", true));
+        assert!(matches_text("teegle horse", "horse+teegle", true));
+        assert!(matches_text("teegle horse", "\"teegle\"", true));
+        assert!(matches_text("teegle horse", "\"teegle\" ", true));
+        assert!(!matches_text("teeglepet horse", "\"teegle\" ", true));
+        assert!(!matches_text("teeglepet horse", "\"teegle\"", true));
+        let (mut inv, facts) = fixture();
+        let mut entry = item(91, id(2), "Teeglepet", 100);
+        entry.desc = "violet horse".into();
+        inv.add_items(vec![entry]);
+        assert_eq!(search_text(&inv, &facts, SearchField::Description, "  violet + horse  "), [id(91)]);
+        assert_eq!(search_text(&inv, &facts, SearchField::All, "  teegle  "), [id(91)]);
+    }
+
+    #[test]
     fn name_plus_worn_matches_what_the_avatar_wears_like_the_legacy_label() {
         // #4423: `jacket+worn` finds the worn jacket, its link and an item
         // whose own name says "worn", as the Legacy Viewer's label does
@@ -2537,6 +2691,11 @@ mod tests {
             };
             // The jacket, its link and the item with the tag in its name.
             assert_eq!(search(&facts, &jacket_query), [id(20), id(22), id(23)], "{field:?}");
+            if field == SearchField::Name {
+                assert_eq!(search(&facts, &format!("jacket + {worn}")), [id(20), id(23)]);
+                assert_eq!(search(&facts, &format!("jacket +{worn} ")), [id(20), id(23)]);
+                assert_eq!(search(&facts, &format!("jacket + {link_tag}")), [id(23)]);
+            }
             assert_eq!(search(&facts, &format!("{jacket_query}+{link_tag}")), [id(23)], "{field:?}");
             assert_eq!(search(&facts, "ring+worn on left hand"), [id(24)], "{field:?}");
             assert_eq!(search(&facts, &format!("wave+{active}")), [id(25)], "{field:?}");
@@ -2547,6 +2706,69 @@ mod tests {
         }
         // the description has no label tags
         assert!(search_text(&inv, &facts, SearchField::Description, &worn).is_empty());
+    }
+
+    #[test]
+    fn converted_quoted_name_search_tracks_worn_labels() {
+        use super::super::smart::SmartQuery;
+        let (mut inv, mut facts) = fixture();
+        let mut jacket = item(20, id(2), "Denim Jacket", 100);
+        jacket.asset_type = 5;
+        jacket.inv_type = 18;
+        inv.add_items(vec![jacket, item(21, id(2), "Spare Jacket", 100)]);
+        facts.worn.insert(id(20));
+        // the first word of the label: quotes find a whole word, and some
+        // languages write "worn" in two
+        let worn = format!("({})", aurora_i18n::tr!("common-worn").to_lowercase());
+        let text = format!("\"{}\"", worn.split_whitespace().next().expect("a word"));
+        let quick = search_text(&inv, &facts, SearchField::Name, &text);
+        assert_eq!(quick, [id(20)]);
+        let filters = Filters {
+            smart: Some(SmartQuery::from_quick(&text, SearchField::Name)),
+            ..Filters::default()
+        };
+        let prefs = InventoryPreferences::default();
+        let mut cache = ViewCache::default();
+        cache.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+        assert_eq!(cache.results, quick);
+        facts.worn.clear();
+        cache.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+        assert!(cache.results.is_empty());
+    }
+
+    #[test]
+    fn converted_quoted_name_search_keeps_empty_and_multiword_queries_unmatched() {
+        use super::super::smart::SmartQuery;
+        let (mut inv, mut facts) = fixture();
+        inv.add_items(vec![
+            item(20, id(2), "Photo", 100),
+            item(21, id(2), "Photo  x", 100),
+            item(22, id(2), "Ring", 100),
+        ]);
+        facts.worn.insert(id(20));
+        facts.worn.insert(id(22));
+        facts.worn_labels.insert(id(22), "Worn on Left Hand".into());
+        let root = inv.root;
+        folder(&mut inv, 23, root, -1, "Photo");
+        let prefs = InventoryPreferences::default();
+        let mut cache = ViewCache::default();
+        for text in ["\"photo\"", "\"photo \"", "\"(worn on left hand)\"", "\"\"", "\" \""] {
+            let mut quick = search_text(&inv, &facts, SearchField::Name, text);
+            if text == "\"photo\"" {
+                assert!(!quick.is_empty());
+            } else {
+                assert!(quick.is_empty(), "{text:?}");
+            }
+            let filters = Filters {
+                smart: Some(SmartQuery::from_quick(text, SearchField::Name)),
+                ..Filters::default()
+            };
+            cache.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+            let mut advanced = cache.results.clone();
+            quick.sort();
+            advanced.sort();
+            assert_eq!(advanced, quick, "{text:?}");
+        }
     }
 
     #[test]
@@ -3826,8 +4048,8 @@ mod tests {
         assert!(!search(&inv, &facts, &prefs, &filters, 4).contains(&id(2)));
         prefs.favorites_show_parent_folders = true;
         assert!(search(&inv, &facts, &prefs, &filters, 4).contains(&id(2)));
-        assert!(matches_text("a coat", "\"coat\""));
-        assert!(!matches_text("a raincoat", "\"coat\""));
+        assert!(matches_text("a coat", "\"coat\"", false));
+        assert!(!matches_text("a raincoat", "\"coat\"", false));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
-//   llui/llfloaterreg.h, newview/llfloatersidepanelcontainer.cpp,
+//   llui/llfloaterreg.h, newview/llavataractions.cpp,
+//   newview/llfloatersidepanelcontainer.cpp,
 //   newview/llfloatersidepanelcontainer.h, newview/llfloaterworldmap.cpp,
 //   newview/llfloaterworldmap.h, newview/llinspectavatar.cpp,
 //   newview/llinspectavatar.h, newview/llinventoryfunctions.cpp,
@@ -12,6 +13,9 @@
 //   newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, build, edit, fartouch and
+//     @share checks) and Ansariel Hiller (FS:Ansariel, no Share under
+//     @showinv)
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -36,17 +40,56 @@ use crate::interaction::{self, Action};
 use crate::ui::context::{CtxAction, Facts, ObjectFacts, Target};
 use uuid::Uuid;
 
+/// A web link waiting for the warning's answer (`App::url_confirm`).
+pub(super) struct UrlConfirm {
+    pub(super) url: String,
+    /// The state of its "Do not warn me again" box.
+    pub(super) dont_warn: bool,
+    /// For a dangerous link, the reason.
+    pub(super) danger: Option<&'static str>,
+    pub(super) entry: crate::link_trust::BrowserEntryPoint,
+    /// The question before the system browser opens a page's new window
+    /// (`link_trust::LinkGate::AskSystemBrowser`): asked every time, so it
+    /// has no "Do not warn me again" box.
+    pub(super) launch: bool,
+    /// The other site the link's text names (`CtxAction::OpenNamedLink`).
+    pub(super) says: Option<String>,
+}
+
 impl App {
+    /// "Share" on a resident (LLAvatarActions::share,
+    /// indra/newview/llavataractions.cpp): the inventory is shown in front,
+    /// to drag from it what to give. `conversation` opens theirs too, which
+    /// takes the drop and says so ("share_alert"); a profile takes it
+    /// itself. RLVa's `@share` refuses it first, and `@showinv` leaves
+    /// everything closed.
+    pub(super) fn share_with(&mut self, id: Uuid, conversation: bool) {
+        if !self.world.rlva.allows("share", &id.to_string()) {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+            return;
+        }
+        if self.world.rlva.has("showinv") {
+            return;
+        }
+        if conversation {
+            self.open_conversation_to_type(id);
+            // (none was opened under `@startim`)
+            if self.world.social.has_session(&id) {
+                self.world.conversation_hint(id, aurora_i18n::tr!("ui-chat-share-drag-here"));
+            }
+        }
+        ui::widgets::show_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+    }
+
     /// Open a web link already checked (`open_web_link`) where the browser
     /// choice sends it: the system browser, the Marketplace window for a
     /// Marketplace page, else the Web browser window, shown and brought to
     /// the front like LLWeb::loadURLInternal (indra/newview/llweb.cpp).
     pub(super) fn route_web_link(&mut self, url: String, entry: crate::link_trust::BrowserEntryPoint) {
         let marketplace = self.marketplace_home();
-        let marketplace_url = matches!(
-            entry,
-            crate::link_trust::BrowserEntryPoint::MarketplaceLink | crate::link_trust::BrowserEntryPoint::MarketplaceWindow
-        ) || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
+        let marketplace_url = entry == crate::link_trust::BrowserEntryPoint::MarketplaceLink
+            || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
         let system = crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
         if system {
             self.egui_ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -64,7 +107,39 @@ impl App {
     /// checked (the link warning) and routed (`route_web_link`). `entry`
     /// None reads it from the URL: a Marketplace page or an ordinary link.
     pub(super) fn open_web_link(&mut self, url: String, requested_entry: Option<crate::link_trust::BrowserEntryPoint>) {
-        use crate::link_trust::Trust;
+        self.gate_web_link(url, requested_entry, false, None);
+    }
+
+    /// A web link whose text names another site, `says`.
+    fn open_named_link(&mut self, url: String, says: String) {
+        self.gate_web_link(url, None, false, Some(says));
+    }
+
+    /// A link a built-in browser's page opened in a new window after a press
+    /// on it (`CtxAction::OpenNewWindowUrl`): LLWeb::loadURL with its target
+    /// (indra/newview/llweb.cpp), "_external" in the system browser. Never in
+    /// place of a warning already on screen, which may be the one of a link
+    /// the resident clicked: the page's window is left unopened instead.
+    pub(super) fn open_new_window_link(&mut self, url: String, external: bool) {
+        if self.url_confirm.is_some() {
+            log::info!("link not opened: a page's new window does not replace the link warning on screen");
+            return;
+        }
+        let entry = external.then_some(crate::link_trust::BrowserEntryPoint::ExplicitExternal);
+        self.gate_web_link(url, entry, true, None);
+    }
+
+    /// `open_web_link`, and for a page's new window (`new_window`) the
+    /// question before the system browser (`link_trust::link_gate`).
+    /// `says`: the other site the link's text names, asked first then.
+    fn gate_web_link(
+        &mut self,
+        url: String,
+        requested_entry: Option<crate::link_trust::BrowserEntryPoint>,
+        new_window: bool,
+        says: Option<String>,
+    ) {
+        use crate::link_trust::LinkGate;
 
         if let Some(scheme) = crate::link_trust::refused_scheme(&url) {
             log::warn!("link not opened: the {scheme} scheme is not a web page");
@@ -77,12 +152,25 @@ impl App {
         } else {
             crate::link_trust::BrowserEntryPoint::Link
         });
-        let trust = crate::link_trust::classify(&url);
-        match trust {
-            Trust::Dangerous(why) => self.url_confirm = Some((url, false, Some(why), entry)),
-            Trust::Unknown if self.settings.warn_external_links => self.url_confirm = Some((url, false, None, entry)),
-            _ => self.route_web_link(url, entry),
-        }
+        let system = new_window && crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
+        // a script's page asks with the warning off too, unless the user
+        // trusts its site
+        let warn = self.settings.warn_external_links || crate::link_preview::leads_to_script(&url);
+        let gate = crate::link_trust::link_gate(crate::link_trust::classify(&url), warn, system);
+        let (danger, launch) = match gate {
+            LinkGate::Open if says.is_none() => return self.route_web_link(url, entry),
+            LinkGate::Open => (None, false),
+            LinkGate::Warn(danger) => (danger, false),
+            LinkGate::AskSystemBrowser(danger) => (danger, true),
+        };
+        self.url_confirm = Some(UrlConfirm {
+            url,
+            dont_warn: false,
+            danger,
+            entry,
+            launch,
+            says,
+        });
     }
 
     /// Right click on the world: the menu of what is under the cursor.
@@ -160,6 +248,7 @@ impl App {
             .filter(|_| point.is_finite() && point.distance(self.world.agent.position) <= 1.5)
             .and_then(|idx| self.world.objects.get(linkset_root(&self.world, idx)))
             .map(|root| root.key);
+        self.object_menu.near_take_surface = object.and_then(|idx| crate::build::TakeNearSurface::capture(&self.world, idx, point, now));
         Some((object, point))
     }
 
@@ -250,6 +339,7 @@ impl App {
                         if let Some(bounds) = self.build.bounds(&self.world, Instant::now()) {
                             self.turn_to_selection(idx, bounds.center);
                         }
+                        self.interactions.pick_again(&self.world, idx);
                         Target::Object { key, full_id, offset }
                     }
                 }
@@ -400,8 +490,9 @@ impl App {
                 f.blocked = w.is_avatar_blocked(id);
                 f.voice_muted = w.voice_blocked(id);
                 f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
-                f.particles_blocked = self.settings.particle_filters.blocked(*id, true);
-                f.sound_blocks = w.derender.owner_sound_flags(*id);
+                // by the block list or by a local block (`world::partial_blocks`)
+                f.particles_blocked = w.part_blocked(id, crate::world::partial_blocks::Part::Particles);
+                f.sound_blocks = w.sounds_blocked_mask(id);
                 f.contact_sets = w.contact_sets.set_names();
                 f.im_blocked = !w.rlva_can_start_im(*id);
                 f.name_hidden = !w.rlva_can_name(*id);
@@ -648,7 +739,7 @@ impl App {
         }
     }
 
-    fn release_object_profile_selection(&mut self, id: Uuid) {
+    pub(super) fn release_object_profile_selection(&mut self, id: Uuid) {
         if let Some(index) = self.world.objects.index_of_uuid(&id)
             && let Some(object) = self.world.objects.get(index)
             && !object.is_client_preview()
@@ -675,7 +766,8 @@ impl App {
         let (commands, requests, properties) = self.object_profile.take_output();
         if !commands.is_empty() {
             self.interactions.on_properties(&properties);
-            self.build.on_properties(&self.world, properties);
+            self.build
+                .on_properties(&self.world, properties, self.object_menu.take_property_ids());
         }
         for command in commands {
             self.send(command);
@@ -821,8 +913,8 @@ impl App {
                 if let Some(o) = self.world.worn_attachment(&item).and_then(|i| self.world.objects.get(i))
                     && o.update_flags & ui::context::flags::HANDLE_TOUCH != 0
                 {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    let crate::world::objects::ObjKey { region: handle, local_id } = o.key;
+                    self.send(NetCommand::Touch { handle, local_id });
                 }
             }
             CtxAction::AttachmentInventory(item) => self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item)),
@@ -873,7 +965,7 @@ impl App {
                     }
                 }
             }
-            CtxAction::Touch(local_id) => self.menu_touch(local_id),
+            CtxAction::Touch(key) => self.menu_touch(key),
             CtxAction::Sit { target, offset } => {
                 if let Some(idx) = self.world.objects.index_of_uuid(&target)
                     && let Some(object) = self.world.objects.get(idx)
@@ -954,12 +1046,7 @@ impl App {
             CtxAction::RosterProfile(id) => {
                 self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id);
             }
-            CtxAction::ToggleBlock(id) => {
-                let name = self.world.legacy_name(&id).unwrap_or_else(|| self.world.social.name_of(&id));
-                if let Err(e) = self.world.toggle_block_avatar(id, &name) {
-                    self.world.system_message(e);
-                }
-            }
+            CtxAction::ToggleBlock(id) => self.toggle_block_resident(id),
             CtxAction::ModerateGroupText { session, agent, allow } => {
                 self.send(aurora_net::NetCommand::ModerateText { session, agent, allow });
             }
@@ -993,14 +1080,19 @@ impl App {
                 let target = target.map_or(Target::Everyone, Target::Resident);
                 self.send(NetCommand::ModerateVoice { target, mute });
             }
+            // ticked when the block list or a local block covers the part
+            // (`world::partial_blocks`), and always switched
             CtxAction::ToggleOwnerParticleFilter(id) => {
-                let blocked = !self.settings.particle_filters.blocked(id, true);
-                if self.settings.particle_filters.set(id, true, blocked) {
-                    self.settings.save();
-                }
+                use crate::world::partial_blocks::Part;
+                self.world.follow_local_blocks(&self.settings.particle_filters);
+                let on = !self.world.part_blocked(&id, Part::Particles);
+                self.set_partial_block(id, Part::Particles, on);
             }
-            CtxAction::SetOwnerSoundBlock { owner, flag, blocked } => self.set_owner_sound_block(owner, flag, blocked),
+            CtxAction::SetOwnerSoundBlock { owner, flag, blocked } => {
+                self.set_partial_block(owner, crate::world::partial_blocks::Part::Sound(flag), blocked)
+            }
             CtxAction::InviteToGroup(id) => self.group_profile_ui.invite.choose_group(vec![id]),
+            CtxAction::Share(id) => self.share_with(id, true),
             CtxAction::GiveCallingCard(id) => self.world.offer_calling_card(id),
             CtxAction::ToggleBlockObject { id, name } => {
                 if let Err(e) = self.world.toggle_block_object(id, &name) {
@@ -1042,28 +1134,18 @@ impl App {
             CtxAction::ReloadAvatar(id) => self.reload_avatar(id),
             CtxAction::Take(id) | CtxAction::TakeCopy(id) => {
                 let copy = matches!(act, CtxAction::TakeCopy(_));
-                if let Some(idx) = self.world.objects.index_of_uuid(&id)
-                    && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
-                {
-                    self.build.take(&mut self.world, copy);
-                    self.release_action_selection();
-                }
+                self.take_object(id, copy, false);
             }
             CtxAction::Delete(id) => {
                 if let Some(source) = self.blender_live.source_for_object(id) {
                     self.blender_live.object_action = Some((source, crate::blender_live::objects::Action::Derez));
                     return;
                 }
-                let Some(idx) = self.world.objects.index_of_uuid(&id) else {
-                    return;
-                };
-                let family = crate::build::family(&self.world, linkset_root(&self.world, idx));
-                let prim_flags: Vec<u32> = family
-                    .iter()
-                    .filter_map(|&i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&prim_flags) {
-                    Some(text) => self.delete_confirm = Some((vec![id], text)),
+                // (what goes with it when it is part of a selection too:
+                // LLSelectMgr::selectDelete asks about all it deletes)
+                let ids = self.build.action_objects(&self.world, &self.settings.build, id);
+                match crate::build::delete_asks(&self.world, &ids) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Menu(id), warning)),
                     None => self.on_ctx_action(CtxAction::DeleteConfirmed(id)),
                 }
             }
@@ -1101,7 +1183,7 @@ impl App {
                 self.flush_build();
             }
             CtxAction::Link(id) => self.menu_link(id),
-            CtxAction::TakeSeparate { id, copy } => self.take_separate(id, copy),
+            CtxAction::TakeSeparate { id, copy } => self.take_object(id, copy, true),
             CtxAction::Return(id) => self.ask_return(id),
             CtxAction::Wear { id, point, add } => self.wear_object(id, point, add),
             CtxAction::Scripts { id, action } => self.ask_scripts(id, action),
@@ -1211,8 +1293,11 @@ impl App {
                 self.teleport_to_location(region, pos);
             }
             CtxAction::AppLink(link) => self.run_app_link(link),
+            CtxAction::PageChat { channel, text } => self.ask_page_chat(channel, &text),
             CtxAction::OpenUrl(url) => self.open_web_link(url, None),
+            CtxAction::OpenNamedLink { url, says } => self.open_named_link(url, says),
             CtxAction::OpenUrlExternal(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::ExplicitExternal)),
+            CtxAction::OpenNewWindowUrl { url, external } => self.open_new_window_link(url, external),
             CtxAction::TeleportToPlaceConfirmed(region, pos) => {
                 self.teleport_to_location(region, pos);
             }
@@ -1221,6 +1306,7 @@ impl App {
                 self.world.profile_command(&cmd);
                 self.send(cmd);
             }
+            CtxAction::SetInvisible(on) => self.world.set_invisible(on),
             CtxAction::AddFriend(id) => self.contacts_ui.ask_friendship(id),
             CtxAction::RemoveFriend(id) => self.contacts_ui.ask_remove_friend(id),
             CtxAction::RemoveFriends(ids) => self.contacts_ui.ask_remove_friends(ids),

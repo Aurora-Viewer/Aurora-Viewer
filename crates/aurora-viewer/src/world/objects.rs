@@ -8,6 +8,13 @@
 //   newview/pipeline.cpp, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, accented objects on the map)
+//   newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -23,6 +30,7 @@ use aurora_net::RegionHandle;
 use aurora_net::build::TransformUpdate;
 use aurora_net::objects::{ObjectUpdate, ParticleUpdate, TerseUpdate, TextureAnim};
 use aurora_prim::{ExtraParams, TextureEntry, VolumeParams};
+use aurora_render::tex_anim::{TexAnimParams, TexXform, clock_counter, frame_from_counter};
 use glam::{Quat, Vec3, Vec4};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -69,6 +77,10 @@ pub struct RenderState {
     pub local_fit: Option<Vec3>,
     /// None applies to all faces, Some(face) overrides that face only.
     pub local_appearance: HashMap<Option<u8>, LocalAppearance>,
+    /// A local mesh preview's own look, per face (a local material each,
+    /// `Entry::local_mesh_materials`), under any local appearance dropped
+    /// on the prim.
+    pub local_mesh_materials: Option<std::sync::Arc<[Option<Uuid>]>>,
     /// Temporary material-inspector display mode, one bit per face (no
     /// simulator state changes). The Blinn-Phong tab hides only the faces it
     /// edits, so the PBR faces of the same prim keep rendering (#4467).
@@ -131,6 +143,64 @@ impl TexAnimClock {
     }
 }
 
+/// Parameters of a texture animation, without its face.
+pub fn tex_anim_params(a: &TextureAnim) -> TexAnimParams {
+    TexAnimParams {
+        mode: a.mode,
+        size_x: a.size_x,
+        size_y: a.size_y,
+        start: a.start,
+        length: a.length,
+        rate: a.rate,
+    }
+    .sanitized()
+}
+
+/// Whether the animation shows one still frame (on, at rate 0): it is part
+/// of the texture entry ([`Object::bake_still_frame`]), not drawn as an
+/// animation.
+pub fn is_still_frame(a: &TextureAnim) -> bool {
+    let p = tex_anim_params(a);
+    p.is_on() && p.rate == 0.0
+}
+
+/// Whether two still frames are the same one. Unless the animation is
+/// smooth, a grid of 0 is read as sent from a compressed update and as 1 from
+/// a full one (`TextureAnim::parse_message`): that alone does not make a new
+/// frame.
+pub fn same_still_frame(a: &TextureAnim, b: &TextureAnim) -> bool {
+    let grid = |a: &TextureAnim| {
+        let mut p = tex_anim_params(a);
+        if a.mode & TextureAnim::SMOOTH == 0 {
+            p.size_x = p.size_x.max(1);
+            p.size_y = p.size_y.max(1);
+        }
+        p
+    };
+    is_still_frame(a) && is_still_frame(b) && a.face == b.face && grid(a) == grid(b)
+}
+
+/// The still frame of an object kept out of the world (derender.rs), whose
+/// texture entry is kept as it was drawn.
+#[derive(Debug, Clone)]
+pub struct StillFrame {
+    pub anim: TextureAnim,
+    clock: TexAnimClock,
+    /// `Object::still_over`.
+    pub over: Option<Arc<TextureEntry>>,
+}
+
+impl StillFrame {
+    /// One a later texture entry has replaced.
+    pub fn replaced(anim: TextureAnim) -> StillFrame {
+        StillFrame {
+            anim,
+            clock: TexAnimClock::after_update(None, &anim, Instant::now()),
+            over: None,
+        }
+    }
+}
+
 /// A root an avatar sits on: the pose drawn at the last frame, and whether
 /// it is damped there or drawn where its reports send it (settled, or
 /// still: a seat at rest costs nothing a frame).
@@ -144,6 +214,10 @@ struct Seat {
 pub struct Object {
     pub key: ObjKey,
     pub full_id: Uuid,
+    /// Read from the object cache, and not sent by the region since
+    /// (`NetEvent::SavedObjects`): the region has named its local id and CRC
+    /// and no more.
+    pub saved: bool,
     pub parent_id: u32,
     /// Region of the parent's key: this object's own, except after its
     /// parent moved to another region and until its own update comes from
@@ -186,8 +260,22 @@ pub struct Object {
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
     pub tex_anim_clock: TexAnimClock,
+    /// The texture entry as received, when `te` holds the still frame of
+    /// `tex_anim` over it (`bake_still_frame`). None once another one has
+    /// come from the simulator.
+    still_over: Option<Arc<TextureEntry>>,
+    /// When we asked the region for this object again
+    /// (`ObjectStore::asked_again`), or it named the object unchanged
+    /// (`NetEvent::ObjectsUnchanged`): the next full update says nothing new
+    /// by itself.
+    asked_again: Option<Instant>,
     pub update_flags: u32,
     pub owner_id: Uuid,
+    /// The owner an AttachedSound packet named for this object's sound, kept
+    /// apart from `owner_id`: it tells whose sound it is and nothing else
+    /// (not who may edit the object, nor whose prompts it sends). Read it
+    /// through [`Object::sound_owner`].
+    pub packet_sound_owner: Uuid,
     pub tree_species: Option<u8>,
     pub render: RenderState,
     /// Shape / texture changed since last scene sync.
@@ -203,6 +291,12 @@ pub struct Object {
     /// not seen it yet (every update re-applies it, as LL does).
     pub sound: aurora_net::objects::AttachedSound,
     pub sound_update: bool,
+    /// When the current sound was asked for by its last AttachedSound
+    /// packet: full updates re-sending the snapshot leave it unchanged,
+    /// so a deferred restore of a one-shot can tell a stale request
+    /// from a fresh one, while a repeated packet (a second honk) does
+    /// restamp it.
+    pub sound_asked: Option<Instant>,
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
@@ -236,6 +330,23 @@ impl Object {
         face < u64::BITS as usize && self.render.blinn_phong_faces & (1u64 << face) != 0
     }
 
+    /// A local mesh preview's own material on `face`, under no local
+    /// appearance dropped on it.
+    fn local_mesh_material(&self, face: usize) -> Option<Uuid> {
+        self.render.local_volume.as_ref()?;
+        self.render
+            .local_mesh_materials
+            .as_ref()
+            .and_then(|m| m.get(face).copied().flatten())
+    }
+
+    /// Whether the simulator's material override of `face` is drawn: not
+    /// over a local look (a dropped surface, or a local mesh preview's own
+    /// material), which is ours alone.
+    pub fn takes_simulator_override(&self, face: usize) -> bool {
+        self.local_appearance(face).and_then(LocalAppearance::surface).is_none() && self.local_mesh_material(face).is_none()
+    }
+
     pub fn visual_material(&self, face: usize) -> Option<Uuid> {
         if self.is_blinn_phong_preview(face) {
             return None;
@@ -244,6 +355,7 @@ impl Object {
             Some(LocalAppearance::Texture(_)) => None,
             Some(LocalAppearance::Material(id)) => Some(id),
             Some(LocalAppearance::Channels(_)) => None,
+            None if let Some(id) = self.local_mesh_material(face) => Some(id),
             None => self
                 .extra
                 .render_materials
@@ -310,12 +422,13 @@ impl Object {
     }
 
     pub fn from_update(region: RegionHandle, u: ObjectUpdate) -> Object {
-        Object {
+        let mut object = Object {
             key: ObjKey {
                 region,
                 local_id: u.local_id,
             },
             full_id: u.full_id,
+            saved: false,
             parent_id: u.parent_id,
             parent_region: region,
             pcode: u.pcode,
@@ -346,8 +459,11 @@ impl Object {
                 start: Instant::now(),
                 phase: 0.0,
             },
+            still_over: None,
+            asked_again: None,
             update_flags: u.update_flags,
             owner_id: u.owner_id,
+            packet_sound_owner: Uuid::nil(),
             tree_species: u.tree_species,
             render: RenderState {
                 needs_records: true,
@@ -365,8 +481,11 @@ impl Object {
             },
             sound: u.sound,
             sound_update: true,
+            sound_asked: Some(Instant::now()),
             media_url: u.media_url,
-        }
+        };
+        object.bake_still_frame();
+        object
     }
 
     /// Apply a full update; flags what changed.
@@ -405,11 +524,19 @@ impl Object {
             self.render.local_volume = None;
             self.render.local_scale = None;
             self.render.local_fit = None;
+            self.render.local_mesh_materials = None;
             self.render.local_appearance.clear();
             self.render.blinn_phong_faces = 0;
             self.foot_plane = None;
         }
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
+        // the region's answer to our own question (an object of the cache
+        // confirmed, one asked for again) puts back a still frame it shows,
+        // unless the texture was changed meanwhile (its script, an edit); so
+        // does an object it only named, which Firestorm leaves as it is
+        // (LLViewerRegion::probeCache, ACTIVE)
+        let answer = std::mem::take(&mut self.saved) | self.asked_again.take().is_some();
+        let keep_still = answer && self.still_over.is_some() && self.still_over == u.texture_entry;
         match &u.particles {
             ParticleUpdate::Keep => {}
             p => {
@@ -419,6 +546,9 @@ impl Object {
                 };
                 self.particle_update = Some(p.clone());
             }
+        }
+        if u.sound.id != self.sound.id || u.sound.flags != self.sound.flags {
+            self.sound_asked = Some(Instant::now());
         }
         self.sound = u.sound;
         self.sound_update = true;
@@ -455,6 +585,7 @@ impl Object {
         self.volume = u.volume;
         if u.texture_entry.is_some() {
             self.te = u.texture_entry;
+            self.still_over = None;
         }
         self.extra = u.extra;
         // Follow LLViewerObject::processUpdateMessage:
@@ -465,13 +596,93 @@ impl Object {
         }
         self.text = u.text;
         self.text_color = u.text_color;
+        let old_anim = self.tex_anim;
         if self.set_tex_anim(u.texture_anim, Instant::now()) {
             self.material_dirty = true;
         }
+        // only a new still frame goes over the texture entry just received:
+        // sent again unchanged, it leaves the script's own offsets alone
+        // (LLViewerTextureAnim::animateTextures, mLastFrame). Not so for an
+        // answer to a request of ours (hover tip, menu, "Reload avatar"),
+        // which those viewers do not send: it must not take the frame away.
+        if let Some(new) = &self.tex_anim
+            && (keep_still || !old_anim.is_some_and(|old| same_still_frame(&old, new)))
+        {
+            self.bake_still_frame();
+        }
         self.update_flags = u.update_flags;
         self.owner_id = u.owner_id;
+        // (this update's sound replaced the packet's)
+        self.packet_sound_owner = Uuid::nil();
         self.tree_species = u.tree_species;
         self.render.needs_records = true;
+    }
+
+    /// Whose sound this object's sound is, for the sound checks only: the
+    /// object's owner, else the one its AttachedSound packet named.
+    pub fn sound_owner(&self) -> Uuid {
+        if self.owner_id.is_nil() {
+            self.packet_sound_owner
+        } else {
+            self.owner_id
+        }
+    }
+
+    /// Write the frame of a rate-0 texture animation into the texture entry,
+    /// as LLVOVolume::animateTextures does once (setTEOffset, setTEScale,
+    /// setTERotation; the Second Life viewer and Firestorm alike,
+    /// indra/newview/llvovolume.cpp). The next texture entry the simulator
+    /// sends replaces it: a script that moves the texture itself, over an
+    /// animation left on at rate 0, shows its own offsets (#6157, #3405).
+    ///
+    /// Two differences. Those viewers compare the frame number alone, and
+    /// skip a new still frame that has the number of the last one shown; here
+    /// any change of the animation shows its frame. And their mode bit for
+    /// ON is also the one that says the offsets are animated (TRANSLATE), so
+    /// a ROTATE or SCALE at rate 0 clears the offsets of the texture entry;
+    /// here it keeps them, as a moving one does.
+    fn bake_still_frame(&mut self) {
+        let Some(a) = self.tex_anim.filter(is_still_frame) else { return };
+        let Some(te) = &mut self.te else { return };
+        self.still_over = Some(te.clone());
+        let p = tex_anim_params(&a);
+        let counter = clock_counter(&p, 0, 0.0, self.tex_anim_clock.phase);
+        // -1 (ALL_SIDES): every face; a face the object lacks: none
+        let only = usize::try_from(a.face).ok();
+        for (fi, face) in Arc::make_mut(te).faces.iter_mut().enumerate() {
+            if only.is_some_and(|f| f != fi) {
+                continue;
+            }
+            let x = frame_from_counter(
+                &p,
+                counter,
+                &TexXform {
+                    rot: face.rotation,
+                    scale: [face.scale_s, face.scale_t],
+                    offset: [face.offset_s, face.offset_t],
+                },
+            );
+            face.rotation = x.rot;
+            [face.scale_s, face.scale_t] = x.scale;
+            [face.offset_s, face.offset_t] = x.offset;
+        }
+        self.material_dirty = true;
+    }
+
+    /// The texture animation a client-side copy of the object takes: not a
+    /// still frame, which would go over the copied texture entry again.
+    pub fn copied_tex_anim(&self) -> Option<TextureAnim> {
+        self.tex_anim.filter(|a| !is_still_frame(a))
+    }
+
+    /// The other animations: the still frame, for an object that comes back
+    /// (`ObjectStore::restore_still_frame`).
+    pub fn still_frame(&self) -> Option<StillFrame> {
+        self.tex_anim.filter(is_still_frame).map(|anim| StillFrame {
+            anim,
+            clock: self.tex_anim_clock,
+            over: self.still_over.clone(),
+        })
     }
 
     /// Texture animation of a full update (None: the block is absent, the
@@ -501,6 +712,9 @@ impl Object {
         self.angular_velocity = t.angular_velocity;
         if let Some(plane) = t.foot_plane {
             self.foot_plane = Some(plane);
+        }
+        if t.texture_entry.is_some() {
+            self.still_over = None;
         }
         if let Some(te) = &t.texture_entry
             && self.te.as_ref() != Some(te)
@@ -871,11 +1085,21 @@ pub struct ObjectStore {
     free: Vec<usize>,
     by_key: FastMap<ObjKey, usize>,
     by_uuid: FastMap<Uuid, usize>,
+    /// Every avatar seen this session, in an update or a coarse location,
+    /// with the legacy name its update gave (empty when none). A J3 / L3
+    /// line can still name them after they left the region and the name
+    /// cache forgot them (#5837); kept until logout.
+    seen_avatars: HashMap<Uuid, String>,
+    seen_revision: u64,
     /// Local BP display choices for this region visit; not saved in caches.
     blinn_phong_previews: HashSet<Uuid>,
     /// parent key -> child indices
     children: FastMap<ObjKey, Vec<usize>>,
     count: usize,
+    /// Insertions through full updates, and among them non-avatar roots.
+    /// Count here, not from packet totals (which include retransmissions)
+    /// or the size of the store (which also reflects departures).
+    additions: [u64; 2],
     /// Removed objects whose GPU resources must be released by the scene.
     pub graveyard: Vec<Object>,
     /// Their slot indices, in removal order (a slot may be reused since).
@@ -948,15 +1172,24 @@ pub struct ObjectStore {
 /// is current again as soon as it thaws.
 struct HeldPoses {
     at: Instant,
-    poses: HashMap<ObjKey, HeldPose>,
+    /// By UUID: the region may give an object another number meanwhile, and
+    /// its old number to another one.
+    poses: HashMap<Uuid, HeldPose>,
+    /// The objects we move ourselves meanwhile (the photo mode's Edit): they
+    /// show where we put them, each time, and are held no more.
+    ours: HashSet<Uuid>,
 }
 
 /// An object's place when the world froze, in its parent's coordinates.
 #[derive(Debug, Clone, Copy)]
 struct HeldPose {
+    /// The region its coordinates are of.
+    region: RegionHandle,
     /// The parent it was drawn in: seated or unseated since, the pose
     /// means nothing in the new frame and the object goes where it is.
     parent_id: u32,
+    /// Its UUID, when it is known: the region may number it again.
+    parent: Option<Uuid>,
     pose: (Vec3, Quat),
 }
 
@@ -1076,9 +1309,11 @@ impl ObjectStore {
             if o.has_motion() && !self.worn_on_hud(idx) {
                 let pose = o.predicted(at, self.motion_time(o.key.region));
                 poses.insert(
-                    o.key,
+                    o.full_id,
                     HeldPose {
+                        region: o.key.region,
                         parent_id: o.parent_id,
+                        parent: self.parent_uuid(o),
                         pose,
                     },
                 );
@@ -1086,12 +1321,21 @@ impl ObjectStore {
         }
         for (key, pose) in extra {
             if let Some(o) = self.index_of(&key).and_then(|idx| self.get(idx)) {
-                let parent_id = o.parent_id;
-                poses.insert(key, HeldPose { parent_id, pose });
+                let held = HeldPose {
+                    region: key.region,
+                    parent_id: o.parent_id,
+                    parent: self.parent_uuid(o),
+                    pose,
+                };
+                poses.insert(o.full_id, held);
             }
         }
         log::info!("world frozen: {} moving objects held", poses.len());
-        self.held = Some(HeldPoses { at, poses });
+        self.held = Some(HeldPoses {
+            at,
+            poses,
+            ours: HashSet::new(),
+        });
     }
 
     /// Thaw the world: every object held is drawn where it is now (the
@@ -1100,8 +1344,8 @@ impl ObjectStore {
         let Some(held) = self.held.take() else {
             return;
         };
-        for key in held.poses.keys() {
-            if let Some(&idx) = self.by_key.get(key) {
+        for id in held.poses.keys() {
+            if let Some(&idx) = self.by_uuid.get(id) {
                 if let Some(o) = self.get_mut_untracked(idx)
                     && o.correction.is_some_and(|c| c.drawable.is_some())
                 {
@@ -1121,8 +1365,16 @@ impl ObjectStore {
 
     /// The place `o` is held at while the world is frozen.
     pub fn held_pose(&self, o: &Object) -> Option<(Vec3, Quat)> {
-        let held = self.held.as_ref()?.poses.get(&o.key)?;
-        (held.parent_id == o.parent_id).then_some(held.pose)
+        let held = self.held.as_ref()?.poses.get(&o.full_id)?;
+        let same_parent = match held.parent {
+            Some(id) => self.parent_uuid(o) == Some(id),
+            None => held.parent_id == o.parent_id,
+        };
+        (held.region == o.key.region && same_parent).then_some(held.pose)
+    }
+
+    fn parent_uuid(&self, o: &Object) -> Option<Uuid> {
+        self.parent_of(o).and_then(|idx| self.get(idx)).map(|o| o.full_id)
     }
 
     /// A report is about to change `idx` while the world is frozen: the
@@ -1134,13 +1386,79 @@ impl ObjectStore {
         let Some(o) = self.get(idx) else {
             return;
         };
-        if self.held.as_ref().is_some_and(|h| h.poses.contains_key(&o.key)) || self.worn_on_hud(idx) {
+        let id = o.full_id;
+        // (one that crossed a border is held again, in its new coordinates)
+        let held_here = |h: &HeldPoses| h.poses.get(&id).is_some_and(|p| p.region == o.key.region);
+        if self.held.as_ref().is_some_and(|h| held_here(h) || h.ours.contains(&id)) || self.worn_on_hud(idx) {
             return;
         }
-        let (key, parent_id) = (o.key, o.parent_id);
-        let pose = o.predicted(at, self.motion_time(o.key.region));
+        let pose = HeldPose {
+            region: o.key.region,
+            parent_id: o.parent_id,
+            parent: self.parent_uuid(o),
+            pose: o.predicted(at, self.motion_time(o.key.region)),
+        };
         if let Some(held) = &mut self.held {
-            held.poses.insert(key, HeldPose { parent_id, pose });
+            held.poses.insert(id, pose);
+        }
+    }
+
+    /// The build tools gave `idx` a new place, from the first step of a drag
+    /// on: a frozen world shows it there, with nothing left to fade of an
+    /// earlier report.
+    pub fn show_local_edit(&mut self, idx: usize) {
+        if self.held.is_none() {
+            return;
+        }
+        if let Some(o) = self.get_mut(idx) {
+            o.correction = None;
+            o.scale_correction = None;
+        }
+        self.let_go(idx);
+    }
+
+    /// The build tools gave `idx` a new place in its parent, to follow what
+    /// they do to its root: where a frozen world holds it, still.
+    pub fn hold_at(&mut self, idx: usize, position: Vec3, rotation: Option<Quat>) {
+        let id = self.get(idx).map(|o| o.full_id);
+        if let (Some(held), Some(id)) = (&mut self.held, id)
+            && let Some(held) = held.poses.get_mut(&id)
+        {
+            held.pose = (position, rotation.unwrap_or(held.pose.1));
+        }
+    }
+
+    /// We move `idx` ourselves: a frozen world shows it from now on.
+    fn let_go(&mut self, idx: usize) {
+        if self.held.is_none() {
+            return;
+        }
+        let id = self.get(idx).map(|o| o.full_id);
+        if let (Some(held), Some(id)) = (&mut self.held, id) {
+            held.poses.remove(&id);
+            held.ours.insert(id);
+        }
+    }
+
+    /// `let_go`, its linked prims too.
+    fn let_go_family(&mut self, idx: usize) {
+        if self.held.is_none() {
+            return;
+        }
+        self.let_go(idx);
+        let key = self.get(idx).map(|o| o.key);
+        for c in key.and_then(|key| self.children.get(&key)).cloned().unwrap_or_default() {
+            self.let_go(c);
+        }
+    }
+
+    /// We undid or redid an edit of these: a frozen world shows it.
+    pub fn note_undone(&mut self, region: RegionHandle, ids: &[Uuid]) {
+        for id in ids {
+            let here = |idx: &usize| self.get(*idx).is_some_and(|o| o.key.region == region);
+            if let Some(idx) = self.index_of_uuid(id).filter(here) {
+                self.let_go_family(idx);
+            }
         }
     }
 
@@ -1160,6 +1478,15 @@ impl ObjectStore {
                 scale: u.scale,
             };
             self.sent_edits.note(key, sent, now);
+            if let Some(idx) = self.index_of(&key) {
+                if u.linked && u.scale.is_none() {
+                    self.let_go(idx);
+                } else {
+                    // (stretched, or the root moved alone: its prims are given
+                    // new places in it)
+                    self.let_go_family(idx);
+                }
+            }
             if !(u.linked && u.scale.is_some()) {
                 continue;
             }
@@ -1492,7 +1819,10 @@ impl ObjectStore {
         } else {
             Quat::IDENTITY
         };
+        // (one received before we asked is not the answer)
+        let asked = o.asked_again.take_if(|at| received.is_some_and(|r| r < *at));
         o.apply_full(u);
+        o.asked_again = asked;
         o.angular_rotation = angular_rotation;
         o.parent_region = region;
         if let Some(sent) = sent {
@@ -1529,10 +1859,17 @@ impl ObjectStore {
         if (pose_active || o.scale_correction.is_some()) && !self.correcting.contains(&idx) {
             self.correcting.push(idx);
         }
+        if let Some((id, name)) = self.get(idx).filter(|o| o.is_avatar()).map(|o| (o.full_id, o.display_name())) {
+            self.note_avatar(id, name);
+        }
     }
 
     pub fn len(&self) -> usize {
         self.count
+    }
+
+    pub(crate) fn take_additions(&mut self) -> [u64; 2] {
+        std::mem::take(&mut self.additions)
     }
 
     pub fn get(&self, idx: usize) -> Option<&Object> {
@@ -1809,6 +2146,46 @@ impl ObjectStore {
         self.labelled(&self.texted_slots, |o| !o.is_avatar() && !o.text.is_empty())
     }
 
+    /// Every avatar seen this session, in an update or a coarse location,
+    /// with the legacy name its update gave (empty when none), and a
+    /// revision that changes when a resident joins or a name arrives.
+    pub fn seen_avatars(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
+        self.seen_avatars.iter().map(|(id, name)| (*id, name.as_str()))
+    }
+
+    pub fn seen_revision(&self) -> u64 {
+        self.seen_revision
+    }
+
+    /// Note an avatar of an object update or a coarse location: a warning
+    /// can still name them after they leave the region.
+    fn note_avatar(&mut self, id: Uuid, name: Option<String>) {
+        if id.is_nil() {
+            return;
+        }
+        let name = name.unwrap_or_default();
+        match self.seen_avatars.get_mut(&id) {
+            Some(old) => {
+                if !name.is_empty() && *old != name {
+                    *old = name;
+                    self.seen_revision = self.seen_revision.wrapping_add(1);
+                }
+            }
+            None => {
+                self.seen_avatars.insert(id, name);
+                self.seen_revision = self.seen_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    /// The ids of the coarse locations a region sent (CoarseLocations):
+    /// avatars further away than the loaded objects.
+    pub fn note_coarse_avatars(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        for id in ids {
+            self.note_avatar(id, None);
+        }
+    }
+
     pub fn index_of(&self, key: &ObjKey) -> Option<usize> {
         self.by_key.get(key).copied()
     }
@@ -1982,12 +2359,14 @@ impl ObjectStore {
     /// An object and everything linked under it.
     pub fn subtree(&self, idx: usize) -> Vec<usize> {
         let mut out = vec![idx];
+        // (an OpenSim linkset may hold thousands of prims)
+        let mut seen = HashSet::from([idx]);
         let mut next = 0;
         while let Some(&i) = out.get(next) {
             next += 1;
             if let Some(o) = self.get(i) {
                 for &k in self.children_of(&o.key) {
-                    if !out.contains(&k) {
+                    if seen.insert(k) {
                         out.push(k);
                     }
                 }
@@ -2047,6 +2426,72 @@ impl ObjectStore {
                 self.displaced
             );
         }
+    }
+
+    /// Whether an object of the object cache can come into the scene
+    /// (`NetEvent::SavedObjects`): not under an avatar or what it wears, nor
+    /// in the place of one that a region has sent.
+    pub fn has_room_for_saved(&self, region: RegionHandle, u: &ObjectUpdate) -> bool {
+        let at = |local_id: u32| ObjKey { region, local_id };
+        let parent = self.index_of(&at(u.parent_id)).and_then(|idx| self.get(idx));
+        let same = self.index_of_uuid(&u.full_id).and_then(|idx| self.get(idx));
+        !(u.parent_id != 0 && parent.is_some_and(|p| p.is_avatar() || p.is_attachment()))
+            && same.is_none_or(|o| o.saved || o.key == at(u.local_id))
+    }
+
+    /// Whether the object, or what it is a part of, is known from the object
+    /// cache alone.
+    pub fn is_saved(&self, mut idx: usize) -> bool {
+        for _ in 0..MAX_PARENT_DEPTH {
+            let Some(o) = self.get(idx) else { return false };
+            if o.saved {
+                return true;
+            }
+            let Some(parent) = self.parent_of(o) else { return false };
+            idx = parent;
+        }
+        false
+    }
+
+    /// An object is back with the texture entry it was drawn with: its still
+    /// frame is in it, or was replaced, and is not written over it again.
+    pub fn restore_still_frame(&mut self, key: &ObjKey, still: StillFrame) {
+        if let Some(o) = self.index_of(key).and_then(|idx| self.get_mut(idx)) {
+            o.tex_anim = Some(still.anim);
+            o.tex_anim_clock = still.clock;
+            o.still_over = still.over;
+            o.material_dirty = true;
+        }
+    }
+
+    /// We ask the region for these objects again (RequestMultipleObjects).
+    pub fn asked_again(&mut self, region: RegionHandle, local_ids: &[u32]) {
+        self.nothing_new(region, local_ids, Instant::now());
+    }
+
+    /// The next full update of these objects received from `at` on says
+    /// nothing new by itself.
+    pub fn nothing_new(&mut self, region: RegionHandle, local_ids: &[u32], at: Instant) {
+        for &local_id in local_ids {
+            if let Some(o) = self
+                .index_of(&ObjKey { region, local_id })
+                .and_then(|idx| self.get_mut_untracked(idx))
+            {
+                o.asked_again = Some(at);
+            }
+        }
+    }
+
+    pub fn mark_saved(&mut self, key: &ObjKey) {
+        if let Some(o) = self.index_of(key).and_then(|idx| self.get_mut(idx)) {
+            o.saved = true;
+        }
+    }
+
+    /// Whether another object took the local id of this one (`displace`):
+    /// its region has not said since where it is, if it is there at all.
+    pub fn is_displaced(&self, key: &ObjKey) -> bool {
+        (1..=self.displaced).contains(&CARRIED_LOCAL_ID.wrapping_sub(key.local_id))
     }
 
     /// Objects whose local id another one took (`displace`).
@@ -2114,6 +2559,8 @@ impl ObjectStore {
             return old;
         }
         let mut obj = Object::from_update(region, u);
+        self.additions[0] += 1;
+        self.additions[1] += u64::from(obj.parent_id == 0 && !obj.is_avatar());
         if received.is_some() {
             obj.motion_time = self.report_clock(region, received);
         }
@@ -2164,11 +2611,28 @@ impl ObjectStore {
         self.insert(object)
     }
 
+    /// `upsert_preview` of a copy of an object, with its still frame: its
+    /// relief maps follow the frame as on that object.
+    pub fn upsert_preview_copy(&mut self, parent: Option<ObjKey>, update: ObjectUpdate, still: Option<StillFrame>) {
+        let key = ObjKey {
+            region: PREVIEW_REGION,
+            local_id: update.local_id,
+        };
+        self.upsert_preview(parent, update);
+        if let Some(still) = still {
+            self.restore_still_frame(&key, still);
+        }
+    }
+
     /// Put a new object in a slot, under its key and its UUID.
     fn insert(&mut self, mut obj: Object) -> usize {
         let key = obj.key;
         if obj.motion_time.is_nan() {
             obj.motion_time = self.motion_time(key.region);
+        }
+        if obj.is_avatar() {
+            let (id, name) = (obj.full_id, obj.display_name());
+            self.note_avatar(id, name);
         }
         let idx = match self.free.pop() {
             Some(i) => i,
@@ -2419,6 +2883,20 @@ mod tests {
                 })
             },
         );
+    }
+
+    /// A local mesh preview's own material, like a dropped local look, is
+    /// drawn without the simulator's override of the prim under it.
+    #[test]
+    fn a_local_mesh_material_is_drawn_without_the_simulator_override() {
+        let mut object = Object::from_update(1, update(5, PRIM, ""));
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(std::sync::Arc::from(vec![Some(look), None]));
+        assert!(object.takes_simulator_override(0), "no local mesh shown: the prim's own look");
+        object.render.local_volume = Some(Box::default());
+        assert_eq!(object.visual_material(0), Some(look));
+        assert!(!object.takes_simulator_override(0));
+        assert!(object.takes_simulator_override(1), "a face with no material of its own keeps it");
     }
 
     #[test]
@@ -2921,6 +3399,218 @@ mod tests {
         assert!(again == gone && s.is_arrival(again));
     }
 
+    /// The animation as a full update carries it, and its texture entry.
+    fn still_update(a: TextureAnim, te: &Arc<TextureEntry>) -> ObjectUpdate {
+        let mut u = update(1, PRIM, "");
+        u.texture_anim = Some(a);
+        u.texture_entry = Some(te.clone());
+        u
+    }
+
+    /// Every face showing one cell of a 4 x 4 sheet.
+    fn cell(offset: [f32; 2]) -> Arc<TextureEntry> {
+        let mut te = TextureEntry::default();
+        for f in &mut te.faces {
+            (f.scale_s, f.scale_t) = (0.25, 0.25);
+            [f.offset_s, f.offset_t] = offset;
+        }
+        Arc::new(te)
+    }
+
+    fn face_xform(o: &Object, face: usize) -> ([f32; 2], [f32; 2], f32) {
+        let f = o.te.as_ref().expect("texture entry").face(face);
+        ([f.scale_s, f.scale_t], [f.offset_s, f.offset_t], f.rotation)
+    }
+
+    fn terse_te(o: &Object, te: Arc<TextureEntry>) -> TerseUpdate {
+        TerseUpdate {
+            local_id: 1,
+            state: o.state,
+            is_avatar: false,
+            foot_plane: None,
+            position: o.position,
+            velocity: Vec3::ZERO,
+            acceleration: Vec3::ZERO,
+            rotation: o.rotation,
+            angular_velocity: Vec3::ZERO,
+            texture_entry: Some(te),
+        }
+    }
+
+    /// A sprite avatar (#6157): the script leaves
+    /// llSetTextureAnim(ANIM_ON | LOOP, ALL_SIDES, 0, 0, 0, 0.0, 0.0) on and
+    /// moves the texture itself.
+    #[test]
+    fn a_script_moves_its_texture_over_an_animation_left_on_at_rate_0() {
+        // the grid of 0 as a full update reads it, then a compressed one
+        for grid in [1, 0] {
+            let still = TextureAnim {
+                size_x: grid,
+                size_y: grid,
+                length: 0.0,
+                ..anim(TextureAnim::ON | TextureAnim::LOOP, 0.0)
+            };
+            let first = cell([-0.375, 0.375]);
+            let mut o = Object::from_update(1, still_update(still, &first));
+            // the frame shows once, until the script's next change
+            let whole = if grid == 1 { [1.0, 1.0] } else { [0.25, 0.25] };
+            assert_eq!(face_xform(&o, 0), (whole, [0.0, 0.0], 0.0));
+            // the received entry is shared (cache): never written to
+            assert_eq!(first.face(0).offset_s, -0.375);
+
+            for offset in [[-0.125, 0.375], [-0.375, 0.375], [0.125, -0.125]] {
+                o.material_dirty = false;
+                o.apply_terse(&terse_te(&o, cell(offset)));
+                assert!(o.material_dirty);
+                assert_eq!(face_xform(&o, 5), ([0.25, 0.25], offset, 0.0));
+            }
+            // a full update sends the same animation again (hover text, worn
+            // again…), its grid read either way
+            for (again, offset) in [(1, [0.375, 0.125]), (0, [0.125, 0.125])] {
+                let same = TextureAnim {
+                    size_x: again,
+                    size_y: again,
+                    ..still
+                };
+                o.apply_full(still_update(same, &cell(offset)));
+                assert_eq!(face_xform(&o, 0), ([0.25, 0.25], offset, 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_still_frame_shows_until_the_next_texture_entry() {
+        // llSetTextureAnim(ANIM_ON, 2, 4, 4, 5, 1, 0): frame 5 on face 2
+        let frame = |n: f32| TextureAnim {
+            face: 2,
+            size_x: 4,
+            size_y: 4,
+            start: n,
+            ..anim(TextureAnim::ON, 0.0)
+        };
+        let te = Arc::new(TextureEntry::default());
+        let plain = ([1.0, 1.0], [0.0, 0.0], 0.0);
+        let mut o = Object::from_update(1, still_update(frame(5.0), &te));
+        assert_eq!(face_xform(&o, 2), ([0.25, 0.25], [-0.125, 0.125], 0.0));
+        assert_eq!(face_xform(&o, 1), plain, "the other faces stay");
+        // a motion report without a texture entry keeps it
+        let mut moved = terse_te(&o, te.clone());
+        moved.texture_entry = None;
+        o.apply_terse(&moved);
+        assert_eq!(face_xform(&o, 2).1, [-0.125, 0.125]);
+        // another frame, with the same texture entry
+        o.apply_full(still_update(frame(6.0), &te));
+        assert_eq!(face_xform(&o, 2).1, [0.125, 0.125]);
+        // a copy keeps what is shown, and does not draw the frame again
+        assert_eq!(o.copied_tex_anim(), None);
+        // the same one again: the texture entry, as the reference viewers
+        o.apply_full(still_update(frame(6.0), &te));
+        assert_eq!(face_xform(&o, 2), plain);
+        // but not when we asked for it, or knew it from the cache
+        o.apply_full(still_update(frame(5.0), &te));
+        for from_cache in [false, true] {
+            (o.saved, o.asked_again) = (from_cache, (!from_cache).then(Instant::now));
+            o.apply_full(still_update(frame(5.0), &te));
+            assert_eq!(face_xform(&o, 2).1, [-0.125, 0.125]);
+        }
+        // (what its script or an edit changed meanwhile shows)
+        for from_cache in [false, true] {
+            let changed = cell([0.375, -0.375]);
+            (o.saved, o.asked_again) = (from_cache, (!from_cache).then(Instant::now));
+            o.apply_full(still_update(frame(5.0), &changed));
+            assert_eq!(face_xform(&o, 2).1, [0.375, -0.375]);
+            o.apply_full(still_update(frame(6.0), &te));
+            o.apply_full(still_update(frame(5.0), &te));
+            assert_eq!(face_xform(&o, 2).1, [-0.125, 0.125]);
+        }
+        // (once: the next one is the region's own)
+        o.apply_full(still_update(frame(5.0), &te));
+        assert_eq!(face_xform(&o, 2), plain);
+        // off, then on again: the frame is new
+        o.apply_full(still_update(TextureAnim { mode: 0, ..frame(6.0) }, &te));
+        assert_eq!(face_xform(&o, 2), plain);
+        o.apply_full(still_update(frame(6.0), &te));
+        assert_eq!(face_xform(&o, 2).1, [0.125, 0.125]);
+    }
+
+    #[test]
+    fn an_update_received_before_the_request_is_not_its_answer() {
+        let still = TextureAnim {
+            size_x: 4,
+            size_y: 4,
+            start: 5.0,
+            ..anim(TextureAnim::ON, 0.0)
+        };
+        let te = Arc::new(TextureEntry::default());
+        let mut store = ObjectStore::default();
+        let now = Instant::now();
+        let idx = store.upsert_at(1, still_update(still, &te), Some(now), now);
+        store.asked_again(1, &[1]);
+        // queued before the request, with another frame; then the answer
+        let next = TextureAnim { start: 6.0, ..still };
+        store.upsert_at(1, still_update(next, &te), Some(now), Instant::now());
+        let later = Instant::now() + std::time::Duration::from_millis(1);
+        for (offset, what) in [([0.125, 0.125], "the answer"), ([0.0, 0.0], "the region's own")] {
+            store.upsert_at(1, still_update(next, &te), Some(later), later);
+            assert_eq!(face_xform(store.get(idx).unwrap(), 0).1, offset, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_smooth_still_frame_with_a_grid_of_1_is_not_one_without_a_grid() {
+        let smooth = |grid| TextureAnim {
+            size_x: grid,
+            size_y: grid,
+            ..anim(SMOOTH_ON, 0.0)
+        };
+        let te = cell([0.125, 0.125]);
+        let mut o = Object::from_update(1, still_update(smooth(0), &te));
+        assert_eq!(face_xform(&o, 0).0, [0.25, 0.25]);
+        o.apply_full(still_update(smooth(1), &te));
+        assert_eq!(face_xform(&o, 0).0, [1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_still_rotation_keeps_the_offsets_and_gives_way_to_the_script() {
+        // a leftover ROTATE at rate 0 no longer pins the texture (#3405)
+        let turned = TextureAnim {
+            start: 0.5,
+            ..anim(TextureAnim::ON | TextureAnim::SMOOTH | TextureAnim::ROTATE, 0.0)
+        };
+        let mut o = Object::from_update(1, still_update(turned, &cell([0.125, 0.125])));
+        assert_eq!(face_xform(&o, 0), ([0.25, 0.25], [0.125, 0.125], 0.5));
+        let mut te = TextureEntry::default();
+        te.faces[0].rotation = 1.25;
+        let te = Arc::new(te);
+        o.apply_terse(&terse_te(&o, te.clone()));
+        assert_eq!(face_xform(&o, 0).2, 1.25);
+        // the script's own stays when we ask for the object again
+        o.asked_again = Some(Instant::now());
+        o.apply_full(still_update(turned, &te));
+        assert_eq!(face_xform(&o, 0).2, 1.25);
+    }
+
+    #[test]
+    fn a_moving_animation_never_touches_the_texture_entry() {
+        let te = cell([0.125, 0.125]);
+        for a in [anim(SMOOTH_ON, 0.25), anim(TextureAnim::ON, -1.0), anim(TextureAnim::LOOP, 0.0)] {
+            let mut o = Object::from_update(1, still_update(a, &te));
+            o.apply_full(still_update(TextureAnim { start: 3.0, ..a }, &te));
+            assert_eq!(o.te.as_ref(), Some(&te));
+            assert!(o.copied_tex_anim().is_some());
+        }
+        // a smooth animation stopped at rate 0 stays where it was
+        let mut o = Object::from_update(1, still_update(anim(SMOOTH_ON, 0.25), &te));
+        o.tex_anim_clock.phase = 0.4;
+        let stopped = TextureAnim {
+            size_x: 0,
+            size_y: 0,
+            ..anim(SMOOTH_ON, 0.0)
+        };
+        o.apply_full(still_update(stopped, &te));
+        assert!((face_xform(&o, 0).1[0] - 0.4).abs() < 0.05);
+    }
+
     #[test]
     fn tex_anim_clock_follows_firestorm() {
         let t0 = Instant::now();
@@ -3043,6 +3733,18 @@ mod tests {
 
     fn key(region: RegionHandle, local_id: u32) -> ObjKey {
         ObjKey { region, local_id }
+    }
+
+    #[test]
+    fn additions_exclude_updates_and_renumbering_and_distinguish_scenery_roots() {
+        let (mut s, ..) = dressed();
+        assert_eq!(s.take_additions(), [3, 0]);
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, resent(21, 21, 20, PRIM));
+        s.upsert(2, resent(20, 42, 0, PRIM));
+        assert_eq!(s.take_additions(), [2, 1]);
+        assert_eq!(s.take_additions(), [0, 0]);
     }
 
     #[test]
@@ -3948,6 +4650,168 @@ mod tests {
         assert_eq!(touched, [walker, door, own_idx]);
         let later = at + Duration::from_secs(1);
         near(s.predicted(s.get(door).expect("door"), later).0, Vec3::Z * 2.0);
+    }
+
+    /// The photo mode's Edit: an object we move shows where we put it, each
+    /// time, while everything else keeps still.
+    #[test]
+    fn in_a_frozen_world_what_we_move_shows_every_time() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let door = s.upsert(1, update(20, PRIM, ""));
+        let lamp = s.upsert(1, update(30, PRIM, ""));
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        // (well after any correction has faded)
+        let later = at + Duration::from_secs(5);
+        let drawn = |s: &ObjectStore, idx: usize| s.predicted(s.get(idx).expect("object"), later).0;
+        let to = |local_id: u32, x: f32| TransformUpdate {
+            local_id,
+            position: Some(Vec3::X * x),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        };
+        // each move: placed by the build tools, sent, then echoed
+        let place = |s: &mut ObjectStore, idx: usize, local_id: u32, x: f32| {
+            s.get_mut(idx).expect("object").position = Vec3::X * x;
+            s.note_sent_transforms(1, &[to(local_id, x)], at);
+            s.apply_terse(idx, &terse(local_id, Vec3::X * x, Vec3::ZERO));
+        };
+        for x in [1.0, 2.0] {
+            place(&mut s, chair, 10, x);
+            near(drawn(&s, chair), Vec3::X * x);
+        }
+        // someone else's door opens: not on screen
+        s.apply_terse(door, &terse(20, Vec3::Z, Vec3::ZERO));
+        near(drawn(&s, door), Vec3::ZERO);
+        // held by a report before our first move, it shows all the same
+        s.apply_terse(lamp, &terse(30, Vec3::Y, Vec3::ZERO));
+        near(drawn(&s, lamp), Vec3::ZERO);
+        place(&mut s, lamp, 30, 3.0);
+        near(drawn(&s, lamp), Vec3::X * 3.0);
+        s.release_poses();
+        near(drawn(&s, chair), Vec3::X * 2.0);
+        near(drawn(&s, door), Vec3::Z);
+        near(drawn(&s, lamp), Vec3::X * 3.0);
+        // the next freeze holds them all again
+        s.hold_poses(at, []);
+        s.apply_terse(chair, &terse(10, Vec3::X * 9.0, Vec3::ZERO));
+        near(drawn(&s, chair), Vec3::X * 2.0);
+    }
+
+    /// "Edit linked", the root moved alone: the build tools shift the other
+    /// prims the other way each time, so that they stay where they are.
+    #[test]
+    fn in_a_frozen_world_a_root_moved_alone_leaves_its_prims_in_place() {
+        let mut s = ObjectStore::default();
+        let root = s.upsert(1, update(10, PRIM, ""));
+        let mut child = update(11, PRIM, "");
+        child.parent_id = 10;
+        child.position = Vec3::Y;
+        let child = s.upsert(1, child);
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        for x in [1.0, 2.0] {
+            let place = Vec3::Y - Vec3::X * x;
+            s.get_mut(root).expect("root").position = Vec3::X * x;
+            s.get_mut(child).expect("child").position = place;
+            let alone = TransformUpdate {
+                local_id: 10,
+                position: Some(Vec3::X * x),
+                rotation: None,
+                scale: None,
+                linked: false,
+                uniform: false,
+            };
+            s.note_sent_transforms(1, &[alone], at);
+            s.apply_terse(root, &terse(10, Vec3::X * x, Vec3::ZERO));
+            s.apply_terse(child, &terse(11, place, Vec3::ZERO));
+            assert!(s.held_pose(s.get(child).expect("child")).is_none(), "move {x}");
+            near(s.predicted(s.get(child).expect("child"), at + Duration::from_secs(5)).0, place);
+        }
+    }
+
+    /// The region gives an object another number (a restart, a crossing):
+    /// what we moved stays ours, and what was held stays where it was, not
+    /// the objects that take their old numbers.
+    #[test]
+    fn in_a_frozen_world_a_new_number_changes_nothing() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let door = s.upsert(1, update(20, PRIM, ""));
+        let at = Instant::now();
+        let later = at + Duration::from_secs(5);
+        let drawn = |s: &ObjectStore, idx: usize| s.predicted(s.get(idx).expect("object"), later).0;
+        s.hold_poses(at, []);
+        s.get_mut(chair).expect("chair").position = Vec3::X;
+        let moved = TransformUpdate {
+            local_id: 10,
+            position: Some(Vec3::X),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        };
+        s.note_sent_transforms(1, &[moved], at);
+        s.apply_terse(door, &terse(20, Vec3::Z, Vec3::ZERO));
+        for (idx, new, id, place) in [(chair, 110, 10, Vec3::X), (door, 120, 20, Vec3::Z)] {
+            let mut renumbered = update(new, PRIM, "");
+            renumbered.full_id = Uuid::from_u128(id);
+            renumbered.position = place;
+            assert_eq!(s.upsert(1, renumbered), idx, "the same object");
+        }
+        s.apply_terse(chair, &terse(110, Vec3::X * 2.0, Vec3::ZERO));
+        // (held no more: it glides to its place, frame after frame)
+        let moved = s.get(chair).expect("chair");
+        assert_eq!(moved.position, Vec3::X * 2.0);
+        assert!(s.held_pose(moved).is_none(), "still ours");
+        s.apply_terse(door, &terse(120, Vec3::Z * 2.0, Vec3::ZERO));
+        near(drawn(&s, door), Vec3::ZERO);
+        // a held part of a linkset whose root is numbered again
+        let root = s.upsert(1, update(30, PRIM, ""));
+        let mut part = update(31, PRIM, "");
+        part.parent_id = 30;
+        let part = s.upsert(1, part);
+        s.apply_terse(part, &terse(31, Vec3::Z, Vec3::ZERO));
+        near(drawn(&s, part), Vec3::ZERO);
+        let mut renumbered = update(130, PRIM, "");
+        renumbered.full_id = Uuid::from_u128(30);
+        assert_eq!(s.upsert(1, renumbered), root);
+        near(drawn(&s, part), Vec3::ZERO);
+        // two others take the old numbers
+        for (number, id) in [(10, 91), (20, 92)] {
+            let mut other = update(number, PRIM, "");
+            other.full_id = Uuid::from_u128(id);
+            other.position = Vec3::Y;
+            let other = s.upsert(1, other);
+            near(drawn(&s, other), Vec3::Y);
+            s.apply_terse(other, &terse(number, Vec3::Y * 3.0, Vec3::ZERO));
+            near(drawn(&s, other), Vec3::Y);
+        }
+    }
+
+    /// Undo goes to the simulator, whose answer is a report like another's.
+    #[test]
+    fn in_a_frozen_world_an_undo_shows() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let mut leg = update(11, PRIM, "");
+        leg.parent_id = 10;
+        let leg = s.upsert(1, leg);
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        let id = s.get(chair).expect("chair").full_id;
+        s.note_undone(1, &[id]);
+        s.apply_terse(chair, &terse(10, Vec3::X, Vec3::ZERO));
+        // held no more: it glides to its place like any report
+        let chair = s.get(chair).expect("chair");
+        assert_eq!(chair.position, Vec3::X);
+        assert!(s.held_pose(chair).is_none());
+        // its prims too: the simulator puts them back with it
+        s.apply_terse(leg, &terse(11, Vec3::Z, Vec3::ZERO));
+        assert!(s.held_pose(s.get(leg).expect("leg")).is_none());
     }
 
     #[test]

@@ -3,6 +3,9 @@
 //   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llinspectavatar.cpp, newview/llinspectavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -170,7 +173,7 @@ pub(super) fn show(
         row,
         closable,
     );
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("people-sheet-scroll", id))
         .auto_shrink([false, false])
         .show(&mut child(ui, rest, ("people-sheet-body", id)), |ui| {

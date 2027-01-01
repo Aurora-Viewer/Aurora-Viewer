@@ -23,6 +23,9 @@ pub struct Entry {
     pub separator: bool,
     pub enabled: bool,
     pub checked: Option<bool>,
+    /// The keys of the row's shortcut, as the menu writes them at its right
+    /// end (the Legacy Viewer's menus do too); empty without one.
+    pub keys: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,7 +130,7 @@ pub fn scope(ui: &mut Ui, target: Option<String>, body: impl FnOnce(&mut Ui)) ->
 }
 
 /// Synthetic responses never receive pointer/keyboard input from the hidden UI.
-pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked: Option<bool>) -> Response {
+pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked: Option<bool>, keys: &str) -> Response {
     let (id, clicked) = SESSION.with_borrow_mut(|session| {
         let Some(session) = session else { return (String::new(), false) };
         let id = format!("{PREFIX}{}", session.path.join("/"));
@@ -154,6 +157,7 @@ pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked
                 separator: false,
                 enabled,
                 checked,
+                keys: keys.to_owned(),
             });
         }
         let clicked = enabled && !group && !session.fired && session.target.as_ref() == Some(&id);
@@ -190,6 +194,7 @@ pub fn information(icon: &str, label: &str, separator: bool) {
             separator,
             enabled: false,
             checked: None,
+            keys: String::new(),
         });
     });
 }
@@ -223,6 +228,15 @@ pub fn publish(ctx: &egui::Context, catalogue: Catalogue) {
 
 pub fn current() -> Arc<Catalogue> {
     CURRENT.with_borrow(Clone::clone)
+}
+
+/// A menu command's own key: the last part of its path
+/// (`menu:common-world/world-show-more/world-property-lines` →
+/// `world-property-lines`), which names its other names
+/// (`menu-keywords-<key>`).
+pub fn key(command: &str) -> &str {
+    let path = command.strip_prefix(PREFIX).unwrap_or(command);
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 pub fn catalogue(ctx: &egui::Context) -> Arc<Catalogue> {
@@ -288,14 +302,17 @@ fn show_children(
         } else {
             entry.checked
         };
-        let response = if entry.group {
-            menu::command_submenu(ui, p, icon, label, true, |ui| {
-                show_children(ui, p, toolbar, settings, catalogue, &button.command, visited);
-            })
-            .interact(egui::Sense::click_and_drag())
-        } else {
-            menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked)
-        };
+        // its menus give their keys around it
+        let response = menu::keyed(key(&button.command), || {
+            if entry.group {
+                menu::command_submenu(ui, p, icon, label, true, |ui| {
+                    show_children(ui, p, toolbar, settings, catalogue, &button.command, visited);
+                })
+                .interact(egui::Sense::click_and_drag())
+            } else {
+                menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked, &entry.keys)
+            }
+        });
         if response.rect.is_positive() {
             rects.push(response.rect);
             ranks.push(rank);

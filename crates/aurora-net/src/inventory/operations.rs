@@ -17,6 +17,8 @@
 //     llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel UDP-Msg, inventory over
+//     UDP for OpenSim)
 //   [Second Life viewer] newview/llappcorehttp.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only

@@ -8,7 +8,7 @@ use super::widgets;
 use crate::camera::track::Keyframe;
 use crate::director_thumbs::PoseKey;
 use crate::theme::Palette;
-use egui::{Id, Pos2, Rect, Sense, Stroke, TextureId, Vec2};
+use egui::{Color32, Id, Pos2, Rect, Sense, Stroke, TextureId, Vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -117,6 +117,19 @@ impl View {
     /// The second under `x`, within the view.
     pub fn time_at(&self, x: f32, left: f32, width: f32) -> f32 {
         (self.start + (x - left) / self.scale(width)).clamp(self.start, self.start + self.span)
+    }
+}
+
+/// How a mark of the strip looks, a keyframe or a light change: its colour,
+/// and how much larger than at rest it is. Under the pointer it grows: the
+/// lane has no colour of its own to say it in on every skin.
+pub fn mark(p: &Palette, selected: bool, hovered: bool) -> (Color32, f32) {
+    if selected {
+        (p.violet_light, 1.5)
+    } else if hovered {
+        (p.ink, 1.0)
+    } else {
+        (p.ink, 0.0)
     }
 }
 
@@ -294,6 +307,23 @@ pub fn thumbnails(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The marks lie on the lane, not on a violet face: a light skin's
+    /// `on_accent` would hide the one under the pointer.
+    #[test]
+    fn a_mark_is_seen_on_any_skin() {
+        use crate::interface_colors::contrast;
+        let light = crate::theme::Theme {
+            field: "#F4F4F8".into(),
+            ink: "#16161E".into(),
+            ..Default::default()
+        };
+        for p in [crate::theme::Theme::default().palette(), light.palette()] {
+            let ((at_rest, size), (hovered, larger)) = (mark(&p, false, false), mark(&p, false, true));
+            assert!(contrast(at_rest, p.field) >= 3.0 && contrast(hovered, p.field) >= 3.0);
+            assert!(larger > size, "what tells that it is hovered");
+        }
+    }
 
     #[test]
     fn the_whole_ruler_maps_as_before_zoom() {

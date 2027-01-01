@@ -3,12 +3,24 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, name tag Z-offset)
 //   newview/quickprefs.cpp
 //     Copyright (C) 2011, WoLf Loonie @ Second Life
 //     Copyright (C) 2013, Zi Ree @ Second Life
 //     Copyright (C) 2013, Ansariel Hiller @ Second Life
 //     Copyright (C) 2013, Cinder Biscuits @ Me too
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/app_settings/quick_preferences.xml,
+//   newview/skins/default/xui/en/floater_quickprefs.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by WoLf Loonie (the window and its first rows), Zi Ree
+//     (FIRE-8955, the list of rows), Ansariel Hiller (FIRE-19351, maximum
+//     complexity; FIRE-19352, maximum avatars; hover height; look-at target;
+//     LOD step; personal lighting button), Whirly Fizzle (patch provided,
+//     FIRE-1478, avatar physics detail and name tags; FIRE-7085, bandwidth
+//     steps), Tankmaster Finesmith (LOD maximum) and Holy Gavenkrantz
+//     (FIRE-6340, the bandwidth row brought back)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

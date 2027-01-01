@@ -48,6 +48,55 @@ fn menu_catalogue_collection_has_no_actions_and_contains_stable_distinct_command
     assert_eq!(ids, next_ids, "flight changes a label, never a saved command identity");
 }
 
+/// The main menu is drawn from the entries: they carry the keys of the rows
+/// that show a shortcut, and the menu writes them (it showed none from the
+/// customizable interface, #3737, until 2026-12-24).
+#[test]
+fn the_main_menu_shows_the_keys_of_its_rows() {
+    const HUDS: &str = "menu:common-world/-HUDs-";
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    let mut painted = |keys: &str| {
+        st.hud_keys = keys.to_owned();
+        st.ui_feature_keys = "Ctrl+Alt+F1".to_owned();
+        let mut toolbar = ToolbarUi::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            collect_menu(ui, &p, &mut panels, &st);
+            commands::show(ui, &p, &mut toolbar, &ToolbarSettings::default(), HUDS);
+        });
+        output.textures_delta.clear();
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        (commands::catalogue(&ctx), texts)
+    };
+    let (catalogue, texts) = painted("Alt+Shift+H");
+    let huds = catalogue.find("menu:common-world/-HUDs-/ui-bars-show-huds").expect("Show HUDs");
+    assert_eq!((huds.keys.as_str(), huds.checked), ("Alt+Shift+H", Some(true)));
+    let ui_feature = "menu:common-advanced/render-features-menu/render-features-ui";
+    assert_eq!(catalogue.find(ui_feature).expect("UI").keys, "Ctrl+Alt+F1");
+    assert!(catalogue.find(HUDS).expect("HUDs").keys.is_empty(), "a sub-menu has none");
+    assert!(texts.iter().any(|text| text == "Alt+Shift+H"), "{texts:?}");
+    // rebound, then without a key
+    assert!(painted("F7").1.iter().any(|text| text == "F7"));
+    let (catalogue, texts) = painted("");
+    assert!(
+        catalogue
+            .find("menu:common-world/-HUDs-/ui-bars-show-huds")
+            .expect("Show HUDs")
+            .keys
+            .is_empty()
+    );
+    assert!(!texts.iter().any(|text| text.contains("Alt") || text == "F7"), "{texts:?}");
+}
+
 #[test]
 fn moved_menu_commands_use_their_native_handlers_and_current_enabled_guards() {
     let ctx = egui::Context::default();
@@ -544,4 +593,92 @@ fn toolbar_only_commands_have_a_menu_row() {
         entries.find("menu:common-world/vr_view").is_some(),
         crate::ui::toolbar::ready("vr_view")
     );
+}
+
+/// Every `menu-keywords-<key>` of the English catalogue names a command of
+/// the main menu: a key renamed or a typo would leave its words unused.
+#[test]
+fn menu_search_keywords_name_main_menu_commands() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    st.marketplace = true;
+    st.region_console = true;
+    st.release_notes = true;
+    ctx.run_ui(Default::default(), |ui| collect_menu(ui, &p, &mut panels, &st))
+        .textures_delta
+        .clear();
+    let entries = commands::catalogue(&ctx);
+    let leaves: std::collections::HashSet<&str> = entries
+        .entries
+        .iter()
+        .filter(|entry| entry.button.command.starts_with(commands::PREFIX))
+        .map(|entry| commands::key(&entry.button.command))
+        .collect();
+    let english = aurora_i18n::SOURCES
+        .iter()
+        .find(|(code, _)| *code == "en")
+        .map(|(_, source)| *source)
+        .expect("English catalogue");
+    let keys: Vec<&str> = english
+        .lines()
+        .filter_map(|line| line.strip_prefix("menu-keywords-"))
+        .filter_map(|line| line.split(" = ").next())
+        .collect();
+    assert!(keys.len() > 50, "{}", keys.len());
+    let unknown: Vec<&&str> = keys.iter().filter(|key| !leaves.contains(**key)).collect();
+    assert!(unknown.is_empty(), "keywords for no main menu command: {unknown:?}");
+}
+
+/// The toolbar editor's search reads the menu entries' other names too, a
+/// native button through the menu entry it stands for, and forgives a
+/// letter off only once nothing matches as typed.
+#[test]
+fn toolbar_search_finds_buttons_by_their_menu_entries_other_names() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let st = super::islands::tests::status(true, true);
+    ctx.run_ui(Default::default(), |ui| collect_menu(ui, &p, &mut panels, &st))
+        .textures_delta
+        .clear();
+    let tiles = toolbar::catalogue_view::entries(
+        &crate::ui::skin::Layout::default(),
+        &ToolbarSettings::default(),
+        &commands::catalogue(&ctx),
+    );
+    let found = |query: &str| -> Vec<String> {
+        let filter = toolbar::sort_key(query);
+        tiles
+            .iter()
+            .filter(|tile| tile.matches(&filter))
+            .map(|tile| tile.button.command.clone())
+            .collect()
+    };
+    let near = |query: &str| -> Vec<String> {
+        let filter = toolbar::sort_key(query);
+        tiles
+            .iter()
+            .filter(|tile| tile.near(&filter))
+            .map(|tile| tile.button.command.clone())
+            .collect()
+    };
+    let property_lines = found("parcel borders");
+    assert!(
+        property_lines.iter().any(|c| c.ends_with("/world-property-lines")),
+        "{property_lines:?}"
+    );
+    // native buttons: About Land and the mini map, through their menu entries
+    assert!(
+        found("land settings").contains(&"aboutland".to_owned()),
+        "{:?}",
+        found("land settings")
+    );
+    assert!(found("radar map").contains(&"minimap".to_owned()), "{:?}", found("radar map"));
+    // a typo finds nothing as typed, then the entry one letter off
+    assert!(found("proprty lines").is_empty());
+    let typo = near("proprty lines");
+    assert!(typo.iter().any(|c| c.ends_with("/world-property-lines")), "{typo:?}");
+    assert!(near("qzxwv").is_empty());
 }

@@ -45,6 +45,28 @@ fn gltf_interleaved_vertices_instance_transforms_and_sparse_positions() {
         "accessors":[{"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":3,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}}]});
     let doc = Document::parse(&serde_json::to_vec(&doc).expect("JSON"), |_| Ok(sparse_bytes.clone())).expect("sparse document");
     assert_eq!(gltf::attribute::<3>(&doc, 0).expect("sparse accessor")[2], [0.0, 1.0, 0.0]);
+    // a count nothing in the file stands for is refused, not allocated
+    let mut huge = doc.json.clone();
+    huge["accessors"][0]["count"] = json!(2_000_000_000u32);
+    let huge = Document::parse(&serde_json::to_vec(&huge).expect("JSON"), |_| Ok(sparse_bytes.clone())).expect("sparse document");
+    assert!(matches!(gltf::attribute::<3>(&huge, 0), Err(crate::AssetError::TooLarge(_))));
+    // nor with 32-bit indices, or a stride that counts the same bytes again
+    let sparse = json!({"count": 1, "indices": {"bufferView": 0, "componentType": 5125}, "values": {"bufferView": 0}});
+    let count = 2_000_000_000u32;
+    let refused = json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": "mesh.bin", "byteLength": 12}],
+        "bufferViews": [{"buffer": 0, "byteLength": 12}, {"buffer": 0, "byteLength": 12, "byteStride": 0}],
+        "accessors": [
+            {"componentType": 5125, "type": "SCALAR", "count": count, "sparse": sparse},
+            {"componentType": 5125, "type": "SCALAR", "count": count},
+            {"bufferView": 1, "componentType": 5126, "type": "VEC3", "count": count},
+        ],
+    });
+    let refused = Document::parse(&serde_json::to_vec(&refused).expect("JSON"), |_| Ok(vec![0; 12])).expect("document");
+    assert!(matches!(gltf::indices(&refused, 0), Err(crate::AssetError::TooLarge(_))));
+    assert!(gltf::indices(&refused, 1).is_err());
+    assert!(gltf::attribute::<3>(&refused, 2).is_err());
 }
 
 pub(super) const DAE: &[u8] = br##"<COLLADA><asset><unit meter="0.01"/><up_axis>Z_UP</up_axis></asset><library_geometries><geometry id="geo"><mesh>
@@ -433,64 +455,98 @@ fn a_flat_part_gets_a_base_hull_of_at_least_four_points_that_is_not_flat() {
     }
 }
 
+/// A 24 x 24 grid of 1,152 triangles, its corners shared, or each triangle
+/// with corners of its own (a UV seam everywhere).
+fn grid(shared: bool) -> Model {
+    let n = 24u32;
+    let corner = |x: u32, y: u32| Vertex {
+        position: [
+            x as f32 / n as f32 - 0.5,
+            y as f32 / n as f32 - 0.5,
+            ((x * 7 + y * 3) % 5) as f32 * 0.01,
+        ],
+        normal: [0.0, 0.0, 1.0],
+        uv: [x as f32 / n as f32, y as f32 / n as f32],
+        joints: [0; 4],
+        weights: [0.0; 4],
+    };
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    if shared {
+        for y in 0..=n {
+            for x in 0..=n {
+                vertices.push(corner(x, y));
+            }
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            for [a, b, c] in [[(x, y), (x + 1, y), (x + 1, y + 1)], [(x, y), (x + 1, y + 1), (x, y + 1)]] {
+                for (cx, cy) in [a, b, c] {
+                    if shared {
+                        indices.push(cy * (n + 1) + cx);
+                    } else {
+                        let mut v = corner(cx, cy);
+                        // a seam: each triangle's own UV island
+                        v.uv[0] += indices.len() as f32;
+                        indices.push(vertices.len() as u32);
+                        vertices.push(v);
+                    }
+                }
+            }
+        }
+    }
+    Model {
+        name: "Grid".into(),
+        submodel: 0,
+        center: Vec3::ZERO,
+        size: Vec3::ONE,
+        skin: None,
+        faces: vec![Face {
+            material: 0,
+            vertices,
+            indices,
+        }],
+    }
+}
+
+#[test]
+fn precise_and_sloppy_generation_work_face_by_face_like_the_legacy_viewer() {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let options = |method| process::LodOptions {
+        triangles: 1152 / 9,
+        error: 1.0,
+        method,
+        crease_angle: None,
+        error_only: false,
+    };
+    // Shared corners: both reach the target of 128.
+    for method in [process::Method::Precise, process::Method::Sloppy] {
+        let lod = process::lod(&grid(true), options(method), &cancel).expect("LOD");
+        assert!(
+            lod.triangles() > 0 && lod.triangles() as f32 <= 128.0 * 1.8,
+            "{method:?}: {}",
+            lod.triangles()
+        );
+    }
+    // Seams everywhere: precise keeps the topology and cannot reduce, sloppy
+    // ignores it and does (MESH_OPTIMIZER_PRECISE / _SLOPPY).
+    let precise = process::lod(&grid(false), options(process::Method::Precise), &cancel).expect("precise");
+    let sloppy = process::lod(&grid(false), options(process::Method::Sloppy), &cancel).expect("sloppy");
+    assert!(precise.triangles() > 1000, "precise kept the seams: {}", precise.triangles());
+    assert!(sloppy.triangles() < 400, "sloppy went past them: {}", sloppy.triangles());
+    for lod in [&precise, &sloppy] {
+        let face = &lod.faces[0];
+        assert!(face.indices.iter().all(|i| (*i as usize) < face.vertices.len()));
+    }
+}
+
 #[test]
 fn legacy_generation_falls_back_part_by_part_like_the_legacy_viewer() {
     // A 24 x 24 grid of 1,152 triangles. Shared corners: the precise pass
     // reaches the target. Every triangle with corners of its own (seams
     // everywhere): precise cannot, and genMeshOptimizerLODs welds the
     // positions or goes sloppy; the result still lands near the target.
-    let grid = |shared: bool| {
-        let n = 24u32;
-        let corner = |x: u32, y: u32| Vertex {
-            position: [
-                x as f32 / n as f32 - 0.5,
-                y as f32 / n as f32 - 0.5,
-                ((x * 7 + y * 3) % 5) as f32 * 0.01,
-            ],
-            normal: [0.0, 0.0, 1.0],
-            uv: [x as f32 / n as f32, y as f32 / n as f32],
-            joints: [0; 4],
-            weights: [0.0; 4],
-        };
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        if shared {
-            for y in 0..=n {
-                for x in 0..=n {
-                    vertices.push(corner(x, y));
-                }
-            }
-        }
-        for y in 0..n {
-            for x in 0..n {
-                for [a, b, c] in [[(x, y), (x + 1, y), (x + 1, y + 1)], [(x, y), (x + 1, y + 1), (x, y + 1)]] {
-                    for (cx, cy) in [a, b, c] {
-                        if shared {
-                            indices.push(cy * (n + 1) + cx);
-                        } else {
-                            let mut v = corner(cx, cy);
-                            // a seam: each triangle's own UV island
-                            v.uv[0] += indices.len() as f32;
-                            indices.push(vertices.len() as u32);
-                            vertices.push(v);
-                        }
-                    }
-                }
-            }
-        }
-        Model {
-            name: "Grid".into(),
-            submodel: 0,
-            center: Vec3::ZERO,
-            size: Vec3::ONE,
-            skin: None,
-            faces: vec![Face {
-                material: 0,
-                vertices,
-                indices,
-            }],
-        }
-    };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let options = process::LodOptions {
         triangles: 1152 / 9,

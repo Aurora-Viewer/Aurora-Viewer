@@ -5,6 +5,10 @@
 //   newview/llfloaterbuycurrency.cpp, newview/llfloaterbuycurrency.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llfloateraddpaymentmethod.cpp,
+//   newview/llfloateraddpaymentmethod.h
+//     Copyright (C) 2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -390,6 +394,7 @@ impl BuyCurrencyUi {
         self.confirm_dialog(ctx, p, &mut out);
         // canClose: not while the purchase is with the helper
         if (!open || close) && !self.buying() {
+            widgets::closed_by_user(ctx, "buy_currency");
             *self = BuyCurrencyUi::default();
         }
         out

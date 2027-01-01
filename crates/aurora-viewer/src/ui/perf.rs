@@ -89,15 +89,12 @@ pub(crate) fn fg_rates() -> Option<(f32, f32)> {
         .or_else(aurora_render::fsr_fg_rates)
 }
 
-/// Frames shown per frame drawn by frame generation over the last second,
-/// while it shows frames: DLSS's from its frames shown per real frame
-/// presented (frames drawn that its presenter did not take do not lower
-/// it), FSR's from its pacing thread's rates.
+/// Frames shown per frame drawn while frame generation shows frames: DLSS's
+/// as it makes them (frames drawn that its presenter did not take do not
+/// lower it), FSR's over the last second, from its pacing thread's rates.
 pub(crate) fn fg_shown_per_drawn() -> Option<f32> {
-    use aurora_render::DlssFgShown as S;
-    let fg = aurora_render::dlss_fg_status();
-    if matches!(fg.shown, S::Presenter | S::TwoPresents(_) | S::Streamline(None)) && fg.per_drawn > 0.0 {
-        return Some(fg.per_drawn);
+    if let Some(count) = aurora_render::dlss_fg_count() {
+        return Some((count.frames + 1) as f32);
     }
     aurora_render::fsr_fg_rates()
         .filter(|(_, drawn)| *drawn > 0.0)
@@ -132,12 +129,24 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     let galley = fg_tag_galley(ui, size);
     let (rect, resp) = ui.allocate_exact_size(fg_tag_size(&galley), Sense::hover());
     paint_fg_tag(ui, p, galley, rect, fill);
-    // (FSR's frame generation when it is the one that runs)
-    resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
-        aurora_i18n::tr!("fg-tag-tip-fsr")
+    resp.on_hover_text(fg_tag_tip())
+}
+
+/// What the tag stands for: who makes the frames, and how many now.
+pub(crate) fn fg_tag_tip() -> String {
+    // (FSR's frame generation when it is the one that runs; on a Mac the
+    // same pacing thread shows MetalFX's frames)
+    if aurora_render::fsr_fg_rates().is_some() {
+        if cfg!(target_os = "macos") {
+            aurora_i18n::tr!("fg-tag-tip-metalfx").to_owned()
+        } else {
+            aurora_i18n::tr!("fg-tag-tip-fsr").to_owned()
+        }
     } else {
-        aurora_i18n::tr!("fg-tag-tip")
-    })
+        // (what it makes now: fewer than chosen, at times)
+        let made = aurora_render::dlss_fg_count().map_or(1, |count| count.frames);
+        aurora_i18n::tr!("fg-tag-tip-dlss", made = made)
+    }
 }
 
 /// Top of the graph scale (images/s) for these frames: above the fast
@@ -194,6 +203,9 @@ fn smooth<const N: usize>(avg: &mut [f32; N], now: &[f32; N], k: f32) {
 pub struct PerfData {
     pub frame_ms: VecDeque<f32>,
     pub fps: f32,
+    /// The rate the frames are held to (`bars::fps_target`), for the colour
+    /// of the frame rate; None when nothing holds them.
+    pub fps_target: Option<f32>,
     /// Frame times, refreshed with `fps`.
     pub frames: FrameStats,
     last_fps_update: Instant,
@@ -203,7 +215,6 @@ pub struct PerfData {
     pub net_prev: Option<NetStatsSnapshot>,
     pub net_rate: (f32, f32, f32, f32), // pkts in/s, pkts out/s, kbps in, kbps out
     last_net: Instant,
-    pub http_rate_kbps: f32,
     // per-frame CPU timings (ms)
     pub events_ms: f32,
     pub update_ms: f32,
@@ -241,13 +252,13 @@ impl Default for PerfData {
         PerfData {
             frame_ms: VecDeque::with_capacity(HISTORY),
             fps: 0.0,
+            fps_target: None,
             frames: FrameStats::default(),
             last_fps_update: Instant::now(),
             frames_since: 0,
             net_prev: None,
             net_rate: (0.0, 0.0, 0.0, 0.0),
             last_net: Instant::now(),
-            http_rate_kbps: 0.0,
             events_ms: 0.0,
             update_ms: 0.0,
             ui_ms: 0.0,
@@ -343,13 +354,13 @@ impl PerfData {
                 net.bytes_in.saturating_sub(p.bytes_in) as f32 * 8.0 / 1000.0 / nel,
                 net.bytes_out.saturating_sub(p.bytes_out) as f32 * 8.0 / 1000.0 / nel,
             );
-            self.http_rate_kbps = net.http_bytes.saturating_sub(p.http_bytes) as f32 * 8.0 / 1000.0 / nel;
+            let asset_kbps = net.http_bytes.saturating_sub(p.http_bytes) as f32 * 8.0 / 1000.0 / nel;
             self.net_prev = Some(net);
             self.last_net = Instant::now();
             if self.net_hist.len() >= NET_HISTORY {
                 self.net_hist.pop_front();
             }
-            self.net_hist.push_back((self.net_rate.2 + self.http_rate_kbps, self.net_rate.3));
+            self.net_hist.push_back((self.net_rate.2 + asset_kbps, self.net_rate.3));
         }
         if let Some(&(i, o)) = self.net_hist.back() {
             smooth(&mut self.net_live, &[i, o], k);
@@ -435,8 +446,10 @@ pub(crate) fn forget_monitor_rect(ctx: &egui::Context) {
 /// click): the full view 8 px under the island, its right edge on the
 /// island's, for as long as it stays open (moved, it stays where it was
 /// put); the compact view keeps its own size and place. An open window
-/// stays where it is.
+/// stays where it is. The island is in the points the caller lays out in
+/// (the bars', at their scale), the window on the screen.
 pub fn place_under(ctx: &egui::Context, island: Rect) {
+    let island = crate::ui::bar_scale::to_screen(ctx, island);
     if !ctx.data(|d| d.get_temp::<bool>(shown_id())).unwrap_or(false) {
         ctx.data_mut(|d| d.insert_temp(place_id(), island));
     }
@@ -610,16 +623,6 @@ pub fn show(
     actions
 }
 
-fn fps_color(p: &Palette, fps: f32) -> Color32 {
-    if fps >= 55.0 {
-        p.teal
-    } else if fps >= 28.0 {
-        p.amber
-    } else {
-        p.danger
-    }
-}
-
 /// Frame rate on the left, average / min / max frame time on the right.
 /// While frame generation shows frames, the card reads like the top bar:
 /// the frames shown and their time apart (60 images/s, 16.7 ms), the
@@ -628,16 +631,12 @@ fn fps_color(p: &Palette, fps: f32) -> Color32 {
 fn headline(ui: &mut egui::Ui, p: &Palette, d: &PerfData) {
     let fg = fg_rates();
     let fps = fg.map_or(d.fps, |(shown, _)| shown);
+    let color = super::bars::fps_color(p, fps, d.fps_target);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(
-            RichText::new(aurora_i18n::number(fps as f64, 0))
-                .size(28.0)
-                .strong()
-                .color(fps_color(p, fps)),
-        );
+        ui.label(RichText::new(aurora_i18n::number(fps as f64, 0)).size(28.0).strong().color(color));
         if fg.is_some() {
-            fg_tag(ui, p, 15.0, fps_color(p, fps));
+            fg_tag(ui, p, 15.0, color);
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -917,6 +916,24 @@ impl PerfData {
 mod tests {
     use super::*;
 
+    /// Performance opens under the system island where the bars' scale shows
+    /// it.
+    #[test]
+    fn the_island_performance_opens_under_is_placed_on_the_screen() {
+        use crate::ui::bar_scale;
+        let island = Rect::from_min_size(egui::pos2(900.0, 8.0), egui::vec2(300.0, 40.0));
+        for ratio in [0.8, 1.0, 1.01, 1.25] {
+            let ctx = egui::Context::default();
+            bar_scale::set_ratio(&ctx, ratio);
+            let _ = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                bar_scale::scope(ui.ctx(), || place_under(ui.ctx(), island));
+                bar_scale::end_frame(ui.ctx());
+            }));
+            let placed = ctx.data(|d| d.get_temp::<Rect>(place_id())).expect("asked");
+            assert_eq!(placed, bar_scale::scaled(island, ratio), "at {ratio}");
+        }
+    }
+
     /// A GPU that times the frame but not its elements (Apple GPUs) still
     /// has its GPU time shown; with the elements, the total is their sum.
     #[test]
@@ -972,6 +989,8 @@ mod tests {
             dlss: Default::default(),
             dlss_folder: None,
             metalfx: Default::default(),
+            metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

@@ -750,6 +750,19 @@ impl Motion {
         i.joystick_pitch = a[4];
     }
 
+    /// The movement that GameControlData sends as the keyboard's. A gamepad
+    /// is in that message itself: its movement as keys too would push the
+    /// stick's axis back and press the D-pad. LLViewerJoystick avoids it by
+    /// refusing gamepads (acceptInitializedDevice); a 3D mouse or another
+    /// joystick has no other way into the message.
+    pub fn keys_for_scripts<'a>(
+        &self,
+        keys: &'a crate::agent::MoveInput,
+        moved: &'a crate::agent::MoveInput,
+    ) -> &'a crate::agent::MoveInput {
+        if self.gamepad { keys } else { moved }
+    }
+
     pub fn moving(&self) -> bool {
         self.axes.iter().any(|v| v.abs() > 0.0001)
             || self.jump
@@ -1615,10 +1628,10 @@ mod tests {
         let f = agent.control_flags(&i, false);
         use aurora_net::control;
         assert_eq!(
-            f & (control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_POS),
-            control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_POS
+            f & (control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_NEG),
+            control::AT_POS | control::LEFT_NEG | control::UP_POS | control::YAW_NEG | control::PITCH_NEG
         );
-        assert_eq!(f & (control::AT_NEG | control::LEFT_POS | control::YAW_POS | control::PITCH_NEG), 0);
+        assert_eq!(f & (control::AT_NEG | control::LEFT_POS | control::YAW_POS | control::PITCH_POS), 0);
         assert_eq!(agent.control_flags(&i, true) & (control::YAW_NEG | control::YAW_POS), 0);
         i.joystick_mouselook_yaw = true;
         assert_ne!(agent.control_flags(&i, true) & control::YAW_NEG, 0);

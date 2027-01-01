@@ -60,6 +60,9 @@ pub(crate) struct SkyLight {
     pub zenith: Vec3,
     pub horizon: Vec3,
     pub ground: Vec3,
+    /// What the hits take of the sky's ambient (rt_shadows.rs
+    /// `traced_ambient`, as the shader reads it).
+    pub share: f32,
 }
 
 impl SkyLight {
@@ -103,6 +106,8 @@ struct Lamp {
     at: Vec3,
     reach: f32,
     falloff: f32,
+    /// Below zero for a light that takes light away (`PointLight::takes_light`):
+    /// it changes the walls around it as much as its opposite.
     light: f32,
 }
 
@@ -124,9 +129,11 @@ pub(crate) struct LightChanges {
     matched: Vec<bool>,
 }
 
-/// Whether `now` is a quarter from `then`.
+/// Whether `now` is a quarter from `then`, of the larger of them whatever
+/// their signs.
 fn changed(then: f32, now: f32) -> bool {
-    then.max(now) >= FAINT && (now - then).abs() > CHANGE * then.max(now)
+    let larger = then.abs().max(now.abs());
+    larger >= FAINT && (now - then).abs() > CHANGE * larger
 }
 
 /// How far from a lamp of this `reach` and `falloff` a change of `light`
@@ -144,13 +151,17 @@ fn mattering(light: f32, reach: f32, falloff: f32, sky: f32) -> f32 {
 }
 
 /// Whether the sun's or the sky's light is a quarter from what the history
-/// holds, or the sun elsewhere.
+/// holds, the sun elsewhere, or the hits' share of the ambient a quarter
+/// of it away (another sky's probe ambiance).
 fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
     let turned = match (then.sun, now.sun) {
         (Some(a), Some(b)) => a.angle_between(b) > SUN_TURN,
         _ => false,
     };
-    turned || changed(then.sunlight(), now.sunlight()) || changed(then.skylight(), now.skylight())
+    turned
+        || changed(then.sunlight(), now.sunlight())
+        || changed(then.skylight(), now.skylight())
+        || (now.share - then.share).abs() > CHANGE
 }
 
 /// `then` a frame's share nearer `now`, as the history takes a frame.
@@ -164,6 +175,7 @@ fn followed(then: &SkyLight, now: &SkyLight, follow: f32) -> SkyLight {
         zenith: then.zenith.lerp(now.zenith, follow),
         horizon: then.horizon.lerp(now.horizon, follow),
         ground: then.ground.lerp(now.ground, follow),
+        share: then.share + (now.share - then.share) * follow,
     }
 }
 
@@ -199,7 +211,7 @@ impl LightChanges {
                 falloff: l.falloff,
                 light: l.color.dot(LUMINANCE),
             };
-            if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light < FAINT || now.reach <= 0.0 {
+            if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light.abs() < FAINT || now.reach <= 0.0 {
                 continue;
             }
             // the nearest lamp known there that no other lamp was taken for
@@ -212,7 +224,7 @@ impl LightChanges {
             }
             let Some((i, _)) = nearest else {
                 if history {
-                    self.hold(now.at, mattering(now.light, now.reach, now.falloff, ambient));
+                    self.hold(now.at, mattering(now.light.abs(), now.reach, now.falloff, ambient));
                 }
                 self.known.push(now);
                 continue;
@@ -223,7 +235,12 @@ impl LightChanges {
                 // all of its light fell elsewhere
                 self.hold(
                     now.at,
-                    mattering(then.light.max(now.light), then.reach.max(now.reach), now.falloff, ambient),
+                    mattering(
+                        then.light.abs().max(now.light.abs()),
+                        then.reach.max(now.reach),
+                        now.falloff,
+                        ambient,
+                    ),
                 );
                 self.known[i] = now;
             } else if changed(then.light, now.light) {
@@ -243,7 +260,7 @@ impl LightChanges {
         for i in 0..before {
             if !self.matched[i] {
                 let then = self.known[i];
-                self.hold(then.at, mattering(then.light, then.reach, then.falloff, ambient));
+                self.hold(then.at, mattering(then.light.abs(), then.reach, then.falloff, ambient));
             }
         }
         let mut i = 0;
@@ -342,6 +359,7 @@ mod tests {
             zenith: Vec3::ZERO,
             horizon: Vec3::ZERO,
             ground: Vec3::ZERO,
+            share: 1.0,
         }
     }
 
@@ -352,6 +370,7 @@ mod tests {
             zenith: Vec3::splat(0.5),
             horizon: Vec3::splat(0.4),
             ground: Vec3::splat(0.2),
+            share: 1.0,
         }
     }
 
@@ -410,6 +429,27 @@ mod tests {
             assert_eq!(step(&mut c, &[], night()).count, 1);
         }
         assert_eq!(step(&mut c, &[], night()), Changed::default());
+    }
+
+    /// A light below zero takes as much from the walls as its opposite gives
+    /// them.
+    #[test]
+    fn a_light_below_zero_switched_is_held_as_its_opposite() {
+        let at = Vec3::new(0.0, -5.0, 2.0);
+        for light in [1.0, -1.0] {
+            let on = [lamp(at, light)];
+            let mut c = started(&on, night());
+            assert_eq!(step(&mut c, &on, night()), Changed::default(), "{light}");
+            let off = step(&mut c, &[], night());
+            assert_eq!((off.count, off.places[0]), (1, [at.x, at.y, at.z, 10.0]), "{light}");
+            // dimmed by less than a quarter it is followed, by half it changed
+            let mut c = started(&on, night());
+            assert_eq!(step(&mut c, &[lamp(at, light * 0.8)], night()).count, 0, "{light}");
+            assert_eq!(step(&mut c, &[lamp(at, light * 0.4)], night()).count, 1, "{light}");
+        }
+        // as strong, but it takes now what it gave
+        let mut c = started(&[lamp(at, 1.0)], night());
+        assert_eq!(step(&mut c, &[lamp(at, -1.0)], night()).count, 1);
     }
 
     #[test]
@@ -503,6 +543,26 @@ mod tests {
         }
         let dark = SkyLight { sun: None, ..night() };
         assert!(step(&mut c, &[], dark).everywhere);
+    }
+
+    #[test]
+    fn another_skys_share_of_the_ambient_is_a_change_everywhere() {
+        let mut c = started(&[], noon());
+        // a sky of a low probe ambiance in the place of one that has it whole
+        assert!(step(&mut c, &[], SkyLight { share: 0.15, ..noon() }).everywhere);
+        for _ in 0..HELD_FRAMES {
+            step(&mut c, &[], SkyLight { share: 0.15, ..noon() });
+        }
+        assert_eq!(step(&mut c, &[], SkyLight { share: 0.15, ..noon() }), Changed::default());
+        // a day cycle's blend, a hundredth a frame: the history follows it
+        let mut c = started(&[], noon());
+        for i in 1..=20 {
+            let sky = SkyLight {
+                share: 1.0 - 0.01 * i as f32,
+                ..noon()
+            };
+            assert_eq!(step(&mut c, &[], sky), Changed::default());
+        }
     }
 
     #[test]

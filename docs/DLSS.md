@@ -1,12 +1,18 @@
 # NVIDIA DLSS (optional build feature)
 
-> **The simplest way (Windows only for now):
-> [download the DLSS Compiler/Updater](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)**
-> (right-click › *Save link as…*), put it in a folder of its own and
-> double-click it. It builds and installs the viewer with DLSS, then keeps
-> it up to date. It asks which version: **Stable**, the latest release, or
-> **Dev**, `main` with the newest changes, which **can be unstable**.
-> Details: [The DLSS Compiler/Updater](#the-dlss-compilerupdater-windows).
+> **The simplest way: the DLSS Compiler/Updater.** It builds and installs
+> the viewer with DLSS, then keeps it up to date.
+>
+> - **Windows:** [download `aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
+>   (right-click › *Save link as…*), put it in a folder of its own and
+>   double-click it.
+> - **Linux:** [download `aurora-dlss-updater.sh`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.sh)
+>   (right-click › *Save link as…*), put it in a folder of its own and run
+>   `bash aurora-dlss-updater.sh` there, in a terminal.
+>
+> It asks which version: **Stable**, the latest release, or **Dev**, `main`
+> with the newest changes, which **can be unstable**.
+> Details: [The DLSS Compiler/Updater](#the-dlss-compilerupdater).
 
 A viewer built with the `dlss` feature (off by default:
 `cargo build --features aurora-viewer/dlss`) can draw the world with NVIDIA
@@ -26,7 +32,11 @@ has no DLSS choice.
 A package of such a build made with `scripts/package.ps1 -Dlss` holds the
 setup script next to the viewer: `dlss-setup.sh` on Linux,
 `dlss-setup.ps1` on Windows. From a source checkout, run them from the
-`scripts` folder.
+`scripts` folder. A Linux package of such a build may install the script
+next to the viewer as `aurora-viewer-dlss-setup` instead. It is the same
+script with the same options, and the viewer finds it under either name.
+Where this guide, the viewer or the script itself says `dlss-setup.sh`, run
+`aurora-viewer-dlss-setup`.
 
 ## Build it yourself
 
@@ -34,14 +44,14 @@ DLSS is not in the published downloads. To use it, build the viewer with the
 `dlss` feature, for your own use. You need an NVIDIA RTX card (frame
 generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
 on Windows, the Visual Studio C++ build tools. On Linux, see first
-[Installing on Linux](LINUX.md#building-from-source). On Windows,
-[the DLSS Compiler/Updater](#the-dlss-compilerupdater-windows) does all of
-this for you.
+[Installing on Linux](LINUX.md#building-from-source).
+[The DLSS Compiler/Updater](#the-dlss-compilerupdater) does all of this for
+you, on Windows and on Linux.
 
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 cd aurora-viewer
-git checkout v0.9.14
+git checkout v0.9.15
 cargo build --release -p aurora-viewer --features aurora-viewer/dlss
 ./target/release/aurora-viewer.exe
 ```
@@ -55,33 +65,66 @@ On Linux the viewer is `./target/release/aurora-viewer`. Then choose
 - **Do not use the viewer's Update on your own build:** it installs the
   official package, without DLSS. Take the new version's tag and build again.
 
-### The DLSS Compiler/Updater (Windows)
+### The DLSS Compiler/Updater
 
+It does the steps above by itself, and nothing else is needed: no copy of
+the repository. There is one script for each system, and both do the same.
+
+**On Windows**, save
 [`aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
-does the steps above by itself, and nothing else is needed: no copy of the
-repository, no command to type. Save it in a folder of its own (for example
-`Aurora DLSS` on the Desktop, not the Desktop itself) and double-click it.
+in a folder of its own (for example `Aurora DLSS` on the Desktop, not the
+Desktop itself) and double-click it.
+
+**On Linux** (x86-64), save
+[`aurora-dlss-updater.sh`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.sh)
+in a folder of its own and run it in a terminal, as yourself, without
+`sudo`:
+
+```bash
+mkdir -p ~/Aurora-DLSS && cd ~/Aurora-DLSS
+wget https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.sh
+bash aurora-dlss-updater.sh
+```
+
+(Without `wget`: `curl -fLO` and the same address.)
 
 - **Which version:** it asks at each launch. **Stable** is the latest
   release. **Dev** is the development version (`main` on GitHub), with the
   newest changes: it is not tested as much and **can be unstable**. Enter
-  keeps the version installed; `-Stable` or `-Dev` on its command line skip
-  the question.
-- **The tools:** it installs what the PC lacks (Git, the Visual Studio C++
-  tools, Rust, CMake) through winget, once you say yes.
-- **The build:** 45 min to 1 h 30 the first time, usually 10 to 30 min for
-  an update;
-  15 to 25 GB of disk, in a `build` folder next to the .bat (safe to delete,
-  or run it with `-Clean`).
-- **The install:** the viewer goes in a `viewer` folder next to the .bat,
-  with a shortcut; the version before stays in `viewer-previous`. Run the
-  .bat again to update, and decline the viewer's own update.
+  keeps the version installed.
+- **The tools:** it installs what the PC lacks, once you say yes. On
+  Windows: Git, the Visual Studio C++ tools, Rust and CMake, through winget.
+  On Linux: Git, the C++ tools, CMake, clang and the sound, window and
+  Vulkan libraries, through `pacman` (Arch and its relatives) or `apt`
+  (Debian, Ubuntu and theirs), with `sudo`, which asks for your password;
+  Rust comes from `pacman`, or from
+  [rustup.rs](https://rustup.rs) for your account. On another distribution
+  it lists what is missing, for you to install. A Rust your distribution
+  installed serves when it is recent enough.
+- **The build:** 20 min to 1 h the first time, usually 10 to 20 min for
+  an update. The disk space it takes, 15 to 25 GB on Windows and about 4 GB
+  on Linux, is in a `build` folder next to the script (safe to delete, or
+  use the clean option). The tools, and the `.cargo` and `.rustup` folders
+  Rust keeps in your account, come on top.
+- **The install:** the viewer goes in a `viewer` folder next to the script;
+  the version before stays in `viewer-previous`. Keep no files of yours in
+  these two: an update replaces them, and carries over a `skins` folder
+  only. Windows gets a shortcut, Linux an entry in the desktop's menu,
+  **Aurora Viewer (DLSS)**. Run the script again to update, and decline the
+  viewer's own update.
 - **NVIDIA's files** come from the viewer, as for any build (*Install*,
-  below): the .bat never touches them.
-- **Share the .bat, never the viewer it builds** (above).
+  below): the script never touches them.
+- **Share the script, never the viewer it builds** (above).
 
-`-Check` only says whether an update is there; `-Demo` plays every screen
-without downloading or building anything.
+Its options, on the command line:
+
+| Windows | Linux | What it does |
+|---|---|---|
+| `-Stable`, `-Dev` | `--stable`, `--dev` | That version, without the question |
+| `-Check` | `--check` | Only says whether an update is there |
+| `-Force` | `--force` | Builds and installs again, even when up to date |
+| `-Clean` | `--clean` | Deletes the `build` folder; the next update builds everything again |
+| `-Demo` | `--demo` | Plays every step without downloading or building anything |
 
 ## Install
 
@@ -108,6 +151,13 @@ viewer again with DLSS chosen.
 
    ```bash
    ./dlss-setup.sh
+   ```
+
+   If a package installed it as `aurora-viewer-dlss-setup`, run that
+   instead:
+
+   ```bash
+   aurora-viewer-dlss-setup
    ```
 
    It downloads the Linux files of NVIDIA's DLSS SDK at a fixed commit from
@@ -279,10 +329,23 @@ evaluate refuses Ray Reconstruction is drawn with super resolution, at once
 where it can be (a refused feature or guides), from the next frame or 360°
 face otherwise; the frame whose evaluate failed is itself drawn by FSR.
 From there every capture, of any size and in any later photo or film,
-draws super resolution until **Try again** (shown then too while Ray
-Reconstruction is on, with a note under the choice), another model or the
-next device, while the window
-goes on drawing Ray Reconstruction. The tiles of a tiled photo drawn
+draws super resolution until one begins with enough more video memory
+free: 256 MB more than the refused one began with, that room counted by the
+pixels of each one's largest part. A minute after a first refusal, three quarters
+of what was free then is enough, once: another program may have taken the
+memory for a moment. (Memory another program lets go counts after 60 seconds: the viewer
+goes by the lowest budget of that long.) Ray Reconstruction is then tried again by itself,
+for the whole photo, film or 360° capture, never from one of its parts to
+the next, nor for one that begins within two seconds of the last; a photo
+taken while a film is rendered to files goes as the film does, and a film
+started during a photo as the photo does, whatever their sizes, though what
+each is refused counts by its own size and the memory free as it began. A smaller
+capture that draws with it (the Photo window's preview) leaves the larger
+one's refusal as it was. After three refusals, or without a reading of the
+video memory, only **Try again** (shown meanwhile too while Ray
+Reconstruction is on, with a note under the choice that says which), another
+model or the next device does it. The window
+goes on drawing Ray Reconstruction all along. The tiles of a tiled photo drawn
 before the refusal stay Ray Reconstruction's. The pipelines without the
 guides are compiled once, at the next capture; the window's frames between
 captures draw super resolution with them until no capture has followed for
@@ -303,17 +366,17 @@ resolution there.
 
 Preferences › Graphics › Image › NVIDIA DLSS › **Frame generation**
 (experimental, off by default; Windows: *Frame generation on Windows*,
-below) has DLSS make a frame between each two the viewer draws, shown
-before the drawn one. The frame is drawn aside, into a texture in the
-window's format.
+below) has DLSS make a frame between each two the viewer draws, or up to
+five of them (*How many frames*, below), shown before the drawn one. The
+frame is drawn aside, into a texture in the window's format.
 
 **sl-ngx's presenter** shows the frames when it can. The viewer lets go of
 the window's surface and makes a new one, which it hands to sl-ngx
 (`slngxPresenterCreate`) without making a swapchain on it. At each frame's
-end it hands over the generated frame and the drawn one, in a ring of
+end it hands over the generated frames and the drawn one, in a ring of
 three. A thread of sl-ngx, on a queue of its own, copies them into its own
-swapchain and presents the generated frame first and the drawn one half a
-frame later, under Fifo, with Reflex where the driver has
+swapchain and presents the generated frames first, then the drawn one,
+spread evenly over the time between two drawn frames, under Fifo, with Reflex where the driver has
 `VK_NV_low_latency2` and `VK_KHR_present_id` (at least On, or the Reflex
 setting's On + Boost:
 *Reflex*, below). Turned off, the presenter stops and the window
@@ -328,8 +391,61 @@ Reflex. It runs until neither frame generation nor Reflex wants the
 presenter (both off, the window behind another, or DLSS not drawing:
 *Reflex*, below), except while the
 second camera holds the window: the presenter starts once it closes. A
-presenter that stalled (a frame's images not given back within a second)
-is tried once more 5 seconds later; a second stall keeps the fallback.
+presenter that stalled (no frame's images given back for 10 seconds) is
+tried once more 5 seconds later; a second stall keeps the fallback.
+
+**A presenter that is behind.** The compositor may give the presenter no
+window image for a while, as it can when the window is not on screen: the
+presenter then keeps a frame for up to a second. The viewer does not wait
+with it: it skips its frames, about 60 a second, until the presenter has
+given back the last one it took, and the windows outside the viewer's are
+still drawn. sl-ngx says when its window takes no frames
+(`slngxPresenterGetWindow`: a wait of 0.25 s, past the hitches of a window
+that is shown) and when it takes them again (eight in a row without a wait
+of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
+the next ones less, but with more than one generated frame at least one and
+a half times as long as the presenter takes to show a drawn frame and those
+before it; the presenter's pace before the input waits for
+nothing then, nor does Reflex's sleep while the presenter is behind.
+With an sl-ngx that does not say, the viewer counts 0.3 s without a
+frame given back. On a Wayland compositor without the fifo-v1 protocol
+(sway, for one) the driver would keep the presenter's thread for as long as
+the window is hidden, and Reflex's sleep on the main thread with it: there
+the presenter first asks the viewer whether the compositor has shown its
+last frame (`slngxPresenterSetGate`), and gives its frame up where it has
+not. The log says when it starts (`sl-ngx's presenter is
+behind`) and when it ends (`keeps up again`, with the frames skipped).
+
+**How many frames.** *Frames shown per frame drawn*, under the switch, on
+Linux and Windows: 2x (the default) to 6x, one to five frames generated for
+each one drawn. Those the card, or the installed sl-ngx, cannot make
+are greyed, with the reason on hover. What runs can be fewer than chosen, and a
+line under the list then says why (`crates/aurora-render/src/fg_count.rs`):
+
+- the card makes no more: an RTX 40 makes 2x, an RTX 50 up to 6x, as the
+  driver and NVIDIA's library say: on Linux when DLSS starts, on Windows
+  once frame generation runs (until then nothing is greyed);
+- on Linux, an sl-ngx from before multi frame generation or one that did not
+  say how many frames the card makes, or the fallback's two presents: 2x;
+- the rate shown leaves too few drawn frames. The frame rate limit counts
+  the frames shown, and on Linux the screen shows no more than its refresh
+  rate, so at 4x on a 120 Hz screen the viewer draws 30 a second. The
+  count is the largest that leaves about 30 (29.5) drawn a second under
+  those two (a screen whose rate the system does not report holds nothing);
+  2x is never refused. A limit of 60 therefore gives 2x whatever
+  is chosen. The rate the card reaches plays no part: a heavy place does not
+  change the count. Where the limit is what holds the count and the screen's
+  rate leaves room for more, a button under the line, *Set the limit to
+  240*, sets the limit to that rate, rounded (119.88 Hz: 120) and at most
+  the 360 the setting goes to. It is not there where the screen holds the
+  count too, or where the system does not say the screen's rate;
+- on Linux, no video memory for the images: each generated frame has one of
+  the window's size in each of the ring's three slots (at 3840 x 2160,
+  32 MiB each: 95 MiB at 2x, 475 MiB at 6x).
+
+More generated frames make motion smoother, not the controls: those answer
+at the rate drawn. On Linux NGX makes each frame in a run of its own, so the
+cost on the card grows with the count.
 
 **Turned off after failures in a row.** Ten frames in a row that frame
 generation fails on turn it off, as if its setting were: NGX's feature is
@@ -360,14 +476,18 @@ fallback way, and Preferences says why.
 
 DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
-laid over it wherever the interface drew. While it runs the window presents under Fifo,
+laid over it wherever the interface drew, except the world labels (name
+tags, floating texts): those are drawn again on each generated frame, each
+moved back toward where the last drawn frame drew it, as far as that frame
+stands between the two (half way at 2x), so that they move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
+drawn frame's over it, as before). While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
 test: *For a test*, below). The frame rate limit of Preferences counts the
-frames shown, as the top bar does: the viewer draws half of it (the
+frames shown, as the top bar does: at 2x the viewer draws half of it (the
 background limit, `--fps-limit` and the screen's rate outside the world
 count the frames shown too). With no limit, or one at the refresh rate or
-above, the screen paces the pairs, so the viewer draws at half the refresh
-rate and shows a frame at every refresh. It stops
+above, the screen paces the frames, so at 2x the viewer draws at half the
+refresh rate, at 3x at a third, and shows a frame at every refresh. It stops
 while the viewer is not in front (neither its window nor one of its windows
 outside has the focus), so the window presents in the vsync setting's mode
 behind another workspace, and starts again with the focus; a capture or an
@@ -380,12 +500,18 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `37f716e`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md), motion vectors handed to
-NGX in pixels, frame generation made again after a GPU recovery and kept
-through a frame NGX refuses, and the viewer builds it again at start after
-an update), the SDK's
-`libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
+builds `4d3cdb2`, the presenter with its review fixes, its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md) and its word on whether the
+window takes frames, motion vectors handed to NGX in pixels, frame
+generation made again after a GPU recovery and kept through a frame NGX
+refuses, a replaced feature released once the GPU is done with it, a Reflex
+sleep the driver does not end given up after 5 s, a late frame dropped
+without a wait for the queue, its question before each present whether
+the window showed the last, frames whose numbers go back kept, and a marker
+or sleep that waits for a present no longer in the way of the presenter's
+other calls; the viewer builds it again at start after an update), the
+SDK's `libnvidia-ngx-dlssg.so.*` beside it, and a card and
+driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
 The viewer's GPU timers do not see NGX's pass; the log's
@@ -479,6 +605,9 @@ Windows.
   so it does not move with the scene. `AURORA_DLSS_FG_UI=0` leaves the
   interface out, as before, for a comparison: Streamline then takes it from
   the difference itself, and moved it with the scene.
+  The world labels are part of that interface: on Windows they stand
+  where the drawn frame has them on the generated frame too (they move
+  with the scene on Linux, above).
 - **Off for a frame** DLSS did not draw, under a modal's blur, and before
   the window's size or vsync changes (NVIDIA's guide: not while the
   swapchain is made again): the swapchain is made again once a present has
@@ -490,12 +619,30 @@ Windows.
   another size; 600 `ok` presents in a row give it that retry again. Off
   as DLSS goes (another anti-aliasing,
   another model), its memory let go.
+- **Off without room in the video memory.** Each new upscaler (the window
+  resized, the model changed, a recovery from full video memory) has
+  Streamline make frame generation's feature again, at the first present
+  with it on. Before that present, the video memory free must cover NVIDIA's
+  estimate for the window's size (272 MB at 1080p, 489 MB at 1440p, 725 MB
+  at 4K), in a reading of the driver's budget and usage begun after the
+  upscaler was made, or the last one after 2 seconds without (it is made
+  unchecked where the driver gave no reading at all in that time);
+  until then the drawn frames are shown alone, the log says `not made for
+  <W>x<H>` and Preferences that it is not running for now. It is not checked
+  again while it runs, but is once its memory was let go: after the window
+  was behind, the setting off and on, or its try again after failures.
+  Linux's feature outlives an upscaler; Windows' does not.
+- **Off after failures in a row.** Ten frames in a row with a failed
+  Streamline call (its tags, its options, its state, or an ask to turn it
+  off while it is still on) turn it off as on Linux: tried once more 5
+  seconds later with the window in front, then at another window size or
+  once its setting is off and on; Preferences says so. Frames that show the
+  interface alone, the render targets short of memory, are not counted.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is
   behind, or DLSS goes. The frame rate limit stays in effect and counts
-  the frames shown: the viewer draws half of it, a third or a quarter with
-  `AURORA_DLSS_FG_FRAMES` at 2 or 3.
+  the frames shown: the viewer draws half of it at 2x, a third at 3x.
 - **Vsync off presents under `Immediate`** whenever Streamline is loaded
   (the window, the windows outside, the VR mirror), not under `Mailbox` as
   without it: its frame generation plugin makes every swapchain itself once
@@ -506,14 +653,17 @@ Windows.
   Firestorm. `AURORA_PRESENT_MODE=mailbox` still forces the old mode.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
-  RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
-  asks for `n` generated frames per frame drawn for a test (1 for 2x, 3
-  for 4x), at most what the card says, read before the first ask: one
-  less than the log's `up to <n>x here`.
+  RTX 40 makes one frame per frame drawn (2x), RTX 50 more: *How many
+  frames*, above. The most is what Streamline says, read before the first
+  ask (the log's `up to <n>x here`), and it is never asked for more. Only
+  the frame rate limit lowers the count here: vsync is not applied.
 - **The log.** `DLSS: frame generation supported here` (or why not) at the
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,
   or what Streamline refused) and the frames presented per frame drawn.
+  A warning or an error of Streamline's own that repeats is logged the
+  first time, then once in 600 with how many came; after 10 seconds without
+  it, as a first again.
 - **Not available.** Preferences says why under the setting when Streamline
   said why: GPU scheduling off, Windows too old, an old driver, or frame
   generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
@@ -601,13 +751,13 @@ frame rate limit applies.
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
     presenter not starting (a Vulkan result, a format it is not given),
-    or the presenter stopped: a
-    frame not released within 1 s, a pause refused, or the video memory
+    or the presenter stopped: no
+    frame released for 10 s, a pause refused, or the video memory
     refusing its ring. Each refusal holds
     while Reflex or frame generation runs, and is tried again once neither
     does: both off, the window behind another, or DLSS not drawing (as
-    for frame generation, a presenter that stopped can then wait up to 1 s
-    again before it refuses). A Reflex sleep or marker call that fails
+    for frame generation, a presenter that stopped then has 10 s again
+    before it refuses). A Reflex sleep or marker call that fails
     turns Reflex off on the running presenter with frame generation on
     (a mode refused is asked again at the next frame, the sleep and
     markers going on); on a presenter
@@ -658,7 +808,9 @@ more than K does.
   launch, whatever the setting; `AURORA_DLSS_RR_PRESET=<n>` uses NVIDIA's
   Ray Reconstruction preset `n` (4 D, 5 E, 6 F; 0 NVIDIA's own).
   `AURORA_DLSS_RR_FAIL=1` has the viewer refuse Ray Reconstruction as if
-  Streamline had, to check the fall back to super resolution. Its other debug
+  Streamline had, to check the fall back to super resolution;
+  `AURORA_DLSS_RR_FAIL=snapshot:<from>[-<to>]` refuses it for the photos
+  and films alone (docs/TESTING.md). Its other debug
   variables (`AURORA_DLSS_RR_SHOW`, `AURORA_DLSS_RR_TRANSPOSED`,
   `AURORA_DLSS_RR_BEHIND`) and the traced passes' denoisers
   (`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`) are in docs/TESTING.md.
@@ -668,9 +820,12 @@ more than K does.
   keeps sl-ngx's presenter from starting: the viewer presents both frames
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
-  (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
-  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
-  generated frames per frame drawn (1 by default).
+  (docs/TESTING.md). `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
+  those generations (on Windows, those asks for one), to see it turned off
+  after failures in a row. `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  generated frames per frame drawn (1 to 5: 2x to 6x) for one launch,
+  whatever the setting and however few frames that leaves drawn; no more
+  than the card makes, the presenter takes and the video memory holds.
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting
   (*Reflex*, above); frame generation still raises Off to On. On Windows

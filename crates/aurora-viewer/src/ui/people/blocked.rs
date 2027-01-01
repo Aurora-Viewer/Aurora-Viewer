@@ -3,6 +3,10 @@
 //   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/fspanelblocklist.cpp, newview/fspanelblocklist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
 //   newview/llblocklist.cpp, newview/llblocklist.h, newview/llmutelist.cpp,
 //   newview/llmutelist.h, newview/llpanelblockedlist.cpp,
 //   newview/llpanelblockedlist.h
@@ -22,11 +26,17 @@
 //! under the pointer, and "Block by name" for an object
 //! (LLFloaterGetBlockedObjectName). Ctrl / Shift choose several to unblock
 //! at once (removeMutes).
+//!
+//! An Aurora addition (`world::partial_blocks`): the residents blocked in
+//! part on this PC only (their particles, their worn, rezzed or gesture
+//! sounds, from the avatar menu) are listed too, with a pill for each
+//! part, and every part can be switched from the row's menu.
 
 use super::rows::{self, RICH_GAP, RICH_H};
 use super::{Ctx, PeopleAction, PeopleUi};
 use crate::ui::{menu, widgets};
 use crate::world::mutes::{Mute, MuteType, flag};
+use crate::world::partial_blocks::{Local, Part, SOUND_GESTURE, SOUND_REZZED, SOUND_WORN, local_only};
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 use uuid::Uuid;
 
@@ -56,17 +66,56 @@ fn row_id(m: &Mute) -> Uuid {
     }
 }
 
+/// The sound kinds a local block holds apart (`world::partial_blocks`):
+/// the kind, its pill's id and label, and its menu row.
+const SOUND_KINDS: [(u8, u32, &str, &str); 3] = [
+    (SOUND_WORN, 0x100, "people-blocked-worn-sounds", "ui-context-block-worn-sounds"),
+    (
+        SOUND_REZZED,
+        0x200,
+        "people-blocked-rezzed-sounds",
+        "ui-context-block-rezzed-sounds",
+    ),
+    (
+        SOUND_GESTURE,
+        0x400,
+        "people-blocked-gesture-sounds",
+        "ui-context-block-gesture-sounds",
+    ),
+];
+
 /// The pills of an entry: everything, or what of it is blocked (a set flag
 /// means "not blocked", LLMute flags); a by-name entry blocks everything.
-pub(super) fn pills(m: &Mute) -> Vec<(u32, &'static str)> {
+/// A resident's local blocks (`local`) add the parts the block list does
+/// not cover already: their particles, and each kind of their sounds.
+pub(super) fn pills(m: &Mute, local: Local) -> Vec<(u32, &'static str)> {
     if m.kind == MuteType::ByName || m.flags & flag::ALL == 0 {
         return vec![(flag::ALL, aurora_i18n::tr!("people-blocked-all"))];
     }
-    PARTS
-        .iter()
-        .filter(|(bit, _)| m.flags & bit == 0)
-        .map(|(bit, key)| (*bit, aurora_i18n::text(key)))
-        .collect()
+    let mut pills = Vec::new();
+    for (bit, key) in PARTS {
+        let listed = m.flags & bit == 0;
+        if listed || (bit == flag::PARTICLES && local.particles) {
+            pills.push((bit, aurora_i18n::text(key)));
+        } else if bit == flag::OBJECT_SOUNDS {
+            pills.extend(
+                SOUND_KINDS
+                    .iter()
+                    .filter(|(kind, ..)| local.sounds & kind != 0)
+                    .map(|(_, id, key, _)| (*id, aurora_i18n::text(key))),
+            );
+        }
+    }
+    pills
+}
+
+/// The local blocks of an entry's resident (none for an object).
+fn local_of(world: &crate::world::World, m: &Mute) -> Local {
+    if m.kind == MuteType::Agent {
+        world.local_blocks(&m.id)
+    } else {
+        Local::default()
+    }
 }
 
 pub(super) fn tab(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
@@ -115,8 +164,10 @@ pub(super) fn tab(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
                 ok,
             );
             if (block.clicked() || enter) && ok {
-                c.actions.push(PeopleAction::BlockByName(st.block_name.trim().to_owned()));
-                st.block_name.clear();
+                // as typed (LLPanelBlockedList::callbackBlockByName, Second
+                // Life viewer, indra/newview/llpanelblockedlist.cpp): the
+                // whole name has to match
+                c.actions.push(PeopleAction::BlockByName(std::mem::take(&mut st.block_name)));
                 ui.close();
             }
         });
@@ -126,8 +177,7 @@ pub(super) fn tab(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
     ui.add_space(7.0);
     let filter = st.filter.trim().to_lowercase();
     let mut entries: Vec<Mute> = world
-        .mutes
-        .entries()
+        .blocked_entries()
         .into_iter()
         .filter(|m| filter.is_empty() || m.name.to_lowercase().contains(&filter))
         .collect();
@@ -135,7 +185,7 @@ pub(super) fn tab(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
     entries.sort_by_cached_key(|m| crate::natural_order::key(&m.name));
     let order: Vec<Uuid> = entries.iter().map(row_id).collect();
     st.sel.retain(|id| order.contains(id));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-blocked-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -177,7 +227,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
     let selected = st.sel.contains(&id);
     let hot = ui.rect_contains_pointer(rect) || st.row_menu == Some(id) || st.demo_hover == Some(id);
     rows::face(ui, p, rect, selected, hot);
-    let name = if m.name.is_empty() {
+    let name = if m.name.trim().is_empty() {
         aurora_i18n::tr!("common-unnamed")
     } else {
         m.name.as_str()
@@ -192,7 +242,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
         _ => rows::tile(ui, p, rect, None, "ban", "", p.raised),
     };
     // from the right edge: "Unblock" under the pointer, then the pills
-    let blocked = pills(m);
+    let blocked = pills(m, local_of(c.world, m));
     let mut widths: Vec<f32> = Vec::new();
     if hot {
         widths.push(unblock_width(ui));
@@ -224,7 +274,9 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
         let r = Rect::from_center_size(cell.center(), Vec2::new(cell.width(), 26.0));
         let pill = widgets::filter_pill_at(ui, p, r, ui.scope_id().with(("people-blocked-pill", id, *bit)), "", label, false);
         if m.kind != MuteType::ByName {
-            menu_open |= menu::dropdown(&pill, p, egui::PopupCloseBehavior::CloseOnClick, |ui| parts_menu(ui, c, m));
+            menu_open |= menu::dropdown(&pill, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                parts_menu(ui, c.p, c.world, c.actions, m)
+            });
         }
         clicked_inside |= pill.clicked();
     }
@@ -258,10 +310,10 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
             c.actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
         }
         if m.kind != MuteType::ByName {
-            parts_menu(ui, c, m);
+            parts_menu(ui, c.p, c.world, c.actions, m);
         }
         menu::separator(ui, p);
-        if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
+        if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), profile_shown(c.world, m)) {
             // LLBlockList names its residents whatever `@shownames`
             c.actions.push(PeopleAction::RosterProfile(m.id));
         }
@@ -279,25 +331,70 @@ fn targets(st: &PeopleUi, m: &Mute, all: &[Mute]) -> Vec<Mute> {
     }
 }
 
+/// "Profile" on an entry: a resident's, but not from a row of local blocks
+/// only while `@shownames` hides them (the row carries their stand-in,
+/// `World::blocked_entries`, and the profile would name them).
+pub(super) fn profile_shown(world: &crate::world::World, m: &Mute) -> bool {
+    m.kind == MuteType::Agent && (!local_only(m) || world.rlva_can_name(m.id))
+}
+
 /// What of an entry is blocked, each a toggle (LLMute flags).
-fn parts_menu(ui: &mut egui::Ui, c: &mut Ctx, m: &Mute) {
-    let p = c.p;
+pub(super) fn parts_menu(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    world: &crate::world::World,
+    actions: &mut Vec<PeopleAction>,
+    m: &Mute,
+) {
+    // a row of local blocks only is not on the block list: ticking a part
+    // the list holds makes its entry, under the resident's own name and
+    // not the row's, so those parts wait for that name, and for the
+    // server's list (`World::list_name_of_local`)
+    let list_name = if local_only(m) {
+        world.list_name_of_local(&m.id)
+    } else {
+        Some(m.name.clone())
+    };
     for (bit, icon, label) in [
         (flag::VOICE_CHAT, "microphone-off", aurora_i18n::tr!("ui-people-block-voice")),
         (flag::TEXT_CHAT, "message-off", aurora_i18n::tr!("ui-people-block-text")),
         (flag::PARTICLES, "sparkles-filled", aurora_i18n::tr!("common-block-particles")),
         (flag::OBJECT_SOUNDS, "volume-off", aurora_i18n::tr!("ui-people-block-object-sounds")),
     ] {
-        // a set flag means "not blocked" (LLMute flags)
-        let mut on = m.flags & bit == 0;
-        if menu::toggle(ui, p, icon, label, &mut on) {
-            c.actions.push(PeopleAction::BlockFlag {
-                id: m.id,
-                name: m.name.clone(),
-                kind: m.kind,
-                flag: bit,
-                on,
+        // a set flag means "not blocked" (LLMute flags); a resident's
+        // particles are blocked by a local block as well
+        let resident = m.kind == MuteType::Agent;
+        let particles = resident && bit == flag::PARTICLES;
+        let mut on = m.flags & bit == 0 || (particles && world.local_blocks(&m.id).particles);
+        if menu::toggle_if(ui, p, icon, label, &mut on, particles || list_name.is_some()) {
+            // off: whichever holds it; on, for a resident the block list
+            // does not have: a local block, as from the avatar menu
+            actions.push(if particles && (!on || local_only(m)) {
+                PeopleAction::PartBlock {
+                    id: m.id,
+                    part: Part::Particles,
+                    on,
+                }
+            } else {
+                PeopleAction::BlockFlag {
+                    id: m.id,
+                    name: list_name.clone().unwrap_or_default(),
+                    kind: m.kind,
+                    flag: bit,
+                    on,
+                }
             });
+        }
+    }
+    // each kind of a resident's sounds, as in the avatar menu: ticked when
+    // the block list's sounds part or a local block covers it
+    if m.kind == MuteType::Agent {
+        for (kind, _, _, label) in SOUND_KINDS {
+            let part = Part::Sound(kind);
+            let mut on = world.part_blocked(&m.id, part);
+            if menu::toggle(ui, p, "volume-off", aurora_i18n::text(label), &mut on) {
+                actions.push(PeopleAction::PartBlock { id: m.id, part, on });
+            }
         }
     }
 }
@@ -372,6 +469,69 @@ mod tests {
         assert_eq!(hovered, idle, "hovering the first entry must not move the rows below");
     }
 
+    /// Both styles hand on the name typed as it is, spaces and "Resident"
+    /// included (LLPanelBlockedList::callbackBlockByName).
+    #[test]
+    fn block_by_name_hands_on_the_name_as_typed() {
+        const TYPED: &str = " Greeter Resident ";
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.mutes.state = crate::world::mutes::LoadState::Loaded;
+        let bounds = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(500.0, 500.0));
+        let pics: std::collections::HashMap<Uuid, egui::TextureHandle> = std::collections::HashMap::new();
+        for legacy in [false, true] {
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            theme.apply(&frames.ctx, 1.0);
+            let mut contacts = crate::ui::contacts::ContactsUi::default();
+            let mut friends = super::super::FriendsSettings::default();
+            let mut actions = Vec::new();
+            let mut st = PeopleUi {
+                block_name: TYPED.into(),
+                ..Default::default()
+            };
+            let mut draw = |ui: &mut egui::Ui| {
+                let mut child = super::super::nearby::list_ui(ui, bounds, "block-by-name-test", true);
+                if legacy {
+                    super::super::blocked_tab(&mut child, &p, &world, &mut st, "", &mut actions);
+                    return;
+                }
+                let mut c = Ctx {
+                    p: &p,
+                    world: &world,
+                    contacts: &mut contacts,
+                    friends: &mut friends,
+                    images: &pics,
+                    actions: &mut actions,
+                    embedded_contacts: false,
+                    contact_sheet_on_click: false,
+                    contact_sheet_room: false,
+                };
+                tab(&mut child, &mut c, &mut st);
+            };
+            // Aurora's look asks for the name under its button
+            let open = aurora_i18n::tr!("ui-people-block-by-name");
+            let confirm = aurora_i18n::tr!("people-blocked-block");
+            for label in if legacy { vec![open] } else { vec![open, confirm] } {
+                let mut at = None;
+                for _ in 0..3 {
+                    let texts = frames.run(Vec::new(), &mut draw);
+                    at = texts.iter().find(|t| t.source == label).map(|t| t.rect.center());
+                }
+                frames.click(at.expect("the button is painted"), &mut draw);
+            }
+            let typed: Vec<&str> = actions
+                .iter()
+                .filter_map(|a| match a {
+                    PeopleAction::BlockByName(name) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(typed, [TYPED], "legacy style: {legacy}");
+            assert!(st.block_name.is_empty(), "the box is ready for another name");
+        }
+    }
+
     #[test]
     fn the_pills_say_what_is_blocked() {
         let m = |kind, flags| Mute {
@@ -381,20 +541,52 @@ mod tests {
             flags,
         };
         // everything
-        assert_eq!(pills(&m(MuteType::Agent, 0)).len(), 1);
-        assert_eq!(pills(&m(MuteType::Agent, 0))[0].0, flag::ALL);
-        assert_eq!(pills(&m(MuteType::ByName, 0))[0].0, flag::ALL);
+        assert_eq!(pills(&m(MuteType::Agent, 0), Local::default()).len(), 1);
+        assert_eq!(pills(&m(MuteType::Agent, 0), Local::default())[0].0, flag::ALL);
+        assert_eq!(pills(&m(MuteType::ByName, 0), Local::default())[0].0, flag::ALL);
         // voice and text blocked: the particles and sounds flags are set
-        let parts: Vec<u32> = pills(&m(MuteType::Agent, flag::PARTICLES | flag::OBJECT_SOUNDS))
+        let parts: Vec<u32> = pills(&m(MuteType::Agent, flag::PARTICLES | flag::OBJECT_SOUNDS), Local::default())
             .iter()
             .map(|(b, _)| *b)
             .collect();
         assert_eq!(parts, vec![flag::VOICE_CHAT, flag::TEXT_CHAT]);
         // the sounds of an object only
-        let parts: Vec<u32> = pills(&m(MuteType::Object, flag::ALL & !flag::OBJECT_SOUNDS))
+        let parts: Vec<u32> = pills(&m(MuteType::Object, flag::ALL & !flag::OBJECT_SOUNDS), Local::default())
             .iter()
             .map(|(b, _)| *b)
             .collect();
         assert_eq!(parts, vec![flag::OBJECT_SOUNDS]);
+    }
+
+    /// A resident's local blocks show as pills where the block list does
+    /// not cover the part already: alone for someone the list does not
+    /// have, beside the list's parts otherwise, and never under "Everything".
+    #[test]
+    fn the_pills_say_what_is_blocked_on_this_pc_too() {
+        let m = |flags| Mute {
+            id: Uuid::from_u128(1),
+            name: "x".into(),
+            kind: MuteType::Agent,
+            flags,
+        };
+        let ids = |m: &Mute, local| pills(m, local).iter().map(|(b, _)| *b).collect::<Vec<u32>>();
+        let local = Local {
+            particles: true,
+            sounds: SOUND_WORN | SOUND_GESTURE,
+        };
+        // not on the block list
+        assert_eq!(ids(&m(flag::ALL), local), vec![flag::PARTICLES, 0x100, 0x400]);
+        assert!(ids(&m(flag::ALL), Local::default()).is_empty());
+        // voice blocked on the list
+        assert_eq!(
+            ids(&m(flag::ALL & !flag::VOICE_CHAT), local),
+            vec![flag::VOICE_CHAT, flag::PARTICLES, 0x100, 0x400]
+        );
+        // the list covers the particles and the sounds: each once
+        assert_eq!(
+            ids(&m(flag::VOICE_CHAT | flag::TEXT_CHAT), local),
+            vec![flag::PARTICLES, flag::OBJECT_SOUNDS]
+        );
+        assert_eq!(ids(&m(0), local), vec![flag::ALL]);
     }
 }

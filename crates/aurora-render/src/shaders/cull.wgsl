@@ -22,6 +22,9 @@
 //   10..12  shadow cascades, casters drawn with the alpha test
 //   13..28  projector shadow maps (up to the configured budget)
 //   29      water exclusion surfaces (no scene colour, shadow or reflection)
+//   30      shadow casters of the probe being captured
+//   31..34  main view again (as 0..3): the faces that show water or snow on
+//           an avatar, which alone are drawn with the code for it
 // Bins keep the record order (no atomics on the slots): coplanar faces drawn
 // in the same pass keep the same winner from one frame to the next.
 //   cs_classify: bin mask of each face, face count of each bin per workgroup;
@@ -35,9 +38,11 @@
 // The tests mirror Scene::build_lists (CPU path) and `gpu_cull::face_bins`.
 // The Hi-Z sphere test (hiz_test.wgsl) is prepended to this module.
 
-const BINS: u32 = 31u;
+const BINS: u32 = 35u;
 const BIN_WATER_EXCLUSION: u32 = 29u;
 const BIN_PROBE_SHADOW: u32 = 30u;
+// Radius of the smallest caster of that map (m, probes.rs).
+const PROBE_CASTER_MIN: f32 = 0.0625;
 const MAIN_BINS: u32 = 4u;
 const BIN_SHADOW: u32 = 4u;
 const BIN_REFL_WATER: u32 = 7u;
@@ -45,23 +50,31 @@ const BIN_REFL_MIRROR: u32 = 8u;
 const BIN_PROBE: u32 = 9u;
 const BIN_SHADOW_ALPHA: u32 = 10u;
 const BIN_SPOT: u32 = 13u;
+// the main bins of the faces with water or snow on them: in the masks, their
+// main bin with MASK_WEATHER beside it (`in_bin`)
+const BIN_WEATHER: u32 = 31u;
+const MASK_WEATHER: u32 = 0x80000000u;
 // argument regions after the bins: occlusion phase 1 and phase 2 prepass
 // lists of each main bin (own counts)
-const REGION_PRE1: u32 = 31u;
-const REGION_PRE2: u32 = 35u;
+const REGION_PRE1: u32 = 35u;
+const REGION_PRE2: u32 = 39u;
 
 // counts: bin sizes, then statistics
-const COUNT_VISIBLE: u32 = 31u;
-const COUNT_TRIANGLES: u32 = 32u;
-const COUNT_HIDDEN: u32 = 33u;
-const COUNT_PRE1: u32 = 34u;
-const COUNT_PRE2: u32 = 38u;
-const COUNT_CLAMPED: u32 = 51u;
+const COUNT_VISIBLE: u32 = 35u;
+const COUNT_TRIANGLES: u32 = 36u;
+const COUNT_HIDDEN: u32 = 37u;
+const COUNT_PRE1: u32 = 38u;
+const COUNT_PRE2: u32 = 42u;
+const COUNT_CLAMPED: u32 = 55u;
 // profile (F_SHADOW_STATS): triangles drawn into the probe capture
-const COUNT_PROBE_TRIS: u32 = 52u;
+const COUNT_PROBE_TRIS: u32 = 56u;
+// triangles of the main draws the occlusion hides
+const COUNT_HIDDEN_TRIS: u32 = 63u;
+// triangles of the main draws of BIN_WEATHER, those hidden taken off
+const COUNT_WEATHER_TRIS: u32 = 64u;
 // profile (F_SHADOW_STATS), per cascade: triangles of its casters, then its
 // rigged casters (avatars and rigged meshes), then their triangles
-const COUNT_SHADOW: u32 = 42u;
+const COUNT_SHADOW: u32 = 46u;
 const SHADOW_STATS: u32 = 9u;
 
 // planes of a cascade's caster volume (CullFrame.shadow_planes)
@@ -97,6 +110,8 @@ const OBJ_PHYSICAL: u32 = 256u;
 // left out of the photo's picture only (snapshot::isolate::View::Unseen):
 // out of the main view, still casting and in the reflections (#2316)
 const OBJ_UNSEEN: u32 = 512u;
+// its bounds hold every vertex drawn
+const OBJ_BOUNDED: u32 = 1024u;
 const FACE_FIRST_PERSON_HIDDEN: u32 = 16u;
 
 // a skeleton's own anchor, from the first joint of its palette (common.wgsl)
@@ -158,6 +173,7 @@ struct CullObject {
     // `palettes` (0: none); a posed object's is its skeleton's
     anchor: u32,
     // posed objects: joint boxes of the geometry, skin bindings of the mesh
+    // (`binds` of an avatar: the first entry of its palette, plus one)
     boxes: u32,
     box_count: u32,
     binds: u32,
@@ -210,8 +226,14 @@ struct CullFrame {
     groups: vec4<u32>,
     // the fade at the draw distance (edge_fade): x how far inside it an object
     // starts to go (m; 0: none fades), y how much of one this frame adds or
-    // takes (of EDGE_GONE)
+    // takes (of EDGE_GONE); z: some avatar is marked with water or snow
+    // (`weathered`)
     edge: vec4<f32>,
+    // Inward normals of the widened camera frustum's side planes.
+    shadow_cone: array<vec4<f32>, 4>,
+    // Minimum receiver distances for cascades 1 and 2 (zero disables
+    // the extra rejection), then their lookup margins in metres.
+    shadow_reach: vec4<f32>,
 }
 
 struct OcclParams {
@@ -232,7 +254,7 @@ struct OcclParams {
 @group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
 // per workgroup and bin: face count, then (after cs_scan) offset
 @group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
-@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 53>;
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 65>;
 // DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance
 @group(0) @binding(7) var<storage, read_write> args: array<u32>;
 @group(0) @binding(8) var<uniform> occl: OcclParams;
@@ -241,8 +263,11 @@ struct OcclParams {
 @group(0) @binding(10) var<storage, read> palettes: array<mat4x4<f32>>;
 @group(0) @binding(11) var<storage, read> skin_binds: array<SkinBind>;
 @group(0) @binding(12) var<storage, read> joint_boxes: array<JointBox>;
-// world sphere of each object this frame (cs_spheres)
+// world sphere of each object this frame, its radius negative on one that
+// shows water or snow (cs_spheres)
 @group(0) @binding(13) var<storage, read_write> spheres: array<vec4<f32>>;
+// the avatars' wet memory (common.wgsl AvatarData.wet)
+@group(0) @binding(14) var<storage, read> wet_memory: array<vec4<u32>>;
 
 // World bounding sphere of an object (kept line for line with
 // CullObject::world_sphere). A worn object's follows its anchor (a rigid
@@ -299,11 +324,211 @@ fn world_sphere(o: CullObject) -> vec4<f32> {
     return rest;
 }
 
+// ---- which objects show water or snow (enhanced water's wet avatars, Aurora
+// Weather's snow on them): the others are drawn without the code for either.
+// Said by the sign of the object's radius in `spheres`, which every reader
+// takes the size of (`sphere_of`). Kept in step with object.wgsl
+// (avatar_water, avatar_wet_joint, avatar_wet_memory, avatar_wet_on,
+// avatar_snowed) and gpu_cull.rs (`weathered`). It may only err by keeping an
+// object that shows none.
+const WEATHER_SIGN: u32 = 0x80000000u;
+const PALETTE_STRIDE: u32 = 277u;
+const AVATAR_SNOW: u32 = 260u;
+const AVATAR_WATER: u32 = 276u;
+const AVATAR_SNOW_MARK: f32 = -2.0;
+const AVATAR_WET_JOINTS: u32 = 256u;
+// What a vertex may stand below its object's bounds (m): a moving mouth, the
+// place's rounding far from the origin. Then the same for an avatar's own
+// body, whose sphere the scene measures itself, a pose behind.
+const WATER_MARGIN: f32 = 0.05;
+const BODY_MARGIN: f32 = 0.25;
+
+// The lowest point of a sphere is above the water line `line` and its ramp
+// (object.wgsl avatar_wet_on; a value that is no number is not).
+fn above_water(line: vec4<f32>, c: vec3<f32>, r: f32) -> bool {
+    let low = c.z - line.x - dot(line.yz, c.xy) - r * sqrt(1.0 + dot(line.yz, line.yz));
+    return low > line.w + WATER_MARGIN;
+}
+
+// A wet joint's memory `d` holds water between `lo` and `hi`, metres along its
+// cells from the joint. A cell more on either side than the shader reads.
+fn cells_wet(d: vec4<u32>, lo: f32, hi: f32) -> bool {
+    if (!(abs(lo) < POSED_COORD_MAX && abs(hi) < POSED_COORD_MAX)) {
+        return true;
+    }
+    let reach = max(unpack2x16snorm(d.w).y * 2.0, 0.05);
+    let first = floor(clamp(lo / (2.0 * reach) + 0.5, 0.0, 1.0) * 8.0 - 0.5) - 1.0;
+    let last = floor(clamp(hi / (2.0 * reach) + 0.5, 0.0, 1.0) * 8.0 - 0.5) + 2.0;
+    for (var i = u32(clamp(first, 0.0, 7.0)); i <= u32(clamp(last, 0.0, 7.0)); i++) {
+        if (((select(d.x, d.y, i >= 4u) >> ((i & 3u) * 8u)) & 0xffu) != 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The way a wet joint's cells lie in the skeleton's frame.
+fn cells_along(d: vec4<u32>, linear: mat3x3<f32>) -> vec3<f32> {
+    let along = linear * vec3<f32>(unpack2x16snorm(d.z), unpack2x16snorm(d.w).x);
+    return along / max(length(along), 1e-6);
+}
+
+fn wet_joint(block: u32, joint: u32) -> vec4<u32> {
+    let i = block * AVATAR_WET_JOINTS + min(joint, AVATAR_WET_JOINTS - 1u);
+    if (i >= arrayLength(&wet_memory)) {
+        return vec4<u32>(0u);
+    }
+    return wet_memory[i];
+}
+
+fn mat3_of(m: mat4x4<f32>) -> mat3x3<f32> {
+    return mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
+}
+
+// A rigged mesh posed from its joint boxes: every vertex is a mean of points
+// of the boxes of its joints, so none is below the lowest corner.
+fn posed_wet(o: CullObject, first: u32, line: vec4<f32>, block: u32) -> bool {
+    let anchor = palettes[o.anchor - 1u];
+    for (var k = 0u; k < o.box_count; k++) {
+        if (o.boxes + k >= arrayLength(&joint_boxes)) {
+            return true;
+        }
+        let b = joint_boxes[o.boxes + k];
+        if (o.binds + b.joint >= arrayLength(&skin_binds)) {
+            return true;
+        }
+        let bind = skin_binds[o.binds + b.joint];
+        if (first + bind.joint.x >= arrayLength(&palettes)) {
+            return true;
+        }
+        let joint = palettes[first + bind.joint.x];
+        let linear = mat3_of(joint);
+        var memory = vec4<u32>(0u);
+        if (block > 0u) {
+            memory = wet_joint(block - 1u, bind.joint.x);
+        }
+        let along = cells_along(memory, linear);
+        var lo = 3.4e38;
+        var hi = -3.4e38;
+        for (var corner = 0u; corner < 8u; corner++) {
+            let at = bind.inverse_bind * vec4<f32>(
+                select(b.min.x, b.max.x, (corner & 1u) != 0u),
+                select(b.min.y, b.max.y, (corner & 2u) != 0u),
+                select(b.min.z, b.max.z, (corner & 4u) != 0u),
+                1.0,
+            );
+            if (line.w > 0.0 && !above_water(line, (anchor * (joint * at)).xyz, 0.0)) {
+                return true;
+            }
+            let d = dot(linear * at.xyz, along);
+            if (!(abs(d) < POSED_COORD_MAX)) {
+                return true;
+            }
+            lo = min(lo, d);
+            hi = max(hi, d);
+        }
+        if ((memory.x | memory.y) != 0u && cells_wet(memory, lo, hi)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn weathered(o: CullObject) -> bool {
+    // (edge.z: 0, no skeleton of the scene is marked; 2, all of them taken
+    // as if they were, to compare)
+    if (frame.edge.z == 0.0) {
+        return false;
+    }
+    if (frame.edge.z > 1.5) {
+        return true;
+    }
+    let body = (o.flags & OBJ_AVATAR) != 0u;
+    let rigged = (o.flags & OBJ_RIGGED) != 0u;
+    if (o.anchor == 0u && !body && !rigged) {
+        return false;
+    }
+    // an entry of its skeleton's palette, plus one: its anchor, or, for an
+    // avatar's own body, the first (CullObject.binds)
+    let entry = select(o.anchor, o.binds, body);
+    let size = arrayLength(&palettes);
+    if (entry == 0u || entry > size) {
+        return true;
+    }
+    let first = (entry - 1u) - (entry - 1u) % PALETTE_STRIDE;
+    if (first + AVATAR_WATER >= size) {
+        return true;
+    }
+    let snow = palettes[first + AVATAR_SNOW];
+    if (snow[3][3] == AVATAR_SNOW_MARK && snow[0][3] > 0.0) {
+        return true;
+    }
+    let water = palettes[first + AVATAR_WATER];
+    if (water[3][3] != AVATAR_SNOW_MARK) {
+        return false;
+    }
+    let line = water[1];
+    let block = u32(max(water[2].x, 0.0) + 0.5);
+    if (body) {
+        if (line.w > 0.0 && !above_water(line, o.sphere.xyz, o.sphere.w + BODY_MARGIN)) {
+            return true;
+        }
+        if (block > 0u) {
+            for (var j = 0u; j < AVATAR_WET_JOINTS; j++) {
+                let d = wet_joint(block - 1u, j);
+                if ((d.x | d.y) != 0u) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (rigged) {
+        // (without boxes, nothing says where its vertices are)
+        if ((o.flags & OBJ_POSED) == 0u || o.box_count == 0u) {
+            return line.w > 0.0 || block > 0u;
+        }
+        return posed_wet(o, first, line, block);
+    }
+    if ((o.flags & OBJ_BOUNDED) == 0u) {
+        return line.w > 0.0 || block > 0u;
+    }
+    let point = palettes[o.anchor - 1u];
+    if (line.w > 0.0 && !above_water(line, (point * vec4<f32>(o.sphere.xyz, 1.0)).xyz, o.sphere.w)) {
+        return true;
+    }
+    if (block > 0u) {
+        let d = wet_joint(block - 1u, (o.anchor - 1u) % PALETTE_STRIDE);
+        if ((d.x | d.y) != 0u) {
+            let linear = mat3_of(point);
+            let along = cells_along(d, linear);
+            let at = dot(linear * o.sphere.xyz, along);
+            let r = length(transpose(linear) * along) * o.sphere.w + WATER_MARGIN;
+            return cells_wet(d, at - r, at + r);
+        }
+    }
+    return false;
+}
+
+fn sphere_of(i: u32) -> vec4<f32> {
+    let s = spheres[i];
+    return vec4<f32>(s.xyz, abs(s.w));
+}
+
+fn shows_weather(i: u32) -> bool {
+    return (bitcast<u32>(spheres[i].w) & WEATHER_SIGN) != 0u;
+}
+
 @compute @workgroup_size(64)
 fn cs_spheres(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i < frame.sizes.y && i < arrayLength(&spheres)) {
-        spheres[i] = world_sphere(objects[i]);
+        let o = objects[i];
+        var s = world_sphere(o);
+        if ((o.flags & OBJ_ACTIVE) != 0u && weathered(o)) {
+            s.w = bitcast<f32>(bitcast<u32>(s.w) | WEATHER_SIGN);
+        }
+        spheres[i] = s;
     }
 }
 
@@ -347,6 +572,48 @@ fn casts_into(k: u32, c: vec3<f32>, r: f32) -> bool {
     return true;
 }
 
+// The caster planes start each slice at the depth of its nearest corner.
+// In the middle of the view a pixel must be farther away to read that map.
+// All possible receivers are within R of the light line through the sphere
+// centre, accounting for the filter and the normal offset. In the plane
+// perpendicular to the light, a receiver is within R of 'closest'. Its
+// distance along the light must make up the rest of the split distance.
+// Test both ends of the infinite line, independent of the depth bias.
+fn misses_receivers(k: u32, c: vec3<f32>, r: f32, depth_only: bool) -> bool {
+    // A coarser map may also read this map's opaque depths (shadow_merge).
+    if (k == 0u || (k == 1u && depth_only && frame.dist.w > 0.0)) {
+        return false;
+    }
+    let radius = r + frame.shadow_reach[k + 1u];
+    let reach = frame.shadow_reach[k - 1u];
+    if (reach <= radius) {
+        return false;
+    }
+    let m = frame.cascades[k];
+    let axis = normalize(vec3<f32>(m[0].z, m[1].z, m[2].z));
+    let v = c - frame.eye.xyz;
+    let closest = v - axis * dot(v, axis);
+    let across = length(closest) + radius;
+    let span2 = reach * reach - across * across;
+    if (span2 <= 0.0) {
+        return false;
+    }
+    let span = sqrt(span2);
+    var before = false;
+    var after = false;
+    for (var j = 0u; j < 4u; j++) {
+        let n = frame.shadow_cone[j].xyz;
+        let slope = dot(n, axis);
+        // Even the edge of the disk at the endpoint is outside a side
+        // plane and moving farther out: that half-cylinder misses the view.
+        if (dot(n, closest) + radius * length(n - axis * slope) < abs(slope) * span) {
+            before = before || slope > 0.0001;
+            after = after || slope < -0.0001;
+        }
+    }
+    return before && after;
+}
+
 // Scale of a cascade: clip units per metre across the light (orthographic:
 // the first row of its matrix is the light's right axis over its half extent).
 fn cascade_scale(m: mat4x4<f32>) -> f32 {
@@ -370,9 +637,18 @@ fn merged_from_finer(k: u32, c: vec3<f32>, r: f32) -> bool {
     return abs(q.x) + rho <= 1.0 && abs(q.y) + rho <= 1.0;
 }
 
+// Bin `b` holds a face of mask `m`.
+fn in_bin(m: u32, b: u32) -> bool {
+    let weather = (m & MASK_WEATHER) != 0u;
+    if (b >= BIN_WEATHER) {
+        return weather && ((m >> (b - BIN_WEATHER)) & 1u) != 0u;
+    }
+    return ((m >> b) & 1u) != 0u && !(weather && b < MAIN_BINS);
+}
+
 var<workgroup> wg_bins: array<atomic<u32>, BINS>;
 // faces seen, their triangles, the probe capture's triangles
-var<workgroup> wg_stats: array<atomic<u32>, 3>;
+var<workgroup> wg_stats: array<atomic<u32>, 4>;
 var<workgroup> wg_shadow: array<atomic<u32>, SHADOW_STATS>;
 
 // The face's index range fits in the index buffer (frame.groups.z). A face
@@ -450,7 +726,7 @@ fn face_mask(i: u32) -> u32 {
             return 0u;
         }
     }
-    let sphere = spheres[f.object];
+    let sphere = sphere_of(f.object);
     let c = sphere.xyz;
     let r = sphere.w;
     let d = length(c - frame.eye.xyz);
@@ -483,17 +759,21 @@ fn face_mask(i: u32) -> u32 {
     // a capture measures from its probe, not from the camera
     let captured = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
         && length(c - frame.probe_eye.xyz) - r < frame.probe_eye.w && sphere_in(frame.probe, c, r);
+    // the capture's shadow map too: what its sun meets on the way casts,
+    // wherever the camera is, down to half a texel of the map
+    let probe_caster = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE_SHADOW) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
+        && r >= PROBE_CASTER_MIN && in_cascade(frame.probe_shadow, c, r);
     // the rain's shelter map takes all of its square, however far the
     // shadows reach (a roof beyond them would leave the floor under it
     // open to the rain, cut at the seams between a building's meshes)
     let shelter_map = min(frame.groups.w, 15u);
     let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
-    if (!viewed && !shadow_reach && !reflect_reach && !captured && !shelters) {
+    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters) {
         return 0u;
     }
     // tiny objects far away (small object culling)
     let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || is_avatar;
-    if (!large && !captured) {
+    if (!large && !captured && !probe_caster) {
         return 0u;
     }
     let in_view = viewed && large && gone < EDGE_GONE;
@@ -523,8 +803,13 @@ fn face_mask(i: u32) -> u32 {
         let depth_only = (fp == PASS_OPAQUE || (fp == PASS_OPAQUE_2S && (fl & F_SHADOW_SIDES) == 0u))
             && (fl & F_SHADOW_ALPHA_ALL) == 0u;
         let bin = select(BIN_SHADOW_ALPHA, BIN_SHADOW, depth_only);
+        // Every fallback in world_sphere keeps the original radius. A
+        // matching radius on a valid pose simply keeps that caster too.
+        let flags = OBJ_RIGGED | OBJ_POSED;
+        let posed = (o.flags & flags) == flags && r != o.sphere.w;
         for (var k = 0u; k < 3u; k++) {
-            if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r) && !(depth_only && merged_from_finer(k, c, r))) {
+            if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r)
+                && !(depth_only && merged_from_finer(k, c, r)) && !(posed && misses_receivers(k, c, r, depth_only))) {
                 m |= 1u << (bin + k);
                 if ((fl & F_SHADOW_STATS) != 0u) {
                     atomicAdd(&wg_shadow[k], tris);
@@ -536,11 +821,7 @@ fn face_mask(i: u32) -> u32 {
             }
         }
     }
-    // casters of the shadow map of the probe being captured: what the capture
-    // draws, around the probe and not the camera
-    if (reflects && (fl & F_PROBE_SHADOW) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
-        && (fp != PASS_BLEND || (fl & F_BLEND_CASTS) != 0u)
-        && in_cascade(frame.probe_shadow, c, r)) {
+    if (probe_caster && (fp != PASS_BLEND || (fl & F_BLEND_CASTS) != 0u)) {
         m |= 1u << BIN_PROBE_SHADOW;
     }
     // casters of the projectors' shadow maps, all drawn with the alpha test
@@ -583,7 +864,13 @@ fn face_mask(i: u32) -> u32 {
         // object.wgsl mask_cutoff)
         let dithered = gone > 0u && fp <= PASS_OPAQUE_2S;
         m |= 1u << (fp - PASS_OPAQUE + select(0u, 2u, dithered));
+        if (shows_weather(f.object)) {
+            m |= MASK_WEATHER;
+        }
         atomicAdd(&wg_stats[1], tris);
+        if ((m & MASK_WEATHER) != 0u) {
+            atomicAdd(&wg_stats[3], tris);
+        }
     }
     return m;
 }
@@ -597,7 +884,7 @@ fn cs_classify(
     if (lid < BINS) {
         atomicStore(&wg_bins[lid], 0u);
     }
-    if (lid < 3u) {
+    if (lid < 4u) {
         atomicStore(&wg_stats[lid], 0u);
     }
     if (lid < SHADOW_STATS) {
@@ -614,7 +901,7 @@ fn cs_classify(
         }
     }
     for (var b = 0u; b < BINS; b++) {
-        if (((m >> b) & 1u) != 0u) {
+        if (in_bin(m, b)) {
             atomicAdd(&wg_bins[b], 1u);
         }
     }
@@ -625,6 +912,7 @@ fn cs_classify(
     if (lid == 0u) {
         atomicAdd(&counts[COUNT_VISIBLE], atomicLoad(&wg_stats[0]));
         atomicAdd(&counts[COUNT_TRIANGLES], atomicLoad(&wg_stats[1]));
+        atomicAdd(&counts[COUNT_WEATHER_TRIS], atomicLoad(&wg_stats[3]));
         if ((frame.sizes.w & F_SHADOW_STATS) != 0u) {
             atomicAdd(&counts[COUNT_PROBE_TRIS], atomicLoad(&wg_stats[2]));
         }
@@ -675,16 +963,20 @@ fn cs_scan(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid
 struct BinPack {
     low: vec4<u32>,
     high: vec4<u32>,
+    last: u32,
 }
 
 fn pack_bins(m: u32) -> BinPack {
     var v: BinPack;
     v.low = vec4<u32>(0u);
     v.high = vec4<u32>(0u);
+    v.last = 0u;
     for (var b = 0u; b < BINS; b++) {
-        if (((m >> b) & 1u) != 0u) {
+        if (in_bin(m, b)) {
             if (b < 16u) {
                 v.low[b >> 2u] += 1u << ((b & 3u) * 8u);
+            } else if (b >= 32u) {
+                v.last += 1u << ((b & 3u) * 8u);
             } else {
                 v.high[(b - 16u) >> 2u] += 1u << ((b & 3u) * 8u);
             }
@@ -729,12 +1021,14 @@ fn cs_scatter(
         var add: BinPack;
         add.low = vec4<u32>(0u);
         add.high = vec4<u32>(0u);
+        add.last = 0u;
         if (lid >= off) {
             add = ranks[lid - off];
         }
         workgroupBarrier();
         ranks[lid].low += add.low;
         ranks[lid].high += add.high;
+        ranks[lid].last += add.last;
         workgroupBarrier();
     }
     if (m == 0u) {
@@ -742,43 +1036,52 @@ fn cs_scatter(
     }
     let low = ranks[lid].low - own.low;
     let high = ranks[lid].high - own.high;
+    let last = ranks[lid].last - own.last;
     let f = faces[i];
     let cap = frame.sizes.z;
     let occlusion = (frame.sizes.w & F_OCCLUSION) != 0u;
     for (var b = 0u; b < BINS; b++) {
-        if (((m >> b) & 1u) == 0u) {
+        if (!in_bin(m, b)) {
             continue;
         }
         var packed: u32;
         if (b < 16u) {
             packed = low[b >> 2u];
+        } else if (b >= 32u) {
+            packed = last;
         } else {
             packed = high[(b - 16u) >> 2u];
         }
         let rank = (packed >> ((b & 3u) * 8u)) & 0xffu;
         let pos = group_data[wid.x * BINS + b] + rank;
         write_args(b * cap + pos, f, i, 1u);
-        if (b < MAIN_BINS && occlusion) {
-            // phase 1 prepass: what was visible last frame
+        if ((b < MAIN_BINS || b >= BIN_WEATHER) && occlusion) {
+            // phase 1 prepass: what was visible last frame (depth only: the
+            // faces with water or snow on them go with the others)
+            let pre = select(b, b - BIN_WEATHER, b >= BIN_WEATHER);
             var was = 1u;
             if (i < arrayLength(&visibility)) {
                 was = visibility[i];
             }
             if (was != 0u) {
-                let k = atomicAdd(&counts[COUNT_PRE1 + b], 1u);
-                write_args((REGION_PRE1 + b) * cap + k, f, i, 1u);
+                let k = atomicAdd(&counts[COUNT_PRE1 + pre], 1u);
+                write_args((REGION_PRE1 + pre) * cap + k, f, i, 1u);
             }
         }
     }
 }
 
 // Occlusion of the main bins against the Hi-Z of the phase 1 depth. One
-// row of workgroups per main bin.
+// row of workgroups per main bin, then one per bin of BIN_WEATHER.
 @compute @workgroup_size(64)
 fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
-    let b = wid.y;
+    if (wid.y >= 2u * MAIN_BINS) {
+        return;
+    }
+    let pre = wid.y % MAIN_BINS;
+    let b = select(pre, BIN_WEATHER + pre, wid.y >= MAIN_BINS);
     let j = gid.x;
-    if (b >= MAIN_BINS || j >= atomicLoad(&counts[b])) {
+    if (j >= atomicLoad(&counts[b])) {
         return;
     }
     let cap = frame.sizes.z;
@@ -787,7 +1090,7 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     let f = faces[rec];
     var vis = true;
     if (f.object < frame.sizes.y) {
-        vis = hiz_sphere_visible(hiz, spheres[f.object], occl.view_proj, occl.screen, occl.levels);
+        vis = hiz_sphere_visible(hiz, sphere_of(f.object), occl.view_proj, occl.screen, occl.levels);
     }
     args[a + 1u] = select(0u, 1u, vis);
     // drawn by phase 1 = visible last frame (cs_scatter)
@@ -798,13 +1101,17 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     }
     // phase 2 prepass: visible now, not drawn by phase 1
     if (vis && was == 0u) {
-        let k = atomicAdd(&counts[COUNT_PRE2 + b], 1u);
-        let p2 = ((REGION_PRE2 + b) * cap + k) * 5u;
+        let k = atomicAdd(&counts[COUNT_PRE2 + pre], 1u);
+        let p2 = ((REGION_PRE2 + pre) * cap + k) * 5u;
         for (var n = 0u; n < 5u; n++) {
             args[p2 + n] = args[a + n];
         }
     }
     if (!vis) {
         atomicAdd(&counts[COUNT_HIDDEN], 1u);
+        atomicAdd(&counts[COUNT_HIDDEN_TRIS], args[a] / 3u);
+        if (b >= BIN_WEATHER) {
+            atomicSub(&counts[COUNT_WEATHER_TRIS], args[a] / 3u);
+        }
     }
 }

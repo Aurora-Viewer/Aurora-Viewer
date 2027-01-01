@@ -3,6 +3,9 @@
 //   newview/llhudtext.cpp, newview/llhudtext.h, llui/llfloater.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by minerjr (FS:minerjr, floating text background), Hecklezz
+//     (FS:TJ, hidden help buttons) and Ansariel Hiller (FS:Ansariel, floating
+//     text fading)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -323,7 +326,7 @@ fn title_bars(cx: &mut Cx) {
         cx.note(tr!("ui-options-title-bars-note"));
         // every row here shares the one setting path: each takes a link of
         // its own
-        cx.link_as("title_buttons.sample").row(
+        cx.link_as("title_buttons.sample").at_once().row(
             tr!("ui-options-title-bars-sample"),
             tr!("ui-options-title-bars-sample-hint"),
             &Nothing,
@@ -465,30 +468,31 @@ fn title_bars(cx: &mut Cx) {
                 },
             );
         }
-        cx.link_as("title_buttons.reset").row(
-            tr!("ui-options-title-bars-reset"),
-            tr!("ui-options-title-bars-reset-hint"),
-            // (the rows above count the choices as modified, and reset them)
-            &Nothing,
-            |ui, s| {
-                use crate::ui::widgets::{ActionKind, action_button};
-                let all_shown = s.title_buttons.all_shown();
-                let button = ui.add_enabled_ui(!all_shown, |ui| {
-                    action_button(
-                        ui,
-                        &p,
-                        "eye-filled",
-                        tr!("ui-options-title-bars-reset-button"),
-                        ActionKind::Flat,
-                        egui::Vec2::new(0.0, 26.0),
-                    )
-                });
-                let clicked = button.inner.clicked();
-                if clicked {
+        cx.link_as("title_buttons.reset")
+            .asks(tr!("command-search-asks-title-buttons"))
+            .press(
+                tr!("ui-options-title-bars-reset"),
+                tr!("ui-options-title-bars-reset-hint"),
+                // (the rows above count the choices as modified, and reset them)
+                |ui, s, _| {
+                    use crate::ui::widgets::{ActionKind, action_button};
+                    let all_shown = s.title_buttons.all_shown();
+                    let button = ui.add_enabled_ui(!all_shown, |ui| {
+                        action_button(
+                            ui,
+                            &p,
+                            "eye-filled",
+                            tr!("ui-options-title-bars-reset-button"),
+                            ActionKind::Flat,
+                            egui::Vec2::new(0.0, 26.0),
+                        )
+                    });
+                    button.inner.clicked()
+                },
+                |s, _, _| {
                     s.title_buttons.apply(Edit::ForgetAll);
-                }
-                clicked
-            },
-        );
+                    true
+                },
+            );
     });
 }

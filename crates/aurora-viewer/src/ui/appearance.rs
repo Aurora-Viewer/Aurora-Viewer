@@ -29,7 +29,8 @@
 //! Appearance floater, following LLSidepanelAppearance, LLPanelOutfitsInventory,
 //! LLOutfitGallery and LLPanelOutfitEdit (Firestorm indra/newview, LGPL 2.1).
 
-use super::{icons, menu, widgets};
+use super::widgets::{self, ChoiceList as _};
+use super::{icons, menu};
 use crate::{
     theme::Palette,
     world::{World, appearance as model, outfit_folders::Entry},
@@ -123,6 +124,14 @@ pub struct AppearanceUi {
     /// The order of the outfits, kept in the settings (`app.rs`).
     pub sort: crate::world::outfit_folders::Sort,
     pub pending: Option<(Uuid, bool)>,
+    /// `pending` leaves the Current Outfit as it was: it renames or trashes
+    /// an outfit, ticks its favourite, changes its picture, or edits only a
+    /// saved outfit's own links. Its answer does not supersede the outfit
+    /// batch's wear.
+    pub pending_keeps_worn: bool,
+    /// The last outfit change was refused by RLVa before anything was sent,
+    /// with no message (read right after `apply_appearance_action`).
+    pub rlva_refused: bool,
     pub pending_actor: Uuid,
     pub saved_new: bool,
     pub attachments: Vec<aurora_net::AttachRequest>,
@@ -688,7 +697,7 @@ impl AppearanceUi {
         let inv = &mut world.inventory;
         let groups: Vec<Uuid> = crate::world::outfit_folders::folders(inv)
             .into_iter()
-            .filter(|id| inv.folders.get(id).is_some_and(|f| f.info.type_default != model::FT_OUTFIT))
+            .filter(|id| crate::world::outfit_folders::is_group(inv, *id))
             .collect();
         for id in std::iter::once(my).chain(groups) {
             if let Some(folder) = inv.folders.get_mut(&id)
@@ -1021,7 +1030,7 @@ fn gallery(
     // the columns follow the list's width, not what its scroll bar leaves:
     // the bar's strip must not drop a column
     let columns = if list_width >= 540.0 { 3 } else { 2 };
-    let width = ((ui.available_width() - 10.0 * (columns - 1) as f32) / columns as f32).max(90.0);
+    let width = card_width(list_width, ui.spacing().scroll.allocated_width(), ui.available_width(), columns);
     // Only the rows in sight are laid out (with their thumbnails asked
     // for); the others leave their height: that of the first row, drawn at
     // every frame to measure it, give or take what a row measured when last
@@ -1150,6 +1159,27 @@ fn gallery(
             st.rows.gallery.insert(pair[0], height - first);
         }
     }
+}
+
+/// `AURORA_OUTFIT_GALLERY=classic|showcase`: the outfit gallery's style for
+/// this launch, without touching the shared setting (docs/TESTING.md).
+pub fn classic_gallery_override() -> Option<bool> {
+    static STYLE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *STYLE.get_or_init(|| match std::env::var("AURORA_OUTFIT_GALLERY").as_deref() {
+        Ok("classic") => Some(true),
+        Ok("showcase") => Some(false),
+        _ => None,
+    })
+}
+
+/// The width of a gallery card: the list's width less the scroll bar's
+/// strip, whether the bar shows or not. Measured from what the bar leaves,
+/// the cards grew when it hid and shrank when it showed, and a gallery
+/// about one view tall made it hide and show at every frame, the cards
+/// shaking (#6727). `available` only caps it, for a list narrower still.
+fn card_width(list_width: f32, bar_strip: f32, available: f32, columns: usize) -> f32 {
+    let row = (list_width - bar_strip).min(available);
+    ((row - 10.0 * (columns - 1) as f32) / columns as f32).max(90.0)
 }
 
 /// Fit keeps the whole image; Fill crops its UVs around the centre, keeping
@@ -1686,7 +1716,7 @@ fn temporary_menu(response: &egui::Response, p: &Palette, t: &crate::world::temp
     use crate::ui::context::{CtxAction, request};
     menu::context_menu(response, p, |ui| {
         if menu::item_if(ui, p, "click-filled", aurora_i18n::tr!("ui-context-touch"), t.touch) {
-            request(ui.ctx(), CtxAction::Touch(t.key.local_id));
+            request(ui.ctx(), CtxAction::Touch(t.key));
         }
         if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("common-edit")) {
             request(ui.ctx(), CtxAction::EditAttachment(t.key));
@@ -2013,7 +2043,11 @@ pub fn show(
                     },
                 );
             });
-            let worn = aurora_i18n::tr!("ui-appearance-worn-38-attachments", count = format!("{}", count));
+            let worn = aurora_i18n::tr!(
+                "ui-appearance-worn-attachments",
+                count = format!("{}", count),
+                limit = world.attachment_limit()
+            );
             widgets::tabs(
                 ui,
                 p,
@@ -2049,8 +2083,23 @@ pub fn show(
         let below_id = ui.scope_id().with(("appearance_below_list", view));
         let estimate = if st.editing || st.tab == 2 { 130.0 } else { 154.0 };
         let reserved = ui.ctx().data(|d| d.get_temp::<f32>(below_id)).unwrap_or(estimate);
+        // The list and its rows are laid out in the room the window has, and
+        // only that room is taken from it: the window follows its content,
+        // so a frame whose rows outgrew the measure (a section opening, its
+        // height growing at every frame of its animation) made the window
+        // that much taller for good, the list taking the new room (#6027).
+        // That frame is clipped and discarded instead. Only rows the list
+        // cannot make room for, at its least height, grow the window, from
+        // the frame that measured them (many temporary attachments, a large
+        // text scale).
+        let room = ui.available_rect_before_wrap();
+        let height = (room.height() - reserved).max(100.0);
+        let room = room.with_max_y(room.max.y.max(room.min.y + height + reserved));
+        let outer = ui;
+        let mut rows = outer.new_child(egui::UiBuilder::new().id_salt("appearance_list_rows").max_rect(room));
+        rows.shrink_clip_rect(room);
+        let ui = &mut rows;
         let list_top = ui.cursor().top();
-        let height = (ui.available_height() - reserved).max(100.0);
         let showcase = view == ListView::Showcase;
         if showcase {
             // the framed list's height: its own and its margins
@@ -2064,7 +2113,7 @@ pub fn show(
                     ui.set_width(ui.available_width());
                     let list_width = ui.available_width();
                     clipboard::list_focus(ui, egui::Rect::from_min_size(ui.cursor().min, Vec2::new(list_width, height)));
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(("appearance_list", view))
                         .max_height(height)
                         .min_scrolled_height(height)
@@ -2280,11 +2329,16 @@ pub fn show(
             }
         });
         let below = buttons.response.rect.bottom() - list_top - height;
-        // egui's sizing pass of a new window measures them 2 points short
-        if !ui.is_sizing_pass() && (below - reserved).abs() > 0.5 {
+        // egui's sizing pass of a new window measures them 2 points short.
+        // Rows a fraction taller than reserved are taken at once, or their
+        // last fraction of a point stays clipped; rows shorter by less than
+        // half a point only leave a sliver.
+        if !ui.is_sizing_pass() && (below > reserved + 0.01 || below < reserved - 0.5) {
             ui.ctx().data_mut(|d| d.insert_temp(below_id, below));
             ui.ctx().request_discard("appearance rows below the list changed height");
         }
+        let used = rows.min_rect().intersect(room);
+        outer.advance_cursor_after_rect(used);
     });
     st.was_open = *open && !widgets::floater_minimized(ctx, "appearance");
     if let Some(mut name) = st.save_as.clone() {
@@ -2367,10 +2421,10 @@ fn save_in(ui: &mut egui::Ui, inv: &crate::world::inventory::Inventory, st: &mut
         egui::ComboBox::from_id_salt("outfit_save_in")
             .width(ui.available_width())
             .selected_text(chosen.map(|(id, depth)| name(id, depth)).unwrap_or_default())
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (id, depth) in &targets {
                     let label = format!("{}{}", folders::menu_indent(*depth), name(*id, *depth));
-                    if ui.selectable_label(chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
+                    if widgets::choice_label(ui, chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
                         st.save_in = Some(*id);
                     }
                 }
@@ -2863,6 +2917,9 @@ mod tests {
         world.agent_id = crate::demo::DEMO_AGENT;
         model::seed_demo(&mut world.inventory, world.agent_id);
         model::seed_demo_wearables(&mut world.inventory, world.agent_id);
+        // Polish names these boots as it does the shoes, a system wearable
+        let boots = world.inventory.items.get_mut(&Uuid::from_u128(720)).expect("the boots");
+        boots.name = "Attached boots".into();
         let folder = Uuid::from_u128(705);
         for view in 0..3 {
             let mut st = AppearanceUi::default();
@@ -3195,10 +3252,14 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
             ..Default::default()
         };
-        draw_output(ctx, world, st, input)
-            .1
+        let shapes = draw_output(ctx, world, st, input).1;
+        // the whole text before a longer one, and the lower of two: the title
+        // names the worn outfit, which can have the name of an item
+        shapes
             .iter()
-            .find_map(|s| text_position(&s.shape, label))
+            .filter_map(|s| menu_text_position(&s.shape, label))
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .or_else(|| shapes.iter().find_map(|s| text_position(&s.shape, label)))
             .expect(label)
     }
 
@@ -3406,7 +3467,11 @@ mod tests {
                 draw_input(&ctx, &mut world, &mut st, input(grab + delta * (i as f32 / 20.0).min(1.0), None));
             }
             let dragged = area();
-            assert_eq!(dragged.width(), 390.0, "down to its minimum width");
+            // egui rounds each edge to 1/32 of a point
+            assert!(
+                (dragged.width() - 390.0).abs() <= 1.0 / 32.0,
+                "down to its minimum width: {dragged:?}"
+            );
             draw_input(&ctx, &mut world, &mut st, input(grab + delta, Some(false)));
             for _ in 0..20 {
                 draw(&ctx, &mut world, &mut st, None);
@@ -3415,6 +3480,77 @@ mod tests {
             assert_eq!(rest.size(), dragged.size(), "the window stops where it was released");
             assert!(rest.height() <= rect.height() + 0.5, "{edge:?}: {rect:?} -> {rest:?}");
         }
+    }
+
+    /// #6027: the Worn tab with Temporary attachments opened keeps its size,
+    /// the list making room for the section, and the section shows.
+    #[test]
+    fn worn_tab_keeps_its_size_with_temporary_attachments_open() {
+        for scale in [1.0, 1.1, 1.15, 1.25, 1.35] {
+            let (before, sizes, shown) = worn_tab_with_temporary_attachments_open(scale);
+            assert!(shown, "scale {scale}: the section's line is inside the window");
+            assert!(
+                sizes.windows(2).all(|w| w[0] == w[1]),
+                "scale {scale}: {before:?} -> {:?} … {:?}",
+                sizes[0],
+                sizes[59]
+            );
+            assert_eq!(
+                sizes[59],
+                before.size(),
+                "scale {scale}: opening the section leaves the window as it was"
+            );
+        }
+    }
+
+    /// The window's rect before, its sizes over the 60 frames after the
+    /// section is opened, and whether its empty line is then inside it.
+    fn worn_tab_with_temporary_attachments_open(scale: f32) -> (egui::Rect, Vec<Vec2>, bool) {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, scale);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        let mut st = AppearanceUi {
+            tab: 2,
+            ..Default::default()
+        };
+        let area = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
+        for _ in 0..10 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let before = area(&ctx);
+        let title = aurora_i18n::tr!("ui-appearance-temporary-items", count = 0).to_string();
+        let pos = label_position(&ctx, &mut world, &mut st, &title);
+        for pressed in [true, false] {
+            draw_input(
+                &ctx,
+                &mut world,
+                &mut st,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut sizes = Vec::new();
+        for _ in 0..60 {
+            draw(&ctx, &mut world, &mut st, None);
+            sizes.push(area(&ctx).size());
+        }
+        let label = aurora_i18n::tr!("ui-appearance-no-temporary-items").to_string();
+        let line = label_position(&ctx, &mut world, &mut st, &label);
+        let shown = area(&ctx).contains(line);
+        (before, sizes, shown)
     }
 
     #[test]
@@ -3504,6 +3640,12 @@ mod tests {
         }
     }
 
+    /// The window tall enough for every worn item: which one is the last
+    /// follows the language.
+    fn tall_window(ctx: &egui::Context) {
+        widgets::place_floater(ctx, "appearance", egui::pos2(18.0, 60.0), Vec2::new(580.0, 800.0));
+    }
+
     /// A world where our avatar wears an object from each of `items`, with
     /// the Worn tab drawn.
     fn worn_objects(items: &[Uuid]) -> (egui::Context, World, AppearanceUi) {
@@ -3521,6 +3663,7 @@ mod tests {
             world.objects.upsert(1, object);
             assert!(items::worn_items(&world).contains(item));
         }
+        tall_window(&ctx);
         let mut st = AppearanceUi::default();
         st.open(2, false);
         for _ in 0..4 {
@@ -4647,6 +4790,25 @@ mod tests {
         assert!(!in_sight(431.0, 30.0, view));
     }
 
+    /// The cards keep their width whether the scroll bar shows or not, so a
+    /// gallery about one view tall no longer shows and hides its bar at
+    /// every frame, the cards shaking (#6727).
+    #[test]
+    fn gallery_cards_keep_their_width_with_or_without_the_scroll_bar() {
+        let (list, strip) = (400.0, 10.0);
+        for columns in [2, 3] {
+            let hidden = card_width(list, strip, list, columns);
+            let shown = card_width(list, strip, list - strip, columns);
+            assert_eq!(hidden, shown);
+            // the bar opening, egui's strip growing over a few frames
+            assert_eq!(card_width(list, strip, list - strip / 2.0, columns), shown);
+        }
+        assert_eq!(card_width(400.0, 10.0, 400.0, 2), 190.0);
+        // a list narrower than its own width (an inner margin) is the cap
+        assert_eq!(card_width(400.0, 10.0, 300.0, 2), 145.0);
+        assert_eq!(card_width(100.0, 10.0, 100.0, 3), 90.0, "never narrower than 90");
+    }
+
     /// Where the outfit list or gallery shows `name` within its view: the
     /// room above and below its text, `None` out of sight. The banner names
     /// the current outfit too, clipped to the whole window; the list's clip
@@ -5054,7 +5216,10 @@ mod tests {
         crate::theme::Theme::default().apply(&ctx, 1.0);
         let _icons = icons::Icons::load(&ctx, None);
         let palette = crate::theme::Theme::default().palette();
-        let world = wardrobe(300);
+        let mut world = wardrobe(300);
+        // some languages give an outfit the name of this item in it
+        let jacket = world.inventory.items.get_mut(&Uuid::from_u128(715)).expect("the jacket");
+        jacket.name = "Item of the outfit".into();
         let mut st = AppearanceUi {
             tab: 1,
             ..Default::default()
@@ -5186,6 +5351,7 @@ mod tests {
             model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
             let id = Uuid::from_u128(target);
             let name = world.inventory.items[&id].name.clone();
+            tall_window(&ctx);
             let mut st = AppearanceUi::default();
             st.open(2, false);
             for _ in 0..5 {

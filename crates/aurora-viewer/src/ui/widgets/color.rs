@@ -485,6 +485,7 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
     let (rect, _) = ui.allocate_exact_size(ui.spacing().interact_size, Sense::hover());
     let mut resp = ui.interact(rect, id, Sense::click());
     let ctx = ui.ctx().clone();
+    super::drawn::note_opener(&ctx, id);
     // The pop-up keeps its open state itself (the state exists while it is
     // open): egui's memory holds a single open pop-up, so a swatch inside a
     // menu or another pop-up could not open its own there.
@@ -559,6 +560,28 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
         resp.mark_changed();
     }
     resp
+}
+
+/// Whether the picker of the swatch `id` is open.
+pub fn color_picker_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<ColorPickState>(id)).is_some()
+}
+
+/// Closes the picker of the swatch `id`, for a window around it that takes
+/// Escape itself.
+pub fn close_color_picker(ctx: &egui::Context, id: egui::Id) {
+    if color_picker_open(ctx, id) {
+        close(ctx, id);
+    }
+}
+
+/// Forget the state of a picker its caller shows in a menu, once that menu
+/// is closed: opened again, it starts from the color of then ("original
+/// color"), which may be another item's. Not while its eyedropper samples.
+pub fn forget(ctx: &egui::Context, id: egui::Id) {
+    if pipette::owner(ctx) != Some(id) {
+        ctx.data_mut(|d| d.remove::<ColorPickState>(id));
+    }
 }
 
 /// Forget the state of a closed picker, and its eyedropper with it.

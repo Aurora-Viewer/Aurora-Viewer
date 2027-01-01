@@ -262,12 +262,22 @@ impl Timeline {
 /// from one that is not. Conditions follow the renderer: the contact and the
 /// soft shadows need the shadows, the indirect light needs the GTAO, ray
 /// tracing needs the shadows and its reflections SSR (what the settings ask:
-/// the graphics card may trace none). `drawn` is the shadow quality and the
-/// ambient occlusion the world is drawn with (the photo window's over
-/// Preferences', `App::photo_shadow_quality`).
+/// the graphics card may trace none). `levels` is the shadow quality and the
+/// ambient occlusion the world is drawn with ([`Drawn`]).
 #[cfg(test)]
-pub(super) fn effects(settings: &crate::settings::Settings, drawn: (u8, u8), vr: bool) -> String {
-    effects_drawn(settings, drawn, vr, None)
+pub(super) fn effects(settings: &crate::settings::Settings, levels: (u8, u8), vr: bool) -> String {
+    let order = (settings.blend_order, settings.antialiasing);
+    effects_drawn(settings, Drawn { levels, order }, vr, None)
+}
+
+/// What the world is drawn with where the photo window has choices of its
+/// own over Preferences' (`App::photo_choices_drawn`).
+#[derive(Clone, Copy)]
+pub(super) struct Drawn {
+    /// The shadow quality and the ambient occlusion.
+    pub(super) levels: (u8, u8),
+    /// The order of the transparent surfaces and the anti-aliasing.
+    pub(super) order: (u8, u8),
 }
 
 /// [`effects`], with what drew in FSR 3.1's place: `aa-dlss` (with FSR's
@@ -277,7 +287,7 @@ pub(super) fn effects(settings: &crate::settings::Settings, drawn: (u8, u8), vr:
 /// and FSR stands in for a DLSS that failed or is still being made).
 pub(super) fn effects_drawn(
     settings: &crate::settings::Settings,
-    drawn: (u8, u8),
+    drawn: Drawn,
     vr: bool,
     dlss: Option<aurora_render::DlssDrawing>,
 ) -> String {
@@ -291,7 +301,8 @@ pub(super) fn effects_drawn(
             let _ = out.write_fmt(text);
         }
     };
-    let (shadow_quality, ssao) = drawn;
+    let (shadow_quality, ssao) = drawn.levels;
+    let (blend_order, antialiasing) = drawn.order;
     let shadows = shadow_quality > 0;
     let ao = ssao > 0;
     word(shadows, format_args!("shadows{shadow_quality}"));
@@ -309,7 +320,7 @@ pub(super) fn effects_drawn(
     word(ao && settings.ao_method == 0, format_args!("ao-legacy{ssao}"));
     word(ao && settings.ao_method == 1, format_args!("ao-gtao{}", settings.gtao_quality));
     word(settings.ssr, format_args!("ssr"));
-    match settings.antialiasing {
+    match antialiasing {
         1 => word(true, format_args!("aa-fxaa")),
         2 => word(true, format_args!("aa-msaa2")),
         3 => word(true, format_args!("aa-msaa4")),
@@ -327,7 +338,7 @@ pub(super) fn effects_drawn(
     }
     // DLSS frame generation presenting two frames for each drawn
     word(aurora_render::dlss_fg_running(), format_args!("dlss-fg"));
-    word(settings.blend_order > 0, format_args!("blend-exact{}", settings.blend_order));
+    word(blend_order > 0, format_args!("blend-exact{blend_order}"));
     word(settings.bloom, format_args!("bloom"));
     word(settings.planet_curvature, format_args!("curvature"));
     word(crate::far_terrain::wanted(settings).is_some(), format_args!("far-terrain"));
@@ -464,6 +475,11 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(rt && rt_lights, "rt-lamps", Some(u32::from(s.rt_shadow_lamps)));
     word(rt && rt_indirect, "rt-indirect", None);
     word(rt && rt_indirect && s.rt_gi_probes, "rt-gi-probes", None);
+    word(
+        rt && rt_indirect && s.rt_gi_probes,
+        "rt-sky-kept",
+        Some(hundredths(s.rt_gi_sky_kept)),
+    );
     word(rt && rt_reflections && s.ssr, "rt-reflections", None);
     // Anti-aliasing, graphics card, frames per second, parcels
     // FSR and DLSS (`aa7`) set the world's size in the render scale's place;
@@ -481,6 +497,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
     word(s.vsync, "vsync", None);
+    word(!s.vsync && s.direct_present, "direct-present", None);
     word(s.window_fullscreen, "fullscreen", None);
     word(s.fps_cap, "fps-cap", Some(s.fps_limit));
     word(s.background_fps_cap, "bg-fps-cap", Some(s.background_fps_limit));
@@ -542,6 +559,9 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     // greyed without HDR, as tone mapping and sharpening below
     let hdr = s.hdr_emissive;
     word(hdr, "exposure", Some(hundredths(s.exposure)));
+    word(hdr && s.exposure_steady_dark, "exposure-steady", None);
+    let local = hdr && s.local_exposure;
+    word(local, "local-exposure", Some(hundredths(s.local_exposure_strength)));
     word(s.glow, "glow", None);
     word(s.bloom, "bloom", None);
     word(s.bloom, "bloom-strength", Some(hundredths(s.bloom_strength)));
@@ -585,12 +605,15 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(dlss && s.dlss_rr, "dlss-rr", None);
     word(dlss && s.dlss_rr, "dlss-rr-model", Some(u32::from(s.dlss_rr_model)));
     word(dlss && s.dlss_fg, "dlss-fg", None);
+    word(dlss && s.dlss_fg, "dlss-fg-frames", Some(u32::from(s.dlss_fg_frames)));
     word(dlss, "reflex", Some(u32::from(s.dlss_reflex)));
     // FSR's sharpening replaces the one below; its frame generation needs
     // TAA or FSR (`aa5`, `aa7`), is hidden under DLSS and on macOS
     word(fsr, "fsr-sharpness", Some(s.fsr_sharpness));
     let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_os = "macos");
     word(fsr_fg && s.fsr_fg, "fsr-fg", None);
+    // MetalFX's frame interpolation, on a Mac, with any anti-aliasing
+    word(cfg!(target_os = "macos") && s.metalfx_fg, "metalfx-fg", None);
     word(hdr, "hdr", None);
     word(hdr, "tonemapper", Some(u32::from(s.tonemapper)));
     word(hdr, "tonemap-mix", Some(hundredths(s.tonemap_mix)));
@@ -659,10 +682,16 @@ pub(super) struct KeptState {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Live {
     swapchain_10s: u64,
+    /// The window's images that timed out, in the last 10 s and since the
+    /// start (`aurora_render::present::main_timeouts`).
+    image_timeouts: (u64, u64),
     /// The tightest video memory headroom of the last minute (MB, negative
     /// when over budget), taken at the loss itself: a dip between the last
     /// note and the loss is the one the report row is there to show.
     headroom_min_mb: Option<i64>,
+    /// The memories of an integrated GPU, at the loss itself too: which
+    /// one was full then is what they are there to show.
+    split: Option<aurora_render::vram::SplitMemory>,
     sample: Sample,
     /// How the GPU was lost, once it is.
     loss: Option<(&'static str, &'static str, &'static str)>,
@@ -688,8 +717,15 @@ impl Live {
         state.web_pages = (self.web_pages.running, self.web_pages.newest_s, self.web_pages.oldest_s);
         state.stall_ms = stall_ms;
         state.swapchain_10s = self.swapchain_10s;
+        state.image_timeouts = self.image_timeouts;
         if self.headroom_min_mb.is_some() {
             state.vram_headroom_min_mb = self.headroom_min_mb;
+        }
+        if let Some(split) = self.split {
+            let mb = |(used, budget): (u64, u64)| (used >> 20, budget >> 20);
+            state.vram_dedicated_mb = split.dedicated.map(mb);
+            state.vram_shared_mb = split.shared.map(mb);
+            state.vram_left_out_mb = split.left_out.map(mb);
         }
         state.gpu_ms = gpu_ms;
         state.gpu_peak_ms = peak.map(|p| p.0);
@@ -750,11 +786,16 @@ impl App {
             return;
         }
         self.crash_state_at = Some(now);
+        if !lost {
+            self.scene.meshes.count_held();
+        }
         let swapchain_10s = self.crash_swapchain.note(now, aurora_render::present::recreations(), lost);
         let live = Live {
             swapchain_10s,
+            image_timeouts: aurora_render::present::main_timeouts(),
             // the sampler's cached minimum of the last minute: no GPU call
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
+            split: renderer.video_memory.split(),
             sample: self.crash_recent.note(now, lost),
             loss: if lost { aurora_render::loss_details() } else { None },
             web_pages: aurora_media::WebPages::now(now),
@@ -805,15 +846,19 @@ impl App {
             regions: self.world.regions.len(),
             ..Default::default()
         };
-        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
-        state.effects = effects_drawn(&self.settings, drawn, renderer.vr_engaged(), renderer.dlss_drawing());
+        state.effects = effects_drawn(
+            &self.settings,
+            self.photo_choices_drawn(),
+            renderer.vr_engaged(),
+            renderer.dlss_drawing(),
+        );
         state.options = options(&self.settings, renderer.gpu_culling());
         live.apply(&mut state);
         state.window_state = if window.is_minimized().unwrap_or(false) {
             "minimized"
         } else if self.occluded {
             "occluded"
-        } else if !self.in_front() {
+        } else if !self.seen_in_front() {
             "background"
         } else {
             "focused"
@@ -826,6 +871,7 @@ impl App {
         state.viewers_on_card = viewers_on_card(running, &self.instances.peers());
         (state.card_used_mb, state.card_others_mb) = card_memory_mb(self.scene.textures.card_used(), self.scene.textures.video_usage());
         state.loading = (tex.fetching + tex.decoding, tex.pending_upload, self.scene.stats.geom_pending);
+        state.meshes = (self.scene.meshes.held_counted()).map(|held| (held.meshes, held.bytes >> 20, held.unused >> 20));
         state
     }
 
@@ -877,6 +923,23 @@ mod tests {
         // the viewer closing after it does not change the report
         assert_eq!(recent.note(t + s(20), 71, true), 70);
         assert_eq!(recent.note(t + s(30), 71, false), 70);
+    }
+
+    /// Images that time out until the GPU is lost: the report has their
+    /// count up to the loss, not the last note's.
+    #[test]
+    fn the_images_that_timed_out_are_counted_up_to_the_loss() {
+        let timed_out = |image_timeouts| Live { image_timeouts, ..live(0) };
+        let noted = |image_timeouts| crate::crash::State {
+            image_timeouts,
+            ..state(0.4, 0)
+        };
+        let mut kept = KeptState::default();
+        assert_eq!(kept.next(false, timed_out((4, 31)), || noted((4, 31))), Some(noted((4, 31))));
+        assert_eq!(
+            kept.next(true, timed_out((5, 33)), || panic!("no fresh state once lost")),
+            Some(noted((5, 33)))
+        );
     }
 
     fn live(swapchain_10s: u64) -> Live {
@@ -942,12 +1005,13 @@ mod tests {
             rt_lamp_softness: 4.0,
             rt_shadow_lamps: 64,
             rt_gi_probes: true,
+            rt_gi_sky_kept: 1.0,
             antialiasing: 7,
             dlss: true,
             metalfx_reactive: true,
             allow_overlays: true,
             render_scale_auto: true,
-            vsync: true,
+            direct_present: true,
             window_fullscreen: true,
             fps_cap: true,
             fps_limit: 360,
@@ -1003,6 +1067,7 @@ mod tests {
             dlss_fg: true,
             dlss_reflex: 2,
             fsr_fg: true,
+            metalfx_fg: true,
             hdr_emissive: true,
             tonemapper: 1,
             ..Default::default()
@@ -1067,12 +1132,14 @@ mod tests {
                 },
                 false,
             ),
-            // TAA with the render scale chosen by hand
+            // TAA with the render scale chosen by hand, and vsync in
+            // direct presentation's place
             options(
                 &Settings {
                     antialiasing: 5,
                     dlss: false,
                     render_scale_auto: false,
+                    vsync: true,
                     ..every_option_on()
                 },
                 true,
@@ -1104,9 +1171,11 @@ mod tests {
             assert!(crate::crash::summary_state_value(list).is_some(), "{} chars: {list}", list.len());
         }
         // every word of the list is written by some choice: none is stale
-        // (FSR frame generation is never chosen on macOS)
+        // (FSR frame generation is never chosen on macOS, MetalFX's only
+        // there)
         for word in OPTION_WORDS {
-            if cfg!(target_os = "macos") && *word == "fsr-fg" {
+            let skipped = if cfg!(target_os = "macos") { "fsr-fg" } else { "metalfx-fg" };
+            if *word == skipped {
                 continue;
             }
             assert!(variants.iter().any(|list| named(list, word)), "{word} never written");
@@ -1115,6 +1184,12 @@ mod tests {
         assert!(has(&longest, "water-ripples"), "{longest}");
         assert!(has(&longest, "cull-cpu"), "{longest}");
         assert!(!has(&variants[2], "cull-cpu"), "{}", variants[2]);
+        assert!(has(&longest, "direct-present") && !has(&longest, "vsync"), "{longest}");
+        assert!(
+            has(&variants[2], "vsync") && !has(&variants[2], "direct-present"),
+            "{}",
+            variants[2]
+        );
         // a switch off hides what sits under it
         let water_off = options(
             &Settings {
@@ -1245,6 +1320,36 @@ mod tests {
         assert!(!list.contains("vr"), "{list}");
     }
 
+    /// Without the photo window: Preferences' own.
+    fn drawn_by(settings: &crate::settings::Settings) -> Drawn {
+        Drawn {
+            levels: (settings.shadow_quality, settings.ssao),
+            order: (settings.blend_order, settings.antialiasing),
+        }
+    }
+
+    /// The photo window's order and the anti-aliasing it brings are named, not
+    /// Preferences'.
+    #[test]
+    fn a_frame_in_the_photos_order_is_named_for_it() {
+        let settings = crate::settings::Settings {
+            antialiasing: 3,
+            blend_order: 0,
+            ..Default::default()
+        };
+        let words = |open: bool| {
+            let drawn = Drawn {
+                order: crate::snapshot::light::drawn_order(&settings, open),
+                ..drawn_by(&settings)
+            };
+            effects_drawn(&settings, drawn, false, None)
+        };
+        let has = |list: &str, word: &str| list.split(',').any(|w| w == word);
+        let (open, closed) = (words(true), words(false));
+        assert!(has(&open, "blend-exact4") && has(&open, "aa-smaa"), "{open}");
+        assert!(has(&closed, "aa-msaa4") && !closed.contains("blend-exact"), "{closed}");
+    }
+
     #[test]
     fn a_dlss_frame_is_named_for_what_drew_it() {
         let settings = crate::settings::Settings {
@@ -1253,7 +1358,7 @@ mod tests {
             dlss: true,
             ..Default::default()
         };
-        let drawn = (settings.shadow_quality, settings.ssao);
+        let drawn = drawn_by(&settings);
         let words = |dlss| effects_drawn(&settings, drawn, false, dlss);
         let dlss = words(Some(aurora_render::DlssDrawing::Dlss));
         assert!(dlss.split(',').any(|w| w == "aa-dlss2") && !dlss.contains("aa-fsr"), "{dlss}");
@@ -1275,7 +1380,7 @@ mod tests {
             metalfx: true,
             ..Default::default()
         };
-        let drawn = (settings.shadow_quality, settings.ssao);
+        let drawn = drawn_by(&settings);
         let words = effects_drawn(&settings, drawn, false, Some(aurora_render::DlssDrawing::MetalFx));
         assert!(words.split(',').any(|w| w == "aa-metalfx1") && !words.contains("aa-fsr"), "{words}");
         assert!(crate::crash::summary_state_value(&words).is_some(), "{words}");
@@ -1289,7 +1394,7 @@ mod tests {
             dlss: true,
             ..Default::default()
         };
-        let drawn = (settings.shadow_quality, settings.ssao);
+        let drawn = drawn_by(&settings);
         let rr = effects_drawn(&settings, drawn, false, Some(aurora_render::DlssDrawing::Rr));
         assert!(rr.split(',').any(|w| w == "aa-dlss-rr3"), "{rr}");
         assert!(!rr.contains("aa-fsr") && !rr.split(',').any(|w| w == "aa-dlss3"), "{rr}");
@@ -1633,6 +1738,49 @@ mod tests {
         assert_eq!(
             kept.next(true, live_with(3, None), || panic!("no fresh state once lost")),
             Some(noted(Some(120)))
+        );
+    }
+
+    /// #6984: the sum hides which memory was full when the GPU was lost.
+    #[test]
+    fn the_memories_of_an_integrated_gpu_are_those_at_the_loss() {
+        const MB: u64 = 1 << 20;
+        let live_with = |split| Live { split, ..live(3) };
+        let split = |used| aurora_render::vram::SplitMemory {
+            dedicated: Some((used * MB, 512 * MB)),
+            shared: Some((400 * MB, 7800 * MB)),
+            left_out: Some((used / 2 * MB, 243 * MB)),
+        };
+        let with = |dedicated, shared, left_out| crate::crash::State {
+            vram_dedicated_mb: dedicated,
+            vram_shared_mb: shared,
+            vram_left_out_mb: left_out,
+            ..state(85.0, 3)
+        };
+        let noted = || with(Some((300, 512)), Some((400, 7800)), Some((150, 243)));
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(Some(split(520))), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), Some((400, 7800)), Some((260, 243))))
+        );
+        // the shared heap not readable at the loss: the full one still is
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        let half = aurora_render::vram::SplitMemory {
+            shared: None,
+            ..split(520)
+        };
+        assert_eq!(
+            kept.next(true, live_with(Some(half)), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), None, Some((260, 243))))
+        );
+        // without a reading at the loss, the last noted one stays
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(None), || panic!("no fresh state once lost")),
+            Some(noted())
         );
     }
 }
