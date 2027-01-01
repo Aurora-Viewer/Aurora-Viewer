@@ -14,10 +14,12 @@
 //! LLTearOffMenu and LLMenuItemTearOffGL::onCommit (Firestorm,
 //! indra/llui/llmenugl.cpp, originally LGPL 2.1): the window takes the
 //! menu's label as its title, opens where the menu was and as wide, has no
-//! minimize button, and closes with its cross or its own tear-off row. One
-//! window per sub-menu; a sub-menu of a torn-off window can be torn off in
-//! turn. They last for the session, as in Firestorm (nothing restores them
-//! at the next login); `ui_layout.ron` remembers where each was.
+//! minimize button, and closes with its cross (the reference's tear-off row
+//! is the menu's heading here, `menu::tear_heading`, left out of the window,
+//! whose title says the same). One window per sub-menu; a sub-menu of a
+//! torn-off window can be torn off in turn. They last for the session, as in
+//! Firestorm (nothing restores them at the next login); `ui_layout.ron`
+//! remembers where each was.
 //!
 //! A window draws the whole menu again from the main menu's catalogue
 //! (`toolbar::commands::show`, with the user's own arrangement) through
@@ -52,10 +54,9 @@ struct Torn {
 }
 
 impl TornMenus {
-    /// Tear off the sub-menu `path`, whose tear-off row was at `row` (the
-    /// menu's top and width on the screen, at the bars' `scale`); a
-    /// sub-menu already torn off closes instead
-    /// (its own tear-off row was clicked). Returns the new window's id.
+    /// Tear off the sub-menu `path`, whose entries started at `row` (their
+    /// top and width on the screen, at the bars' `scale`); a sub-menu
+    /// already torn off closes instead. Returns the new window's id.
     fn toggle(&mut self, path: Vec<String>, row: Rect, scale: f32) -> Option<String> {
         if let Some(i) = self.windows.iter().position(|w| w.path == path) {
             self.windows.remove(i);
@@ -79,7 +80,7 @@ impl TornMenus {
         self.windows.iter().map(|w| w.path.clone()).collect()
     }
 
-    /// The windows of the session, when it ends, and a tear-off row clicked
+    /// The windows of the session, when it ends, and a heading clicked
     /// but not taken yet, which would open one in the next session.
     pub(crate) fn clear(&mut self, ctx: &egui::Context) {
         self.windows.clear();
@@ -88,8 +89,8 @@ impl TornMenus {
     }
 }
 
-/// Where the window of a menu whose tear-off row was at `row` opens: its
-/// first row where the menu's was.
+/// Where the window of a menu whose entries started at `row` opens: its
+/// first entry where the menu's was.
 fn window_pos(row: Rect, scale: f32) -> Pos2 {
     row.min - body_offset(scale)
 }
@@ -133,7 +134,7 @@ fn window(ctx: &egui::Context, p: &Palette, w: &mut Torn, scale: f32, entries: &
     open && found
 }
 
-/// Take the tear-off row clicked this frame, then draw the torn-off
+/// Take the heading clicked this frame, then draw the torn-off
 /// windows; their entries ask for their command (`commands::request`).
 pub(crate) fn show(ctx: &egui::Context, p: &Palette, menus: &mut TornMenus, toolbar: &mut ToolbarUi, settings: &ToolbarSettings) {
     // the bars' scale, as the menu it came from

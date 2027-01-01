@@ -2836,15 +2836,17 @@ when unfocused") is ignored during a screenshot.
   ([#6968](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/6968)).
 - **`AURORA_DEMO_MENU_TEAROFF=<menus>`**: sub-menus of the wolf menu torn
   off into windows of their own at frame 400, side by side from the left,
-  as a click on their tear-off row does. Each menu is its path of labels in
+  as a click on their heading does. Each menu is its path of labels in
   the interface's language joined with `/`, the menus separated by `;`
   (`World;Me/Avatar health;Help`). Capture frame 620: each window has the
-  menu's label as its title, no minimize button, the double line of its
-  tear-off row, then the entries of that sub-menu only, as wide as its
-  widest entry (a tall one, World, scrolls). Clicking an entry leaves the
-  window open; its tear-off row or its cross closes it. In the wolf menu, a
-  torn-off sub-menu no longer opens on hover: a click on its row brings its
-  window to the front. A path that is not in the menu opens nothing.
+  menu's label as its title, no minimize button, then the entries of that
+  sub-menu only, as wide as its widest entry (a tall one, World, scrolls).
+  Clicking an entry leaves the window open; its cross closes it. In the wolf
+  menu, a sub-menu starts with a heading (its name, and the detach icon at
+  the right), which stands above the row it opens from: the first entry is
+  level with that row. A torn-off sub-menu no longer opens on hover: a click
+  on its row brings its window to the front. A path that is not in the menu
+  opens nothing.
 - **`AURORA_DEMO_DOUBLECLICK=walk|run|tp[,x,y]`**: the double-click action
   of the session (the saved one is left alone), and a double click of the
   left button at pixel (x, y) at frames 700 to 703 (ground ahead and to the
