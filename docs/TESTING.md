@@ -15180,10 +15180,12 @@ clicks Cancel at frame 1000; `tattoo:picker-close` clicks the title-bar close;
 capture at 850 and 1200: Cancel restores the preceding image, while closing
 keeps the selected image on the avatar and the swatch. These picker modes
 also accept `skin`, `hair`, `eyes`, every clothing type, `alpha` and `universal`.
-`<type>:color` (kinds 4-16 only) opens the full color picker on the layer's
-tint at frame 500: every Preview writes the three `color_params` channels and
-dirties the draft, so the avatar previews live; Cancel restores the tint
-captured at open, OK keeps it. Kinds 1-3 have no tint and show no swatch.
+`<type>:color` opens the full color picker on the layer's tint at frame 500
+for the tinted kinds (4-12, 14 and 16): every Preview writes the three
+`color_params` channels and dirties the draft, so the avatar previews live;
+Cancel restores the tint captured at open, OK keeps it. Skin, hair, eyes
+(1-3) and alpha (13) have no tint and show no swatch; shape (0) and physics
+(15) are not wearable-editor demo types.
 Ordinary inventory picker clicks preview immediately too; OK confirms the
 choice, the title-bar close keeps applied choices and explicit Cancel restores
 the original slot. Closing the editor then asks Save/Discard/Cancel for the
