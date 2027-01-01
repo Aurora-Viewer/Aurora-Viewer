@@ -1514,7 +1514,7 @@ pub(crate) fn editable_submenu(
             }
         });
     }
-    show_submenu(ui, response, submenu, &mut dyn_once(body));
+    show_submenu(ui, response, submenu, 0.0, &mut dyn_once(body));
     if click_only {
         egui::containers::menu::MenuState::from_ui(ui, |state, _| {
             if state.open_item == Some(hover_guard) {
@@ -1886,9 +1886,6 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
                 return hidden(ui);
             }
             tear_push(label, reached);
-            if reached {
-                tear_row(ui, p, true);
-            }
             body(ui);
             tear_pop();
             return hidden(ui);
@@ -1931,15 +1928,16 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
     if enabled {
         let submenu = egui::containers::menu::SubMenu::new();
         if step.is_some() {
-            // it starts with its tear-off row (`tearable`)
-            show_submenu(ui, &resp, submenu, &mut |ui| {
+            // it starts with its heading (`tearable`), which stands above
+            // the row: the first entry is level with the pointer
+            show_submenu(ui, &resp, submenu, tear_heading_height(ui), &mut |ui| {
                 tear_push(label, false);
-                tear_row(ui, p, false);
+                tear_heading(ui, p, label);
                 body(ui);
                 tear_pop();
             });
         } else {
-            show_submenu(ui, &resp, submenu, body);
+            show_submenu(ui, &resp, submenu, 0.0, body);
         }
     }
     resp
@@ -1952,11 +1950,17 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
 /// row than the one under the pointer (#6015).
 /// The body is noted as a menu's here (`noted`), and comes as `dyn`: one
 /// copy of the sub-menu for all of them (`widgets::dyn_body`).
-fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: &mut dyn FnMut(&mut Ui)) {
+/// The sub-menu starts `above` higher than the row, for a heading that tall:
+/// its first entry is then level with the row.
+fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, above: f32, body: &mut dyn FnMut(&mut Ui)) {
     use egui::containers::menu::{MenuState, SubMenu};
     let ctx = ui.ctx();
+    // egui reads the hover from `rect`, and places the sub-menu from
+    // `interact_rect`, which it maps to the screen itself
+    let mut on_screen = row.clone();
+    on_screen.interact_rect.min.y -= above;
     let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
-        submenu.show(ui, row, noted(&mut *body));
+        submenu.show(ui, &on_screen, noted(&mut *body));
         return;
     };
     let id = SubMenu::id_from_widget_id(row.id);
@@ -1969,10 +1973,14 @@ fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::
     let by_keyboard = row.gained_focus()
         || (row.has_focus()
             && ((row.clicked() && !row.clicked_by(egui::PointerButton::Primary)) || ctx.input(|i| i.key_pressed(egui::Key::ArrowRight))));
-    // egui reads the hover from `rect`, and places the sub-menu from
-    // `interact_rect`, which it maps to the screen itself
-    let mut on_screen = row.clone();
     on_screen.rect = to_screen.mul_rect(row.rect);
+    if above > 0.0 {
+        // scaled from its corner at the heading's top: the one nearest the
+        // pointer may be the bottom of a short sub-menu, whose first entry
+        // would then stand above the row
+        let layer = LayerId::new(egui::Order::Foreground, id);
+        crate::ui::bar_scale::popup_from(ctx, layer, to_screen.mul_rect(on_screen.interact_rect).right_top());
+    }
     let shown = submenu.show(ui, &on_screen, noted(&mut *body));
 
     // An open sub-menu closes as the pointer comes to another row of its
@@ -2391,16 +2399,13 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 
 // Tear-off menus: port of LLMenuItemTearOffGL and LLTearOffMenu
 // (Firestorm, indra/llui/llmenugl.cpp, originally LGPL 2.1). The sub-menus
-// of a menu wrapped in [`tearable`] start with a tear-off row; a click on it asks for
-// a window of their own (`ui/bars/torn.rs`), which draws the same menu
-// again through [`scoped`]: only the rows of the torn-off sub-menu are
-// drawn there, so every entry keeps its own rule and action, and a click
-// leaves the window open (LLMenuItemGL::onCommit skips hideMenus for a
-// torn-off menu). Sub-menus are known by their path of labels, as the
-// search lists them.
-
-/// Height of the tear-off row (TEAROFF_SEPARATOR_HEIGHT_PIXELS).
-const TEAR_H: f32 = 10.0;
+// of a menu wrapped in [`tearable`] start with a heading, in the place of the
+// reference's tear-off row; a click on it asks for a window of their own
+// (`ui/bars/torn.rs`), which draws the same menu again through [`scoped`]:
+// only the rows of the torn-off sub-menu are drawn there, so every entry
+// keeps its own rule and action, and a click leaves the window open
+// (LLMenuItemGL::onCommit skips hideMenus for a torn-off menu). Sub-menus
+// are known by their path of labels, as the search lists them.
 
 /// The [`tearable`] or [`scoped`] menu being drawn: the labels of the
 /// sub-menus the rows are in, the paths torn off, and for a torn-off
@@ -2451,8 +2456,8 @@ impl Metrics {
     }
 }
 
-/// A click on a tear-off row: the path of its sub-menu, and the rect of the
-/// row (where the menu was, and how wide).
+/// A click on the heading of a sub-menu: its path, and where its entries
+/// started on the screen and how wide they were (a rect with no height).
 #[derive(Clone, Debug)]
 pub struct TearRequest {
     pub path: Vec<String>,
@@ -2478,7 +2483,7 @@ pub(crate) fn ask_tear_off(ctx: &egui::Context, request: TearRequest) {
     ctx.data_mut(|d| d.insert_temp(tear_request_id(), request));
 }
 
-/// The tear-off row clicked this frame, if any.
+/// The heading clicked this frame, if any.
 pub fn take_tear_request(ctx: &egui::Context) -> Option<TearRequest> {
     ctx.data_mut(|d| {
         let request = d.get_temp::<TearRequest>(tear_request_id());
@@ -2495,7 +2500,7 @@ pub fn torn_window_id(path: &[String]) -> String {
 /// Where a sub-menu row stands in the menu being drawn.
 #[derive(Debug, PartialEq)]
 enum Step {
-    /// Drawn as usual (with its tear-off row when opened).
+    /// Drawn as usual (with its heading when opened).
     Draw,
     /// On the way to a torn-off window's sub-menu: its entries are walked
     /// in place, `reached` when it is that sub-menu.
@@ -2566,49 +2571,72 @@ fn is_torn(label: &str) -> bool {
     TEAR.with_borrow(|t| t.as_ref().is_some_and(|t| t.torn.contains(&path)))
 }
 
-/// The tear-off row at the top of a sub-menu: two thin lines
-/// (LLMenuItemTearOffGL::draw). In a menu, a click asks for its window and
-/// closes the menu; in the window (`in_window`), it closes the window
-/// (LLMenuItemTearOffGL::onCommit). Never while the menu is searched.
-fn tear_row(ui: &mut Ui, p: &Palette, in_window: bool) {
+/// The heading of a sub-menu that can be torn off: its name, and at the
+/// right the icon that detaches it. The whole heading is one button: a click
+/// asks for the sub-menu's window and closes the menu
+/// (LLMenuItemTearOffGL::onCommit, whose row draws two lines instead). Never
+/// while the menu is searched.
+fn tear_heading(ui: &mut Ui, p: &Palette, label: &str) {
     if filtering() {
         return;
     }
     let m = Metrics::now();
-    let height = m.of(TEAR_H);
-    let w = if ui.is_sizing_pass() { m.min_w } else { ui.available_width() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
-    let hovered = resp.hovered();
-    if hovered {
+    let end = m.pad + m.icon + m.pad;
+    let hint = aurora_i18n::tr!("ui-bars-menu-tear-off");
+    let galley = |ui: &Ui, room: f32| {
+        let text = egui::RichText::new(label)
+            .font(tear_heading_font(&m))
+            .color(egui::Color32::PLACEHOLDER);
+        super::widgets::elided_galley(ui, text, room - m.pad - end)
+    };
+    let w = if ui.is_sizing_pass() {
+        let room = row_room(ui);
+        (m.pad + galley(ui, room).size().x + end).max(m.min_w).min(room)
+    } else {
+        ui.available_width()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, tear_heading_height(ui)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+    let lit = resp.hovered() || resp.has_focus();
+    if lit {
         ui.painter()
             .rect_filled(rect, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.35));
     }
-    let stroke = if hovered {
-        Stroke::new(1.0, p.ink)
-    } else {
-        super::widgets::divider_stroke(p)
-    };
-    let x = rect.x_range().shrink(m.pad - m.of(2.0));
-    let third = height / 3.0;
-    ui.painter().hline(x, rect.top() + third, stroke);
-    ui.painter().hline(x, rect.top() + third * 2.0, stroke);
-    let tip = if in_window {
-        aurora_i18n::tr!("common-close")
-    } else {
-        aurora_i18n::tr!("ui-bars-menu-tear-off")
-    };
-    if resp.on_hover_text(tip).clicked() {
+    let tint = if lit { p.ink } else { p.muted };
+    super::widgets::paint_row_text(ui.painter(), galley(ui, rect.width()), rect.left() + m.pad, rect.center().y, tint);
+    let icon = egui::pos2(rect.right() - m.pad - m.icon * 0.5, rect.center().y);
+    let side = m.of(13.0);
+    paint_icon(
+        ui.painter(),
+        "external-link",
+        egui::Rect::from_center_size(icon, Vec2::splat(side)),
+        tint,
+    );
+    if resp.on_hover_text(hint).clicked() {
         let path = TEAR.with_borrow(|t| t.as_ref().map(|t| t.path.clone()).unwrap_or_default());
-        // on the screen, where the window opens: the menu of scaled bars
-        // has its own points (`bar_scale`)
-        let rect = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
+        // its window has no heading: the line its first entry starts on, on
+        // the screen, where the window opens (the menu of scaled bars has
+        // its own points, `bar_scale`)
+        let entries = rect.with_min_y(rect.bottom());
+        let rect = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), entries);
         ask_tear_off(ui.ctx(), TearRequest { path, rect });
         ui.close();
     }
 }
 
+fn tear_heading_font(m: &Metrics) -> FontId {
+    FontId::proportional(m.of(11.5))
+}
+
+/// As tall as a row, taller for a script that needs it.
+fn tear_heading_height(ui: &Ui) -> f32 {
+    let m = Metrics::now();
+    let font = tear_heading_font(&m);
+    m.row_h.max(ui.fonts_mut(|f| f.row_height(&font)) + m.of(4.0))
+}
+
 /// A menu whose sub-menus can be torn off (the wolf menu): they start with
-/// a tear-off row, and the row of one torn off raises its window.
+/// a heading that detaches them, and the row of one torn off raises its window.
 pub fn tearable(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     let torn = ui.ctx().data(|d| d.get_temp::<Vec<Vec<String>>>(torn_id())).unwrap_or_default();
     let before = TEAR.replace(Some(Tear {
@@ -2623,7 +2651,7 @@ pub fn tearable(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
 }
 
 /// The sub-menu `target` of the menu `body` draws, in a torn-off window:
-/// its tear-off row, then its rows, whose clicks leave the window open;
+/// its rows, whose clicks leave the window open;
 /// its own sub-menus open beside it and can be torn off in turn. Returns
 /// whether the sub-menu was found (a sub-menu gone, or renamed by a change
 /// of language, closes its window).

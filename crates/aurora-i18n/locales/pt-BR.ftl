@@ -5341,7 +5341,6 @@ ui-profile-instant-message = Mensagem instantânea
 ui-people-instant-message-im = Mensagem instantânea (IM)
 world-groups-message-not-sent = Mensagem não enviada
 world-groups-message-not-sent-reason = A mensagem não foi enviada. { $reason }
-world-groups-message-still-processed = A mensagem ainda está sendo processada. Se ela não aparecer nos próximos minutos, o servidor pode tê-la descartado. Feche e reabra a conversa ou entre de novo e tente novamente.
 world-groups-action-denied-reason = Ação negada. { $reason }
 world-groups-could-not-join-the-session-reason = Não foi possível entrar na sessão de chat. { $reason }
 world-groups-the-session-was-closed-reason = A sessão de chat foi encerrada. { $reason }

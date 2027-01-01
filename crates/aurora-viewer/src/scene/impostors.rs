@@ -230,7 +230,13 @@ impl Scene {
     /// There is only one full-avatar limit.
     pub(super) fn full_avatars(&self, avatars: &[(f32, usize)], view: &CullView) -> Vec<bool> {
         let adaptive = self.geometry_pressure != 0;
-        let in_view = |i: usize| Some(i) == self.agent_idx || self.gpu.get(i).is_some_and(|g| g.body_in_view(view));
+        // (with a place for everyone, their order changes nothing)
+        let worn = if avatars.len() > self.max_avatars {
+            self.worn_in_view(view)
+        } else {
+            Default::default()
+        };
+        let in_view = |i: usize| Some(i) == self.agent_idx || self.gpu.get(i).is_some_and(|g| g.body_in_view(view)) || worn.contains(&i);
         let mut ranked: Vec<(f32, usize)> = if !adaptive && self.loading.deferred.is_empty() {
             avatars.to_vec()
         } else {
@@ -608,7 +614,7 @@ pub fn add_blend(captures: &mut [ImpostorCapture], mut entries: Vec<(usize, Blen
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use aurora_render::DrawCmd;
     use std::time::Duration;
@@ -674,7 +680,7 @@ mod tests {
     }
 
     /// An eye at 1 m turned by `turn` degrees from +X, in a 16:9 window.
-    fn turned_view(turn: f32) -> CullView {
+    pub(in crate::scene) fn turned_view(turn: f32) -> CullView {
         let (sin, cos) = turn.to_radians().sin_cos();
         let fov = std::f32::consts::FRAC_PI_3;
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 16.0 / 9.0, 0.1);
@@ -709,7 +715,7 @@ mod tests {
     }
 
     /// Who is drawn in full and who has a card in `view`, as the lists ask.
-    fn drawn(scene: &Scene, view: &CullView) -> (Vec<bool>, Vec<Far>) {
+    pub(in crate::scene) fn drawn(scene: &Scene, view: &CullView) -> (Vec<bool>, Vec<Far>) {
         let mut avatars: Vec<(f32, usize)> = scene
             .gpu
             .iter()

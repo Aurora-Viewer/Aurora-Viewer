@@ -40,8 +40,10 @@ impl World {
         if self.agent_id.is_nil() {
             return;
         }
+        let now = std::time::Instant::now();
         // a teleport does not hold a group chat's join (LLSessionTimeoutTimer)
-        self.expire_group_joins(std::time::Instant::now());
+        self.expire_group_joins(now);
+        self.expire_unconfirmed_messages(now);
         if !self.movement_complete {
             return;
         }

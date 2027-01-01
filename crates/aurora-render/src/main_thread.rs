@@ -1726,6 +1726,12 @@ impl Renderer {
         self.stalled.then(|| owner.held_for()).flatten()
     }
 
+    /// Whether the last frame handed over was dropped, the render thread still
+    /// holding the one before.
+    pub fn frame_dropped(&self) -> bool {
+        self.stalled
+    }
+
     /// [`Renderer::stalled_for`] less the render thread's setup during the
     /// hold (`setup_work.rs`: NGX's start after a driver update held a frame
     /// 13 s on a card that answered), once that is still past
