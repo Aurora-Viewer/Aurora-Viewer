@@ -17,12 +17,19 @@
 //! white colour is the brightest prim light, and `reach` is a prim light's
 //! radius, so the values known from the Build window give the same light.
 //!
-//! Two ideas come from other viewers, written anew here (NOTICE.md). Lights
+//! Below 0 a light takes light away where it would give it, down to as much as
+//! that prim light gives: the photographer deepens a shadow, or calms what is
+//! too bright. It dims what is there and leaves its hue, where K-Aurora's
+//! takes its own colour from it: a new light's daylight is a warm white, and
+//! its shade would be blue. The renderer leaves the highlights out of it and
+//! stops at black (common.wgsl `lamp_glint`, `darkened`).
+//!
+//! Three ideas come from other viewers, written anew here (NOTICE.md). Lights
 //! that follow the avatar, shine at any time and are saved for the account are
 //! chanayane's, the "My Lights" of AyaneStorm; kiss-spicoli's KStorm extended
 //! it with lights that stay in a place. "Only studio lights"
 //! ([`PlacedLights::only`]) is kiss-spicoli's, the "Only My Lights" of KStorm
-//! and K-Aurora (issue #7289).
+//! and K-Aurora (issue #7289), and so is a light below 0.
 
 pub mod cloud;
 
@@ -43,8 +50,9 @@ pub const MAX_KEPT: usize = 64;
 /// in it: those kept while it could not be read came on top of its own.
 pub const MOST_READ: usize = 2 * MAX_KEPT;
 const _: () = assert!(MAX <= aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS);
-/// 1: the brightest prim light (white, intensity 1).
-pub const BRIGHTNESS: RangeInclusive<f32> = 0.0..=4.0;
+/// 1: the brightest prim light (white, intensity 1). Below 0 the light takes
+/// as much away, but for a cloud ([`PlacedLight::strength`]).
+pub const BRIGHTNESS: RangeInclusive<f32> = -1.0..=4.0;
 /// Colour temperature (K).
 pub const KELVIN: RangeInclusive<f32> = 2000.0..=10000.0;
 /// A prim light's radius (m).
@@ -114,6 +122,12 @@ impl Kind {
     /// Whether it shines in a beam, which is a projector.
     pub fn beams(self) -> bool {
         matches!(self, Kind::Spot | Kind::Softbox)
+    }
+
+    /// What `brightness` is to it: never below 0 for a cloud, which is only
+    /// seen. The lamp it was, or will be again, keeps its own.
+    pub fn strength(self, brightness: f32) -> f32 {
+        if self == Kind::Bokeh { brightness.max(0.0) } else { brightness }
     }
 }
 
@@ -466,9 +480,31 @@ impl PlacedLight {
         }
     }
 
-    /// Whether it shines: it is on, and neither dark nor black.
+    /// Its brightness, as its type has it ([`Kind::strength`]).
+    pub fn strength(&self) -> f32 {
+        self.kind.strength(self.brightness)
+    }
+
+    /// Whether it takes light away.
+    pub fn darkens(&self) -> bool {
+        self.strength() < 0.0
+    }
+
+    /// The light it gives, 1 the brightest prim light's; below 0 what it takes,
+    /// of every colour alike.
+    fn emitted(&self) -> Vec3 {
+        let strength = self.strength();
+        if strength < 0.0 {
+            Vec3::splat(strength)
+        } else {
+            tint_linear(self.tint) * strength
+        }
+    }
+
+    /// Whether it shines: it is on, and neither dark nor black. One that
+    /// darkens does.
     pub fn shines(&self) -> bool {
-        self.on && (tint_linear(self.tint) * self.brightness).max_element() >= 0.001
+        self.on && self.emitted().abs().max_element() >= 0.001
     }
 
     /// Whether what is around it has light of it: a cloud is only seen.
@@ -649,7 +685,7 @@ impl PlacedLight {
         if !self.gives_light() {
             return None;
         }
-        let color = tint_linear(self.tint) * self.brightness;
+        let color = self.emitted();
         let position = space.render(self.position);
         let radius = self.radius();
         let texture = texture.filter(|_| self.kind == Kind::Spot);
@@ -1917,6 +1953,52 @@ mod tests {
         assert!(drawn(&l).is_none());
         (l.on, l.brightness) = (true, 0.0);
         assert!(drawn(&l).is_none(), "black takes no place in the list");
+    }
+
+    /// Below zero a light takes light away, every colour alike whatever its
+    /// own, and is a light like another for all the rest.
+    #[test]
+    fn a_light_below_zero_takes_every_colour_alike() {
+        let texture = Uuid::from_u128(9);
+        for tint in [Tint::Kelvin(2000.0), Tint::Rgb([255, 0, 0]), Tint::Rgb([0; 3])] {
+            let mut l = PlacedLight {
+                tint,
+                brightness: -0.5,
+                kind: Kind::Spot,
+                ..one()
+            };
+            assert!(l.shines() && l.gives_light() && l.darkens(), "{tint:?}");
+            let frame = l.frame_light(&WORLD, 7, Some(texture)).expect("on");
+            assert_eq!(frame.light.color, Vec3::splat(-0.5 * 3.25), "{tint:?}");
+            assert!(frame.light.takes_light() && frame.light.projector.is_some());
+            assert_eq!(frame.texture, Some(texture));
+            l.brightness = -0.0005;
+            assert!(!l.shines(), "too little to see, as above zero");
+            l.on = false;
+            assert!(drawn(&l).is_none());
+        }
+        assert!(!one().darkens());
+    }
+
+    /// A cloud is only seen: there is nothing of it below zero. The lamp it was
+    /// keeps its brightness.
+    #[test]
+    fn a_cloud_is_never_below_zero() {
+        let mut l = PlacedLight { brightness: -0.5, ..one() };
+        l.become_kind(Kind::Bokeh, EYE);
+        assert!(!l.shines() && !l.darkens());
+        assert_eq!(l.strength(), 0.0);
+        assert!(PlacedLights::of(vec![l], None).glows(&STAGE, false).is_empty());
+        l.become_kind(Kind::Bulb, EYE);
+        assert_eq!((l.brightness, l.strength()), (-0.5, -0.5));
+        assert!(l.shines() && l.darkens());
+    }
+
+    #[test]
+    fn a_brightness_read_from_a_file_is_mended() {
+        for (read, mended) in [(-9.0, -1.0), (-0.4, -0.4), (0.0, 0.0), (0.8, 0.8), (70.0, 4.0), (f32::NAN, 0.5)] {
+            assert_eq!(mend_brightness(read), mended, "{read}");
+        }
     }
 
     #[test]

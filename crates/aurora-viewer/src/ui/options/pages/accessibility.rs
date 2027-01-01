@@ -110,7 +110,7 @@ pub fn page(cx: &mut Cx) {
                 },
             );
         });
-        cx.link_as("accessibility.color_blindness_preview").wide().row(
+        cx.link_as("accessibility.color_blindness_preview").wide().at_once().row(
             tr!("ui-options-color-blindness-preview"),
             tr!("ui-options-color-blindness-preview-help"),
             &Nothing,

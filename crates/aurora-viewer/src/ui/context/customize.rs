@@ -347,6 +347,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::ToggleOwnerParticleFilter(..) => "ToggleOwnerParticleFilter",
         CtxAction::SetOwnerSoundBlock { .. } => "SetOwnerSoundBlock",
         CtxAction::InviteToGroup(..) => "InviteToGroup",
+        CtxAction::Share(..) => "Share",
         CtxAction::GiveCallingCard(..) => "GiveCallingCard",
         CtxAction::CreateLandmark => "CreateLandmark",
         CtxAction::SetHomeHere => "SetHomeHere",

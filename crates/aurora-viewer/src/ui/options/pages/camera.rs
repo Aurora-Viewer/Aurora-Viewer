@@ -80,12 +80,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     },
                 );
                 let p = cx.p;
-                cx.link_as("camera.preset_angles").row(
+                cx.link_as("camera.preset_angles").asks(tr!("command-search-asks-camera")).press(
                     tr!("ui-options-camera-preset-angles"),
                     tr!("ui-options-camera-restores-the-preset-s-camera-position-and-focus-point"),
-                    &Nothing,
-                    |ui, s| {
-                        let reset = crate::ui::widgets::action_button(
+                    |ui, _, _| {
+                        crate::ui::widgets::action_button(
                             ui,
                             &p,
                             "restore",
@@ -93,11 +92,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
                             crate::ui::widgets::ActionKind::Flat,
                             egui::vec2(0.0, 26.0),
                         )
-                        .clicked();
-                        if reset {
-                            crate::ui::camera_position::reset_angles(s);
-                        }
-                        reset
+                        .clicked()
+                    },
+                    |s, _, _| {
+                        crate::ui::camera_position::reset_angles(s);
+                        true
                     },
                 );
             });
@@ -415,6 +414,7 @@ fn crosshair(cx: &mut Cx) {
             );
             cx.link_as("camera.crosshair_preview")
                 .wide()
+                .at_once()
                 .row(tr!("ui-options-crosshair-preview"), "", &Nothing, |ui, s| {
                     // AURORA_DEMO_CROSSHAIR's shape in the demo's captures too
                     let shown = crosshair::demo(&s.crosshair);

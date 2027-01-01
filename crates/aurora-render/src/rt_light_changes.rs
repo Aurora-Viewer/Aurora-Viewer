@@ -106,6 +106,8 @@ struct Lamp {
     at: Vec3,
     reach: f32,
     falloff: f32,
+    /// Below zero for a light that takes light away (`PointLight::takes_light`):
+    /// it changes the walls around it as much as its opposite.
     light: f32,
 }
 
@@ -127,9 +129,11 @@ pub(crate) struct LightChanges {
     matched: Vec<bool>,
 }
 
-/// Whether `now` is a quarter from `then`.
+/// Whether `now` is a quarter from `then`, of the larger of them whatever
+/// their signs.
 fn changed(then: f32, now: f32) -> bool {
-    then.max(now) >= FAINT && (now - then).abs() > CHANGE * then.max(now)
+    let larger = then.abs().max(now.abs());
+    larger >= FAINT && (now - then).abs() > CHANGE * larger
 }
 
 /// How far from a lamp of this `reach` and `falloff` a change of `light`
@@ -207,7 +211,7 @@ impl LightChanges {
                 falloff: l.falloff,
                 light: l.color.dot(LUMINANCE),
             };
-            if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light < FAINT || now.reach <= 0.0 {
+            if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light.abs() < FAINT || now.reach <= 0.0 {
                 continue;
             }
             // the nearest lamp known there that no other lamp was taken for
@@ -220,7 +224,7 @@ impl LightChanges {
             }
             let Some((i, _)) = nearest else {
                 if history {
-                    self.hold(now.at, mattering(now.light, now.reach, now.falloff, ambient));
+                    self.hold(now.at, mattering(now.light.abs(), now.reach, now.falloff, ambient));
                 }
                 self.known.push(now);
                 continue;
@@ -231,7 +235,12 @@ impl LightChanges {
                 // all of its light fell elsewhere
                 self.hold(
                     now.at,
-                    mattering(then.light.max(now.light), then.reach.max(now.reach), now.falloff, ambient),
+                    mattering(
+                        then.light.abs().max(now.light.abs()),
+                        then.reach.max(now.reach),
+                        now.falloff,
+                        ambient,
+                    ),
                 );
                 self.known[i] = now;
             } else if changed(then.light, now.light) {
@@ -251,7 +260,7 @@ impl LightChanges {
         for i in 0..before {
             if !self.matched[i] {
                 let then = self.known[i];
-                self.hold(then.at, mattering(then.light, then.reach, then.falloff, ambient));
+                self.hold(then.at, mattering(then.light.abs(), then.reach, then.falloff, ambient));
             }
         }
         let mut i = 0;
@@ -420,6 +429,27 @@ mod tests {
             assert_eq!(step(&mut c, &[], night()).count, 1);
         }
         assert_eq!(step(&mut c, &[], night()), Changed::default());
+    }
+
+    /// A light below zero takes as much from the walls as its opposite gives
+    /// them.
+    #[test]
+    fn a_light_below_zero_switched_is_held_as_its_opposite() {
+        let at = Vec3::new(0.0, -5.0, 2.0);
+        for light in [1.0, -1.0] {
+            let on = [lamp(at, light)];
+            let mut c = started(&on, night());
+            assert_eq!(step(&mut c, &on, night()), Changed::default(), "{light}");
+            let off = step(&mut c, &[], night());
+            assert_eq!((off.count, off.places[0]), (1, [at.x, at.y, at.z, 10.0]), "{light}");
+            // dimmed by less than a quarter it is followed, by half it changed
+            let mut c = started(&on, night());
+            assert_eq!(step(&mut c, &[lamp(at, light * 0.8)], night()).count, 0, "{light}");
+            assert_eq!(step(&mut c, &[lamp(at, light * 0.4)], night()).count, 1, "{light}");
+        }
+        // as strong, but it takes now what it gave
+        let mut c = started(&[lamp(at, 1.0)], night());
+        assert_eq!(step(&mut c, &[lamp(at, -1.0)], night()).count, 1);
     }
 
     #[test]

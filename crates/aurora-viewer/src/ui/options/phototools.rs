@@ -88,6 +88,8 @@ pub struct PhotoState {
     pub busy: bool,
     /// The photo quality's boost is on: the rows show the raised values.
     pub boost: bool,
+    /// The photo is seen through a true lens, which has no largest blur.
+    pub true_lens: bool,
 }
 
 /// The photo window's values while it is open: the rows it overrides edit
@@ -473,10 +475,14 @@ fn photo_control(cx: &mut Cx, kind: PhotoRow, photo: &mut PhotoLayer) {
         PhotoRow::DofLargestBlur => {
             cx.row(
                 tr!("ui-options-dof-max-blur"),
-                tr!("ui-options-dof-max-blur-help"),
+                if state.true_lens {
+                    tr!("photo-true-lens-no-limit")
+                } else {
+                    tr!("ui-options-dof-max-blur-help")
+                },
                 &field!(snapshot.dof.max_coc),
                 |ui, s| {
-                    let (on, base) = (s.snapshot.dof.enabled, s.dof.max_coc);
+                    let (on, base) = (s.snapshot.dof.enabled && !state.true_lens, s.dof.max_coc);
                     *touched |= own_control(ui, &p, on, &mut s.snapshot.dof.max_coc, base, |v| {
                         crate::ui::snapshot::largest_blur_slider(v).trailing_fill(true)
                     });

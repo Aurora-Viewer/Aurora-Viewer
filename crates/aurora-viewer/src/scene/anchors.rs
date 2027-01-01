@@ -983,7 +983,13 @@ impl Scene {
             if let Some(motions) = self.motions.get(id) {
                 driven.extend_from_slice(motions.live_morphs());
             }
-            let weights = self.live_morphs.weights(id, now, &driven);
+            let mut weights = self.live_morphs.weights(id, now, &driven);
+            // (a moment of a strobe's recording has the face it had)
+            if let Some(kept) = self.replay.as_ref().and_then(|replay| replay.skeleton(id)) {
+                for (weight, kept) in weights.iter_mut().zip(&kept.weights) {
+                    *weight = *kept;
+                }
+            }
             let range = index..index + weights.len();
             if let Some(previous) = self.palettes.get_mut(range.clone())
                 && *previous != weights

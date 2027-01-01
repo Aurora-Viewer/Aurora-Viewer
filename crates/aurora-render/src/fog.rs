@@ -386,7 +386,7 @@ impl Flow {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 view_formats: &[],
             })
             .create_view(&Default::default());
@@ -563,6 +563,18 @@ impl Fog {
                 tex(1, cs, wgpu::TextureSampleType::Depth, d2),
                 sampler(2, cs, wgpu::SamplerBindingType::Comparison),
                 sampler(4, cs, wgpu::SamplerBindingType::Filtering),
+                // the lights past the uniform's (light_list.rs): the shader
+                // names them, but walks the uniform's alone (`common_shader_source`)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 49,
+                    visibility: cs,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let inject_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -884,6 +896,7 @@ impl Fog {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame_buffer: &wgpu::Buffer,
+        light_list: &wgpu::Buffer,
         shadow: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
         lin_clamp: &wgpu::Sampler,
@@ -953,6 +966,10 @@ impl Fog {
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: frame_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 49,
+                    resource: light_list.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,

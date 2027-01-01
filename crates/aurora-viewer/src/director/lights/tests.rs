@@ -37,6 +37,7 @@ pub(super) fn strength(light: u8, on: bool, brightness: f32) -> LightSet {
         light,
         strength: Some(Strength { on, brightness }),
         tint: None,
+        under_way: false,
     }
 }
 
@@ -45,6 +46,7 @@ pub(super) fn tint(light: u8, tint: Tint) -> LightSet {
         light,
         strength: None,
         tint: Some(tint),
+        under_way: false,
     }
 }
 
@@ -67,7 +69,7 @@ pub(super) fn track(lights: &[PlacedLight], changes: &[LightChange]) -> TrackLig
 /// The first light's level and colour at `time`.
 fn seen(lights: &TrackLights, moment: Moment) -> (f32, Vec3) {
     let lit = lights.at(moment)[0];
-    (Strength::of(&lit.light).level(), lit.color)
+    (Strength::of(&lit.light).level(lit.light.kind), lit.color)
 }
 
 fn level(lights: &TrackLights, time: f64) -> f32 {
@@ -136,6 +138,46 @@ fn a_second_change_starts_from_where_the_light_is() {
     close(level(&lights, 4.0 - 1e-6), 0.2176);
     close(level(&lights, 4.0), 0.2176);
     close(level(&lights, 5.0), 1.0);
+}
+
+/// From a light to one that darkens and out again, by nothing at all half way:
+/// its colour goes with the light it gives, and what it takes has none.
+#[test]
+fn a_fade_goes_through_zero_to_a_light_that_darkens() {
+    let orange = PlacedLight {
+        tint: Tint::Rgb([255, 128, 0]),
+        brightness: 0.5,
+        ..light(0)
+    };
+    let changes = [
+        change(1.0, 2.0, &[strength(0, true, -0.5)]),
+        change(5.0, 2.0, &[strength(0, false, -0.5)]),
+    ];
+    let lights = track(&[orange], &changes);
+    for (time, expected) in [(1.0, 0.5), (2.0, 0.0), (3.0, -0.5), (7.0, 0.0)] {
+        close(level(&lights, time), expected);
+    }
+    // as even to the eye on one side as on the other
+    close(level(&lights, 1.5), -level(&lights, 2.5));
+    assert!(level(&lights, 1.5) > 0.01 && level(&lights, 6.0) < -0.05);
+    let color = |time: f64| Some(lights.frame_lights(Moment::At(time), &STAGE, 7, &|_| None).first()?.light.color);
+    for step in 0..=40 {
+        let time = 1.0 + f64::from(step) * 0.05;
+        let Some(color) = color(time) else {
+            assert!((time - 2.0).abs() < 0.25, "it shines at {time}");
+            continue;
+        };
+        assert!(color.is_finite(), "{time}: {color}");
+        if time < 2.0 {
+            assert!(color.x > color.y && color.y > color.z && color.z >= 0.0, "{time}: {color}");
+        } else {
+            assert!(color.x < 0.0 && color.x == color.y && color.y == color.z, "{time}: {color}");
+        }
+    }
+    same(color(3.0).expect("on"), Vec3::splat(-0.5 * 3.25));
+    let last = lights.at(Moment::At(8.0))[0].light;
+    assert_eq!((last.on, last.brightness), (false, -0.5));
+    assert!(color(8.0).is_none());
 }
 
 #[test]
@@ -545,6 +587,94 @@ fn fades_under_way_keep_their_order_before_the_next_change() {
     for (change, end) in d.track.lights.changes()[1..3].iter().zip([6.0, 8.5]) {
         assert!((change.time + f64::from(change.fade) - end).abs() < 1e-3, "{change:?}");
     }
+}
+
+/// A colour's fade goes on in a light that is dark where the track begins now:
+/// it comes back in the colour it would have had, off, at 0 and below alike.
+#[test]
+fn a_colour_goes_on_turning_in_a_light_dark_at_the_new_start() {
+    for dark in [strength(0, false, 1.0), strength(0, true, 0.0), strength(0, true, -0.5)] {
+        let mut d = three();
+        d.track.set_time(2, 9.0);
+        d.track.set_time(1, 4.0);
+        let red = PlacedLight { tint: RED, ..light(0) };
+        let changes = [
+            change(1.0, 10.0, &[tint(0, BLUE)]),
+            change(2.0, 0.0, &[dark]),
+            change(6.0, 0.0, &[strength(0, true, 1.0)]),
+        ];
+        d.track.lights = track(&[red], &changes);
+        d.remove(0);
+        let lights = d.track.lights.clone();
+        at_times(&lights, &[0.0, MIN_GAP, 2.0]);
+        let color = |time: f64| seen(&lights, Moment::At(time)).1;
+        let start = color(0.0);
+        assert!(start.x > 0.1 && start.z > 0.1, "on its way: {start}");
+        assert!(color(2.0).x > 0.05 && color(2.0).z > start.z, "{dark:?}: {}", color(2.0));
+        assert!(color(6.9).x > 0.0, "{dark:?}: over when it would have been, {}", color(6.9));
+        assert_eq!(color(7.0), Vec3::Z, "{dark:?}");
+        // the same once saved and opened, and with the next keyframe gone too
+        assert_eq!(back(&d.track), lights, "{dark:?}");
+        d.track.lights.begins_at(1.0);
+        let again = seen(&d.track.lights, Moment::At(1.0)).1;
+        assert!(again.x > 0.05 && again.z > start.z, "{dark:?}: {again}");
+    }
+}
+
+/// A colour set by hand in the same change is a new one: a dark light has it at
+/// once, as any other.
+#[test]
+fn a_colour_set_by_hand_is_no_longer_the_one_that_went_on() {
+    let going = LightSet {
+        under_way: true,
+        ..tint(0, BLUE)
+    };
+    let off = PlacedLight {
+        on: false,
+        tint: RED,
+        ..light(0)
+    };
+    let mut lights = track(&[off], &[change(1.0, 4.0, &[going])]);
+    let half = |lights: &TrackLights| seen(lights, Moment::At(3.0)).1;
+    assert!(half(&lights).x > 0.0, "{}", half(&lights));
+    let before = lights.desk(Moment::After(1), Some(0));
+    let mut after = before.clone();
+    after.light_mut(0).expect("there").tint = Tint::Rgb([0, 255, 0]);
+    lights.edit(1, &before, &after);
+    assert_eq!(half(&lights), Vec3::Y);
+}
+
+/// A cloud is never below 0: one that was a light below it fades from the 0 it
+/// shows, at once, and what it was comes back with its type.
+#[test]
+fn a_cloud_that_was_below_zero_fades_from_nothing() {
+    let was = PlacedLight {
+        kind: Kind::Bokeh,
+        brightness: -0.5,
+        ..light(0)
+    };
+    let rises = [
+        change(1.0, 2.0, &[strength(0, true, 1.0)]),
+        change(5.0, 2.0, &[strength(0, true, -0.5)]),
+    ];
+    let lights = track(&[was], &rises);
+    let shown = |lights: &TrackLights, time: f64| lights.at(Moment::At(time))[0].light.strength();
+    let plain = track(
+        &[PlacedLight { brightness: 0.0, ..was }],
+        &[rises[0].clone(), change(5.0, 2.0, &[strength(0, true, 0.0)])],
+    );
+    for step in 0..=28 {
+        let time = f64::from(step) * 0.25;
+        close(shown(&lights, time), shown(&plain, time));
+    }
+    assert!(shown(&lights, 1.5) > 0.001, "it shows from the first quarter");
+    // (kept for the light it was)
+    for time in [0.0, 8.0] {
+        assert_eq!(lights.at(Moment::At(time))[0].light.brightness, -0.5, "{time}");
+    }
+    let spot = track(&[PlacedLight { kind: Kind::Spot, ..was }], &rises);
+    close(shown(&spot, 0.0), -0.5);
+    assert!(shown(&spot, 1.5) < 0.0);
 }
 
 #[test]

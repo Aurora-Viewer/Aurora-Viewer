@@ -220,6 +220,8 @@ pub enum Kind {
 #[derive(Debug, Clone)]
 pub enum Data {
     None,
+    /// A timer of Quick Find ended: the name typed for it is saved nowhere.
+    Timer,
     /// A resident requests the active RLVa restrictions or exceptions.
     RlvaQuery {
         from: Uuid,
@@ -548,6 +550,7 @@ impl Notification {
     pub fn interactive(&self) -> bool {
         match &self.data {
             Data::None
+            | Data::Timer
             | Data::Presence { .. }
             | Data::Message { .. }
             | Data::Delivery { .. }
@@ -643,6 +646,7 @@ impl Notification {
     pub fn close_declines(&self) -> bool {
         match &self.data {
             Data::None
+            | Data::Timer
             | Data::Url(_)
             | Data::Presence { .. }
             | Data::Message { .. }
@@ -678,6 +682,11 @@ pub enum Response {
     Button(usize),
     /// llTextBox: send the typed text.
     SendText,
+    /// llTextBox: drop the window and the typed text, without replying
+    /// (LLToastScriptTextbox::onClickIgnore, Second Life viewer,
+    /// indra/newview/lltoastscripttextbox.cpp). Not `Dismiss`: in the Legacy
+    /// style, a toast closed by its cross only hides and waits in the list.
+    Ignore,
     OpenUrl,
     /// The card itself was clicked: open what it is about (`Notification::opens`).
     Open,
@@ -1102,7 +1111,7 @@ impl Notifications {
         // so it still reaches the history
         let fresh: Vec<_> = self
             .listed()
-            .filter(|n| !n.kept_by_clear_all() && !script_prompt(&n.data))
+            .filter(|n| !n.kept_by_clear_all() && !leaves_no_history(&n.data))
             .filter(|n| !self.seen.iter().any(|(seen, _)| *seen == n.id))
             .map(|n| (n.id, self.departure_entry(n)))
             .collect();
@@ -1190,8 +1199,9 @@ impl Notifications {
         self.seen = self
             .listed()
             // llDialog and llTextBox are temporary in-world prompts, not
-            // notifications the resident needs to search after answering them
-            .filter(|n| !script_prompt(&n.data))
+            // notifications the resident needs to search after answering them;
+            // nor does a timer's name stay
+            .filter(|n| !leaves_no_history(&n.data))
             .map(|n| (n.id, self.departure_entry(n)))
             .collect();
         gone
@@ -1245,9 +1255,9 @@ impl Notifications {
         if matches!(&n.data, Data::Inventory { .. }) && !n.transient && !self.seen.iter().any(|(seen, _)| *seen == id) {
             self.seen.push((id, n.history_entry(outcome)));
         }
-        // a script prompt never enters `seen`, so take_departures would
+        // a script prompt or a timer never enters `seen`, so take_departures would
         // never collect its outcome
-        if !script_prompt(&n.data) {
+        if !leaves_no_history(&n.data) {
             self.outcomes.insert(id, outcome);
         }
         let mut out = Vec::new();
@@ -1327,6 +1337,11 @@ impl Notifications {
                     });
                 }
             }
+            // onClickIgnore answers with the plain template: no button is
+            // chosen (option -1), so callback_script_dialog (Second Life
+            // viewer, indra/newview/llviewermessage.cpp) sends nothing,
+            // where an empty text submitted is an empty reply
+            (Data::TextBox { .. }, Response::Ignore) => {}
             (Data::TextBox { sender, object, channel }, Response::SendText) => {
                 let mut label = n.text.clone();
                 clamp_text_box_reply(&mut label);
@@ -1422,6 +1437,11 @@ fn script_prompt(data: &Data) -> bool {
     matches!(data, Data::Dialog { .. } | Data::TextBox { .. })
 }
 
+/// What is gone once it leaves "To do", and is never saved.
+fn leaves_no_history(data: &Data) -> bool {
+    script_prompt(data) || matches!(data, Data::Timer)
+}
+
 /// What an answer did, for the history.
 pub(super) fn outcome_of(n: &Notification, r: &Response) -> Outcome {
     match r {
@@ -1437,6 +1457,7 @@ pub(super) fn outcome_of(n: &Notification, r: &Response) -> Outcome {
             _ if n.close_declines() => Outcome::Declined,
             _ => Outcome::Read,
         },
+        Response::Ignore => Outcome::Ignored,
         Response::OpenExperience(_) => Outcome::Read,
     }
 }
@@ -1624,6 +1645,31 @@ mod tests {
         assert!(n.take_departures().is_empty());
     }
 
+    /// Quick Find's promise: what is typed there, a timer's name included,
+    /// is written to no file.
+    #[test]
+    fn a_timer_s_notice_leaves_no_history_nor_outcome() {
+        let mut n = Notifications::default();
+        let mut departures = |ends: fn(&mut Notifications, u64), seen: bool| {
+            let id = n.push(Kind::Info, "Timer ended: tea", "5 minutes", Data::Timer);
+            assert_eq!(n.listed().filter(|n| n.id == id && !n.interactive()).count(), 1, "under the bell");
+            if seen {
+                assert!(n.take_departures().is_empty());
+            }
+            ends(&mut n, id);
+            assert_eq!(n.listed().count(), 0);
+            assert!(n.outcomes.is_empty());
+            n.take_departures().len()
+        };
+        let dismiss: fn(&mut Notifications, u64) = |n, id| {
+            n.respond(id, Response::Dismiss, |_| Uuid::nil(), Uuid::nil());
+        };
+        for seen in [true, false] {
+            assert_eq!(departures(dismiss, seen), 0, "closed");
+            assert_eq!(departures(|n, _| n.clear_all(), seen), 0, "Clear all");
+        }
+    }
+
     #[test]
     fn answered_script_prompts_leave_no_history_nor_outcome() {
         let mut n = Notifications::default();
@@ -1664,6 +1710,40 @@ mod tests {
         assert!(n.list.is_empty());
         assert!(n.take_departures().is_empty());
         assert!(n.outcomes.is_empty());
+    }
+
+    /// #6905: Ignore drops an llTextBox and the text typed in it and sends
+    /// nothing, where Send with nothing typed sends an empty reply.
+    #[test]
+    fn an_ignored_text_box_sends_nothing_even_with_text_typed() {
+        for typed in ["", "Rex"] {
+            let mut n = Notifications::default();
+            let mut text_box = || {
+                let id = n.push(
+                    Kind::Script,
+                    "Prompt",
+                    "Name your pet",
+                    Data::TextBox {
+                        sender: ([127, 0, 0, 1], 13000).into(),
+                        object: Uuid::from_u128(5),
+                        channel: 0,
+                    },
+                );
+                n.list.iter_mut().find(|x| x.id == id).expect("text box").text = typed.into();
+                id
+            };
+            let (ignored, sent) = (text_box(), text_box());
+            let (cmds, url) = n.respond(ignored, Response::Ignore, |_| Uuid::nil(), Uuid::nil());
+            assert!(cmds.is_empty() && url.is_none(), "{typed:?}: {cmds:?}");
+            assert_eq!(n.list.iter().map(|x| x.id).collect::<Vec<_>>(), vec![sent]);
+            let (cmds, _) = n.respond(sent, Response::SendText, |_| Uuid::nil(), Uuid::nil());
+            assert!(
+                matches!(&cmds[..], [NetCommand::ScriptDialogReply { label, .. }] if label == typed),
+                "{typed:?}: {cmds:?}"
+            );
+            assert!(n.list.is_empty() && n.outcomes.is_empty());
+            assert!(n.take_departures().is_empty());
+        }
     }
 
     /// #2832: an llTextBox reply keeps its lines, with `\n` line ends, and

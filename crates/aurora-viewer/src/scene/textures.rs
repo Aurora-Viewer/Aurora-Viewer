@@ -182,9 +182,15 @@ const IMG_DEFAULT_GREY: [u8; 4] = [0x7f, 0x7f, 0x7f, 0xff];
 /// The Legacy Viewer fills it locally and does not keep the downloaded
 /// texels (`LLViewerTextureManager::init`, llviewertexture.cpp), so faces
 /// and particles that acquire it bind the missing grey and queue no fetch.
+///
+/// `BLANK_NORMAL` too is the viewer's own (flatnormal.tga,
+/// `LLViewerTextureList::doPreloadImages`): the grid's copy has compression
+/// artifacts.
 fn reserved_slot(id: &Uuid) -> Option<u32> {
     if id.is_nil() || *id == aurora_prim::te::BLANK_TEXTURE {
         Some(aurora_render::textures::WHITE)
+    } else if *id == aurora_prim::te::BLANK_NORMAL {
+        Some(aurora_render::textures::FLAT_NORMAL)
     } else if is_builtin_transparent(id) {
         Some(aurora_render::textures::TRANSPARENT)
     } else if *id == aurora_prim::te::IMG_DEFAULT {
@@ -200,6 +206,8 @@ fn reserved_preview(id: &Uuid) -> Option<[u8; 4]> {
         Some([0; 4])
     } else if *id == aurora_prim::te::BLANK_TEXTURE {
         Some([255; 4])
+    } else if *id == aurora_prim::te::BLANK_NORMAL {
+        Some([128, 128, 255, 255])
     } else if *id == aurora_prim::te::IMG_DEFAULT {
         Some(IMG_DEFAULT_GREY)
     } else {
@@ -2724,6 +2732,12 @@ impl PreviewSource {
     /// Inspector pixels at the resident resolution, decoded on a worker.
     /// Exports must wait for discard 0.
     pub fn inspector_image(self, id: Uuid) -> Option<Arc<aurora_render::preview::Image>> {
+        if let Some(rgba) = reserved_preview(&id) {
+            return Some(Arc::new(aurora_render::preview::Image {
+                size: [1, 1],
+                rgba: rgba.to_vec().into(),
+            }));
+        }
         if let Some(image) = self.made_here(id) {
             return Some(image);
         }
@@ -4840,6 +4854,13 @@ impl TextureStreamer {
         reserved_slot(id)
             .or_else(|| self.local_slots.get(id).copied())
             .or_else(|| self.entries.get(id).map(|e| e.slot))
+    }
+
+    /// Whether the slot `acquire` gave shows the picture itself, for what draws
+    /// something else until then (the water's own waves, a plain particle).
+    /// The flat normal map is the viewer's own: it never loads.
+    pub fn is_ready(&self, id: &Uuid) -> bool {
+        self.is_loaded(id) || self.is_local(id) || *id == aurora_prim::te::BLANK_NORMAL
     }
 
     pub fn is_loaded(&self, id: &Uuid) -> bool {
@@ -16661,6 +16682,13 @@ mod tests {
         let mut b = RefreshBench::with_pack();
         assert!(!b.s.refresh(&Uuid::nil()));
         assert!(!b.s.refresh(&aurora_prim::te::BLANK_TEXTURE));
+        // the flat normal map, the viewer's own, bends nothing
+        let flat = aurora_prim::te::BLANK_NORMAL;
+        assert!(!b.s.refresh(&flat));
+        assert_eq!(reserved_slot(&flat), Some(aurora_render::textures::FLAT_NORMAL));
+        assert_eq!(reserved_preview(&flat), Some([128, 128, 255, 255]));
+        assert!(b.s.is_ready(&flat), "still water stays still, without waiting for a download");
+        assert!(!b.s.is_ready(&Uuid::from_u128(77)));
         assert!(!b.s.refresh(&aurora_prim::te::TRANSPARENT_TEXTURE));
         assert!(!b.s.refresh(&aurora_prim::te::WATER_EXCLUSION_TEXTURE));
         // the invisible bake is never downloaded, so never refreshed either

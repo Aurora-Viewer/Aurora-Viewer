@@ -227,6 +227,70 @@ fn the_stick_and_the_keyboard_add_up_on_a_canonical_axis() {
     assert_eq!(e.state.semantic_axes[1], i16::MAX);
 }
 
+/// The Aurora gamepad profile moves the avatar with the same gamepad: scripts
+/// get the stick once, not also as the movement keys.
+#[test]
+fn the_gamepad_profile_does_not_count_as_the_keyboard() {
+    let s = Settings::default();
+    let now = Instant::now();
+    let agent = crate::agent::AgentState::default();
+    let mut profile = crate::joystick::Settings::gamepad_defaults();
+    profile.enabled = true;
+    let mut controller = crate::joystick::Controller::default();
+    controller.sample_device(Some(&pad(Reading::default())), &profile, false, false, 0.1);
+    let full_right = [i16::MAX, 0, 0, 0, 0, 0];
+    let device = pad(Reading {
+        axes: full_right,
+        buttons: 0,
+    });
+    let mut motion = controller.sample_device(Some(&device), &profile, false, false, 0.1);
+
+    let keys = crate::agent::MoveInput::default();
+    let mut moved = keys;
+    motion.apply_avatar(&mut moved);
+    assert!(moved.strafe_right, "the profile still moves the avatar");
+    let mut e = Engine::default();
+    with_pad(&mut e, &s, full_right, 0);
+    e.compute(
+        &s,
+        &frame(
+            now,
+            Mode::Avatar,
+            agent.control_flags(motion.keys_for_scripts(&keys, &moved), false),
+        ),
+    );
+    assert_eq!(e.state.axes, full_right);
+    assert_eq!(e.state.buttons, 0, "no D-pad press");
+
+    // a key held with the stick still counts
+    let held = crate::agent::MoveInput {
+        forward: true,
+        ..Default::default()
+    };
+    e.compute(
+        &s,
+        &frame(
+            now,
+            Mode::Avatar,
+            agent.control_flags(motion.keys_for_scripts(&held, &moved), false),
+        ),
+    );
+    assert_eq!(e.state.axes[..2], [i16::MAX, 16383]);
+
+    // a 3D mouse only reaches scripts as the movement keys
+    motion.gamepad = false;
+    let mut e = Engine::default();
+    e.compute(
+        &s,
+        &frame(
+            now,
+            Mode::Avatar,
+            agent.control_flags(motion.keys_for_scripts(&keys, &moved), false),
+        ),
+    );
+    assert_eq!(e.state.axes, [-16383, 0, 0, 0, 0, 0]);
+}
+
 #[test]
 fn the_semantic_axes_follow_the_default_mapping() {
     let s = Settings::default();
