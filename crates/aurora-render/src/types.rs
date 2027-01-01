@@ -1358,6 +1358,11 @@ pub mod particle_flags {
     /// toward its top. The colour's alpha is where it starts on its height:
     /// 0 at its foot (the lamp, the axis's start), 255 at its top.
     pub const PILLAR: u32 = 64;
+    /// Viewer-made particle: `glow` scales albedo by `max(1 + 2 * glow, 0)`
+    /// instead of feeding the scene glow pass. Used by light pillars,
+    /// lightning and avatar-studio sparkles. Simulator particles never set
+    /// this; their glow stays the Second Life bloom path.
+    pub const BRIGHTNESS: u32 = 128;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

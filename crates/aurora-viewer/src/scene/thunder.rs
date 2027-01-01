@@ -709,7 +709,11 @@ impl Thunder {
                     pos: mid.to_array(),
                     texture: 0,
                     size: [width * s.weight.max(0.35), axis.length()],
-                    flags: particle_flags::EMISSIVE | particle_flags::ADDITIVE | particle_flags::AXIS | particle_flags::LINE,
+                    flags: particle_flags::EMISSIVE
+                        | particle_flags::ADDITIVE
+                        | particle_flags::AXIS
+                        | particle_flags::LINE
+                        | particle_flags::BRIGHTNESS,
                     color: [core_rgb[0], core_rgb[1], core_rgb[2], (lit.min(1.0) * 255.0) as u8],
                     axis: axis.to_array(),
                     glow: 2.0 * lit,
@@ -978,6 +982,7 @@ mod tests {
             assert!(p.distance(eye) < 256.0, "{p}");
             assert!((p - eye).truncate().normalize().dot(bolt.from) > 0.7, "{p}");
             assert_eq!(i.flags & particle_flags::ADDITIVE, particle_flags::ADDITIVE);
+            assert_eq!(i.flags & particle_flags::BRIGHTNESS, particle_flags::BRIGHTNESS);
         }
         // out in a second, and none from a far strike
         out.clear();

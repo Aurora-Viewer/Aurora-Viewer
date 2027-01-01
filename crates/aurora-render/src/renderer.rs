@@ -20,6 +20,15 @@
 //   newview/app_settings/shaders/class3/environment/waterF.glsl
 //     Copyright (C) 2007-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
+// [Second Life viewer] newview/app_settings/shaders/class1/deferred/emissiveF.glsl
+//   Copyright (C) 2005, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/llvopartgroup.cpp, newview/llvopartgroup.h
+//   Copyright (C) 2010, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h
+//   Copyright (C) 2010, Linden Research, Inc.
+//   originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -2096,6 +2105,10 @@ struct Pipelines {
     blend_under_depth_ss: SidedPipelines,
     blend_under_depth_msaa: Option<SidedPipelines>,
     particles: wgpu::RenderPipeline,
+    /// Particle glow into the scene alpha (`fs_particle_glow`), drawn after
+    /// each glowing particle's colour so front particles can suppress it
+    /// (LLVOPartGroup / LLDrawPoolAlpha / emissiveF).
+    particles_glow: wgpu::RenderPipeline,
     water_particles: wgpu::RenderPipeline,
     water_particles_under: wgpu::RenderPipeline,
     water_crest_mist: wgpu::RenderPipeline,
@@ -6810,6 +6823,25 @@ fn blend_calls(from: u32, to: u32, turned: bool, glows: impl Fn(u32) -> bool, mu
     draw(start, to - start, false);
 }
 
+#[cfg(test)]
+mod blend_calls_tests {
+    #[test]
+    fn particle_glow_batches_like_blended_faces() {
+        // Particles 0 and 2 glow; 1 does not. Colour runs must end on each
+        // glowing particle so the next colour can suppress its glow.
+        let glows = |i: u32| i == 0 || i == 2;
+        let mut calls = Vec::new();
+        super::blend_calls(0, 4, false, glows, |first, count, glow| {
+            calls.push((first, count, glow));
+        });
+        assert_eq!(
+            calls,
+            vec![(0, 1, true), (1, 2, true), (3, 1, false)],
+            "glowing particles must close a colour run before their glow"
+        );
+    }
+}
+
 /// The longest a refused set of targets waits for the frames sent to give the
 /// memory of the one before it back (`Backend::let_targets_go`).
 const ROOM_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
@@ -10756,6 +10788,29 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("particles", "vs_particle", "fs_particle")
         });
+        // Particle glow into the scene alpha (emissiveF), drawn right after
+        // that particle's colour so later particles in front dim it through
+        // the colour pass's glow suppression (LLDrawPoolAlpha).
+        let particles_glow = pipe(PipeDesc {
+            vb: Vb::Particle,
+            cull: None,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+            write_mask: wgpu::ColorWrites::ALPHA,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base("particle glow", "vs_particle", "fs_particle_glow")
+        });
         let water_particles = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -12056,6 +12111,7 @@ impl Backend {
             blend_under_depth_ss: blend_under_depth_ss.resolve(&mut done),
             blend_under_depth_msaa: blend_under_depth_msaa.resolve(&mut done),
             particles: particles.resolve(&mut done),
+            particles_glow: particles_glow.resolve(&mut done),
             water_particles: water_particles.resolve(&mut done),
             water_particles_under: water_particles_under.resolve(&mut done),
             water_crest_mist: water_crest_mist.resolve(&mut done),
@@ -20453,11 +20509,15 @@ impl Backend {
             };
             self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
         }
-        // glow passes only when some visible face glows (RenderGlow)
+        // glow passes only when some visible face or particle glows (RenderGlow)
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
         // (so do the trails of a light painting, light_trail.rs)
         let trails_glow = !f.trails.is_empty() && f.sum.is_some_and(|what| what.shown != crate::SumShown::Nothing);
-        let glows = !lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true);
+        let particle_has_glow = lists
+            .particles
+            .iter()
+            .any(|p| p.flags & crate::particle_flags::BRIGHTNESS == 0 && (p.glow > 0.0 || p.prev_glow > 0.0));
+        let glows = !lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true) || particle_has_glow;
         // (and what an avatar wears may glow in one pose of a strobe, out of
         // sight in the last)
         match f.strobe.map(|what| what.step) {
@@ -24783,9 +24843,28 @@ impl Backend {
             }
             // particles last: they rebind vertex buffer 0
             if n_particles > 0 {
-                pass.set_pipeline(&self.pipelines.particles);
                 pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
-                pass.draw(0..6, 0..n_particles);
+                // Glow right after each glowing particle's colour, as blended
+                // faces do (LLDrawPoolAlpha): the next particle's colour uses
+                // glow suppression, so a particle in front dims glow behind.
+                // Non-glowing runs share one colour draw (blend_calls).
+                let particle_glows = |i: u32| {
+                    glow_on && {
+                        let p = &lists.particles[i as usize];
+                        // Viewer-made brightness particles keep glow on
+                        // albedo and must not enter the scene glow pass.
+                        p.flags & crate::particle_flags::BRIGHTNESS == 0 && (p.glow > 0.0 || p.prev_glow > 0.0)
+                    }
+                };
+                blend_calls(0, n_particles, false, particle_glows, |first, count, glow| {
+                    pass.set_pipeline(&self.pipelines.particles);
+                    pass.draw(0..6, first..first + count);
+                    if glow {
+                        let last = first + count - 1;
+                        pass.set_pipeline(&self.pipelines.particles_glow);
+                        pass.draw(0..6, last..last + 1);
+                    }
+                });
             }
         };
         // The moving water over the wet ground, ice or snow refracts a copy

@@ -52,6 +52,19 @@
 //   [Second Life viewer] llrender/llrendertarget.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+// [Second Life viewer] newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+// newview/app_settings/shaders/class1/deferred/fullbrightF.glsl
+//   Copyright (C) 2007, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/app_settings/shaders/class1/deferred/emissiveF.glsl
+//   Copyright (C) 2005, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/llvopartgroup.cpp, newview/llvopartgroup.h
+//   Copyright (C) 2010, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h
+//   Copyright (C) 2010, Linden Research, Inc.
+//   originally LGPL 2.1 only
 // From PyKat Resident's Radiance Viewer, ported with the author's permission
 // (indra/):
 //   newview/rdwetlook.cpp
@@ -6719,6 +6732,9 @@ const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
 const PART_RIBBON: u32 = 32u;
 const PART_PILLAR: u32 = 64u;
+// Viewer-made particles only: glow brightens (or dims) albedo instead of
+// writing bloom. Simulator particles keep the Second Life glow path.
+const PART_BRIGHTNESS: u32 = 128u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -6743,7 +6759,78 @@ struct PartOut {
     @location(2) @interpolate(flat) texture: u32,
     @location(3) @interpolate(flat) flags: u32,
     @location(4) world_pos: vec3<f32>,
+    // Particle glow (LLVOPartGroup emissive / mGlow.a). Feeds fs_particle_glow
+    // into the scene alpha for Aurora's glow pass, unless PART_BRIGHTNESS
+    // scales albedo instead.
+    @location(5) glow: f32,
 };
+
+// Particle diffuse albedo: multiply texture and colour in sRGB, then
+// linearize once (Second Life viewer fullbrightF / alphaF).
+fn particle_albedo_linear(tex_srgb: vec3<f32>, color_srgb: vec3<f32>) -> vec3<f32> {
+    return srgb_to_linear(tex_srgb * color_srgb);
+}
+
+// Glow into the scene alpha (emissiveF): texture coverage times the
+// particle's glow. Colour alpha does not multiply: invisible faces still
+// glow there, and particles follow the same emissive stream.
+fn particle_glow_amount(coverage: f32, glow: f32) -> f32 {
+    return max(coverage * glow, 0.0);
+}
+
+// Albedo scale for PART_BRIGHTNESS particles (viewer-made light pillars,
+// lightning, studio sparkles). Glow is an HDR brightness control here, not
+// Second Life bloom: negative values dim, positive values brighten.
+fn particle_brightness_scale(glow: f32) -> f32 {
+    return max(1.0 + 2.0 * glow, 0.0);
+}
+
+// Environment light for a non-fullbright particle (alphaF): amblit plus
+// object-scale sunlit * N.L. Both colours are still sRGB as ll_atmos
+// returns them. `grey_ambient` is true on tone-mapped skies when colored
+// sky ambient is off.
+fn particle_env_light(amblit_srgb: vec3<f32>, sunlit_srgb: vec3<f32>, nl: f32, grey_ambient: bool) -> vec3<f32> {
+    let amb = srgb_to_linear(amblit_srgb);
+    let grey = dot(amb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let ambient = select(amb, vec3<f32>(grey), grey_ambient);
+    return ambient + srgb_to_linear(sunlit_srgb) * clamp(nl, 0.0, 1.0);
+}
+
+// Texture (or synthetic soft shape) and colour opacity for a particle
+// fragment. `rgb` stays in sRGB for particle_albedo_linear; `a` is coverage.
+fn particle_tex(in: PartOut) -> vec4<f32> {
+    // slot 0 is white: the default particle is a soft round dot
+    let ts = sample_tex(in.texture, in.uv);
+    var tex = ts;
+    var opacity = in.color.a;
+    if ((in.flags & PART_LINE) != 0u) {
+        // a line's segment: soft across, even along (its neighbours carry
+        // on). Lines are axis (AXIS) quads, whose v runs across and u
+        // along (vs_particle); faded by u, each segment was a bead.
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
+        tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
+    } else if ((in.flags & PART_PILLAR) != 0u) {
+        // Aurora Weather's light pillar, an axis quad too: u runs from its
+        // top (0) to the lamp (1), v across. A soft core in a wide
+        // halo; it comes in over the lamp's own light, or higher up (its
+        // colour's alpha says where on its height), the softer the higher,
+        // then fades all the way up.
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
+        let a2 = a * a;
+        let across = 0.5 * a2 + 0.5 * a2 * a2;
+        let up = clamp(1.0 - in.uv.x, 0.0, 1.0);
+        let start = min(in.color.a, 0.9);
+        let left = 1.0 - clamp((up - start) / (1.0 - start), 0.0, 1.0);
+        let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
+        tex = vec4<f32>(1.0, 1.0, 1.0, across * along);
+        opacity = 1.0;
+    } else if (in.texture == 0u) {
+        let d = length(in.uv * 2.0 - vec2<f32>(1.0));
+        let a = clamp(1.0 - d, 0.0, 1.0);
+        tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
+    }
+    return vec4<f32>(tex.rgb, tex.a * opacity);
+}
 
 @vertex
 fn vs_particle(in: PartIn) -> PartOut {
@@ -6767,6 +6854,8 @@ fn vs_particle(in: PartIn) -> PartOut {
         // - corner to the particle's + corner), which shows on a twisted
         // segment. The texture runs along the segment as in LL: u from the
         // parent's end to the particle's, v across the width (#1924).
+        // Glow is carried to fs_particle_glow (scene alpha / mGlow.a); it
+        // must not scale albedo.
         let parent = c.y > 0.0;
         let side = -c.x;
         offset = select(vec3<f32>(0.0), in.prev_pos - in.pos, parent)
@@ -6809,59 +6898,46 @@ fn vs_particle(in: PartIn) -> PartOut {
     var out: PartOut;
     out.clip = world_clip(wp);
     out.uv = uv;
-    out.color = vec4<f32>(srgb_to_linear(color.rgb), color.a);
-    // glow brightens the particle (no bloom pass)
-    out.color = vec4<f32>(out.color.rgb * (1.0 + glow * 2.0), out.color.a);
+    // Keep the particle colour in sRGB: the fragment multiplies texture and
+    // colour there, then linearizes once, as fullbrightF / alphaF do.
+    // Simulator glow is not applied to albedo (Second Life bloom /
+    // mGlow.a / emissiveF). PART_BRIGHTNESS particles scale linear colour
+    // in fs_particle instead.
+    out.color = vec4<f32>(color.rgb, color.a);
     out.texture = in.texture;
     out.flags = in.flags;
     out.world_pos = wp;
+    out.glow = glow;
     return out;
 }
 
 @fragment
 fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
-    // slot 0 is white: the default particle is a soft round dot
-    let ts = sample_tex(in.texture, in.uv);
-    var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
-    var opacity = in.color.a;
-    if ((in.flags & PART_LINE) != 0u) {
-        // a line's segment: soft across, even along (its neighbours carry
-        // on). Lines are axis (AXIS) quads, whose v runs across and u
-        // along (vs_particle); faded by u, each segment was a bead.
-        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
-        tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
-    } else if ((in.flags & PART_PILLAR) != 0u) {
-        // Aurora Weather's light pillar, an axis quad too: u runs from its
-        // top (0) to the lamp (1), v across. A soft core in a wide
-        // halo; it comes in over the lamp's own light, or higher up (its
-        // colour's alpha says where on its height), the softer the higher,
-        // then fades all the way up.
-        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
-        let a2 = a * a;
-        let across = 0.5 * a2 + 0.5 * a2 * a2;
-        let up = clamp(1.0 - in.uv.x, 0.0, 1.0);
-        let start = min(in.color.a, 0.9);
-        let left = 1.0 - clamp((up - start) / (1.0 - start), 0.0, 1.0);
-        let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
-        tex = vec4<f32>(1.0, 1.0, 1.0, across * along);
-        opacity = 1.0;
-    } else if (in.texture == 0u) {
-        let d = length(in.uv * 2.0 - vec2<f32>(1.0));
-        let a = clamp(1.0 - d, 0.0, 1.0);
-        tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
+    let tex = particle_tex(in);
+    // Second Life viewer: multiply in sRGB, then linearize once.
+    var col = particle_albedo_linear(tex.rgb, in.color.rgb);
+    // Viewer-made particles only: glow as brightness, not bloom.
+    if ((in.flags & PART_BRIGHTNESS) != 0u) {
+        col *= particle_brightness_scale(in.glow);
     }
-    var col = tex.rgb * in.color.rgb;
-    var alpha = tex.a * opacity;
+    var alpha = tex.a;
     if ((in.flags & PART_EMISSIVE) == 0u) {
-        // lit by the environment: ambient plus a share of the sun
-        let light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4
-                  + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
-        col *= light;
+        // Non-fullbright particles in the Second Life viewer (alphaF.glsl):
+        // atmosphere amblit + object-scale sunlit * N.L. Do not use
+        // frame.sun_color: that is the HDR radiance for PBR (x3, then /PI),
+        // which made particles far too bright and over-tinted.
+        let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
+        let n = normalize(frame.camera_pos.xyz - in.world_pos);
+        let nl = max(dot(n, frame.sun_dir.xyz), 0.0);
+        // Tone-mapped skies use grey amblit unless colored sky ambient is on
+        // (alphaF / softenLightF). Classic skies keep amblit's tint.
+        let grey = !is_classic_sky() && !colored_sky_ambient();
+        col *= particle_env_light(a.amblit * ll_ambient_lighting(n), a.sunlit, nl, grey);
     }
-    // No soft fade where a particle cuts into the scene: the Legacy Viewer
-    // has none (LLVOPartGroup and its particle shaders clip particles hard
-    // against the depth buffer), and creators build for that. Effects worn
-    // close to an avatar (a dash's ring and swirl, an aura) lay their
+    // No soft fade where a particle cuts into the scene: the Second Life
+    // viewer has none (LLVOPartGroup and its particle shaders clip particles
+    // hard against the depth buffer), and creators build for that. Effects
+    // worn close to an avatar (a dash's ring and swirl, an aura) lay their
     // particles within centimetres of the body and the ground, where the
     // old 0.5 m fade left them almost invisible.
     let additive = (in.flags & PART_ADDITIVE) != 0u;
@@ -6879,6 +6955,48 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         return vec4<f32>(col * alpha, 0.0);
     }
     return vec4<f32>(col * alpha, alpha);
+}
+
+// Texture coverage for particle glow (emissiveF): texture alpha alone, not
+// multiplied by colour alpha. particle_tex folds colour alpha in for the
+// diffuse path, so recover texture coverage here.
+fn particle_glow_coverage(in: PartOut) -> f32 {
+    if ((in.flags & PART_LINE) != 0u) {
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
+        return a * a;
+    }
+    if ((in.flags & PART_PILLAR) != 0u) {
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
+        let a2 = a * a;
+        let across = 0.5 * a2 + 0.5 * a2 * a2;
+        let up = clamp(1.0 - in.uv.x, 0.0, 1.0);
+        let start = min(in.color.a, 0.9);
+        let left = 1.0 - clamp((up - start) / (1.0 - start), 0.0, 1.0);
+        let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
+        return across * along;
+    }
+    if (in.texture == 0u) {
+        let d = length(in.uv * 2.0 - vec2<f32>(1.0));
+        let a = clamp(1.0 - d, 0.0, 1.0);
+        return a * a;
+    }
+    return sample_tex(in.texture, in.uv).a;
+}
+
+// Particle glow into the scene alpha (LLDrawPoolAlpha / emissiveF): texture
+// coverage times mGlow.a. Drawn right after that particle's colour so a
+// later particle in front can dim it through glow suppression.
+@fragment
+fn fs_particle_glow(in: PartOut) -> @location(0) vec4<f32> {
+    // PART_BRIGHTNESS particles keep glow on albedo; they must not bloom.
+    if ((in.flags & PART_BRIGHTNESS) != 0u) {
+        discard;
+    }
+    let glow = particle_glow_amount(particle_glow_coverage(in), in.glow);
+    if (glow <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, glow);
 }
 
 // ------------------------------------------------------------- impostors

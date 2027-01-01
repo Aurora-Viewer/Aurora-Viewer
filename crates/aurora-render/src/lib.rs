@@ -209,6 +209,7 @@ pub mod pacing;
 mod packet;
 pub mod panorama;
 mod part_pick;
+mod particle_color;
 mod pick;
 mod picture_sum;
 pub mod pipeline_cache;
