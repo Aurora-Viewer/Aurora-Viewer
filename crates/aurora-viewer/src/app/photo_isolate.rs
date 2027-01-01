@@ -58,10 +58,36 @@ pub(super) struct HudChoice {
 /// Points waiting for their answer: past this, the oldest are given up.
 const PENDING: usize = 6;
 
-/// The frame `AURORA_DEMO_ISOLATE=…-back` returns to the entire scene.
+/// The frame `AURORA_DEMO_ISOLATE=…-back` returns to the entire scene, and
+/// `…-close` closes the photo mode.
 const DEMO_BACK: u64 = 1500;
 
 impl App {
+    /// Once a frame knows what it carries (`photo_frame`): a part of a photo
+    /// is drawn with the isolation its shutter found, and the panel's, which
+    /// may have changed or closed since, is set aside
+    /// ([`Self::photo_isolation_back`]). A frame of the view alone follows
+    /// the panel.
+    pub(super) fn photo_isolation_lent(&mut self) {
+        let s = &self.snapshots;
+        if let Some(photo) = s.part_isolation() {
+            let aside = self.world.photo_isolation.lend(photo);
+            self.snapshots.isolation_aside = aside;
+        }
+    }
+
+    /// The panel's isolation returns once the frame is laid out, before the
+    /// interface, whose controls change it; after it for a part that shows the
+    /// interface (`laid` false), whose names are those of the avatars in it.
+    pub(super) fn photo_isolation_back(&mut self, laid: bool) {
+        if laid && self.snapshots.capturing.is_some_and(|spec| spec.interface) {
+            return;
+        }
+        if let Some(panel) = self.snapshots.isolation_aside.take() {
+            self.world.photo_isolation = panel;
+        }
+    }
+
     /// Every frame, before it is laid out.
     pub(super) fn photo_isolate_frame(&mut self, renderer: &mut Renderer) {
         self.photo_isolate_demo(renderer);
@@ -297,7 +323,7 @@ impl App {
     }
 
     /// AURORA_DEMO_ISOLATE=<own|pick|hud>[-panel][-opaque][-keep][-back]
-    /// [-place][-avatar][-square], with the
+    /// [-close][-place][-avatar][-square], with the
     /// photo mode open (AURORA_DEMO_SNAPSHOT): at frame 640 `own` shows our
     /// avatar alone on an empty background (`-opaque` keeping the sky and
     /// the ground); `pick` chooses in the scene instead, the pointer at the
@@ -309,7 +335,9 @@ impl App {
     /// photo a square frame;
     /// `panel` opens the panel; `back` returns to the entire scene at frame
     /// [`DEMO_BACK`], once the memory pressure has had time to lower what
-    /// the isolation left out (issue #1374).
+    /// the isolation left out (issue #1374); `close` closes the photo mode
+    /// then. A photo drawn in parts at that moment
+    /// (AURORA_DEMO_SNAPSHOT_TILE) must be the one it would have been.
     fn photo_isolate_demo(&mut self, renderer: &Renderer) {
         if !self.demo || !(640..=DEMO_BACK).contains(&self.frame_count) {
             return;
@@ -373,6 +401,14 @@ impl App {
                 log::info!("isolation demo: choosing stopped, {} chosen", iso.chosen().len() + iso.huds().len());
             }
         }
+    }
+
+    /// `AURORA_DEMO_ISOLATE=…-close` closes the photo mode now: as Escape does,
+    /// between two frames.
+    pub(super) fn photo_isolate_demo_closes(&self) -> bool {
+        self.demo
+            && self.frame_count == DEMO_BACK
+            && std::env::var("AURORA_DEMO_ISOLATE").is_ok_and(|mode| mode.split('-').any(|word| word == "close"))
     }
 
     /// What the viewfinder's panel asks (`ppp`: pixels per point).

@@ -13369,6 +13369,7 @@ impl App {
         {
             self.set_mouselook_grab(true);
         }
+        self.photo_closing();
         // a photo drawn in several frames: from its second part on, the
         // world keeps the instant of the first, time does not step and the
         // network's events wait (snapshot::Hold, rawSnapshot's single call)
@@ -13995,6 +13996,7 @@ impl App {
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
         let photo = self.photo_frame(&mut gfx.renderer);
+        self.photo_isolation_lent();
         let window_aspect = w as f32 / h.max(1) as f32;
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
@@ -16382,6 +16384,7 @@ impl App {
 
         self.frame_profile.lap(Lap::Params);
         self.strobe_end();
+        self.photo_isolation_back(true);
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
@@ -16847,6 +16850,7 @@ impl App {
             // last: the room egui's own pointer test reads (#6657)
             ui::widgets::record_root_room(ui);
         });
+        self.photo_isolation_back(false);
         // the layers of tooltips and popups no longer shown, a capture's too
         self.layout_autosave.prune_layers(&ctx);
         // a capture leaves the user's layout as it is (as at exit)

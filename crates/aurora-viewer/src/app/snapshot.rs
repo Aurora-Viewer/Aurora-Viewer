@@ -184,6 +184,8 @@ struct Job {
     huds: bool,
     /// Which of them, and how, for all its parts.
     hud_choice: HudChoice,
+    /// What it isolates, for all its parts (`App::photo_isolation_lent`).
+    isolation: snapshot::isolate::Isolation,
     started: Instant,
     /// Drawn at this many times the photo's size, reduced once complete
     /// (the photo quality's supersampling).
@@ -475,6 +477,9 @@ pub(super) struct Snapshots {
     pub(super) preview_wanted: bool,
     /// The photo window was open last frame (its opening asks a preview).
     was_open: bool,
+    /// It was closed while a photo taken in it is drawn: it closes once the
+    /// photo is complete (`App::photo_closing`).
+    leaving: bool,
     camera: Option<[f32; 7]>,
     camera_moved: Option<Instant>,
     saving: Option<save::Saving>,
@@ -654,6 +659,9 @@ pub(super) struct Snapshots {
     pub(super) isolate_picks: Vec<(u64, super::photo_isolate::Pick)>,
     pub(super) isolate_point: Option<((f32, f32), super::photo_isolate::Pick)>,
     pub(super) isolate_hover: Option<Uuid>,
+    /// The panel's isolation, while a part of a photo is laid out with its
+    /// own.
+    pub(super) isolation_aside: Option<snapshot::isolate::Isolation>,
     /// The inventory asked for over the picture (`app::photo_inventory`).
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
     /// The Build tools over it (app/photo_edit.rs).
@@ -704,8 +712,17 @@ impl Snapshots {
     /// The HUDs of the photo whose part this frame draws (a 360° picture's
     /// face is no part of one); None for a frame of the screen alone.
     pub(super) fn part_huds(&self) -> Option<&HudChoice> {
+        self.part().map(|job| &job.hud_choice)
+    }
+
+    /// The isolation of that photo.
+    pub(super) fn part_isolation(&self) -> Option<&snapshot::isolate::Isolation> {
+        self.part().map(|job| &job.isolation)
+    }
+
+    fn part(&self) -> Option<&Job> {
         self.capturing.filter(|spec| spec.cube.is_none())?;
-        self.job.as_ref().map(|job| &job.hud_choice)
+        self.job.as_ref()
     }
 
     /// The HUDs of a part were laid out in `view`: those that fill the
@@ -719,6 +736,18 @@ impl Snapshots {
         {
             job.hud_choice.view = view;
         }
+    }
+
+    /// A photo taken in the photo mode is under way, and is drawn with what
+    /// the mode sets (its lens, light, blur, camera): not one of several
+    /// frames, which stops when the mode closes, nor an outfit's, whose square
+    /// gives the view back as it closes.
+    fn needs_mode(&self) -> bool {
+        self.detail_wait.is_some()
+            || self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.from_window && job.exposure.is_none() && !job.purpose.quiet() && !job.purpose.outfit())
     }
 
     /// The number of the photo begun last.
@@ -794,6 +823,17 @@ impl Snapshots {
 /// last part, the window closed or opened meanwhile: they would not match.
 fn order_open(photo: Option<bool>, window: bool) -> bool {
     photo.unwrap_or(window)
+}
+
+/// Whether the photo mode is open, and whether it is `leaving`, from what they
+/// were: closed while a `photo` needs it (`Snapshots::needs_mode`), it stays
+/// open until that one is complete, then closes.
+fn closes_after(photo: bool, open: bool, leaving: bool) -> (bool, bool) {
+    if photo {
+        (true, leaving || !open)
+    } else {
+        (open && !leaving, false)
+    }
 }
 
 /// Photo quality comes on only once the `photo` under way is complete (begun
@@ -1139,6 +1179,7 @@ impl Default for Snapshots {
             preview_for: None,
             preview_wanted: false,
             was_open: false,
+            leaving: false,
             camera: None,
             camera_moved: None,
             saving: None,
@@ -1211,6 +1252,7 @@ impl Default for Snapshots {
             isolate_picks: Vec::new(),
             isolate_point: None,
             isolate_hover: None,
+            isolation_aside: None,
             inventory_over: Default::default(),
             edit: Default::default(),
         }
@@ -1218,6 +1260,38 @@ impl Default for Snapshots {
 }
 
 impl App {
+    /// The photo mode closed (Escape, its cross, the toolbar) while a photo
+    /// taken in it is drawn closes once the photo is complete: its lens, its
+    /// light, its blur and its camera go with it, and the parts left would be
+    /// of another picture. Asked where it may just have closed: as a frame
+    /// begins, before anything of it follows the mode, and once its window or
+    /// viewfinder is laid out.
+    pub(super) fn photo_closing(&mut self) {
+        if self.photo_isolate_demo_closes() {
+            self.panels.snapshot = false;
+        }
+        let s = &self.snapshots;
+        let photo = self.in_world() && !self.outfit_portrait_studio() && s.needs_mode();
+        let (was, leaving) = (self.panels.snapshot, s.leaving);
+        (self.panels.snapshot, self.snapshots.leaving) = closes_after(photo, was, leaving);
+        if leaving == self.snapshots.leaving {
+            return;
+        }
+        if leaving {
+            log::info!("photo mode: closed, its photo is complete");
+            return;
+        }
+        log::info!("photo mode: closes once its photo is complete");
+        // (the window stands still while the parts are drawn: the line shows
+        // over the photo quality's loading, seconds long)
+        if self.snapshots.detail_wait.is_some() {
+            let now = self.egui_ctx.input(|i| i.time);
+            let text = aurora_i18n::tr!("photo-closes-after");
+            self.snapshots.say(text.to_owned(), false);
+            self.snapshots.vf.say(text, false, now);
+        }
+    }
+
     /// At the start of a frame: the instant the world shows while a photo
     /// is drawn in several parts, the first part's from its frame to the
     /// last part's (`snapshot::Hold`); None otherwise.
@@ -2082,6 +2156,7 @@ impl App {
             interface,
             huds,
             hud_choice: self.hud_choice(),
+            isolation: self.world.photo_isolation.clone(),
             started: Instant::now(),
             supersample,
             cutout: self.world.photo_isolation.empty_background(),
@@ -3999,6 +4074,7 @@ LUT_3D_SIZE {n}
         for a in actions {
             self.photo_action(a, renderer);
         }
+        self.photo_closing();
         // the quick view: photo mode's, closed with it; or the toolbar's
         // Photo roll's, opened without it
         if self.panels.snapshot || !self.snapshots.reel.in_photo_mode {
@@ -4748,7 +4824,8 @@ LUT_3D_SIZE {n}
     }
 
     /// AURORA_DEMO_SNAPSHOT=open | full[-<W>x<H> proportions, e.g. full-4x5] |
-    /// save:<W>x<H>[:png|jpg|bmp][:<folder>] | inventory… | profile[-fail] |
+    /// save[-viewfinder[-<words>]]:<W>x<H>[:png|jpg|bmp][:<folder>] |
+    /// inventory… | profile[-fail] |
     /// dof | full-dof | prefs-dof | classic | viewfinder[-<words>]
     /// (AURORA_DEMO_SNAPSHOT_FRAME, 700 by default): the window at frame
     /// 600, the photo saved, sent or posted at that frame.
@@ -4816,7 +4893,9 @@ LUT_3D_SIZE {n}
             let words: Vec<&str> = kind.split('-').collect();
             // (windlight: the photo's light lives in the viewfinder's panel)
             let windlight = words[0] == "windlight";
-            let viewfinder = (words[0] == "viewfinder" || windlight).then(|| {
+            // (save-viewfinder[-<words>]: saved from the viewfinder)
+            let saves = words[0] == "save" && words.get(1) == Some(&"viewfinder");
+            let viewfinder = (words[0] == "viewfinder" || saves || windlight).then(|| {
                 use crate::snapshot::viewfinder::Display;
                 let has = |w: &str| words.contains(&w);
                 DemoViewfinder {
@@ -5271,6 +5350,25 @@ mod tests {
         assert_eq!(photo_upscaler(Some(Rr), true), Some(Dlaa));
         assert_eq!(photo_upscaler(None, true), Some(Dlaa), "after the frame it was refused in");
         assert_eq!(photo_upscaler(Some(MetalFx), false), None);
+    }
+
+    #[test]
+    fn the_photo_mode_closes_once_its_photo_is_complete() {
+        // no photo: as asked, at once
+        assert_eq!(closes_after(false, true, false), (true, false));
+        assert_eq!(closes_after(false, false, false), (false, false));
+        // closed in the middle of one, asked again or not: open until it is drawn
+        let (open, leaving) = closes_after(true, false, false);
+        assert_eq!((open, leaving), (true, true));
+        assert_eq!(closes_after(true, open, leaving), (true, true));
+        assert_eq!(closes_after(true, false, leaving), (true, true));
+        assert_eq!(
+            closes_after(false, open, leaving),
+            (false, false),
+            "then closed, and no longer leaving"
+        );
+        // one drawn with nobody leaving
+        assert_eq!(closes_after(true, true, false), (true, false));
     }
 
     /// The parts of a photo must match: the window closed, or opened, while
