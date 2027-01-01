@@ -45,7 +45,56 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(crate) struct LockedFolders {
     rules: HashMap<(Uuid, String), Vec<Uuid>>,
-    links: HashMap<Uuid, Vec<Uuid>>,
+    links: Arc<HashMap<Uuid, Vec<Uuid>>>,
+    /// The answers of [`World::rlva_folder_free_in`], by folder and lock
+    /// (add or remove): each reads every rule, and a burst of forced wears
+    /// asks for the same few folders again and again.
+    free: Mutex<HashMap<(Uuid, bool), bool>>,
+}
+
+/// The inventory as a cache found it. `generation` starts again at each
+/// login; the number of the items' writes never comes back, so nothing kept
+/// from one session stands for the next.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct InventoryState {
+    root: Uuid,
+    generation: u64,
+    folders: usize,
+    items: u64,
+}
+
+impl InventoryState {
+    fn of(inv: &Inventory) -> Self {
+        Self {
+            root: inv.root,
+            generation: inv.generation,
+            folders: inv.folders.len(),
+            items: inv.items.revision(),
+        }
+    }
+}
+
+/// What a walk of #RLV found not loaded, in its order.
+#[derive(Default)]
+struct SharedMissing {
+    folders: Vec<Uuid>,
+    /// The originals of its links.
+    originals: Vec<Uuid>,
+}
+
+/// The walks of #RLV, kept until the inventory changes, whatever rules come
+/// and go: a burst of commands that changes nothing there walks it once
+/// (#7458). The reference walks it
+/// for its fetches once logged in (RlvInventory::fetchSharedInventory,
+/// rlvinventory.cpp).
+#[derive(Default)]
+pub(crate) struct SharedCache {
+    missing: Mutex<Option<(InventoryState, Arc<SharedMissing>)>>,
+    /// By the folded-folder naming too, which the folders of the links read.
+    links: Mutex<Option<((InventoryState, bool), Arc<HashMap<Uuid, Vec<Uuid>>>)>>,
+    /// How many times #RLV was walked, for each of the two.
+    #[cfg(test)]
+    pub(super) walks: [std::sync::atomic::AtomicUsize; 2],
 }
 
 /// The folders of every "…this" lock, shared by the checks of one pass (the
@@ -85,7 +134,7 @@ impl FolderLocks {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct LockInputs {
     rules: u64,
-    inventory: u64,
+    inventory: InventoryState,
     legacy_naming: bool,
     worn: Vec<(Uuid, u8)>,
     sources: Vec<(Uuid, Uuid)>,
@@ -101,7 +150,7 @@ impl World {
         worn.sort_unstable();
         LockInputs {
             rules: self.rlva.revision,
-            inventory: self.inventory.generation,
+            inventory: InventoryState::of(&self.inventory),
             legacy_naming: self.rlva.preferences.legacy_naming,
             worn,
             sources: self.rlva.watchdog.sources.iter().map(|(source, item)| (*source, *item)).collect(),
@@ -126,6 +175,7 @@ impl World {
                     .map(|(source, r)| (source, r.option.as_str())),
             ),
             links: self.rlva_shared_link_folders(),
+            free: Mutex::default(),
         });
         *cache.lock().unwrap_or_else(PoisonError::into_inner) = Some((inputs, folders.clone()));
         folders
@@ -135,12 +185,25 @@ impl World {
     /// holding a link to it. The walk of RlvFolderLocks::getLockedItems
     /// (collectDescendentsIf from the shared root, LLLinkedItemIDMatches),
     /// done once for every item.
-    fn rlva_shared_link_folders(&self) -> HashMap<Uuid, Vec<Uuid>> {
+    fn rlva_shared_link_folders(&self) -> Arc<HashMap<Uuid, Vec<Uuid>>> {
+        let legacy = self.rlva.preferences.legacy_naming;
+        let key = (InventoryState::of(&self.inventory), legacy);
+        let mut cache = self.rlva.shared.links.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, links)) = cache.as_ref().filter(|(cached, _)| *cached == key) {
+            return links.clone();
+        }
+        #[cfg(test)]
+        self.rlva.shared.walks[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let links = Arc::new(self.rlva_walk_shared_links(legacy));
+        *cache = Some((key, links.clone()));
+        links
+    }
+
+    fn rlva_walk_shared_links(&self, legacy: bool) -> HashMap<Uuid, Vec<Uuid>> {
         let mut links = HashMap::<Uuid, Vec<Uuid>>::new();
         let Some(root) = shared_root(&self.inventory) else {
             return links;
         };
-        let legacy = self.rlva.preferences.legacy_naming;
         let mut stack = vec![root];
         let mut seen = HashSet::new();
         while let Some(id) = stack.pop() {
@@ -184,7 +247,25 @@ impl World {
         let own = self.inventory.items.get(&item).map(|it| it.parent);
         own.iter()
             .chain(locks.link_folders(self, item))
-            .all(|folder| self.rlva_folder_signature_in(locks, *folder, false, except).is_empty())
+            .all(|folder| self.rlva_folder_free_in(locks, *folder, false, except))
+    }
+
+    /// No lock reaches the folder, `except` one issuer's.
+    fn rlva_folder_free_in(&self, locks: &FolderLocks, folder: Uuid, add: bool, except: Uuid) -> bool {
+        let read = || self.rlva_folder_signature_in(locks, folder, add, except).is_empty();
+        if !except.is_nil() {
+            return read();
+        }
+        if !self.rlva_has_folder_rule() {
+            return true;
+        }
+        let free = &locks.resolved(self).free;
+        if let Some(free) = free.lock().unwrap_or_else(PoisonError::into_inner).get(&(folder, add)) {
+            return *free;
+        }
+        let answer = read();
+        free.lock().unwrap_or_else(PoisonError::into_inner).insert((folder, add), answer);
+        answer
     }
 }
 
@@ -606,7 +687,7 @@ impl World {
     }
 
     pub(super) fn rlva_folder_allowed_in(&self, locks: &FolderLocks, folder: Uuid, add: bool, _actor: Uuid) -> bool {
-        self.rlva_folder_signature_in(locks, folder, add, Uuid::nil()).is_empty()
+        self.rlva_folder_free_in(locks, folder, add, Uuid::nil())
     }
 
     /// RlvFolderLocks::isLockedFolder(folder, RLV_LOCK_ANY, ST_MASK_ANY &
@@ -930,35 +1011,16 @@ impl World {
     /// complete (processCommand, onLoginComplete; rlvhandler.cpp), with what
     /// the inventory holds.
     fn rlva_shared_fetch(&mut self) {
-        let Some(root) = shared_root(&self.inventory) else {
-            if !appearance::loaded(&self.inventory, self.inventory.root) {
-                self.inventory.request(self.inventory.root);
-            }
-            return;
-        };
-        let mut stack = vec![root];
-        let mut seen = HashSet::new();
-        let mut missing = HashSet::new();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            if !appearance::loaded(&self.inventory, id) {
-                self.inventory.request(id);
-            }
-            if let Some(f) = self.inventory.folders.get(&id) {
-                stack.extend(f.children.iter().copied());
-                for id in &f.items {
-                    if let Some(it) = self.inventory.items.get(id)
-                        && it.asset_type == 24
-                        && !self.inventory.items.contains_key(&it.asset_id)
-                    {
-                        missing.insert(it.asset_id);
-                    }
-                }
-            }
+        let missing = self.rlva_shared_missing();
+        for id in &missing.folders {
+            self.inventory.request(*id);
         }
-        let request: Vec<Uuid> = missing.into_iter().filter(|id| self.rlva_inventory_fetch_due(*id)).collect();
+        let request: Vec<Uuid> = missing
+            .originals
+            .iter()
+            .copied()
+            .filter(|id| self.rlva_inventory_fetch_due(*id))
+            .collect();
         if !request.is_empty() {
             self.rlva.out.push(aurora_net::NetCommand::FetchItems {
                 items: request,
@@ -966,6 +1028,54 @@ impl World {
             });
         }
     }
+
+    fn rlva_shared_missing(&self) -> Arc<SharedMissing> {
+        let key = InventoryState::of(&self.inventory);
+        let mut cache = self.rlva.shared.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, missing)) = cache.as_ref().filter(|(cached, _)| *cached == key) {
+            return missing.clone();
+        }
+        #[cfg(test)]
+        self.rlva.shared.walks[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let missing = Arc::new(self.rlva_walk_shared_missing());
+        *cache = Some((key, missing.clone()));
+        missing
+    }
+
+    fn rlva_walk_shared_missing(&self) -> SharedMissing {
+        let mut missing = SharedMissing::default();
+        let Some(root) = shared_root(&self.inventory) else {
+            if !appearance::loaded(&self.inventory, self.inventory.root) {
+                missing.folders.push(self.inventory.root);
+            }
+            return missing;
+        };
+        let mut stack = vec![root];
+        let mut seen = HashSet::new();
+        let mut originals = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if !appearance::loaded(&self.inventory, id) {
+                missing.folders.push(id);
+            }
+            if let Some(f) = self.inventory.folders.get(&id) {
+                stack.extend(f.children.iter().copied());
+                for id in &f.items {
+                    if let Some(it) = self.inventory.items.get(id)
+                        && it.asset_type == 24
+                        && !self.inventory.items.contains_key(&it.asset_id)
+                        && originals.insert(it.asset_id)
+                    {
+                        missing.originals.push(it.asset_id);
+                    }
+                }
+            }
+        }
+        missing
+    }
+
     /// Resolve forced wear through the same COF planner as the native UI.
     /// A request waits only for the outfit (COF) to be known, which the
     /// reference has once logged in; a folder force runs at once with what
@@ -1009,6 +1119,7 @@ impl World {
         }
         let folder = if folder_option { resolve(&self.inventory, &c.option) } else { None };
         let group = folder.is_none() && GROUPS.contains(&c.option.as_str());
+        let locks = FolderLocks::default();
         let removal = if name == "detachme" {
             // LLVOAvatarSelf::detachAttachmentIntoInventory
             // (llvoavatarself.cpp) needs the inventory item: a temporary
@@ -1038,7 +1149,7 @@ impl World {
                 // the viewer's own bridge off.
                 .filter(|(id, at)| !crate::world::bridge::viewer_bridge(self, **id, **at))
                 .map(|(id, _)| *id)
-                .filter(|id| self.rlva_can_remove(*id, source))
+                .filter(|id| self.rlva_can_remove_in(&locks, *id, source))
                 .collect();
             Some(ids)
         } else if !context && name == "remoutfit" && folder.is_none() {
@@ -1051,7 +1162,7 @@ impl World {
                     .iter()
                     .filter_map(|l| self.inventory.items.get(&l.target))
                     .filter(|it| it.asset_type == 5 && (kind.is_none() || kind == Some((it.flags & 0xff) as u8)))
-                    .filter(|it| self.rlva_can_remove(it.id, source))
+                    .filter(|it| self.rlva_can_remove_in(&locks, it.id, source))
                     .map(|it| it.id)
                     .collect()
             } else {
@@ -1091,14 +1202,14 @@ impl World {
                         && worn
                             .get(&entry.item)
                             .is_some_and(|at| crate::world::bridge::viewer_bridge(self, entry.item, *at));
-                    if it.asset_type != 13 && !bridge && !ids.contains(&entry.item) && self.rlva_can_remove(entry.item, source) {
+                    if it.asset_type != 13 && !bridge && !ids.contains(&entry.item) && self.rlva_can_remove_in(&locks, entry.item, source) {
                         ids.push(entry.item);
                     }
                 }
                 Some(ids)
             } else {
                 for entries in collected {
-                    self.rlva_force_folder(source, entries);
+                    self.rlva_force_folder(&locks, source, entries);
                 }
                 None
             }
@@ -1114,7 +1225,7 @@ impl World {
     /// clothing of a type takes that action, the next ones of the type add
     /// (fSeenWType). What a lock leaves of an entry (`rlva_force_wear_mask`)
     /// decides whether it is worn at all.
-    fn rlva_force_folder(&mut self, source: Uuid, entries: Vec<super::collection::Entry>) {
+    fn rlva_force_folder(&mut self, locks: &FolderLocks, source: Uuid, entries: Vec<super::collection::Entry>) {
         let mut seen_types = HashSet::new();
         let current = appearance::cof(&self.inventory)
             .map(|id| appearance::folder_links(&self.inventory, id))
@@ -1130,7 +1241,7 @@ impl World {
                     if seen_types.contains(&layer) {
                         replace = false;
                     }
-                    let mask = self.rlva_force_wear_mask(&entry);
+                    let mask = self.rlva_force_wear_mask(locks, &entry);
                     if (replace && mask.replace) || (!replace && mask.add) {
                         if !self.rlva_force_pending(source, entry.item) {
                             // RlvForceWear::addWearable: a worn item replaces nothing
@@ -1149,7 +1260,7 @@ impl World {
                     }
                 }
                 6 => {
-                    let mask = self.rlva_force_wear_mask(&entry);
+                    let mask = self.rlva_force_wear_mask(locks, &entry);
                     if ((replace && mask.replace) || (!replace && mask.add)) && !self.rlva_force_pending(source, entry.item) {
                         self.rlva_note_wear_entry(entry.item, entry.entry);
                         self.rlva_force_wear(
@@ -1182,7 +1293,7 @@ impl World {
     /// (rlvlocks.h) on the inventory entry itself, so that a link counts by
     /// its own folder. A worn item that is locked holds its point or type
     /// (add only); nostrip does not, it only keeps the item on.
-    fn rlva_force_wear_mask(&self, entry: &super::collection::Entry) -> super::wear_locks::Wear {
+    fn rlva_force_wear_mask(&self, locks: &FolderLocks, entry: &super::collection::Entry) -> super::wear_locks::Wear {
         use super::wear_locks::Wear;
         let locked = Wear {
             add: false,
@@ -1197,7 +1308,7 @@ impl World {
             return locked;
         };
         let folder = self.inventory.items.get(&entry.entry).map_or(it.parent, |e| e.parent);
-        if !self.rlva_folder_allowed_in(&FolderLocks::default(), folder, true, nil) {
+        if !self.rlva_folder_allowed_in(locks, folder, true, nil) {
             return locked;
         }
         let worn = self.rlva_worn_attachment_points();
@@ -1215,7 +1326,7 @@ impl World {
                     replace: worn
                         .iter()
                         .filter(|(_, p)| **p == at)
-                        .all(|(old, _)| self.rlva_can_remove(*old, nil)),
+                        .all(|(old, _)| self.rlva_can_remove_in(locks, *old, nil)),
                 }
             }
             5 | 13 => {
@@ -1228,7 +1339,11 @@ impl World {
                     .unwrap_or_default()
                     .iter()
                     .filter_map(|l| self.inventory.items.get(&l.target))
-                    .any(|old| matches!(old.asset_type, 5 | 13) && (old.flags & 0xff) as u8 == layer && !self.rlva_can_remove(old.id, nil));
+                    .any(|old| {
+                        matches!(old.asset_type, 5 | 13)
+                            && (old.flags & 0xff) as u8 == layer
+                            && !self.rlva_can_remove_in(locks, old.id, nil)
+                    });
                 if !held {
                     all
                 } else if it.asset_type == 5 {
@@ -1249,6 +1364,10 @@ impl World {
     }
 
     pub fn rlva_can_remove(&self, item: Uuid, actor: Uuid) -> bool {
+        self.rlva_can_remove_in(&FolderLocks::default(), item, actor)
+    }
+
+    pub(super) fn rlva_can_remove_in(&self, locks: &FolderLocks, item: Uuid, actor: Uuid) -> bool {
         let r = &self.rlva;
         if r.enabled() && actor == super::watchdog::ACTOR {
             return r.watchdog.rejected.contains(&item);
@@ -1259,7 +1378,7 @@ impl World {
         let Some(it) = self.inventory.items.get(&item) else {
             // no record of its own: its links under #RLV still hold it
             return (self.rlva_temporary_removable(item, actor) || self.rlva_unloaded_attachment_removable(item, actor))
-                && self.rlva_item_folders_removable_in(&FolderLocks::default(), item, Uuid::nil());
+                && self.rlva_item_folders_removable_in(locks, item, Uuid::nil());
         };
         // Nostrip is the user's override of scripted undressing. It does not
         // prevent the user manually removing an item.
@@ -1282,7 +1401,7 @@ impl World {
         } else if matches!(it.asset_type, 5 | 13) && self.rlva_layer_locked("remoutfit", (it.flags & 0xff) as u8, actor) {
             return false;
         }
-        self.rlva_item_folders_removable_in(&FolderLocks::default(), item, Uuid::nil())
+        self.rlva_item_folders_removable_in(locks, item, Uuid::nil())
     }
 
     pub fn rlva_can_add(&self, item: Uuid, at: u8, actor: Uuid) -> bool {

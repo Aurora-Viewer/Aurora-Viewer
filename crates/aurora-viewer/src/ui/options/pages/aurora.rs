@@ -197,7 +197,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
     let aurora = tr!("ui-options-aurora-about-land-aurora");
     let classic = tr!("ui-options-aurora-about-land-classic");
     match tab {
-        0 => cx.group(tr!("ui-options-aurora-redrawn-windows"), |cx| {
+        0 => cx.series().group(tr!("ui-options-aurora-redrawn-windows"), |cx| {
             cx.wide().choice(
                 tr!("ui-options-aurora-conversations"),
                 tr!("ui-options-aurora-conversations-help"),

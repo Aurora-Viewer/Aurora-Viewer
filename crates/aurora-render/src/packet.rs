@@ -146,6 +146,12 @@ pub(crate) fn in_parts(params: &FrameParams) -> bool {
     params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
 }
 
+/// The frame is one of those a picture is made of: the lights of a painting, the poses
+/// of a strobe, the points of a lens.
+pub(crate) fn of_several(params: &FrameParams) -> bool {
+    params.sum.is_some() || params.strobe.is_some() || params.lens.is_some()
+}
+
 /// A frame drawn offscreen at a photo's or a film's own size, or one of a
 /// photo drawn in parts (`in_parts`), the frames between its parts included.
 pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
@@ -154,7 +160,7 @@ pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
 
 /// Window surface as the main thread wants it for a frame; the render
 /// thread reconfigures the swapchain when it differs from what it has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SurfaceState {
     pub width: u32,
     pub height: u32,
@@ -162,6 +168,9 @@ pub(crate) struct SurfaceState {
     /// DLSS frame generation may run: the window is in front, or a timed
     /// run (`MainThread::set_frame_generation_allowed`).
     pub fg_allowed: bool,
+    /// What the rate its frames are shown at is held to
+    /// (`MainThread::set_frame_generation_rate`).
+    pub fg_rate: crate::fg_count::FgRate,
     /// The window is minimised (0 x 0): no image is asked of the swapchain,
     /// which cannot be created at that size (Vulkan: `imageExtent` must be
     /// the window's current extent, (0, 0) once minimised).
@@ -326,6 +335,9 @@ pub(crate) struct FrameResult {
     /// The frame was a photo (`Capture::Snapshot`): `captured` is its image,
     /// None when it could not be drawn.
     pub snapshot: bool,
+    /// The scene was drawn and the device took it: false for a frame skipped,
+    /// one without its targets, and one whose submit was rejected.
+    pub drew: bool,
     /// The oldest panorama asked whose readback is over (width, height,
     /// RGBA8); Some(None) when it could not be made.
     pub equirect: Option<crate::equirect::Answer>,
@@ -363,6 +375,7 @@ mod tests {
             huds: false,
             photo: (width, height),
             cube: None,
+            more: false,
             id: 0,
             preview: false,
         };

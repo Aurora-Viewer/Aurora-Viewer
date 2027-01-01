@@ -702,6 +702,13 @@ pub struct World {
     /// Where the HUDs are laid out in the window (left, top, right, bottom
     /// pixels; `None`: the whole window). `hud_aspect` is its aspect.
     pub hud_area: Option<[f32; 4]>,
+    /// The HUDs shown are the photo's only subject: they are enlarged and
+    /// centred in `hud_area`, the photo's frame (`Scene::hud_fill`). Set at
+    /// each frame (`snapshot::isolate::huds_fill_frame`).
+    pub hud_fill: bool,
+    /// The view they fill it in, for the parts of a photo after its first:
+    /// a panel that turns or loads meanwhile does not frame them anew.
+    pub hud_fill_view: Option<aurora_render::HudView>,
     /// HUD zoom is local to the current session (LLAgentCamera).
     pub hud_zoom: f32,
     pub hud_scales: hud_scale::HudScales,
@@ -1086,14 +1093,18 @@ pub struct World {
     /// The photo's isolation (`snapshot::isolate`): read with the parcel
     /// filter by `parcel_object_visibility`.
     pub photo_isolation: crate::snapshot::isolate::Isolation,
+    /// Where the avatars of a strobe's recording are drawn in the frame, in
+    /// render space (`scene::replay`).
+    pub replayed: HashMap<Uuid, (Vec3, glam::Quat)>,
     /// Inventory item of the Aurora bridge while its factory sets it up
     /// (`bridge::Bridge::update`), nil otherwise: its worn object is the
     /// Library container until the simulator applies its new look, and the
     /// HUD pass leaves it out (`concealed`, `Scene::build_huds`).
     pub concealed_attachment: Uuid,
     /// The HUDs that stay on screen, by the id of their root, while the
-    /// others are hidden (Show HUDs off: the ones RLVa locks); None while
-    /// every HUD shows. Set at each frame, read through `hud_put_away`.
+    /// others are hidden (Show HUDs off: the ones RLVa locks; the photo's
+    /// isolation: the ones chosen); None while every HUD shows. Set at each
+    /// frame, read through `hud_put_away`.
     pub kept_huds: Option<Vec<Uuid>>,
     /// Local dressing-room visibility; independent of photo choices.
     pub avatar_studio: bool,
@@ -1470,6 +1481,8 @@ impl World {
             second_life: false,
             hud_aspect: 1.0,
             hud_area: None,
+            hud_fill: false,
+            hud_fill_view: None,
             hud_zoom: 1.0,
             hud_scales: Default::default(),
             hud_locks: Default::default(),
@@ -1643,6 +1656,7 @@ impl World {
             parcel_visibility: Default::default(),
             parcel_env: Default::default(),
             photo_isolation: Default::default(),
+            replayed: HashMap::new(),
             concealed_attachment: Uuid::nil(),
             kept_huds: None,
             avatar_studio: false,
@@ -4618,7 +4632,10 @@ impl World {
                 self.listed_worn.insert(id, a.attachments.clone());
                 let own = id == self.agent_id;
                 let received = if own {
-                    self.appearance_cof_version(&id).max(self.outfit.stepped_cof_version())
+                    // older than the version a rebake stepped to is stale;
+                    // that version itself is the bake we asked for
+                    self.appearance_cof_version(&id)
+                        .max(self.outfit.stepped_cof_version().saturating_sub(1))
                 } else {
                     -1
                 };
@@ -4633,7 +4650,10 @@ impl World {
                     }
                     AppearanceVerdict::Empty { refresh } => {
                         // no reliable basis to know where the bakes are
-                        if refresh {
+                        // not for the answer to our own rebake: that
+                        // would step and ask again for as long as it is empty
+                        let stepped = self.outfit.stepped_cof_version();
+                        if refresh && !(stepped >= 0 && a.cof_version == stepped) {
                             log::info!("empty own appearance: forcing a refresh");
                             self.notifications.push(
                                 notifications::Kind::Info,
@@ -5175,6 +5195,7 @@ impl World {
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
                 self.refresh_inventory_offer_names(&who);
+                self.resolve_history_senders(&who);
                 self.refresh_link_offer_owners(Some(&who));
                 None
             }
@@ -5182,6 +5203,7 @@ impl World {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
                 let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
                 self.refresh_inventory_offer_names(&who);
+                self.resolve_history_senders(&who);
                 self.refresh_link_offer_owners(Some(&who));
                 None
             }
@@ -5192,6 +5214,7 @@ impl World {
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
                 self.refresh_inventory_offer_names(&[name.id]);
+                self.resolve_history_senders(&[name.id]);
                 self.refresh_link_offer_owners(Some(&[name.id]));
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {
@@ -6158,7 +6181,7 @@ impl World {
             self.rlva_sync_environment_lock();
             self.inventory.rlva_preview_mask = self.rlva.preview_mask();
             self.refresh_rlva_privacy();
-            self.rlva_watchdog_tick(Instant::now());
+            self.rlva_watchdog_command(Instant::now());
             // RestrainedLoveDebug: process_chat_from_simulator shows what
             // ran, failed or was retained as the object's chat line
             let Some(line) = self.rlva.take_debug_line() else {
@@ -8518,7 +8541,8 @@ impl World {
 #[derive(Debug, PartialEq, Eq)]
 enum AppearanceVerdict {
     Apply,
-    /// Our own, for a COF version we already have (or stepped past).
+    /// Our own, for a COF version we already have, or one older than a rebake
+    /// stepped to.
     Stale,
     /// One visual parameter or none; `refresh` for our own once one was
     /// received (we may show as a cloud).
@@ -8530,7 +8554,8 @@ enum AppearanceVerdict {
 /// The checks of LLVOAvatar::processAvatarAppearance
 /// (indra/newview/llvoavatar.cpp, originally LGPL 2.1): our own appearance
 /// never rolls back to a COF version already received (`received` also
-/// counts the version the IncrementCOFVersion answer slammed), server bakes
+/// covers the versions before the one IncrementCOFVersion answered), server
+/// bakes
 /// only; a message with one parameter or none says nothing reliable and is
 /// dropped for everyone, with a forced refresh for ours.
 fn appearance_verdict(a: &AvatarAppearance, own: bool, received: i32) -> AppearanceVerdict {
@@ -8654,6 +8679,30 @@ mod appearance_tests {
             ..appearance(5, 253)
         };
         assert_eq!(appearance_verdict(&legacy, true, 7), AppearanceVerdict::Apply);
+    }
+
+    #[test]
+    fn the_bake_of_a_rebaked_version_is_applied() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.apply(NetEvent::Appearance(appearance(8, 253)));
+        world.apply(NetEvent::CofVersionIncremented(Some(10)));
+        // older than the stepped version: the region sends what it had again
+        world.apply(NetEvent::Appearance(appearance(9, 253)));
+        assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
+        world.apply(NetEvent::Appearance(appearance(10, 253)));
+        assert_eq!(world.appearance_cof_version(&world.agent_id), 10);
+    }
+
+    /// The step's answer is a number from the network: the lowest one must not
+    /// overflow the stale threshold.
+    #[test]
+    fn the_lowest_stepped_version_leaves_bakes_applied() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.apply(NetEvent::CofVersionIncremented(Some(i32::MIN)));
+        world.apply(NetEvent::Appearance(appearance(8, 253)));
+        assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
     }
 
     #[test]
