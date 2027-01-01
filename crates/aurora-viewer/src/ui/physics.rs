@@ -28,7 +28,7 @@ pub enum Action {
 
 /// `physics_on`: Preferences › Graphics › Avatar physics, without which the
 /// preview cannot move.
-pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State, physics_on: bool) -> Vec<Action> {
+pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State, physics_on: bool, enhanced: bool) -> Vec<Action> {
     let closed_by_save = std::mem::take(&mut st.closed_by_save);
     if !st.open {
         if closed_by_save {
@@ -162,7 +162,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                             |ui| {
                                 ui.add_enabled_ui(modify && !busy, |ui| {
                                     for param in editor::visible_params(group, male) {
-                                        changed |= slider(ui, p, draft, param);
+                                        changed |= slider(ui, p, draft, param, enhanced);
                                     }
                                 });
                             },
@@ -296,13 +296,18 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
 
 /// One parameter: its name, a 0–100 slider and the value
 /// (LLScrollingPanelParamBase::weightToPercent). True when it changed.
-fn slider(ui: &mut egui::Ui, p: &Palette, draft: &mut crate::shape_editor::Draft, param: &editor::Param) -> bool {
+fn slider(ui: &mut egui::Ui, p: &Palette, draft: &mut crate::shape_editor::Draft, param: &editor::Param, enhanced: bool) -> bool {
     let mut changed = false;
     ui.push_id(param.id, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(param.label()).strong().color(p.ink));
+        let limit = param.slider_max(enhanced);
+        let label = ui.label(RichText::new(param.label()).strong().color(p.ink));
+        if limit < param.max {
+            label.on_hover_text(aurora_i18n::tr!("physics-max-effect-compatibility"));
+        }
         let old = editor::value(draft, param);
-        let mut percent = (old - param.min) / (param.max - param.min) * 100.0;
+        // Showing an older, stronger layer must never dirty it.
+        let mut percent = (old.min(limit) - param.min) / (limit - param.min) * 100.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(100.0);
             let a = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false));
@@ -314,8 +319,8 @@ fn slider(ui: &mut egui::Ui, p: &Palette, draft: &mut crate::shape_editor::Draft
                     .custom_formatter(|value, _| aurora_i18n::number(value, 1))
                     .custom_parser(aurora_i18n::parse_number),
             );
-            if a.changed() || b.changed() {
-                editor::set(draft, param, param.min + (param.max - param.min) * percent / 100.0);
+            if a.changed() || b.changed() || (old > limit && (a.clicked() || a.dragged())) {
+                editor::set(draft, param, param.min + (limit - param.min) * percent / 100.0);
                 changed = true;
             }
         });
@@ -336,7 +341,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            let _ = show(ui.ctx(), &crate::theme::Theme::default().palette(), world, state, true);
+            let _ = show(ui.ctx(), &crate::theme::Theme::default().palette(), world, state, true, true);
         });
         // no renderer: drop the font and icon uploads (egui debug assertion)
         output.textures_delta.clear();
@@ -359,7 +364,10 @@ mod tests {
         let (mut world, mut state, _) = fixture();
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, 1.0);
-        let original = state.draft.as_ref().expect("draft").edited.params.clone();
+        let draft = state.draft.as_mut().unwrap();
+        draft.original.params.insert(10003, 2.5);
+        draft.edited.params.insert(10003, 2.5);
+        let original = draft.edited.params.clone();
         let mut output = Default::default();
         for _ in 0..6 {
             output = frame(&ctx, &mut world, &mut state, Vec::new());
@@ -433,7 +441,7 @@ mod tests {
             crate::outside::set_native(&ctx, window, true);
             let draw = |frames: &mut Frames, world: &mut World, state: &mut State, events| {
                 frames.run(events, |ui| {
-                    let _ = show(ui.ctx(), &p, world, state, true);
+                    let _ = show(ui.ctx(), &p, world, state, true, true);
                 })
             };
             draw(&mut frames, &mut world, &mut state, Vec::new());
@@ -452,7 +460,7 @@ mod tests {
                 }
                 let discard = painted(&texts, aurora_i18n::tr!("shape-discard")).rect.center();
                 frames.click(discard, |ui| {
-                    let _ = show(ui.ctx(), &p, &mut world, &mut state, true);
+                    let _ = show(ui.ctx(), &p, &mut world, &mut state, true, true);
                 });
             } else if unsaved == "saved" {
                 // as its Save does

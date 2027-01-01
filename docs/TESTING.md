@@ -5286,7 +5286,8 @@ To check with these scenarios:
 | `AURORA_DEMO_SHAPE_MORPH=1` | The Wolf and the crowd change shape every 200 frames, gliding over 0.65 s (see Details) |
 | `AURORA_DEMO_DEFORM=1`, `reset`, `reset-anim`, `self`, `self-reset` or `legs` | An avatar deformed by a finished pose, and "Reset skeleton"; `legs`: the body measured on animated legs |
 | `AURORA_DEMO_EMOTE=<expression>[,<hand pose>][,signal][,self]` | A facial expression and a hand pose from an animation (system body) |
-| `AURORA_DEMO_PHYSICS=1\|still\|off\|classic\|rock` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop |
+| `AURORA_DEMO_PHYSICS=1\|enhanced\|legacy\|spin\|still\|off\|classic\|rock` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop, spin or rock |
+| `AURORA_AVATAR_PHYSICS_MODE=legacy\|enhanced` | Session override for the avatar physics solver (#1786) |
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
@@ -6016,6 +6017,14 @@ tests do not establish that this report uses an invalid joint or index.
   traced light's histories (`AURORA_DEMO_MESH_BODY`). Compare the
   frame-rate independence with `AURORA_FPS_LIMIT=30`, `60` and `144`: the
   offsets at the same frame time match.
+- **Tail collisions while sitting** (grid check, #1786). Wear a Bento tail and
+  select Enhanced in Preferences › Graphics › Quality › Avatar physics. Sit
+  on a solid chair with a backrest. With the switch on (the default), the
+  tail should deflect against the chair. Turn it off while seated. The tail
+  should still sway and can pass through the chair. Stand and turn against
+  the backrest. Contact should resume with the switch still off. Repeat
+  with a ground sit near a wall. Terrain and avatar contact should remain
+  active throughout, and crouching alone should keep wall contact.
 - **`AURORA_DEMO_DEFORM`** (issue #272): at frame 240, a one-second pose
   that moves the neck up and the shoulders out plays once on the avatar in
   front of the start position ("Orion"), then stops. As on the grid, the

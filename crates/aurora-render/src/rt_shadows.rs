@@ -2584,7 +2584,7 @@ struct Unit {
 /// built, and counted as waiting, and the next nearest takes its place.
 /// `written` is the palettes' entries written since the last frame, in
 /// order and apart ([`merge`]): only those are read, the other joints are
-/// as they were last measured (a skeleton's are 277 matrices, a crowd's
+/// as they were last measured (all palette matrices from each skeleton, a crowd's
 /// megabytes, and each skeleton's anchor is written every frame).
 fn choose_rebuilds(
     palettes: &[[[f32; 4]; 4]],
@@ -5646,6 +5646,8 @@ pub(crate) fn source(parts: &[&str]) -> String {
         std::mem::size_of::<CullFace>() / 4,
         include_str!("shaders/rt_common.wgsl")
     );
+    src.push_str(include_str!("shaders/chest_motion.wgsl"));
+    src.push_str(include_str!("shaders/lower_motion.wgsl"));
     for part in parts {
         // A screen bounce traces the same lights as hit_direct, but with its
         // existing query. Expand the shared selection in both scopes to keep
@@ -10640,7 +10642,8 @@ mod tests {
         ] {
             assert!(rt.contains(read) && object.contains(read), "{read}");
         }
-        assert!(include_str!("shaders/rt_pose.wgsl").contains("vertex_pos(v) + live_delta(face.record, v)"));
+        assert!(include_str!("shaders/rt_pose.wgsl").contains("placed_world_pos(face.record, v)"));
+        assert!(rt.contains("vertex_pos(v) + live_delta(record, v)"));
     }
 
     /// The rays read a face's texture where the shading draws it:
@@ -11982,6 +11985,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             ("RECORD_SPEC_UV", std::mem::offset_of!(DrawRecord, spec_uv)),
             ("RECORD_LEGACY", std::mem::offset_of!(DrawRecord, legacy)),
             ("RECORD_SPEC_COLOR", std::mem::offset_of!(DrawRecord, spec_color)),
+            ("RECORD_HAIR", std::mem::offset_of!(DrawRecord, hair)),
         ] {
             assert_eq!(place(name) * vec4, offset, "{name}");
         }

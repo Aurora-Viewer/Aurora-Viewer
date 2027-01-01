@@ -256,6 +256,10 @@ pub struct Object {
     pub te: Option<Arc<TextureEntry>>,
     pub extra: ExtraParams,
     pub name_values: String,
+    /// Name from the latest object properties, reduced to the hair-physics opt-in.
+    pub named_hair: Option<bool>,
+    /// Worn root whose links reuse Bento joints for their own animation.
+    pub named_pelvic: bool,
     pub text: String,
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
@@ -300,6 +304,55 @@ pub struct Object {
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
+}
+
+/// A few products reuse the ear rig across several separately named
+/// links. Match the specific root name, never a creator or an avatar.
+pub(crate) fn is_pelvic_attachment_name(name: &str) -> bool {
+    let mut previous = ["", ""];
+    for word in name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()) {
+        if word.eq_ignore_ascii_case("bits") && previous[1].eq_ignore_ascii_case("dragon") && previous[0].eq_ignore_ascii_case("obsidian") {
+            return true;
+        }
+        previous = [previous[1], word];
+    }
+    false
+}
+
+pub(crate) fn is_hair_attachment_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    const SUBSTRING_TAGS: &[&[u8]] = &[
+        b"hair",
+        b"truth",
+        b"stealthic",
+        b"doux",
+        b"wings-",
+        b"wings_",
+        b"magika",
+        b"wasabi",
+        b"sintiklia",
+        b"elikatira",
+        b"ponytail",
+        b"pigtail",
+        b"twintail",
+    ];
+    if SUBSTRING_TAGS
+        .iter()
+        .any(|tag| bytes.windows(tag.len()).any(|word| word.eq_ignore_ascii_case(tag)))
+    {
+        return true;
+    }
+    const TOKEN_TAGS: &[&[u8]] = &[b"kuni", b"monso", b"dura", b"exile", b"faga", b"bangs", b"wig"];
+    TOKEN_TAGS.iter().any(|tag| {
+        bytes.windows(tag.len()).enumerate().any(|(i, word)| {
+            if !word.eq_ignore_ascii_case(tag) {
+                return false;
+            }
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphabetic();
+            let right_ok = i + tag.len() == bytes.len() || !bytes[i + tag.len()].is_ascii_alphabetic();
+            left_ok && right_ok
+        })
+    })
 }
 
 impl Object {
@@ -452,6 +505,8 @@ impl Object {
             te: u.texture_entry,
             extra: u.extra,
             name_values: u.name_values,
+            named_hair: None,
+            named_pelvic: false,
             text: u.text,
             text_color: u.text_color,
             tex_anim: u.texture_anim,
@@ -521,6 +576,9 @@ impl Object {
             u.extra.flexible = self.extra.flexible;
         }
         if !u.full_id.is_nil() && self.full_id != u.full_id {
+            self.named_hair = None;
+            self.named_pelvic = false;
+            self.name_values.clear();
             self.render.local_volume = None;
             self.render.local_scale = None;
             self.render.local_fit = None;

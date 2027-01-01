@@ -28866,10 +28866,14 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(!object.contains("out.normal = cofactor(model)"));
         assert_eq!(
             object
-                .matches("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);")
+                .matches("out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));")
                 .count(),
             6
         );
+        assert!(object.contains("return normal_matrix(rec, model) * n_local;"));
+        assert!(object.contains("let n_raw = normal_matrix(rec, cached_soft_skin) * n_local;"));
+        assert!(object.contains("return normal_matrix(rec, palettes[base + SKELETON_ANCHOR]) * n_def;"));
+        assert_eq!(object.matches("let t = eye_tangent(rec, model, vt.xyz, out.normal);").count(), 2);
         let start = object.find("fn normal_matrix(").expect("normal_matrix");
         let body = &object[start..start + object[start..].find("\n}").expect("end")];
         assert!(body.contains("if ((rec.flags.x & FLAG_SKINNED) != 0u) {"));

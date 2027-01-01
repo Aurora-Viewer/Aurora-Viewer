@@ -60,9 +60,11 @@ pub mod anim;
 mod anim_box;
 pub mod animesh;
 pub mod animesh_report;
+pub mod appendage_physics;
 mod arrival_share;
 mod auto_hover;
 pub mod avatar;
+mod avatar_collisions;
 pub mod avatar_drip;
 pub mod avatar_snow;
 pub mod avatar_studio;
@@ -81,6 +83,7 @@ pub mod describe;
 pub mod draw_limits;
 pub mod drawn;
 pub mod edge_fade;
+pub mod enhanced_physics;
 pub mod face_pattern;
 pub mod fetch_priority;
 pub(crate) mod flexible;
@@ -143,6 +146,8 @@ mod shown_bakes;
 mod skin_binds;
 pub mod snow_detail;
 pub mod snow_trail;
+#[cfg(test)]
+mod soft_surface;
 pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
@@ -659,6 +664,8 @@ pub struct ObjGpu {
     pub morph_pending: bool,
     /// Rigged mesh (skinned to an avatar skeleton).
     pub rigged: bool,
+    /// Root-name exception used for the current set of skin bindings.
+    pub named_pelvic: bool,
     /// Skeleton bound to the face records (changes on attachment / flag updates).
     pub skeleton_owner: Option<Uuid>,
     /// Rigged: where its blended faces come among those of its skeleton
@@ -837,7 +844,7 @@ impl ObjGpu {
         // rigged mesh's is posed from its joint boxes (else its skeleton's)
         let (sphere, anchor) = match (anchor, self.posed) {
             (Some(a), Some(p)) => (p.rest, a.matrix + 1),
-            (Some(a), None) => (self.local_center.extend(self.radius).to_array(), a.matrix + 1),
+            (Some(a), None) => (self.local_center.extend(r).to_array(), a.matrix + 1),
             (None, _) => ([c.x, c.y, c.z, r], 0),
         };
         let posed = self.posed.filter(|p| anchor != 0 && p.count > 0);
@@ -1352,6 +1359,13 @@ pub struct Scene {
     /// Palettes posed by this frame's `update_poses`, uploaded with their
     /// anchors once the sync has placed their owners.
     posed_slots: Vec<usize>,
+    /// Late inventory or root names may change the palette of every link.
+    attachment_rebind: Vec<(usize, Uuid)>,
+    /// Earliest retry for worn roots whose name has not arrived.
+    hair_name_requests: FastMap<Uuid, Instant>,
+    next_hair_name_batch: Instant,
+    /// Reusable scratch list of active Enhanced avatar roots for `update_avatar_colliders`.
+    enhanced_roots_tmp: Vec<(Uuid, Vec3)>,
     touched_tmp: Vec<usize>,
     /// When each material last changed: only its own users are rebuilt.
     pub(crate) mat_changes: mat_changes::MatChanges,
@@ -1669,6 +1683,7 @@ pub struct Scene {
     pub body_physics: body_physics::Config,
     physics_rig: Option<Arc<body_physics::PhysicsRig>>,
     physics: FastMap<Uuid, body_physics::BodyPhysics>,
+    avatar_colliders: FastMap<Uuid, avatar_collisions::AvatarCollider>,
     last_palette_gc: Instant,
     /// Periodic streaming summary in the log.
     last_diag: Instant,
@@ -2223,7 +2238,7 @@ fn tex_anim_record(
 fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
     let tie = u32::from(layer.tie);
     match pass {
-        Pass::Blend if layer.skin => 5,
+        Pass::Blend if layer.bake.is_some() => 5,
         Pass::Blend => 6 + tie,
         // An add-on's aux channel drawn opaque or masked, lying on the
         // add-on's own opaque face: over every opaque layer. Opaque, it
@@ -2231,7 +2246,7 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
         // depth), as in the Second Life viewer's order of the passes.
         Pass::Mask | Pass::MaskTwoSided if layer.overlay => 4,
         _ if layer.overlay => 3,
-        _ if layer.skin => 0,
+        _ if layer.bake.is_some() => 0,
         Pass::Mask | Pass::MaskTwoSided => 3 + tie,
         Pass::Opaque | Pass::OpaqueTwoSided | Pass::Hidden => 1 + tie,
     }
@@ -2242,8 +2257,9 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
 /// (`finish_faces`, `reclassify_slots`), and changes when it arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RiggedLayer {
-    /// The face shows a bake.
-    pub skin: bool,
+    /// Effective legacy or PBR bake before texture redirection. Any bake
+    /// affects draw order, but later collision fits need the exact slot.
+    pub bake: Option<u8>,
     /// The bake is an aux channel (aux 1 to 3), which add-ons lay over
     /// their own skin. The left arm and left leg channels are not: they are
     /// the skin of an asymmetric body's own limbs, and stay under the worn
@@ -2254,21 +2270,21 @@ pub struct RiggedLayer {
 }
 
 impl RiggedLayer {
-    pub fn new(skin: bool, object: &Uuid) -> Self {
+    pub fn new(bake: Option<usize>, object: &Uuid) -> Self {
         Self {
-            skin,
+            bake: bake.map(|slot| slot as u8),
             overlay: false,
             tie: (object.as_u128() % 2) as u8,
         }
     }
 
-    /// The layer of a face showing `tex`: a bake (`skin`), and an overlay
+    /// The layer of a face showing a texture: its bake slot, and an overlay
     /// when that bake is an aux channel.
     pub fn for_texture(tex: &Uuid, object: &Uuid) -> Self {
         let slot = avatar::bake_slot_for(tex).map(|(i, _)| i);
         Self {
             overlay: slot.is_some_and(is_overlay_bake_slot),
-            ..Self::new(slot.is_some(), object)
+            ..Self::new(slot, object)
         }
     }
 }
@@ -2334,6 +2350,14 @@ fn tex_anim_targets(anim_face: i8, fi: usize) -> bool {
         Ok(face) => face == fi,
         Err(_) => true,
     }
+}
+
+#[derive(Clone, Copy)]
+struct AttachmentRoot<'a> {
+    idx: usize,
+    object: &'a Object,
+    hair: Option<bool>,
+    pelvic: bool,
 }
 
 /// Move a displayed skeleton and its worn attachment anchors by `local`
@@ -2680,6 +2704,9 @@ impl Scene {
             anchors: Default::default(),
             joint_boxes: Default::default(),
             posed_slots: Vec::new(),
+            attachment_rebind: Vec::new(),
+            hair_name_requests: Default::default(),
+            next_hair_name_batch: Instant::now(),
             touched_tmp: Vec::new(),
             mat_changes: mat_changes::MatChanges::default(),
             mat_changed_tmp: Vec::new(),
@@ -2829,6 +2856,8 @@ impl Scene {
             body_physics: body_physics::Config::default(),
             physics_rig,
             physics: Default::default(),
+            avatar_colliders: Default::default(),
+            enhanced_roots_tmp: Vec::new(),
             last_palette_gc: Instant::now(),
             last_diag: Instant::now(),
             staging: None,
@@ -3881,6 +3910,8 @@ impl Scene {
         self.selection_contours.clear();
         self.give_marks = Default::default();
         self.posed_slots.clear();
+        self.attachment_rebind.clear();
+        self.hair_name_requests.clear();
         self.attachment_poses.clear();
         self.palette_free.extend(self.palette_slots.values().copied());
         self.palette_retired = true;
@@ -4596,6 +4627,13 @@ impl Scene {
                 }
             }
         }
+        for (idx, id) in self.attachment_rebind.drain(..) {
+            if let Some(o) = world.objects.get_mut_untracked(idx).filter(|o| o.full_id == id) {
+                o.render.needs_records = true;
+                o.material_dirty = true;
+                self.sets.dirty.insert(idx);
+            }
+        }
         let rlva_state = (
             world.rlva.camera_texture(),
             world.rlva.has("showself"),
@@ -4926,6 +4964,8 @@ impl Scene {
         step(&mut slow, "check");
         let t_part = self.parts.lap(Part::SyncApply, t_part);
         self.update_anchors(renderer, world, now, self.sync_check.is_some());
+        let dirty = self.skin_binds.take_dirty();
+        renderer.set_skin_binds(self.skin_binds.list(), &dirty);
         let t_part = self.parts.lap(Part::SyncAnchors, t_part);
         step(&mut slow, "anchors");
         self.sync_flexibles(renderer, world, &synced, now, view);
@@ -5931,12 +5971,15 @@ impl Scene {
         let wearer = Self::wearer_avatar(world, idx);
         let ignored = !g.hud && o.click_action == crate::interaction::code::IGNORE;
         let bake_wearer = Self::bake_wearer(world, idx, g.hud);
+        g.named_pelvic = false;
         let rigged_owner = match g.geom {
             Some(GeomKey::Mesh { id, .. }) => match self.meshes.skin(&id) {
                 Some(skin) if !skin.joint_names.is_empty() && skin.joint_names.len() == skin.inverse_bind.len() => {
                     Self::skeleton_owner(world, idx).map(|(owner, _)| {
-                        let count = skin.joint_names.len();
-                        (owner, count as u32, self.skin_binds.mesh(id, skin, &self.avatar_lib.rig))
+                        let worn = !g.hud && wearer.is_some_and(|(id, _)| id == owner);
+                        g.named_pelvic = worn && Self::named_pelvic(world, idx);
+                        let binds = self.skin_binds.draw_mesh(id, skin, &self.avatar_lib.rig, g.named_pelvic);
+                        (owner, skin.joint_names.len() as u32, binds)
                     })
                 }
                 _ => None,
@@ -6229,6 +6272,9 @@ impl Scene {
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
             }
+            // The tag belongs to the worn instance. Fitted seams keep
+            // their normal body response, including on shared meshes.
+            rec.hair[3] = u32::from(g.named_pelvic);
             // texture animation: written once, evaluated by the vertex shaders
             if plant.is_none()
                 && let Some(a) = tex_anim_record(o, fi, &tf, renderer.anim_clock())
@@ -6319,8 +6365,20 @@ impl Scene {
         g.tex_generation = self.textures.generation;
         g.mat_generation = self.materials.generation;
         g.built_faces = geom.faces.iter().filter(|f| f.is_some()).count();
-        let neither_rigged_nor_hud = rigged_owner.is_none() && !g.hud;
-        self.finish_faces(renderer, idx, &mut g, neither_rigged_nor_hud);
+        // g.rigged is set only after rebuild_faces returns; use the skin we
+        // just bound so the first classify already skips auto-Mask.
+        let object_auto_mask = rigged_owner.is_none() && !g.hud;
+        self.finish_faces(renderer, idx, &mut g, object_auto_mask);
+        if !g.hud
+            && wearer.is_some()
+            && o.visual_volume().is_mesh()
+            && Self::attachment_root(world, idx).is_some_and(|r| r.hair.is_none())
+            && let Some(GeomKey::Mesh { id, .. }) = g.geom
+            && let Some(skin) = self.meshes.meta(&id).and_then(|m| m.skin)
+            && skin_binds::uses_ear_bones(&self.avatar_lib.rig, &skin, &geom.joint_bounds)
+        {
+            self.queue_hair_name(world, idx, Instant::now());
+        }
         if ignored && !g.faces.is_empty() {
             self.ignored_draws.insert(idx);
         }
@@ -8923,11 +8981,9 @@ impl Scene {
                 self.motions.insert(owner, motions);
                 continue;
             }
-            let (base, dz) = match self
-                .skeletons
-                .get_mut(&owner)
-                .filter(|s| !s.recheck && !s.reindex && now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner))
-            {
+            let (base, dz) = match self.skeletons.get_mut(&owner).filter(|s| {
+                !s.recheck && !s.reindex && !s.appendages.pending_mesh && now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner)
+            }) {
                 Some(s) if s.appearance_gen == world.appearance_generation(&owner) => (s.base.clone(), s.shape_dz),
                 // Only the visual parameters move during an appearance
                 // interpolation. mark_changed_skeletons already checked
@@ -8935,6 +8991,8 @@ impl Scene {
                 // Keep the original deadline for the next full traversal.
                 Some(s) if !control && s.members.first() == Some(&idx) && world.shape_tweens.shown(&owner).is_some() => {
                     let inputs = SkeletonInputs {
+                        reuse_shape: false,
+                        signature: s.signature,
                         at: s.at,
                         members: std::mem::take(&mut s.members),
                         bindings: std::mem::take(&mut s.bindings),
@@ -9017,6 +9075,9 @@ impl Scene {
                 for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
                     *m = Mat4::IDENTITY.to_cols_array_2d();
                 }
+                if let Some(soft) = chunk.get_mut(anim::AVATAR_SOFT_DEFORM) {
+                    soft[3][3] = 0.0;
+                }
                 // (the ground-sit frame serves a ground sit when foot placement
                 // has no frame; foot placement still needs `ground`)
                 let frame = motions.support_frame();
@@ -9029,25 +9090,76 @@ impl Scene {
                     |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now, &support_rays)),
                     |point| native_frame.and_then(|frame| self.legacy_ground_surface(world, frame, point)),
                 );
+                let mut ran_physics = false;
                 if motions.poser.is_none()
-                    && let (Some(job), Some(physics_rig)) = (physics, physics_rig.as_deref())
+                    && let (Some(job), Some(physics_rig)) = (physics.as_mut(), physics_rig.as_deref())
                 {
-                    job.run(physics_rig, &rig, now, chunk);
+                    let sd = job.params.soft_deform();
+                    let need_body_contacts =
+                        job.params.behaviors().iter().any(Option::is_some) || sd.breasts > 0.0 || sd.belly > 0.0 || sd.butt > 0.0;
+                    let contacts = if job.update && job.mode == body_physics::Mode::Enhanced && need_body_contacts {
+                        physics_rig
+                            .enhanced()
+                            .map(|erig| self.gather_soft_tissue_contacts(world, *owner, job.root, erig, &rig, base, chunk, now))
+                            .unwrap_or_default()
+                    } else {
+                        Default::default()
+                    };
+                    let appendage_contacts = if job.update && job.mode == body_physics::Mode::Enhanced && job.appendages.has_any() {
+                        physics_rig
+                            .enhanced()
+                            .map(|erig| {
+                                let sim_probes = job.state.appendage_sim_probes();
+                                self.gather_appendage_contacts(
+                                    world,
+                                    *owner,
+                                    job.wearer_id,
+                                    job.root,
+                                    erig,
+                                    chunk,
+                                    &job.appendages,
+                                    sim_probes,
+                                    now,
+                                )
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        Default::default()
+                    };
+                    skin_binds::save_pelvic_pose(&rig, chunk);
+                    job.run(physics_rig, &rig, base, now, chunk, contacts, &appendage_contacts);
+                    ran_physics = true;
                 }
                 if neutral_owner == Some(*owner) {
                     let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
                     for (dst, matrix) in chunk.iter_mut().zip(neutral) {
                         *dst = matrix.to_cols_array_2d();
                     }
+                    ran_physics = false;
                 }
                 if let Some((_, local)) = couple_local.filter(|(id, _)| id == owner) {
                     shift_display_pose(local, chunk);
+                    shift_display_pose(local, &mut chunk[anim::AVATAR_PELVIC_POSE..anim::AVATAR_JEWELRY]);
                 }
                 if *owner == world.agent_id {
                     avatar_studio::write_inspection_pose(&rig, base, studio_pose, studio_ground, chunk);
-                    if world.avatar_studio {
-                        avatar_studio::lift_display_pose(studio_ground.map(|(model, _)| model), self.studio_hover_height, chunk);
+                    if studio_pose != crate::avatar_studio::Pose::Animated {
+                        ran_physics = false;
                     }
+                    if world.avatar_studio {
+                        let model = studio_ground.map(|(model, _)| model);
+                        avatar_studio::lift_display_pose(model, self.studio_hover_height, chunk);
+                        avatar_studio::lift_display_pose(
+                            model,
+                            self.studio_hover_height,
+                            &mut chunk[anim::AVATAR_PELVIC_POSE..anim::AVATAR_JEWELRY],
+                        );
+                    }
+                }
+                if ran_physics && let (Some(job), Some(physics_rig)) = (physics.as_mut(), physics_rig.as_deref()) {
+                    job.state.write_soft_deform(physics_rig, &rig, base, &job.params, chunk);
+                } else {
+                    skin_binds::save_pelvic_pose(&rig, chunk);
                 }
                 // After every correction, while this worker still has the
                 // palette hot. Attachment points are in the default pose.
@@ -9073,6 +9185,7 @@ impl Scene {
             }
         }
         self.pose_work = work;
+        self.update_avatar_colliders(world, &posed, now);
         for (owner, _) in &posed {
             self.posed_at.insert(*owner, now);
         }
@@ -9345,6 +9458,45 @@ impl Scene {
     /// topology, skin metadata or appearance changes, including late assets.
     fn skeleton_of(&mut self, world: &World, owner: Uuid, owner_idx: usize, now: Instant) -> (Arc<anim::SkeletonBase>, f32) {
         let members = animesh::members(&world.objects, owner_idx);
+        use std::hash::{Hash, Hasher};
+        let mut signature = std::collections::hash_map::DefaultHasher::new();
+        for &i in &members {
+            if let Some(o) = world.objects.get(i) {
+                (o.full_id, o.pcode, o.parent_id, o.extra.extended_mesh_flags).hash(&mut signature);
+                let root = Self::attachment_root(world, i);
+                let named_pelvic = root.is_some_and(|r| r.pelvic);
+                if let Some(g) = self.gpu.get(i)
+                    && !g.hud
+                    && g.rigged
+                    && g.skeleton_owner == Some(owner)
+                    && g.named_pelvic != named_pelvic
+                    && Self::wearer_avatar(world, i).is_some_and(|(id, _)| id == owner)
+                {
+                    self.attachment_rebind.push((i, o.full_id));
+                }
+                if let Some(s) = o.visual_volume().sculpt.filter(|s| s.is_mesh()) {
+                    (root.and_then(|r| r.hair), named_pelvic).hash(&mut signature);
+                    s.texture.hash(&mut signature);
+                    if let Some(view) = self.meshes.view(&s.texture) {
+                        view.bytes.held().hash(&mut signature);
+                        if let Some(skin) = view.skin {
+                            (Arc::as_ptr(&skin) as usize).hash(&mut signature);
+                        }
+                    }
+                    if let Some(g) = self.gpu.get(i) {
+                        let visible =
+                            !g.hud && (g.faces.is_empty() || g.faces.iter().any(|f| f.pass != Pass::Hidden && !f.fully_transparent()));
+                        let has_alpha = g.faces.iter().any(|f| matches!(f.pass, Pass::Blend | Pass::Mask));
+                        let face_mask = hidden_draw_faces(g);
+                        let mesh = g
+                            .geom
+                            .and_then(|key| self.geom_ready(&key).map(|geom| (key, geom.joint_bounds.len())));
+                        (visible, has_alpha, face_mask, mesh).hash(&mut signature);
+                    }
+                }
+            }
+        }
+        let signature = signature.finish();
         self.note_skeleton_members(owner, &members);
         let generation = world.appearance_generation(&owner);
         // Keep the IDs of missing skins too. An object can arrive several
@@ -9361,6 +9513,7 @@ impl Scene {
 
         let mut verified = now;
         let mut overrides = joint_overrides::Resolved::default();
+        let mut reuse_shape = false;
         let mut same_bindings = false;
         let bindings = if let Some(s) = self.skeletons.get_mut(&owner) {
             same_bindings = s.bindings == *bindings;
@@ -9371,12 +9524,12 @@ impl Scene {
                     verified = s.at;
                 }
                 let (seated, values) = skeleton_shape(world, owner, owner_idx);
-                if s.seated == seated && s.values == values {
-                    if s.members != members {
-                        s.members = members;
-                    }
+                reuse_shape = s.seated == seated && s.values == values;
+                // An appearance update can reuse the same shape bytes. A reinserted
+                // attachment can have the same mesh in a new object slot. Reuse
+                // the rest pose separately from the slot-indexed wearable fits.
+                if reuse_shape && s.appearance_gen == generation && s.members == members && s.signature == Some(signature) {
                     s.at = verified;
-                    s.appearance_gen = generation;
                     s.recheck = false;
                     return (s.base.clone(), s.shape_dz);
                 }
@@ -9397,6 +9550,8 @@ impl Scene {
             overrides.update(rig, &candidates);
         }
         let inputs = SkeletonInputs {
+            reuse_shape,
+            signature: Some(signature),
             at: verified,
             members,
             bindings,
@@ -9413,46 +9568,129 @@ impl Scene {
         generation: u64,
         inputs: SkeletonInputs,
     ) -> (Arc<anim::SkeletonBase>, f32) {
-        self.stats.skeletons_rebuilt += 1;
         let SkeletonInputs {
+            reuse_shape,
+            signature,
             at,
             members,
             bindings,
             overrides,
         } = inputs;
-        let rig = &self.avatar_lib.rig;
+        let rig = self.avatar_lib.rig.clone();
         let (seated, values) = skeleton_shape(world, owner, owner_idx);
         let avatar = seated.is_some();
+        let cached = self.skeletons.get_mut(&owner).filter(|_| reuse_shape);
         let mut physics = None;
-        let (mut local_pos, mut scale, hover) = if avatar {
+        // One standard wearable supplies both solvers. Rebuild both views
+        // when an appearance or editor preview changes, including a cached rig.
+        let mut enhanced_params = None;
+        let shape = if let Some(previous) = cached.as_deref().filter(|s| s.appearance_gen == generation) {
+            physics = previous.physics.clone();
+            enhanced_params = previous.enhanced_params.clone();
+            None
+        } else if avatar {
             let params = &self.avatar_lib.shape_params;
-            let (s, effective) = params.shape_and_weights(values, rig);
+            let (s, effective) = params.shape_and_weights(values, &rig);
             if let Some(physics_rig) = &self.physics_rig {
                 physics = body_physics::Params::from_lookup(physics_rig, effective, s.male).map(Arc::new);
+                enhanced_params = physics.as_deref().map(|p| Arc::new(p.for_enhanced()));
             }
-            (s.local_pos, s.scale, s.hover)
+            Some(s)
         } else {
-            (rig.local_pos.clone(), rig.scale.clone(), 0.0)
+            None
         };
-        // Server baking derives the standing agent size from the wearables,
-        // before local mesh joint overrides; it never sees those mesh assets.
-        let neutral_body_height = if avatar { shape::body_size(rig, &local_pos, &scale).1 } else { 0.0 };
-        overrides.apply(rig, &mut local_pos, &mut scale);
-        let (shape_dz, neutral_root_height, pelvis_to_foot) = if avatar {
-            let (pelvis_to_foot, height) = shape::body_size(rig, &local_pos, &scale);
-            let standing = hover + overrides.pelvis_fixup - (0.5 * height - pelvis_to_foot);
-            // Neutral geometry and the physical centre share one coordinate
-            // frame, including arbitrary mesh pelvis translations. Seating
-            // changes only the live rendered root, never this standing model.
-            (
-                if seated == Some(true) { 0.0 } else { standing },
-                local_pos[rig.pelvis].z - standing,
-                pelvis_to_foot,
-            )
+        let (base, shape_dz, neutral_root_height, neutral_body_height, pelvis_to_foot, hover, neutral_joints);
+        if let Some(previous) = cached {
+            base = previous.base.clone();
+            shape_dz = previous.shape_dz;
+            neutral_root_height = previous.neutral_root_height;
+            neutral_body_height = previous.neutral_body_height;
+            pelvis_to_foot = previous.pelvis_to_foot;
+            hover = previous.neutral_shape_hover;
+            neutral_joints = std::mem::take(&mut previous.neutral_joints);
         } else {
-            (overrides.pelvis_fixup, 0.0, 0.0)
+            self.stats.skeletons_rebuilt += 1;
+            let (mut local_pos, mut scale);
+            (local_pos, scale, hover) = match shape {
+                Some(s) => (s.local_pos, s.scale, s.hover),
+                None => (rig.local_pos.clone(), rig.scale.clone(), 0.0),
+            };
+            // Server baking derives the standing agent size from the wearables,
+            // before local mesh joint overrides; it never sees those mesh assets.
+            neutral_body_height = if avatar {
+                shape::body_size(&rig, &local_pos, &scale).1
+            } else {
+                0.0
+            };
+            overrides.apply(&rig, &mut local_pos, &mut scale);
+            (shape_dz, neutral_root_height, pelvis_to_foot) = if avatar {
+                let (pelvis_to_foot, height) = shape::body_size(&rig, &local_pos, &scale);
+                let standing = hover + overrides.pelvis_fixup - (0.5 * height - pelvis_to_foot);
+                // Neutral geometry and the physical centre share one coordinate
+                // frame, including arbitrary mesh pelvis translations. Seating
+                // changes only the live rendered root, never this standing model.
+                (
+                    if seated == Some(true) { 0.0 } else { standing },
+                    local_pos[rig.pelvis].z - standing,
+                    pelvis_to_foot,
+                )
+            } else {
+                (overrides.pelvis_fixup, 0.0, 0.0)
+            };
+            base = Arc::new(anim::SkeletonBase { local_pos, scale });
+            neutral_joints = std::sync::OnceLock::new();
+        }
+        let appendages = if let Some(cached) = self
+            .skeletons
+            .get(&owner)
+            .filter(|s| s.appearance_gen == generation && s.signature == signature && !s.appendages.pending_mesh)
+            .map(|s| s.appendages)
+        {
+            cached
+        } else {
+            self.physics_rig
+                .as_deref()
+                .and_then(|pr| pr.enhanced())
+                .and_then(|erig| erig.appendages.as_ref())
+                .map(|arig| {
+                    let mut entries: Vec<(Arc<aurora_assets::SkinInfo>, Option<Arc<GpuGeom>>)> = Vec::new();
+                    for &i in &members {
+                        let Some(o) = world.objects.get(i) else {
+                            continue;
+                        };
+                        if !o.visual_volume().is_mesh() {
+                            continue;
+                        }
+                        let g_opt = self.gpu.get(i);
+                        if let Some(g) = g_opt
+                            && (g.hud || (!g.faces.is_empty() && !g.faces.iter().any(|f| f.pass != Pass::Hidden && !f.fully_transparent())))
+                        {
+                            continue;
+                        }
+                        if let Some(mesh) = o.visual_volume().sculpt
+                            && let Some(skin) = self.meshes.meta(&mesh.texture).and_then(|m| m.skin)
+                        {
+                            let geom = g_opt.and_then(|g| g.geom).and_then(|k| self.geom_ready(&k));
+                            if !Self::named_pelvic(world, i)
+                                && !geom
+                                    .as_deref()
+                                    .is_some_and(|g| skin_binds::pelvic_accessory(&rig, &skin, &g.joint_bounds))
+                            {
+                                entries.push((skin, geom));
+                            }
+                        }
+                    }
+                    appendage_physics::AppendageGeometry::measure(
+                        arig,
+                        &rig,
+                        &base,
+                        entries
+                            .iter()
+                            .map(|(skin, geom)| (skin.as_ref(), geom.as_deref().map(|g| g.joint_bounds.as_slice()))),
+                    )
+                })
+                .unwrap_or_default()
         };
-        let base = Arc::new(anim::SkeletonBase { local_pos, scale });
         // The scheduled skeleton refresh may coincide with a zoom. Keep
         // the size from the previous view, even across a shape tween.
         let (worn_band, mut saved) = self
@@ -9464,6 +9702,7 @@ impl Scene {
         self.skeletons.insert(
             owner,
             AvatarSkeleton {
+                signature,
                 at,
                 appearance_gen: generation,
                 seated,
@@ -9478,24 +9717,138 @@ impl Scene {
                 neutral_body_height,
                 pelvis_to_foot,
                 neutral_shape_hover: hover,
-                neutral_joints: std::sync::OnceLock::new(),
+                neutral_joints,
                 worn_band,
                 members,
                 physics,
+                enhanced_params,
+                appendages,
             },
         );
         (base, shape_dz)
+    }
+
+    /// Names are required for activation, so resolve unknown eligible roots in
+    /// small batches using the same full-properties request as Inspect.
+    pub(crate) fn take_hair_name_requests(&mut self, world: &World, now: Instant) -> HashMap<aurora_net::RegionHandle, Vec<u32>> {
+        let mut batches = HashMap::new();
+        if self.hair_name_requests.is_empty() || now < self.next_hair_name_batch {
+            return batches;
+        }
+        self.next_hair_name_batch = now + std::time::Duration::from_secs(1);
+        let mut ready = Vec::new();
+        self.hair_name_requests.retain(|id, retry| {
+            let Some(AttachmentRoot {
+                object: root, hair: None, ..
+            }) = world.objects.index_of_uuid(id).and_then(|idx| Self::attachment_root(world, idx))
+            else {
+                return false;
+            };
+            if &root.full_id != id || root.is_client_preview() {
+                return false;
+            }
+            if now >= *retry {
+                ready.push((*retry, *id, root.key));
+            }
+            true
+        });
+        ready.sort_unstable_by_key(|&(retry, id, _)| (retry, id));
+        for (_, id, key) in ready.into_iter().take(4) {
+            batches.entry(key.region).or_insert_with(Vec::new).push(key.local_id);
+            self.hair_name_requests.insert(id, now + std::time::Duration::from_secs(30));
+        }
+        batches
+    }
+
+    fn queue_hair_name(&mut self, world: &World, idx: usize, now: Instant) {
+        if let Some(AttachmentRoot {
+            object: root, hair: None, ..
+        }) = Self::attachment_root(world, idx)
+            && !root.is_client_preview()
+        {
+            self.hair_name_requests.entry(root.full_id).or_insert(now);
+        }
+    }
+
+    pub(crate) fn on_hair_object_properties(&mut self, world: &mut World, properties: &[aurora_net::build::ObjectProps]) {
+        for property in properties {
+            // A missing name on a lightweight reply does not settle the full request.
+            if !property.full && property.name.trim().is_empty() {
+                continue;
+            }
+            let Some(idx) = world.objects.index_of_uuid(&property.object_id) else {
+                continue;
+            };
+            let Some(AttachmentRoot {
+                idx: root_idx,
+                object: root,
+                ..
+            }) = Self::attachment_root(world, idx)
+            else {
+                continue;
+            };
+            if root_idx != idx {
+                continue;
+            }
+            let named = Some(crate::world::objects::is_hair_attachment_name(&property.name));
+            self.hair_name_requests.remove(&property.object_id);
+            let pelvic = crate::world::objects::is_pelvic_attachment_name(&property.name);
+            if root.named_hair == named && root.named_pelvic == pelvic {
+                continue;
+            }
+            if let Some(root) = world.objects.get_mut_untracked(idx) {
+                root.named_hair = named;
+                root.named_pelvic = pelvic;
+            }
+            if let Some((wearer, _)) = Self::wearer_avatar(world, idx)
+                && let Some(cache) = self.skeletons.get_mut(&wearer)
+            {
+                // Pose updates can already have consumed the object's scene-change flags.
+                cache.recheck = true;
+            }
+        }
+    }
+
+    fn named_pelvic(world: &World, idx: usize) -> bool {
+        Self::attachment_root(world, idx).is_some_and(|root| root.pelvic)
+    }
+
+    fn attachment_root(world: &World, idx: usize) -> Option<AttachmentRoot<'_>> {
+        let root_idx = world.objects.linkset_root(idx);
+        let root = world.objects.get(root_idx)?;
+        let wearer = world.objects.get(world.objects.parent_of(root)?)?;
+        if !wearer.is_avatar() {
+            return None;
+        }
+        // The inventory item is the name the wearer sees. Peers can use the object's
+        // properties once the simulator has supplied them; an unknown name stays off.
+        let inventory_name = (wearer.full_id == world.agent_id)
+            .then(|| root.attachment_item_id())
+            .flatten()
+            .and_then(|id| world.inventory.items.get(&id))
+            .map(|item| item.name.as_str());
+        let pelvic = root.named_pelvic || inventory_name.is_some_and(crate::world::objects::is_pelvic_attachment_name);
+        let hair = inventory_name
+            .map(crate::world::objects::is_hair_attachment_name)
+            .or(root.named_hair);
+        Some(AttachmentRoot {
+            idx: root_idx,
+            object: root,
+            hair,
+            pelvic,
+        })
     }
 
     /// The weights of the body physics' driven parameters of an avatar at
     /// its last pose (the system body's live morphs, live_morphs.rs).
     fn physics_driven(&self, id: &Uuid, out: &mut Vec<(i32, f32)>) {
         out.clear();
-        if let (Some(state), Some(params), Some(rig)) = (
-            self.physics.get(id),
-            self.skeletons.get(id).and_then(|s| s.physics.as_deref()),
-            self.physics_rig.as_deref(),
-        ) {
+        if let Some(state) = self.physics.get(id)
+            && let (Some(params), Some(rig)) = (
+                self.skeletons.get(id).and_then(|s| s.params_for(state.is_enhanced())),
+                self.physics_rig.as_deref(),
+            )
+        {
             state.driven_weights(rig, params, out);
         }
     }
@@ -9504,14 +9857,22 @@ impl Scene {
     /// (demo log).
     pub fn body_physics_offsets(&self, id: &Uuid) -> Vec<(usize, Vec3)> {
         let mut out = Vec::new();
-        if let (Some(state), Some(params), Some(rig)) = (
-            self.physics.get(id),
-            self.skeletons.get(id).and_then(|s| s.physics.as_deref()),
-            self.physics_rig.as_deref(),
-        ) {
+        if let Some(state) = self.physics.get(id)
+            && let (Some(params), Some(rig)) = (
+                self.skeletons.get(id).and_then(|s| s.params_for(state.is_enhanced())),
+                self.physics_rig.as_deref(),
+            )
+        {
             state.offsets(rig, params, &mut out);
         }
         out
+    }
+
+    fn physics_mode(&self, world: &World, scope_id: Uuid) -> Option<body_physics::Mode> {
+        let own = scope_id == world.agent_id;
+        let friend = !own && world.social.friends.iter().any(|f| f.id == scope_id);
+        let exception = world.physics_exceptions.get(&scope_id).copied().unwrap_or(0);
+        self.body_physics.mode_for(own, friend, exception)
     }
 
     /// The body physics of an avatar this frame (body_physics.rs): None, and
@@ -9519,28 +9880,66 @@ impl Scene {
     /// avatar too small on screen for the detail setting keeps its last
     /// shape.
     fn physics_job(&mut self, world: &World, owner: Uuid, idx: usize, control: bool, eye: Vec3, now: Instant) -> Option<PhysicsJob> {
-        let params = self
-            .skeletons
-            .get(&owner)
-            .and_then(|s| s.physics.clone())
-            .filter(|_| !control && self.body_physics.on() && self.physics_rig.is_some());
+        // Worn animesh tails/ears inherit their wearer's physics scope; unworn animesh stay rigid.
+        let scope_id = if control { Self::wearer_avatar(world, idx)?.0 } else { owner };
+        let own = scope_id == world.agent_id;
+        let mode = self.physics_mode(world, scope_id);
+        let enhanced = mode == Some(body_physics::Mode::Enhanced);
+        let mut appendages = self.skeletons.get(&owner).map(|s| s.appendages).unwrap_or_default();
+        let parts = self.body_physics.parts;
+        if parts.ears <= 0.0 {
+            appendages.ear_l = Default::default();
+            appendages.ear_r = Default::default();
+        }
+        if parts.tail <= 0.0 {
+            appendages.tail = Default::default();
+        }
+        let params = if self.physics_rig.is_none() || mode.is_none() {
+            None
+        } else if control {
+            (enhanced && appendages.has_any()).then(|| Arc::new(body_physics::Params::appendages_only(false)))
+        } else {
+            self.skeletons
+                .get(&owner)
+                .and_then(|s| s.params_for(enhanced).cloned())
+                .or_else(|| {
+                    (enhanced && appendages.has_any()).then(|| {
+                        let male = self.avatar_lib.shape_params.is_male(world.visual_params(&owner).unwrap_or(&[]));
+                        Arc::new(body_physics::Params::appendages_only(male))
+                    })
+                })
+        };
         let root = params.as_ref().and_then(|_| Self::object_transform(world, idx, now, 0));
-        let (Some(params), Some((position, rotation, _))) = (params, root) else {
+        let (Some(params), Some(mode), Some((position, rotation, _))) = (params, mode, root) else {
             self.physics.remove(&owner);
             return None;
         };
         let update = self
             .body_physics
-            .updates(owner == world.agent_id || self.watched.contains(&owner), position.distance(eye));
+            .updates(own || self.watched.contains(&scope_id), position.distance(eye));
         let mut state = self.physics.remove(&owner).unwrap_or_else(|| body_physics::BodyPhysics::new(now));
+        state.set_mode_and_strength(mode, self.body_physics.strength);
         if !update {
             state.hold();
         }
+        let ground_z = if enhanced && appendages.has_any() {
+            world.ground_height(position)
+        } else {
+            None
+        };
+        let skel_to_world = self.avatar_skeleton_to_world(world, owner, (position, rotation));
         Some(PhysicsJob {
             state,
             params,
+            wearer_id: scope_id,
             root: (position, rotation),
+            skel_to_world,
+            mode,
+            strength: self.body_physics.strength,
+            strengths: self.body_physics.parts,
             update,
+            appendages,
+            ground_z,
         })
     }
 
@@ -9654,23 +10053,53 @@ type PoseWork = (
 struct PhysicsJob {
     state: body_physics::BodyPhysics,
     params: Arc<body_physics::Params>,
+    /// Wearer avatar UUID (`owner` for avatars, wearer for worn animesh).
+    wearer_id: Uuid,
     /// The avatar's place in the world (its skeleton's origin).
     root: (Vec3, Quat),
+    /// Exact skeleton-space -> world-space transform (`avatar_skeleton_to_world`).
+    skel_to_world: Mat4,
+    mode: body_physics::Mode,
+    strength: f32,
+    strengths: body_physics::PartStrengths,
     update: bool,
+    appendages: appendage_physics::AppendageGeometry,
+    ground_z: Option<f32>,
 }
 
 impl PhysicsJob {
     /// Advance the motions with the joints just posed, then move the
     /// collision volumes of the pose.
-    fn run(&mut self, physics_rig: &body_physics::PhysicsRig, rig: &anim::Rig, now: Instant, palette: &mut [[[f32; 4]; 4]]) {
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        physics_rig: &body_physics::PhysicsRig,
+        rig: &anim::Rig,
+        base: &anim::SkeletonBase,
+        now: Instant,
+        palette: &mut [[[f32; 4]; 4]],
+        contacts: enhanced_physics::ExternalContacts,
+        appendage_contacts: &appendage_physics::AppendageContacts,
+    ) {
+        self.state.set_part_strengths(self.strengths);
+        self.state.set_mode_and_strength(self.mode, self.strength);
         if self.update {
-            let [chest, pelvis] = physics_rig.joints();
-            if let (Some(chest), Some(pelvis)) = (
-                body_physics::joint_world(palette, chest, self.root),
-                body_physics::joint_world(palette, pelvis, self.root),
-            ) {
-                self.state.update(physics_rig, &self.params, now, [chest, pelvis]);
-            }
+            self.state.update_frame_with_appendages(
+                self.mode,
+                self.strength,
+                physics_rig,
+                rig,
+                base,
+                &self.params,
+                now,
+                self.root,
+                self.skel_to_world,
+                palette,
+                contacts,
+                &self.appendages,
+                appendage_contacts,
+                self.ground_z,
+            );
         }
         // Reuse the collision volume scratch on the worker that poses
         // this avatar. A nested evaluation gets its own empty buffer.
@@ -9680,6 +10109,10 @@ impl PhysicsJob {
         let mut offsets = OFFSETS.take();
         self.state.offsets(physics_rig, &self.params, &mut offsets);
         body_physics::apply(rig, &offsets, palette);
+        if let Some((chest, poses)) = self.state.pec_poses(physics_rig, &self.params) {
+            body_physics::apply_pec_poses(chest, &poses, palette);
+        }
+        self.state.apply_appendages(physics_rig, &self.appendages, palette);
         OFFSETS.set(offsets);
     }
 }
@@ -9696,14 +10129,26 @@ fn skeleton_shape(world: &World, owner: Uuid, owner_idx: usize) -> (Option<bool>
 /// The attachment inputs to one rest skeleton, unchanged between
 /// interpolation steps until a dependency changes or expires.
 struct SkeletonInputs {
+    reuse_shape: bool,
+    signature: Option<u64>,
     at: Instant,
     members: Vec<usize>,
     bindings: Vec<(Uuid, u64)>,
     overrides: joint_overrides::Resolved,
 }
 
+// Draw records omit transparent faces, so their order does not identify
+// the corresponding texture entries in the original mesh.
+fn hidden_draw_faces(g: &ObjGpu) -> u64 {
+    g.faces
+        .iter()
+        .filter(|f| f.te_index < 64 && (f.pass == Pass::Hidden || f.fully_transparent()))
+        .fold(0, |mask, f| mask | (1u64 << f.te_index))
+}
+
 /// Cached rest skeleton of one skeleton owner.
 struct AvatarSkeleton {
+    signature: Option<u64>,
     /// Sorted unique mesh IDs with skin revisions, including pending skins.
     bindings: Vec<(Uuid, u64)>,
     /// None for a control avatar, otherwise whether attached to a seat.
@@ -9736,6 +10181,20 @@ struct AvatarSkeleton {
     members: Vec<usize>,
     /// Body physics its appearance asks for (body_physics.rs).
     physics: Option<Arc<body_physics::Params>>,
+    /// Same wearable with bounded Enhanced motion.
+    enhanced_params: Option<Arc<body_physics::Params>>,
+    /// Measured lengths and active links of visible worn Bento ears and tail.
+    appendages: appendage_physics::AppendageGeometry,
+}
+
+impl AvatarSkeleton {
+    fn params_for(&self, enhanced: bool) -> Option<&Arc<body_physics::Params>> {
+        if enhanced {
+            self.enhanced_params.as_ref()
+        } else {
+            self.physics.as_ref()
+        }
+    }
 }
 
 /// A face `rebuild_faces` omits (LL's PASS_ALPHA_INVISIBLE): a zero
@@ -9903,7 +10362,7 @@ mod layer_rank_tests {
     ];
 
     fn rank(skin: bool, id: &Uuid, pass: Pass) -> u32 {
-        rigged_layer_rank(RiggedLayer::new(skin, id), pass)
+        rigged_layer_rank(RiggedLayer::new(skin.then_some(9), id), pass)
     }
 
     #[test]
@@ -9982,10 +10441,10 @@ mod layer_rank_tests {
         // #3461, opaque case: a universal layer filling AUX3 leaves the bake
         // with no alpha, so the add-on's AUX3 face (face 1) is drawn opaque
         // over its own opaque skin (face 0)
-        for (_, name, bake) in avatar::BAKES {
+        for (slot, name, bake) in avatar::BAKES {
             for id in IDS {
                 let layer = RiggedLayer::for_texture(&bake, &id);
-                assert!(layer.skin, "{name}");
+                assert_eq!(layer.bake, Some(slot as u8), "{name}");
                 let overlay = ["aux1", "aux2", "aux3"].contains(&name);
                 assert_eq!(layer.overlay, overlay, "{name}");
                 for pass in [Pass::Opaque, Pass::OpaqueTwoSided, Pass::Mask, Pass::MaskTwoSided] {
@@ -10013,7 +10472,7 @@ mod layer_rank_tests {
         }
         // a face with its own texture is no bake
         let own = RiggedLayer::for_texture(&Uuid::from_u128(42), &IDS[1]);
-        assert!(!own.skin && !own.overlay);
+        assert!(own.bake.is_none() && !own.overlay);
     }
 
     #[test]
@@ -10021,7 +10480,7 @@ mod layer_rank_tests {
         // a bake whose alpha arrives after the face was built (reclassify_slots)
         let id = Uuid::from_u128(7);
         let mut face = super::tests::test_face(Pass::Hidden, false);
-        face.layer = Some(RiggedLayer::new(true, &id));
+        face.layer = Some(RiggedLayer::new(Some(9), &id));
         assert_eq!(face_layer_rank(&face, false), Some(0));
         face.pass = Pass::Blend;
         assert_eq!(face_layer_rank(&face, false), Some(5));
@@ -12036,6 +12495,55 @@ mod tests {
     }
 
     #[test]
+    fn pelvic_root_name_tracks_remote_links_renames_and_the_wearers_inventory() {
+        use aurora_net::build::ObjectProps;
+        use aurora_prim::params::{LL_SCULPT_TYPE_MESH, SculptParams};
+        let (mut world, [avatar, root, child]) = posed_attachment();
+        let mut scene = Scene::new(std::path::PathBuf::new(), Arc::new(AvatarLibrary::load()));
+        let wearer = world.objects.get(avatar).unwrap().full_id;
+        let object_id = world.objects.get(root).unwrap().full_id;
+        let child_id = world.objects.get(child).unwrap().full_id;
+        world.objects.get_mut(child).unwrap().volume.sculpt = Some(SculptParams {
+            texture: Uuid::from_u128(901),
+            sculpt_type: LL_SCULPT_TYPE_MESH,
+        });
+        scene.gpu.resize_with(child + 1, ObjGpu::default);
+        scene.gpu[child].rigged = true;
+        scene.gpu[child].skeleton_owner = Some(wearer);
+        let update = |name: &str| ObjectProps {
+            object_id,
+            full: true,
+            name: name.into(),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        scene.skeleton_of(&world, wearer, avatar, now);
+        scene.on_hair_object_properties(&mut world, &[update("ZAF_Obsidian Dragon Bits v2")]);
+        assert!(Scene::named_pelvic(&world, root) && Scene::named_pelvic(&world, child));
+        assert!(!Scene::named_pelvic(&world, avatar));
+        scene.skeleton_of(&world, wearer, avatar, now);
+        assert!(scene.attachment_rebind.contains(&(child, child_id)));
+        scene.attachment_rebind.clear();
+        scene.gpu[child].named_pelvic = true;
+        scene.on_hair_object_properties(&mut world, &[update("ZAF_Obsidian Dragon Ears")]);
+        assert!(!Scene::named_pelvic(&world, child));
+        scene.skeleton_of(&world, wearer, avatar, now);
+        assert!(scene.attachment_rebind.contains(&(child, child_id)));
+        world.agent_id = wearer;
+        let id = Uuid::from_u128(120);
+        world.objects.get_mut(root).unwrap().name_values = format!("AttachItemID STRING RW SV {id}");
+        world.inventory.items.insert(
+            id,
+            aurora_net::inventory::InvItem {
+                id,
+                name: "[ZAF] OBSIDIAN_DRAGON-bits".into(),
+                ..Default::default()
+            },
+        );
+        assert!(Scene::named_pelvic(&world, child));
+    }
+
+    #[test]
     fn surface_float_moves_the_drawn_root_and_linked_attachments_without_moving_simulator_positions() {
         let (mut world, ids) = posed_attachment();
         let now = Instant::now();
@@ -12245,6 +12753,30 @@ mod tests {
             assert!(!scene.skeleton_member_of.contains_key(&child));
         }
         assert_eq!(scene.stats.skeletons_rebuilt, 1);
+    }
+
+    #[test]
+    fn one_wearable_preview_drives_both_modes_and_reverts_together() {
+        let (mut world, [idx, _, _]) = posed_attachment();
+        let owner = world.objects.get(idx).unwrap().full_id;
+        world.agent_id = owner;
+        let mut scene = Scene::new(Default::default(), world.avatar_lib.clone());
+        let now = Instant::now();
+        scene.skeleton_of(&world, owner, idx, now);
+        let original = scene.skeletons[&owner].physics.clone();
+        world.preview_shape(Some(world.avatar_lib.shape_params.values_with(&crate::demo::physics::LAYER)));
+        scene.skeleton_of(&world, owner, idx, now);
+        let active = &scene.skeletons[&owner];
+        let legacy = active.params_for(false).unwrap();
+        assert_eq!(active.params_for(true).unwrap().as_ref(), &legacy.for_enhanced());
+        world.preview_shape(None);
+        scene.skeleton_of(&world, owner, idx, now);
+        let restored = &scene.skeletons[&owner];
+        assert_eq!(restored.physics, original);
+        assert_eq!(
+            restored.enhanced_params.as_deref(),
+            original.as_ref().map(|p| p.for_enhanced()).as_ref()
+        );
     }
 
     #[test]
