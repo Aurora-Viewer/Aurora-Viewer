@@ -152,9 +152,8 @@ pub struct OutfitRestore {
     next_pending_poll: Option<Instant>,
     bake_requested: Option<i32>,
     bake_retries: u32,
-    /// Rebake: the COF version the server answered last (an appearance older
-    /// than it is stale), and whether an IncrementCOFVersion request waits
-    /// for its answer.
+    /// Rebake: the COF version the server answered last, and whether an
+    /// IncrementCOFVersion request waits for its answer.
     stepped_cof_version: i32,
     stepping: bool,
     /// The first login's outfit, until the app takes it.

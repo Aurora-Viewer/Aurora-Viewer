@@ -70,6 +70,8 @@ pub struct Gate {
     pub ask: bool,
     /// And the outfit is at rest and the region can step its version.
     pub repair: bool,
+    /// A version step waits for its answer, a rebake of the user's too.
+    pub stepping: bool,
 }
 
 struct Other {
@@ -289,6 +291,11 @@ impl AppearanceWatch {
             own.due = Some(now + OWN_SILENT);
             return;
         };
+        // its bake request follows the step: give that one time to answer
+        if gate.stepping {
+            own.due = Some(due.max(now + OWN_ANSWER));
+            return;
+        }
         if now < due {
             return;
         }
@@ -352,7 +359,11 @@ mod tests {
 
     const ME: Uuid = Uuid::from_u128(1);
     const THEM: Uuid = Uuid::from_u128(2);
-    const OPEN: Gate = Gate { ask: true, repair: true };
+    const OPEN: Gate = Gate {
+        ask: true,
+        repair: true,
+        stepping: false,
+    };
 
     fn look(params: usize, bake: Uuid) -> AvatarAppearance {
         let mut te = aurora_prim::TextureEntry::default();
@@ -442,6 +453,22 @@ mod tests {
     }
 
     #[test]
+    fn a_rebake_under_way_puts_the_repair_off() {
+        let mut watch = AppearanceWatch::default();
+        let t0 = Instant::now();
+        watch.came(ME, true, &look(0, Uuid::from_u128(9)), t0);
+        assert_eq!(run(&mut watch, t0, 4, OPEN, &[]).len(), 1, "asked");
+        let stepping = Gate {
+            repair: false,
+            stepping: true,
+            ..OPEN
+        };
+        assert!(watch.tick(t0 + Duration::from_secs(10), ME, stepping, &[]).is_empty());
+        assert!(watch.tick(t0 + Duration::from_secs(12), ME, OPEN, &[]).is_empty());
+        assert_eq!(watch.tick(t0 + Duration::from_secs(19), ME, OPEN, &[]), [Step::RepairOwn]);
+    }
+
+    #[test]
     fn silence_alone_is_asked_about_after_half_a_minute() {
         let mut watch = AppearanceWatch::default();
         let steps = run(&mut watch, Instant::now(), 39, OPEN, &[]);
@@ -451,7 +478,11 @@ mod tests {
     #[test]
     fn nothing_is_baked_while_the_outfit_is_busy_and_nothing_asked_in_transit() {
         let mut watch = AppearanceWatch::default();
-        let busy = Gate { ask: true, repair: false };
+        let busy = Gate {
+            ask: true,
+            repair: false,
+            stepping: false,
+        };
         let steps = run(&mut watch, Instant::now(), 100, busy, &[]);
         assert_eq!(steps, [(30, Step::Ask(ME))]);
         assert!(run(&mut watch, Instant::now(), 100, Gate::default(), &[(THEM, 1.0)]).is_empty());

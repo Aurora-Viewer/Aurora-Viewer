@@ -3616,6 +3616,7 @@ impl World {
         let gate = appearance_watch::Gate {
             ask,
             repair: ask && step && self.outfit.is_done() && !self.outfit.is_stepping() && self.preview_bakes.is_empty(),
+            stepping: self.outfit.is_stepping(),
         };
         let missing: Vec<(Uuid, f32)> = self
             .objects
@@ -4689,14 +4690,9 @@ impl World {
                     appearance_watch::keep_textures(&mut a, old);
                 }
                 let own = id == self.agent_id;
-                let received = if own {
-                    // older than the version a rebake stepped to is stale;
-                    // that version itself is the bake we asked for
-                    self.appearance_cof_version(&id)
-                        .max(self.outfit.stepped_cof_version().saturating_sub(1))
-                } else {
-                    -1
-                };
+                // (not the version a rebake stepped to: until its bake is
+                // here, a newer look than ours is better than none)
+                let received = if own { self.appearance_cof_version(&id) } else { -1 };
                 // our own look: a healthy copy is taken whatever COF version
                 // was counted, when we hold none, the last one came broken, or
                 // a new bake is asked for; never one older than what we hold
@@ -8598,8 +8594,7 @@ impl World {
 #[derive(Debug, PartialEq, Eq)]
 enum AppearanceVerdict {
     Apply,
-    /// Our own, for a COF version we already have, or one older than a rebake
-    /// stepped to.
+    /// Our own, for a COF version we already have.
     Stale,
     /// One visual parameter or none.
     Empty,
@@ -8607,10 +8602,7 @@ enum AppearanceVerdict {
 
 /// The checks of LLVOAvatar::processAvatarAppearance
 /// (indra/newview/llvoavatar.cpp, originally LGPL 2.1): our own appearance
-/// never rolls back to a COF version already received (`received` also
-/// covers the versions before the one IncrementCOFVersion answered), server
-/// bakes
-/// only; a message with one parameter or none says nothing reliable and is
+/// never rolls back to a COF version already received, server bakes only; a message with one parameter or none says nothing reliable and is
 /// dropped for everyone (`appearance_watch` asks again).
 fn appearance_verdict(a: &AvatarAppearance, own: bool, received: i32) -> AppearanceVerdict {
     if own && a.appearance_version > 0 && received >= a.cof_version {
@@ -8799,23 +8791,27 @@ mod appearance_tests {
     fn the_bake_of_a_rebaked_version_is_applied() {
         let mut world = World::new(Arc::new(AvatarLibrary::load()));
         world.agent_id = Uuid::from_u128(1);
+        let held = |world: &World| world.appearance_cof_version(&world.agent_id);
         world.apply(NetEvent::Appearance(appearance(8, 253)));
         world.apply(NetEvent::CofVersionIncremented(Some(10)));
-        // older than the stepped version: the region sends what it had again
+        // a change of clothes that arrives before the rebake's own look
         world.apply(NetEvent::Appearance(appearance(9, 253)));
-        assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
+        assert_eq!(held(&world), 9);
         world.apply(NetEvent::Appearance(appearance(10, 253)));
-        assert_eq!(world.appearance_cof_version(&world.agent_id), 10);
+        assert_eq!(held(&world), 10);
+        world.apply(NetEvent::Appearance(appearance(9, 253)));
+        assert_eq!(held(&world), 10, "never back");
     }
 
-    /// The step's answer is a number from the network: the lowest one must not
-    /// overflow the stale threshold.
     #[test]
-    fn the_lowest_stepped_version_leaves_bakes_applied() {
+    fn an_empty_answer_to_a_rebake_starts_no_second_one() {
         let mut world = World::new(Arc::new(AvatarLibrary::load()));
         world.agent_id = Uuid::from_u128(1);
-        world.apply(NetEvent::CofVersionIncremented(Some(i32::MIN)));
         world.apply(NetEvent::Appearance(appearance(8, 253)));
+        world.apply(NetEvent::CofVersionIncremented(Some(9)));
+        world.outfit.commands.clear();
+        world.apply(NetEvent::Appearance(appearance(9, 0)));
+        assert!(world.outfit.commands.is_empty());
         assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
     }
 
