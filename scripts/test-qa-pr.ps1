@@ -352,11 +352,24 @@ function Write-Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text; i
     $json = [IO.File]::ReadAllText("$dir/report/results.json") | ConvertFrom-Json
     Test-Is 'the report has the last result, whoever wrote it' "$($json.steps[0].result) $($json.steps[1].result)" 'failed ok'
 
-    # cleaning up at the moment the viewer is about to start
-    Set-Meanwhile 'Close it when you are done*' 'clean' { Test-Path -LiteralPath "$($global:QaTest.Root)/qa/pr/7-abcdef012/profile" }
-    [void](Invoke-Qa 'open')
+    # cleaning up at the moment the viewer is about to start, by a launcher that
+    # takes its time and then notes whether the profile is still whole
+    $kept = Join-Path $dir 'profile/kept.txt'; $noted = Join-Path $root 'noted.txt'
+    [IO.File]::WriteAllText($kept, 'x')
+    if ($system -eq 'windows') {
+        $slow = Join-Path $root 'slow.cmd'
+        [IO.File]::WriteAllText($slow, "@echo off`r`nping -n 5 127.0.0.1 >nul`r`nif exist `"$kept`" echo whole>`"$noted`"`r`n%*`r`n")
+    } else {
+        $slow = Join-Path $root 'slow.sh'
+        [IO.File]::WriteAllText($slow, "#!/bin/sh`nsleep 4`n[ -e '$kept' ] && echo whole >'$noted'`nexec `"`$@`"`n")
+        chmod +x $slow
+    }
+    Set-Meanwhile 'Close it when you are done*' 'clean' { Test-Path -LiteralPath "$($global:QaTest.Root)/qa/pr/7-abcdef012/profile/kept.txt" }
+    $run = Invoke-Qa 'open' @{ Launcher = $slow }
     [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000)
     Test-Is 'the profile of a viewer that is about to start is not deleted' $global:QaTest.Meanwhile.Saw 'True'
+    Test-Is 'nor while its launcher is still at work' "$($run.Code) $(Get-Lines 'noted.txt')" '0 whole'
+    Test-Is 'and is once the viewer has closed' (Test-Path -LiteralPath $kept) 'False'
     $global:QaTest.Meanwhile = $null; $global:QaTest.Sha = $sha
     [void](Invoke-Qa 'build')
 

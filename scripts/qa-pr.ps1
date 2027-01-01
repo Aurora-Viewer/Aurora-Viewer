@@ -312,7 +312,7 @@ function Test-Folders($Set) {
 }
 
 function Invoke-Open {
-    # until the viewer runs: "clean" looks for a running one before it deletes
+    # until the viewer has begun its log: "clean" looks for a running one before it deletes
     if ($dir) { $script:held += Lock-Session $dir }
     $session = Get-Session -Built
     $exe = Get-Built $session
@@ -352,9 +352,10 @@ function Invoke-Open {
     $script:found = $false
     $watch = {
         param($Since)
-        Unlock-All
         if ($script:found) { return }
         $script:found = [bool]@(Get-New $logs $old 'aurora*.log').Count
+        # not before: what runs until then can be a launcher, which "clean" does not know
+        if ($script:found) { Unlock-All }
         if (-not $script:found -and ((Get-Date) - $Since).TotalSeconds -gt [Math]::Min(90, $Limit)) { throw "The viewer did not use the separate profile in $at, so it was stopped: it may have been on your own settings. Tell the team." }
     }
     $end = Invoke-Viewer $exe "--title `"QA $Pr`"" $at $all 0 -While $watch
