@@ -24602,6 +24602,10 @@ impl App {
                         );
                     }
                 }
+                // AURORA_DEMO_GROUP_ERROR: the server fails on our group line
+                if self.demo && self.in_world() {
+                    crate::demo::group_error::frame(&mut self.world);
+                }
                 // AURORA_DEMO_CONV_SCROLL=new: the friend writes while we read
                 // higher up
                 if self.demo {
