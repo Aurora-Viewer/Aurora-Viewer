@@ -2364,6 +2364,33 @@ fn an_objects_message_is_quoted_whole() {
     }
 }
 
+/// A blank line typed before a quote, or after it, is drawn: the space
+/// between the texts grows by a row, in every style.
+#[test]
+fn a_blank_line_around_a_quote_is_kept() {
+    for (style, plain) in every_look() {
+        let case = format!("{style:?}, plain text {plain}");
+        // how far the quote is under the text before it, and the text after
+        // it under the quote
+        let gaps = |said: &str| {
+            let mut h = H::new(style);
+            h.st.plain_text = plain;
+            h.world.social.session_mut(JANE).lines = [line("Jane", JANE, ChatKind::Im, said)].into();
+            h.open(Some(JANE));
+            let quoted = h.text_rect("that thing");
+            // (the piece that holds the words: a blank line is part of it)
+            let piece = |words: &str| h.texts.iter().rev().find(|t| t.source.trim() == words).expect("painted").rect;
+            (quoted.top() - piece("you said").top(), piece("agreed").bottom() - quoted.bottom())
+        };
+        let row = 12.0;
+        let (before, after) = gaps("you said\n> that thing\nagreed");
+        let (blank_before, _) = gaps("you said\n\n> that thing\nagreed");
+        let (_, blank_after) = gaps("you said\n> that thing\n\nagreed");
+        assert!(blank_before > before + row, "{case}: {blank_before} over {before}");
+        assert!(blank_after > after + row, "{case}: {blank_after} over {after}");
+    }
+}
+
 /// The list says what a message answers, not what it quotes.
 #[test]
 fn the_list_previews_the_answer_rather_than_the_quote() {

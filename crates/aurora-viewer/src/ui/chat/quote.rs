@@ -169,7 +169,8 @@ pub(super) fn message(
     }
     let (first, blocks) = opening(text, volume, &blocks);
     let open = |ui: &mut egui::Ui, say: &mut dyn FnMut(&mut egui::Ui, &str, Color32)| {
-        let shown = first.trim_end();
+        // (not the line breaks: a blank line before a quote is drawn)
+        let shown = first.trim_end_matches(' ');
         if !shown.is_empty() {
             say(ui, shown, color);
         }
@@ -182,7 +183,9 @@ pub(super) fn message(
     let continued = crate::ui::emoji::continued(ui);
     if continued {
         open(ui, &mut say);
-        if ui.cursor().left() > ui.max_rect().left() + 0.5 {
+        // under what the row holds: a name, a text (one that ends with a
+        // blank line leaves the cursor at the left of that line)
+        if !first.is_empty() || ui.cursor().left() > ui.max_rect().left() + 0.5 {
             ui.end_row();
         }
     }
