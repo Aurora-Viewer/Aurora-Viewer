@@ -58,7 +58,7 @@ pub(crate) fn iris(blades: u32) -> [f32; 4] {
 /// How much more a bright point counts for the lens's highlights (0 to 1): by
 /// multiplying, since what a disc of twice the width needs is four times as
 /// much. 0 for none.
-fn gain(highlights: f32) -> f32 {
+pub(crate) fn gain(highlights: f32) -> f32 {
     if highlights.is_finite() {
         MOST.powf(highlights.clamp(0.0, 1.0)) - 1.0
     } else {

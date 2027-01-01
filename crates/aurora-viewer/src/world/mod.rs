@@ -1093,6 +1093,9 @@ pub struct World {
     /// The photo's isolation (`snapshot::isolate`): read with the parcel
     /// filter by `parcel_object_visibility`.
     pub photo_isolation: crate::snapshot::isolate::Isolation,
+    /// Where the avatars of a strobe's recording are drawn in the frame, in
+    /// render space (`scene::replay`).
+    pub replayed: HashMap<Uuid, (Vec3, glam::Quat)>,
     /// Inventory item of the Aurora bridge while its factory sets it up
     /// (`bridge::Bridge::update`), nil otherwise: its worn object is the
     /// Library container until the simulator applies its new look, and the
@@ -1653,6 +1656,7 @@ impl World {
             parcel_visibility: Default::default(),
             parcel_env: Default::default(),
             photo_isolation: Default::default(),
+            replayed: HashMap::new(),
             concealed_attachment: Uuid::nil(),
             kept_huds: None,
             avatar_studio: false,
