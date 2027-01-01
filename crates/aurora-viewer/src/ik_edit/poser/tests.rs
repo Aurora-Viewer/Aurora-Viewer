@@ -1220,26 +1220,43 @@ fn poser_joint_off_counterpart_takes_no_mirrored_change() {
         let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
         Arc::make_mut(&mut session.pose).enabled[right] = false;
     }
-    let start = editor.poser.sessions[&world.agent_id].pose.clone();
-    let check = |editor: &Editor, what: &str| {
-        let pose = &editor.poser.sessions[&world.agent_id].pose;
-        assert!(differs(pose, &start, left), "{what}: the selected elbow changes");
-        assert!(!differs(pose, &start, right), "{what}: the off opposite does not");
+    // each edit is a drag of its own, held against the pose it began on, in
+    // the channel it edits: an edit that did nothing cannot pass on the
+    // change of the one before
+    let begin = |editor: &mut Editor, transform: usize| {
+        end_drag(editor);
+        editor.poser.transform = transform;
+        editor.select(left, rig, &frame);
+        editor.poser.sessions[&world.agent_id].pose.clone()
     };
-    editor.poser.transform = 0;
+    let check = |editor: &Editor, before: &SubjectPose, what: &str, changed: &dyn Fn(&SubjectPose) -> bool| {
+        let pose = &editor.poser.sessions[&world.agent_id].pose;
+        assert!(changed(pose), "{what}: the selected elbow changes");
+        assert!(!differs(pose, before, right), "{what}: the off opposite does not");
+    };
+    let turned = |pose: &SubjectPose, before: &SubjectPose| !near(pose.rotations[left], before.rotations[left]);
+
+    let before = begin(&mut editor, 0);
     editor.set_rotation(Quat::from_rotation_z(0.3) * editor.rotation());
     assert!(editor.commit_poser_manipulation(rig, &frame, true));
-    check(&editor, "gizmo");
+    check(&editor, &before, "gizmo", &|pose| turned(pose, &before));
+
+    let before = begin(&mut editor, 0);
     editor.apply_joint_value(rig, &frame, left, Vec3::new(20.0, 5.0, 0.0));
-    check(&editor, "sliders");
-    editor.poser.transform = 1;
-    editor.select(left, rig, &frame);
+    check(&editor, &before, "sliders", &|pose| turned(pose, &before));
+
+    let before = begin(&mut editor, 1);
     editor.position += Vec3::new(0.02, 0.0, 0.03);
     assert!(editor.commit_poser_manipulation(rig, &frame, false));
-    check(&editor, "position");
-    editor.poser.transform = 2;
+    check(&editor, &before, "position", &|pose| {
+        place(rig, pose, left).distance(place(rig, &before, left)) > 0.01
+    });
+
+    let before = begin(&mut editor, 2);
     editor.set_pose_scale(rig, left, Vec3::splat(1.3));
-    check(&editor, "scale");
+    check(&editor, &before, "scale", &|pose| {
+        pose.scales[left].abs_diff_eq(Vec3::splat(1.3), 1e-5) && pose.scales[left] != before.scales[left]
+    });
     // Reset joint in Mirror leaves the off opposite too
     let kept = Arc::make_mut(&mut editor.poser.sessions.get_mut(&world.agent_id).unwrap().pose);
     kept.rotations[right] = (kept.rotations[right] * Quat::from_rotation_y(0.2)).normalize();
