@@ -4537,6 +4537,31 @@ struct SecondView {
     /// When to try the picture's texture again at a size it refused (a
     /// smaller size is tried at once).
     target_backoff: crate::gpu_alloc::Backoff,
+    /// Its pictures on their way back (`SecondViewJob::read_back`).
+    reads: crate::film_readback::FilmReads,
+}
+
+impl SecondView {
+    /// Copy the picture just drawn for the caller, when fewer than
+    /// `LIVE_FILM_FRAMES` are still on their way: a GPU that is behind drops
+    /// pictures, it does not queue them.
+    fn read_back(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tag: u64) {
+        let Some(target) = &self.target else { return };
+        if self.reads.on_their_way() >= crate::film_readback::LIVE_FILM_FRAMES {
+            return;
+        }
+        let bgra = matches!(
+            target.texture.format(),
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("second camera read back"),
+        });
+        self.reads.begin(Some(tag));
+        self.reads.encode(device, &mut encoder, &target.texture, bgra, false, true);
+        queue.submit([encoder.finish()]);
+        self.reads.map();
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -16570,6 +16595,8 @@ impl Backend {
             // (`render` fills it once the windows outside are drawn)
             outside: Vec::new(),
             films,
+            // (`render_frame` fills it once the second camera has drawn)
+            second_pictures: Vec::new(),
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
             spent,
@@ -17437,6 +17464,7 @@ impl Backend {
         };
         let mut packet = packet;
         let second_wanted = packet.second_view.is_some_and(|job| !job.size.contains(&0));
+        let read_back = packet.second_view.is_some_and(|job| job.read_back).then_some(packet.index);
         let second = self.ask_second_view(&mut packet);
         let mut result = self.render_view(packet);
         // (before this frame's picture: the window's frame shows the one
@@ -17446,7 +17474,14 @@ impl Backend {
             self.second_seed.is_some() && !self.lost.get(),
             self.second_view_texture().is_some(),
         );
-        self.render_second_view(second);
+        self.render_second_view(second, read_back);
+        if let Some(second) = &mut self.second {
+            if second.reads.busy() {
+                self.lost.poll(&self.device);
+            }
+            result.second_pictures = second.reads.answers();
+            second.reads.let_go();
+        }
         // Keep the eyes' set across a skipped XR frame. Restarting it
         // while only the window draws would repeatedly reset the scene
         // without giving the eyes a chance to finish their sky.
@@ -17533,7 +17568,7 @@ impl Backend {
     /// Draw the second camera's view after the window's frame, into its
     /// texture, or let its renderer go once the view is no longer asked
     /// for.
-    fn render_second_view(&mut self, asked: SecondAsked) {
+    fn render_second_view(&mut self, asked: SecondAsked, read_back: Option<u64>) {
         // (lost by the window's own frame: nothing more is drawn or made on
         // the device)
         if self.lost.get() {
@@ -17560,7 +17595,7 @@ impl Backend {
             }
         };
         let size = [packet.surface.width, packet.surface.height];
-        self.draw_second_view(packet);
+        self.draw_second_view(packet, read_back);
         // (its first settings refused by the video memory: made again on a
         // worker too, never by itself on this thread, `remake_refused`)
         if self.second.as_ref().is_some_and(|s| s.backend.remake) {
@@ -17673,6 +17708,7 @@ impl Backend {
                     backend,
                     target: None,
                     target_backoff: Default::default(),
+                    reads: Default::default(),
                 }));
                 if refused {
                     self.second_view_refused("the renderer's targets", size);
@@ -17702,8 +17738,9 @@ impl Backend {
         }
     }
 
-    /// The second camera's picture of `packet`, by its renderer.
-    fn draw_second_view(&mut self, mut packet: FramePacket) {
+    /// The second camera's picture of `packet`, by its renderer. `read_back`:
+    /// its tag, when it is to come back to the caller too.
+    fn draw_second_view(&mut self, mut packet: FramePacket, read_back: Option<u64>) {
         let Some(second) = self.second.as_mut() else {
             return;
         };
@@ -17743,6 +17780,15 @@ impl Backend {
         if second.backend.probes.share_cubes(&self.probes) {
             second.backend.bind_probe_groups("second camera frame groups after sharing probes");
         }
+        // (Avatar Studio, a cut-out view: the exposure is held, and the second
+        // renderer may never have measured one)
+        if packet.params.exposure_lock || packet.params.cutout {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("second camera exposure"),
+            });
+            second.backend.exposure.follow(&mut encoder, &self.exposure);
+            self.queue.submit([encoder.finish()]);
+        }
         second.backend.probe_faces = ProbeFaces {
             sky_ready: self.probe_faces.sky_ready,
             ..ProbeFaces::default()
@@ -17756,6 +17802,10 @@ impl Backend {
         if second.backend.oom.targets && !second.backend.remake {
             self.second_view_refused("the renderer's targets", size);
         } else {
+            // (a picture the device did not take is the one before it)
+            if let Some(tag) = read_back.filter(|_| drew) {
+                second.read_back(&self.device, &self.queue, tag);
+            }
             self.second_budget.accepted();
         }
     }

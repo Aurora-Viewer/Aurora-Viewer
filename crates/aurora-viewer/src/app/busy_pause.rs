@@ -231,7 +231,7 @@ impl App {
             let ms = SLOW_MS * 2.0 + (self.frame_count % 2) as f32;
             (behind, gpu_ms, timed) = (true, Some(ms), false);
         }
-        let needed = vr || self.snapshots.drawing() || self.director_filming();
+        let needed = vr || self.snapshots.drawing() || self.director_filming() || self.vtuber_camera_on();
         let allowed = self.settings.background_gpu_pause && !timed && !needed;
         if self.busy_pause.update(behind, allowed, gpu_ms) {
             if self.busy_pause.paused() {

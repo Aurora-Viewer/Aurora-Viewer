@@ -612,6 +612,7 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("optimisation", "optimization"),
     ("optimisations", "optimizations"),
     ("optimiser", "optimizer"),
+    ("normalised", "normalized"),
     ("organise", "organize"),
     ("organising", "organizing"),
     ("posterise", "posterize"),

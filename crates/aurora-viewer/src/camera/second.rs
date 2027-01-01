@@ -212,7 +212,11 @@ impl SecondCamera {
     /// lag between the wheel and the picture); only the subject's moves
     /// are smoothed.
     pub fn follow(&mut self, subject: &Subject, aspect: f32, dt: f32) -> Shot {
-        let wanted = shot(subject, self.framing, self.orbit, aspect);
+        self.follow_shot(shot(subject, self.framing, self.orbit, aspect), dt)
+    }
+
+    /// The same toward a shot framed elsewhere (VTuber mode's).
+    pub fn follow_shot(&mut self, wanted: Shot, dt: f32) -> Shot {
         let next = match self.now {
             Some(now) if now.target.distance(wanted.target) < JUMP => {
                 let k = 1.0 - (-dt.max(0.0) / FOLLOW).exp();

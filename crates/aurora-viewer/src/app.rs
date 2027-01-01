@@ -280,6 +280,7 @@ mod hover_pick;
 mod legacy_lists;
 mod texture_picker;
 mod typing_pointer;
+mod vtuber;
 mod window_drag_cursor;
 use folders::bind_chat_log_folder;
 mod admin_status;
@@ -1637,6 +1638,10 @@ pub struct App {
     gesture_state: gestures::State,
     imports: crate::imports::Imports,
     blender_live: crate::blender_live::Live,
+    /// VTuber mode: the webcam's tracking and its pose (vtuber/).
+    vtuber: crate::vtuber::Vtuber,
+    /// VTuber mode's window opened Avatar Studio once.
+    vtuber_studio_asked: bool,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
@@ -3185,6 +3190,8 @@ impl App {
             gesture_state: Default::default(),
             imports: Default::default(),
             blender_live: Default::default(),
+            vtuber: Default::default(),
+            vtuber_studio_asked: false,
             editor_sync: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
@@ -4853,6 +4860,11 @@ impl App {
         self.animation_explorer_ui = Default::default();
         self.animation_explorer = Default::default();
         self.avatar_render_settings_ui = Default::default();
+        // the webcam and the microphone are let go with the session: the
+        // login screen skips the frame step that would stop them
+        self.vtuber.close();
+        self.panels.vtuber = false;
+        self.vtuber_studio_asked = false;
         self.blender_live.stop();
         self.clear_blender_preview();
         self.blender_live.reset();
@@ -14691,6 +14703,7 @@ impl App {
                 .pose_layers_with_base(&self.world, |id| self.scene.skeleton_base(&id));
             self.scene.poser = poser;
             self.outfit_portrait_pose();
+            self.vtuber_pose(dt);
             self.ik_editor.tick_pose_storage(&self.scene.jobs, &self.egui_ctx, &self.world);
             if !self.scene.poser.is_empty() {
                 self.scene.ik_edit = Default::default();
@@ -16243,7 +16256,7 @@ impl App {
             // the photo's isolation, "show only" on an empty background
             cutout: self.world.photo_isolation.empty_background(),
             // (the Director's green screen, in place of the checkerboard)
-            cutout_key: self.director_key_color(),
+            cutout_key: self.director_key_color().or_else(|| self.vtuber_key()),
             // (a film recorded with its transparency)
             cutout_alpha: self.director_cutout_alpha(),
             // rain or snow: the drops pass draws either
@@ -17487,6 +17500,7 @@ impl App {
             gfx.renderer
                 .render_with_texture_update(fp, lists, Some(egui_frame), &mut reduce_textures)
         };
+        self.vtuber_camera_pictures(std::mem::take(&mut gfx.renderer.second_pictures));
         self.window_hidden.presented(stats.presented);
         self.window_hidden.unshown(stats.unshown);
         self.photo_gpu_time(&stats);
@@ -17579,7 +17593,7 @@ impl App {
             gfx.renderer.vr_engaged(),
             self.in_world(),
             monitor_hz,
-            timed || self.director_filming() || exposing,
+            timed || self.director_filming() || exposing || self.vtuber_camera_on(),
             crate::cli::get().fps_limit,
         );
         // another viewer in front on this card: a window behind draws slowly
@@ -17590,8 +17604,10 @@ impl App {
             self.seen_in_front(),
             self.instances.peers().in_front() || (self.demo && crate::instances::demo_peer_front()),
             timed,
-            self.director_filming() || exposing,
+            self.director_filming() || exposing || self.vtuber_camera_on(),
         );
+        let feeding = self.vtuber_camera_on() && !timed && !exposing && !self.director_filming() && !gfx.renderer.vr_engaged();
+        let cap = obs_camera_cap(cap, &self.settings, self.in_front(), feeding);
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
@@ -25033,6 +25049,7 @@ impl App {
                 timed!("show_imports", self.show_imports(&ctx, &p));
                 timed!("show_lod_repair_bar", self.show_lod_repair_bar(&ctx, &p));
                 timed!("show_blender_live", self.show_blender_live(&ctx, &p));
+                timed!("show_vtuber", self.show_vtuber(&ctx, &p));
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();
                 let mut open = self.panels.inventory;
@@ -30298,6 +30315,9 @@ impl ApplicationHandler for App {
         crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
+        // a webcam still tracked gets its own exposure setting back
+        self.vtuber.close();
+        aurora_vtuber::capture::wait_closed(Duration::from_millis(500));
         self.scene.leave_places();
         // The background jobs end before the process does: a texture decode
         // still running holds the renderer's staging memory, and the last
@@ -31415,6 +31435,18 @@ fn shared_card_cap(cap: f32, s: &Settings, focused: bool, shared: bool, timed: b
     crate::instances::throttle(cap, focused, shared, timed || filming || !s.background_fps_cap)
 }
 
+/// `cap` behind another window while VTuber mode's camera feeds OBS
+/// (`feeding`). The background's own limit (15 by default) would starve the
+/// camera, and none at all draws the world as fast as the PC can for a
+/// picture sent 30 times a second: two frames for each keep its beat.
+fn obs_camera_cap(cap: f32, s: &Settings, focused: bool, feeding: bool) -> f32 {
+    if !feeding || focused || !s.background_fps_cap {
+        return cap;
+    }
+    let most = (s.background_fps_limit as f32).max(2.0 * aurora_vtuber::virtual_camera::RATE as f32);
+    if cap >= 1.0 { cap.min(most) } else { most }
+}
+
 /// The limits of this frame: [`frame_cap`], or [`render_cap`] while a film
 /// the Director renders has a frame to draw, or a photo is made of several.
 fn frame_limits(rendering: bool) -> fn(&Settings, bool, bool, bool, f32, bool, Option<u32>) -> f32 {
@@ -31816,8 +31848,8 @@ fn nearer_along(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3) -> bool {
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, nearer_along, paced_by_vsync, presents_in_vsync, recheck_sound_blocks, render_cap,
-        restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
+        frame_generation_allowed, fullscreen_shortcut, nearer_along, obs_camera_cap, paced_by_vsync, presents_in_vsync,
+        recheck_sound_blocks, render_cap, restore_suppressed_sounds, shown_per_drawn, shown_rate, store_packet_sound, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -33016,6 +33048,27 @@ mod tests {
             }
         }
         assert_eq!(frame_cap(&capped, true, false, true, 144.0, false, Some(30)), 30.0);
+    }
+
+    #[test]
+    fn behind_obs_the_camera_gets_its_pictures_and_no_more() {
+        let s = |background_fps_cap, background_fps_limit| Settings {
+            background_fps_cap,
+            background_fps_limit,
+            ..Settings::default()
+        };
+        assert_eq!(obs_camera_cap(0.0, &s(true, 15), false, true), 60.0, "not starved, not free");
+        assert_eq!(obs_camera_cap(144.0, &s(true, 15), false, true), 60.0);
+        assert_eq!(
+            obs_camera_cap(0.0, &s(true, 100), false, true),
+            100.0,
+            "the user's own background limit"
+        );
+        assert_eq!(obs_camera_cap(30.0, &s(true, 15), false, true), 30.0, "a lower limit still holds");
+        // in front, with no camera, or with the background's limit off
+        assert_eq!(obs_camera_cap(0.0, &s(true, 15), true, true), 0.0);
+        assert_eq!(obs_camera_cap(15.0, &s(true, 15), false, false), 15.0);
+        assert_eq!(obs_camera_cap(0.0, &s(false, 15), false, true), 0.0);
     }
 
     #[test]

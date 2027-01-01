@@ -49,6 +49,8 @@ impl App {
     fn second_camera_unavailable(&self) -> Option<Unavailable> {
         if !self.in_world() || self.scene_paused() {
             Some(Unavailable::NoAvatar)
+        } else if self.vtuber_camera_on() {
+            Some(Unavailable::Streaming)
         } else if self.world.rlva.second_camera_blocked() {
             Some(Unavailable::Restricted)
         } else if self.camera.first_person_view() {
@@ -59,7 +61,7 @@ impl App {
     }
 
     /// Our avatar as posed last frame, as the second camera frames it.
-    fn second_camera_subject(&self, now: Instant) -> Option<Subject> {
+    pub(super) fn second_camera_subject(&self, now: Instant) -> Option<Subject> {
         let id = self.world.agent_id;
         let face = self.scene.face_world(&self.world, &id, now)?;
         let idx = self.world.objects.index_of_uuid(&id)?;
@@ -82,7 +84,12 @@ impl App {
     /// culling (which takes its frustum in, `CullView::second`): None while
     /// its window is closed or cannot show our avatar.
     pub(super) fn second_camera_frame(&mut self, now: Instant, dt: f32) {
-        self.second_camera_job = None;
+        // (one renderer for both: VTuber mode's picture for OBS goes first)
+        self.second_camera_job = self.vtuber_camera_job(now, dt);
+        if self.second_camera_job.is_some() {
+            self.second_camera.cut();
+            return;
+        }
         let picture = self.second_camera_picture.filter(|_| self.panels.second_camera);
         let subject = match (picture, self.second_camera_unavailable()) {
             (Some(_), None) => self.second_camera_subject(now),
@@ -101,6 +108,7 @@ impl App {
             fov_y: shot.fov_y,
             size: picture.size,
             fall_seen: self.fall_seen_at(shot.eye),
+            read_back: false,
         });
     }
 

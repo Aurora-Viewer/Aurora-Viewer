@@ -22,6 +22,11 @@ use std::time::Instant;
 use winit::event::MouseButton;
 
 impl App {
+    /// The studio's floor, world height.
+    pub(super) fn studio_floor_z(&self) -> f32 {
+        self.studio_root().z + self.avatar_studio.floor_offset
+    }
+
     fn studio_root(&self) -> Vec3 {
         self.world
             .objects
@@ -92,6 +97,8 @@ impl App {
                 self.avatar_studio.enter(studio_facing(&self.world, Instant::now()), height);
                 self.avatar_studio.floor_offset = floor.z - self.studio_root().z;
                 self.avatar_studio.podium_center = podium_center;
+                // a new camera: VTuber mode frames it again
+                self.vtuber.framed = None;
                 if self.demo && std::env::var("AURORA_DEMO_AVATAR_STUDIO").is_ok_and(|mode| mode == "grounding") {
                     self.avatar_studio.floor_offset -= 1.25;
                 }
@@ -159,7 +166,7 @@ impl App {
         {
             self.avatar_studio.animation_editor = false;
         }
-        self.scene.studio_pose = if active && !self.avatar_studio.animation_editor {
+        self.scene.studio_pose = if active && !self.avatar_studio.animation_editor && !self.vtuber_tracking() {
             self.avatar_studio.pose
         } else {
             Pose::Animated
@@ -383,6 +390,15 @@ impl App {
             fp.dof = None;
             fp.cutout = false;
         }
+        // VTuber mode's key colour: the avatar alone on a flat colour. A
+        // transparent recording the Director asked for keeps its alpha.
+        if let Some(key) = self.vtuber_key()
+            && !fp.cutout_alpha
+        {
+            fp.cutout = true;
+            // (the Director's own key colour first, when it has one)
+            fp.cutout_key.get_or_insert(key);
+        }
         let particle_floor = self.studio_root().with_z(view.floor.z);
         let lists = &mut self.scene.lists;
         crate::scene::avatar_studio::hide_region_terrain(lists);
@@ -518,6 +534,19 @@ impl App {
                             &mut self.avatar_studio.lighting,
                             demo_menu.as_deref() == Some("lighting-menu") && self.frame_count == 800,
                         );
+                        if crate::ui::widgets::action_button(
+                            ui,
+                            &self.palette,
+                            "mood-smile-filled",
+                            aurora_i18n::tr!("vtuber-title"),
+                            crate::ui::widgets::ActionKind::Flat,
+                            egui::vec2(0.0, crate::ui::bars::islands::SLOT),
+                        )
+                        .on_hover_text(aurora_i18n::tr!("vtuber-studio-tip"))
+                        .clicked()
+                        {
+                            self.panels.vtuber = !self.panels.vtuber;
+                        }
                         let kind = if self.panels.studio_lights {
                             crate::ui::widgets::ActionKind::SoftAccent
                         } else {
@@ -555,6 +584,9 @@ impl App {
                         {
                             self.avatar_studio.animation_editor = !self.avatar_studio.animation_editor;
                             if self.avatar_studio.animation_editor {
+                                // the editor and VTuber tracking both pose the avatar: the
+                                // editor takes over and the tracking stops
+                                self.vtuber.stop();
                                 self.ik_editor.open_animation_editor_from_studio(&self.world);
                             } else {
                                 self.ik_editor.close_animation_editor_by_button(ctx);

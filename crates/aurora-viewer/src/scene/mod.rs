@@ -1307,6 +1307,9 @@ pub struct Scene {
     /// of its couple mode.
     pub ik_edit_others: HashMap<Uuid, ik::EditRequest>,
     pub poser: HashMap<Uuid, Arc<crate::ik_edit::poser::SubjectPose>>,
+    /// VTuber mode in the world: the tracked joints, laid over our own
+    /// avatar's animation. Set each frame.
+    pub tracked: Option<Arc<crate::vtuber::retarget::Layer>>,
     /// Follow receipt clocks instead of the Legacy Viewer's activation / pause clock.
     pub synchronize_animations: bool,
     /// LiveMesh's elbow and knee bend of our avatar (`anim::PreviewBend`).
@@ -2848,6 +2851,7 @@ impl Scene {
             ik_edit: ik::EditRequest::default(),
             ik_edit_others: HashMap::new(),
             poser: HashMap::new(),
+            tracked: None,
             synchronize_animations: false,
             preview_bend: anim::PreviewBend::default(),
             animation_speed: 1.0,
@@ -9125,6 +9129,7 @@ impl Scene {
                 world.avatar_models.insert(owner, model);
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
+            motions.tracked = self.tracked.clone().filter(|_| owner == world.agent_id);
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
             // (the import window's copy follows its player's own clock)
             let preview = if owner == world.agent_id && !self.ik_edit.active {
@@ -9512,6 +9517,19 @@ impl Scene {
             Some(e) => Some(p + r * (e - world.avatar_lib.pelvis)),
             None => self.head_world(world, id, now),
         }
+    }
+
+    /// The way from our own avatar's eyes to a point, in its axes (x forward,
+    /// y left, z up).
+    pub fn own_eyes_to(&self, world: &World, point: Vec3, now: Instant) -> Option<Vec3> {
+        let idx = world.objects.index_of_uuid(&world.agent_id)?;
+        let (_, r, _) = Self::object_transform(world, idx, now, 0)?;
+        let mut eyes = self.eyes_world(world, &world.agent_id, now)?;
+        if world.avatar_studio && self.studio_pose == crate::avatar_studio::Pose::Animated {
+            // (the animated eyes are read before the studio's Hover Height)
+            eyes.z += world.avatar_studio_lift;
+        }
+        Some(r.inverse() * (point - eyes))
     }
 
     /// The animated left system eye relative to the avatar root, before its
@@ -12269,6 +12287,14 @@ mod tests {
         let look = scene.eyes_world(&world, &owner, now).expect("look-at eyes");
         let head_world = scene.head_world(&world, &owner, now).expect("head");
         assert!(look.distance(head_world) < 0.3, "{look} / {head_world}");
+        // in the studio, the eyes that look at the camera are lifted with the
+        // avatar
+        let low = scene.own_eyes_to(&world, look + Vec3::X, now).expect("own eyes");
+        (world.avatar_studio, world.avatar_studio_lift) = (true, 0.25);
+        scene.studio_pose = crate::avatar_studio::Pose::Animated;
+        let lifted = scene.own_eyes_to(&world, look + Vec3::X, now).expect("own eyes");
+        assert!((low.z - lifted.z - 0.25).abs() < 1e-4, "{low} / {lifted}");
+        (world.avatar_studio, world.avatar_studio_lift) = (false, 0.0);
 
         let settings = CameraSettings::default();
         let mut camera = Camera::default();

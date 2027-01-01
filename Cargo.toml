@@ -32,6 +32,11 @@ lto = "off"
 [profile.dev.package."*"]
 opt-level = 3
 
+# The webcam's pictures and the trackers' kernels, 30 to 60 times a second:
+# at 1 their loops are not vectorised and the tracking falls to 10 a second.
+[profile.dev.package.aurora-vtuber]
+opt-level = 3
+
 # The one exception to the single profile: the viewer crate's own test
 # executable, the heaviest compile of the workspace, is built without
 # optimisation. It only runs the tests, and the CI builds them unoptimised
