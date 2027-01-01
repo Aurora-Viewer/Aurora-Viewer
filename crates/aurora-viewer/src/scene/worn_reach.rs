@@ -52,21 +52,26 @@ impl Scene {
     /// the ball its wearer's body counts in.
     pub(super) fn note_worn_reach(&mut self, idx: usize) {
         let reach = self.gpu.get(idx).filter(|_| counts()).and_then(|g| self.worn_reach_of(g));
-        if reach.is_some_and(|r| r > BODY_VIEW) {
-            self.worn_reach.insert(idx);
-        } else if reach.is_none_or(|r| r < LET_GO) {
-            self.worn_reach.remove(idx);
+        match reach {
+            Some(r) if r > BODY_VIEW => {
+                self.worn_reach.insert(idx);
+            }
+            Some(_) => {}
+            None => {
+                self.worn_reach.remove(idx);
+            }
         }
     }
 
     /// How far from its wearer's body a worn object reaches, as its last
-    /// visit found it; None for one that draws nothing in the world, and for
-    /// what we wear (our place is always ours).
+    /// visit found it; None for one that stays near it or draws nothing in
+    /// the world, and for what we wear (our place is always ours).
     fn worn_reach_of(&self, g: &ObjGpu) -> Option<f32> {
         let owner = g.owner_avatar.filter(|&o| !g.hud && !g.is_avatar && Some(o) != self.agent_idx)?;
         let wearer = self.gpu.get(owner).filter(|w| w.is_avatar)?;
-        let drawn = g.faces.iter().any(|f| f.pass != Pass::Hidden);
-        drawn.then(|| g.center.distance(wearer.body_place()) + g.radius)
+        let reach = g.center.distance(wearer.body_place()) + g.radius;
+        // (the faces last: nearly everything worn stops at its reach)
+        (reach >= LET_GO && g.faces.iter().any(|f| f.pass != Pass::Hidden)).then_some(reach)
     }
 
     /// The avatars whose body is out of `view` while something they wear is
