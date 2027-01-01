@@ -2736,6 +2736,7 @@ impl Renderer {
                 crate::rt_shadows::gather(
                     &mut self.records,
                     &mut self.cull,
+                    &mut self.geometry,
                     &self.rt_palettes,
                     &mut self.rt_written,
                     rt_camera,

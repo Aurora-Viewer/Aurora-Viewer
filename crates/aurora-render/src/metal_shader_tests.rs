@@ -384,6 +384,7 @@ fn modules() -> Vec<Module> {
         traced("rt pose", &["rt_common.wgsl", "rt_pose.wgsl"], |_| {
             rt(&[include_str!("shaders/rt_pose.wgsl")])
         }),
+        plain!("rt_pose_guard.wgsl"),
         traced(
             "rt lights",
             &[
