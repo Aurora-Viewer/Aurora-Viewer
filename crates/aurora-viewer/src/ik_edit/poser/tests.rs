@@ -563,9 +563,9 @@ fn poser_shoulder_chains_stop_before_the_spine_and_joint_only_moves_no_other_joi
     assert_eq!(pose.rotations, base.rotations);
 }
 
-/// #7657: a face joint moves by itself (jointShouldMoveByItself), to where it
-/// is asked; the tongue bends neither the teeth nor the jaw, and its tip
-/// follows its base.
+/// #7657: a face joint or an eye moves by itself (jointShouldMoveByItself), to
+/// where it is asked; the tongue bends neither the teeth nor the jaw, and its
+/// tip follows its base.
 #[test]
 fn a_face_joint_moves_without_bending_the_jaw() {
     let (world, editor) = fixture();
@@ -577,6 +577,8 @@ fn a_face_joint_moves_without_bending_the_jaw() {
         "mFaceTeethLower",
         "mFaceJaw",
         "mFaceLipCornerLeft",
+        "mEyeLeft",
+        "mEyeRight",
     ] {
         let bone = rig.names[name];
         assert!(kinematics::bent_by_move(rig, bone).is_empty(), "{name} bends no joint");

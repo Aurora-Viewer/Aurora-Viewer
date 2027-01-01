@@ -52,14 +52,16 @@ fn spine(name: &str) -> bool {
 /// collar, and the neck itself still moves directly. Runtime IK keeps its
 /// independent `default_root` policy in scene::ik.
 ///
-/// A face joint moves by itself, as in Firestorm (jointShouldMoveByItself,
-/// indra/newview/fsposeranimator.cpp): solved as a chain, the tongue turned
-/// the teeth and the jaw with it (#7657). Firestorm moves every joint alone
-/// but the head, the shoulders, the elbows, the hands and the feet; here the
-/// other limbs, the wings and the tail keep bending their own chain.
+/// A joint of the face or an eye moves by itself, as in Firestorm
+/// (jointShouldMoveByItself, indra/newview/fsposeranimator.cpp): solved as a
+/// chain, the tongue turned the teeth and the jaw with it (#7657). Firestorm
+/// moves every joint alone but the head, the shoulders, the elbows, the hands
+/// and the feet; here the other limbs, the wings and the tail keep bending
+/// their own chain.
 fn poser_root(rig: &Rig, bone: usize) -> usize {
     let parent = rig.parent[bone].unwrap_or(bone);
-    if rig.canonical_names[bone].starts_with("mFace") || spine(&rig.canonical_names[parent]) {
+    let name = &rig.canonical_names[bone];
+    if name.starts_with("mFace") || name.starts_with("mEye") || spine(&rig.canonical_names[parent]) {
         return bone;
     }
     let root = ik::default_root(rig, bone);

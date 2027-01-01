@@ -185,7 +185,7 @@ relative to the captured initial pose. Children follow their parent with
 the normal skeleton scale rules. Parent offsets are retained during positional
 edits: moving a wrist bends its shoulder/elbow chain, without detaching or
 stretching the hand away from the forearm. A target beyond the chain's reach
-is clamped. The joints of the face (the tongue, the lips, the ears…) move by
+is clamped. The joints of the face (the tongue, the lips, the eyes, the ears…) move by
 themselves, as in Firestorm, and bend nothing; so do the skeleton's root and a
 joint that hangs from the spine (the neck, a collar). Explicit
 scale edits still change proportions through the normal skeleton rules.
