@@ -356,6 +356,8 @@ fn count_buffer() -> wgpu::BufferDescriptor<'static> {
 /// What a view took of its pool, read back a few frames later.
 struct Watch {
     readback: Option<wgpu::Buffer>,
+    /// Delay only replacements refused by the allocator.
+    retry: crate::gpu_alloc::Backoff,
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// The count was copied this frame; its mapping was asked for.
     copied: bool,
@@ -652,6 +654,10 @@ impl Lists {
     /// Once the frame is sent: the count copied by `count_pool` is asked
     /// for, and the one of an earlier frame read if it came.
     pub fn after_submit(&self, device: &wgpu::Device) {
+        self.finish_count(Instant::now, || crate::gpu_alloc::try_buffer(device, &count_buffer()).ok());
+    }
+
+    fn finish_count(&self, now: impl FnOnce() -> Instant, replace: impl FnOnce() -> Option<wgpu::Buffer>) {
         use std::sync::atomic::Ordering;
         let Ok(mut watch) = self.watch.lock() else { return };
         if watch.pending {
@@ -674,11 +680,25 @@ impl Lists {
                     // A failed map must not pin the fronts in Standard.
                     // Keep the last count and never read or reuse this buffer.
                     watch.quiet = 0;
-                    watch.readback = crate::gpu_alloc::try_buffer(device, &count_buffer()).ok();
+                    watch.readback = None;
                 }
                 _ => return,
             }
             watch.pending = false;
+        }
+        if watch.readback.is_none() {
+            // Until this succeeds, count_pool has nowhere to copy the count.
+            // The new buffer will first have data in a later submission.
+            let now = now();
+            if watch.retry.ready(now) {
+                watch.readback = replace();
+                if watch.readback.is_some() {
+                    watch.retry.succeeded();
+                } else {
+                    watch.retry.failed(now);
+                }
+            }
+            return;
         }
         if watch.copied {
             watch.copied = false;
@@ -808,6 +828,7 @@ impl Lists {
         });
         let watch = Watch {
             readback: Some(device.create_buffer(&count_buffer())),
+            retry: crate::gpu_alloc::Backoff::default(),
             state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(MAPPING)),
             copied: false,
             pending: false,
@@ -1034,13 +1055,39 @@ mod tests {
         }
         assert!(lists.release_idle(start + Duration::from_secs(5), true, || true));
 
+        // A failed first map followed by two refused replacements must
+        // neither retry every frame nor lose the counter for good.
+        let watch = lists.watch.get_mut().unwrap();
+        watch.taken = 0;
+        watch.pending = true;
+        watch.state.store(FAILED, Ordering::Release);
+        let step = crate::gpu_alloc::Backoff::FIRST;
+        for at in [start, start + step] {
+            lists.finish_count(|| at, || None);
+            let watch = lists.watch.get_mut().unwrap();
+            assert!(watch.readback.is_none() && !watch.pending && !watch.copied);
+            lists.finish_count(|| at + step / 2, || panic!("retried before the delay elapsed"));
+        }
+        lists.finish_count(|| start + step * 2, || panic!("the second delay should double"));
+        lists.finish_count(|| start + step * 3, || Some(device.create_buffer(&count_buffer())));
+        let watch = lists.watch.get_mut().unwrap();
+        assert!(watch.readback.is_some() && !watch.retry.waiting());
+        assert!(!watch.copied && !watch.pending);
+        assert!(!lists.pool_measured());
+
         queue.write_buffer(&lists.fronts, lists.pool, bytemuck::cast_slice(&[11u32, 0]));
         let mut encoder = device.create_command_encoder(&Default::default());
         lists.count_pool(&mut encoder);
         queue.submit([encoder.finish()]);
         lists.after_submit(&device);
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .unwrap();
         lists.after_submit(&device);
+        assert!(lists.pool_measured());
         let watch = lists.watch.get_mut().unwrap();
         assert_eq!(watch.taken, 11);
         assert!(!watch.pending);

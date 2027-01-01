@@ -303,6 +303,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_MIRRORS=0\|1\|2\|3\|4` | Overrides "Mirrors" (Graphics › Reflections): off to ultra |
 | `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
+| `AURORA_PBR=0\|1` | Turn PBR lighting off or on for this launch only. Check `pbr_enabled` in the `perf settings` line. |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 
 `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
@@ -20616,14 +20617,15 @@ What the inventory must show with these scenarios:
   edges of the cutouts, the highlights and the order of the colours.
   For an animated case, add `AURORA_DEMO_HAIR_CARDS=100,layered,long`
   and check dry and wet clothing separately.
-  For a comparison, enable PBR rendering in Graphics, use
-  `AURORA_DEMO_ALPHA_PLANES=6,0.3,0.25` and `AURORA_PROFILE=1`, and run each
-  material choice with the same camera, resolution and transparency mode.
+  Run each material choice with `AURORA_PBR=1`,
+  `AURORA_DEMO_ALPHA_PLANES=6,0.3,0.25` and `AURORA_PROFILE=1`. Keep the
+  same camera, resolution and transparency mode. Check `pbr_enabled=true`
+  in the `perf settings` line.
   Compare `g_transparent` in the `perf summary` after the shaders have
   compiled. Keep opacity below 0.999 so the Legacy panes stay blended.
-  Repeat `mixed` with PBR lighting off. Look for changes in the blue tint,
+  Repeat `mixed` with `AURORA_PBR=0`. Look for changes in the blue tint,
   coverage and glow of the glTF panes when the diffuse set becomes ready.
-  With PBR lighting back on, the mapped highlights should return. Check
+  Run again with `AURORA_PBR=1`. The mapped highlights should return. Check
   `calls` as well as `blend` when alternating materials. Exact can issue
   more draws for the same faces.
 - **`AURORA_LOD_AFTER_LOAD`** (`scene/lod_hold.rs`, `scene/meshes.rs`).

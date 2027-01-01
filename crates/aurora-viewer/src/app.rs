@@ -2260,6 +2260,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_HDR") {
         settings.hdr_emissive = v != "0";
     }
+    match std::env::var("AURORA_PBR").as_deref() {
+        Ok("0") => settings.pbr_enabled = false,
+        Ok("1") => settings.pbr_enabled = true,
+        _ => {}
+    }
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
