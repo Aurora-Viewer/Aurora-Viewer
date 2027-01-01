@@ -302,6 +302,9 @@ simulator's physics.
   through glass, and lamps that are clean discs.
 - **Freeze the world**: every avatar, animation and moving thing holds still
   while your camera stays free, to line up the perfect angle on a pose.
+- **Quick camera views** let you save eight named views per account and
+  [import camera slots from Aperture](PHOTO_MODE.md). Turn on precision
+  camera for finer adjustments.
 - **Camera presets**: save a whole shot by name and bring it back in one
   click: where the camera stands (held by your avatar, at a place, or
   following an object), the lens, the filters and the light.
