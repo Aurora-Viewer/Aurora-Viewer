@@ -150,8 +150,7 @@ pub fn events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
             return Vec::new();
         };
         return match frame {
-            701..1300 => vec![egui::Event::PointerMoved(start + circle_offset(frame - 700))],
-            1300 => vec![button(start, false)],
+            701.. => vec![egui::Event::PointerMoved(start + circle_offset(frame - 700))],
             _ => Vec::new(),
         };
     }

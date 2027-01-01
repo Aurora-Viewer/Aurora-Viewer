@@ -13,13 +13,21 @@
 //!   little, so these were the real frame's too: a strip of world from the
 //!   wrong moment stood around every window while the camera turned.
 //!
-//! So the windows are drawn once more, alone, on a transparent image
-//! (`still`), and the generated frame is shown under it with their own
-//! transparency. A window being dragged goes to an image of its own
-//! (`moving`), laid on each generated frame at the place between the last
-//! two that this frame's moment asks for, in whole pixels: its text stays as
-//! sharp. What is drawn over the dragged window (a tooltip, a bar) is drawn
-//! again on the generated frame itself.
+//! So the window's image keeps in its alpha, which nobody looks at on an
+//! opaque window, how much of each pixel the interface covers: emptied before
+//! the HUD attachments and the windows ([`FgInterface::begin`]), it fills as
+//! they are drawn, their colours the same. The pass that lays the real frame's
+//! interface over the generated one then changes the world under it by what
+//! changed between the two, as far as it shows through (`over_generated` in
+//! shaders/dlss_fg_mix.wgsl, frame_gen_present.wgsl and fg_interface.wgsl).
+//! Nothing is drawn twice.
+//!
+//! A window being dragged is: it goes to an image of its own (`moving`), laid
+//! on each generated frame at the place between the last two that this frame's
+//! moment asks for, in whole pixels: its text stays as sharp. What is under it
+//! is copied before it is drawn (`under`), and what is drawn over it (a
+//! tooltip, a bar) is drawn again on the generated frame itself. All of that
+//! only on the pixels it passes.
 //!
 //! Only a drag moves a window this way: the pointer holds it, its size is that
 //! of the last frame, and it went no further than the pointer. The windows glued
@@ -31,9 +39,10 @@
 //! glass shows.
 //!
 //! Frame generation's own: Firestorm, Alchemy and the Second Life viewer
-//! have none. Under a modal's blur, on a window with an sRGB image, while
-//! video memory refuses the images, or with `AURORA_FG_INTERFACE=0`, the
-//! frames are shown as before.
+//! have none. Under a modal's blur, on a window with an sRGB image or one
+//! the desktop shows through, or with `AURORA_FG_INTERFACE=0`, the frames are
+//! shown as before; while video memory refuses its two images, a dragged window
+//! moves with the frames drawn.
 
 use crate::gpu_alloc::Backoff;
 use egui::epaint::{ClippedPrimitive, Primitive};
@@ -50,7 +59,7 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
-/// Whether the last frame's windows were drawn apart: a dragged window is
+/// Whether the last frame's interface left what it covers: a dragged window is
 /// marked in the interface only then ([`DraggedWindow::mark`]).
 static WANTED: AtomicBool = AtomicBool::new(false);
 
@@ -184,9 +193,29 @@ pub(crate) struct Moving {
     /// The first primitive drawn over one of them, on its way: it and those
     /// that follow are drawn over the generated frame.
     pub over: Option<usize>,
+    /// All the pixels they pass from where the last frame had them, their
+    /// shadows too: left, top, right, bottom.
+    pub way: [i32; 4],
+    /// Pixels to a point.
+    pub scale: f32,
 }
 
 impl Moving {
+    /// [`Self::way`] in points.
+    fn way_points(&self) -> egui::Rect {
+        let [left, top, right, bottom] = self.way.map(|v| v as f32 / self.scale);
+        egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
+    }
+
+    /// The part of [`Self::way`] inside an image of `size`: left, top, width,
+    /// height. None when nothing of it is.
+    fn way_in(&self, size: wgpu::Extent3d) -> Option<[u32; 4]> {
+        let (w, h) = (size.width as i32, size.height as i32);
+        let [left, top, right, bottom] = self.way;
+        let (x, y, right, bottom) = (left.clamp(0, w), top.clamp(0, h), right.clamp(0, w), bottom.clamp(0, h));
+        (right > x && bottom > y).then(|| [x, y, right - x, bottom - y].map(|v| v as u32))
+    }
+
     fn has(&self, i: usize) -> bool {
         self.windows.iter().any(|w| w.contains(&i))
     }
@@ -228,11 +257,14 @@ pub(crate) fn take_moving(primitives: &mut [ClippedPrimitive], scale: f32) -> Op
             (w.end, at.union(at.translate(back)))
         })
         .collect();
+    let all = ways.iter().fold(egui::Rect::NOTHING, |all, (_, way)| all.union(*way)) * scale;
     let mut moving = Moving {
         windows,
         went,
         at: [at.min.x, at.min.y, at.max.x, at.max.y].map(|v| v.round() as i32),
         over: None,
+        way: [all.min.x.floor(), all.min.y.floor(), all.max.x.ceil(), all.max.y.ceil()].map(|v| v as i32),
+        scale,
     };
     moving.over = (ways.first()?.0..primitives.len()).find(|&i| {
         !moving.has(i)
@@ -261,18 +293,26 @@ fn behind(went: [i32; 2], (nth, count): (u32, u32)) -> [i32; 2] {
     went.map(|by| (by as f32 * left).round() as i32)
 }
 
-/// `primitives` with those `keep` refuses under an empty clip while `draw`
-/// draws them: egui-wgpu counts its buffers by what it is given.
-pub(crate) fn only<T>(primitives: &mut [ClippedPrimitive], keep: impl Fn(usize) -> bool, draw: impl FnOnce(&[ClippedPrimitive]) -> T) -> T {
-    let mut clips = Vec::new();
+/// `primitives` with those `keep` refuses under an empty clip, and the others
+/// cut to `within` (points), while `draw` draws them: egui-wgpu counts its
+/// buffers by what it is given.
+pub(crate) fn only<T>(
+    primitives: &mut [ClippedPrimitive],
+    within: egui::Rect,
+    keep: impl Fn(usize) -> bool,
+    draw: impl FnOnce(&[ClippedPrimitive]) -> T,
+) -> T {
+    let clips: Vec<_> = primitives.iter().map(|p| p.clip_rect).collect();
     for (i, p) in primitives.iter_mut().enumerate() {
-        if !keep(i) {
-            clips.push((i, std::mem::replace(&mut p.clip_rect, egui::Rect::NOTHING)));
-        }
+        p.clip_rect = if keep(i) {
+            p.clip_rect.intersect(within)
+        } else {
+            egui::Rect::NOTHING
+        };
     }
     let drawn = draw(primitives);
-    for (i, clip) in clips {
-        primitives[i].clip_rect = clip;
+    for (p, clip) in primitives.iter_mut().zip(clips) {
+        p.clip_rect = clip;
     }
     drawn
 }
@@ -281,8 +321,7 @@ pub(crate) fn only<T>(primitives: &mut [ClippedPrimitive], keep: impl Fn(usize) 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Shown {
     shift: [i32; 2],
-    moving: u32,
-    pad: u32,
+    pad: [i32; 2],
     at: [i32; 4],
 }
 
@@ -290,108 +329,156 @@ struct Shown {
 /// offset: they are written before the frame's one submission.
 const STEP: u64 = 256;
 
-struct Images {
+/// What a dragged window needs, made at the first drag.
+struct Drag {
     size: wgpu::Extent3d,
     format: wgpu::TextureFormat,
-    still: wgpu::TextureView,
-    /// Made at the first drag.
-    moving: Option<wgpu::TextureView>,
+    /// The real frame without the dragged windows, where they are and where
+    /// they come from ([`Moving::way`]).
+    under: wgpu::Texture,
+    under_view: wgpu::TextureView,
+    /// The dragged windows alone.
+    moving: wgpu::TextureView,
     shown: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    /// FSR's and MetalFX's frames only (DLSS's has images of its own): the
-    /// window's image right before the windows, and the generated frame as
-    /// shown.
-    aside: Option<(wgpu::Texture, wgpu::TextureView, wgpu::TextureView)>,
 }
 
-/// The images of the windows alone, and what they hold.
+/// The windows over the generated frames.
 #[derive(Default)]
 pub(crate) struct FgInterface {
-    images: Option<Images>,
-    /// A refusal of the video memory is tried again later; meanwhile the
-    /// frames are shown as before.
+    /// What empties the window's alpha, for its format.
+    empty: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    drag: Option<Drag>,
+    /// A refusal of the video memory is tried again later; meanwhile a
+    /// dragged window moves at the rate of the frames drawn.
     backoff: Backoff,
-    /// This frame's dragged window, drawn into `moving`.
+    /// This frame's dragged windows.
     moving: Option<Moving>,
-    /// This frame's windows are in the images.
-    drawn: bool,
+    /// This frame's window image holds in its alpha what its interface covers.
+    apart: bool,
 }
 
-impl Images {
-    fn new(device: &wgpu::Device, size: wgpu::Extent3d, format: wgpu::TextureFormat, aside: bool) -> Images {
-        let layout = {
-            let texture = |binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            };
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("frame gen interface"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: true,
-                            min_binding_size: wgpu::BufferSize::new(size_of::<Shown>() as u64),
-                        },
-                        count: None,
-                    },
-                    texture(1),
-                    texture(2),
-                    texture(3),
-                    texture(4),
-                    texture(5),
-                ],
-            })
-        };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("frame gen interface"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/fg_interface.wgsl").into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("frame gen interface"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        use crate::pipeline_cache::CachedPipelines as _;
-        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-            label: Some("frame gen interface"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
+/// A full-screen pass: `shader` (its `vs` and `fs`) into `format`, the
+/// channels of `write_mask`.
+fn full_screen(
+    device: &wgpu::Device,
+    shader: &str,
+    layout: Option<&wgpu::BindGroupLayout>,
+    format: wgpu::TextureFormat,
+    write_mask: wgpu::ColorWrites,
+) -> wgpu::RenderPipeline {
+    use crate::pipeline_cache::CachedPipelines as _;
+    let label = Some("frame gen interface");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label,
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label,
+        bind_group_layouts: layout.map(Some).as_slice(),
+        immediate_size: 0,
+    });
+    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A pass over what `view` holds.
+fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("frame gen interface"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+impl Drag {
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d, format: wgpu::TextureFormat) -> Drag {
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame gen interface"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<Shown>() as u64),
+                    },
+                    count: None,
+                },
+                texture(1),
+                texture(2),
+                texture(3),
+                texture(4),
+            ],
         });
-        Images {
+        let shader = include_str!("shaders/fg_interface.wgsl");
+        let pipeline = full_screen(device, shader, Some(&layout), format, wgpu::ColorWrites::ALL);
+        let under = image(
+            device,
+            "frame gen under a dragged window",
             size,
             format,
-            still: layer(device, "frame gen windows", size, format),
-            moving: None,
+            wgpu::TextureUsages::COPY_DST,
+        );
+        let moving = image(
+            device,
+            "frame gen dragged window",
+            size,
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        Drag {
+            size,
+            format,
+            under_view: under.create_view(&Default::default()),
+            under,
+            moving: moving.create_view(&Default::default()),
             shown: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("frame gen interface"),
                 size: STEP * u64::from(crate::fg_count::FG_FRAMES_MOST),
@@ -400,11 +487,6 @@ impl Images {
             }),
             layout,
             pipeline,
-            aside: aside.then(|| {
-                let before = image(device, "frame gen before the windows", size, format, wgpu::TextureUsages::COPY_DST);
-                let view = before.create_view(&wgpu::TextureViewDescriptor::default());
-                (before, view, layer(device, "frame gen as shown", size, format))
-            }),
         }
     }
 }
@@ -428,242 +510,213 @@ fn image(
     })
 }
 
-fn layer(device: &wgpu::Device, label: &str, size: wgpu::Extent3d, format: wgpu::TextureFormat) -> wgpu::TextureView {
-    image(device, label, size, format, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&wgpu::TextureViewDescriptor::default())
-}
-
 /// Draws primitives into a view, its content kept or not: the renderer's
 /// `draw_ui`.
 type DrawUi<'a> = &'a dyn Fn(&mut wgpu::CommandEncoder, &wgpu::TextureView, &[ClippedPrimitive], wgpu::LoadOp<wgpu::Color>);
 
+/// What is drawn over a generated frame laid under the windows, for the
+/// passes that lay it there ([`FgInterface::over_generated`]): given the
+/// image to draw into, the real frame before its interface and the generated
+/// one. None for a frame shown as before.
+pub(crate) type Over<'a> = Option<&'a mut dyn FnMut(&mut wgpu::CommandEncoder, [&wgpu::TextureView; 3])>;
+
+/// The window's image a frame is drawn into.
+pub(crate) struct Window<'a> {
+    pub texture: &'a wgpu::Texture,
+    pub view: &'a wgpu::TextureView,
+    /// Nobody looks at its alpha once it is shown.
+    pub opaque: bool,
+}
+
 impl FgInterface {
-    /// A frame whose windows are drawn apart, at the window's `size` and
-    /// `format`: the images made first where they do not fit. False when the
-    /// frame is shown as before (`lost`: the device is lost, which is not
-    /// the memory's refusal). `aside`: for FSR's and MetalFX's frames.
+    /// A frame the next ones are generated to, its world and labels drawn in
+    /// `window`, its HUD attachments and windows not yet: the alpha emptied,
+    /// so that they leave there what they cover. Where that cannot be, the
+    /// frame is shown as before. `lost`: the device is lost, which is not the
+    /// memory's refusal.
     pub(crate) fn begin(
         &mut self,
         device: &wgpu::Device,
-        (size, format): (wgpu::Extent3d, wgpu::TextureFormat),
-        aside: bool,
+        encoder: &mut wgpu::CommandEncoder,
+        window: &Window,
         moving: Option<Moving>,
         lost: bool,
-    ) -> bool {
-        (self.drawn, self.moving) = (false, None);
-        // (the transparency takes 8 bits; an sRGB image would blend the
-        // windows in another encoding than the generated frame's values)
+    ) {
+        self.none();
+        let (size, format) = (window.texture.size(), window.texture.format());
+        // (8 bits of alpha; an sRGB image would blend in another encoding
+        // than the generated frame's values)
         let taken = matches!(format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm);
-        if !enabled() || !taken {
-            return false;
+        if !enabled() || !taken || !window.opaque {
+            return;
         }
-        let fits = |i: &Images| i.size == size && i.format == format && i.aside.is_some() == aside;
-        if !self.images.as_ref().is_some_and(fits) {
-            self.images = None;
-            if !self.made(
-                device,
-                lost,
-                |_| Images::new(device, size, format, aside),
-                |this, made| this.images = Some(made),
-            ) {
-                return false;
-            }
+        if self.empty.as_ref().is_none_or(|(made, _)| *made != format) {
+            let shader = include_str!("shaders/fg_interface_empty.wgsl");
+            let pipeline = full_screen(device, shader, None, format, wgpu::ColorWrites::ALPHA);
+            self.empty = Some((format, pipeline));
         }
+        let Some((_, empty)) = &self.empty else { return };
+        let mut pass = over(encoder, window.view);
+        pass.set_pipeline(empty);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        self.apart = true;
         WANTED.store(true, Ordering::Relaxed);
-        if moving.is_some() && self.images.as_ref().is_some_and(|i| i.moving.is_none()) {
-            // (refused: the window moves at the rate of the frames drawn)
-            let make = |_: &Self| layer(device, "frame gen dragged window", size, format);
-            self.made(device, lost, make, |this, made| {
-                if let Some(images) = &mut this.images {
-                    images.moving = Some(made);
-                }
-            });
-        }
-        self.moving = moving.filter(|_| self.images.as_ref().is_some_and(|i| i.moving.is_some()));
-        self.drawn = true;
-        true
-    }
-
-    /// Video memory asked for what `make` makes, `keep` given it; false when
-    /// it is refused or was a moment ago.
-    fn made<T>(&mut self, device: &wgpu::Device, lost: bool, make: impl FnOnce(&Self) -> T, keep: impl FnOnce(&mut Self, T)) -> bool {
-        let now = Instant::now();
-        if !self.backoff.ready(now) {
-            return false;
-        }
-        let (made, refused) = crate::gpu_alloc::scoped(device, || make(self));
-        if refused {
-            if !lost {
-                log::warn!("frame generation: the video memory refused the images of the windows: they show as before for now");
-                self.backoff.failed_try(now);
+        // (a window image that cannot be copied: as the glass, not there)
+        let Some(moving) = moving.filter(|_| window.texture.usage().contains(wgpu::TextureUsages::COPY_SRC)) else {
+            return;
+        };
+        if !self.drag.as_ref().is_some_and(|d| d.size == size && d.format == format) {
+            self.drag = None;
+            let now = Instant::now();
+            if !self.backoff.ready(now) {
+                return;
             }
-            return false;
+            let (made, refused) = crate::gpu_alloc::scoped(device, || Drag::new(device, size, format));
+            if refused {
+                if !lost {
+                    log::warn!(
+                        "frame generation: the video memory refused the images of a dragged window: it moves with the frames drawn for now"
+                    );
+                    self.backoff.failed_try(now);
+                }
+                return;
+            }
+            self.backoff.succeeded();
+            self.drag = Some(made);
         }
-        self.backoff.succeeded();
-        keep(self, made);
-        true
+        self.moving = Some(moving);
     }
 
-    /// The window's image right before the windows, for FSR's and MetalFX's
-    /// frames.
-    pub(crate) fn copy_before(&self, encoder: &mut wgpu::CommandEncoder, window: &wgpu::Texture) {
-        if let Some((before, ..)) = self.images.as_ref().filter(|_| self.drawn).and_then(|i| i.aside.as_ref()) {
-            encoder.copy_texture_to_texture(window.as_image_copy(), before.as_image_copy(), before.size());
+    /// The windows drawn into the window's image by `draw`, once; the
+    /// dragged ones also alone, and what is under them kept. The image holds
+    /// what it would without a drag: nothing that changes its turn touches
+    /// what it passes ([`take_moving`]).
+    pub(crate) fn draw(&self, encoder: &mut wgpu::CommandEncoder, window: &Window, primitives: &mut [ClippedPrimitive], draw: DrawUi) {
+        let (Some(moving), Some(drag)) = (&self.moving, &self.drag) else {
+            draw(encoder, window.view, primitives, wgpu::LoadOp::Load);
+            return;
+        };
+        let everywhere = egui::Rect::EVERYTHING;
+        let before = |i| i < moving.over.unwrap_or(usize::MAX) && !moving.has(i);
+        only(primitives, everywhere, before, |p| {
+            draw(encoder, window.view, p, wgpu::LoadOp::Load);
+        });
+        if let Some([x, y, width, height]) = moving.way_in(drag.size) {
+            let origin = wgpu::Origin3d { x, y, z: 0 };
+            let part = |texture| wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin,
+                aspect: wgpu::TextureAspect::All,
+            };
+            let size = wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(part(window.texture), part(&drag.under), size);
         }
-    }
-
-    /// The windows alone, `primitives` drawn by `draw`; `first`: onto
-    /// nothing, then over the ones already drawn.
-    pub(crate) fn draw(&self, encoder: &mut wgpu::CommandEncoder, primitives: &mut [ClippedPrimitive], first: bool, draw: DrawUi) {
-        let Some(images) = self.images.as_ref().filter(|_| self.drawn) else {
-            return;
-        };
-        let load = if first {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-        let Some(moving) = &self.moving else {
-            draw(encoder, &images.still, primitives, load);
-            return;
-        };
-        let over = moving.over.unwrap_or(usize::MAX);
         only(
             primitives,
-            |i| i < over && !moving.has(i),
-            |p| draw(encoder, &images.still, p, load),
+            everywhere,
+            |i| !before(i),
+            |p| {
+                draw(encoder, window.view, p, wgpu::LoadOp::Load);
+            },
         );
-        if let Some(view) = &images.moving {
-            only(primitives, |i| moving.has(i), |p| draw(encoder, view, p, load));
-        }
+        only(
+            primitives,
+            everywhere,
+            |i| moving.has(i),
+            |p| {
+                draw(encoder, &drag.moving, p, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            },
+        );
     }
 
     /// A frame none is generated with, or shown as before.
     pub(crate) fn none(&mut self) {
-        (self.drawn, self.moving) = (false, None);
+        (self.apart, self.moving) = (false, None);
     }
 
-    /// Whether this frame's windows were drawn apart.
-    pub(crate) fn drawn(&self) -> bool {
-        self.drawn
+    /// Whether this frame's window image holds in its alpha what its
+    /// interface covers.
+    pub(crate) fn apart(&self) -> bool {
+        self.apart
     }
 
-    /// The `nth` of `count` generated frames (from 1) as shown, into
-    /// `target` (the window's format): `between` under the windows.
-    /// `before_windows` and `world`: the window's image right before them,
-    /// and before the HUD attachments. `draw` draws what is over the dragged
-    /// window.
-    #[expect(clippy::too_many_arguments, reason = "the pass's images, by name")]
-    pub(crate) fn compose(
+    /// The dragged windows on the `nth` of `count` generated frames (from 1),
+    /// in `target` (the window's format), where the real frame's windows were
+    /// laid over it: drawn again there, each at its place on this frame.
+    /// `world` and `between`: the real frame before its interface, and the
+    /// generated one. `draw` draws what is over the dragged windows.
+    pub(crate) fn over_generated(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        before_windows: &wgpu::TextureView,
-        world: &wgpu::TextureView,
-        between: &wgpu::TextureView,
+        [target, world, between]: [&wgpu::TextureView; 3],
         nth: (u32, u32),
         primitives: Option<&mut [ClippedPrimitive]>,
         draw: DrawUi,
     ) {
-        let Some(images) = self.images.as_ref().filter(|_| self.drawn) else {
+        let (Some(moving), Some(drag)) = (&self.moving, &self.drag) else {
+            return;
+        };
+        let Some([x, y, width, height]) = moving.way_in(drag.size) else {
             return;
         };
         let at = STEP * u64::from((nth.0 - 1).min(crate::fg_count::FG_FRAMES_MOST - 1));
         let shown = Shown {
-            shift: self.moving.as_ref().map_or([0, 0], |m| behind(m.went, nth)),
-            moving: u32::from(self.moving.is_some()),
-            pad: 0,
-            at: self.moving.as_ref().map_or([0; 4], |m| m.at),
+            shift: behind(moving.went, nth),
+            pad: [0; 2],
+            at: moving.at,
         };
-        queue.write_buffer(&images.shown, at, bytemuck::bytes_of(&shown));
+        queue.write_buffer(&drag.shown, at, bytemuck::bytes_of(&shown));
         let view = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame gen interface"),
-            layout: &images.layout,
+            layout: &drag.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &images.shown,
+                        buffer: &drag.shown,
                         offset: 0,
                         size: wgpu::BufferSize::new(size_of::<Shown>() as u64),
                     }),
                 },
-                view(1, before_windows),
+                view(1, &drag.under_view),
                 view(2, world),
                 view(3, between),
-                view(4, &images.still),
-                view(5, images.moving.as_ref().filter(|_| self.moving.is_some()).unwrap_or(&images.still)),
+                view(4, &drag.moving),
             ],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("frame gen interface"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&images.pipeline);
+        let mut pass = over(encoder, target);
+        pass.set_scissor_rect(x, y, width, height);
+        pass.set_pipeline(&drag.pipeline);
         pass.set_bind_group(0, &group, &[at as u32]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        if let Some(over) = self.moving.as_ref().and_then(|m| m.over)
-            && let Some(primitives) = primitives
-        {
-            only(primitives, |i| i >= over, |p| draw(encoder, target, p, wgpu::LoadOp::Load));
+        if let (Some(over), Some(primitives)) = (moving.over, primitives) {
+            only(
+                primitives,
+                moving.way_points(),
+                |i| i >= over && !moving.has(i),
+                |p| {
+                    draw(encoder, target, p, wgpu::LoadOp::Load);
+                },
+            );
         }
-    }
-
-    /// FSR's and MetalFX's generated frame as shown, from `between` and
-    /// `world` ([`Self::compose`]): an image of its own. None when this
-    /// frame's windows were not drawn apart.
-    pub(crate) fn compose_aside(
-        &self,
-        (device, queue): (&wgpu::Device, &wgpu::Queue),
-        world: &wgpu::TextureView,
-        between: &wgpu::TextureView,
-        primitives: Option<&mut [ClippedPrimitive]>,
-        draw: DrawUi,
-    ) -> Option<wgpu::CommandBuffer> {
-        let (_, before, shown) = self.images.as_ref().filter(|_| self.drawn)?.aside.as_ref()?;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("frame gen interface"),
-        });
-        self.compose(
-            (device, queue),
-            &mut encoder,
-            shown,
-            before,
-            world,
-            between,
-            (1, 1),
-            primitives,
-            draw,
-        );
-        Some(encoder.finish())
-    }
-
-    /// The image [`Self::compose_aside`] drew.
-    pub(crate) fn shown_aside(&self) -> Option<&wgpu::TextureView> {
-        self.images.as_ref().filter(|_| self.drawn)?.aside.as_ref().map(|(.., shown)| shown)
     }
 
     /// Frame generation is off: the images go, their memory the world's.
     pub(crate) fn free(&mut self) {
-        self.images = None;
-        (self.drawn, self.moving) = (false, None);
+        self.drag = None;
+        self.none();
         WANTED.store(false, Ordering::Relaxed);
     }
 }
@@ -829,6 +882,10 @@ mod tests {
             let drawn = |range: Range<usize>| primitives[range].iter().map(drawn_in).fold(Rect::NOTHING, Rect::union);
             let window = drawn(moving.windows[0].clone());
             assert!(window.min.x > 300.0 && window.max.x < 600.0, "{window:?}");
+            // from where the last frame had it
+            let from = window.union(window.translate(vec2(-16.0, -4.0)));
+            assert!(moving.way_points().contains_rect(from), "{:?} in {from:?}", moving.way);
+            assert!(from.expand(1.0).contains_rect(moving.way_points()), "{:?} in {from:?}", moving.way);
             assert!(drawn(0..moving.windows[0].start).max.x < 300.0, "the window under it is not in it");
             assert_eq!(moving.over, Some(moving.windows[0].end + 1), "the tooltip, after the marker");
             // no callback is left for egui-wgpu
@@ -927,6 +984,30 @@ mod tests {
     }
 
     #[test]
+    fn the_way_is_cut_to_the_image() {
+        let size = wgpu::Extent3d {
+            width: 100,
+            height: 50,
+            depth_or_array_layers: 1,
+        };
+        let way = |way| {
+            let moving = Moving {
+                windows: Vec::new(),
+                went: [1, 0],
+                at: way,
+                over: None,
+                way,
+                scale: 2.0,
+            };
+            moving.way_in(size)
+        };
+        assert_eq!(way([10, 20, 30, 45]), Some([10, 20, 20, 25]));
+        assert_eq!(way([-10, -20, 130, 145]), Some([0, 0, 100, 50]));
+        assert_eq!(way([100, 20, 130, 45]), None, "beside it");
+        assert_eq!(way([-30, 20, 0, 45]), None, "on its other side");
+    }
+
+    #[test]
     fn what_is_left_out_of_a_draw_comes_back() {
         let quad = |x: f32| ClippedPrimitive {
             clip_rect: Rect::from_min_size(pos2(x, 0.0), vec2(5.0, 5.0)),
@@ -934,21 +1015,67 @@ mod tests {
         };
         let mut primitives = [quad(0.0), quad(10.0), quad(20.0)];
         let before = primitives.each_ref().map(|p| p.clip_rect);
-        let drawn = only(
-            &mut primitives,
-            |i| i == 1,
-            |p| p.iter().map(|p| p.clip_rect.is_positive()).collect::<Vec<_>>(),
-        );
-        assert_eq!(drawn, [false, true, false]);
+        let within = Rect::from_min_max(pos2(12.0, -9.0), pos2(99.0, 2.0));
+        let clips = |p: &[ClippedPrimitive]| p.iter().map(|p| p.clip_rect).collect::<Vec<_>>();
+        let drawn = only(&mut primitives, Rect::EVERYTHING, |i| i == 1, clips);
+        assert_eq!(drawn, [Rect::NOTHING, before[1], Rect::NOTHING]);
+        let drawn = only(&mut primitives, within, |i| i == 1, clips);
+        assert_eq!(drawn[1], Rect::from_min_max(pos2(12.0, 0.0), pos2(15.0, 2.0)));
         assert_eq!(primitives.each_ref().map(|p| p.clip_rect), before);
     }
 
     const SIDE: u32 = 64;
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-    /// The generated frame as shown, on a GPU: a world that is one colour on
-    /// the real frame and another on the generated one, a HUD attachment, a
-    /// window that stays with a soft shadow, and a dragged one.
+    /// The three shaders that lay the real frame's interface over a generated
+    /// one do it by the same rule.
+    #[test]
+    fn the_rule_is_the_same_in_every_shader() {
+        let rule = |shader: &'static str| {
+            let from = shader.find("fn over_generated").expect("the rule");
+            let to = from + shader[from..].find("\n}").expect("its end");
+            shader[from..to].replace("\r\n", "\n")
+        };
+        let here = rule(include_str!("shaders/fg_interface.wgsl"));
+        assert_eq!(here, rule(include_str!("shaders/dlss_fg_mix.wgsl")));
+        assert_eq!(here, rule(include_str!("shaders/frame_gen_present.wgsl")));
+    }
+
+    /// egui's pass for the tests.
+    fn egui_pass(
+        egui: &egui_wgpu::Renderer,
+        sd: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        primitives: &[ClippedPrimitive],
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) {
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        egui.render(&mut pass.forget_lifetime(), primitives, sd);
+    }
+
+    /// The generated frame laid under the windows (dlss_fg.rs, `present_into`).
+    fn lay(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup) {
+        let mut pass = over(encoder, view);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The frames as shown, on a GPU: a world that is one colour on the real
+    /// frame and another on the generated one, two HUD attachments, a window
+    /// that stays with a soft shadow, and a dragged one.
     #[test]
     fn the_windows_are_over_the_generated_frame_gpu() {
         let _gpu = crate::test_gpu::lock();
@@ -960,8 +1087,9 @@ mod tests {
             height: SIDE,
             depth_or_array_layers: 1,
         };
+        let all = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT;
         let filled = |pixel: &dyn Fn(u32, u32) -> [u8; 4]| {
-            let texture = image(&device, "filled", size, FORMAT, wgpu::TextureUsages::COPY_DST);
+            let texture = image(&device, "filled", size, FORMAT, all);
             let data: Vec<u8> = (0..SIDE * SIDE).flat_map(|i| pixel(i % SIDE, i / SIDE)).collect();
             queue.write_texture(
                 texture.as_image_copy(),
@@ -973,11 +1101,11 @@ mod tests {
                 },
                 size,
             );
-            texture.create_view(&Default::default())
+            let view = texture.create_view(&Default::default());
+            (texture, view)
         };
-        let (real, generated, hud) = ([200, 40, 40, 255], [40, 200, 40, 255], [10, 10, 250, 255]);
+        let (real, generated) = ([200, 40, 40, 255], [40, 200, 40, 255]);
         let world = filled(&|_, _| real);
-        let before = filled(&|x, y| if x < 8 && y < 8 { hud } else { real });
         let between = filled(&|_, _| generated);
 
         let mut egui = egui_wgpu::Renderer::new(&device, FORMAT, Default::default());
@@ -995,118 +1123,336 @@ mod tests {
         };
         let square = |x: f32, y: f32, side: f32| Rect::from_min_size(pos2(x, y), Vec2::splat(side));
         let shadow = egui::Color32::from_black_alpha(128);
+        let glow = egui::Color32::from_rgba_premultiplied(20, 10, 30, 0);
+        let glassy = egui::Color32::from_rgba_unmultiplied(10, 10, 250, 128);
         let mut primitives = [
+            // the HUD attachments, one seen through, under the window's shadow
+            quad(square(0.0, 0.0, 8.0), egui::Color32::BLUE),
+            quad(square(10.0, 0.0, 14.0), glassy),
             quad(square(20.0, 0.0, 16.0), shadow),
             quad(square(24.0, 4.0, 8.0), egui::Color32::WHITE),
             quad(square(40.0, 40.0, 10.0), egui::Color32::YELLOW),
             // (glued to it, partly outside)
             quad(square(58.0, 28.0, 10.0), egui::Color32::YELLOW),
+            // over the dragged one, and past where it goes
             quad(square(38.0, 48.0, 4.0), egui::Color32::WHITE),
+            quad(Rect::from_min_max(pos2(44.0, 42.0), pos2(48.0, 62.0)), shadow),
+            // light added to what is under it
+            quad(square(10.0, 60.0, 4.0), glow),
+            quad(square(24.0, 10.0, 4.0), glow),
         ];
+        let huds = 2;
         let sd = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [SIDE, SIDE],
             pixels_per_point: 1.0,
         };
-        let moving = Moving {
-            windows: vec![2..3, 3..4],
+        let dragged = Moving {
+            windows: vec![4..5, 5..6],
             went: [16, 0],
             at: [40, 28, 68, 50],
-            over: Some(4),
+            over: Some(6),
+            way: [24, 28, 68, 50],
+            scale: 1.0,
         };
-        let mut windows = FgInterface::default();
-        assert!(windows.begin(&device, (size, FORMAT), false, Some(moving), false));
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let mut commands = egui.update_buffers(&device, &queue, &mut encoder, &primitives, &sd);
-        let draw = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, p: &[ClippedPrimitive], load| {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            egui.render(&mut pass.forget_lifetime(), p, &sd);
-        };
-        windows.draw(&mut encoder, &mut primitives, true, &draw);
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
-        // both frames of 3x in one submission, each with its own place
-        let shown: Vec<_> = (1..=2u32)
-            .map(|nth| {
-                let shown = image(&device, "shown", size, FORMAT, usage);
-                let view = shown.create_view(&Default::default());
-                windows.compose(
-                    (&device, &queue),
-                    &mut encoder,
-                    &view,
-                    &before,
-                    &world,
-                    &between,
-                    (nth, 2),
-                    Some(&mut primitives),
-                    &draw,
-                );
-                let read = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("read"),
-                    size: u64::from(SIDE * SIDE * 4),
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                });
-                encoder.copy_texture_to_buffer(
-                    shown.as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &read,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(SIDE * 4),
-                            rows_per_image: None,
-                        },
-                    },
-                    size,
-                );
-                read
-            })
-            .collect();
-        commands.push(encoder.finish());
-        queue.submit(commands);
-        for (nth, read) in shown.iter().enumerate() {
-            let pixels: Vec<[u8; 4]> = crate::test_gpu::read(&device, &queue, read);
-            let at = |x: u32, y: u32| pixels[(y * SIDE + x) as usize];
-            let near = |x, y, wanted: [u8; 4], what: &str| {
-                let got = at(x, y);
-                let far = got.iter().zip(&wanted).map(|(a, b)| a.abs_diff(*b)).max();
-                assert!(far <= Some(1), "{what} on frame {nth}: {got:?}, not {wanted:?}");
+        let draw =
+            |egui: &egui_wgpu::Renderer, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, p: &[ClippedPrimitive], load| {
+                egui_pass(egui, &sd, encoder, view, p, load);
             };
-            near(60, 20, generated, "the world");
-            near(4, 4, hud, "the HUD attachment");
-            near(26, 6, [255; 4], "the window that stays");
-            // the shadow darkens the generated frame's own world: it showed
-            // the real frame's, a strip of another moment around the window
-            near(21, 1, [20, 100, 20, 255], "the shadow");
-            // 16 pixels in three steps: 11, then 5, short of its place
-            let left = [11, 5][nth];
-            let yellow = [255, 255, 0, 255];
-            near(40 - left, 44, yellow, "the dragged window");
-            near(49 - left, 44, yellow, "the dragged window's other side");
-            near(39 - left, 44, generated, "the world before it");
-            near(50 - left, 44, generated, "the world it left");
-            near(40, 50, [255; 4], "what is over it stays");
-            // what the viewer's edge cuts off is not drawn: on its way the
-            // window still reaches its own side
-            near(58 - left, 32, yellow, "the window over the edge");
-            near((67 - left).min(SIDE - 1), 32, yellow, "its side over the edge");
-            if 68 - left < SIDE {
-                near(68 - left, 32, generated, "the world beside it");
+        let read = |encoder: &mut wgpu::CommandEncoder, shown: &wgpu::Texture| {
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read"),
+                size: u64::from(SIDE * SIDE * 4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                shown.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SIDE * 4),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            read
+        };
+        for moving in [None, Some(dragged)] {
+            let drags = moving.is_some();
+            let plain = filled(&|_, _| real);
+            let (window, view) = filled(&|_, _| real);
+            let target = Window {
+                texture: &window,
+                view: &view,
+                opaque: true,
+            };
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut commands = egui.update_buffers(&device, &queue, &mut encoder, &primitives, &sd);
+            let draw = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, p: &[ClippedPrimitive], load| {
+                draw(&egui, encoder, view, p, load);
+            };
+            draw(&mut encoder, &plain.1, &primitives, wgpu::LoadOp::Load);
+            let plainly = read(&mut encoder, &plain.0);
+            let mut windows = FgInterface::default();
+            windows.begin(&device, &mut encoder, &target, moving, false);
+            assert!(windows.apart());
+            assert_eq!(windows.moving.is_some(), drags);
+            only(
+                &mut primitives,
+                Rect::EVERYTHING,
+                |i| i < huds,
+                |p| {
+                    draw(&mut encoder, &view, p, wgpu::LoadOp::Load);
+                },
+            );
+            let clips = primitives.each_ref().map(|p| p.clip_rect);
+            for hud in &mut primitives[..huds] {
+                hud.clip_rect = Rect::NOTHING;
+            }
+            windows.draw(&mut encoder, &target, &mut primitives, &draw);
+            let drawn = read(&mut encoder, &window);
+            // both frames of 3x in one submission, each with its own place,
+            // then one whose world did not move
+            let mixes = [&between.1, &world.1].map(|between| crate::dlss_fg::mix(&device, [&view, &world.1, between], FORMAT));
+            let shown: Vec<_> = [(&between.1, &mixes[0], 1), (&between.1, &mixes[0], 2), (&world.1, &mixes[1], 1)]
+                .into_iter()
+                .map(|(between, ([_, apart], group, _), nth)| {
+                    let (shown, shown_view) = filled(&|_, _| [9; 4]);
+                    lay(&mut encoder, &shown_view, apart, group);
+                    windows.over_generated(
+                        (&device, &queue),
+                        &mut encoder,
+                        [&shown_view, &world.1, between],
+                        (nth, 2),
+                        Some(&mut primitives),
+                        &draw,
+                    );
+                    read(&mut encoder, &shown)
+                })
+                .collect();
+            for (p, clip) in primitives.iter_mut().zip(clips) {
+                p.clip_rect = clip;
+            }
+            commands.push(encoder.finish());
+            queue.submit(commands);
+            let pixels = |buffer| crate::test_gpu::read::<[u8; 4]>(&device, &queue, buffer);
+            let (plainly, drawn) = (pixels(&plainly), pixels(&drawn));
+            let color = |p: &[u8; 4]| [p[0], p[1], p[2]];
+            // the real frame: to the bit what it is without frame generation
+            assert!(
+                plainly.iter().map(color).eq(drawn.iter().map(color)),
+                "drag {drags}: the real frame"
+            );
+            let index = |x: u32, y: u32| (y * SIDE + x) as usize;
+            assert_eq!(drawn[index(60, 10)][3], 0, "nothing covers the world");
+            assert_eq!(drawn[index(26, 6)][3], 255, "a window does");
+            if !drags {
+                // a world that did not move: the real frame, to the bit
+                let still = pixels(&shown[2]);
+                let same = still.iter().zip(&drawn).all(|(a, b)| color(a) == color(b) && a[3] == 255);
+                assert!(same, "a still world");
+            }
+            for (nth, read) in shown[..2].iter().enumerate() {
+                let pixels = pixels(read);
+                let near = |x, y, wanted: [u8; 4], what: &str| {
+                    let got = pixels[index(x, y)];
+                    let far = got.iter().zip(&wanted).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert!(far <= Some(1), "{what} on frame {nth}, drag {drags}: {got:?}, not {wanted:?}");
+                };
+                near(60, 20, generated, "the world");
+                near(4, 4, [0, 0, 255, 255], "the HUD attachment");
+                near(12, 62, [60, 210, 70, 255], "a glow that covers nothing");
+                near(26, 11, [255, 255, 255, 255], "the glow on a window");
+                near(26, 6, [255; 4], "the window that stays");
+                // the shadow darkens the generated frame's own world: it showed
+                // the real frame's, a strip of another moment around the window
+                near(34, 1, [20, 100, 20, 255], "the shadow");
+                // (5, 5 and 125 of its own)
+                near(12, 2, [25, 105, 145, 255], "the HUD attachment seen through");
+                near(21, 2, [12, 52, 73, 255], "the shadow over it");
+                let yellow = [255, 255, 0, 255];
+                // over the dragged window: it stays, drawn once where the
+                // window does not pass
+                near(40, 50, [255; 4], "what is over it stays");
+                near(46, 56, [20, 100, 20, 255], "a shadow over it, past its way");
+                if !drags {
+                    near(42, 44, yellow, "a window");
+                    continue;
+                }
+                // 16 pixels in three steps: 11, then 5, short of its place
+                let left = [11, 5][nth];
+                near(40 - left, 44, yellow, "the dragged window");
+                near(49 - left, 41, yellow, "the dragged window's other side");
+                near(39 - left, 44, generated, "the world before it");
+                near(50 - left, 41, generated, "the world it left");
+                // what the viewer's edge cuts off is not drawn: on its way the
+                // window still reaches its own side
+                near(58 - left, 32, yellow, "the window over the edge");
+                near((67 - left).min(SIDE - 1), 32, yellow, "its side over the edge");
+                if 68 - left < SIDE {
+                    near(68 - left, 32, generated, "the world beside it");
+                }
             }
         }
     }
 
-    /// What the graphics card spends on the windows drawn alone and on each
-    /// generated frame, at 3840 x 2160: a run of its own, on a card that does
+    /// Glass, a menu over it and a softened view read the window's image while
+    /// its alpha fills: the real frame is to the bit what it is with the
+    /// alpha left alone.
+    #[test]
+    fn glass_draws_the_same_over_an_empty_alpha_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let size = wgpu::Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        };
+        let sd = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [SIDE, SIDE],
+            pixels_per_point: 1.0,
+        };
+        let mut egui = egui_wgpu::Renderer::new(&device, FORMAT, Default::default());
+        let white = egui::ColorImage::filled([1, 1], egui::Color32::WHITE);
+        let texture = egui::TextureId::User(9);
+        egui.update_texture(&device, &queue, texture, &egui::epaint::ImageDelta::full(white, Default::default()));
+        let quad = |at: Rect, color| {
+            let mut mesh = egui::Mesh::with_texture(texture);
+            mesh.add_rect_with_uv(at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), color);
+            ClippedPrimitive {
+                clip_rect: Rect::EVERYTHING,
+                primitive: Primitive::Mesh(mesh),
+            }
+        };
+        let region = |shape: egui::Shape| {
+            let callback = match shape {
+                egui::Shape::Callback(callback) => callback,
+                egui::Shape::Vec(shapes) => match &shapes[0] {
+                    egui::Shape::Callback(callback) => callback.clone(),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            };
+            ClippedPrimitive {
+                clip_rect: Rect::EVERYTHING,
+                primitive: Primitive::Callback(callback),
+            }
+        };
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let tint = egui::Color32::from_rgba_unmultiplied(20, 30, 60, 120);
+        let made = || {
+            vec![
+                // a shadow, a window of glass on it, its text
+                quad(rect(4.0, 4.0, 40.0, 40.0), egui::Color32::from_black_alpha(60)),
+                region(crate::ui_glass::glass_region(rect(8.0, 8.0, 32.0, 32.0), 6.0, 0.9, 1.0)),
+                quad(rect(8.0, 8.0, 32.0, 32.0), tint),
+                quad(rect(12.0, 12.0, 9.0, 3.0), egui::Color32::WHITE),
+                // a menu over it and past it
+                region(crate::ui_glass::glass_panel_over(
+                    rect(24.0, 20.0, 32.0, 20.0),
+                    4.0,
+                    tint,
+                    0.8,
+                    egui::Color32::BLACK,
+                )),
+                quad(rect(24.0, 20.0, 32.0, 20.0), tint),
+                // and a softened view over all
+                region(crate::ui_soft::soften(rect(2.0, 2.0, 60.0, 60.0), 0.4)),
+                quad(rect(30.0, 30.0, 6.0, 6.0), egui::Color32::RED),
+            ]
+        };
+        let glass = crate::ui_glass::Glass::new(&device, &mut egui, FORMAT, [SIDE, SIDE], 1.0);
+        let mut soft = crate::ui_soft::UiSoft::new(&device, FORMAT);
+        let pyramid = soft.make(&device, [SIDE, SIDE]);
+        soft.keep(Some(pyramid));
+        let frames = [false, true].map(|apart| {
+            let usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT;
+            let texture = image(&device, "window", size, FORMAT, usage);
+            let data: Vec<u8> = (0..SIDE * SIDE)
+                .flat_map(|i| [(i * 7 % 251) as u8, (i / SIDE * 3) as u8, (i % 61 * 4) as u8, 255])
+                .collect();
+            queue.write_texture(
+                texture.as_image_copy(),
+                &data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIDE * 4),
+                    rows_per_image: None,
+                },
+                size,
+            );
+            let view = texture.create_view(&Default::default());
+            let window = Window {
+                texture: &texture,
+                view: &view,
+                opaque: true,
+            };
+            // (as the renderer draws them: resolved, uploaded, then in parts,
+            // each blurring what is under it)
+            let mut primitives = made();
+            let (menu, over) = crate::ui_glass::over(&primitives, 1.0, [SIDE, SIDE]).expect("the menu");
+            glass.resolve(&mut primitives, 1.0, glass.texture);
+            let (softened, under) = soft.resolve(&queue, &mut primitives, 1.0).expect("the softened view");
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut commands = egui.update_buffers(&device, &queue, &mut encoder, &primitives, &sd);
+            let mut windows = FgInterface::default();
+            if apart {
+                windows.begin(&device, &mut encoder, &window, None, false);
+            }
+            assert_eq!(windows.apart(), apart);
+            glass.encode(&mut encoder, &texture);
+            for (first, soften) in [(menu, false), (softened, true)] {
+                egui_pass(&egui, &sd, &mut encoder, &view, &primitives[..first], wgpu::LoadOp::Load);
+                if soften {
+                    soft.encode(&mut encoder, &texture, under);
+                } else {
+                    glass.encode_over(&mut encoder, &texture, over);
+                }
+                for primitive in &mut primitives[..first] {
+                    primitive.clip_rect = Rect::NOTHING;
+                }
+            }
+            windows.draw(&mut encoder, &window, &mut primitives, &|encoder, view, p, load| {
+                egui_pass(&egui, &sd, encoder, view, p, load);
+            });
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read"),
+                size: u64::from(SIDE * SIDE * 4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SIDE * 4),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            commands.push(encoder.finish());
+            queue.submit(commands);
+            crate::test_gpu::read::<[u8; 4]>(&device, &queue, &read)
+        });
+        let [alone, apart] = &frames;
+        // without frame generation the alpha is left as it was
+        assert!(alone.iter().all(|p| p[3] == 255), "the alpha is not touched");
+        assert!(apart.iter().any(|p| p[3] < 255), "emptied for the generated frames");
+        let differs = alone.iter().zip(apart).position(|(a, b)| a[..3] != b[..3]);
+        let at = differs.map(|i| (i as u32 % SIDE, i as u32 / SIDE, alone[i], apart[i]));
+        assert_eq!(at, None, "where, as it is without, with");
+    }
+
+    /// What the graphics card spends on a drawn frame's windows and on laying
+    /// a generated frame under them, at 3840 x 2160, as before and with the
+    /// windows over the generated frame: a run of its own, on a card that does
     /// nothing else.
     #[test]
     #[ignore = "a measurement: cargo test --release --workspace fg_interface_cost -- --ignored --nocapture"]
@@ -1161,11 +1507,15 @@ mod tests {
             primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
         }
         let end = primitives.len();
+        let at = drawn_in(&primitives[end - 1]) * 2.0;
+        let way = [at.min.x as i32 - 24, at.min.y as i32 - 8, at.max.x as i32, at.max.y as i32];
         let moving = Moving {
             windows: std::iter::once(end - 1..end).collect(),
             went: [24, 8],
-            at: [0, 0, size.width as i32, size.height as i32],
+            at: way,
             over: None,
+            way,
+            scale: 2.0,
         };
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: None,
@@ -1178,43 +1528,42 @@ mod tests {
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let views =
-            ["before", "world", "between", "shown"].map(|name| image(&device, name, size, FORMAT, usage).create_view(&Default::default()));
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let images = ["window", "world", "between", "shown"].map(|name| image(&device, name, size, FORMAT, usage));
+        let [view, world, between, shown] = images.each_ref().map(|image| image.create_view(&Default::default()));
+        let ([before, apart], group, _) = crate::dlss_fg::mix(&device, [&view, &world, &between], FORMAT);
+        let window = Window {
+            texture: &images[0],
+            view: &view,
+            opaque: true,
+        };
         println!("{}", adapter.get_info().name);
-        for dragged in [false, true] {
-            let mut windows = FgInterface::default();
-            assert!(windows.begin(&device, (size, FORMAT), false, dragged.then(|| moving.clone()), false));
-            let (mut drawn, mut composed) = (Vec::new(), Vec::new());
-            for _ in 0..ROUNDS {
+        // (in turns: the card's clock is the same for the three)
+        let ways = [
+            ("as before", false, false),
+            ("windows over it", true, false),
+            ("one dragged", true, true),
+        ];
+        let mut windows = ways.map(|_| FgInterface::default());
+        let mut taken = ways.map(|_| [Vec::new(), Vec::new()]);
+        for _ in 0..ROUNDS {
+            for ((&(_, on, dragged), windows), taken) in ways.iter().zip(&mut windows).zip(&mut taken) {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 let mut commands = egui.update_buffers(&device, &queue, &mut encoder, &primitives, &sd);
                 let draw = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, p: &[ClippedPrimitive], load| {
-                    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        ..Default::default()
-                    });
-                    egui.render(&mut pass.forget_lifetime(), p, &sd);
+                    egui_pass(&egui, &sd, encoder, view, p, load);
                 };
                 encoder.write_timestamp(&queries, 0);
-                windows.draw(&mut encoder, &mut primitives, true, &draw);
+                if on {
+                    windows.begin(&device, &mut encoder, &window, dragged.then(|| moving.clone()), false);
+                }
+                windows.draw(&mut encoder, &window, &mut primitives, &draw);
                 encoder.write_timestamp(&queries, 1);
-                let [before, world, between, shown] = &views;
-                windows.compose(
+                lay(&mut encoder, &shown, if on { &apart } else { &before }, &group);
+                windows.over_generated(
                     (&device, &queue),
                     &mut encoder,
-                    shown,
-                    before,
-                    world,
-                    between,
+                    [&shown, &world, &between],
                     (1, 1),
                     Some(&mut primitives),
                     &draw,
@@ -1224,19 +1573,18 @@ mod tests {
                 commands.push(encoder.finish());
                 queue.submit(commands);
                 let ticks: Vec<u64> = crate::test_gpu::read(&device, &queue, &resolved);
-                let ms = |from: usize| ticks[from + 1].saturating_sub(ticks[from]) as f64 * f64::from(queue.get_timestamp_period()) / 1e6;
-                drawn.push(ms(0));
-                composed.push(ms(1));
+                let period = f64::from(queue.get_timestamp_period()) / 1e6;
+                for (i, taken) in taken.iter_mut().enumerate() {
+                    taken.push(ticks[i + 1].saturating_sub(ticks[i]) as f64 * period);
+                }
             }
-            let median = |mut all: Vec<f64>| {
+        }
+        for ((name, ..), taken) in ways.iter().zip(taken) {
+            let [drawn, laid] = taken.map(|mut all| {
                 all.sort_by(f64::total_cmp);
                 all[all.len() / 2]
-            };
-            println!(
-                "dragged {dragged}: windows alone {:.3} ms a drawn frame, {:.3} ms a generated frame",
-                median(drawn),
-                median(composed)
-            );
+            });
+            println!("{name}: {drawn:.3} ms a drawn frame, {laid:.3} ms a generated frame");
         }
     }
 }

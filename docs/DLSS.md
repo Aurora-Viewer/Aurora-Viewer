@@ -480,10 +480,12 @@ The world labels (name tags, floating texts) are drawn again on each
 generated frame, each moved back toward where the last drawn frame drew it,
 as far as that frame stands between the two (half way at 2x), so that they
 move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the drawn
-frame's over it, as before). The windows are drawn once more, alone, and
-laid over each generated frame with their own transparency, so that the
-world seen through a window's shadow and edge is that frame's; a window
-being dragged, with those glued to it, is laid where that frame's moment has it, between the last two
+frame's over it, as before). The alpha of the
+window's image, which nothing shows, keeps how much of each pixel the HUD
+attachments and the windows cover, and the generated frame is laid under them
+with that transparency, so that the world seen through a window's shadow and
+edge is that frame's; a window being dragged, with those glued to it, is
+drawn again where that frame's moment has it, between the last two
 drawn frames (`fg_interface.rs`; `AURORA_FG_INTERFACE=0` takes the drawn
 frame's pixel wherever the interface drew, as before). What scrolls inside a
 window moves at the rate of the frames drawn. While it runs the window presents under Fifo,

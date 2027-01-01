@@ -228,7 +228,7 @@ fn target(
 
 impl Glass {
     pub fn new(device: &wgpu::Device, renderer: &mut egui_wgpu::Renderer, format: wgpu::TextureFormat, size: [u32; 2], scale: f32) -> Self {
-        let blur = super::ui_blur::Blur::new(device, format, size, scale);
+        let blur = super::ui_blur::Blur::new(device, format, size, scale, true);
         let (output, texture) = target(device, renderer, "Window glass", format, size);
         Self {
             blur,

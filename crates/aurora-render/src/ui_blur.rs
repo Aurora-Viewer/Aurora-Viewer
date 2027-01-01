@@ -106,7 +106,9 @@ impl Blur {
         self.size == size && self.scale == scale
     }
 
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], scale: f32) -> Self {
+    /// `opaque`: whatever the alpha of `source` (the window's own holds what
+    /// its interface covers under frame generation, fg_interface.rs).
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], scale: f32, opaque: bool) -> Self {
         let texture = |label, size: [u32; 2]| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -167,9 +169,10 @@ impl Blur {
             ..Default::default()
         });
         // Constant radius in UI points, independent of window size or DPI.
+        let opaque = f32::from(u8::from(opaque));
         let groups = [
-            (&view, [STEP * scale / size[0] as f32, 0.0, 0.0, 0.0]),
-            (&intermediate, [0.0, STEP * scale / size[1] as f32, 0.0, 0.0]),
+            (&view, [STEP * scale / size[0] as f32, 0.0, 0.0, opaque]),
+            (&intermediate, [0.0, STEP * scale / size[1] as f32, 0.0, opaque]),
         ]
         .map(|(source, direction)| {
             let uniform = crate::gpu_alloc::buffer_init(
@@ -409,5 +412,55 @@ mod tests {
     fn the_blur_of_a_small_part_reads_little_more_than_it() {
         let p = part([300, 200, 180, 40], [1920, 1080], 1.0);
         assert!(p.source[2] < 240 && p.source[3] < 80, "{p:?}");
+    }
+
+    /// The window's alpha holds what its interface covers while frames are
+    /// generated (fg_interface.rs): the glass over it stays opaque.
+    #[test]
+    fn a_glass_blur_is_opaque_over_an_empty_alpha_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let (side, format) = (64, wgpu::TextureFormat::Rgba8Unorm);
+        for (opaque, alpha) in [(true, 255), (false, 0)] {
+            let blur = Blur::new(&device, format, [side, side], 1.0, opaque);
+            queue.write_texture(
+                blur.source.as_image_copy(),
+                &[120, 60, 30, 0].repeat((side * side) as usize),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: None,
+                },
+                blur.source.size(),
+            );
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+            let (output, view) = crate::renderer::make_view(&device, "blurred", side, side, format, 1, usage);
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read"),
+                size: u64::from(side * side * 4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            blur.encode(&mut encoder, &view);
+            encoder.copy_texture_to_buffer(
+                output.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(side * 4),
+                        rows_per_image: None,
+                    },
+                },
+                output.size(),
+            );
+            queue.submit([encoder.finish()]);
+            let pixels: Vec<[u8; 4]> = crate::test_gpu::read(&device, &queue, &read);
+            let middle = pixels[(side * side / 2 + side / 2) as usize];
+            assert_eq!(middle, [120, 60, 30, alpha], "opaque: {opaque}");
+        }
     }
 }

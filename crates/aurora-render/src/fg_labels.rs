@@ -155,6 +155,11 @@ impl FgLabels {
         }
     }
 
+    /// Whether frame `frame`'s window image was kept.
+    pub(crate) fn kept(&self, frame: u64) -> bool {
+        self.captured == Some(frame)
+    }
+
     /// Frame `frame`'s generated frame (`generated`, the window's values
     /// as they are, at its size) copied, and its labels drawn on it by
     /// `draw` (into the view it is given, in the window's format; false

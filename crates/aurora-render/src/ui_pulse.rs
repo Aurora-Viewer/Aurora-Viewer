@@ -223,8 +223,8 @@ impl UiPulse {
                         color: over,
                         alpha: wgpu::BlendComponent::OVER,
                     }),
-                    // (its alpha too: the interface is also drawn alone, on
-                    // nothing, for frame generation, fg_interface.rs)
+                    // (its alpha too: frame generation reads there what the
+                    // interface covers, fg_interface.rs)
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),

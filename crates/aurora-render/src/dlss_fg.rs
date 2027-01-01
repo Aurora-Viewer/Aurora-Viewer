@@ -321,6 +321,9 @@ pub(crate) struct FrameGen {
     /// the generated frame as shown (`out` under the real frame's
     /// interface) drawn into an image of the window's format
     mix_pipeline: wgpu::RenderPipeline,
+    /// the same where the real frame's alpha holds what its interface
+    /// covers (fg_interface.rs)
+    apart_pipeline: wgpu::RenderPipeline,
     mix_group: wgpu::BindGroup,
     mix_layout: wgpu::BindGroupLayout,
     /// The world labels moved onto the generated frame (fg_labels.rs): its
@@ -331,14 +334,10 @@ pub(crate) struct FrameGen {
     labelled_backoff: crate::gpu_alloc::Backoff,
     /// this frame's window image after its labels is in `labelled`
     labelled_now: bool,
-    /// `AURORA_DLSS_FG_DUMP`: the frame as shown drawn aside in [`FORMAT`]
-    /// instead, for the dump, then copied into the window's image
-    dump_mix: Option<(wgpu::TextureView, wgpu::RenderPipeline)>,
-    /// The frame as shown for the dump, where `back` is not it
-    /// ([`Self::copy_shown`]), and an image of the window's format the
-    /// generated one is drawn in; whether the first holds this frame's.
-    dump_shown: Option<(wgpu::TextureView, wgpu::TextureView)>,
-    dump_apart: std::cell::Cell<bool>,
+    /// `AURORA_DLSS_FG_DUMP`: an image of the window's format the frame as
+    /// shown is drawn in instead, then copied into the window's image and,
+    /// in [`FORMAT`], into the first one for the dump
+    dump_mix: Option<(wgpu::TextureView, wgpu::TextureView)>,
     blit: wgpu::util::TextureBlitter,
     /// into a window image (its format)
     present_blit: wgpu::util::TextureBlitter,
@@ -440,20 +439,14 @@ impl FrameGen {
             .collect();
         let back = make("DLSS FG shown", wgpu::TextureUsages::RENDER_ATTACHMENT);
         let hudless = make("DLSS FG hudless", wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let formats = [format, FORMAT];
-        let (mut pipelines, mix_group, mix_layout) = mix(device, [&back, &hudless, &out], &formats[..1 + usize::from(dump.is_some())]);
-        let dump_mix = (pipelines.len() > 1).then(|| {
-            let pipeline = pipelines.remove(1);
-            (make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT), pipeline)
-        });
-        let dump_shown = dump.is_some().then(|| {
+        let ([mix_pipeline, apart_pipeline], mix_group, mix_layout) = mix(device, [&back, &hudless, &out], format);
+        let dump_mix = dump.is_some().then(|| {
             let aside = window_image(device, "DLSS FG generated for the dump", size, format);
             (
-                make("DLSS FG shown for the dump", wgpu::TextureUsages::RENDER_ATTACHMENT),
+                make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT),
                 aside.create_view(&wgpu::TextureViewDescriptor::default()),
             )
         });
-        let mix_pipeline = pipelines.remove(0);
         log::info!(
             "DLSS frame generation: images made at {}x{}{}",
             size.0,
@@ -472,14 +465,13 @@ impl FrameGen {
             hudless,
             out,
             mix_pipeline,
+            apart_pipeline,
             mix_group,
             mix_layout,
             labelled: None,
             labelled_backoff: Default::default(),
             labelled_now: false,
             dump_mix,
-            dump_shown,
-            dump_apart: std::cell::Cell::new(false),
             blit: wgpu::util::TextureBlitter::new(device, FORMAT),
             last: None,
             runs: 0,
@@ -646,18 +638,16 @@ impl FrameGen {
         window: &wgpu::Texture,
         generated: bool,
         moved: bool,
+        over: crate::fg_interface::Over,
     ) {
         let target = window.create_view(&wgpu::TextureViewDescriptor::default());
         if !generated {
             self.present_blit.copy(device, encoder, &self.slots[self.slot].real_view, &target);
             return;
         }
-        // (drawn into the window's image itself, its format's pipeline;
-        // aside for the dump, then copied)
-        let (view, pipeline) = match &self.dump_mix {
-            Some((mixed, pipeline)) => (mixed, pipeline),
-            None => (&target, &self.mix_pipeline),
-        };
+        // (drawn into the window's image itself; aside for the dump, then
+        // copied)
+        let view = self.dump_mix.as_ref().map_or(&target, |(_, aside)| aside);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("DLSS FG interface"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -674,16 +664,20 @@ impl FrameGen {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(pipeline);
-        let group = match &self.labelled {
-            Some(labelled) if moved && self.labelled_now => &labelled.group,
-            _ => &self.mix_group,
+        pass.set_pipeline(if over.is_some() { &self.apart_pipeline } else { &self.mix_pipeline });
+        let (group, world, between) = match &self.labelled {
+            Some(labelled) if moved && self.labelled_now => (&labelled.group, &labelled.labelled, &labelled.moved),
+            _ => (&self.mix_group, &self.hudless, &self.out),
         };
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        if let Some((mixed, _)) = &self.dump_mix {
-            self.present_blit.copy(device, encoder, mixed, &target);
+        if let Some(over) = over {
+            over(encoder, [view, world, between]);
+        }
+        if let Some((mixed, aside)) = &self.dump_mix {
+            self.blit.copy(device, encoder, aside, mixed);
+            self.present_blit.copy(device, encoder, aside, &target);
         }
     }
 
@@ -727,6 +721,11 @@ impl FrameGen {
             self.blit.copy(device, encoder, window, &labelled.labelled);
             self.labelled_now = true;
         }
+    }
+
+    /// Whether this frame's window image was kept after its labels.
+    pub fn kept_labels(&self) -> bool {
+        self.labelled_now
     }
 
     fn make_labelled(&self, device: &wgpu::Device) -> Labelled {
@@ -773,51 +772,9 @@ impl FrameGen {
         Some(&labelled.moved)
     }
 
-    /// For the windows drawn apart (fg_interface.rs, `moved` as for
-    /// [`Self::present_into`]): the window's image before the HUD
-    /// attachments and the windows, and the generated frame to show under
-    /// them.
-    pub fn under_windows(&self, moved: bool) -> (&wgpu::TextureView, &wgpu::TextureView) {
-        match &self.labelled {
-            Some(labelled) if moved && self.labelled_now => (&labelled.labelled, &labelled.moved),
-            _ => (&self.hudless, &self.out),
-        }
-    }
-
-    /// A generated frame as shown, drawn by `draw` into a window image, and
-    /// copied for the dump.
-    pub fn shown_by(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        window: &wgpu::Texture,
-        draw: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
-    ) {
-        let target = window.create_view(&wgpu::TextureViewDescriptor::default());
-        // (a window image cannot be read: aside for the dump, then copied)
-        let (Some((mixed, _)), Some((_, aside))) = (&self.dump_mix, &self.dump_shown) else {
-            draw(encoder, &target);
-            return;
-        };
-        draw(encoder, aside);
-        self.blit.copy(device, encoder, aside, mixed);
-        self.present_blit.copy(device, encoder, aside, &target);
-    }
-
-    /// With the windows drawn apart, `back` is the window's image before
-    /// them: the frame as shown for the dump, kept aside.
-    pub fn copy_shown(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::TextureView) {
-        if let Some((dumped, _)) = &self.dump_shown {
-            self.blit.copy(device, encoder, shown, dumped);
-            self.dump_apart.set(true);
-        }
-    }
-
-    /// The window's image as shown, or right before the windows where these
-    /// are drawn apart.
+    /// The window's image as shown.
     pub fn copy_back(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::TextureView) {
         self.blit.copy(device, encoder, shown, &self.back);
-        self.dump_apart.set(false);
     }
 
     /// Generation ran on the frame before `index`: its history goes on.
@@ -858,14 +815,7 @@ impl FrameGen {
         let (w, h) = self.size;
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let names = [
-            (
-                "shown",
-                self.dump_shown
-                    .as_ref()
-                    .map(|(shown, _)| shown)
-                    .filter(|_| self.dump_apart.get())
-                    .or(Some(&self.back)),
-            ),
+            ("shown", Some(&self.back)),
             ("hudless", Some(&self.hudless)),
             ("between", Some(&self.out)),
             ("generated", self.dump_mix.as_ref().map(|(mixed, _)| mixed)),
@@ -947,13 +897,14 @@ impl FrameGen {
 }
 
 /// The pass that lays the real frame's interface over the generated frame:
-/// its pipeline for each of `formats`, its images bound (shown, hudless,
-/// generated), which live as long as the `FrameGen`, and their layout.
-fn mix(
+/// its pipelines into `format` (the second for a real frame whose alpha holds
+/// what its interface covers), its images bound (shown, hudless, generated),
+/// which live as long as the `FrameGen`, and their layout.
+pub(crate) fn mix(
     device: &wgpu::Device,
     views: [&wgpu::TextureView; 3],
-    formats: &[wgpu::TextureFormat],
-) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup, wgpu::BindGroupLayout) {
+    format: wgpu::TextureFormat,
+) -> ([wgpu::RenderPipeline; 2], wgpu::BindGroup, wgpu::BindGroupLayout) {
     let entry = |binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -995,7 +946,7 @@ fn mix(
         bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
-    let pipeline = |format| {
+    let pipeline = |entry| {
         device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("DLSS FG interface"),
             layout: Some(&pipeline_layout),
@@ -1007,7 +958,7 @@ fn mix(
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -1022,7 +973,7 @@ fn mix(
             cache: None,
         })
     };
-    (formats.iter().map(|&f| pipeline(f)).collect(), group, layout)
+    (["fs", "fs_apart"].map(pipeline), group, layout)
 }
 
 /// `AURORA_DLSS_FG_UI=0` (or `off`) for a test: Windows' frame generation

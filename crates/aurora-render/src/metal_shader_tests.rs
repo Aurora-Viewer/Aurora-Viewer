@@ -268,6 +268,7 @@ fn modules() -> Vec<Module> {
         plain!("frame_gen_present.wgsl"),
         plain!("dlss_fg_mix.wgsl"),
         plain!("fg_interface.wgsl"),
+        plain!("fg_interface_empty.wgsl"),
         plain!("dlss_fg_ui.wgsl"),
         plain!("dlss_guides.wgsl"),
         plain!("dlss_motion.wgsl"),

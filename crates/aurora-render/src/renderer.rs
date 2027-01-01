@@ -3840,7 +3840,7 @@ pub(crate) struct Backend {
     frame_gen: Option<crate::frame_gen::FrameGen>,
     /// Its world labels moved to the generated frame's moment (fg_labels.rs).
     fg_labels: crate::fg_labels::FgLabels,
-    /// Its windows, drawn apart for the generated frame (fg_interface.rs).
+    /// Its windows over the generated frame (fg_interface.rs).
     fg_interface: crate::fg_interface::FgInterface,
     /// Frame generation is not available on this device (not Vulkan).
     frame_gen_refused: bool,
@@ -17690,7 +17690,7 @@ impl Backend {
                 if self.ui_targets_backoff.ready(now) {
                     let format = self.config.format;
                     let (blur, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                        crate::ui_blur::Blur::new(&self.device, format, size, ui.pixels_per_point)
+                        crate::ui_blur::Blur::new(&self.device, format, size, ui.pixels_per_point, false)
                     });
                     if self.memory_refused(refused) || crate::gpu_alloc::ui_targets_refused(size) {
                         log::warn!("interface blur: out of video memory, the windows go without it for now");
@@ -25054,6 +25054,60 @@ impl Backend {
                 }
             }
         }
+        // Frame generation: from here on, what is drawn leaves in the window's
+        // alpha what it covers, for the generated frames (fg_interface.rs).
+        // The frame is shown as before where something leaves none: labels
+        // that are not moved, the outlines and the pattern of HUD faces being
+        // edited; where the image is read back with its alpha (a picture with
+        // the interface; one without it is read first, which leaves the vision
+        // overlays out); and under a modal's blur, whose whole frame is
+        // interface
+        let fg_window = crate::fg_interface::Window {
+            texture: surface_tex.texture(),
+            view: &surface_view,
+            opaque: self.config.alpha_mode == wgpu::CompositeAlphaMode::Opaque,
+        };
+        let fsr_generated =
+            matches!(surface_tex, FrameTarget::Offscreen(_)) && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some());
+        // (not while DLSS's frames wait for video memory: `runs_on_frame`)
+        let dlss_generated = fg_frame && crate::dlss_fg::running();
+        let labels_kept = labels_end == 0
+            || !self.label_depth.any() && self.label_depth.enabled()
+            || fsr_generated && self.fg_labels.kept(index)
+            || dlss_generated && self.fg.as_ref().is_some_and(|fg| fg.kept_labels());
+        // (they can still fail to be moved, further on: then the generated
+        // frame takes the real one's pixels where the two differ, as before)
+        let labels_drawn = labels_end > 0 && self.label_depth.any();
+        let hud_edited = draw_huds
+            && (!hud_outline_layers.is_empty()
+                || [
+                    hud_select_faces_range,
+                    hud_select_pattern_range,
+                    hud_wire_child,
+                    hud_wire_root,
+                    hud_outline_root,
+                    hud_outline_child,
+                ]
+                .iter()
+                .any(|range| range.1 > 0));
+        let read_first = wanted.is_some() || thumbnail.is_some();
+        let fg_apart = (dlss_generated || fsr_generated)
+            && ui.is_some()
+            && self.ui_blur.is_none()
+            && labels_kept
+            && !hud_edited
+            && snapshot.is_none()
+            && wanted != Some(Capture::Full)
+            && !(read_first && !f.rlva_overlays.is_empty());
+        // (a menu over glass, a softened view: drawn in parts, each blurring
+        // what is under it, so a dragged window keeps its place)
+        let drawn = ui.as_ref().map_or(0, |ui| ui.primitives.len());
+        let mut fg_moving = ui_moving.filter(|m| m.windows.iter().all(|w| w.end <= drawn) && glass_over.is_none() && softened.is_none());
+        self.fg_interface.none();
+        if fg_apart && !read_first {
+            self.fg_interface
+                .begin(&self.device, &mut encoder, &fg_window, fg_moving.take(), self.lost.get());
+        }
         if !f.rlva_overlays.is_empty() {
             self.rlva_overlays
                 .get_or_insert_with(|| crate::rlva::overlay::Overlays::new(&self.device, self.config.format, &self.tex_layout))
@@ -25084,6 +25138,10 @@ impl Backend {
             let (width, height, format) = (self.config.width, self.config.height, source.format());
             self.thumbnails
                 .encode(&self.device, &mut encoder, source, width, height, format, tag);
+        }
+        if fg_apart && read_first {
+            self.fg_interface
+                .begin(&self.device, &mut encoder, &fg_window, fg_moving.take(), self.lost.get());
         }
         // the sea grid's shore map, when asked for (water_shore.rs): the
         // meshes in the water seen from below, then its cells, read back
@@ -25278,32 +25336,7 @@ impl Backend {
         if let Some(rt) = &mut self.rt {
             rt.read_timers(&mut encoder);
         }
-        // ---- egui: the rest of the interface, over the HUD attachments.
-        // Frame generation: drawn apart too, for the generated frames
-        // (fg_interface.rs; not under a modal's blur, whose whole frame is
-        // interface)
-        let fsr_generated =
-            matches!(surface_tex, FrameTarget::Offscreen(_)) && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some());
-        // (not while DLSS's frames wait for video memory: `runs_on_frame`)
-        let dlss_generated = fg_frame && crate::dlss_fg::running();
-        if let Some(ui) = ui.as_ref().filter(|_| (dlss_generated || fsr_generated) && self.ui_blur.is_none()) {
-            let window = surface_tex.texture();
-            // (a menu over glass, a softened view: drawn in parts, each
-            // blurring what is under it, so the window keeps its place)
-            let moving =
-                ui_moving.filter(|m| m.windows.iter().all(|w| w.end <= ui.primitives.len()) && glass_over.is_none() && softened.is_none());
-            if self
-                .fg_interface
-                .begin(&self.device, (window.size(), window.format()), !fg_frame, moving, self.lost.get())
-            {
-                self.fg_interface.copy_before(&mut encoder, window);
-                if fg_frame && let Some(fg) = &self.fg {
-                    fg.copy_back(&self.device, &mut encoder, &present_view);
-                }
-            }
-        } else {
-            self.fg_interface.none();
-        }
+        // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {
             if window_glass && let Some(glass) = &self.ui_glass {
                 let scene = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
@@ -25324,12 +25357,8 @@ impl Backend {
                 // softened middle of a moment. Each blurs what is drawn so far
                 let mut parts = [glass_over.map(|part| (part, false)), softened.map(|part| (part, true))];
                 parts.sort_by_key(|part| part.map(|((first, _), _)| first));
-                let mut onto_nothing = true;
                 for ((first, area), soft) in parts.into_iter().flatten() {
                     draw_ui(&mut encoder, &surface_view, &ui.primitives[..first]);
-                    self.fg_interface
-                        .draw(&mut encoder, &mut ui.primitives[..first], onto_nothing, &draw_ui_onto);
-                    onto_nothing = false;
                     if soft {
                         self.ui_soft.encode(&mut encoder, surface_tex.texture(), area);
                     } else if let Some(glass) = &self.ui_glass {
@@ -25340,9 +25369,7 @@ impl Backend {
                         primitive.clip_rect = egui::Rect::NOTHING;
                     }
                 }
-                draw_ui(&mut encoder, &surface_view, &ui.primitives);
-                self.fg_interface
-                    .draw(&mut encoder, &mut ui.primitives, onto_nothing, &draw_ui_onto);
+                self.fg_interface.draw(&mut encoder, &fg_window, &mut ui.primitives, &draw_ui_onto);
             }
         }
 
@@ -25440,11 +25467,7 @@ impl Backend {
             && let Some(fg) = &mut self.fg
             && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
         {
-            if self.fg_interface.drawn() {
-                fg.copy_shown(&self.device, &mut encoder, &present_view);
-            } else {
-                fg.copy_back(&self.device, &mut encoder, &present_view);
-            }
+            fg.copy_back(&self.device, &mut encoder, &present_view);
             let reset = !fg.chained(index);
             // (as many as the slot has images for)
             let count = if fg_presented {
@@ -25520,24 +25543,18 @@ impl Backend {
                                     (nth as u32, count as u32),
                                 )
                             });
-                            if self.fg_interface.drawn() {
-                                let (world, between) = fg.under_windows(moved);
-                                fg.shown_by(&self.device, &mut encoder, shown, |encoder, target| {
-                                    self.fg_interface.compose(
-                                        (&self.device, &self.queue),
-                                        encoder,
-                                        target,
-                                        &fg.back,
-                                        world,
-                                        between,
-                                        (nth as u32, count as u32),
-                                        ui.as_mut().map(|ui| &mut ui.primitives[..]),
-                                        &draw_ui_onto,
-                                    );
-                                });
+                            let mut over = |encoder: &mut wgpu::CommandEncoder, images: [&wgpu::TextureView; 3]| {
+                                let (gpu, nth) = ((&self.device, &self.queue), (nth as u32, count as u32));
+                                let primitives = ui.as_mut().map(|ui| &mut ui.primitives[..]);
+                                self.fg_interface
+                                    .over_generated(gpu, encoder, images, nth, primitives, &draw_ui_onto);
+                            };
+                            let over: crate::fg_interface::Over = if self.fg_interface.apart() && (moved || !labels_drawn) {
+                                Some(&mut over)
                             } else {
-                                fg.present_into(&self.device, &mut encoder, shown, true, moved);
-                            }
+                                None
+                            };
+                            fg.present_into(&self.device, &mut encoder, shown, true, moved, over);
                             if let Some(dump) = fg.encode_dump(&self.device, nth as u32, count as u32) {
                                 fg_cmds.extend([encoder.finish(), dump]);
                                 // (for the next one's barriers, after the
@@ -25622,24 +25639,17 @@ impl Backend {
                 && fg
                     .moved_target(&self.device, &mut encoder)
                     .is_some_and(|target| self.label_depth.render_moved(&self.device, &mut encoder, target, &self.egui));
-            if generated && self.fg_interface.drawn() {
-                let (world, between) = fg.under_windows(moved);
-                fg.shown_by(&self.device, &mut encoder, &held.texture, |encoder, target| {
-                    self.fg_interface.compose(
-                        (&self.device, &self.queue),
-                        encoder,
-                        target,
-                        &fg.back,
-                        world,
-                        between,
-                        (1, 1),
-                        ui.as_mut().map(|ui| &mut ui.primitives[..]),
-                        &draw_ui_onto,
-                    );
-                });
+            let mut over = |encoder: &mut wgpu::CommandEncoder, images: [&wgpu::TextureView; 3]| {
+                let primitives = ui.as_mut().map(|ui| &mut ui.primitives[..]);
+                self.fg_interface
+                    .over_generated((&self.device, &self.queue), encoder, images, (1, 1), primitives, &draw_ui_onto);
+            };
+            let over: crate::fg_interface::Over = if self.fg_interface.apart() && (moved || !labels_drawn) {
+                Some(&mut over)
             } else {
-                fg.present_into(&self.device, &mut encoder, &held.texture, generated, moved);
-            }
+                None
+            };
+            fg.present_into(&self.device, &mut encoder, &held.texture, generated, moved, over);
             fg_cmds.push(encoder.finish());
             if generated {
                 fg_cmds.extend(fg.encode_dump(&self.device, 1, 1));
@@ -25730,17 +25740,6 @@ impl Backend {
                     })
                 {
                     extra_cmds.push(commands);
-                }
-                // and the windows over it (fg_interface.rs)
-                if let Some((generated, scene)) = self.frame_gen.as_ref().and_then(|fg| fg.generated_pictures()) {
-                    let (between, world) = self.fg_labels.shown(index).unwrap_or((generated, scene));
-                    extra_cmds.extend(self.fg_interface.compose_aside(
-                        (&self.device, &self.queue),
-                        world,
-                        between,
-                        ui.as_mut().map(|ui| &mut ui.primitives[..]),
-                        &draw_ui_onto,
-                    ));
                 }
                 if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
                     && let Some(span) = &t.span
@@ -25900,7 +25899,7 @@ impl Backend {
                             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some("DLSS FG present real"),
                             });
-                            fg.present_into(&self.device, &mut encoder, &t.texture, false, false);
+                            fg.present_into(&self.device, &mut encoder, &t.texture, false, false, None);
                             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, std::iter::once(encoder.finish()));
                             fg.presented_generated += 1;
                             fg.presented_real += 1;
@@ -25955,13 +25954,19 @@ impl Backend {
             .as_mut()
             .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
         {
-            fg.present(
-                &self.device,
-                &self.queue,
-                index,
-                self.fg_labels.shown(index),
-                self.fg_interface.shown_aside(),
-            );
+            // (its dragged windows where that frame has them: fg_interface.rs)
+            let mut over = |encoder: &mut wgpu::CommandEncoder, images: [&wgpu::TextureView; 3]| {
+                let primitives = ui.as_mut().map(|ui| &mut ui.primitives[..]);
+                self.fg_interface
+                    .over_generated((&self.device, &self.queue), encoder, images, (1, 1), primitives, &draw_ui_onto);
+            };
+            let labelled = self.fg_labels.shown(index);
+            let over: crate::fg_interface::Over = if self.fg_interface.apart() && (labelled.is_some() || !labels_drawn) {
+                Some(&mut over)
+            } else {
+                None
+            };
+            fg.present(&self.device, &self.queue, index, labelled, over);
             stats.presented = true;
             self.present_gate.untracked();
             // (the real image reaches the screen later: the pacing thread's

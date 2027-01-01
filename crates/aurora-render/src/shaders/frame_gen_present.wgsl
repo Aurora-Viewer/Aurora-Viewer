@@ -65,3 +65,20 @@ fn fs_gen(in: VsOut) -> @location(0) vec4<f32> {
     }
     return to_target(textureLoad(gen_tex, p, 0).rgb);
 }
+
+// The real frame's interface over the generated frame, where the real
+// frame's alpha holds what it covers (fg_interface.rs): a window's shadow
+// lies over the generated world, not over a strip of the real one, and a glow
+// that covers nothing is added to it. (The same in
+// dlss_fg_mix.wgsl and fg_interface.wgsl)
+fn over_generated(real: vec4<f32>, world: vec3<f32>, generated: vec3<f32>) -> vec3<f32> {
+    return real.rgb + (generated - world) * (1.0 - real.a);
+}
+
+// (never to an sRGB image)
+@fragment
+fn fs_apart(in: VsOut) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(in.pos.xy);
+    let c = over_generated(textureLoad(real_tex, p, 0), textureLoad(scene_tex, p, 0).rgb, textureLoad(gen_tex, p, 0).rgb);
+    return vec4<f32>(c, 1.0);
+}
