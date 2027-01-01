@@ -2,9 +2,12 @@
 //! typed, the best first, and the keyboard. A setting has its own control
 //! at the end of its row, drawn by its page (`options::palette_rows`).
 
+use super::calc;
 use super::entries::{self, Entry, Saved};
+use super::help::{self, Help};
 use super::order::Order;
 use super::rank::{Query, Text};
+use super::timer::{self, Timers};
 use super::usage::{self, Usage};
 use super::{Action, Sources};
 use crate::settings::Settings;
@@ -74,6 +77,7 @@ pub(super) struct Frame<'a, 'b> {
     pub preferences: Option<Preferences<'a>>,
     pub saved: &'a mut Saved,
     pub usage: &'a mut Usage,
+    pub timers: &'a Timers,
     pub bar: &'a mut BarAction,
     pub action: &'a mut Option<Action>,
 }
@@ -143,7 +147,8 @@ const FRAME_SHARE: std::time::Duration = std::time::Duration::from_millis(3);
 const ROWS_ANYWAY: usize = 4;
 
 /// A question is answered by a press of Enter, or a click, this long after it
-/// came at the earliest, in seconds: a double one only asks it.
+/// came at the earliest, in seconds: a double one only asks it. Nor does it
+/// act on the row a word of the help brought.
 const ANSWER_AFTER: f64 = 0.5;
 
 /// The tab whose first rows are kept by the grid, and asked for when they
@@ -161,13 +166,30 @@ struct Keys {
     go: bool,
 }
 
+/// A word of the help just went into the field.
+#[derive(Clone, Copy)]
+struct Tried {
+    since: f64,
+    /// By a click: how high the help was.
+    high: Option<f32>,
+}
+
 #[derive(Default)]
 pub(super) struct List {
     query: String,
+    /// The help, shown in place of the rows and the menus.
+    help: Option<Help>,
+    /// The saved place it proposes, and the `refreshed` it was looked for at.
+    place_to_try: Option<String>,
+    place_read: Option<f64>,
+    tried: Option<Tried>,
     field: Option<Id>,
     commands: Vec<Entry>,
     /// What the inventory holds (`entries::Saved`), numbered after them.
     saved: Arc<[Entry]>,
+    /// What answers the query itself, before anything it finds, numbered
+    /// after them: the result of what reads as math, a timer.
+    answers: Vec<Entry>,
     refreshed: f64,
     index: Option<Arc<[PaletteRow]>>,
     hits: Vec<Hit>,
@@ -195,7 +217,7 @@ pub(super) struct List {
     known: HashMap<Id, Known>,
     /// Enter on a row whose control is not drawn yet.
     pressed: Option<RowKey>,
-    /// The row that asks whether to press its button (`SettingRow::asks`),
+    /// The row that asks whether to go ahead (`SettingRow::asks`, `Entry::asks`),
     /// and since when: the lit one, until something else is done.
     asked: Option<(RowKey, f64)>,
     /// A button that opens something was pressed on this frame.
@@ -367,7 +389,16 @@ impl List {
     }
 
     fn entry(&self, i: usize) -> Option<&Entry> {
-        self.commands.get(i).or_else(|| self.saved.get(i.checked_sub(self.commands.len())?))
+        let i = match i.checked_sub(self.commands.len()) {
+            None => return self.commands.get(i),
+            Some(i) => i,
+        };
+        self.saved.get(i).or_else(|| self.answers.get(i.checked_sub(self.saved.len())?))
+    }
+
+    /// Whether the entry `i` is one of the answers.
+    fn is_answer(&self, i: usize) -> bool {
+        i >= self.commands.len() + self.saved.len()
     }
 
     /// A list or a colour picker of one of the rows is open.
@@ -392,15 +423,21 @@ impl List {
     /// one, `CommandSearch::escape`): before the palette is drawn, which
     /// closes on it.
     pub(super) fn take_escape(&mut self, ctx: &egui::Context) {
-        if (self.asked.is_some() || self.inside) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if (self.help.is_some() || self.asked.is_some() || self.inside)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             self.step_back(ctx);
         }
     }
 
-    /// Escape while a row asks: the question ends. Else, while the keyboard
-    /// is in a control: back to the field. The palette stays. False when
-    /// there is neither.
+    /// Escape while the help is shown: back to what was there before. While a
+    /// row asks: the question ends. Else, while the keyboard is in a control:
+    /// back to the field. The palette stays. False when there is none of them.
     pub(super) fn step_back(&mut self, ctx: &egui::Context) -> bool {
+        if self.help.is_some() {
+            self.leave_help();
+            return true;
+        }
         if self.asked.take().is_some() {
             return true;
         }
@@ -467,25 +504,36 @@ impl List {
         if let Some(part) = clicked {
             click(ui.ctx(), part);
         }
-        let keys = self.keys(ui);
+        let mut keys = self.keys(ui);
         self.field(ui, f.p, menus);
         // what is only read is drawn out of sight, in a place of its own
         // that is there on every frame: the ids after it stay the same
         let mut aside = ui.new_child(egui::UiBuilder::new().id_salt("command_search_aside").invisible());
         self.refresh(&mut aside, f, keys.enter);
+        if self.help.is_some() {
+            self.show_help(ui, f, keys, room);
+            self.keep_focus(ui, child);
+            return;
+        }
+        let tried = self.just_tried(ui, &mut keys);
+        let top = ui.cursor().top();
         let typed = !Query::new(&self.query).is_empty();
         if !typed && !*menus {
             self.leave_empty();
             self.keep_focus(ui, child);
             return;
         }
+        self.count_down(ui, f.timers);
         if !self.ranked {
             self.rank(&mut aside, f, typed);
             self.rows = self.row_keys();
         }
+        if timer::lists(&self.query) && !self.answers.is_empty() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(REFRESH));
+        }
         let into_menus = self.choose(keys, typed);
         // (Enter held down does not answer the question it brought)
-        let held = !keys.fresh && !keys.go && self.selected.as_ref().is_some_and(|row| self.question(row).is_some());
+        let held = !keys.fresh && self.selected.as_ref().is_some_and(|row| self.question(row, keys.go).is_some());
         let mut act = (keys.enter && !held).then(|| (self.selected.clone(), keys.go));
         ui.add_space(4.0);
         self.row_h = row_height(ui);
@@ -514,6 +562,9 @@ impl List {
                     menu::info(ui, f.p, "search-filled", &text);
                 }
             });
+        if let Some(high) = tried {
+            cover(ui, top, high);
+        }
         if taken {
             egui::Popup::close_all(ui.ctx());
         }
@@ -524,6 +575,128 @@ impl List {
             self.act(ui, f, &row, go);
         }
         self.keep_focus(ui, child);
+    }
+
+    /// The help in place of the rows, which stay as they are behind it. The
+    /// word chosen in it goes into the field.
+    fn show_help(&mut self, ui: &mut egui::Ui, f: &Frame<'_, '_>, keys: Keys, room: f32) {
+        if self.place_read != Some(self.refreshed) {
+            self.place_read = Some(self.refreshed);
+            self.place_to_try = self.find_place_to_try(f);
+        }
+        let now = help::Now {
+            place: self.place_to_try.as_deref(),
+            timers: !answers("t", f.timers).is_empty(),
+        };
+        let Some(help) = self.help.as_mut() else { return };
+        let top = ui.cursor().top();
+        ui.add_space(4.0);
+        let room = room.min(MOST_ROWS * row_height(ui));
+        // (Enter held down since it chose a row chooses nothing here)
+        let chosen = crate::ui::scroll_area::ScrollArea::vertical()
+            .id_salt("command_search_help")
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, |ui| help.show(ui, f.p, &now, (keys.step, keys.enter && keys.fresh)))
+            .inner;
+        let Some((word, clicked)) = chosen else { return };
+        self.tried = Some(Tried {
+            since: ui.input(|i| i.time),
+            high: clicked.then(|| ui.min_rect().bottom() - top),
+        });
+        self.query = word;
+        self.help = None;
+        self.restart();
+        if let Some(field) = self.field {
+            ui.memory_mut(|m| m.request_focus(field));
+        }
+        self.caret_to_end(ui.ctx());
+        ui.ctx().request_repaint();
+    }
+
+    /// The name of a saved place that brings its own row first: a command of
+    /// the same name, or a setting used often, comes before it (`rank`).
+    fn find_place_to_try(&self, f: &Frame<'_, '_>) -> Option<String> {
+        let index = self.index.as_deref().unwrap_or_default();
+        let scores = if f.remembers() {
+            f.usage.scores(usage::now())
+        } else {
+            HashMap::new()
+        };
+        let used = |key: &str| scores.get(key).copied().unwrap_or_default();
+        let first = |name: &str| {
+            let query = Query::new(name);
+            let one_word = query.is_one_word();
+            let entries = self.entries().enumerate();
+            let entries = entries.filter_map(|(i, e)| Some((Order::entry(e, query.fit(&e.text)?, used(&e.key), one_word), Hit::Entry(i))));
+            let rows = index.iter().enumerate().filter_map(|(i, r)| {
+                let order = Order::setting(&r.row, r.text.len(), query.fit(&r.text)?, used(&r.row.key), one_word);
+                Some((order, Hit::Setting(i)))
+            });
+            entries.chain(rows).min_by(|a, b| a.0.cmp(&b.0)).map(|(_, hit)| hit)
+        };
+        let named = |name: &str| !Query::new(name).is_empty() && !help::asked_by(name) && answers(name, &Timers::default()).is_empty();
+        let mut places = self.entries().enumerate().filter(|(_, e)| e.enabled && e.key.starts_with("place:"));
+        let place = places.find(|(i, e)| named(&e.name) && first(&e.name) == Some(Hit::Entry(*i)));
+        place.map(|(_, e)| e.name.clone())
+    }
+
+    /// The next letter goes on after what stands in the field.
+    fn caret_to_end(&self, ctx: &egui::Context) {
+        let Some(field) = self.field else { return };
+        let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+        let end = egui::text::CCursor::new(self.query.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, field);
+    }
+
+    /// The field as it was before the help: empty when `?` asked for it.
+    fn leave_help(&mut self) {
+        self.help = None;
+        if help::asked_by(&self.query) {
+            self.query.clear();
+            self.restart();
+        }
+    }
+
+    /// The press that chose a word of the help is over with it: an Enter held
+    /// down or pressed twice does nothing to the row it brought, nor does the
+    /// second click of a double one. How high the help was, while a click
+    /// waits (`cover`).
+    fn just_tried(&mut self, ui: &egui::Ui, keys: &mut Keys) -> Option<f32> {
+        let tried = self.tried?;
+        let (now, down) = ui.input(|i| (i.time, i.key_down(egui::Key::Enter)));
+        let left = tried.since + ANSWER_AFTER - now;
+        if left <= 0.0 && (keys.fresh || !down) {
+            self.tried = None;
+            return None;
+        }
+        keys.enter = false;
+        keys.go = false;
+        if left <= 0.0 {
+            return None;
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+        if tried.high.is_some() {
+            // (each click takes the keyboard from the field, which selects its
+            // text as it gets it back)
+            self.caret_to_end(ui.ctx());
+        }
+        tried.high
+    }
+
+    /// The time left of the timers listed, as it passes: on the frames that
+    /// read the menus again (`refresh`), a few a second.
+    fn count_down(&mut self, ui: &egui::Ui, timers: &Timers) {
+        if self.refreshed != ui.input(|i| i.time) || !timer::lists(&self.query) {
+            return;
+        }
+        let now = answers(&self.query, timers);
+        if now.iter().map(|e| &e.key).eq(self.answers.iter().map(|e| &e.key)) {
+            self.answers = now;
+        } else {
+            self.ranked = false;
+        }
     }
 
     /// No row stands under the field: none is lit, and Enter and the arrows
@@ -538,12 +711,14 @@ impl List {
         self.ranked = false;
     }
 
-    /// What the row asks before its button is pressed.
-    fn question(&self, row: &RowKey) -> Option<&str> {
-        let Some(Hit::Setting(i)) = self.position(row).and_then(|n| self.hits.get(n)) else {
-            return None;
-        };
-        self.index.as_ref()?.get(*i)?.row.asks.as_deref()
+    /// What the row asks before its button is pressed or its command runs;
+    /// `go`: before Ctrl+Enter, which only shows a setting on its page.
+    fn question(&self, row: &RowKey, go: bool) -> Option<&str> {
+        match *self.position(row).and_then(|n| self.hits.get(n))? {
+            Hit::Setting(i) if !go => self.index.as_ref()?.get(i)?.row.asks.as_deref(),
+            Hit::Setting(_) => None,
+            Hit::Entry(i) => self.entry(i)?.asks(),
+        }
     }
 
     /// Its question was asked long enough ago for a press to answer it.
@@ -578,11 +753,13 @@ impl List {
 
     fn field(&mut self, ui: &mut egui::Ui, p: &Palette, menus: &mut bool) {
         let before = self.query.clone();
+        let (menus_before, mut help) = (*menus, self.help.is_some());
         let width = ui.available_width();
         let field = ui
             .horizontal(|ui| {
-                let toggle = ("menu-2-filled", tr!("command-search-menus"));
-                widgets::clearable_search_box_with_toggle(ui, p, &mut self.query, tr!("command-search-title"), width, toggle, menus)
+                let toggle = ("menu-2-filled", tr!("command-search-menus"), &mut *menus);
+                let help = (tr!("command-search-help"), &mut help);
+                widgets::clearable_search_box_with_toggle(ui, p, &mut self.query, tr!("command-search-title"), width, toggle, help)
             })
             .inner;
         if self.field.is_none() {
@@ -590,12 +767,31 @@ impl List {
         }
         self.field = Some(field.id);
         if self.query != before {
-            self.ranked = false;
-            self.selected = None;
-            self.pressed = None;
-            self.asked = None;
-            self.scroll = true;
+            self.restart();
+            self.tried = None;
+            self.help = help::asked_by(&self.query).then(Help::default);
+        } else if help != self.help.is_some() {
+            if help {
+                self.close_controls(ui.ctx());
+                self.parts.clear();
+                self.pressed = None;
+                self.asked = None;
+                self.help = Some(Help::default());
+            } else {
+                self.leave_help();
+            }
+        } else if *menus != menus_before && self.help.is_some() {
+            self.leave_help();
         }
+    }
+
+    /// Another query: the list starts anew.
+    fn restart(&mut self) {
+        self.ranked = false;
+        self.selected = None;
+        self.pressed = None;
+        self.asked = None;
+        self.scroll = true;
     }
 
     /// The entries as they are now, at the opening, a few times a second and
@@ -673,6 +869,9 @@ impl List {
             }
             return;
         }
+        self.answers = answers(&self.query, f.timers);
+        let first = self.commands.len() + self.saved.len();
+        self.hits.extend((first..first + self.answers.len()).map(Hit::Entry));
         let query = Query::new(&self.query);
         let scores = if remembers { f.usage.scores(now) } else { HashMap::new() };
         for letters in [false, true] {
@@ -747,6 +946,8 @@ impl List {
         let hits = self.hits.iter();
         hits.map(|hit| {
             let mut key = match hit {
+                // (its name changes while it stays the same row)
+                Hit::Entry(i) if self.is_answer(*i) => self.entry(*i).map(|e| RowKey::new(String::new(), "", &e.key)),
                 Hit::Entry(i) => self.entry(*i).map(|e| RowKey::new(e.place.clone(), &e.name, &e.key)),
                 Hit::Setting(i) => index
                     .get(*i)
@@ -852,6 +1053,8 @@ impl List {
     ) -> Option<(Option<RowKey>, bool)> {
         let index = self.index.clone();
         let query = Query::new(&self.query);
+        // (an answer is not found by its letters: none is lit)
+        let nothing = Query::new("");
         let (width, row_h) = (ui.available_width(), self.row_h);
         let ran = std::mem::take(&mut self.ran);
         let mut fresh = 0;
@@ -899,12 +1102,12 @@ impl List {
                 selected: self.selected.as_ref() == Some(&row),
                 hovered: resp.hovered(),
                 written: self.written.contains(&row) || fresh < ROWS_ANYWAY || started.elapsed() < FRAME_SHARE,
-                asks: setting
+                asks: self
+                    .question(&row, false)
                     .filter(|_| self.asked.as_ref().is_some_and(|(asked, _)| *asked == row))
-                    .and_then(|s| {
-                        let question = s.row.asks.as_ref()?;
-                        let about = f.preferences.as_ref().and_then(|pr| pr.state.question_about(s.row.id));
-                        Some(about.map_or_else(|| question.clone(), |name| format!("{name} · {question}")))
+                    .map(|question| {
+                        let about = setting.and_then(|s| f.preferences.as_ref()?.state.question_about(s.row.id));
+                        about.map_or_else(|| question.to_owned(), |name| format!("{name} · {question}"))
                     }),
             };
             if !line.written {
@@ -918,7 +1121,7 @@ impl List {
                 (Hit::Entry(i), _) => {
                     if let Some(entry) = self.entry(*i) {
                         enabled = entry.enabled;
-                        line.entry(ui, f.p, entry, &query);
+                        line.entry(ui, f.p, entry, if self.is_answer(*i) { &nothing } else { &query });
                     }
                 }
                 (Hit::Setting(_), Some(setting)) => {
@@ -942,10 +1145,11 @@ impl List {
                 _ => {}
             }
             let name = match (hit, setting) {
-                (_, Some(setting)) => line.asks.as_deref().unwrap_or(&setting.row.label),
+                (_, Some(setting)) => &setting.row.label,
                 (Hit::Entry(i), None) => self.entry(*i).map_or("", |e| e.name.as_str()),
                 _ => "",
             };
+            let name = line.asks.as_deref().unwrap_or(name);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
             if resp.clicked() && chosen.is_none() {
                 self.selected = Some(row.clone());
@@ -1104,7 +1308,16 @@ impl List {
                 let Some(entry) = self.entry(i).filter(|e| e.enabled).cloned() else {
                     return;
                 };
-                if remembers {
+                let now = ui.input(|i| i.time);
+                if entry.asks().is_some() && !self.answers(row, now) {
+                    // (one that comes too early leaves the question)
+                    if self.asked.as_ref().is_none_or(|(asked, _)| asked != row) {
+                        self.asked = Some((row.clone(), now));
+                    }
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                if remembers && !self.is_answer(i) {
                     f.usage.record(&entry.key, usage::now());
                 }
                 entries::run(ui, f.p, f.panels, f.status, entry.run, f.bar, f.action);
@@ -1143,6 +1356,20 @@ impl List {
         }
         self.inside = child || focused.is_some_and(|id| self.parts.contains(&id));
     }
+}
+
+/// What answers `typed` itself.
+fn answers(typed: &str, timers: &Timers) -> Vec<Entry> {
+    let timers = timer::answers(typed, timers, std::time::Instant::now());
+    calc::answer(typed).into_iter().chain(timers).collect()
+}
+
+/// Keeps the palette as `high` as the help was, and its rows from the
+/// pointer: the second click of a double one is meant for the help.
+fn cover(ui: &mut egui::Ui, top: f32, high: f32) {
+    ui.add_space((top + high - ui.min_rect().bottom()).max(0.0));
+    let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), top + high));
+    ui.interact(rect, ui.scope_id().with("command_search_tried"), Sense::CLICK | Sense::DRAG);
 }
 
 fn all_tabs() -> Vec<(Page, usize)> {

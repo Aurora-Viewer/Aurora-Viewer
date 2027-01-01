@@ -1831,6 +1831,40 @@ fn the_conversations_choice_switches_the_style() {
     }
 }
 
+/// The button under frame generation's line: the limit goes to the number
+/// it names, and stays on.
+#[test]
+fn the_frame_generation_button_sets_the_limit_it_names() {
+    let mut frames = Frames::new();
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let (p, d) = (crate::theme::Theme::default().palette(), Settings::default());
+    assert_eq!((s.fps_cap, s.fps_limit), (true, 60));
+    let label = aurora_i18n::tr!("ui-options-dlss-fg-limit-button", fps = 240);
+    assert!(label.contains("240"), "{label}");
+    let mut frame = |events, s: &mut Settings| {
+        let texts = frames.run(events, |ui| {
+            ui.set_width(700.0);
+            let mut cx = Cx::new(ui, p, s, &d, &mut st, &mut r, Mode::Show, "");
+            cx.group("NVIDIA DLSS", |cx| pages::graphics::fg_limit_row(cx, 240));
+            let changed = cx.changed;
+            drop(cx);
+            r.changed |= changed;
+        });
+        (texts, r.changed)
+    };
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(Vec::new(), &mut s).0;
+    }
+    let at = texts.iter().find(|t| t.source == label).expect("the button").rect.center();
+    let mut changed = false;
+    for events in click(at) {
+        changed = frame(events, &mut s).1;
+    }
+    assert_eq!((s.fps_cap, s.fps_limit), (true, 240));
+    assert!(changed, "saved");
+}
+
 #[test]
 fn the_dot_of_a_modified_row_puts_it_back() {
     let mut frames = Frames::new();

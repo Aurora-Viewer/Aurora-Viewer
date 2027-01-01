@@ -355,6 +355,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
+        "dlss-fg-frames" => row(Page::Graphics, 4, tr!("ui-options-dlss-fg-frames")),
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
         "metalfx-fg" => row(Page::Graphics, 4, tr!("ui-options-metalfx-fg")),
         // the software renderer's note above the choice (#3740)
@@ -645,6 +646,9 @@ pub struct OptionsUi {
     /// Whether direct presentation is offered on this card; set by the app
     /// with the GPUs.
     pub direct_present: bool,
+    /// The rate the system reports for the window's screen (Hz), None while
+    /// it gives none; set by the app each frame.
+    pub screen_hz: Option<f32>,
     /// The frame rate power saving holds now (Low Power Mode, a hot
     /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,

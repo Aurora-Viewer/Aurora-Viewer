@@ -34,6 +34,10 @@ pub(crate) mod long_list;
 pub use super::toolbar::commands::identified;
 pub use command::command;
 
+use super::command_search::{
+    self,
+    rank::{Fit, Query, Text, Tier},
+};
 use super::options::cx::fold;
 use super::widgets::dyn_once;
 use crate::theme::Palette;
@@ -1013,15 +1017,16 @@ fn row_presented(
         };
         return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked, keys);
     }
-    if !filter_row(ui, p, label) {
+    let Some(Kept { keyed, top }) = filter_row(ui, p, label, enabled && sense.senses_click()) else {
         return hidden(ui);
-    }
-    let keyed = if enabled && sense.senses_click() {
-        keyboard_row(label)
-    } else {
-        None
     };
-    drawn_row(ui, p, lead, display, enabled, end, open, sense, keyed)
+    let Some(place) = top else {
+        return drawn_row(ui, p, lead, display, enabled, end, open, sense, keyed);
+    };
+    let mut above = ui.new_child(egui::UiBuilder::new().id_salt("aurora_menu_best").max_rect(place));
+    let resp = drawn_row(&mut above, p, lead, display, enabled, end, open, sense, keyed);
+    ui.expand_to_include_rect(above.min_rect());
+    resp
 }
 
 /// The height of a row, whose label fits its font.
@@ -2311,11 +2316,25 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 struct Filter {
     words: Vec<String>,
     path: Vec<String>,
-    /// The other names of the commands being drawn ([`keyed`]), the row's
-    /// own last.
-    keywords: Vec<Vec<String>>,
-    /// Words one letter off find entries too: nothing was found as typed.
+    /// The other names of the commands being drawn ([`keyed`]) and how many
+    /// sub-menus each is in, the row's own last.
+    keywords: Vec<(usize, Vec<String>)>,
+    /// Words one letter off and letters in order find entries too: nothing
+    /// was found as typed.
     typos: bool,
+    /// The query changed on this frame: what it finds if nothing is found as
+    /// typed is looked for already, for the next one.
+    new: bool,
+    /// The query as Quick Find reads it.
+    query: Query,
+    /// The row drawn above the others, and its place there until it is drawn.
+    top: Option<(RowKey, egui::Rect)>,
+    /// That place, once it is drawn too.
+    top_place: Option<egui::Rect>,
+    /// The best row found as typed, and the best guess.
+    best: [Option<Best>; 2],
+    /// A row was found as typed, and one by a guess.
+    any: [bool; 2],
     /// The entries found as typed.
     as_typed: usize,
     shown: Option<Vec<String>>,
@@ -2353,6 +2372,37 @@ struct RowKey {
     repeat: usize,
 }
 
+/// How well a query finds a row, the best the smallest.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Closeness {
+    /// It comes after every other row ([`comes_last`]).
+    last: bool,
+    /// Found by its letters in order: after what a letter off finds.
+    letters: bool,
+    /// Not found the way Quick Find finds, or by a letter off in another
+    /// name than its own.
+    aside: bool,
+    fit: Option<Fit>,
+}
+
+/// The closest row to the query so far; the menus' own order decides
+/// between equal ones.
+struct Best {
+    row: RowKey,
+    closeness: Closeness,
+    /// Its other names and those of its sub-menus.
+    keywords: Vec<String>,
+    /// It stands first already: the menus have no other found row before it.
+    first: bool,
+}
+
+/// The row drawn above the others, from frame to frame.
+#[derive(Clone)]
+struct Top {
+    row: RowKey,
+    keywords: Vec<String>,
+}
+
 /// The selected row: by its place after the query or the arrows changed
 /// it, else by what it is.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -2376,32 +2426,38 @@ fn culls() -> bool {
     FILTER.with_borrow(|f| f.as_ref().is_some_and(|f| f.prefer_exact))
 }
 
-/// The next selectable row of the filtered menu, `None` when not filtering.
-fn keyboard_row(label: &str) -> Option<KeyRow> {
-    FILTER.with_borrow_mut(|f| {
-        let f = f.as_mut()?;
-        let index = f.selectable;
-        f.selectable += 1;
+impl Filter {
+    /// What the next row `label` that can be selected is.
+    fn row_key(&mut self, label: &str) -> RowKey {
+        let mut key = RowKey {
+            path: self.path.clone(),
+            label: label.to_owned(),
+            asset: None,
+            repeat: 0,
+        };
+        let seen = self.repeats.entry(key.clone()).or_insert(0);
+        key.repeat = *seen;
+        *seen += 1;
+        key
+    }
+
+    /// The row `key` for the arrow keys; `on_top`: it is drawn above the
+    /// others, and is the first of them.
+    fn keyboard_row(&mut self, key: RowKey, on_top: bool) -> KeyRow {
+        let f = self;
+        let index = if on_top { 0 } else { f.selectable };
+        f.selectable += usize::from(!on_top);
         // where Enter takes the best name, a switch of Rendering types is
         // never it: "avatars" would hide every avatar
         if f.prefer_exact {
             let hides = aurora_i18n::tr!("render-types-menu");
             if !f.path.iter().any(|part| part == hides) {
                 f.first.get_or_insert(index);
-                if f.exact.is_none() && names(&f.words, label) {
+                if f.exact.is_none() && names(&f.words, &key.label) {
                     f.exact = Some(index);
                 }
             }
         }
-        let mut key = RowKey {
-            path: f.path.clone(),
-            label: label.to_owned(),
-            asset: None,
-            repeat: 0,
-        };
-        let seen = f.repeats.entry(key.clone()).or_insert(0);
-        key.repeat = *seen;
-        *seen += 1;
         let selected = f.found.is_none()
             && match &f.selected {
                 Selected::At(at) => index == *at,
@@ -2410,16 +2466,16 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
         if selected {
             f.found = Some(index);
             #[cfg(test)]
-            LIT.with_borrow_mut(|lit| *lit = Some(label.to_owned()));
+            LIT.with_borrow_mut(|lit| *lit = Some(key.label.clone()));
         }
         f.keys.insert(index, key);
-        Some(KeyRow {
+        KeyRow {
             index,
             selected,
             activate: f.activate,
             scroll: f.scroll,
-        })
-    })
+        }
+    }
 }
 
 /// The pointer moved onto the row `index`: it becomes the selected one.
@@ -2457,6 +2513,8 @@ struct SearchState {
     selected: usize,
     /// What the selected row was on the last frame.
     selected_row: Option<RowKey>,
+    /// The best row, where the menus have another one before it.
+    top: Option<Top>,
     /// Selectable rows drawn on the last frame.
     count: usize,
     /// Entries found as typed on the last frame: none, and the query
@@ -2596,7 +2654,7 @@ pub(crate) fn keyed<R>(key: &str, body: impl FnOnce() -> R) -> R {
         .iter()
         .map(|name| fold(name))
         .collect();
-    FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.push(names)));
+    FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.push((f.path.len(), names))));
     let result = body();
     FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.pop()));
     result
@@ -2633,36 +2691,119 @@ fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut std::col
     Above::Heading(path.join(" › "))
 }
 
-/// Whether the row `label` is drawn; while filtering, the heading of its
-/// path is drawn before the first entry found under it.
-fn filter_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
-    let lead = FILTER.with_borrow_mut(|f| {
-        let Some(f) = f.as_mut() else {
-            return Some(Above::Nothing);
-        };
-        let keywords: Vec<String> = f.keywords.iter().flatten().cloned().collect();
-        match entry_matches(&f.words, &f.path, label, &keywords, f.typos) {
-            Found::No => return None,
-            Found::Exact => f.as_typed += 1,
-            Found::Typo => {}
+/// Rows that come after whatever else is found: Log out until its whole name
+/// is typed, and the switches of Rendering types, which take the ground or
+/// every avatar away (as in Quick Find, `Entry::leaves` and `Entry::hides`).
+fn comes_last(path: &[String], label: &str, fit: Option<Fit>) -> bool {
+    let whole = fit.is_some_and(|fit| fit.tier == Tier::Equals);
+    let hides = aurora_i18n::tr!("render-types-menu");
+    path.iter().any(|menu| menu == hides) || label == aurora_i18n::tr!("ui-bars-log-out") && !whole
+}
+
+impl Filter {
+    /// Whether the row `label` is listed, and how close it is to the query.
+    fn finds(&self, label: &str, keywords: &[String]) -> Option<(bool, Closeness)> {
+        let guesses = !self.prefer_exact && (self.typos || self.new);
+        let found = entry_matches(&self.words, &self.path, label, keywords, guesses);
+        if found == Found::No && !guesses {
+            return None;
         }
+        let depth = self.path.len();
+        let (around, own): (Vec<_>, Vec<_>) = self.keywords.iter().partition(|(at, _)| *at < depth);
+        let names = |of: Vec<&(usize, Vec<String>)>| -> Vec<String> { of.into_iter().flat_map(|(_, names)| names.clone()).collect() };
+        let place: Vec<_> = self.path.iter().map(|menu| folded(menu)).collect();
+        let text = Text::folded(
+            &folded(label.trim()),
+            &folded(command_search::called(label)),
+            &place.join("\n"),
+            &names(own),
+            &names(around),
+        );
+        let (letters, aside, fit) = match found {
+            Found::Exact => {
+                let fit = self.query.fit(&text);
+                (false, fit.is_none(), fit)
+            }
+            Found::Typo => {
+                let own = entry_matches(&self.words, &[], label, &[], true) != Found::No;
+                (false, !own, None)
+            }
+            Found::No => (true, false, Some(self.query.letters_fit(&text)?)),
+        };
+        let last = comes_last(&self.path, label, fit);
+        // ("lgou" and Enter does not leave)
+        if letters && last {
+            return None;
+        }
+        let closeness = Closeness { last, letters, aside, fit };
+        Some((found == Found::Exact, closeness))
+    }
+
+    /// The row `row`, found so, may be the best one; none: it is greyed.
+    fn compare(&mut self, row: Option<&RowKey>, as_typed: bool, closeness: Closeness, keywords: Vec<String>) {
+        let guess = usize::from(!as_typed);
+        let first = !std::mem::replace(&mut self.any[guess], true);
+        let best = &mut self.best[guess];
+        let Some(row) = row.filter(|_| best.as_ref().is_none_or(|best| closeness < best.closeness)) else {
+            return;
+        };
+        *best = Some(Best {
+            row: row.clone(),
+            closeness,
+            keywords,
+            first,
+        });
+    }
+
+    /// The best row: what is found as typed comes before any guess.
+    fn take_best(&mut self) -> Option<Best> {
+        self.best[usize::from(self.as_typed == 0)].take()
+    }
+}
+
+/// A row that is drawn: what the arrow keys need to know of it, and its place
+/// above the others where it has one.
+struct Kept {
+    keyed: Option<KeyRow>,
+    top: Option<egui::Rect>,
+}
+
+/// Whether the row `label` is drawn, `able`: it can be selected; while
+/// filtering, the heading of its path is drawn before the first entry found
+/// under it.
+fn filter_row(ui: &mut Ui, p: &Palette, label: &str, able: bool) -> Option<Kept> {
+    let (lead, kept) = FILTER.with_borrow_mut(|f| {
+        let Some(f) = f.as_mut() else {
+            return Some((Above::Nothing, Kept { keyed: None, top: None }));
+        };
+        let keywords: Vec<String> = f.keywords.iter().flat_map(|(_, names)| names).cloned().collect();
+        let (as_typed, closeness) = f.finds(label, &keywords)?;
+        let row = able.then(|| f.row_key(label));
+        if !f.prefer_exact {
+            f.compare(row.as_ref(), as_typed, closeness, keywords);
+        }
+        if !as_typed && !f.typos {
+            return None;
+        }
+        f.as_typed += usize::from(as_typed);
         f.matches += 1;
         #[cfg(test)]
         LISTED.with_borrow_mut(|listed| listed.push((f.path.clone(), label.to_owned())));
-        Some(above(&f.path, &mut f.shown, &mut f.headed))
-    });
+        let top = f.top.take_if(|(top, _)| row.as_ref() == Some(top)).map(|(_, place)| place);
+        let lead = if top.is_some() {
+            Above::Nothing
+        } else {
+            above(&f.path, &mut f.shown, &mut f.headed)
+        };
+        let keyed = row.map(|row| f.keyboard_row(row, top.is_some()));
+        Some((lead, Kept { keyed, top }))
+    })?;
     match lead {
-        None => false,
-        Some(Above::Nothing) => true,
-        Some(Above::Heading(path)) => {
-            heading_line(ui, p, &path);
-            true
-        }
-        Some(Above::Divider) => {
-            divider_line(ui, p);
-            true
-        }
+        Above::Nothing => {}
+        Above::Heading(path) => heading_line(ui, p, &path),
+        Above::Divider => divider_line(ui, p),
     }
+    Some(kept)
 }
 
 fn divider_line(ui: &mut Ui, p: &Palette) {
@@ -2682,7 +2823,10 @@ fn hidden(ui: &mut Ui) -> egui::Response {
 /// entries, those of the sub-menus listed in place under their path ("Me ›
 /// Avatar health"); a long list scrolls under the field. The field takes the keyboard when the menu opens and starts
 /// empty each time; a click in it leaves a menu that closes on any click
-/// open. While it filters, the first entry found is selected, the up and
+/// open. While it filters, the entry closest to the query comes first, by the
+/// same rules as in Quick Find (`command_search::rank`), and is selected; the
+/// others follow in the menus' own order. What is not found as typed is looked
+/// for a letter off, and by a few letters in order ("wmap"). The up and
 /// down arrows move the selection (wrapping around) and Enter clicks it.
 /// Aurora's own: the Legacy Viewer's menus have no search.
 pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
@@ -2772,6 +2916,11 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     LISTED.with_borrow_mut(Vec::clear);
     #[cfg(test)]
     LIT.set(None);
+    // while the query is typed, the row on top stays there as long as it fits
+    state.top = state
+        .top
+        .take()
+        .filter(|top| !query_changed || entry_matches(&words, &top.row.path, &top.row.label, &top.keywords, false) != Found::No);
     // forgiving a letter off only once nothing is found as typed keeps a
     // near word from adding entries to those the query finds; never where
     // Enter takes the best name (Quick Find): a guess is no best name
@@ -2781,6 +2930,12 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         path: Vec::new(),
         keywords: Vec::new(),
         typos,
+        new: query_changed,
+        query: Query::new(&state.query),
+        top: None,
+        top_place: None,
+        best: [None, None],
+        any: [false; 2],
         as_typed: 0,
         shown: None,
         headed: std::collections::HashSet::new(),
@@ -2809,11 +2964,17 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
-        .show(ui, body);
+        .show(ui, |ui| {
+            if let Some(top) = &state.top {
+                best_place(ui, p, &top.row);
+            }
+            body(ui);
+        });
     let filter = FILTER.take();
     let found = filter.as_ref().is_some_and(|f| f.matches > 0);
-    if let Some(f) = filter {
+    if let Some(mut f) = filter {
         state.count = f.selectable;
+        let best = f.take_best();
         // a lit destination (its asset) that is gone lights nothing:
         // the arrows start again from its place, and Enter clicks nothing
         // (not a place of the same name, nor the one that moved up) until
@@ -2834,6 +2995,16 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         if !lost {
             state.selected_row = f.keys.get(&state.selected).cloned();
         }
+        if query_changed && let Some(best) = &best {
+            state.selected = 0;
+            state.selected_row = Some(best.row.clone());
+            // (a guess is drawn on the next frame, and Enter there runs it)
+            state.count = state.count.max(1);
+        }
+        state.top = best.filter(|best| !best.first).map(|best| Top {
+            row: best.row,
+            keywords: best.keywords,
+        });
         state.as_typed = f.as_typed;
         ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     }
@@ -2844,6 +3015,33 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         let text = aurora_i18n::tr!("ui-bars-menu-no-match", query = state.query.trim().to_string());
         info(ui, p, "search-filled", &text);
     }
+}
+
+/// Whether the row drawn at `rect` is the closest one, above the others and
+/// not where its menu has it.
+pub(crate) fn out_of_place(rect: egui::Rect) -> bool {
+    FILTER.with_borrow(|f| {
+        let place = f.as_ref().and_then(|f| f.top_place);
+        place.is_some_and(|place| place.contains(rect.center()))
+    })
+}
+
+/// Keeps a place above the other rows for `row`, the best one, under its
+/// path; it is drawn there when its menu comes to it.
+fn best_place(ui: &mut Ui, p: &Palette, row: &RowKey) {
+    if !row.path.is_empty() {
+        heading_line(ui, p, &row.path.join(" › "));
+    }
+    let width = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
+    let (place, _) = ui.allocate_exact_size(Vec2::new(width, row_height(ui)), Sense::hover());
+    FILTER.with_borrow_mut(|f| {
+        if let Some(f) = f.as_mut() {
+            f.top = Some((row.clone(), place));
+            f.top_place = Some(place);
+            f.shown = Some(row.path.clone());
+            f.selectable = 1;
+        }
+    });
 }
 
 /// `AURORA_DEMO_MENU_SEARCH=<query>`: the wolf menu, wherever its button is
@@ -2883,6 +3081,9 @@ pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
         _ => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod best_tests;
 
 #[cfg(test)]
 mod long_list_tests;

@@ -2,18 +2,23 @@
 //! commands, the settings, the landmarks and the environments are found by a
 //! few letters. The rows are ranked in `rank.rs`, those used often first
 //! (`usage.rs`); `entries.rs` lists what is found besides the settings, and
-//! `list.rs` draws the list, a setting with its own control.
+//! `list.rs` draws the list, a setting with its own control. What reads as
+//! math has its result first (`calc.rs`), and `t 5m` a timer (`timer.rs`).
 //! The user sees it as "Quick Find"; the code and the settings call it
 //! Command Search.
 
+mod calc;
 mod entries;
+mod help;
 mod list;
 #[cfg(test)]
 mod list_tests;
 mod order;
 pub(crate) mod rank;
+mod timer;
 pub(crate) mod usage;
 
+pub(crate) use entries::called;
 pub(crate) use list::Preferences;
 
 use super::bars::{self, BarAction, StatusInfo};
@@ -41,6 +46,16 @@ pub(crate) enum Action {
     Environment(super::environment::EnvAction),
     /// The toggle of its field: `Settings::command_search_menus`.
     ShowMenus(bool),
+    /// A result to the clipboard: as it is pasted, and as it was shown.
+    Copy {
+        text: String,
+        shown: String,
+    },
+    StartTimer {
+        length: std::time::Duration,
+        name: String,
+    },
+    StopTimer(u64),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -92,6 +107,8 @@ pub(crate) struct CommandSearch {
     /// listed again at each opening.
     saved: entries::Saved,
     usage: usage::Usage,
+    /// They run on while the palette is closed.
+    pub(crate) timers: timer::Timers,
     /// A setting changed since the settings were last saved.
     unsaved: bool,
 }
@@ -153,6 +170,31 @@ fn scrolled(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     }
 }
 
+/// Where the palette's corner is in the window. A fifth from the top: the
+/// list grows downwards, and the box stays in place as it does.
+fn place(screen: egui::Rect) -> egui::Pos2 {
+    let width = WIDTH.min(screen.width());
+    egui::pos2(screen.center().x - width / 2.0, (screen.top() + screen.height() * 0.2).round())
+}
+
+/// `text` goes to the clipboard, and "Copied" with the result is said.
+pub(crate) fn copy(ctx: &egui::Context, text: String, shown: &str) {
+    ctx.copy_text(text);
+    say(ctx, tr!("command-search-copied", text = shown.to_owned()));
+}
+
+/// Shows `text` for a moment where the palette was: what Enter did, when
+/// nothing else on screen tells.
+fn say(ctx: &egui::Context, text: String) {
+    let at = egui::pos2(ctx.content_rect().center().x, place(ctx.content_rect()).y);
+    super::widgets::show_copied(ctx, popup_id(), egui::Rect::from_min_size(at, egui::Vec2::ZERO), text);
+}
+
+/// Draws what [`say`] shows, while it lasts.
+pub(crate) fn said(ctx: &egui::Context, p: &Palette) {
+    super::widgets::copied_feedback(ctx, p, popup_id(), ctx.content_rect());
+}
+
 impl CommandSearch {
     pub(crate) fn is_open(&self) -> bool {
         self.open
@@ -183,6 +225,7 @@ impl CommandSearch {
         *self = Self {
             usage: std::mem::take(&mut self.usage),
             saved: std::mem::take(&mut self.saved),
+            timers: std::mem::take(&mut self.timers),
             unsaved: self.unsaved,
             ..Self::default()
         };
@@ -211,6 +254,17 @@ impl CommandSearch {
         }
         self.close();
         self.refocus_chat = chat_bar;
+    }
+
+    pub(crate) fn start_timer(&mut self, ctx: &egui::Context, length: std::time::Duration, name: String) {
+        say(ctx, timer::started(length, &name));
+        self.timers.start(length, name, std::time::Instant::now());
+    }
+
+    pub(crate) fn stop_timer(&mut self, ctx: &egui::Context, id: u64) {
+        if let Some(name) = self.timers.stop(id) {
+            say(ctx, timer::stopped(name));
+        }
     }
 
     /// Another account, by its folder, with what it used often in its earlier
@@ -305,11 +359,10 @@ impl CommandSearch {
         let shown = menus;
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width());
-        // a fifth from the top: the list grows downwards, and the box stays
-        // in place as it does
-        let pos = egui::pos2(screen.center().x - width / 2.0, (screen.top() + screen.height() * 0.2).round());
+        let pos = place(screen);
         let room = (screen.bottom() - pos.y - BELOW).max(120.0);
         let (list, saved, usage) = (&mut self.list, &mut self.saved, &mut self.usage);
+        let timers = &self.timers;
         list.take_escape(ctx);
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
             // (the frame of a menu is around it)
@@ -322,6 +375,7 @@ impl CommandSearch {
                 preferences,
                 saved,
                 usage,
+                timers,
                 bar: &mut bar,
                 action: &mut action,
             };
@@ -401,7 +455,10 @@ impl CommandSearch {
             input.events.extend(stroke(key, Modifiers::NONE));
         }
         match frame {
-            620 => self.open = true,
+            620 => {
+                timer::demo(&mut self.timers);
+                self.open = true;
+            }
             630 => input.events.push(egui::Event::Text(query.to_owned())),
             650 if run => input.events.extend(stroke(egui::Key::Enter, egui::Modifiers::NONE)),
             _ => {}

@@ -89,15 +89,12 @@ pub(crate) fn fg_rates() -> Option<(f32, f32)> {
         .or_else(aurora_render::fsr_fg_rates)
 }
 
-/// Frames shown per frame drawn by frame generation over the last second,
-/// while it shows frames: DLSS's from its frames shown per real frame
-/// presented (frames drawn that its presenter did not take do not lower
-/// it), FSR's from its pacing thread's rates.
+/// Frames shown per frame drawn while frame generation shows frames: DLSS's
+/// as it makes them (frames drawn that its presenter did not take do not
+/// lower it), FSR's over the last second, from its pacing thread's rates.
 pub(crate) fn fg_shown_per_drawn() -> Option<f32> {
-    use aurora_render::DlssFgShown as S;
-    let fg = aurora_render::dlss_fg_status();
-    if matches!(fg.shown, S::Presenter | S::TwoPresents(_) | S::Streamline(None)) && fg.per_drawn > 0.0 {
-        return Some(fg.per_drawn);
+    if let Some(count) = aurora_render::dlss_fg_count() {
+        return Some((count.frames + 1) as f32);
     }
     aurora_render::fsr_fg_rates()
         .filter(|(_, drawn)| *drawn > 0.0)
@@ -132,17 +129,24 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     let galley = fg_tag_galley(ui, size);
     let (rect, resp) = ui.allocate_exact_size(fg_tag_size(&galley), Sense::hover());
     paint_fg_tag(ui, p, galley, rect, fill);
+    resp.on_hover_text(fg_tag_tip())
+}
+
+/// What the tag stands for: who makes the frames, and how many now.
+pub(crate) fn fg_tag_tip() -> String {
     // (FSR's frame generation when it is the one that runs; on a Mac the
     // same pacing thread shows MetalFX's frames)
-    resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
+    if aurora_render::fsr_fg_rates().is_some() {
         if cfg!(target_os = "macos") {
-            aurora_i18n::tr!("fg-tag-tip-metalfx")
+            aurora_i18n::tr!("fg-tag-tip-metalfx").to_owned()
         } else {
-            aurora_i18n::tr!("fg-tag-tip-fsr")
+            aurora_i18n::tr!("fg-tag-tip-fsr").to_owned()
         }
     } else {
-        aurora_i18n::tr!("fg-tag-tip")
-    })
+        // (what it makes now: fewer than chosen, at times)
+        let made = aurora_render::dlss_fg_count().map_or(1, |count| count.frames);
+        aurora_i18n::tr!("fg-tag-tip-dlss", made = made)
+    }
 }
 
 /// Top of the graph scale (images/s) for these frames: above the fast
