@@ -6844,7 +6844,9 @@ both open states and the selection count. Capture at frame 620.
   hat took the frame's budget and the same run said 239 of them, 5.33 m.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
   skeleton (`… left waiting at most, for … frames at most, … m behind at
-  most; a frame may pose … vertices`).
+  most, its pose … m off its level's at most; a frame may pose … vertices`:
+  the last is how far the pose of a waiting skeleton went from the one its
+  level was built in, which a shadow ray lets by, `AURORA_RT_AB`'s `late`).
 - **`AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,<frame>:<order>…]`**:
   the order of transparent surfaces changes at each frame given (orders of
   `AURORA_BLEND_ORDER`, above), as Preferences › Graphics would. The log
@@ -18099,6 +18101,26 @@ What the inventory must show with these scenarios:
     blotches on the back of the head, smooth with the rule). With
     `AURORA_RT_NOISE=1`, the lamps' pixels whose history has just begun
     are fewer in the first state.
+  - `late`: the old pose of an avatar left waiting does not shadow the
+    skin drawn over it (rt_common.wgsl `late_lets_by`, rt_shadows.rs
+    `Skeleton::late`): a frame with no time to pose every avatar of a crowd
+    leaves some traced in the pose of an earlier frame, and a face of such
+    a level lets a shadow ray by no further from the ray's start than 2 cm
+    and twice as far as its pose went since (`LATE_MARGIN`, `LATE_REACH`:
+    12 cm for a pose 5 cm off), for a ray that starts on that avatar, its
+    skin or what it wears (`late_passes`: the nearest traced face under the
+    ray's start is of the same body, and no still face stands between
+    them or within the ray's lift past it). A ray that starts anywhere else (a floor,
+    the ground, another avatar) is stopped by the old pose as before, so
+    the avatar keeps its shadow about it. Taken out, the old pose stands
+    through the skin and shadows it, in dark patches over a face, a chest,
+    an arm, which change at every frame (a club of some 420 skeletons
+    under lamps, 2026-12-31). With `AURORA_RT_POSE_EVERY=30` every avatar
+    waits 29 frames in 30, which shows it on any group that moves: the
+    dancers of `AURORA_DEMO_ANIMESH=1 AURORA_DEMO_CROWD=12,1,20000
+    AURORA_DEMO_CROWD_SKIN=mix AURORA_DEMO_CAM=0,0,3.8
+    AURORA_DEMO_SUN=180,50`, whose skirts and chests go black in patches
+    without the rule and keep their shadows on the ground with it.
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).
