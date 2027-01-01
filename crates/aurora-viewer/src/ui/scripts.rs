@@ -40,6 +40,7 @@ mod live_diagnostics;
 pub(crate) use history::{
     STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope, disable_writes as disable_history_writes,
     enable_writes as enable_history_writes, flush_storage as flush_history_storage, vault_lock as history_vault_lock,
+    writes_disabled as history_writes_disabled,
 };
 mod preprocessor;
 pub mod recovery;

@@ -2,7 +2,7 @@
 
 mod storage;
 
-pub(crate) use storage::{STORE_ENTRY, Scope, disable_writes, enable_writes, flush as flush_storage, vault_lock};
+pub(crate) use storage::{STORE_ENTRY, Scope, disable_writes, enable_writes, flush as flush_storage, vault_lock, writes_disabled};
 
 use storage::{List, Outcome, Revision};
 

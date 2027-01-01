@@ -91,10 +91,16 @@ impl App {
             );
             let (steps, blender) = if has_history_key && !system.dry_run() {
                 // Drain off-frame, then block recreation before key deletion.
+                // Remember the state before this run: an earlier successful
+                // removal left writes disabled, and a failed retry must
+                // preserve that instead of re-enabling recreation.
+                let was_disabled = crate::ui::scripts::history_writes_disabled();
                 crate::ui::scripts::disable_history_writes();
                 let drained = crate::ui::scripts::flush_history_storage(std::time::Duration::from_secs(5));
                 if !drained {
-                    crate::ui::scripts::enable_history_writes();
+                    if !was_disabled {
+                        crate::ui::scripts::enable_history_writes();
+                    }
                     log::warn!("removal from this computer: history writes did not drain; key not deleted");
                     let (key_parts, rest): (Vec<_>, Vec<_>) = plan
                         .parts
@@ -116,10 +122,12 @@ impl App {
                     // the viewer keeps running — restore writes instead
                     // of failing every later append until restart. A
                     // removed or absent key stays disabled.
-                    if result.0.iter().any(|(part, done)| {
-                        matches!(part, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey))
-                            && matches!(done, uninstall::Done::Failed(_))
-                    }) {
+                    if !was_disabled
+                        && result.0.iter().any(|(part, done)| {
+                            matches!(part, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey))
+                                && matches!(done, uninstall::Done::Failed(_))
+                        })
+                    {
                         crate::ui::scripts::enable_history_writes();
                     }
                     result
