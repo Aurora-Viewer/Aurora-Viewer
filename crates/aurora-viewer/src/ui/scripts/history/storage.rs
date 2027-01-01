@@ -291,8 +291,11 @@ fn bump_generation(scope: &Scope) -> io::Result<()> {
 }
 
 fn bump_generation_in(folder: &Path) -> io::Result<()> {
+    // A failed read propagates: resetting a live counter to 0 would
+    // reuse the previous generation/epoch (the readers return 0 only
+    // for a missing file).
     fs::create_dir_all(folder)?;
-    let next = generation_in(folder).unwrap_or(0).saturating_add(1);
+    let next = generation_in(folder)?.saturating_add(1);
     crate::atomic_file::write(&folder.join(GENERATION), next.to_string().as_bytes())
 }
 
@@ -317,7 +320,9 @@ fn marker_in(folder: &Path, name: &str) -> io::Result<u64> {
 
 fn bump_marker_in(folder: &Path, name: &str) -> io::Result<()> {
     fs::create_dir_all(folder)?;
-    let next = marker_in(folder, name).unwrap_or(0).saturating_add(1);
+    // As in bump_generation_in: propagate a failed read instead of
+    // resetting a live epoch to 0 and reissuing it.
+    let next = marker_in(folder, name)?.saturating_add(1);
     crate::atomic_file::write(&folder.join(name), next.to_string().as_bytes())
 }
 
