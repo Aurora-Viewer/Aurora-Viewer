@@ -6701,8 +6701,9 @@ impl App {
     /// while the boom is still easing out of mouselook towards it —
     /// Escape leaves the transition to finish rather than restarting
     /// it: the pose is already the reset pose in every other respect
-    /// (`settled_except_animation`), and once it lands and the boom has
-    /// reached its distance the next Escape cancels the pilot.
+    /// (`settled_except_animation`), and once it lands (after mouselook,
+    /// once the boom has reached its distance) the next Escape cancels
+    /// the pilot.
     /// Restarting it on every press would prolong exactly the state
     /// that blocks cancellation.
     fn escape_reset_camera_view(&mut self) {

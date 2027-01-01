@@ -970,8 +970,9 @@ impl Camera {
     /// having caught up: a reset glide already running toward this pose
     /// (or the boom still easing out of mouselook) is left to finish by
     /// Escape instead of being restarted, which would prolong the very
-    /// state that blocks cancellation; once it lands and the boom has
-    /// reached its distance, `on_avatar` cancels the pilot.
+    /// state that blocks cancellation; once it lands (after mouselook,
+    /// once the boom has reached its distance), `on_avatar` cancels the
+    /// pilot.
     pub(crate) fn settled_except_animation(&self) -> bool {
         let common = self.focus_on_avatar
             && self.roll == 0.0
