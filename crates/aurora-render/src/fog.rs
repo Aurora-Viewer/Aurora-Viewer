@@ -1744,5 +1744,33 @@ mod tests {
             !env.contains("weather_fog(color, vec3<f32>(in.world_pos.xy, in.level))"),
             "the mixed surface colour must not take a second weather fog pass"
         );
+        // Plain sky has no weather fog; fog that fallback before probes / SSR.
+        let sky_fallback = {
+            let start = env.find("Plain sky has no weather fog").expect("sky fallback fog comment");
+            let slice = &env[start..start + 1400];
+            assert!(
+                slice.contains("radiance = weather_fog(radiance, vec3<f32>(in.world_pos.xy, in.level))"),
+                "non-planar sky reflection must take weather fog at the water"
+            );
+            assert!(
+                slice.contains("if (probes_on())"),
+                "sky fog must run before probes can replace radiance"
+            );
+            assert!(slice.contains("ssr_trace"), "sky fog must run before SSR mixes over radiance");
+            slice
+        };
+        let _ = sky_fallback;
+        assert!(
+            env.contains("sky = weather_fog(sky, surface)"),
+            "water_mirror fogs its sky_color fallback, not planar texture hits"
+        );
+        assert!(
+            env.contains("glow = weather_fog(glow, surface)"),
+            "water_meniscus fogs its sky and sun glow alone"
+        );
+        assert!(
+            env.contains("foam_light = weather_fog(foam_light, surface_fog_pos)"),
+            "foam is fogged at the water point before it mixes in"
+        );
     }
 }
