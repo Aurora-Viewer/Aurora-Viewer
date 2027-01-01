@@ -826,11 +826,23 @@ pub struct Backoff {
 }
 
 impl Backoff {
-    const FIRST: Duration = Duration::from_secs(2);
+    pub(crate) const FIRST: Duration = Duration::from_secs(2);
     const LONGEST: Duration = Duration::from_secs(30);
 
     pub fn ready(&self, now: Instant) -> bool {
         self.next.is_none_or(|t| now >= t)
+    }
+
+    /// Only advance the first mesh retry. Stay in the waiting state so
+    /// prefetch does not see a success. If there is still no room, start
+    /// the first delay over instead of doubling it for the early try.
+    pub(crate) fn advance_first(&mut self, now: Instant) -> bool {
+        if self.wait != Self::FIRST || self.ready(now) {
+            return false;
+        }
+        self.next = Some(now);
+        self.wait = Duration::ZERO;
+        true
     }
 
     pub fn failed(&mut self, now: Instant) {
@@ -1171,10 +1183,32 @@ fn extra_outcome(wait: &mut Backoff, refused: bool, now: Instant) -> bool {
     first
 }
 
+fn upload_capacity(needed: u64, limit: u64, ceiling: u64) -> u64 {
+    let aligned = ceiling / wgpu::COPY_BUFFER_ALIGNMENT * wgpu::COPY_BUFFER_ALIGNMENT;
+    needed
+        .checked_next_power_of_two()
+        .unwrap_or(limit)
+        .min(aligned.max(needed))
+        .min(limit)
+}
+
 /// Grow a buffer whose contents the caller uploads again in full. Retain
 /// the valid allocation on failure; the caller must limit its upload and
 /// draw count to the retained size. No old contents are copied.
 pub fn grow_upload_buffer(device: &wgpu::Device, buffer: &mut wgpu::Buffer, backoff: &mut Backoff, label: &str, bytes: u64) -> bool {
+    grow_upload_buffer_to(device, buffer, backoff, label, bytes, u64::MAX)
+}
+
+/// As for grow_upload_buffer, with a ceiling on speculative space, never
+/// on the data. Keep the exact-size fallback after a failed allocation.
+pub(crate) fn grow_upload_buffer_to(
+    device: &wgpu::Device,
+    buffer: &mut wgpu::Buffer,
+    backoff: &mut Backoff,
+    label: &str,
+    bytes: u64,
+    ceiling: u64,
+) -> bool {
     if bytes <= buffer.size() {
         return true;
     }
@@ -1192,7 +1226,7 @@ pub fn grow_upload_buffer(device: &wgpu::Device, buffer: &mut wgpu::Buffer, back
     } / wgpu::COPY_BUFFER_ALIGNMENT
         * wgpu::COPY_BUFFER_ALIGNMENT;
     let needed = bytes.checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT).unwrap_or(u64::MAX);
-    let preferred = needed.checked_next_power_of_two().unwrap_or(limit).min(limit);
+    let preferred = upload_capacity(needed, limit, ceiling);
     let mut failure = format!("{bytes} bytes exceed the buffer limit of {limit}");
     if needed <= limit {
         for size in [preferred, needed] {
@@ -1314,6 +1348,22 @@ pub(crate) mod tests {
 
     thread_local! {
         static REFUSE_MADE: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
+    }
+
+    #[test]
+    fn smaller_upload_growth_never_truncates_an_entry_or_its_alignment() {
+        let mib = 1_u64 << 20;
+        for bytes in [4, 16 * mib, 16 * mib + 80, 20 * mib, 20 * mib + 16, 29 * mib, 34 * mib] {
+            let full = bytes.next_power_of_two().min(36 * mib);
+            assert_eq!(upload_capacity(bytes, 36 * mib, u64::MAX), full);
+            for ceiling in [0, bytes - 1, bytes + 3, 20 * mib, 20 * mib + 3, 37 * mib] {
+                let cap = upload_capacity(bytes, 36 * mib, ceiling);
+                assert!((bytes..=full).contains(&cap));
+                assert_eq!(cap % wgpu::COPY_BUFFER_ALIGNMENT, 0);
+            }
+        }
+        assert_eq!(upload_capacity(17 * mib, 36 * mib, 20 * mib), 20 * mib);
+        assert_eq!(upload_capacity(17 * mib, 19 * mib, 20 * mib), 19 * mib);
     }
 
     /// The next `n` [`try_made`] of this thread for at least `bytes` are

@@ -108,6 +108,10 @@ fn order<K: PartialEq>(keys: &[K]) -> Vec<usize> {
 /// A pipeline the batch will make.
 pub(super) struct Slot(usize);
 
+/// A failed optimization may fall back to a different pipeline in the
+/// same batch. Its caller must handle the absence of the optimized one.
+pub(super) struct OptionalSlot(Slot);
+
 /// A [`PipeDesc`] whose texts outlive the closure that wrote it.
 #[derive(Clone)]
 pub(super) struct Owned {
@@ -122,6 +126,14 @@ pub(super) struct Owned {
 }
 
 impl Owned {
+    /// Distinguish failures of a material variant from the original pipeline.
+    pub(super) fn with_label(&self, label: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            ..self.clone()
+        }
+    }
+
     pub(super) fn new(d: PipeDesc<'_>) -> Self {
         Self {
             label: d.label.to_owned(),
@@ -159,6 +171,7 @@ impl Owned {
 
 struct Job<'a> {
     module: &'a wgpu::ShaderModule,
+    optional: bool,
     /// The fragment stage's module where it is not `module`
     /// ([`Batch::add_folded`]).
     fragment: Option<&'a wgpu::ShaderModule>,
@@ -180,26 +193,38 @@ impl Job<'_> {
         )
     }
 
-    fn make(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+    fn make(&self, device: &wgpu::Device) -> Option<wgpu::RenderPipeline> {
         let d = &self.desc;
         fn borrowed(c: &[(String, f64)]) -> Vec<(&str, f64)> {
             c.iter().map(|(k, v)| (k.as_str(), *v)).collect()
         }
         let constants = borrowed(&d.constants);
-        make_pipeline_folded(
-            device,
-            self.module,
-            self.fragment,
-            self.layout,
-            PipeDesc {
-                label: &d.label,
-                vs: &d.vs,
-                fs: d.fs.as_deref(),
-                constants: &constants,
-                ..d.rest
-            },
-            &borrowed(&d.fold),
-        )
+        let make = || {
+            make_pipeline_folded(
+                device,
+                self.module,
+                self.fragment,
+                self.layout,
+                PipeDesc {
+                    label: &d.label,
+                    vs: &d.vs,
+                    fs: d.fs.as_deref(),
+                    constants: &constants,
+                    ..d.rest
+                },
+                &borrowed(&d.fold),
+                self.optional,
+            )
+        };
+        if !self.optional {
+            return Some(make());
+        }
+        let (pipeline, error) = crate::gpu_alloc::scoped_error(device, make);
+        if let Some(error) = error {
+            log::warn!("pipeline '{}': using the regular shader ({error})", d.label);
+            return None;
+        }
+        Some(pipeline)
     }
 }
 
@@ -214,11 +239,18 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            optional: false,
             fragment: None,
             layout,
             desc: Owned::new(d),
         });
         Slot(jobs.len() - 1)
+    }
+
+    pub(super) fn add_optional(&self, module: &'a wgpu::ShaderModule, layout: &'a wgpu::PipelineLayout, d: PipeDesc<'_>) -> OptionalSlot {
+        let slot = self.add(module, layout, d);
+        self.jobs.borrow_mut()[slot.0].optional = true;
+        OptionalSlot(slot)
     }
 
     /// A pipeline already described, made again with `fold` as constants of
@@ -236,6 +268,7 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            optional: false,
             fragment,
             layout,
             desc: Owned {
@@ -262,14 +295,19 @@ impl<'a> Batch<'a> {
         }
         let jobs = self.jobs.into_inner();
         let started = Instant::now();
-        let made: Vec<OnceLock<wgpu::RenderPipeline>> = jobs.iter().map(|_| OnceLock::new()).collect();
+        let made: Vec<OnceLock<Option<wgpu::RenderPipeline>>> = jobs.iter().map(|_| OnceLock::new()).collect();
         let available = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
         let workers = schedule.workers(available).min(jobs.len());
         let parent = crate::gpu_alloc::enclosing();
         // the workers take this thread's cache, its scope's on a renderer's
         // pipeline worker (pipeline_cache::enter)
         let cache = crate::pipeline_cache::capture(device);
-        let order = order(&jobs.iter().map(Job::key).collect::<Vec<_>>());
+        let mut order = order(&jobs.iter().map(Job::key).collect::<Vec<_>>());
+        if cfg!(target_os = "macos") {
+            // A Metal compiler crash also fails concurrent jobs. Leave the
+            // optional shaders for this thread after the required ones.
+            order.retain(|&i| !jobs[i].optional);
+        }
         let next = AtomicUsize::new(0);
         let mut ran = 0;
         std::thread::scope(|s| {
@@ -307,7 +345,7 @@ impl<'a> Batch<'a> {
             );
             return None;
         }
-        // No worker could start. Finish on this thread instead.
+        // Finish jobs held back on Metal, or all jobs if no worker started.
         for (job, slot) in jobs.iter().zip(&made) {
             if slot.get().is_none() {
                 if schedule.cancelled() {
@@ -321,7 +359,9 @@ impl<'a> Batch<'a> {
             jobs.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        Some(Done(made.into_iter().map(OnceLock::into_inner).collect()))
+        Some(Done(
+            made.into_iter().map(|slot| slot.into_inner().expect("all jobs ran")).collect(),
+        ))
     }
 }
 
@@ -338,6 +378,14 @@ impl Resolve for Slot {
     type Out = wgpu::RenderPipeline;
     fn resolve(self, done: &mut Done) -> wgpu::RenderPipeline {
         done.0[self.0].take().expect("a batch's slot is taken once, after its run")
+    }
+}
+
+impl Resolve for OptionalSlot {
+    type Out = Option<wgpu::RenderPipeline>;
+    fn resolve(self, done: &mut Done) -> Self::Out {
+        let Slot(index) = self.0;
+        done.0[index].take()
     }
 }
 
@@ -410,6 +458,64 @@ mod tests {
         })
         .join()
         .expect("thread");
+    }
+
+    #[test]
+    fn rejecting_an_optional_pipeline_preserves_the_regular_batch_on_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("optional pipeline test"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0,0.0,0.0,1.0); }
+                 @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }"
+                    .into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&Default::default());
+        let d = PipeDesc {
+            label: "regular",
+            vs: "vs",
+            fs: Some("fs"),
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            a2c: false,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            gbuf: None,
+            albedo: false,
+            range: None,
+            depth_format: None,
+            depth_bias: Default::default(),
+            constants: &[],
+            polygon_line: false,
+            unclipped_depth: false,
+        };
+        let batch = Batch::default();
+        let regular = batch.add(&module, &layout, d);
+        let missing = batch.add_optional(
+            &module,
+            &layout,
+            PipeDesc {
+                label: "bad",
+                fs: Some("absent"),
+                ..d
+            },
+        );
+        let fast = batch.add_optional(&module, &layout, d);
+        let (mut done, error) = crate::gpu_alloc::scoped_error(&device, || batch.run(&device));
+        assert!(error.is_none(), "regular batch failed: {error:?}");
+        let _regular = regular.resolve(&mut done);
+        assert!(missing.resolve(&mut done).is_none());
+        assert!(fast.resolve(&mut done).is_some());
     }
 
     #[test]

@@ -59,7 +59,6 @@ use crate::world::World;
 
 /// LLReflectionMap::ProbeLevel (RenderReflectionProbeLevel).
 pub mod level {
-    #[allow(dead_code)] // setting value, compared by range
     pub const NONE: u8 = 0;
     pub const MANUAL: u8 = 1;
     #[allow(dead_code)] // setting value, compared by range
@@ -292,6 +291,18 @@ pub fn refresh_rate(setting: u32) -> f32 {
 pub fn level_override() -> Option<u8> {
     static OVERRIDE: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
     *OVERRIDE.get_or_init(|| level_env(std::env::var("AURORA_PROBE_LEVEL").ok().as_deref()))
+}
+
+// Slot zero always holds the sky. A level without local probes has no
+// other candidates, whatever cube count the user keeps for other levels.
+fn slots_for(level: u8, count: u32) -> u32 {
+    if level == level::NONE { 1 } else { count.clamp(8, 256) }
+}
+
+/// The same launch override and allocation for the scene, renderer and photos.
+pub(crate) fn request(level: u8, count: u32) -> (u8, u32) {
+    let level = level_override().unwrap_or(level);
+    (level, slots_for(level, count))
 }
 
 fn level_env(value: Option<&str>) -> Option<u8> {
@@ -1498,6 +1509,24 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_level_restarts_the_sky_even_when_the_new_set_is_refused() {
+        let now = Instant::now();
+        let (mut m, _) = settled(now, 3);
+        (m.slots, m.level, m.set) = (8, level::FULL, 1);
+        m.updating = Some(Updating::start(Some(cell_key(0)), false, false, Vec3::ZERO, 10.0, 1.0).next());
+        // A refused shrink, the shrink made late, then a refused growth
+        // and the growth made late. No face finishes the previous cube.
+        for (slots, level, set) in [(1, level::NONE, 1), (1, level::NONE, 2), (1, level::FULL, 2), (8, level::FULL, 3)] {
+            m.follow(slots, level, set);
+            assert!(m.probes.is_empty() && m.updating.is_none() && !m.default_complete);
+            let sky = m.next_capture(&[], Vec3::ZERO, now, 0.0).expect("sky");
+            assert!(sky.sky_only && sky.first && sky.slot == 0 && sky.face == 0);
+            m.follow(slots, level, set);
+            assert_eq!(m.next_capture(&[], Vec3::ZERO, now, 0.0).expect("same sky").face, 1);
+        }
+    }
+
+    #[test]
     fn the_windows_older_set_after_a_headset_session_is_captured_again() {
         let (mut m, _) = settled(Instant::now(), 3);
         // the eyes drew with set 5
@@ -1671,6 +1700,21 @@ mod tests {
         assert_eq!(level_env(Some("full")), None);
         assert_eq!(level_env(Some("-1")), None);
         assert_eq!(level_env(None), None);
+    }
+
+    #[test]
+    fn one_cube_keeps_the_whole_sky_without_local_probes() {
+        let mut probes = ProbeManager::default();
+        probes.follow(slots_for(level::NONE, 256), level::NONE, 1);
+        assert_eq!(probes.slots, 1);
+        let now = Instant::now();
+        for face in 0..6 {
+            let capture = probes.next_capture(&[], Vec3::ZERO, now, 0.0).expect("sky face");
+            assert!(capture.sky_only && capture.slot == 0 && capture.face == face);
+        }
+        assert!(probes.default_complete);
+        assert_eq!(slots_for(level::MANUAL, 32), 32);
+        assert_eq!(slots_for(level::FULL, 256), 256);
     }
 
     #[test]

@@ -69,7 +69,7 @@ struct Seen {
 
 /// The floor and `shapes` from `from`, looking at `at`; `outline`: by the
 /// rule that left a dark outline around avatars. None without a GPU.
-fn puddles(shapes: &[Shape], from: Vec3, at: Vec3, outline: bool) -> Option<Seen> {
+fn puddles(shapes: &[Shape], from: Vec3, at: Vec3, outline: bool, unorm: bool) -> Option<Seen> {
     let forward = (at - from).normalize();
     let right = forward.cross(Vec3::Z).normalize();
     let up = right.cross(forward);
@@ -141,6 +141,7 @@ fn puddles(shapes: &[Shape], from: Vec3, at: Vec3, outline: bool) -> Option<Seen
 @group(0) @binding(1) var<storage, read> scene: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> kept: array<f32>;
 @group(0) @binding(3) var rain_gbuf: texture_2d<f32>;
+const RAIN_BUILD_UNORM: bool = {unorm};
 fn scene_depth_at(uv: vec2<f32>) -> f32 {{
     let size = vec2<i32>(frame.screen.xy);
     let px = clamp(vec2<i32>(uv * frame.screen.xy), vec2<i32>(0), size - vec2<i32>(1));
@@ -162,7 +163,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     let world = world_from_depth(uv, depth);
     let n = rain_oct_decode(textureLoad(rain_gbuf, vec2<i32>(id.xy), 0).xy);
     let level = min(rain_build_level(uv, world, n), n.z + 0.1);
-    let area = rain_area_shape(uv, world);
+    let area = rain_area_shape(uv, world, rain_depth_normal(uv, world));
     // `flat_area` of `rain_wet_surface`, then by the depth alone (its
     // `level_only`): nothing known of the build's level, the wetness by the
     // area's facing
@@ -312,7 +313,7 @@ fn a_puddle_goes_up_to_the_avatar_before_it_gpu() {
         .iter()
         .flat_map(|&(name, from, at)| [(name, from, at, false), (name, from, at, true)])
     {
-        let Some(seen) = puddles(&avatar(), from, at, outline) else {
+        let Some(seen) = puddles(&avatar(), from, at, outline, true) else {
             eprintln!("skipped: no GPU adapter");
             return;
         };
@@ -352,7 +353,7 @@ fn no_puddle_stands_on_a_round_stone_gpu() {
         for from in [Vec3::new(0.3, -3.0, 2.3), Vec3::new(0.3, -1.5, 1.6), Vec3::new(0.3, -4.0, 1.2)] {
             let stone = [Shape::Ball(Vec3::new(0.0, 0.0, radius * 0.4), radius)];
             let at = Vec3::new(0.0, 0.0, 0.2);
-            let (Some(now), Some(before)) = (puddles(&stone, from, at, false), puddles(&stone, from, at, true)) else {
+            let (Some(now), Some(before)) = (puddles(&stone, from, at, false, true), puddles(&stone, from, at, true, false)) else {
                 eprintln!("skipped: no GPU adapter");
                 return;
             };
@@ -371,5 +372,321 @@ fn no_puddle_stands_on_a_round_stone_gpu() {
                 );
             }
         }
+    }
+}
+
+/// Test all three layers, crossing the seams of the cache and walking
+/// past the cached area. This exercises the RGBA32F round trip and the
+/// addressing of cells on both sides of zero.
+#[test]
+fn rain_ring_map_agrees_with_procedural_drops_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        return;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+    // Include a cell boundary and a large clock where a phase can wrap.
+    for camera in ["-12.5, 6.75, 2.0, 7.25", "0.0, -0.00001, 2.0, 3600.125"] {
+        compare_ring_map(&device, &queue, camera);
+    }
+}
+
+fn compare_ring_map(device: &wgpu::Device, queue: &wgpu::Queue, camera: &str) {
+    let env = crate::env_wgsl();
+    let functions = ["rain_hash", "rain_rand", "rain_ring_spacing"]
+        .map(|name| crate::terrain_tests::wgsl_function(env, name))
+        .join("\n");
+    let vs = &env[env.find("struct RainWetOut").unwrap()..env.find("fn rain_quality(").unwrap()];
+    let lead = env.lines().find(|line| line.starts_with("const RAIN_RING_LEAD")).unwrap();
+    let grid = env[env.find("struct RainRingGrid").unwrap()..env.find("fn rain_chop_layer(").unwrap()]
+        .replace("@group(1) @binding(15)", "@group(0) @binding(0)");
+    let source = format!(
+        "struct Frame {{ camera_pos: vec4<f32> }}
+var<private> frame: Frame = Frame(vec4<f32>({camera}));
+{vs}
+{lead}
+{functions}
+{grid}
+@group(0) @binding(1) var<storage, read_write> diffs: array<vec2<f32>>;
+@compute @workgroup_size(8, 8)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
+    var layer = RING_LARGE;
+    if (id.z == 1u) {{ layer = RING_MEDIUM; }}
+    if (id.z == 2u) {{ layer = RING_SMALL; }}
+    let xy = frame.camera_pos.xy + (vec2<f32>(id.xy) - 64.0) * (layer.cell * 1.25);
+    let bend = vec2<f32>(0.127, -0.347);
+    let spacing = 0.003 + f32(id.x % 17u) * 0.002;
+    let a = rain_ripples_layer(xy, frame.camera_pos.w, layer, bend, spacing, rain_ring_map, true);
+    let b = rain_ripples_layer(xy, frame.camera_pos.w, layer, bend, spacing, rain_ring_map, false);
+    var error = length(a - b);
+    if (all(abs(vec2<i32>(id.xy) - 64) < vec2<i32>(16))) {{
+        // Inside the map, the cached time must win even if the fallback
+        // would generate completely different drops.
+        let cached = rain_ripples_layer(xy, frame.camera_pos.w + 0.37, layer, bend, spacing, rain_ring_map, true);
+        error = max(error, length(cached - a));
+    }}
+    let cell = rain_ring_origin(layer, rain_ring_turn(layer)) + vec2<i32>(id.xy);
+    let index = cell & vec2<i32>(RING_SIDE - 1);
+    let texel = vec2<i32>(index.x * 2, index.y + layer.row * RING_SIDE);
+    let expected = rain_ring(vec2<f32>(cell), frame.camera_pos.w, layer);
+    error = max(error, length(textureLoad(rain_ring_map, texel, 0) - expected.wave));
+    error = max(error, length(textureLoad(rain_ring_map, texel + vec2<i32>(1, 0), 0) - expected.train));
+    diffs[(id.z * 128u + id.y) * 128u + id.x] = vec2<f32>(error, length(b));
+}}"
+    );
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rain ring test"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let format = wgpu::TextureFormat::Rgba32Float;
+    let draw = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some("rain ring test"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_rain_wet"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_rain_rings"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let probe = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("rain ring test"),
+        layout: None,
+        module: &module,
+        entry_point: Some("probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let (_, map) = crate::renderer::make_view(
+        device,
+        "rain ring map",
+        256,
+        384,
+        format,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let size = 128 * 128 * 3 * 8;
+    let data = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ring differences"),
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ring readback"),
+        size: crate::readback::readback_size(size),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("rain ring test"),
+        layout: &probe.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&map),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: data.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rain ring test"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &map,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&draw);
+        pass.draw(0..3, 0..1);
+    }
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&probe);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(16, 16, 3);
+    }
+    encoder.copy_buffer_to_buffer(&data, 0, &read, 0, size);
+    queue.submit([encoder.finish()]);
+    read.map_async(wgpu::MapMode::Read, ..size, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    let values = crate::readback::f32s(&read.get_mapped_range(..size).expect("mapped"));
+    for (layer, values) in values.as_chunks::<{ 128 * 128 * 2 }>().0.iter().enumerate() {
+        let mut peak = 0.0f32;
+        let mut error = 0.0f32;
+        for pair in values.as_chunks::<2>().0 {
+            assert!(pair[0].is_finite() && pair[1].is_finite());
+            error = error.max(pair[0]);
+            peak = peak.max(pair[1]);
+        }
+        assert!(
+            peak > 0.1 && error < 1e-4,
+            "{camera}, ring layer {layer}, peak {peak}, maximum error {error}"
+        );
+    }
+}
+
+/// The four taps in row order, including clamped edges, a missing height
+/// and wet texels reaching different heights under the same point.
+#[test]
+fn rain_gathers_match_four_loads_gpu() {
+    use crate::rt_shadows::{storage_entry, texture_entry};
+    use wgpu::BindingResource::{Sampler, TextureView};
+
+    let _gpu = crate::test_gpu::lock();
+    let Some((device, queue)) = crate::test_gpu::device() else {
+        return;
+    };
+    let env = crate::env_wgsl();
+    let functions = ["rain_pool_height", "rain_terrain", "rain_wet_memory"]
+        .map(|name| crate::terrain_tests::wgsl_function(env, name))
+        .join("\n");
+    let source = format!(
+        "struct Frame {{ rain: vec4<f32>, rain_wet: vec4<f32> }}
+var<private> frame: Frame = Frame(vec4<f32>(1.0, -2.0, 1.0, 4.0), vec4<f32>(-2.0, 1.0, 4.0, 1.0));
+@group(0) @binding(0) var rain_ground: texture_2d<f32>;
+@group(0) @binding(1) var rain_wetness: texture_2d<f32>;
+@group(0) @binding(2) var point_clamp: sampler;
+@group(0) @binding(3) var<storage, read_write> taps: array<vec4<f32>>;
+{functions}
+@compute @workgroup_size(8, 8)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
+    // Quarter-texel steps from outside one edge to beyond the other.
+    let p = vec2<f32>(id.xy) * 0.25 - 1.0;
+    let world = vec3<f32>(p + vec2<f32>(-1.5, 1.5), 32.0);
+    var wet = -1.0;
+    if (all(p >= vec2<f32>(0.0)) && all(p <= vec2<f32>(3.0))) {{
+        var w = vec4<f32>(0.0);
+        for (var k = 0; k < 4; k++) {{
+            let at = vec2<i32>(floor(p)) + vec2<i32>(k % 2, k / 2);
+            let s = textureLoad(rain_wetness, min(at, vec2<i32>(3)), 0);
+            w[k] = smoothstep(-0.3, -0.05, world.z - s.x) * s.y;
+        }}
+        let f = fract(p);
+        wet = mix(mix(w.x, w.y, f.x), mix(w.z, w.w, f.x), f.y);
+    }}
+    // rain_terrain still uses the four original textureLoad calls.
+    taps[id.y * 24u + id.x] = vec4<f32>(rain_pool_height(world.xy, 4.0), rain_terrain(world.xy), rain_wet_memory(world), wet);
+}}"
+    );
+    let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rain taps"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let float = wgpu::TextureSampleType::Float { filterable: false };
+    let sampler = wgpu::BindGroupLayoutEntry {
+        binding: 2,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+        count: None,
+    };
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("rain taps"),
+        entries: &[texture_entry(0, float), texture_entry(1, float), sampler, storage_entry(3, false)],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rain taps"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("rain taps"),
+        layout: Some(&pipeline_layout),
+        module: &module,
+        entry_point: Some("probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let map = |format, data: &[u8]| {
+        device
+            .create_texture_with_data(
+                &queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("rain taps"),
+                    size: wgpu::Extent3d {
+                        width: 4,
+                        height: 4,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                data,
+            )
+            .create_view(&Default::default())
+    };
+    let heights = [
+        2.0f32, 7.0, 3.0, 5.0, 8.0, 9.0, 12.0, 16.0, 21.0, -4000.0, 18.0, 24.0, 6.0, 1.0, 15.0, 4.0,
+    ];
+    let wet = std::array::from_fn::<_, 16, _>(|i| [32.0 + ((i * 5) % 8) as f32 / 16.0, (i + 1) as f32 / 16.0, 0.0, 0.0]);
+    let ground = map(wgpu::TextureFormat::R32Float, bytemuck::cast_slice(&heights));
+    let memory = map(wgpu::TextureFormat::Rgba32Float, bytemuck::cast_slice(&wet));
+    let point = device.create_sampler(&Default::default());
+    let out = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rain taps"),
+        size: 24 * 24 * 16,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let entries: Vec<_> = [TextureView(&ground), TextureView(&memory), Sampler(&point), out.as_entire_binding()]
+        .into_iter()
+        .zip(0..)
+        .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
+        .collect();
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("rain taps"),
+        layout: &layout,
+        entries: &entries,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(3, 3, 1);
+    }
+    queue.submit([encoder.finish()]);
+    let values: Vec<[f32; 4]> = crate::test_gpu::read(&device, &queue, &out);
+    assert_eq!(values[4 * 24 + 4], [2.0, 2.0, 0.0625, 0.0625]);
+    assert_eq!(values[12 * 24 + 8][0], -1e9);
+    assert_eq!(values[18 * 24 + 18], [4.0, 4.0, -1.0, -1.0]);
+    for (i, [h, reference, w, wet]) in values.into_iter().enumerate() {
+        assert!((h - reference).abs() < 1e-5, "height at {i}: {h} vs {reference}");
+        assert!((w - wet).abs() < 1e-5, "wetness at {i}: {w} vs {wet}");
     }
 }
