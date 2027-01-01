@@ -1517,6 +1517,67 @@ fn legacy_link_previews_respect_privacy_and_transcript_history() {
     }
 }
 
+/// A head wider than its message (a long name, its tags, the day and time)
+/// stays in the messages' room, and the text under it wraps there: the head
+/// widened the whole message, whose text went on under the members' panel
+/// (#7773). Beside the panel in the narrowest room that keeps it open, and
+/// in the least window, without it.
+#[test]
+fn a_wide_head_leaves_the_text_in_the_messages_room() {
+    const MEETING: Uuid = Uuid::from_u128(0xC0);
+    const TEXT: &str = "a message long enough to take several rows of any narrow window, whatever the width of its author's head";
+    let moderators = format!("{} — ", aurora_i18n::upper(aurora_i18n::tr!("ui-chat-members-moderators")));
+    let mut past = Vec::new();
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for (width, panel) in [(960.0, true), (770.0, true), (300.0, false)] {
+            let mut h = Harness::new(style);
+            let mut info = crate::world::groups::SessionInfo::default();
+            info.name = "Meeting".into();
+            info.participants = [JANE, BOB].into_iter().collect();
+            info.moderators = [JANE].into_iter().collect();
+            h.world.groups.sessions.insert(MEETING, info);
+            let mut old = line("Jane Of The Very Long Display Name", JANE, ChatKind::Im, TEXT);
+            old.time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+            h.world.conversation_line(MEETING, old);
+            h.world
+                .conversation_line(MEETING, line("Jane Of The Very Long Display Name", JANE, ChatKind::Im, TEXT));
+            h.st.selected = Some(MEETING);
+            h.st.timestamps_im = true;
+            h.st.members_open = true;
+            resize(&mut h, 960.0);
+            resize(&mut h, width);
+            let texts = h.settle();
+            assert_eq!(texts.iter().any(|t| t.source.starts_with(&moderators)), panel, "{style:?}, {width}");
+            let window = h
+                .frames
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("conversations")))
+                .expect("the window");
+            let right = window.right() - if panel { super::members::WIDTH } else { 0.0 };
+            // the thread's own texts (the column's are at the left)
+            let left = h.rect(entry_id(Pinned::Local)).right();
+            let thread: Vec<_> = texts
+                .iter()
+                .filter(|t| t.rect.left() > left && t.rect.left() < right && t.rect.top() > window.top() + 60.0)
+                .collect();
+            assert!(
+                thread.iter().filter(|t| t.source.contains("long enough")).count() >= 2,
+                "{style:?}, {width}: the messages"
+            );
+            for t in thread {
+                if t.rect.right() > right {
+                    past.push(format!(
+                        "{style:?}, {width}: {:?} ends at {}, not {right}",
+                        t.source,
+                        t.rect.right()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(past.is_empty(), "{past:#?}");
+}
+
 /// A conference lists who is not in it: those it started with who never
 /// joined and those who left; a role group's chat lists only who is in it.
 #[test]
