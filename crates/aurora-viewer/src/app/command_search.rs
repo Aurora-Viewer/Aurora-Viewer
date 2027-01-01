@@ -135,6 +135,7 @@ impl App {
         if open || (requested && self.command_search_can_open(code, event, mods)) {
             if requested || button_key {
                 self.command_search.toggle(&self.egui_ctx, self.chat_ui.has_focus);
+                self.command_search.toggled_by(input);
                 self.down.clear();
                 self.check_temp_run();
                 self.egui_ctx.request_repaint();

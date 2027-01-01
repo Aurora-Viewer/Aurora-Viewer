@@ -25,6 +25,7 @@ use super::bars::{self, BarAction, StatusInfo};
 use super::menu::long_list::{Entry, LongList, Version};
 use super::options::Page;
 use super::{Panels, menu};
+use crate::keybinds::Input;
 use crate::theme::Palette;
 use crate::world::landmarks::SavedPlace;
 use aurora_i18n::tr;
@@ -109,6 +110,8 @@ pub(crate) struct CommandSearch {
     usage: usage::Usage,
     /// They run on while the palette is closed.
     pub(crate) timers: timer::Timers,
+    /// The key that opened or closed it, while it is the last one pressed.
+    toggle_key: Option<Input>,
     /// A setting changed since the settings were last saved.
     unsaved: bool,
 }
@@ -227,8 +230,30 @@ impl CommandSearch {
             saved: std::mem::take(&mut self.saved),
             timers: std::mem::take(&mut self.timers),
             unsaved: self.unsaved,
+            toggle_key: self.toggle_key.take(),
             ..Self::default()
         };
+    }
+
+    /// A key press before anything reads it; true for a repeat of the key
+    /// that just opened or closed the palette. Nothing gets that one: egui
+    /// takes Space as a click on the control with the keyboard, whatever
+    /// the modifiers, and the palette gives it the keyboard back.
+    pub(crate) fn toggle_key_repeats(&mut self, input: &Input, repeat: bool) -> bool {
+        if !repeat {
+            self.toggle_key = None;
+        }
+        self.toggle_key.as_ref() == Some(input)
+    }
+
+    /// `input` opened or closed it.
+    pub(crate) fn toggled_by(&mut self, input: Input) {
+        self.toggle_key = Some(input);
+    }
+
+    /// The press of `input` opened or closed it.
+    pub(crate) fn was_toggled_by(&self, input: &Input) -> bool {
+        self.toggle_key.as_ref() == Some(input)
     }
 
     /// The app's frame on which `show` left it closed.
@@ -639,6 +664,29 @@ mod tests {
         assert!(!restores_focus(false, Some(&teleport)));
         // a click outside: where it clicked
         assert!(!restores_focus(true, None));
+    }
+
+    /// Held down, the palette's key goes on to nothing else; the next press,
+    /// of the same key too, is an ordinary one again.
+    #[test]
+    fn the_key_that_toggles_the_palette_repeats_for_nothing_else() {
+        use crate::keybinds::Input;
+        use winit::keyboard::KeyCode;
+        let (space, a) = (Input::key(KeyCode::Space), Input::key(KeyCode::KeyA));
+        let mut search = super::CommandSearch::default();
+        assert!(!search.toggle_key_repeats(&space, true), "a Space held for something else");
+        let ctx = egui::Context::default();
+        for open in [true, false] {
+            assert!(!search.toggle_key_repeats(&space, false));
+            search.toggle(&ctx, false);
+            search.toggled_by(space.clone());
+            assert_eq!(search.is_open(), open);
+            assert!(search.was_toggled_by(&space) && !search.was_toggled_by(&a));
+            assert!(search.toggle_key_repeats(&space, true));
+            assert!(!search.toggle_key_repeats(&a, true));
+        }
+        assert!(!search.toggle_key_repeats(&a, false));
+        assert!(!search.toggle_key_repeats(&space, true));
     }
 
     #[test]
