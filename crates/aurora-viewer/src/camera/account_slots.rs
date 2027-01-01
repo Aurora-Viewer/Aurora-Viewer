@@ -333,12 +333,15 @@ impl Store {
 
     /// Retry the latest failed write for each account once, including
     /// accounts we logged out of. A backup barrier must never do this.
-    pub fn save_before_exit(&mut self) -> bool {
-        if self.worker.is_none() {
-            return true;
-        }
+    pub fn queue_exit_retry(&mut self) -> Receiver<bool> {
         let (done, wait) = mpsc::channel();
-        self.send(Request::RetryAtExit(done)) && matches!(wait.recv_timeout(std::time::Duration::from_secs(5)), Ok(true))
+        if self.worker.is_none() {
+            let _ = done.send(true);
+        } else {
+            // A failed send disconnects the receiver, reported as a failed retry.
+            self.send(Request::RetryAtExit(done));
+        }
+        wait
     }
 
     pub fn flush(&mut self) -> bool {
@@ -545,12 +548,14 @@ mod tests {
             store.save();
         }
         store.select(None, PathBuf::new());
-        assert!(!store.save_before_exit());
+        assert_eq!(store.queue_exit_retry().recv_timeout(std::time::Duration::from_secs(5)), Ok(false));
         std::fs::remove_file(path.parent().unwrap()).unwrap();
         assert!(!store.flush());
         assert!(!path.exists());
-        assert!(store.save_before_exit());
+        // The retry must run while shutdown is still waiting on other work.
+        let retry = store.queue_exit_retry();
         assert!(store.flush());
+        assert_eq!(retry.try_recv(), Ok(true));
         assert_eq!(read(&path).unwrap().unwrap().slots[0].name, "Newest");
         let _ = std::fs::remove_dir_all(root);
     }

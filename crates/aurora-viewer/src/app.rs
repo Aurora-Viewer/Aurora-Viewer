@@ -9123,6 +9123,8 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // The GPU stall guard can end the process during the waits below.
+        let camera_retry = self.camera_slots.queue_exit_retry();
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -9234,7 +9236,7 @@ impl App {
         crate::autoreplace::save_before_exit();
         crate::ui::command_search::usage::save_before_exit();
         crate::tolerant::save_before_exit();
-        if !self.camera_slots.save_before_exit() {
+        if !matches!(camera_retry.recv_timeout(Duration::from_secs(5)), Ok(true)) {
             log::warn!("camera slot saves did not finish before shutdown");
         }
         // once everything is saved: an encoder may need a while, and a quit

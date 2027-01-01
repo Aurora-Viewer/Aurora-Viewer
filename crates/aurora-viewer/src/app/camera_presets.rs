@@ -412,16 +412,14 @@ impl App {
         if let Some(roll) = presets::position_roll(&shot, placed.is_ok()) {
             self.camera.roll = roll;
         }
-        if placed.is_ok()
-            && shot.quick_slot.is_some()
-            && shot.anchor.is_some()
-            && let Some(fov) = shot.quick_fov
-        {
-            self.camera.release_quick_view_lens_override();
-            // Use the same window and RLVa bounds as Ctrl-0/Ctrl-8.
-            let aspect = self.view_aspect();
-            self.world.rlva.user_chose_fov();
-            self.settings.camera.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, self.world.rlva.camera_fov_limits(aspect));
+        if placed.is_ok() && shot.quick_slot.is_some() && shot.anchor.is_some() {
+            self.camera.finish_quick_view_placement(shot.quick_fov);
+            if let Some(fov) = shot.quick_fov {
+                // Use the same window and RLVa bounds as Ctrl-0/Ctrl-8.
+                let aspect = self.view_aspect();
+                self.world.rlva.user_chose_fov();
+                self.settings.camera.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, self.world.rlva.camera_fov_limits(aspect));
+            }
         }
         // the tilt after the anchor: placing the camera on the avatar levels it
         if let Some(lens) = &shot.lens {

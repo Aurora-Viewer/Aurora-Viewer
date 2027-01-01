@@ -1932,9 +1932,14 @@ impl Camera {
     /// when no joystick owns the flight. Do not change the preference.
     pub(crate) fn finish_preset_flycam(&mut self, shot: &CameraShot, preference: f32) {
         let lens = self.flycam.as_ref().map(|pose| (preference, pose.fov)).or(self.flycam_lens);
+        let new_flight = matches!(self.photo_framing_lens, Some(PhotoFramingLens::NewFlight));
         self.clear_flycam();
         if shot.quick_slot.is_some() && shot.quick_fov.is_none() {
             self.flycam_lens = lens;
+            if new_flight && lens.is_some() {
+                // Closing photo mode must rebase this lens to the ordinary preference.
+                self.photo_framing_lens = Some(PhotoFramingLens::NewFlight);
+            }
         }
     }
 
@@ -2156,15 +2161,19 @@ impl Camera {
     /// A lens shortcut can change the setting before the next camera update.
     /// Only skip restoration if both the displayed and pending angles match.
     pub(crate) fn photo_framing_lens_matches(&self, saved: f32, settings: &CameraSettings, aspect: f32, world: &World) -> bool {
+        let pending = self.pending_view_fov(settings, world, aspect);
+        (self.fov_y - saved).abs() < 1e-6 && (pending - saved).abs() < 1e-6
+    }
+
+    fn pending_view_fov(&self, settings: &CameraSettings, world: &World, aspect: f32) -> f32 {
         let retained = self.retained_fov(settings.fov, world, aspect);
-        let pending = if world.rlva.enabled() {
+        if world.rlva.enabled() {
             let settings = world.rlva.camera_settings(settings, aspect);
             let fov = self.zoomed_fov(&settings, aspect, retained);
             world.rlva.camera_fov_limits(aspect).map_or(fov, |(min, max)| fov.clamp(min, max))
         } else {
             self.zoomed_fov(settings, aspect, retained)
-        };
-        (self.fov_y - saved).abs() < 1e-6 && (pending - saved).abs() < 1e-6
+        }
     }
 
     /// A saved view replaces a drag's pending zoom, even at the same focus.
@@ -2178,19 +2187,22 @@ impl Camera {
     }
 
     /// Save the lens handed back by flycam as well as an active flight.
-    /// Keep temporary object zoom out of the slot, as with the zoom keys.
+    /// The saved eye already includes object backoff, so store its narrowed lens too.
     pub(crate) fn quick_view_fov(&self, settings: &CameraSettings, world: &World, aspect: f32) -> f32 {
         if let Some(flight) = &self.flycam {
             return flight.fov;
         }
-        self.retained_fov(settings.fov, world, aspect)
-            .unwrap_or_else(|| world.rlva.camera_settings(settings, aspect).fov)
+        self.pending_view_fov(settings, world, aspect)
     }
 
-    /// A saved zoom wins even when it equals the current preference.
-    /// Clearing the whole flycam here would also level the restored roll.
-    pub(crate) fn release_quick_view_lens_override(&mut self) {
-        self.flycam_lens = None;
+    /// The saved eye is already placed. Never apply the previous object's
+    /// correction to it. An imported slot without zoom keeps the flight lens.
+    pub(crate) fn finish_quick_view_placement(&mut self, saved_fov: Option<f32>) {
+        self.fov_zoom = 0.0;
+        self.current_fov_zoom = 0.0;
+        if saved_fov.is_some() {
+            self.flycam_lens = None;
+        }
     }
 
     /// The retained ordinary lens, if its original preference is still current.
@@ -5682,6 +5694,69 @@ mod tests {
     }
 
     #[test]
+    fn quick_view_round_trip_matches_the_drawn_eye_and_object_zoom() {
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        let eye = Vec3::new(140.0, 135.0, 35.0);
+        let at = Vec3::new(128.0, 128.0, 26.0);
+        settle(&mut cam, &mut world, &s);
+        cam.set_view(eye, at, &mut world.agent, &s);
+        cam.fov_zoom = 0.5;
+        cam.current_fov_zoom = 0.5;
+        settle(&mut cam, &mut world, &s);
+        let drawn = cam.position;
+        let saved = cam.quick_view_fov(&s, &world, frame(1.0 / 60.0).aspect);
+        assert!((saved - s.fov / 1.5).abs() < 1e-5);
+        assert!((cam.fov_y - saved).abs() < 1e-5);
+        for zoom in [Some(saved), None] {
+            cam.fov_zoom = 0.7;
+            cam.current_fov_zoom = 0.6;
+            cam.set_view(drawn, at, &mut world.agent, &s);
+            cam.roll = 0.25;
+            cam.finish_quick_view_placement(zoom);
+            let restored = CameraSettings {
+                fov: zoom.unwrap_or(s.fov),
+                ..s.clone()
+            };
+            settle(&mut cam, &mut world, &restored);
+            assert_eq!((cam.fov_zoom, cam.current_fov_zoom), (0.0, 0.0));
+            assert!((cam.fov_y - restored.fov).abs() < 1e-5);
+            assert!(cam.position.distance(drawn) < 0.001);
+            assert!((cam.roll - 0.25).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn imported_view_keeps_new_flight_zoom_after_photo_mode_closes() {
+        let s = CameraSettings::default();
+        let photo = CameraSettings {
+            fov: s.fov * 0.8,
+            ..s.clone()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut shot = CameraShot::at_avatar("Imported".into(), [0.0; 3], [0.0; 3]);
+        shot.quick_slot = Some(0);
+        let mut cam = Camera::default();
+        cam.reset_photo_framing_lens(None);
+        settle(&mut cam, &mut world, &photo);
+        cam.start_flycam(&photo, false);
+        cam.flycam.as_mut().unwrap().set_fov(0.6);
+        cam.retain_flycam_view(&mut world.agent, &photo);
+        cam.finish_preset_flycam(&shot, photo.fov);
+        cam.set_view(cam.position, cam.target, &mut world.agent, &photo);
+        cam.finish_quick_view_placement(None);
+        cam.close_photo_framing_lens(photo.fov, s.fov);
+        settle(&mut cam, &mut world, &s);
+        assert!((cam.fov_y - 0.6).abs() < 1e-6);
+        cam.clear_flycam();
+        assert!(cam.flycam_lens.is_none());
+    }
+
+    #[test]
     fn imported_view_keeps_zoom_when_ending_flycam() {
         let s = CameraSettings::default();
         let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
@@ -5728,7 +5803,7 @@ mod tests {
         };
         assert_eq!(cam.quick_view_fov(&edited, &world, 1.5), edited.fov);
         cam.roll = 0.4;
-        cam.release_quick_view_lens_override();
+        cam.finish_quick_view_placement(Some(s.fov));
         assert_eq!(cam.roll, 0.4);
         settle(&mut cam, &mut world, &s);
         assert!((cam.fov_y - s.fov).abs() < 1e-6);
