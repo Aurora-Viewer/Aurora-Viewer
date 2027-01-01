@@ -148,9 +148,11 @@ pub(super) fn follow(
             // the same way (setSelectedJointsPosition), so the leader takes
             // its place in the same pass, back on the spot it was dragged to
             // after a follower above it carried it along, and before the
-            // followers below it, which it carries in turn.
+            // followers below it, which it carries in turn. The same for a
+            // leader that bends nothing, as a joint of the face.
+            let direct = only || kinematics::bent_by_move(rig, lead).is_empty();
             let mut order = followers.clone();
-            if only {
+            if direct {
                 order.push(lead);
             }
             order.sort_by_key(|b| depth(rig, *b));
@@ -165,7 +167,7 @@ pub(super) fn follow(
             // bending: one chain, and the dragged joint wins. It goes back on
             // its target after a follower above it carried it along; a
             // follower below it may then be carried off its own.
-            if !only && order.iter().any(|f| is_ancestor(rig, *f, lead)) {
+            if !direct && order.iter().any(|f| is_ancestor(rig, *f, lead)) {
                 after.move_joint(rig, lead, now[lead].w_axis.truncate(), only);
             }
         }
@@ -367,6 +369,32 @@ mod tests {
         for (bone, name) in [(above, "shoulder"), (lead, "elbow"), (below, "wrist")] {
             let moved = now[bone].w_axis.truncate() - was[bone].w_axis.truncate();
             assert!(moved.distance(offset) < 1e-3, "the {name} moved {moved}, not {offset}");
+        }
+    }
+
+    #[test]
+    fn face_joints_selected_together_all_move_by_the_drag() {
+        // #7657: the lower teeth, the tongue and its tip, the tongue dragged;
+        // none of them bends a chain, with "Move this joint only" off too
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &lib.rig;
+        let [above, lead, below] = ["mFaceTeethLower", "mFaceTongueBase", "mFaceTongueTip"].map(|name| rig.names[name]);
+        assert!(is_ancestor(rig, above, lead) && is_ancestor(rig, lead, below));
+        let offset = Vec3::new(0.02, 0.0, 0.01);
+        let before = rest(rig);
+        let was = rig.world_with(&before.rotations, Vec3::ZERO, &before.positions, &before.scales);
+        for only in [false, true] {
+            let mut after = before.clone();
+            assert!(after.move_joint(rig, lead, was[lead].w_axis.truncate() + offset, only));
+            follow(rig, &before, &mut after, lead, &[above, below], Change::Move, only);
+            let now = rig.world_with(&after.rotations, Vec3::ZERO, &after.positions, &after.scales);
+            for (bone, name) in [(above, "teeth"), (lead, "tongue"), (below, "tip")] {
+                let moved = now[bone].w_axis.truncate() - was[bone].w_axis.truncate();
+                assert!(
+                    moved.distance(offset) < 1e-4,
+                    "the {name} moved {moved}, not {offset} (only = {only})"
+                );
+            }
         }
     }
 
