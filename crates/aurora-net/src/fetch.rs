@@ -24,7 +24,9 @@
 //! 499–599 statuses and transport errors, 1 s doubling backoff capped at
 //! 20 s, `Retry-After` honoured below 30 s).
 
-use crate::fetch_pace::{self, Answer, Pace};
+use crate::AssetConnections;
+use crate::fetch_hosts::{AssetClients, Bounded, HostLimits, bounded_host};
+use crate::fetch_pace::{Answer, Pace};
 use crate::http_body::{self, BodyError};
 use crate::probe::{self, HttpKind};
 use crate::stats::NetStats;
@@ -60,6 +62,10 @@ fn is_bake(url: &str) -> bool {
     !url.contains('?') && url.contains("/texture/")
 }
 
+/// Trial (AURORA_TEXTURE_TRACE of the viewer): told the key of each reply as
+/// its last byte arrives.
+pub static ON_REPLY: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+
 /// The pace shared by the dispatcher and the requests' attempts, and when
 /// its limit was last logged.
 struct Paced {
@@ -67,7 +73,27 @@ struct Paced {
     logged: parking_lot::Mutex<(Instant, usize)>,
 }
 
+/// How long after the last change of the mode the log names it: a slider
+/// being dragged goes through many numbers.
+const MODE_LOG_DELAY: Duration = Duration::from_secs(1);
+
 impl Paced {
+    fn new(mode: AssetConnections) -> Paced {
+        let pace = Pace::new(mode.fixed(), Instant::now());
+        let limit = pace.limit();
+        Paced {
+            pace: parking_lot::Mutex::new(pace),
+            logged: parking_lot::Mutex::new((Instant::now(), limit)),
+        }
+    }
+
+    /// The pace of another mode, from its start.
+    fn restart(&self, mode: AssetConnections) {
+        let Paced { pace, logged } = Paced::new(mode);
+        *self.pace.lock() = pace.into_inner();
+        *self.logged.lock() = logged.into_inner();
+    }
+
     fn answer(&self, a: Answer) {
         let now = Instant::now();
         let mut pace = self.pace.lock();
@@ -146,8 +172,11 @@ pub struct FetchResult {
     pub key: u64,
     /// Final HTTP status (0 when no response was received).
     pub status: u16,
-    /// Whole resource was returned (no further ranges available).
+    /// Whole resource was returned (no further ranges available). A guess
+    /// after a 206 that does not state the total size (`body_extent`).
     pub complete: bool,
+    /// Size of the resource, when the server stated it (`stated_size`).
+    pub total: Option<u64>,
     /// Position of the first returned byte in the resource: the
     /// `Content-Range` start of a 206 (the requested start when the header
     /// is missing, as LLTextureFetchWorker::callbackHttpGet assumes), 0 for
@@ -169,6 +198,7 @@ impl FetchResult {
             key,
             status: 0,
             complete: false,
+            total: None,
             offset: 0,
             data: Err("request cancelled".to_owned()),
             cancelled: true,
@@ -282,12 +312,23 @@ pub fn body_extent(status: u16, range: Option<ByteRange>, content_range: Option<
     };
     let offset = content_range.map_or(range.start, |c| c.first);
     let complete = match (content_range.and_then(|c| c.total), range.requested_len()) {
-        (Some(total), _) => offset + body_len >= total,
+        (Some(total), _) => offset.saturating_add(body_len) >= total,
         (None, Some(asked)) => body_len < asked,
         // open range without a total: everything up to the end was sent
         (None, None) => true,
     };
     (offset, complete)
+}
+
+/// Size of the whole resource a successful answer states: the total of a
+/// 206's `Content-Range`, the `Content-Length` of a 200 that came whole. A
+/// 200 without one may have been cut where its connection closed.
+fn stated_size(status: u16, content_range: Option<ContentRange>, content_length: Option<u64>, body_len: u64) -> Option<u64> {
+    if status == 206 {
+        content_range.and_then(|c| c.total)
+    } else {
+        content_length.filter(|&len| len == body_len)
+    }
 }
 
 /// Replace every `scheme://host/path?query` in `text` by `scheme://host`,
@@ -374,6 +415,7 @@ enum Msg {
     Request(FetchRequest),
     Priority(u64, f32),
     Cancel(u64),
+    Connections(AssetConnections),
 }
 
 /// A place in the heap: stale once its request was cancelled, sent, or
@@ -415,7 +457,12 @@ impl Ord for Node {
 /// a key may publish its result or return to the queue for another try.
 #[derive(Default)]
 struct FetchQueue {
-    heap: BinaryHeap<Node>,
+    /// One heap for the hosts that are not bounded (Second Life's), and one
+    /// for each that is: a full host's requests never hold back another's.
+    heaps: HashMap<Bounded, BinaryHeap<Node>>,
+    hosts: HostLimits,
+    /// The mode last asked for, which `hosts` follows.
+    mode: AssetConnections,
     // JoinSet IDs distinguish concurrent attempts for the same key. Retain
     // only live owners, never a generation history of downloaded assets.
     // The rank can change in flight. Only a retry needs the new value.
@@ -425,12 +472,19 @@ struct FetchQueue {
     deadlines: std::collections::BTreeSet<(Deadline, u64)>,
     delayed: HashMap<u64, (Deadline, FetchRequest)>,
     retries: HashMap<u64, u32>,
-    /// key -> the request and the generation of its live heap node
-    waiting: HashMap<u64, (FetchRequest, u64)>,
+    waiting: HashMap<u64, Waiting>,
     generation: u64,
     /// When each waiting request was first queued (AURORA_PROFILE only:
     /// the wait for a slot, `http summary`).
     queued_at: HashMap<u64, Instant>,
+}
+
+struct Waiting {
+    req: FetchRequest,
+    /// Of its live heap node.
+    generation: u64,
+    /// The heap of that node.
+    host: Bounded,
 }
 
 struct Owner {
@@ -465,6 +519,7 @@ impl FetchQueue {
             key,
             status: 0,
             complete: false,
+            total: None,
             offset: 0,
             data: Err("asset worker stopped unexpectedly".to_owned()),
             cancelled: false,
@@ -523,29 +578,30 @@ impl FetchQueue {
         None
     }
 
-    fn insert_node(&mut self, key: u64, lane: Lane, priority: f32) -> u64 {
+    fn insert_node(&mut self, key: u64, host: Bounded, lane: Lane, priority: f32) -> u64 {
         self.generation += 1;
-        self.heap.push(Node {
+        let heap = self.heaps.entry(host).or_default();
+        heap.push(Node {
             lane,
             priority,
             generation: self.generation,
             key,
         });
         // (the stale nodes left by new priorities, swept now and then)
-        if self.heap.len() > 2 * self.waiting.len() + 64 {
+        if heap.len() > 2 * self.waiting.len() + 64 {
             let waiting = &self.waiting;
-            self.heap
-                .retain(|n| waiting.get(&n.key).is_some_and(|(_, g)| *g == n.generation) || n.generation == self.generation);
+            heap.retain(|n| waiting.get(&n.key).is_some_and(|w| w.generation == n.generation) || n.generation == self.generation);
         }
         self.generation
     }
 
     /// Queue a request; one already waiting under its key is replaced.
-    fn push(&mut self, r: FetchRequest) {
-        let (key, lane, priority) = (r.key, r.lane, r.priority);
+    fn push(&mut self, req: FetchRequest) {
+        let (key, lane, priority) = (req.key, req.lane, req.priority);
+        let host = bounded_host(&req.url);
         self.waiting.remove(&key);
-        let generation = self.insert_node(key, lane, priority);
-        self.waiting.insert(key, (r, generation));
+        let generation = self.insert_node(key, host.clone(), lane, priority);
+        self.waiting.insert(key, Waiting { req, generation, host });
         if probe::enabled() {
             self.queued_at.entry(key).or_insert_with(Instant::now);
         }
@@ -557,17 +613,17 @@ impl FetchQueue {
             r.priority = priority;
             return true;
         }
-        let Some(lane) = self.waiting.get(&key).map(|(r, _)| r.lane) else {
+        let Some((lane, host)) = self.waiting.get(&key).map(|w| (w.req.lane, w.host.clone())) else {
             let Some(owner) = self.owners.get_mut(&key) else {
                 return false;
             };
             owner.priority = priority;
             return true;
         };
-        let generation = self.insert_node(key, lane, priority);
-        if let Some((r, g)) = self.waiting.get_mut(&key) {
-            r.priority = priority;
-            *g = generation;
+        let generation = self.insert_node(key, host, lane, priority);
+        if let Some(w) = self.waiting.get_mut(&key) {
+            w.req.priority = priority;
+            w.generation = generation;
         }
         true
     }
@@ -587,21 +643,31 @@ impl FetchQueue {
         self.queued_at.remove(&key).map(|at| at.elapsed())
     }
 
-    /// Lane of the most urgent request waiting.
-    fn next_lane(&mut self) -> Option<Lane> {
-        while let Some(n) = self.heap.peek() {
-            if self.waiting.get(&n.key).is_some_and(|(_, g)| *g == n.generation) {
-                return Some(n.lane);
+    /// The most urgent request waiting among the hosts with room for one
+    /// more: its lane and its heap.
+    fn next(&mut self) -> Option<(Lane, Bounded)> {
+        let waiting = &self.waiting;
+        self.heaps.retain(|_, heap| {
+            while heap
+                .peek()
+                .is_some_and(|n| waiting.get(&n.key).is_none_or(|w| w.generation != n.generation))
+            {
+                heap.pop();
             }
-            self.heap.pop();
-        }
-        None
+            !heap.is_empty()
+        });
+        self.heaps
+            .iter()
+            .filter(|(host, _)| self.hosts.has_room(host))
+            .filter_map(|(host, heap)| Some((heap.peek()?, host)))
+            .max_by(|a, b| a.0.cmp(b.0))
+            .map(|(node, host)| (node.lane, host.clone()))
     }
 
-    fn pop(&mut self) -> Option<FetchRequest> {
-        self.next_lane()?;
-        let n = self.heap.pop()?;
-        self.waiting.remove(&n.key).map(|(r, _)| r)
+    fn pop(&mut self) -> Option<Waiting> {
+        let (_, host) = self.next()?;
+        let node = self.heaps.get_mut(&host)?.pop()?;
+        self.waiting.remove(&node.key)
     }
 
     /// A message of the callers; the answer to a cancel that took a
@@ -618,6 +684,10 @@ impl FetchQueue {
             Msg::Priority(k, p) => {
                 self.reprioritise(k, p);
             }
+            Msg::Connections(mode) => {
+                self.mode = mode;
+                self.hosts.set(mode);
+            }
             Msg::Cancel(k) => {
                 if self.cancel(k) {
                     return Some(FetchResult::cancelled(k));
@@ -633,9 +703,33 @@ impl FetchQueue {
     }
 }
 
+/// Sees the replies on the network's threads, before the frame does.
+pub trait Tap: Send + Sync {
+    /// A reply is whole, or failed. Gives it back when it does not take it.
+    fn take(&self, reply: FetchResult) -> Option<FetchResult>;
+
+    /// A part of a body has come, and more will. Returns how long it is to
+    /// be when it is shown again (`usize::MAX`: not before its end).
+    fn grows(&self, part: &Growing<'_>) -> usize;
+}
+
+/// The beginning of a body on its way.
+pub struct Growing<'a> {
+    pub key: u64,
+    pub status: u16,
+    /// Where the body starts in the asset.
+    pub offset: u64,
+    pub body: &'a [u8],
+    /// How long it will be, when the server says it.
+    pub length: Option<usize>,
+}
+
+type TapSlot = Arc<std::sync::OnceLock<Box<dyn Tap>>>;
+
 #[derive(Clone)]
 pub struct Fetcher {
     tx: mpsc::UnboundedSender<Msg>,
+    tap: TapSlot,
 }
 
 impl Fetcher {
@@ -650,15 +744,21 @@ impl Fetcher {
         Self::with_policy(rt, http, Some(max_concurrent), stats, RetryPolicy::FIRESTORM)
     }
 
-    /// Requests under way at once follow the link (`fetch_pace.rs`), or
-    /// stay at `fixed` when given (`AURORA_FETCH_SLOTS`).
-    pub fn paced(
+    /// The requests under way at once follow `mode`, until
+    /// [`Fetcher::set_connections`] gives another.
+    pub(crate) fn paced(
         rt: &tokio::runtime::Handle,
-        http: reqwest::Client,
-        fixed: Option<usize>,
+        clients: AssetClients,
+        mode: AssetConnections,
         stats: Arc<NetStats>,
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
-        Self::with_policy(rt, http, fixed, stats, RetryPolicy::FIRESTORM)
+        Self::start(rt, clients, mode, stats, RetryPolicy::FIRESTORM)
+    }
+
+    /// Another mode, from now on. The requests under way finish: when they
+    /// are more than it allows, no new one starts until there is room.
+    pub(crate) fn set_connections(&self, mode: AssetConnections) {
+        let _ = self.tx.send(Msg::Connections(mode));
     }
 
     pub fn with_policy(
@@ -668,10 +768,38 @@ impl Fetcher {
         stats: Arc<NetStats>,
         policy: RetryPolicy,
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
+        let mode = fixed.map_or(AssetConnections::Adaptive, AssetConnections::Custom);
+        Self::start(rt, AssetClients::one(http), mode, stats, policy)
+    }
+
+    fn start(
+        rt: &tokio::runtime::Handle,
+        clients: AssetClients,
+        mode: AssetConnections,
+        stats: Arc<NetStats>,
+        policy: RetryPolicy,
+    ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (res_tx, res_rx) = crossbeam_channel::unbounded();
-        rt.spawn(dispatcher(rx, res_tx, http, fixed, stats, policy));
-        (Fetcher { tx }, res_rx)
+        let tap = TapSlot::default();
+        rt.spawn(dispatcher(
+            rx,
+            Replies {
+                tx: res_tx,
+                tap: tap.clone(),
+            },
+            clients,
+            mode,
+            stats,
+            policy,
+        ));
+        (Fetcher { tx, tap }, res_rx)
+    }
+
+    /// The replies go through `make()` from now on, unless something sees
+    /// them already.
+    pub fn tap(&self, make: impl FnOnce() -> Box<dyn Tap>) {
+        self.tap.get_or_init(make);
     }
 
     /// Queue a request, superseding any older request under the same key.
@@ -694,22 +822,42 @@ impl Fetcher {
     }
 }
 
+/// Where the replies go.
+struct Replies {
+    tx: crossbeam_channel::Sender<FetchResult>,
+    tap: TapSlot,
+}
+
+impl Replies {
+    fn send(&self, r: FetchResult) {
+        let r = match self.tap.get() {
+            Some(tap) => tap.take(r),
+            None => Some(r),
+        };
+        if let Some(r) = r {
+            let _ = self.tx.send(r);
+        }
+    }
+}
+
 async fn dispatcher(
     mut rx: mpsc::UnboundedReceiver<Msg>,
-    res_tx: crossbeam_channel::Sender<FetchResult>,
-    http: reqwest::Client,
-    fixed: Option<usize>,
+    replies: Replies,
+    clients: AssetClients,
+    mut mode: AssetConnections,
     stats: Arc<NetStats>,
     policy: RetryPolicy,
 ) {
     let bakes = Arc::new(Semaphore::new(BAKE_SLOTS));
-    let paced = Arc::new(Paced {
-        pace: parking_lot::Mutex::new(Pace::new(fixed, Instant::now())),
-        logged: parking_lot::Mutex::new((Instant::now(), fixed.unwrap_or(fetch_pace::MIN))),
-    });
+    let paced = Arc::new(Paced::new(mode));
+    let mut log_mode_at = None;
     let mut link = stats.connectivity.subscribe();
     let mut jobs = tokio::task::JoinSet::new();
-    let mut queue = FetchQueue::default();
+    let mut queue = FetchQueue {
+        mode,
+        hosts: HostLimits::new(mode),
+        ..FetchQueue::default()
+    };
     let mut recovery = None;
     let mut next = Deadline::now();
     loop {
@@ -718,7 +866,7 @@ async fn dispatcher(
             match rx.try_recv() {
                 Ok(msg) => {
                     if let Some(r) = queue.apply(msg) {
-                        let _ = res_tx.send(r);
+                        replies.send(r);
                     }
                 }
                 Err(mpsc::error::TryRecvError::Disconnected) => return,
@@ -726,11 +874,23 @@ async fn dispatcher(
             }
         }
         let now = Deadline::now();
+        if queue.mode != mode {
+            mode = queue.mode;
+            paced.restart(mode);
+            log_mode_at = Some(now + MODE_LOG_DELAY);
+        }
+        if log_mode_at.is_some_and(|at| at <= now) {
+            log_mode_at = None;
+            log::info!("asset fetch: {}", mode.describe());
+        }
         let mut wake = queue.due(now);
+        if let Some(at) = log_mode_at {
+            wake = Some(wake.map_or(at, |due| due.min(at)));
+        }
         stats.http_queued.store(queue.len() as u32, Ordering::Relaxed);
         probe::http_queue(queue.len());
         let interrupted = *link.borrow();
-        let ready = queue.next_lane().is_some() && !interrupted && !link.has_changed().unwrap_or(false);
+        let ready = queue.next().is_some() && !interrupted && !link.has_changed().unwrap_or(false);
         let full = jobs.len() >= paced.pace.lock().limit();
         if ready && full {
             paced.pace.lock().note_saturated();
@@ -749,7 +909,7 @@ async fn dispatcher(
                 }
                 m=rx.recv()=>{
                     let Some(msg)=m else{return;};
-                    if let Some(r)=queue.apply(msg){let _=res_tx.send(r);}
+                    if let Some(r)=queue.apply(msg){replies.send(r);}
                 }
                 Some(done) = jobs.join_next_with_id(), if !jobs.is_empty() => {
                     let result = match done {
@@ -761,14 +921,14 @@ async fn dispatcher(
                         }
                     };
                     if let Some(result) = result {
-                        let _ = res_tx.send(result);
+                        replies.send(result);
                     }
                 }
                 _=async {if let Some(at)=wake{tokio::time::sleep_until(at).await;}},if wake.is_some()=>{}
             }
             continue;
         }
-        let Some(req) = queue.pop() else {
+        let Some(Waiting { req, host, .. }) = queue.pop() else {
             continue;
         };
         let retry = queue.retries.remove(&req.key).unwrap_or_default();
@@ -781,6 +941,8 @@ async fn dispatcher(
         } else {
             None
         };
+        let http = clients.pick(mode, &host).clone();
+        let place = queue.hosts.take(host);
         if recovery.is_some_and(|until| now < until) {
             next = now + Duration::from_millis(20);
         }
@@ -790,15 +952,15 @@ async fn dispatcher(
         if let (Some(kind), Some(waited)) = (kind, queue.waited(req.key)) {
             probe::http_waited(kind, waited);
         }
-        let http = http.clone();
         let (key, priority) = (req.key, req.priority);
         let stats = stats.clone();
         let paced = paced.clone();
+        let tap = replies.tap.clone();
         let worker = jobs.spawn(async move {
-            let _bake = bake;
+            let (_bake, _place) = (bake, place);
             let _active = InFlight::start(&stats);
             let timed = kind.and_then(probe::HttpRequest::start);
-            let result = match attempt(&http, &req, asset_kind, retry + 1, Some(&paced)).await {
+            let result = match attempt(&http, &req, asset_kind, retry + 1, Some(&paced), tap.get().map(|tap| &**tap)).await {
                 Attempt::Done(result) => result,
                 Attempt::Retry { retry_after, .. } if retry < policy.retries => {
                     return WorkerResult::Retry(req, Deadline::now() + policy.delay(retry, retry_after), retry + 1, kind);
@@ -807,6 +969,7 @@ async fn dispatcher(
                     key: req.key,
                     status,
                     complete: true,
+                    total: None,
                     offset: 0,
                     data: Err(format!("{why}, {} attempt(s)", retry + 1)),
                     cancelled: false,
@@ -830,6 +993,9 @@ async fn dispatcher(
                 Err(_) => {
                     stats.http_failed.fetch_add(1, Ordering::Relaxed);
                 }
+            }
+            if let Some(told) = ON_REPLY.get() {
+                told(result.key);
             }
             WorkerResult::Done(result)
         });
@@ -908,7 +1074,14 @@ pub(crate) fn cut_when_stalled(builder: reqwest::ClientBuilder, stall: Duration)
     builder.read_timeout(stall)
 }
 
-async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, attempts: u32, paced: Option<&Paced>) -> Attempt {
+async fn attempt(
+    http: &reqwest::Client,
+    req: &FetchRequest,
+    kind: HttpKind,
+    attempts: u32,
+    paced: Option<&Paced>,
+    tap: Option<&dyn Tap>,
+) -> Attempt {
     // Like llcorehttp's GET: Accept from the caller, Range when asked, and
     // no Accept-Encoding (the client does not decode content). The URL gets
     // the scheme libcurl would guess when the grid omitted it.
@@ -924,6 +1097,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
         key: req.key,
         status,
         complete: true,
+        total: None,
         offset: 0,
         data: Err(why),
         cancelled: false,
@@ -975,6 +1149,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                     key: req.key,
                     status,
                     complete: true,
+                    total: None,
                     offset: req.range.map_or(0, |r| r.start),
                     data: Ok(Vec::new()),
                     cancelled: false,
@@ -1020,6 +1195,11 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_range);
+    let content_length = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     // Keep the bounded reader out of ordinary streaming, including the
     // space for its future. Only direct exports can retain a set of whole
     // downloads through verification. A size refusal is final, a broken
@@ -1032,9 +1212,9 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                 BodyError::Transport(_) => ("body read failed".to_owned(), true),
             })
     } else {
-        resp.bytes()
+        let (offset, _) = body_extent(status, req.range, content_range, 0);
+        read_body(resp, req.key, offset, tap)
             .await
-            .map(|body| body.to_vec())
             .map_err(|e| (describe_transport_error(&e), transport_retryable(&e)))
     };
     match body {
@@ -1045,6 +1225,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                 key: req.key,
                 status,
                 complete,
+                total: stated_size(status, content_range, content_length, body.len() as u64),
                 offset,
                 data: Ok(body),
                 cancelled: false,
@@ -1064,6 +1245,34 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
             }
         }
     }
+}
+
+/// What a body may be said to take before a byte of it came: a longer one
+/// takes its memory as it comes.
+const TRUSTED_LENGTH: usize = 16 * 1024 * 1024;
+
+/// The whole body of `resp`, shown to `tap` on its way.
+async fn read_body(mut resp: reqwest::Response, key: u64, offset: u64, tap: Option<&dyn Tap>) -> reqwest::Result<Vec<u8>> {
+    let status = resp.status().as_u16();
+    let length = resp.content_length().and_then(|length| usize::try_from(length).ok());
+    let mut body = Vec::with_capacity(length.unwrap_or(0).min(TRUSTED_LENGTH));
+    let mut due = 1;
+    while let Some(part) = resp.chunk().await? {
+        body.extend_from_slice(&part);
+        if let Some(tap) = tap
+            && body.len() >= due
+            && length.is_none_or(|length| body.len() < length)
+        {
+            due = tap.grows(&Growing {
+                key,
+                status,
+                offset,
+                body: &body,
+                length,
+            });
+        }
+    }
+    Ok(body)
 }
 
 // Dropping the dispatcher aborts its workers, including active requests.
@@ -1195,7 +1404,7 @@ mod tests {
     }
 
     fn drain(q: &mut FetchQueue) -> Vec<u64> {
-        std::iter::from_fn(|| q.pop().map(|r| r.key)).collect()
+        std::iter::from_fn(|| q.pop().map(|w| w.req.key)).collect()
     }
 
     #[test]
@@ -1206,9 +1415,9 @@ mod tests {
         q.push(request(3, 9000.0, Lane::Bulk));
         q.push(request(4, 5000.0, Lane::Bulk));
         q.push(request(5, 3.0, Lane::Urgent));
-        assert_eq!(q.next_lane(), Some(Lane::Urgent));
+        assert_eq!(q.next().map(|n| n.0), Some(Lane::Urgent));
         assert_eq!(drain(&mut q), [5, 2, 3, 1, 4]);
-        assert_eq!(q.next_lane(), None);
+        assert_eq!(q.next().map(|n| n.0), None);
     }
 
     #[test]
@@ -1228,7 +1437,7 @@ mod tests {
         // the same key again replaces the waiting request
         q.push(request(2, 50.0, Lane::Bulk));
         assert_eq!(q.len(), 3);
-        assert_eq!(q.pop().map(|r| (r.key, r.priority)), Some((1, 100.0)));
+        assert_eq!(q.pop().map(|w| (w.req.key, w.req.priority)), Some((1, 100.0)));
         // No queued request or active worker owns this key.
         assert!(!q.reprioritise(1, 1.0));
         assert_eq!(drain(&mut q), [2, 4]);
@@ -1266,6 +1475,7 @@ mod tests {
             key,
             status: 200,
             complete: true,
+            total: None,
             offset: 0,
             data: Ok(vec![15]),
             cancelled: false,
@@ -1319,7 +1529,7 @@ mod tests {
         assert!(!q.reprioritise(1, 20.0));
         assert!(q.owners.is_empty());
         q.push(request(1, 1.0, Lane::Bulk));
-        assert_eq!(q.pop().unwrap().priority, 1.0);
+        assert_eq!(q.pop().unwrap().req.priority, 1.0);
     }
 
     #[tokio::test]
@@ -1356,7 +1566,7 @@ mod tests {
         assert!(q.finish(old.id(), stale(), &stats).is_none());
         assert_eq!(q.len(), 1);
         assert!(q.deadlines.is_empty() && q.retries.is_empty());
-        let replacement = q.pop().unwrap();
+        let replacement = q.pop().unwrap().req;
         assert_eq!(replacement.lane, Lane::Urgent);
         assert_eq!(replacement.priority, 8.0);
         q.owners.insert(key, Owner::new(new.id(), replacement.priority));
@@ -1380,6 +1590,185 @@ mod tests {
         assert_eq!(q.len(), 0);
     }
 
+    /// #4975: a grid's simulator that has all its connections keeps its
+    /// requests, in order, and holds back no other host's.
+    #[test]
+    fn a_full_host_holds_back_its_own_requests_only() {
+        let to = |key, priority, url: &str| FetchRequest {
+            url: url.into(),
+            ..request(key, priority, Lane::Bulk)
+        };
+        let (old, new, cdn) = (
+            "http://old.example.org:9000/?mesh_id=1",
+            "http://new.example.org:9000/?mesh_id=1",
+            "http://asset-cdn.glb.agni.lindenlab.com/?mesh_id=1",
+        );
+        let mut q = FetchQueue::default();
+        let mut places: Vec<_> = (0..18).map(|_| q.hosts.take(bounded_host(old)).expect("a place")).collect();
+        q.push(to(1, 10.0, old));
+        q.push(to(2, 9.0, new));
+        q.push(to(3, 8.0, cdn));
+        q.push(to(4, 7.0, old));
+        assert_eq!(drain(&mut q), [2, 3]);
+        assert_eq!(q.len(), 2);
+        // ranked again and cancelled while the host is full
+        assert!(q.reprioritise(4, 11.0));
+        q.push(to(5, 20.0, old));
+        assert!(q.cancel(5));
+        assert!(q.next().is_none());
+        places.pop();
+        assert_eq!(drain(&mut q), [4, 1]);
+    }
+
+    /// A fetcher in `mode`, given 200 requests to `hosts` in turn: names of
+    /// the server at `addr`.
+    fn ask_at(addr: std::net::SocketAddr, hosts: &[&str], mode: AssetConnections) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
+        let clients = AssetClients::build(192, |pool| {
+            let builder = reqwest::Client::builder().no_proxy();
+            pool(hosts.iter().fold(builder, |b, host| b.resolve(host, addr))).build()
+        });
+        let (fetcher, rx) = Fetcher::paced(
+            &tokio::runtime::Handle::current(),
+            clients.expect("HTTP clients"),
+            mode,
+            Arc::default(),
+        );
+        for (key, host) in (0..200).zip(hosts.iter().cycle()) {
+            fetcher.request(FetchRequest {
+                url: format!("http://{host}:{}/?texture_id={key}", addr.port()),
+                ..request(key, 1.0, Lane::Bulk)
+            });
+        }
+        (fetcher, rx)
+    }
+
+    /// [`ask_at`] for one host, answered after `hold`; the connections its
+    /// server counts.
+    async fn ask(
+        host: &str,
+        mode: AssetConnections,
+        hold: Duration,
+    ) -> (
+        Fetcher,
+        crossbeam_channel::Receiver<FetchResult>,
+        Arc<crate::test_http::ConnectionCounts>,
+    ) {
+        let (addr, counts) = crate::test_http::keep_alive_server(hold).await;
+        let (fetcher, rx) = ask_at(addr, &[host], mode);
+        (fetcher, rx, counts)
+    }
+
+    /// How many of the 200 requests came back with their file.
+    async fn arrived(rx: crossbeam_channel::Receiver<FetchResult>) -> usize {
+        let answers = tokio::task::spawn_blocking(move || {
+            (0..200)
+                .map(|_| rx.recv_timeout(Duration::from_secs(20)).expect("an answer"))
+                .filter(|r| r.data.as_deref() == Ok(&b"ok"[..]))
+                .count()
+        });
+        answers.await.expect("answers")
+    }
+
+    /// The server comes to have `n` requests under way, and no more.
+    async fn settles_at(counts: &crate::test_http::ConnectionCounts, n: usize) -> bool {
+        let busy = || counts.busy.load(Ordering::SeqCst);
+        let reached = crate::test_http::eventually(Duration::from_secs(20), || busy() == n).await;
+        // (time for one too many)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        reached && busy() == n
+    }
+
+    /// The connections open once `host`, which never answers, has as many
+    /// requests as the fetcher sends it.
+    async fn connections_to(host: &str, mode: AssetConnections, expected: usize) -> usize {
+        let (_fetcher, _rx, counts) = ask(host, mode, Duration::from_secs(600)).await;
+        let busy = || counts.busy.load(Ordering::SeqCst);
+        crate::test_http::eventually(Duration::from_secs(20), || busy() >= expected).await;
+        // (time for one too many)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(busy(), expected, "requests at once");
+        counts.open.load(Ordering::SeqCst)
+    }
+
+    /// #4975: the connections really opened to a simulator of another grid.
+    #[tokio::test]
+    async fn another_grids_host_gets_the_second_life_viewers_connections() {
+        assert_eq!(connections_to("sim.example.org", AssetConnections::Limited, 18).await, 18);
+    }
+
+    /// The same downloads from Second Life's CDN, in HTTP/1.1 like the
+    /// others, are not bounded by the host.
+    #[tokio::test]
+    async fn second_lifes_hosts_keep_every_request_of_the_pace() {
+        assert_eq!(connections_to(CDN, AssetConnections::Limited, 24).await, 24);
+    }
+
+    const CDN: &str = "asset-cdn.glb.agni.lindenlab.com";
+
+    /// The user's number is the limit on every grid, below and above the
+    /// limits it replaces.
+    #[tokio::test]
+    async fn a_custom_number_holds_on_every_grid() {
+        for n in [5, 64] {
+            for host in ["sim.example.org", CDN] {
+                assert_eq!(connections_to(host, AssetConnections::Custom(n), n).await, n, "{host}");
+            }
+        }
+    }
+
+    /// One number for all the hosts together, those of Second Life and the
+    /// others: neither kind adds its own on top, and none is left waiting.
+    #[tokio::test]
+    async fn a_custom_number_is_shared_by_every_host() {
+        let gate = Arc::new(Semaphore::new(0));
+        let (addr, counts) = crate::test_http::gated_server(gate.clone()).await;
+        let hosts = ["sim.example.org", CDN, "other.example.org"];
+        let (_fetcher, rx) = ask_at(addr, &hosts, AssetConnections::Custom(6));
+        assert!(settles_at(&counts, 6).await);
+        gate.add_permits(1000);
+        assert_eq!(arrived(rx).await, 200);
+        assert_eq!(counts.busy_peak.load(Ordering::SeqCst), 6);
+    }
+
+    /// Raised, new requests start at once; lowered, those under way finish
+    /// and none starts before there is room; all without a new fetcher.
+    #[tokio::test]
+    async fn a_custom_number_changes_while_downloads_run() {
+        for host in ["sim.example.org", CDN] {
+            let gate = Arc::new(Semaphore::new(0));
+            let (addr, counts) = crate::test_http::gated_server(gate.clone()).await;
+            let (fetcher, rx) = ask_at(addr, &[host], AssetConnections::Custom(4));
+            assert!(settles_at(&counts, 4).await, "{host}");
+            fetcher.set_connections(AssetConnections::Custom(40));
+            assert!(settles_at(&counts, 40).await, "{host}: raised");
+
+            fetcher.set_connections(AssetConnections::Custom(3));
+            assert!(settles_at(&counts, 40).await, "{host}: those under way go on");
+            gate.add_permits(38);
+            assert!(settles_at(&counts, 3).await, "{host}: 2 left, then room for 1");
+
+            // the rest, in the mode the viewer starts with
+            fetcher.set_connections(AssetConnections::Adaptive);
+            gate.add_permits(1000);
+            assert_eq!(arrived(rx).await, 200, "{host}: none lost");
+        }
+    }
+
+    /// Every download arrives, and the connections do not outlive them long:
+    /// the next region's come on top of what is left of these.
+    #[tokio::test]
+    async fn another_grids_connections_close_soon_after_the_downloads() {
+        let (_fetcher, rx, counts) = ask("sim.example.org", AssetConnections::Adaptive, Duration::from_millis(5)).await;
+        assert_eq!(arrived(rx).await, 200);
+        assert!(counts.busy_peak.load(Ordering::SeqCst) <= 18);
+        let open = || counts.open.load(Ordering::SeqCst);
+        assert!(
+            crate::test_http::eventually(Duration::from_secs(20), || open() == 0).await,
+            "{} still open",
+            open()
+        );
+    }
+
     #[test]
     fn places_left_by_new_ranks_are_swept() {
         let mut q = FetchQueue::default();
@@ -1388,7 +1777,8 @@ mod tests {
         for i in 0..1000 {
             q.reprioritise(1, i as f32);
         }
-        assert!(q.heap.len() <= 2 * q.len() + 65, "{}", q.heap.len());
+        let places = q.heaps[&None].len();
+        assert!(places <= 2 * q.len() + 65, "{places}");
         assert_eq!(drain(&mut q), [1, 2]);
     }
 
@@ -1464,6 +1854,21 @@ mod tests {
         assert_eq!(body_extent(206, open, None, 10), (99, true));
         let cr = parse_content_range("bytes 99-199/500");
         assert_eq!(body_extent(206, open, cr, 101), (99, false));
+        // whatever the server says
+        let cr = parse_content_range("bytes 18446744073709551614-18446744073709551615/9000");
+        assert_eq!(body_extent(206, r, cr, 10), (u64::MAX - 1, true));
+    }
+
+    #[test]
+    fn the_size_of_a_resource_is_the_one_stated() {
+        assert_eq!(stated_size(200, None, Some(3000), 3000), Some(3000));
+        // (cut, or of a length nobody told)
+        assert_eq!(stated_size(200, None, Some(3000), 2000), None);
+        assert_eq!(stated_size(200, None, None, 3000), None);
+        assert_eq!(stated_size(206, parse_content_range("bytes 0-99/500"), Some(100), 100), Some(500));
+        for unknown in [None, parse_content_range("bytes 0-99/*")] {
+            assert_eq!(stated_size(206, unknown, Some(100), 100), None);
+        }
     }
 
     #[test]
@@ -1579,7 +1984,7 @@ mod tests {
                 MESH_WHOLE_XFER_TIMEOUT,
                 "{what}: a whole mesh, with the longest transfer timeout"
             );
-            let outcome = tokio::time::timeout(Duration::from_secs(5), attempt(&http, &req, kind, 1, None))
+            let outcome = tokio::time::timeout(Duration::from_secs(5), attempt(&http, &req, kind, 1, None, None))
                 .await
                 .unwrap_or_else(|_| panic!("{what}: the attempt still waits after 25 times the stall timeout"));
             match outcome {
@@ -1628,17 +2033,85 @@ mod tests {
         req.url = format!("{base}/cap/?texture_id=1");
         req.accept = "image/x-j2c";
         let kind = HttpKind::of_asset(&req.url, req.accept);
-        let Attempt::Done(r) = attempt(&http, &req, kind, 1, None).await else {
+        let Attempt::Done(r) = attempt(&http, &req, kind, 1, None, None).await else {
             panic!("the length alone should refuse this download");
         };
         assert!(r.data.unwrap_err().contains("too large"));
-        assert!(matches!(attempt(&http, &req, kind, 1, None).await, Attempt::Retry { .. }));
-        let Attempt::Done(r) = attempt(&http, &req, kind, 2, None).await else {
+        assert!(matches!(attempt(&http, &req, kind, 1, None, None).await, Attempt::Retry { .. }));
+        let Attempt::Done(r) = attempt(&http, &req, kind, 2, None, None).await else {
             panic!("a complete chunked body should succeed");
         };
         assert_eq!(r.data.unwrap(), b"abcd");
         assert!(r.complete && !r.cancelled);
         assert_eq!(server.await.unwrap().len(), 3);
+    }
+
+    /// A body that comes in parts is shown on its way, when it is as long as
+    /// was asked, and never once it is whole: that is the reply.
+    #[tokio::test]
+    async fn a_body_is_seen_on_its_way_then_whole() {
+        struct Seen {
+            /// Bytes to come back at, after each time it is shown.
+            due: usize,
+            parts: std::sync::Mutex<Vec<(u64, u64, Vec<u8>, Option<usize>)>>,
+        }
+        impl Tap for Arc<Seen> {
+            fn take(&self, reply: FetchResult) -> Option<FetchResult> {
+                Some(reply)
+            }
+
+            fn grows(&self, part: &Growing<'_>) -> usize {
+                let Growing {
+                    key, offset, body, length, ..
+                } = part;
+                self.parts.lock().unwrap().push((*key, *offset, body.to_vec(), *length));
+                body.len() + self.due
+            }
+        }
+        for (due, seen_at) in [(1, vec![3, 5, 8]), (4, vec![3, 8]), (usize::MAX / 2, vec![3])] {
+            let seen = Arc::new(Seen {
+                due,
+                parts: Default::default(),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+            let url = format!("http://{}/cap/?texture_id=1", listener.local_addr().expect("local address"));
+            let (shown, stops) = (seen.clone(), seen_at.clone());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("client");
+                let mut request = [0; 1024];
+                let _ = socket.read(&mut request).await.expect("request");
+                socket
+                    .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\nContent-Range: bytes 600-609/9000\r\n\r\n")
+                    .await
+                    .expect("head");
+                let mut sent = 0;
+                for part in [&b"abc"[..], b"de", b"fgh", b"ij"] {
+                    socket.write_all(part).await.expect("part");
+                    sent += part.len();
+                    // (what follows leaves once this was seen: a slow machine
+                    // reads two parts at once)
+                    let until = Instant::now() + Duration::from_secs(10);
+                    let seen = |sent| shown.parts.lock().unwrap().iter().any(|part| part.2.len() == sent);
+                    while stops.contains(&sent) && !seen(sent) && Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+            });
+            let (fetcher, rx) = Fetcher::with_policy(&tokio::runtime::Handle::current(), client(), Some(1), Arc::default(), FAST);
+            fetcher.tap(|| Box::new(seen.clone()));
+            let mut req = request(7, 1.0, Lane::Bulk);
+            req.url = url;
+            req.range = Some(ByteRange {
+                start: 600,
+                end: Some(609),
+            });
+            fetcher.request(req);
+            let reply = tokio::task::spawn_blocking(move || rx.recv().unwrap()).await.unwrap();
+            assert_eq!((reply.offset, reply.data.unwrap()), (600, b"abcdefghij".to_vec()));
+            let whole = b"abcdefghij";
+            let expected: Vec<_> = seen_at.iter().map(|&n| (7, 600, whole[..n].to_vec(), Some(10))).collect();
+            assert_eq!(*seen.parts.lock().unwrap(), expected, "back after {due} bytes");
+        }
     }
 
     #[tokio::test]

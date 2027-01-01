@@ -1,5 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (default build preferences of new objects)
 //   llcommon/llassettype.cpp, llcommon/llassettype.h,
 //   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
 //   llinventory/llpermissionsflags.h, llprimitive/llprimitive.cpp,
@@ -563,6 +567,7 @@ impl TaskItem {
             everyone_mask: self.everyone_mask,
             next_owner_mask: self.next_owner_mask,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: self.base_mask,
             owner_mask: self.owner_mask,
             last_owner: self.last_owner_id,

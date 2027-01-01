@@ -580,7 +580,7 @@ pub(super) fn save_sits(ui: &egui::Ui, inv: &Inventory, set: &Set, sits: bool, m
 /// every login.
 pub(super) fn swimming_guard(catalog: &inventory::Catalog, account: &Account, prefs: &mut Preferences) -> bool {
     let ready = catalog.swimming_ready(account.selected);
-    if !ready && !catalog.loading && !catalog.failed {
+    if !ready && catalog.settled(account.selected) {
         prefs.swimming = false;
     }
     ready

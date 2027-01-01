@@ -10,6 +10,9 @@
 //   newview/rlveffects.cpp, newview/rlveffects.h
 //     Copyright (c) 2021, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] newview/lltoolgrab.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -344,18 +347,16 @@ fn interface_under(ctx: &egui::Context, pos: egui::Pos2, held: bool) -> bool {
 
 impl App {
     /// The rigged meshes a left click and the hover cursor act on
-    /// (scene/drawn.rs): the three preferences, for the plain click only.
-    /// With Alt, Ctrl or Shift held the click reaches what it reached
-    /// before them; a demo script asks for every kind without touching the
-    /// saved settings.
+    /// (scene/drawn.rs): the three preferences, for the plain click and for
+    /// Ctrl's touch, which must land where the plain click does. With Alt or
+    /// Shift held the click reaches what it reached before them; a demo
+    /// script asks for every kind without touching the saved settings.
     pub(super) fn rigged_clicks(&self) -> crate::scene::drawn::RiggedClicks {
         use crate::scene::drawn::RiggedClicks;
         if self.clicks.demo_clickable() {
             RiggedClicks::ALL
-        } else if self.alt || self.ctrl || self.shift {
-            RiggedClicks::MODIFIER_CLICK
         } else {
-            self.settings.rigged_clicks()
+            self.settings.rigged_clicks().with_modifiers(self.alt, self.shift)
         }
     }
 
@@ -364,7 +365,7 @@ impl App {
             // the hidden cursor is the camera's: the crosshair, never a window (#1343)
             return false;
         }
-        if self.ik_editor.manipulator_owns_pointer() {
+        if self.command_search.is_open() || self.ik_editor.manipulator_owns_pointer() {
             return true;
         }
         ui::widgets::pointer_over_ui(&self.egui_ctx, self.cursor_points())
@@ -400,7 +401,22 @@ impl App {
         }
     }
 
+    /// Which faces the picks take, from Build's window, tool and Select
+    /// invisible objects as they are now. Every frame, and before each button
+    /// is handled: Build may have opened, closed or changed tool since the
+    /// last frame.
+    pub(super) fn refresh_pick_policy(&mut self) {
+        // LLToolGrab::handleMouseDown always picks transparent ("scripters
+        // rely on this"), whatever Select invisible objects says
+        let select_invisible = self.settings.build.select_invisible && !(self.demo && world_click_demo::build_select_invisible_off());
+        self.scene.set_pick_transparent(
+            self.build.open && select_invisible,
+            self.build.open && self.build.tool == crate::build::Tool::Grab,
+        );
+    }
+
     fn mouse_button(&mut self, button: MouseButton, pressed: bool, over_ui: bool) {
+        self.refresh_pick_policy();
         match button {
             MouseButton::Right => self.on_right_button(pressed, over_ui),
             MouseButton::Left if pressed && self.mouse_mode == MouseMode::Steer && self.steer_by_right => {
@@ -466,6 +482,13 @@ impl App {
     /// cursor without having it (`click_pick`), it asks for it and returns:
     /// `resolve_clicks` runs it again with the answer.
     fn run_click(&mut self, click: Click) {
+        // the select-traces demo benchmark (demo.rs, build/demo.rs)
+        // logs each press run with its counters; a press that waits for
+        // the depth runs twice and logs twice, which the log shows
+        let traced = std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some();
+        if traced {
+            self.scene.take_exact_tests();
+        }
         let started = Instant::now();
         self.clicks.running = Some(click);
         match click {
@@ -493,6 +516,16 @@ impl App {
             "run"
         };
         self.note_pick(format_args!("{click:?} {run} in {ms:.2} ms"));
+        if traced {
+            let counts = self.scene.take_exact_tests();
+            log::info!(
+                "demo select-traces press ({click:?} {run}): took {ms:.3} ms, triangles {}, hierarchies {}, selected {:?}, drag {}",
+                counts[2],
+                counts[3],
+                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                self.build.manip.drag.is_some()
+            );
+        }
     }
 
     /// The cursor ray and the depth under the cursor for the click being
@@ -866,10 +899,27 @@ impl App {
         {
             p.forget(&mut g.renderer);
         }
+        // a queued build release discarded here never completes, so a
+        // slots restore tied to it (picking.rs) would wait for ever:
+        // end the pause now instead
+        self.scene.restore_pick_slots_now_if_pending();
         self.clicks.held.clear();
         self.build.drop_press();
         // nor does a click on our own plate run its action
         self.own_plate_click = None;
+    }
+
+    /// How many releases already wait behind the current click: the
+    /// demo script's slots restore (app.rs) is tied to the release
+    /// queued after them, not to the next one to complete. Every held
+    /// release counts, build or left: both complete through
+    /// `finish_build_release`, so each one consumes a skip.
+    pub(super) fn queued_releases(&self) -> u32 {
+        self.clicks
+            .held
+            .iter()
+            .filter(|held| matches!(held, Held::BuildRelease(_) | Held::LeftRelease(_)))
+            .count() as u32
     }
 
     /// The build tools' release of a demo script, behind its press.
@@ -905,7 +955,7 @@ impl App {
                 );
             }
             DemoNote::Camera(frame) => log::info!(
-                "demo camera f{frame}: {} (mouse {:?}, agent yaw {:.2}, right orbit={}, menu={}, down={}, cursor held={}, alt free={}, typing={})",
+                "demo camera f{frame}: {} (mouse {:?}, agent yaw {:.2}, right orbit={}, menu={}, down={}, cursor held={}, alt free={}, typing={}, look-at {})",
                 self.camera.describe(),
                 self.mouse_mode,
                 self.world.agent.yaw,
@@ -915,7 +965,8 @@ impl App {
                 self.cursor_hold.held(),
                 self.alt_cursor.free(),
                 // the keys go to a field instead of moving the avatar
-                self.egui_ctx.egui_wants_keyboard_input()
+                self.egui_ctx.egui_wants_keyboard_input(),
+                self.world.look_at.own.target.describe(self.camera.forward())
             ),
             DemoNote::Action(mode) => log::info!(
                 "demo action click: {mode}; dialog={}, seated={}, contents={}, parcel_playing={}, parcel_paused={}, selected={:?}, focus={:?}, focus_object={:?}, media_url={}",

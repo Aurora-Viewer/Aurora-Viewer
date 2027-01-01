@@ -242,7 +242,14 @@ pub(super) fn show(
                     st.ui_id,
                 ) {
                     let silence = !*purge && st.delete_dont_ask;
-                    match super::delete::plan(inv, ids, *purge, prefs, facts) {
+                    // Places asked by the rule of `allowed`: it holds again
+                    // now, a gesture activated since included
+                    let change = if *from_places && !super::delete::allowed(inv, ids, prefs, facts) {
+                        Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item").into())
+                    } else {
+                        super::delete::plan(inv, ids, *purge, prefs, facts)
+                    };
+                    match change {
                         Ok(change) => {
                             if silence {
                                 actions.push(InvAction::StopConfirmingDelete);
@@ -394,6 +401,10 @@ pub(super) fn show(
             floater = floater.fixed();
         }
         floater.show(ctx, p, &mut open, body);
+        // its Close button; the other dialogs end with an answer
+        if properties && done {
+            widgets::closed_by_user(ctx, &window_id);
+        }
     }
     if open && !done {
         st.dialog = Some(dialog);
@@ -2759,6 +2770,16 @@ mod tests {
         st: &mut InventoryUi,
         events: Vec<egui::Event>,
     ) -> (Vec<InvAction>, egui::FullOutput) {
+        frame_with_facts(ctx, inv, st, &Facts::default(), events)
+    }
+
+    fn frame_with_facts(
+        ctx: &egui::Context,
+        inv: &Inventory,
+        st: &mut InventoryUi,
+        facts: &Facts,
+        events: Vec<egui::Event>,
+    ) -> (Vec<InvAction>, egui::FullOutput) {
         let p = crate::theme::Theme::default().palette();
         let mut actions = Vec::new();
         let output = headless_output(ctx.run_ui(
@@ -2775,7 +2796,7 @@ mod tests {
                     inv,
                     st,
                     &InventoryPreferences::default(),
-                    &Facts::default(),
+                    facts,
                     &Default::default(),
                     &mut actions,
                 );
@@ -2959,6 +2980,36 @@ mod tests {
             actions.extend(confirmation_pass(&ctx, &inv, &mut st, Vec::new()));
             assert!(actions.is_empty() && st.dialog.is_some(), "{name}: nothing while pending");
             st.pending = None;
+        }
+    }
+
+    /// A gesture activated while Places asks keeps its folder out of the
+    /// Trash; the Gestures window's own Delete still takes an active one.
+    #[test]
+    fn a_gesture_activated_during_the_question_of_places_stops_the_deletion() {
+        for from_places in [true, false] {
+            let ctx = egui::Context::default();
+            let mut inv = Inventory::default();
+            crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+            let gesture = Uuid::from_u128(8100);
+            let mut st = InventoryUi {
+                dialog: Some(EditDialog::Delete {
+                    ids: vec![gesture],
+                    purge: false,
+                    from_places,
+                }),
+                ..Default::default()
+            };
+            let facts = Facts {
+                active_gestures: [gesture].into(),
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            for events in [Vec::new(), vec![key(egui::Key::Enter)], Vec::new()] {
+                actions.extend(frame_with_facts(&ctx, &inv, &mut st, &facts, events).0);
+            }
+            assert_eq!(actions.is_empty(), from_places);
+            assert_eq!(st.dialog.is_some() && !st.message.is_empty(), from_places);
         }
     }
 

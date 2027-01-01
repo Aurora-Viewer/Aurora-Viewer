@@ -199,6 +199,9 @@ impl BarStyle {
     }
 }
 
+/// The command of the Quick Find button (`migrate_command_search_button`).
+const COMMAND_SEARCH: &str = "command_search";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolbarSettings {
@@ -210,6 +213,8 @@ pub struct ToolbarSettings {
     pub vr_button_migrated: bool,
     /// The same for the Director, placed next to the photo button.
     pub director_button_migrated: bool,
+    /// The same for Command Search, placed next to the Search button.
+    pub command_search_button_migrated: bool,
     /// The quick import bar's block got its buttons, once (`drawers::ensure_import_bar`).
     pub import_bar_filled: bool,
     /// The same for its Ctrl+U.
@@ -518,6 +523,45 @@ impl ToolbarSettings {
         true
     }
 
+    /// Whether the discovery below is still to come and will add the button.
+    pub(crate) fn command_search_button_due(&self) -> bool {
+        let Some(bottom) = &self.buttons else { return false };
+        let placed = bottom
+            .iter()
+            .chain(&self.left)
+            .chain(&self.right)
+            .chain(&self.top)
+            .chain(self.drawers.values().flat_map(|drawer| &drawer.buttons))
+            .any(|b| b.command == COMMAND_SEARCH);
+        !self.command_search_button_migrated && !bottom.is_empty() && !placed
+    }
+
+    /// One-time discovery of Command Search (0.9.16): a bar the user
+    /// arranged gets its button right after Search, on whichever bar that
+    /// one stands, else at the end of the bottom bar. A bar that follows the
+    /// skin already has it (`Layout::default`); an emptied bottom bar, a
+    /// button already placed (a bar, a drawer or a floating block) or
+    /// removed later are left alone.
+    pub fn migrate_command_search_button(&mut self) -> bool {
+        if self.command_search_button_migrated {
+            return false;
+        }
+        let due = self.command_search_button_due();
+        self.command_search_button_migrated = true;
+        let Some(bottom) = self.buttons.as_mut().filter(|_| due) else {
+            return true;
+        };
+        let button = crate::ui::bars::top::button(COMMAND_SEARCH, "bolt-filled");
+        for bar in [&mut *bottom, &mut self.left, &mut self.right, &mut self.top] {
+            if let Some(search) = bar.iter().position(|b| b.command == "search") {
+                bar.insert(search + 1, button);
+                return true;
+            }
+        }
+        bottom.push(button);
+        true
+    }
+
     /// "Customize interface" on a bar becomes the Interfaces block
     /// (`drawers::migrate_interfaces`).
     pub fn migrate_interfaces(&mut self) -> bool {
@@ -533,11 +577,15 @@ impl ToolbarSettings {
     }
 
     /// Build - Edit and Build - Create took the build window's icons
-    /// (2026-11-24): a button saved with the former ones, on any bar or in
-    /// a drawer, takes the new ones; an icon the user chose is in its
-    /// appearance and stays.
+    /// (2026-11-24), and Quick Find a bolt for its keyboard (2026-12-30): a
+    /// button saved with the former ones, on any bar or in a drawer, takes
+    /// the new ones; an icon the user chose is in its appearance and stays.
     pub fn migrate_build_icons(&mut self) -> bool {
-        const FORMER: [(&str, &str); 2] = [("build_edit", "pencil-filled"), ("build_create", "circle-plus-filled")];
+        const FORMER: [(&str, &str); 3] = [
+            ("build_edit", "pencil-filled"),
+            ("build_create", "circle-plus-filled"),
+            (COMMAND_SEARCH, "keyboard-filled"),
+        ];
         let mut changed = false;
         let drawers = self.drawers.values_mut().flat_map(|drawer| drawer.buttons.iter_mut());
         let bars = self
@@ -768,6 +816,8 @@ enum Edit {
     DrawerBlock(String, Vec<ToolButton>, usize),
     RemoveBlock(Vec<String>),
     Remove(String),
+    /// A floating block removed with its buttons and its toggle.
+    RemoveFloating(String),
     Restore,
     Clear,
     Lock,
@@ -879,6 +929,8 @@ pub struct ToolbarUi {
     pub photo_roll_active: bool,
     /// Gaming mode is on (app/gaming_mode.rs).
     pub gaming_mode_active: bool,
+    /// Quick Find is open: its button is lit.
+    pub command_search_active: bool,
     /// The nearby chat bar is shown (MainChatbarVisible).
     pub chat_bar_active: bool,
     /// The windows the app opens itself, for their buttons' highlight.
@@ -1067,7 +1119,7 @@ fn catalogue(layout: &Layout) -> Vec<ToolButton> {
 
 /// A label as the dictionary orders it: lower case, without accents
 /// (LLFloaterToybox sorts with the language's collation).
-fn sort_key(text: &str) -> String {
+pub(crate) fn sort_key(text: &str) -> String {
     let mut key = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         match c {
@@ -1224,6 +1276,7 @@ impl ToolbarUi {
     /// offers its type only; locked, the settings are hidden; a row that can
     /// never be chosen is not listed (human request, 2026-11-29).
     pub fn context(&mut self, response: &Response, p: &Palette, bar: Bar, style: Style, button: Option<&ToolButton>, locked: bool) {
+        let p = &p.window();
         // Buttons such as Favorites also own a left-click dropdown.
         menu::context_menu_of_button(response, p, |ui| {
             self.context_body(ui, p, bar, style, button, response.rect, locked);
@@ -1378,8 +1431,9 @@ impl ToolbarUi {
     }
 
     /// A drawer's or a floating block's part of a right click: its type
-    /// (the Interfaces block stays a drawer), "Edit block…", and a drawer's
-    /// removal (a floating block goes once emptied).
+    /// (the Interfaces block stays a drawer), "Edit block…", and its
+    /// removal. A floating block also goes once emptied, but one made
+    /// from the catalogue starts empty (issue #6886).
     #[allow(clippy::too_many_arguments)]
     fn drawer_items(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &ToolbarSettings, id: &str, bar: Bar, rect: Rect, locked: bool) {
         let floating = drawers::is_floating(settings, id);
@@ -1395,9 +1449,13 @@ impl ToolbarUi {
         if !locked && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-block-edit")) {
             self.edit_drawer(id);
         }
-        if !locked && !floating && id != drawers::INTERFACES && menu::item(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-block-remove"))
-        {
-            self.pending = Some(Edit::Remove(id.into()));
+        if !locked && id != drawers::INTERFACES && menu::item(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-block-remove")) {
+            // a floating block outlives its button (`Edit::Remove`)
+            self.pending = Some(if floating {
+                Edit::RemoveFloating(id.into())
+            } else {
+                Edit::Remove(id.into())
+            });
         }
     }
 
@@ -1648,6 +1706,13 @@ impl ToolbarUi {
                     self.pending = Some(Edit::Unfold(bar, id.clone()));
                     self.apply_edit(layout, settings, provisional);
                 }
+                return true;
+            }
+            Edit::RemoveFloating(id) => {
+                if settings.locked || !drawers::is_floating(settings, id) {
+                    return false;
+                }
+                drawers::remove(settings, layout, std::slice::from_ref(id));
                 return true;
             }
             Edit::FloatingNew(pos) => {
@@ -2171,6 +2236,7 @@ impl ToolbarUi {
             | Edit::DrawerFromDrop(..)
             | Edit::BlockOptions(..)
             | Edit::FloatingNew(..)
+            | Edit::RemoveFloating(..)
             | Edit::FloatingShown(..)
             | Edit::InterfaceShown(..)
             | Edit::Float(..)

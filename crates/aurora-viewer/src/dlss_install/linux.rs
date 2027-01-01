@@ -9,7 +9,7 @@
 
 use super::{Net, Remote, Report, Step, remote};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// NVIDIA's DLSS SDK at the commit scripts/dlss-setup.sh fetches
 /// (`SDK_COMMIT`, tag v310.9.16; a test keeps them the same).
@@ -17,12 +17,12 @@ const SDK: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0
 const VULKAN: &str = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.341.0";
 /// sl-ngx at the commit scripts/dlss-setup.sh builds (`SL_NGX_COMMIT`,
 /// which a test keeps the same).
-const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/de3d72fcc3c392cf4a8fad0fa0da4b3bda8714f2";
+const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/4d3cdb22b63b8d5558abd7aaa7236cc09aaec653";
 /// The same library by its commit's first 12 digits, as the script installs
 /// it: the viewer loads it before `libsl_ngx.so` and, when it is missing,
 /// runs the script with `--update` at start (aurora-render's dlss.rs,
 /// `versioned_shim`).
-const SL_NGX_LIB: &str = "libsl_ngx.de3d72fcc3c3.so";
+const SL_NGX_LIB: &str = "libsl_ngx.4d3cdb22b63b.so";
 
 const LICENCE: Remote = remote(
     "LICENSE.txt",
@@ -294,7 +294,7 @@ const VULKAN_HEADERS: [Remote; 15] = [
         "be6d2495d19e96aca6aa5c11e5c418d1cd72beac23fe19eb9169c06e2843f0af",
     ),
 ];
-const SL_NGX_FILES: [Remote; 21] = [
+const SL_NGX_FILES: [Remote; 22] = [
     remote(
         "LICENSE",
         "sl-ngx/LICENSE",
@@ -310,20 +310,20 @@ const SL_NGX_FILES: [Remote; 21] = [
     remote(
         "src/sl_ngx.cpp",
         "sl-ngx/src/sl_ngx.cpp",
-        70995,
-        "a14b3ba8c66f98d7a05a43695ebda9024cccdbd2754c8b73afb034a56e897b13",
+        98351,
+        "738208de890a93c2ff6fc70f959561645197c98ba53d15114a92e42d2103fb22",
     ),
     remote(
         "src/presenter.cpp",
         "sl-ngx/src/presenter.cpp",
-        77848,
-        "fd69afc55009ae7796e058f15942bdf1ee1bc6e4f20276aa160a1dd09d661e5d",
+        110557,
+        "05b0d1212387df97c2e3808e21ad56859d793635a2ff4479555a4e5548b69552",
     ),
     remote(
         "src/internal.h",
         "sl-ngx/src/internal.h",
-        1288,
-        "134db1705af904f2e38e0783cb8b1f5a6a84badd88db6fad458be66012b08e2c",
+        1876,
+        "b3fcb73adf958c78be3da2ca773dd8ee88febc0161f6af000271527a17b38877",
     ),
     remote(
         "include/sl/LICENSE-Streamline.txt",
@@ -416,10 +416,16 @@ const SL_NGX_FILES: [Remote; 21] = [
         "2a43f565b45a07d4a4259dc61038ec93a7fb8ce7cb3509ea1fbeeb217f9a1ce8",
     ),
     remote(
+        "include/sl_ngx/number.h",
+        "sl-ngx/include/sl_ngx/number.h",
+        2608,
+        "e8e6aad0158d48084a837f5c949839438f744c803a8c821e0791b74133a766b8",
+    ),
+    remote(
         "include/sl_ngx/present.h",
         "sl-ngx/include/sl_ngx/present.h",
-        16005,
-        "572fcb1432c0e7db71b3d7cfc791a35ae7eb7787f59e2d0787921a5c6b4c0c0d",
+        26340,
+        "4fe861b9bdb6fb0bf754fedfa9b36d296cbd05b4eea6f55ff94d02a8c111b3d9",
     ),
 ];
 
@@ -441,17 +447,19 @@ fn compiler(cxx: Option<&str>) -> (PathBuf, Vec<String>) {
     }
 }
 
+/// Runs `command` to its end: what it said on both streams.
+fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    aurora_child::output(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
+}
+
 /// The files of [`INSTALLED`] in `work`: downloaded, checked, and sl-ngx
 /// built.
 pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
     // before downloading anything: the one tool the build needs
     let (cxx, cxx_args) = compiler(std::env::var("CXX").ok().as_deref());
-    if !Command::new(&cxx)
-        .args(&cxx_args)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
+    let mut version = Command::new(&cxx);
+    version.args(&cxx_args).arg("--version");
+    if !output(&mut version).is_ok_and(|o| o.status.success()) {
         return Err(aurora_i18n::tr!("ui-options-dlss-install-needs-gxx").to_string());
     }
     let vulkan = system_library("libvulkan.so.1").ok_or("the Vulkan loader libvulkan.so.1 was not found")?;
@@ -479,7 +487,8 @@ pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
     // sl-ngx's Makefile, with the Vulkan loader by its path (no -lvulkan:
     // its unversioned name comes only with a development package)
     report(Step::Building, 0.9);
-    let out = Command::new(&cxx)
+    let mut build = Command::new(&cxx);
+    build
         .args(&cxx_args)
         .current_dir(work)
         .args([
@@ -501,9 +510,8 @@ pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
             "-Wl,--no-undefined",
         ])
         .arg(&vulkan)
-        .args(["-ldl", "-o", "libsl_ngx.so"])
-        .output()
-        .map_err(|e| format!("{}: {e}", cxx.display()))?;
+        .args(["-ldl", "-o", "libsl_ngx.so"]);
+    let out = output(&mut build).map_err(|e| format!("{}: {e}", cxx.display()))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
         let first: Vec<&str> = text.lines().filter(|l| l.contains("error")).take(4).collect();
@@ -538,7 +546,7 @@ pub fn remove_old(folder: &Path) {
 fn system_library(name: &str) -> Option<PathBuf> {
     let cache = ["/sbin/ldconfig", "/usr/sbin/ldconfig", "ldconfig"]
         .iter()
-        .find_map(|c| Command::new(c).arg("-p").output().ok().filter(|o| o.status.success()))
+        .find_map(|c| output(Command::new(c).arg("-p")).ok().filter(|o| o.status.success()))
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
     cache

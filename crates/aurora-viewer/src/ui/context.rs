@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
 //     originally LGPL 2.1 only
@@ -29,7 +29,9 @@
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, ban from all groups and group
-//     pinning) and Kitty Barnett (SL:KB, parcel and estate actions)
+//     pinning), Kitty Barnett (SL:KB, parcel and estate actions; RLVa:KB,
+//     @share checks) and Ansariel Hiller (FS:Ansariel, no Share under
+//     @showinv)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
@@ -65,10 +67,17 @@
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Second Life viewer] newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Alchemy] newview/skins/default/xui/en/notifications.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -278,10 +287,7 @@ impl ObjectFacts {
             take_copy: has(root, flags::OBJECT_COPY),
             pay: has(clicked, flags::TAKES_MONEY) || has(parent, flags::TAKES_MONEY),
             buy: for_sale && !you_own && has(root, flags::OBJECT_ANY_OWNER),
-            // you can delete what you own or may modify, or what no one owns
-            delete: family
-                .iter()
-                .any(|&f| has(f, flags::OBJECT_MODIFY) || has(f, flags::OBJECT_YOU_OWNER) || !has(f, flags::OBJECT_ANY_OWNER)),
+            delete: family.iter().any(|&f| deletable(f)),
             unlink: family.len() > 1 && has(root, flags::OBJECT_MODIFY),
             ..ObjectFacts::default()
         }
@@ -474,7 +480,7 @@ pub enum CtxAction {
     /// Admin › Kick / Freeze / Unfreeze (LLAvatarActions::kick, freeze,
     /// unfreeze): asked with its message first; `flags` are GodKickUser's.
     GodKick(Uuid, u32),
-    Touch(u32),
+    Touch(ObjKey),
     Sit {
         target: Uuid,
         offset: Vec3,
@@ -578,6 +584,9 @@ pub enum CtxAction {
     /// "Invite to group" (LLAvatarActions::inviteToGroup): the groups where
     /// we may invite, then the chosen group's invitation window.
     InviteToGroup(Uuid),
+    /// "Share" (LLAvatarActions::share): the conversation with a resident
+    /// and the inventory, to drag onto the first what to give them.
+    Share(Uuid),
     /// "Give calling card" (LLAvatarGiveCard: OfferCallingCard).
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
@@ -710,6 +719,11 @@ pub enum CtxAction {
     /// Web link clicked in a text: opened at once when trusted, else after
     /// the external link warning.
     OpenUrl(String),
+    /// A web link whose text names another site, `says`: asked first.
+    OpenNamedLink {
+        url: String,
+        says: String,
+    },
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser whatever the browser choice, after the same link checks.
     OpenUrlExternal(String),
@@ -725,6 +739,12 @@ pub enum CtxAction {
     },
     /// A `secondlife:///app/...` command clicked in a text (`slapp.rs`).
     AppLink(crate::slapp::AppLink),
+    /// A line a web page wants said on a channel in the user's name: asked
+    /// first (`App::page_chat_question`).
+    PageChat {
+        channel: i32,
+        text: String,
+    },
     TeleportToPlace(String, glam::Vec3),
     TeleportToPlaceConfirmed(String, glam::Vec3),
     /// Rights given to a friend (GrantUserRights).
@@ -809,6 +829,39 @@ pub fn contact_set_submenu(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &
             request(ui.ctx(), CtxAction::NewContactSet(ids.to_vec()));
         }
     });
+}
+
+/// Clicks the row `label` of the menu `body` draws: what it asked.
+#[cfg(test)]
+pub(crate) fn click_row(label: &str, body: &mut dyn FnMut(&mut egui::Ui)) -> Vec<CtxAction> {
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+    let mut frames = Frames::new();
+    frames.run(Vec::new(), &mut *body);
+    let texts = frames.run(Vec::new(), &mut *body);
+    let at = painted(&texts, label).rect.center();
+    let _ = take_requests(&frames.ctx);
+    frames.click(at, &mut *body);
+    take_requests(&frames.ctx)
+}
+
+/// The demo's region with the avatar of `id` drawn near us, who stand.
+#[cfg(test)]
+pub(crate) fn world_with_avatar(id: Uuid) -> World {
+    let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    for event in crate::demo::events() {
+        world.apply(event);
+    }
+    let mut avatar = crate::demo::action_avatar(false);
+    avatar.local_id = 9100;
+    avatar.full_id = id;
+    let handle = world.main_region.expect("the demo's region");
+    world.apply(aurora_net::NetEvent::ObjectUpdates {
+        handle,
+        objects: vec![avatar],
+    });
+    assert!(crate::autopilot::avatar_position(&world, id).is_some(), "drawn");
+    assert!(!world.agent.is_sitting(), "standing");
+    world
 }
 
 /// egui temp data: actions chosen in menus this frame.
@@ -1170,6 +1223,40 @@ pub fn can_pay_resident(world: &World) -> bool {
     world.rlva_can_pay()
 }
 
+/// "Share" of a resident's menus is greyed where LLAvatarActions::share
+/// (indra/newview/llavataractions.cpp) refuses after the click: a resident
+/// RLVa's `@share` keeps us from giving to, its exceptions left out
+/// (RlvActions::canGiveInventory), and everyone while `@showinv` keeps the
+/// inventory closed (FIRE-8804).
+pub fn can_share_with(world: &World, id: Uuid) -> bool {
+    world.rlva.allows("share", &id.to_string()) && !world.rlva.has("showinv")
+}
+
+/// We can walk to a resident: their avatar is drawn around us and we are
+/// not sitting.
+pub(crate) fn can_walk_to(world: &World, id: Uuid) -> bool {
+    !world.agent.is_sitting() && crate::autopilot::avatar_position(world, id).is_some()
+}
+
+/// "Follow" a resident, or "Stop following" the one we follow.
+pub(crate) fn follow_row(ui: &mut egui::Ui, p: &Palette, id: Uuid, travel: bool, following: bool) {
+    let label = if following {
+        aurora_i18n::tr!("ui-context-stop-following")
+    } else {
+        aurora_i18n::tr!("common-follow")
+    };
+    if menu::item_if(ui, p, "current-location-filled", label, travel || following) {
+        request(
+            ui.ctx(),
+            if following {
+                CtxAction::StopFollowing
+            } else {
+                CtxAction::FollowAvatar(id)
+            },
+        );
+    }
+}
+
 /// @showworldmap greys the buttons and entries that open the world map on a
 /// resident or a place (LLPanelProfileSecondLife::updateButtons and
 /// onEnableMenu, LLPanelPlaces::updateVerbs, LLLandmarksPanel::isActionEnabled,
@@ -1211,7 +1298,7 @@ fn avatar_menu_reporting(
     let blocked = world.is_avatar_blocked(&id);
     let here = avatar_position(world, &id).is_some();
     let mappable = world.can_locate_avatar(id);
-    let travel = !world.agent.is_sitting() && crate::autopilot::avatar_position(world, id).is_some();
+    let travel = can_walk_to(world, id);
     let following = world.following_avatar == Some(id);
     let online = friend.as_ref().is_none_or(|f| f.online);
     // A list of people known besides the world names its resident, and its
@@ -1299,17 +1386,12 @@ fn avatar_menu_reporting(
         if menu::item_if(ui, p, "walk", aurora_i18n::tr!("ui-context-go-to-avatar"), travel) {
             act(CtxAction::GoToAvatar(id));
         }
-        let label = if following {
-            aurora_i18n::tr!("ui-context-stop-following")
-        } else {
-            aurora_i18n::tr!("common-follow")
-        };
-        if menu::item_if(ui, p, "current-location-filled", label, travel || following) {
-            act(if following {
-                CtxAction::StopFollowing
-            } else {
-                CtxAction::FollowAvatar(id)
-            });
+        follow_row(ui, p, id, travel, following);
+    };
+    // Avatar.Share of menu_fs_radar.xml and menu_fs_avatar_search.xml
+    let share = |ui: &mut egui::Ui| {
+        if menu::item_if(ui, p, "share", aurora_i18n::tr!("common-share"), can_share_with(world, id)) {
+            act(CtxAction::Share(id));
         }
     };
     let block = |ui: &mut egui::Ui| {
@@ -1402,7 +1484,7 @@ fn avatar_menu_reporting(
             }
             // menu_fs_radar.xml's MarkAvatar, before Share
             crate::ui::avatar_marks::submenu(ui, p, world, &[id], kind);
-            menu::todo(ui, p, "share", aurora_i18n::tr!("common-share"));
+            share(ui);
             if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("common-pay"), can_pay_resident(world)) {
                 act(CtxAction::PayResident(id));
             }
@@ -1541,7 +1623,7 @@ fn avatar_menu_reporting(
             ) {
                 act(CtxAction::Call(id));
             }
-            menu::todo(ui, p, "share", aurora_i18n::tr!("common-share"));
+            share(ui);
             if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("common-pay"), can_pay_resident(world)) {
                 act(CtxAction::PayResident(id));
             }
@@ -1788,34 +1870,100 @@ pub fn wearer(world: &World, idx: usize) -> Option<Uuid> {
     None
 }
 
-/// LLSelectMgr::selectDelete: deleting something locked, not copyable or
-/// not ours asks first (ConfirmObjectDelete* of notifications.xml, French
-/// skin). `flags`: the update flags of every prim deleted.
-pub fn delete_warning(flags: &[u32]) -> Option<String> {
-    let locked = flags.iter().any(|f| f & flags::OBJECT_MOVE == 0);
-    let no_copy = flags.iter().any(|f| f & flags::OBJECT_COPY == 0);
-    let not_ours = flags.iter().any(|f| f & flags::OBJECT_YOU_OWNER == 0);
-    let mut lines = Vec::new();
-    if locked {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+/// handle_take in llviewermenu.cpp: ConfirmObjectTakeLock,
+/// ConfirmObjectTakeNoOwn and ConfirmObjectTakeLockNoOwn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakeWarning {
+    locked: bool,
+    not_owned: bool,
+}
+
+impl TakeWarning {
+    pub fn from_flags(flags: impl IntoIterator<Item = u32>) -> Option<Self> {
+        let mut warning = Self {
+            locked: false,
+            not_owned: false,
+        };
+        for f in flags {
+            warning.locked |= f & flags::OBJECT_MOVE == 0;
+            warning.not_owned |= f & flags::OBJECT_YOU_OWNER == 0;
+        }
+        (warning.locked || warning.not_owned).then_some(warning)
     }
-    if no_copy {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"));
+
+    /// A delayed confirmation must not authorize a new kind of warning.
+    pub fn covers(self, f: u32) -> bool {
+        (self.locked || f & flags::OBJECT_MOVE != 0) && (self.not_owned || f & flags::OBJECT_YOU_OWNER != 0)
     }
-    if not_ours {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"));
+
+    pub fn text(self) -> String {
+        let mut lines = Vec::new();
+        if self.locked {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+        }
+        if self.not_owned {
+            lines.push(aurora_i18n::tr!("ui-context-take-not-owned"));
+            lines.push(aurora_i18n::tr!("ui-context-take-permissions-warning"));
+        }
+        format!("{}\n\n{}", lines.join("\n"), aurora_i18n::tr!("ui-context-take-question"))
     }
-    (!lines.is_empty()).then(|| {
+}
+
+/// You can delete what you own or may modify, or what no one owns
+/// (LLObjectSelection::getFirstDeleteableObject,
+/// indra/newview/llselectmgr.cpp).
+pub fn deletable(flags: u32) -> bool {
+    flags & (flags::OBJECT_MODIFY | flags::OBJECT_YOU_OWNER) != 0 || flags & flags::OBJECT_ANY_OWNER == 0
+}
+
+/// What LLSelectMgr::selectDelete asks about before deleting: something
+/// locked, not copyable or not ours (ConfirmObjectDelete* of
+/// notifications.xml, French skin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteWarning {
+    locked: bool,
+    no_copy: bool,
+    not_ours: bool,
+}
+
+impl DeleteWarning {
+    /// None: nothing to ask about, the delete goes on at once.
+    pub fn from_flags(flags: impl IntoIterator<Item = u32>) -> Option<Self> {
+        let mut warning = Self {
+            locked: false,
+            no_copy: false,
+            not_ours: false,
+        };
+        for f in flags {
+            warning.locked |= f & flags::OBJECT_MOVE == 0;
+            warning.no_copy |= f & flags::OBJECT_COPY == 0;
+            warning.not_ours |= f & flags::OBJECT_YOU_OWNER == 0;
+        }
+        (warning.locked || warning.no_copy || warning.not_ours).then_some(warning)
+    }
+
+    /// Whether a yes to this question also answers `other`: it names
+    /// everything `other` warns about.
+    pub fn covers(self, other: Self) -> bool {
+        (self.locked || !other.locked) && (self.no_copy || !other.no_copy) && (self.not_ours || !other.not_ours)
+    }
+
+    pub fn text(self) -> String {
+        let mut lines = Vec::new();
+        if self.locked {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+        }
+        if self.no_copy {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"));
+        }
+        if self.not_ours {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"));
+        }
         aurora_i18n::tr!(
             "ui-context-are-you-sure-you-want-to-delete-these-objects",
-            value0 = lines
-                .join(
-                    "
-"
-                )
-                .to_string()
+            value0 = lines.join("\n")
         )
-    })
+    }
 }
 
 /// The delete confirmation; Some(true) to delete, Some(false) to cancel.
@@ -1851,8 +1999,8 @@ pub fn delete_confirm(ctx: &egui::Context, p: &Palette, text: &str) -> Option<bo
     answer
 }
 
-/// A question of the object menus with its "ignore" box (the okcancelignore
-/// template: ReturnToOwner, AttachmentDrop, ConfirmScriptModify).
+/// A question of the object menus with an optional "ignore" box
+/// (okcancelignore or mandatory okcancelbuttons in notifications.xml).
 /// Some(true) goes on, Some(false) cancels; the caller saves `dont_ask`
 /// once the answer is yes, like `teleport_confirm`.
 pub struct Question<'a> {
@@ -1861,6 +2009,7 @@ pub struct Question<'a> {
     pub text: &'a str,
     pub yes: &'a str,
     pub no: &'a str,
+    pub allow_ignore: bool,
 }
 
 pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) -> Option<bool> {
@@ -1872,15 +2021,17 @@ pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) 
         ui.add_space(6.0);
         crate::ui::widgets::dialog_text(ui, RichText::new(q.text).size(12.5).color(p.muted));
         ui.add_space(8.0);
-        super::widgets::checkbox(
-            ui,
-            p,
-            dont_ask,
-            RichText::new(aurora_i18n::tr!("ui-context-do-not-show-again"))
-                .size(12.5)
-                .color(p.muted),
-        );
-        ui.add_space(8.0);
+        if q.allow_ignore {
+            super::widgets::checkbox(
+                ui,
+                p,
+                dont_ask,
+                RichText::new(aurora_i18n::tr!("ui-context-do-not-show-again"))
+                    .size(12.5)
+                    .color(p.muted),
+            );
+            ui.add_space(8.0);
+        }
         ui.horizontal(|ui| {
             if super::widgets::default_button(super::widgets::flat_button(ui, p, q.yes)).clicked() {
                 answer = Some(true);
@@ -2121,6 +2272,8 @@ pub fn teleport_failed(ctx: &egui::Context, p: &Palette, world: &World, reason: 
 /// opened in a new window, Firestorm's WebLaunchExternalTarget
 /// (notifications.xml, LLWeb::loadURLExternal): asked every time, without
 /// the "Do not warn me again" box.
+///
+/// `says`: the other site the link's text names, asked every time too.
 pub fn external_link_confirm(
     ctx: &egui::Context,
     p: &Palette,
@@ -2128,9 +2281,12 @@ pub fn external_link_confirm(
     dont_warn: &mut bool,
     danger: Option<&str>,
     launch: bool,
+    says: Option<&str>,
 ) -> Option<bool> {
     use egui::RichText;
     let mut answer = None;
+    // asked every time too: no "Do not warn me again" box
+    let script = crate::link_preview::leads_to_script(url);
     let modal = crate::ui::widgets::Modal::new(egui::Id::unique("external_link_confirm")).show(ctx, |ui| {
         ui.set_width(380.0);
         // the link status icons of docs/BRANDING.md, the question before the
@@ -2161,7 +2317,19 @@ pub fn external_link_confirm(
             ui.label(RichText::new(why).size(12.5).strong().color(p.danger));
             ui.add_space(4.0);
         }
-        for line in external_link_lines(danger.is_some(), launch) {
+        if let Some(says) = says {
+            ui.label(
+                RichText::new(super::chat::other_site_words(url, says))
+                    .size(12.5)
+                    .strong()
+                    .color(p.amber),
+            );
+            ui.add_space(4.0);
+        }
+        for line in external_link_lines(danger.is_some(), launch)
+            .iter()
+            .filter(|_| says.is_none() || danger.is_some())
+        {
             crate::ui::widgets::dialog_text(ui, RichText::new(line.text()).size(12.5).color(p.muted));
         }
         ui.add_space(6.0);
@@ -2170,8 +2338,17 @@ pub fn external_link_confirm(
                 .wrap()
                 .selectable(true),
         );
+        if script {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(aurora_i18n::tr!("ui-context-link-to-a-script"))
+                    .size(12.5)
+                    .strong()
+                    .color(p.amber),
+            );
+        }
         ui.add_space(8.0);
-        if danger.is_none() && !launch {
+        if danger.is_none() && !launch && says.is_none() && !script {
             super::widgets::checkbox(
                 ui,
                 p,
@@ -2189,7 +2366,11 @@ pub fn external_link_confirm(
             } else {
                 aurora_i18n::tr!("ui-context-visit-link")
             };
-            if super::widgets::default_button(super::widgets::flat_button(ui, p, visit)).clicked() {
+            let visit = super::widgets::flat_button(ui, p, visit);
+            // the question of a page's new window comes while the page has the
+            // keyboard: it is answered with the pointer
+            let visit = if launch { visit } else { super::widgets::default_button(visit) };
+            if visit.clicked() {
                 answer = Some(true);
             }
             if super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
@@ -2334,6 +2515,40 @@ mod tests {
         assert_eq!(external_link_lines(true, false), [LinkLine::Danger]);
         assert_eq!(external_link_lines(false, true), [LinkLine::Launch]);
         assert_eq!(external_link_lines(false, false), [LinkLine::Unknown]);
+    }
+
+    /// The answer Enter gives to the link warning of `url`, once it is open.
+    fn enter_answers(url: &str, launch: bool) -> Option<bool> {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut answer = None;
+        // the button is clicked on the pass after the key
+        for events in [vec![], vec![], vec![], vec![enter], vec![], vec![]] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                if answer.is_none() {
+                    answer = external_link_confirm(ui.ctx(), &p, url, &mut false, None, launch, None);
+                }
+            }));
+        }
+        answer
+    }
+
+    #[test]
+    fn enter_answers_a_links_question_and_not_a_new_windows() {
+        assert_eq!(enter_answers("https://example.org", false), Some(true), "a link the user clicked");
+        assert_eq!(enter_answers("https://example.org", true), None, "the page has the keyboard");
     }
 
     /// What has the keyboard focus when Delete is pressed.
@@ -2532,6 +2747,32 @@ mod tests {
                 let actions = take_requests(&frames.ctx);
                 assert_eq!(actions.len(), usize::from(!restricted), "{kind:?}, restricted {restricted}");
                 assert!(actions.iter().all(|a| matches!(a, CtxAction::PayResident(i) if *i == id)));
+            }
+        }
+    }
+
+    /// "Share" of the radar's, the mini-map's and the search's menus:
+    /// greyed for a resident `@share` forbids, its exceptions left out, and
+    /// for everyone under `@showinv`.
+    #[test]
+    fn share_of_a_residents_list_menu_follows_rlva() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let id = Uuid::from_u128(7);
+        let p = crate::theme::Theme::default().palette();
+        world.rlva_configure(true);
+        let except = format!("@share:{id}=add");
+        for (command, allowed) in [("", true), ("@share=n", false), (&except, true), ("@showinv=n", false)] {
+            if !command.is_empty() {
+                world.rlva_console_input(command);
+            }
+            assert_eq!(can_share_with(&world, id), allowed, "after {command:?}");
+            for kind in [AvatarList::Nearby, AvatarList::MiniMap, AvatarList::Search] {
+                let asked = click_row(aurora_i18n::text("common-share"), &mut |ui| {
+                    avatar_list_menu(ui, &p, &world, id, kind)
+                });
+                assert_eq!(asked.len(), usize::from(allowed), "{kind:?} after {command:?}");
+                assert!(asked.iter().all(|a| matches!(a, CtxAction::Share(i) if *i == id)), "{asked:?}");
             }
         }
     }
@@ -3212,6 +3453,25 @@ mod tests {
     const THEIRS: u32 = flags::OBJECT_ANY_OWNER;
 
     #[test]
+    fn take_warning_distinguishes_locked_non_owned_and_mixed_roots() {
+        let own = MINE | flags::OBJECT_MOVE;
+        let other = THEIRS | flags::OBJECT_MOVE | flags::OBJECT_MODIFY | flags::OBJECT_TRANSFER;
+        assert_eq!(TakeWarning::from_flags([]), None);
+        assert_eq!(TakeWarning::from_flags([own, own & !flags::OBJECT_COPY]), None);
+        let locked = TakeWarning::from_flags([own, MINE]).unwrap();
+        assert!(locked.locked && !locked.not_owned);
+        let non_owned = TakeWarning::from_flags([own, other]).unwrap();
+        assert!(!non_owned.locked && non_owned.not_owned);
+        let mixed = TakeWarning::from_flags([MINE, other]).unwrap();
+        assert!(mixed.locked && mixed.not_owned);
+        assert!(!locked.covers(other));
+        assert!(!non_owned.covers(MINE));
+        assert!(mixed.covers(MINE) && mixed.covers(other));
+        assert!(locked.text().contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked")));
+        assert!(non_owned.text().contains(aurora_i18n::tr!("ui-context-take-permissions-warning")));
+    }
+
+    #[test]
     fn own_object_can_be_taken_copied_and_deleted() {
         let f = ObjectFacts::from_flags(MINE, 0, MINE, &[MINE, MINE], false, false);
         assert!(f.take && f.take_copy && f.delete && f.unlink);
@@ -3234,14 +3494,15 @@ mod tests {
     #[test]
     fn delete_asks_first_for_locked_no_copy_or_others_objects() {
         let mine = MINE | flags::OBJECT_MOVE;
-        assert_eq!(delete_warning(&[mine, mine]), None);
-        let w = delete_warning(&[mine, mine & !flags::OBJECT_COPY]).unwrap_or_default();
+        let delete_warning = |flags: [u32; 2]| DeleteWarning::from_flags(flags).map(DeleteWarning::text);
+        assert_eq!(delete_warning([mine, mine]), None);
+        let w = delete_warning([mine, mine & !flags::OBJECT_COPY]).unwrap_or_default();
         assert!(
             w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"))
                 && !w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"))
                 && !w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"))
         );
-        let w = delete_warning(&[THEIRS | flags::OBJECT_MODIFY]).unwrap_or_default();
+        let w = delete_warning([THEIRS | flags::OBJECT_MODIFY; 2]).unwrap_or_default();
         assert!(
             w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"))
                 && w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"))

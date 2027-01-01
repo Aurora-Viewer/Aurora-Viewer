@@ -405,6 +405,14 @@ impl Backlog {
         self.queued.get(idx).copied().unwrap_or(false)
     }
 
+    /// The objects waiting, in no order (one may come up twice).
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.heap
+            .iter()
+            .map(|std::cmp::Reverse((_, idx))| *idx as usize)
+            .filter(|idx| self.contains(*idx))
+    }
+
     /// The object was synced another way, or removed.
     pub fn remove(&mut self, idx: usize) {
         if let Some(q) = self.queued.get_mut(idx)
@@ -509,6 +517,11 @@ impl Arrivals {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// The objects waiting, oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.queue.iter().map(|idx| *idx as usize).filter(|idx| self.contains(*idx))
+    }
 }
 
 /// Main-thread time a frame still has for the full syncs that can wait.
@@ -516,12 +529,17 @@ impl Arrivals {
 /// avatars) does not eat it.
 pub struct FullSyncBudget {
     left: std::time::Duration,
+    spent: std::time::Duration,
     done: u32,
 }
 
 impl FullSyncBudget {
     pub fn new(budget: std::time::Duration) -> Self {
-        FullSyncBudget { left: budget, done: 0 }
+        FullSyncBudget {
+            left: budget,
+            spent: std::time::Duration::ZERO,
+            done: 0,
+        }
     }
 
     /// Whether another full sync may start: while time is left, and
@@ -544,7 +562,14 @@ impl FullSyncBudget {
     /// A full sync took `spent`.
     pub fn spend(&mut self, spent: std::time::Duration) {
         self.left = self.left.saturating_sub(spent);
+        self.spent += spent;
         self.done += 1;
+    }
+
+    /// What they took in all, more than the budget when the last one ended
+    /// after it.
+    pub fn spent(&self) -> std::time::Duration {
+        self.spent
     }
 }
 
@@ -554,8 +579,8 @@ pub struct SyncSets {
     /// Objects moving by themselves (validated each frame, removed lazily).
     pub own_moving: IndexSet,
     pub dirty: IndexSet,
-    /// Camera focus can change the wanted LOD without any object update.
-    pub focus_checks: Vec<usize>,
+    /// A change in projected size or focus can change the LOD of a worn mesh.
+    pub outfit_checks: Vec<usize>,
     pub pending: IndexSet,
     /// Pending objects waiting for a geometry being built or downloaded,
     /// out of the pending round (never in `pending` at the same time).
@@ -604,7 +629,7 @@ impl SyncSets {
     pub fn forget(&mut self, idx: usize) {
         self.own_moving.remove(idx);
         self.dirty.remove(idx);
-        self.focus_checks.retain(|&i| i != idx);
+        self.outfit_checks.retain(|&i| i != idx);
         self.pending.remove(idx);
         self.parked.remove(idx);
         if let Some(t) = self.parked_on.get_mut(idx) {
@@ -810,7 +835,7 @@ impl SyncSets {
         self.pending_next = i;
         list.sources.pending = list.items.len() - before_pending;
         let before_lod = list.items.len();
-        while let Some(idx) = self.focus_checks.pop() {
+        while let Some(idx) = self.outfit_checks.pop() {
             self.push_check(objects, agent, idx, &mut list, state);
         }
         match checks {
@@ -991,11 +1016,21 @@ mod tests {
         assert!(!gpu[root].shelter.note(p, r, now));
         assert!(gpu[root].shelter.note(p, r * Quat::from_rotation_z(0.26), now));
         assert!(moving(&f, &gpu, child, now + Duration::from_secs(1)));
+        // (moved a while ago and still: a map picture waits for it, where
+        // it leaves out what is physical or drawn moving)
+        let still = |f: &Fixture, gpu: &[ObjGpu], idx: usize, at: Instant| Scene::moved_and_still(&f.world, gpu, idx, at);
+        assert!(still(&f, &gpu, root, now + Duration::from_secs(1)) && still(&f, &gpu, child, now + Duration::from_secs(1)));
+        assert!(!still(&f, &gpu, other, now + Duration::from_secs(1)), "never moved");
+        f.update(root, |u| u.angular_velocity = Vec3::Z * 0.005);
+        assert!(!still(&f, &gpu, child, now + Duration::from_secs(1)), "drawn turning");
+        f.update(root, |u| u.angular_velocity = Vec3::ZERO);
         let end = gpu[root].shelter.end().expect("held");
         assert!(!moving(&f, &gpu, child, end));
+        assert!(!still(&f, &gpu, child, end), "its hold over");
         // physical
         f.update(other, |u| u.update_flags |= 1);
         assert!(moving(&f, &gpu, other, now));
+        assert!(!still(&f, &gpu, other, now));
     }
 
     #[test]
@@ -1708,7 +1743,7 @@ mod tests {
             done += 1;
         }
         // the one that crosses the budget is the last
-        assert_eq!(done, 4);
+        assert_eq!((done, b.spent()), (4, us(1200)));
         // no time at all (a frame share of zero): the backlog still advances
         let mut b = FullSyncBudget::new(us(0));
         let mut done = 0;
@@ -1725,6 +1760,20 @@ mod tests {
             done += 1;
         }
         assert_eq!(done, 1000);
+    }
+
+    #[test]
+    fn backlog_lists_what_still_waits() {
+        let mut b = Backlog::default();
+        b.push(10, 40.0);
+        b.push(11, 2.5);
+        b.push(12, 150.0);
+        b.remove(11);
+        let mut waiting: Vec<usize> = b.iter().collect();
+        waiting.sort_unstable();
+        assert_eq!(waiting, vec![10, 12]);
+        assert_eq!(b.pop(), Some(10));
+        assert_eq!(b.iter().collect::<Vec<_>>(), vec![12]);
     }
 
     #[test]

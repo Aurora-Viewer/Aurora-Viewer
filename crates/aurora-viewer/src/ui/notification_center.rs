@@ -47,6 +47,9 @@ const GRIP: f32 = 5.0;
 /// Seconds a card stays rolled out: information / waiting for an answer.
 pub const SHOW_INFO: f64 = 6.0;
 pub const SHOW_ANSWER: f64 = 12.0;
+/// The pause of ray tracing: several lines to read, on what makes room. As
+/// long as its toast in the Legacy look (`notifications::toast_seconds`).
+pub const SHOW_ROOM: f64 = super::notifications::TOAST_OFFER;
 /// Unrolling and folding (the mockup's 220 and 260 ms).
 pub const UNROLL: f32 = 0.22;
 pub const FOLD: f64 = 0.26;
@@ -135,6 +138,7 @@ pub fn show_seconds(n: &Notification, message_seconds: f64) -> f64 {
         Data::Message { .. } => message_seconds.clamp(1.0, SHOW_INFO),
         // ShowMyComplexityChanges (the notice's expiry)
         Data::Complexity { seconds } => f64::from(seconds),
+        Data::GraphicsRoom(_) => SHOW_ROOM,
         _ if n.interactive() => SHOW_ANSWER,
         _ => SHOW_INFO,
     }

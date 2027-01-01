@@ -22,6 +22,78 @@ use std::time::Instant;
 /// compile holds memory of its own.
 const MAX_WORKERS: usize = 12;
 
+/// The initial set holds up the first frame. Later sets can compile
+/// alongside scene downloads, decoding and geometry builds. A settings
+/// build is useful only as long as its receiver still wants it, and so is
+/// the second camera's: its window shows nothing until then, so it is not
+/// left for the time other programs leave over.
+#[derive(Clone, Copy)]
+pub(super) enum Schedule<'a> {
+    Immediate,
+    Background,
+    Settings(&'a std::sync::Weak<()>),
+    SecondCamera(&'a std::sync::Weak<()>),
+}
+
+impl Schedule<'_> {
+    pub(super) fn cancelled(self) -> bool {
+        matches!(self, Self::Settings(ticket) | Self::SecondCamera(ticket) if ticket.strong_count()==0)
+    }
+
+    fn workers(self, available: usize) -> usize {
+        let n = match self {
+            Self::Immediate => available,
+            _ => available.div_ceil(2),
+        };
+        n.clamp(1, MAX_WORKERS)
+    }
+
+    /// Below every other work of the PC (Windows). The frames' threads go
+    /// before those at normal priority too (frame_priority.rs).
+    #[cfg(any(windows, test))]
+    fn last(self) -> bool {
+        matches!(self, Self::Background | Self::Settings(_))
+    }
+
+    /// Only call on a dedicated compiler thread, for as long as what it
+    /// returns lives. On Windows the workers of the scene, its saves and its
+    /// writes, below normal, go before us.
+    #[must_use = "the thread is back at normal priority when this is dropped"]
+    pub(super) fn set_priority(self) -> Lowered {
+        #[cfg(windows)]
+        if self.last() {
+            use windows_sys::Win32::System::Threading::THREAD_PRIORITY_LOWEST;
+            priority(THREAD_PRIORITY_LOWEST);
+        }
+        Lowered
+    }
+}
+
+/// A compiler thread at its [`Schedule`]'s priority. Dropped before the thread
+/// ends, which then ends at normal priority: Windows holds a lock of the whole
+/// process while a thread ends, that every other one needs to start or to end.
+/// With the processor full, a frame that started or ended a thread was seen to
+/// wait more than two seconds, until such a compile was over: 5 times in 251
+/// openings of the second camera, 2 in 1366 since its threads end like this.
+pub(super) struct Lowered;
+
+impl Drop for Lowered {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL);
+    }
+}
+
+#[cfg(windows)]
+fn priority(wanted: i32) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: the pseudo-handle for this thread is always valid.
+    // A refused request only leaves its priority unchanged.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), wanted);
+    }
+}
+
 /// The order the workers take pipelines in, from what each is compiled from
 /// (`keys`): the first of every key, then the seconds, and so on. Two of
 /// the same shaders side by side (a face's and its two-sided one) kept two
@@ -177,16 +249,22 @@ impl<'a> Batch<'a> {
         Slot(jobs.len() - 1)
     }
 
-    /// Every pipeline made, on up to [`MAX_WORKERS`] threads; those no
-    /// worker could take (none could start) on this one.
+    /// A background fold has no settings receiver that can withdraw it.
     pub(super) fn run(self, device: &wgpu::Device) -> Done {
+        self.compile(device, Schedule::Background).expect("a fold cannot be cancelled")
+    }
+
+    /// Leave driver calls in progress alone. Once the receiver goes
+    /// away, stop taking jobs and never resolve a partial set.
+    pub(super) fn compile(self, device: &wgpu::Device, schedule: Schedule<'_>) -> Option<Done> {
+        if schedule.cancelled() {
+            return None;
+        }
         let jobs = self.jobs.into_inner();
         let started = Instant::now();
         let made: Vec<OnceLock<wgpu::RenderPipeline>> = jobs.iter().map(|_| OnceLock::new()).collect();
-        let workers = std::thread::available_parallelism()
-            .map_or(4, std::num::NonZero::get)
-            .min(MAX_WORKERS)
-            .min(jobs.len());
+        let available = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+        let workers = schedule.workers(available).min(jobs.len());
         let parent = crate::gpu_alloc::enclosing();
         // the workers take this thread's cache, its scope's on a renderer's
         // pipeline worker (pipeline_cache::enter)
@@ -200,9 +278,13 @@ impl<'a> Batch<'a> {
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
+                        let _lowered = schedule.set_priority();
                         let _cache = crate::pipeline_cache::enter(cache);
                         crate::gpu_alloc::on_worker(device, parent, || {
                             while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                                if schedule.cancelled() {
+                                    break;
+                                }
                                 let (job, slot) = (&jobs[i], &made[i]);
                                 let _ = slot.set(job.make(device));
                             }
@@ -217,8 +299,20 @@ impl<'a> Batch<'a> {
                 }
             }
         });
+        if schedule.cancelled() {
+            log::debug!(
+                "pipelines: superseded after {}/{} on {ran} threads",
+                made.iter().filter(|v| v.get().is_some()).count(),
+                jobs.len()
+            );
+            return None;
+        }
+        // No worker could start. Finish on this thread instead.
         for (job, slot) in jobs.iter().zip(&made) {
             if slot.get().is_none() {
+                if schedule.cancelled() {
+                    return None;
+                }
                 let _ = slot.set(job.make(device));
             }
         }
@@ -227,7 +321,7 @@ impl<'a> Batch<'a> {
             jobs.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        Done(made.into_iter().map(OnceLock::into_inner).collect())
+        Some(Done(made.into_iter().map(OnceLock::into_inner).collect()))
     }
 }
 
@@ -265,6 +359,58 @@ impl<T: Resolve> Resolve for Option<T> {
 mod tests {
     use super::super::Vb;
     use super::*;
+
+    #[test]
+    fn retiring_a_settings_build_cancels_only_its_own_jobs() {
+        let first = std::sync::Arc::new(());
+        let next = std::sync::Arc::new(());
+        let (old, new) = (std::sync::Arc::downgrade(&first), std::sync::Arc::downgrade(&next));
+        let running = Schedule::Settings(&old);
+        assert!(!running.cancelled());
+        drop(first);
+        assert!(running.cancelled());
+        assert!(!Schedule::Settings(&new).cancelled());
+        assert!(!Schedule::Immediate.cancelled());
+        assert!(!Schedule::Background.cancelled());
+    }
+
+    #[test]
+    fn concurrent_compilers_leave_room_for_scene_workers() {
+        for available in 1..=64 {
+            assert_eq!(Schedule::Immediate.workers(available), available.min(MAX_WORKERS));
+            assert_eq!(Schedule::Background.workers(available), available.div_ceil(2).min(MAX_WORKERS));
+        }
+    }
+
+    /// The second camera's window waits for its set: given up with it, on
+    /// half of the processor, and not after every other work of the PC.
+    #[test]
+    fn the_second_cameras_set_is_not_compiled_last() {
+        let window = std::sync::Arc::new(());
+        let waiting = std::sync::Arc::downgrade(&window);
+        let schedule = Schedule::SecondCamera(&waiting);
+        assert!(!schedule.last() && Schedule::Settings(&waiting).last() && Schedule::Background.last());
+        assert_eq!(schedule.workers(12), 6);
+        assert!(!schedule.cancelled());
+        drop(window);
+        assert!(schedule.cancelled());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_thread_that_compiles_last_ends_at_normal_priority() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+        std::thread::spawn(|| {
+            // SAFETY: the calling thread's own pseudo-handle.
+            let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            let lowered = Schedule::Background.set_priority();
+            assert_eq!(now(), THREAD_PRIORITY_LOWEST);
+            drop(lowered);
+            assert_eq!(now(), THREAD_PRIORITY_NORMAL);
+        })
+        .join()
+        .expect("thread");
+    }
 
     #[test]
     fn a_description_keeps_its_texts_and_constants_once_owned() {

@@ -24,16 +24,15 @@
 //!
 //! An upload is resized and encoded by what it holds
 //! ([`TextureContent`]), as the Alchemy viewer's
-//! `LLViewerTextureList::convertToUploadFile` has it: `scaleForEncode`
-//! resizes by pnj2k (colour averaged in linear light, a normal map's vectors
-//! renormalised, data averaged as it is), and the encoder codes it by the
-//! same content. Firestorm scales in sRGB (`LLImageRaw::scale`); averaging
+//! `LLViewerTextureList::convertToUploadFile` has it: colour is averaged in
+//! linear light, a normal map's vectors are renormalised, data are averaged as
+//! they are ([`crate::resize`]), and the encoder codes it by the same content. Firestorm scales in sRGB (`LLImageRaw::scale`); averaging
 //! colour in linear light keeps a resized texture's brightness, and a
 //! normal map's vectors unit length.
 
 use crate::j2k::TextureContent;
 use crate::{AssetError, DecodedImage};
-use image::{ImageReader, imageops::FilterType};
+use image::ImageReader;
 use std::io::Cursor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +92,10 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedImage, AssetError> {
 pub fn decode_map(bytes: &[u8]) -> Result<DecodedImage, AssetError> {
     decode_inner(bytes, true)
 }
+/// The most pixels an imported image may have: 16384 x 16384, 64 times the
+/// largest texture uploaded, 1 GB as RGBA.
+const MAX_PIXELS: u64 = 1 << 28;
+
 fn decode_inner(bytes: &[u8], maps: bool) -> Result<DecodedImage, AssetError> {
     if bytes.starts_with(&[0xff, 0x4f]) || bytes.get(4..12) == Some(b"jP  \r\n\x87\n") {
         let mut image = crate::j2k::decode_j2k_for_import(bytes)?;
@@ -134,6 +137,11 @@ fn decode_inner(bytes: &[u8], maps: bool) -> Result<DecodedImage, AssetError> {
         if (bytes.len() as u64) < 18 + minimum {
             return Err(AssetError::Truncated("TGA pixels"));
         }
+    }
+    // A file of a few hundred bytes can announce any dimensions, and Linux
+    // grants the memory for them until it is written to.
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(AssetError::TooLarge("texture"));
     }
     if !matches!(
         decoder.color_type(),
@@ -258,7 +266,14 @@ pub fn prepare(source: &DecodedImage, options: Options) -> Result<DecodedImage, 
     let data = if (width, height) == (source.width, source.height) {
         source.data.clone()
     } else {
-        resize(source, width, height, options.content)?
+        crate::resize::resize(
+            &source.data,
+            (source.width, source.height),
+            usize::from(source.components),
+            (width, height),
+            options.content,
+        )
+        .ok_or(AssetError::TooLarge("resized texture"))?
     };
     let data = if source.components == 4 && strip {
         data.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
@@ -272,28 +287,6 @@ pub fn prepare(source: &DecodedImage, options: Options) -> Result<DecodedImage, 
         data,
         discard: 0,
     })
-}
-
-/// RGB or RGBA pixels resized by what they hold, as the Alchemy viewer's
-/// `ALImageJ2CRS::resizeImpl` resizes an upload (`pnj2k_resize`,
-/// alimagej2crs.cpp). A size pnj2k does not take (it resizes to 2048 by
-/// 2048 at most) is resized as before, by a triangle filter in sRGB.
-fn resize(source: &DecodedImage, width: u32, height: u32, content: TextureContent) -> Result<Vec<u8>, AssetError> {
-    let k = source.components;
-    let image = pnj2k::ImageRef::new(&source.data, source.width, source.height, source.width as usize * usize::from(k), k);
-    match pnj2k::encode::resize(&image, width, height, content.pnj2k()) {
-        Ok(data) => return Ok(data),
-        Err(e) => log::debug!(target: "aurora_assets::import_texture", "pnj2k resize to {width}x{height}: {e}; resizing in sRGB"),
-    }
-    if k == 3 {
-        let pixels = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
-            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
-        Ok(image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw())
-    } else {
-        let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
-            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
-        Ok(image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw())
-    }
 }
 
 pub fn encode(pixels: &DecodedImage, options: Options) -> Result<Vec<u8>, AssetError> {
@@ -400,6 +393,23 @@ mod tests {
         }
     }
 
+    /// A header alone never makes the import fill the memory.
+    #[test]
+    fn a_header_with_gigantic_dimensions_is_refused_before_its_pixels() {
+        let mut file = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut file, image::ImageFormat::Bmp)
+            .expect("BMP fixture");
+        let mut bytes = file.into_inner();
+        assert!(decode(&bytes).is_ok());
+        for offset in [18, 22] {
+            bytes[offset..offset + 4].copy_from_slice(&40_000_i32.to_le_bytes());
+        }
+        for loader in [decode, decode_map] {
+            assert!(matches!(loader(&bytes), Err(AssetError::TooLarge("texture"))));
+        }
+    }
+
     fn solid_tga(width: u16, height: u16, pixel: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0; 18];
         bytes[2] = 10;
@@ -430,7 +440,9 @@ mod tests {
             assert_eq!((source.width, source.height), (u32::from(width), u32::from(height)));
             assert_eq!(source.components as usize, pixel.len());
             let original_len = source.data.len();
-            for maximum in [1024, 2048, 1024] {
+            // (once for the large one: ten seconds without optimisation)
+            let limits = if width == 16384 { &[1024, 2048, 1024][..] } else { &[1024][..] };
+            for &maximum in limits {
                 let options = Options {
                     max_width: maximum,
                     max_height: maximum,

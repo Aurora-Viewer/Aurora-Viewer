@@ -61,6 +61,7 @@ fn account_group(cx: &mut Cx) {
     cx.group(tr!("ui-options-account-visibility"), |cx| {
         let Some(account) = cx.st.account.clone() else {
             cx.link_as("privacy.visibility")
+                .at_once()
                 .row(tr!("ui-options-account-visibility"), "", &Nothing, |ui, _| {
                     ui.label(
                         egui::RichText::new(tr!("ui-options-account-visibility-login"))
@@ -73,7 +74,7 @@ fn account_group(cx: &mut Cx) {
         };
         let known = account.show_in_search.is_some();
         let mut publish = account.show_in_search.unwrap_or(false);
-        cx.link_as("privacy.show_in_search").row_with(
+        cx.link_as("privacy.show_in_search").anywhere().at_once().row_with(
             tr!("ui-options-show-me-in-search"),
             tr!("ui-options-show-me-in-search-hint"),
             &Nothing,
@@ -88,7 +89,7 @@ fn account_group(cx: &mut Cx) {
         let info = account.info.clone();
         let mut hide = info.as_ref().is_some_and(UserInfo::hide_online);
         let editable = info.as_ref().is_some_and(UserInfo::visibility_editable);
-        cx.link_as("privacy.online_friends_only").row_with(
+        cx.link_as("privacy.online_friends_only").anywhere().at_once().row_with(
             tr!("ui-options-online-friends-only"),
             tr!("ui-options-online-friends-only-hint"),
             &Nothing,
@@ -101,12 +102,12 @@ fn account_group(cx: &mut Cx) {
         );
         if account.second_life {
             // the setting lives on the account's web page
-            cx.link_as("privacy.offline_im_email").row(
+            let ctx = cx.ui.ctx().clone();
+            cx.link_as("privacy.offline_im_email").opens().press(
                 tr!("ui-options-offline-im-email"),
                 tr!("ui-options-offline-im-email-web-hint"),
-                &Nothing,
-                |ui, _| {
-                    if widgets::action_button(
+                |ui, _, _| {
+                    widgets::action_button(
                         ui,
                         &p,
                         "external-link",
@@ -115,9 +116,9 @@ fn account_group(cx: &mut Cx) {
                         egui::Vec2::new(0.0, 24.0),
                     )
                     .clicked()
-                    {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(SECOND_LIFE_EMAIL_SETTINGS));
-                    }
+                },
+                |_, _, _| {
+                    ctx.open_url(egui::OpenUrl::new_tab(SECOND_LIFE_EMAIL_SETTINGS));
                     false
                 },
             );
@@ -125,7 +126,7 @@ fn account_group(cx: &mut Cx) {
             let mut email = info.as_ref().is_some_and(|i| i.im_via_email);
             let address = info.as_ref().map(|i| shown_email(&i.email)).unwrap_or_default();
             let known = info.is_some();
-            cx.link_as("privacy.offline_im_email").row_with(
+            cx.link_as("privacy.offline_im_email").anywhere().at_once().row_with(
                 &tr!("ui-options-offline-im-email-to", email = address),
                 tr!("ui-options-offline-im-email-hint"),
                 &Nothing,
@@ -153,13 +154,17 @@ fn login_favorites_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-login-favorites-login")
     };
-    cx.link_as("privacy.login_favorites")
-        .row_with(tr!("ui-options-login-favorites"), hint, &Nothing, |ui, _, _, r| {
+    cx.link_as("privacy.login_favorites").anywhere().at_once().row_with(
+        tr!("ui-options-login-favorites"),
+        hint,
+        &Nothing,
+        |ui, _, _, r| {
             if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut shown)).inner {
                 r.login_favorites = Some(shown);
             }
             false
-        });
+        },
+    );
 }
 
 pub(super) fn page(cx: &mut Cx) {
@@ -255,7 +260,7 @@ pub(super) fn page(cx: &mut Cx) {
         // the account's ceiling, while logged in
         if let Some(access) = cx.st.maturity {
             let p = cx.p;
-            cx.link_as("privacy.content_rated").wide().row_with(
+            cx.link_as("privacy.content_rated").wide().anywhere().at_once().row_with(
                 tr!("ui-options-content-rated"),
                 tr!("ui-options-content-rated-help"),
                 &Nothing,
@@ -285,31 +290,35 @@ pub(super) fn page(cx: &mut Cx) {
         // Always offered: reading the credential store at every frame to
         // hide it would cost more than a harmless click.
         let p = cx.p;
-        cx.link_as("privacy.crash_github").keywords("GitHub").row(
-            tr!("ui-options-crash-github"),
-            tr!("ui-options-crash-github-hint"),
-            &Nothing,
-            |ui, _| {
-                let forget = tr!("ui-options-crash-github-forget");
-                if widgets::action_button(ui, &p, "unlink", forget, widgets::ActionKind::Flat, egui::Vec2::new(0.0, 26.0)).clicked() {
+        cx.link_as("privacy.crash_github")
+            .keywords("GitHub")
+            .asks(tr!("command-search-asks-github"))
+            .press(
+                tr!("ui-options-crash-github"),
+                tr!("ui-options-crash-github-hint"),
+                |ui, _, _| {
+                    let forget = tr!("ui-options-crash-github-forget");
+                    widgets::action_button(ui, &p, "unlink", forget, widgets::ActionKind::Flat, egui::Vec2::new(0.0, 26.0)).clicked()
+                },
+                |_, _, _| {
                     crate::crash::github::forget_authorization();
-                }
-                false
-            },
-        );
+                    false
+                },
+            );
     });
     // The project's privacy policy, on the website.
     cx.group(tr!("ui-options-your-data"), |cx| {
         let p = cx.p;
-        cx.link_as("privacy.policy").row(
+        let ctx = cx.ui.ctx().clone();
+        cx.link_as("privacy.policy").opens().press(
             tr!("ui-options-privacy-policy"),
             tr!("ui-options-privacy-policy-hint"),
-            &Nothing,
-            |ui, _| {
+            |ui, _, _| {
                 let read = tr!("ui-options-privacy-policy-open");
-                if widgets::action_button(ui, &p, "external-link", read, widgets::ActionKind::Flat, egui::Vec2::new(0.0, 24.0)).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(crate::links::PRIVACY_POLICY));
-                }
+                widgets::action_button(ui, &p, "external-link", read, widgets::ActionKind::Flat, egui::Vec2::new(0.0, 24.0)).clicked()
+            },
+            |_, _, _| {
+                ctx.open_url(egui::OpenUrl::new_tab(crate::links::PRIVACY_POLICY));
                 false
             },
         );

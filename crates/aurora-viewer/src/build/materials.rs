@@ -22,7 +22,7 @@
 
 use super::BuildTool;
 use super::edits::CapPurpose;
-use crate::media::entry::{MediaEntry, ObjectMediaData};
+use crate::media::entry::ObjectMediaData;
 use crate::scene::Scene;
 use crate::scene::legacy_mat::{self, LegacyMaterial};
 use crate::world::World;
@@ -122,27 +122,87 @@ impl BuildTool {
 
     /// RenderMaterials PUT of the Blinn-Phong maps of some faces
     /// (`None`: no material). The simulator answers with new material ids
-    /// in the texture entries.
+    /// in the texture entries: until then each material counts as its face's
+    /// own (`legacy_pending`), so that a change made right after it starts from
+    /// it, not from the one before. A refusal ends that
+    /// (`on_legacy_put_reply`).
     pub fn legacy_put(&mut self, world: &World, faces: Vec<(usize, u8, Option<LegacyMaterial>)>) {
-        let mut by_region: HashMap<RegionHandle, Vec<(u8, u32, Option<LegacyMaterial>)>> = HashMap::new();
+        let mut by_region: HashMap<RegionHandle, Vec<(Uuid, (u8, u32, Option<LegacyMaterial>))>> = HashMap::new();
         for (idx, face, m) in faces {
             if !world.rlva_can_edit(idx) {
                 continue;
             }
             let Some(o) = world.objects.get(idx) else { continue };
-            by_region.entry(o.key.region).or_default().push((face, o.key.local_id, m));
+            if let Some(te) = o.te.as_ref().and_then(|te| te.faces.get(face as usize)) {
+                self.ui.legacy_pending.insert((o.full_id, face), (te.material_id, m.clone()));
+            }
+            by_region
+                .entry(o.key.region)
+                .or_default()
+                .push((o.full_id, (face, o.key.local_id, m)));
         }
         for (handle, list) in by_region {
             // getMaxMaterialsPerTransaction default
             for chunk in list.chunks(50) {
-                self.cap(
+                let (objects, puts): (Vec<_>, Vec<_>) = chunk.iter().cloned().unzip();
+                let faces: Vec<_> = objects.into_iter().zip(puts.iter().map(|(face, ..)| *face)).collect();
+                let tag = self.cap(
                     handle,
                     "RenderMaterials",
                     true,
-                    legacy_mat::put_body(chunk),
-                    CapPurpose::LegacyMaterials,
+                    legacy_mat::put_body(&puts),
+                    CapPurpose::LegacyMaterials(faces.clone()),
                 );
+                for face in faces {
+                    let requests = self.ui.legacy_requests.entry(face).or_default();
+                    requests.tags.retain(|tag| self.caps.contains_key(tag));
+                    requests.tags.push(tag);
+                    if requests.ids.len() > 8 {
+                        requests.ids.remove(0);
+                    }
+                    (requests.answered, requests.failed) = (None, false);
+                }
             }
+        }
+    }
+
+    /// Answer to a `legacy_put`. Refused, the faces still have the material
+    /// they had: the one sent no longer counts, unless another was sent for
+    /// the face since. A face with a new material id keeps it until that
+    /// material is loaded: an answer can be lost after the region stored it. Out
+    /// of view, an object comes back with what the region has. Accepted, the
+    /// answer names each face's new material id.
+    pub(super) fn on_legacy_put_reply(&mut self, world: &World, tag: u64, faces: &[(Uuid, u8)], result: Result<Llsd, String>) {
+        let stored = result.as_ref().map(legacy_mat::stored_ids).unwrap_or_default();
+        if result.is_ok() {
+            log::debug!("materials stored: the answer names {} of {} faces", stored.len(), faces.len());
+        }
+        for face in faces {
+            let object = world.objects.index_of_uuid(&face.0).and_then(|idx| world.objects.get(idx));
+            let new_id = object.and_then(|object| stored.get(&(object.key.local_id, face.1)).copied());
+            let id = object
+                .and_then(|object| object.te.as_ref()?.faces.get(face.1 as usize))
+                .map(|te| te.material_id);
+            let replaced = |sent_for: Uuid| id.is_some_and(|id| id != sent_for);
+            // (while a colour is being tried, an edit sent before it waits here)
+            if let Some((sent, Some(requests))) = self.ui.before_preview.get_mut(face)
+                && requests.answer(tag, new_id, result.is_ok())
+                && result.is_err()
+            {
+                sent.take_if(|(sent_for, _)| !replaced(*sent_for));
+            }
+            let Some(requests) = self.ui.legacy_requests.get_mut(face) else {
+                continue;
+            };
+            if requests.answer(tag, new_id, result.is_ok())
+                && result.is_err()
+                && self.ui.legacy_pending.get(face).is_some_and(|(sent_for, _)| !replaced(*sent_for))
+            {
+                self.ui.legacy_pending.remove(face);
+            }
+        }
+        if let Err(e) = result {
+            self.status = aurora_i18n::tr!("build-materials-send-failed", e = e.to_string());
         }
     }
 
@@ -175,17 +235,13 @@ impl BuildTool {
             if tf.material_id.is_nil() {
                 continue;
             }
-            let pending = self
-                .ui
-                .legacy_pending
-                .get(&(id, face))
-                .filter(|(old, _)| *old == tf.material_id)
-                .map(|(_, m)| m.clone());
-            let current = match pending {
-                Some(m) => m,
-                None => scene.and_then(|s| s.legacy_mats.peek(&tf.material_id)).map(|m| (*m).clone()),
+            if scene.is_some_and(|scene| self.material_unsure(scene, world, idx, face, tf)) {
+                self.say_material_left();
+                continue;
+            }
+            let Some(mut m) = self.material_to_resize(scene, id, face, tf.material_id) else {
+                continue;
             };
-            let Some(mut m) = current else { continue };
             let st = [tf.scale_s, tf.scale_t];
             if m.normal_st[..2] == st && m.specular_st[..2] == st {
                 continue;
@@ -206,16 +262,18 @@ impl BuildTool {
         let Some(o) = world.objects.get(idx) else { return };
         let body = llsd_map! { "verb" => "GET", "object_id" => o.full_id };
         let (handle, id) = (o.key.region, o.full_id);
-        self.cap(handle, "ObjectMedia", false, body, CapPurpose::MediaGet(id));
+        let announced = crate::media::entry::media_version(&o.media_url).unwrap_or(0);
+        self.cap(handle, "ObjectMedia", false, body, CapPurpose::MediaGet(id, announced));
     }
 
     /// ObjectMedia UPDATE with every face's entry (LLVOVolume::sendMediaDataUpdate).
-    pub fn media_update(&mut self, world: &World, idx: usize, faces: &[Option<MediaEntry>]) {
+    pub fn media_update(&mut self, world: &World, idx: usize, data: &ObjectMediaData) {
         if !world.rlva_can_edit(idx) {
             return;
         }
         let Some(o) = world.objects.get(idx) else { return };
-        let data: Vec<Llsd> = faces
+        let faces: Vec<Llsd> = data
+            .faces
             .iter()
             .map(|f| match f {
                 Some(e) => e.to_llsd(),
@@ -225,18 +283,27 @@ impl BuildTool {
         let body = llsd_map! {
             "verb" => "UPDATE",
             "object_id" => o.full_id,
-            "object_media_data" => Llsd::Array(data),
+            "object_media_data" => Llsd::Array(faces),
         };
-        let handle = o.key.region;
-        self.cap(handle, "ObjectMedia", false, body, CapPurpose::MediaUpdate);
+        let (handle, purpose) = (o.key.region, CapPurpose::MediaUpdate(o.full_id, data.version));
+        self.cap(handle, "ObjectMedia", false, body, purpose);
     }
 
     /// Answers of the requests of this module.
-    pub(super) fn on_media_reply(&mut self, _world: &mut World, purpose: CapPurpose, result: Result<Llsd, String>) {
+    pub(super) fn on_media_reply(&mut self, world: &mut World, purpose: CapPurpose, result: Result<Llsd, String>) {
         match (purpose, result) {
-            (CapPurpose::MediaGet(id), Ok(v)) => {
-                if let Ok(d) = crate::media::entry::parse_get_response(&v, id) {
-                    self.ui.media_data.insert(id, d);
+            (CapPurpose::MediaGet(id, announced), Ok(v)) => {
+                if let Ok(mut d) = crate::media::entry::parse_get_response(&v, id) {
+                    if d.version == 0 {
+                        // (an answer without a version: the object's when
+                        // it was asked, not one announced since)
+                        d.version = announced;
+                    }
+                    // only newer data (LLVOVolume::updateObjectMediaData): the
+                    // same version may be an answer older than our own change
+                    if self.ui.media_data.get(&id).is_none_or(|ours| ours.version < d.version) {
+                        self.ui.media_data.insert(id, d);
+                    }
                 }
             }
             (CapPurpose::GltfMaterials, Ok(v)) if v.has("success") && !v.get("success").as_bool() => {
@@ -245,16 +312,35 @@ impl BuildTool {
                     value0 = v.get("message").to_string_value().to_string()
                 );
             }
-            (CapPurpose::MediaUpdate | CapPurpose::GltfMaterials | CapPurpose::LegacyMaterials, Err(e)) => {
+            (CapPurpose::MediaUpdate(id, version), Err(e)) => {
+                self.status = aurora_i18n::tr!("build-materials-send-failed", e = e.to_string());
+                // what was shown ahead of the answer is given up, unless a
+                // later change of ours took its place, and the object's own
+                // media are asked for
+                if self.ui.media_data.get(&id).is_some_and(|ours| ours.version == version) {
+                    self.ui.media_data.remove(&id);
+                    self.ui.media_refused.push((id, version));
+                    if let Some(idx) = world.objects.index_of_uuid(&id) {
+                        self.media_get(world, idx);
+                    }
+                }
+            }
+            (CapPurpose::GltfMaterials, Err(e)) => {
                 self.status = aurora_i18n::tr!("build-materials-send-failed", e = e.to_string());
             }
             _ => {}
         }
     }
 
-    /// Media data of an object: ours (just sent / fetched for the panel)
-    /// or the media manager's.
+    /// Media data of an object: ours (just sent / fetched for the panel) or
+    /// the media manager's, whichever has the higher version: the manager
+    /// follows the object's (LLVOVolume::updateObjectMediaData,
+    /// indra/newview/llvovolume.cpp), changed by a script or another
+    /// resident since.
     pub fn object_media<'a>(&'a self, media: &'a crate::media::MediaManager, id: &Uuid) -> Option<&'a ObjectMediaData> {
-        self.ui.media_data.get(id).or_else(|| media.object_media(id))
+        match (self.ui.media_data.get(id), media.object_media(id)) {
+            (Some(ours), Some(followed)) if ours.version > followed.version => Some(ours),
+            (ours, followed) => followed.or(ours),
+        }
     }
 }

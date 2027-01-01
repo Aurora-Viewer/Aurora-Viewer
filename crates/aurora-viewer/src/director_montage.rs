@@ -24,6 +24,7 @@ struct Kept {
     track: Track,
     time: f32,
     selected: Option<usize>,
+    light: Option<usize>,
     looping: bool,
 }
 
@@ -60,6 +61,7 @@ impl MontagePlayer {
             track: d.track.clone(),
             time: d.time,
             selected: d.selected,
+            light: d.light,
             looping: d.looping,
         };
         d.load(first);
@@ -71,6 +73,16 @@ impl MontagePlayer {
             started: false,
             waited: 0,
         })
+    }
+
+    /// The region positions are relative to changed (`Track::shift`): the
+    /// shots still to play and the track being edited move like the one in
+    /// the Director's place.
+    pub fn shift(&mut self, delta: glam::Vec3) {
+        for (_, track) in &mut self.shots {
+            track.shift(delta);
+        }
+        self.kept.track.shift(delta);
     }
 
     /// The shot playing: its place among those that play, and its name.
@@ -113,6 +125,7 @@ impl MontagePlayer {
         d.time = over.min(next.duration());
         d.track = next;
         d.selected = None;
+        d.light = None;
         d.mode = Mode::Playing { wait: 0.0, hold: None };
         Step::Cut(self.current)
     }
@@ -122,6 +135,7 @@ impl MontagePlayer {
         d.track = self.kept.track.clone();
         d.time = self.kept.time;
         d.selected = self.kept.selected.filter(|index| *index < d.track.len());
+        d.light = self.kept.light;
         d.looping = self.kept.looping;
         d.mode = Mode::Editing;
     }
