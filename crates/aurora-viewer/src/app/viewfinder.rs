@@ -1316,6 +1316,7 @@ impl App {
             isolation: &self.world.photo_isolation,
             isolate_rows: &isolate_rows,
             isolate_hover,
+            capturing_photo: self.snapshots.capturing_photo() || self.capture_360.capturing(),
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
@@ -1432,7 +1433,7 @@ impl App {
             Preset::Click(at) => self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Anchor)),
             Preset::Hover(at) => {
                 if self.snapshots.isolate_point.is_none() {
-                    self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover));
+                    self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Hover(self.snapshots.isolate_hover_gen)));
                 }
             }
         }

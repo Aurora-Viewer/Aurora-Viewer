@@ -941,6 +941,8 @@ pub struct DrawLists {
     pub hud_select_outline_prims: OutlinePrims,
     /// Selected texture faces (LLPipeline::renderSelectedFaces).
     pub select_faces: Vec<DrawCmd>,
+    /// Hovered target faces drawn with a thinner silhouette outline.
+    pub select_hover_faces: Vec<DrawCmd>,
     pub hud_select_faces: Vec<DrawCmd>,
     /// The faces of `select_faces` / `hud_select_faces` picked with the
     /// build tool's Select face mode: they also get the face-select
@@ -1056,6 +1058,7 @@ impl DrawLists {
         self.land_overlay.clear();
         self.clear_object_highlights();
         self.select_faces.clear();
+        self.select_hover_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
         self.hud_select_pattern.clear();
@@ -1137,6 +1140,7 @@ impl DrawLists {
         self.select_outline_prims.copy_from(&src.select_outline_prims);
         self.hud_select_outline_prims.copy_from(&src.hud_select_outline_prims);
         self.select_faces.clone_from(&src.select_faces);
+        self.select_hover_faces.clone_from(&src.select_hover_faces);
         self.hud_select_faces.clone_from(&src.hud_select_faces);
         self.select_pattern.clone_from(&src.select_pattern);
         self.hud_select_pattern.clone_from(&src.hud_select_pattern);
@@ -1207,6 +1211,7 @@ impl DrawLists {
         self.land_overlay.clear();
         self.clear_object_highlights();
         self.select_faces.clear();
+        self.select_hover_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
         self.hud_select_pattern.clear();
@@ -4539,6 +4544,7 @@ mod tests {
         scene.probe.push(caster(40));
         scene.probe_blend.push(caster(41));
         scene.select_faces.push(cmd(6));
+        scene.select_hover_faces.push(cmd(40));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
         scene.hud_select_pattern.push(cmd(31));
@@ -4600,6 +4606,7 @@ mod tests {
         assert_eq!(packet.terrain_pbr[0].record, 28);
         assert_eq!((packet.probe[0].cmd.record, packet.probe_blend[0].cmd.record), (40, 41));
         assert_eq!(packet.select_faces[0].record, 6);
+        assert_eq!(packet.select_hover_faces[0].record, 40);
         assert_eq!(packet.select_outline_root[0].record, 32);
         assert_eq!(packet.select_outline_child[0].record, 33);
         assert_eq!(packet.hud_select_outline_root[0].record, 34);
@@ -4623,6 +4630,7 @@ mod tests {
         assert!(scene.select_outline_prims.prims.is_empty() && scene.hud_select_outline_prims.prims.is_empty());
         assert_eq!(scene.hud_opaque[0].record, 20, "a photo may include HUD attachments");
         assert_eq!(scene.select_faces[0].record, 6, "other photo tool masks are independent");
+        assert_eq!(scene.select_hover_faces[0].record, 40, "hover outline mask is independent");
         // the scene builds the next frame: the packet does not follow
         scene.clear();
         scene.blend.push(cmd(1));
@@ -4638,6 +4646,7 @@ mod tests {
         assert_eq!(packet.creation_preview[0].record, 25);
         assert!(scene.hud_debug_blue.is_empty());
         assert!(scene.select_faces.is_empty());
+        assert!(scene.select_hover_faces.is_empty());
         assert!(!scene.selection_occlusion && scene.hud_select_root.is_empty() && scene.hud_select_child.is_empty());
         assert!(scene.select_outline_root.is_empty() && scene.select_outline_child.is_empty());
         assert!(scene.hud_select_outline_root.is_empty() && scene.hud_select_outline_child.is_empty());

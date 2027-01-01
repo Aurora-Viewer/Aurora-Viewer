@@ -106,7 +106,7 @@ impl DockButton {
             DockButton::FreezeWorld => tr!("photo-freeze-world"),
             DockButton::Light => tr!("photo-section-light"),
             DockButton::OpenShutter => tr!("photo-open-shutter"),
-            DockButton::Isolate => tr!("photo-isolate"),
+            DockButton::Isolate => tr!("photo-show-hide"),
             DockButton::Looks => tr!("photo-looks"),
             DockButton::Presets => tr!("camera-presets"),
             DockButton::Poser => tr!("poser-title"),
@@ -173,7 +173,7 @@ impl Tools<'_> {
             DockButton::FreezeWorld => tr!("photo-freeze-world-tip"),
             DockButton::Light => tr!("photo-vf-light-tip"),
             DockButton::OpenShutter => tr!("photo-open-shutter-effects-tip"),
-            DockButton::Isolate => tr!("photo-isolate-tip"),
+            DockButton::Isolate => tr!("photo-show-hide-tip"),
             DockButton::Looks => tr!("photo-looks-tip"),
             DockButton::Presets => tr!("camera-presets-tip"),
             DockButton::Poser => tr!("photo-vf-poser-tip"),
@@ -362,6 +362,7 @@ impl Viewfinder {
                     self.only_panel(b, out);
                 } else {
                     out.push(Out::Isolate(Isolate::Picking(false)));
+                    out.push(Out::Isolate(Isolate::ListHover(None)));
                 }
             }
             DockButton::Looks => {
@@ -405,6 +406,7 @@ impl Viewfinder {
         if self.isolate && kept != DockButton::Isolate {
             self.isolate = false;
             out.push(Out::Isolate(Isolate::Picking(false)));
+            out.push(Out::Isolate(Isolate::ListHover(None)));
         }
     }
 
