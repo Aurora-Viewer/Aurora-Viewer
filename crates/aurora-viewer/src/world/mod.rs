@@ -4691,10 +4691,10 @@ impl World {
             NetEvent::Appearance(mut a) => {
                 let dropped = self.appearance_watch.debug_drop(&mut a);
                 let id = a.avatar_id;
-                // (the object update's bakes are drawn until now: see
-                // `server_bake_texture`)
+                // (the object update's bakes were drawn until now, see
+                // `server_bake_texture`: the body is built again without)
                 if dropped && !self.appearances.contains_key(&id) {
-                    self.mark_avatar_materials_dirty(&id);
+                    self.refresh_bakes(&id);
                 }
                 self.listed_worn.insert(id, a.attachments.clone());
                 // (for the log line: what the message itself carried)
