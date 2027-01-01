@@ -19920,6 +19920,11 @@ impl Backend {
                 main.light_sets.mode[3] |= 0x20000;
             }
         }
+        // A missing portal can be folded away. Projectors use the existing
+        // per-frame light masks so entering their range needs no new pipeline.
+        if !scene.has_portal {
+            main.light_sets.mode[3] |= 0x200000;
+        }
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
             let lights = self.lamp_casters.listed().max(1) as u32;
@@ -20060,6 +20065,7 @@ impl Backend {
             tex_lod_x: main.tex_lod[0],
             mirror_normal: [main.mirror_plane[0], main.mirror_plane[1], main.mirror_plane[2]],
             probes_enabled: 0,
+            studio_active: main.studio_aurora[0][3] > 0.0 || main.studio_aurora[3][3] > 0.0,
         };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
@@ -25517,12 +25523,32 @@ impl Backend {
         // frame's the last one's, set at the frame's start)
         self.dlss_drew = None;
         stats.dlss_drawing = None;
+        // Only upsample scene depth to display resolution when a post-upscale pass reads `post_depth`.
+        let need_display_depth = f.dof.is_some()
+            || (self.blur_now && f.motion_blur.is_some() && !self.motion_cut && self.prev_view_proj.is_some())
+            || crate::sun_shafts::strength(f.sun_rays) > 0.0
+            || f.look.is_some()
+            || f.look_thumbs.as_ref().is_some_and(|t| t.capture.is_some())
+            || (!lists.selection_occlusion
+                && (rg.select_outline_root.1 > 0 || rg.select_outline_child.1 > 0 || !world_outline_layers.is_empty()))
+            || rg.select_faces.1 > 0
+            || (rg.part_faces.1 > 0 && (self.part_lit || self.part_pick_px.is_some()))
+            || (self.fit_lit && rg.fit_garment.1 > 0 && rg.fit_body.1 > 0)
+            || !f.rlva_spheres.is_empty();
+        // Only copy scene alpha onto MetalFX/DLSS display output when a display-res pass reads `.a`.
+        // Glow extracts into a 512x512 target and can sample the internal HDR scene directly.
+        let need_upscaled_alpha = f.cutout
+            || post.debug_glow > 0.5
+            || f.dof.is_some()
+            || (self.blur_now && f.motion_blur.is_some() && !self.motion_cut && self.prev_view_proj.is_some());
         if let Some(taa) = &mut self.taa {
             if let Some((fsr, _)) = &mut taa.fsr {
                 let reset = taa.reset || self.prev_view_proj.is_none();
                 let was_on = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.on()) || taa.metalfx.is_some();
                 let drawn = taa.dlss.as_mut().filter(|(dlss, _)| dlss.on()).and_then(|(dlss, _)| {
-                    fsr.encode_depth(&self.queue, &mut encoder);
+                    if need_display_depth {
+                        fsr.encode_depth(&self.queue, &mut encoder);
+                    }
                     dlss.encode(
                         &self.queue,
                         &mut encoder,
@@ -25562,7 +25588,9 @@ impl Backend {
                 // MetalFX where DLSS is not (never on the same device)
                 let metalfx_drawn = match (&drawn, taa.metalfx.as_mut()) {
                     (None, Some((metalfx, _))) => {
-                        fsr.encode_depth(&self.queue, &mut encoder);
+                        if need_display_depth {
+                            fsr.encode_depth(&self.queue, &mut encoder);
+                        }
                         if metalfx.reads_reactive() {
                             fsr.encode_reactive(&self.queue, &mut encoder, fsr_before_blend);
                         }
@@ -25591,7 +25619,9 @@ impl Backend {
                     metalfx_cmds = Some((inputs, commands));
                     // the scene's alpha over MetalFX's, after its commands
                     if let Some((metalfx, _)) = &taa.metalfx {
-                        metalfx.encode_alpha(&mut encoder);
+                        if need_upscaled_alpha {
+                            metalfx.encode_alpha(&mut encoder);
+                        }
                         self.dlss_drew = Some(crate::DlssDrawing::MetalFx);
                         stats.dlss_drawing = self.dlss_drew;
                     }
@@ -25602,9 +25632,8 @@ impl Backend {
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame post") }),
                     );
                     dlss_cmds = Some((inputs, commands));
-                    // the scene's alpha over DLSS's, after its commands
                     if let Some((dlss, _)) = &taa.dlss {
-                        dlss.encode_alpha(&mut encoder);
+                        dlss.encode_guide_or_alpha(&mut encoder, need_upscaled_alpha);
                         self.dlss_drew = Some(if dlss.rr_on() {
                             crate::DlssDrawing::Rr
                         } else if dlss.dlaa() {
@@ -25698,7 +25727,9 @@ impl Backend {
                         post_src = fsr.output();
                     }
                 }
-                if let Some(depth) = fsr.display_depth() {
+                if (need_display_depth || (metalfx_cmds.is_none() && dlss_cmds.is_none()))
+                    && let Some(depth) = fsr.display_depth()
+                {
                     post_depth = depth;
                 }
             } else if let Some(w) = taa_written {
@@ -26108,7 +26139,14 @@ impl Backend {
         }
         self.glow_drawn = glow_on;
         if glow_on {
-            self.glow.encode(&mut encoder, post_bg);
+            // When MetalFX/DLSS skipped the display-resolution alpha copy, extract
+            // the 512x512 glow map directly from the internal-resolution scene HDR.
+            let glow_bg = if !need_upscaled_alpha && (metalfx_cmds.is_some() || dlss_cmds.is_some()) {
+                &self.targets.post_bind_group
+            } else {
+                post_bg
+            };
+            self.glow.encode(&mut encoder, glow_bg);
         }
         mark(&mut encoder, MARK_BLOOM_BEGIN);
         // ---- the sun's and the moon's shafts (sun_shafts.rs), into the
@@ -31498,10 +31536,10 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             "let texels = max(length(across * map_size), length(down * map_size));",
             "let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
             "let still = uv + across * frame_jitter().x + down * frame_jitter().y;",
-            "let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
+            "let wide = sample_tex_level(normal_map, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
             "let grain = toksvig_variance(length(wide)) * share;",
             "return max(roughness, min(specular_aa_roughness(roughness, grain), GRAIN_ROUGH_MAX));",
-            "m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));",
+            "m.own_roughness = grain_roughness(rec.tex.y, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));",
         ] {
             assert!(object.contains(line), "object.wgsl lacks `{line}`");
         }
@@ -31510,7 +31548,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // (the reflections' roughness is set before the highlights' widens
         // the material's)
         let own = object
-            .find("m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));")
+            .find("m.own_roughness = grain_roughness(rec.tex.y, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));")
             .expect("the grain's line");
         let highlights = object
             .find("m.roughness = specular_aa_roughness(m.roughness, n_var);")
@@ -31583,7 +31621,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     #[test]
     fn the_traced_reflections_take_out_the_probes_from_where_the_shading_read_them() {
         let common = crate::common_wgsl();
-        assert!(common.contains("let s = sample_probes_pair(probe_point(world_pos, n), frag,"));
+        assert!(common.contains("let probe_p = probe_point(world_pos, n);"));
+        assert!(common.contains("let s = sample_probes_pair(probe_p, frag,"));
         let ssr = include_str!("shaders/ssr.wgsl").replace("\r\n", "\n");
         let (_, traced) = ssr.split_once("fn fs_ssr_rt(").expect("the traced reflections' composite");
         let traced = traced.split_once("\n}\n").map_or(traced, |(body, _)| body);

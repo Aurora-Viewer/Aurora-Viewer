@@ -1170,6 +1170,8 @@ pub struct RecordStore {
     /// The records that changed, for `take_changed`.
     touched: Touched,
     live: u32,
+    /// Number of live records with `PORTAL_EFFECT` or `PORTAL_CLIP`.
+    portal_active: u32,
     /// Set when the buffer was reallocated (bind group must be rebuilt).
     pub generation: u64,
     /// Bytes sent by the last `flush` (AURORA_PROFILE summary).
@@ -1196,6 +1198,7 @@ impl RecordStore {
             dirty: DirtyChunks::default(),
             touched: Touched::default(),
             live: 0,
+            portal_active: 0,
             generation: 0,
             uploaded: 0,
             grown: 0,
@@ -1257,6 +1260,22 @@ impl RecordStore {
         self.live
     }
 
+    pub(crate) fn has_portal(&self) -> bool {
+        self.portal_active > 0
+    }
+
+    fn rec_has_portal(rec: &DrawRecord) -> bool {
+        (rec.flags[0] & (crate::types::flags::PORTAL_EFFECT | crate::types::flags::PORTAL_CLIP)) != 0
+    }
+
+    fn update_portal_count(&mut self, had: bool, has: bool) {
+        match (had, has) {
+            (false, true) => self.portal_active += 1,
+            (true, false) => self.portal_active = self.portal_active.saturating_sub(1),
+            _ => {}
+        }
+    }
+
     /// Record ids in use or freed (ids are below this).
     pub fn slot_count(&self) -> usize {
         self.mirror.len()
@@ -1289,6 +1308,9 @@ impl RecordStore {
             self.faces.set(id as usize, CullFace::NONE);
             self.fresh.push(id);
             return id;
+        }
+        if Self::rec_has_portal(&rec) {
+            self.portal_active += 1;
         }
         let id = self.mirror.len() as u32;
         self.coverage.push(RiggedCoverage::of(&rec));
@@ -1351,6 +1373,7 @@ impl RecordStore {
 
     pub fn set(&mut self, id: u32, mut rec: DrawRecord) {
         if let Some(slot) = self.mirror.get_mut(id as usize) {
+            let had_portal = Self::rec_has_portal(slot);
             if slot.flags[1..3] != rec.flags[1..3] || rec.flags[0] & crate::types::flags::SKINNED == 0 {
                 self.skin_products.detach(slot);
             }
@@ -1358,6 +1381,7 @@ impl RecordStore {
             self.coverage[id as usize] = RiggedCoverage::of(&rec);
             self.blend_material[id as usize] = (BlendMaterial::of(&rec), rec.tex[0]);
             *slot = rec;
+            self.update_portal_count(had_portal, Self::rec_has_portal(&rec));
             self.mark(id as usize);
         }
     }
@@ -1432,9 +1456,12 @@ impl RecordStore {
                 (slot.flags[0] & !crate::types::flags::PORTAL_CLIP) | if clip.is_some() { crate::types::flags::PORTAL_CLIP } else { 0 };
             let data = clip.map_or([0.0; 4], |clip| clip.data);
             if slot.portal_clip != data || slot.flags[0] != flags {
+                let had = Self::rec_has_portal(slot);
                 slot.portal_clip = data;
                 slot.flags[0] = flags;
                 self.blend_material[id as usize].0 = BlendMaterial::of(slot);
+                let has = Self::rec_has_portal(slot);
+                self.update_portal_count(had, has);
                 self.mark(id as usize);
             }
         }
@@ -1480,6 +1507,11 @@ impl RecordStore {
             self.skin_products.detach(slot);
             self.coverage[id as usize] = RiggedCoverage::Opaque;
             self.blend_material[id as usize] = (BlendMaterial::Full, 0);
+            let had_portal = Self::rec_has_portal(slot);
+            slot.flags[0] &= !(crate::types::flags::PORTAL_EFFECT | crate::types::flags::PORTAL_CLIP);
+            if had_portal {
+                self.portal_active = self.portal_active.saturating_sub(1);
+            }
             self.live = self.live.saturating_sub(1);
             self.free.push(id);
             self.faces.set(id as usize, CullFace::NONE);

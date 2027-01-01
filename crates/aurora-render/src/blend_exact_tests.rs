@@ -426,6 +426,7 @@ const BLEND_CLASS:u32=0u;
 const FOLD_AVATAR_NO_WATER:bool=false;
 const FOLD_AVATAR_NO_SNOW:bool=false;
 const FLAG_ALPHA_MASK:u32={mask}u;
+const NO_PORTAL:u32=0x200000u;
 const LAYER_RANK_SHIFT:u32=24u;
 const LAYER_RANK_MAX:u32=7u;
 const PORTAL_SURFACE_SCALE:f32=1.16;
@@ -433,6 +434,7 @@ override DEPTH_CONTACT_ALPHA:f32=0.5;
 const HDR_MAX:f32=65504.0;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>,emissive:vec4<f32>,rez:vec4<u32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
+fn frame_light_mode_w()->u32 {{return 0u;}}
 struct Frame {{sky_cloud_pd2:vec4<f32>,params:vec4<f32>,camera_pos:vec4<f32>}};
 const frame=Frame(vec4<f32>(1.0),vec4<f32>(0.0),vec4<f32>(0.0,0.0,1.0,1.0));
 override WATER_CLIP:u32=0u;
@@ -448,7 +450,7 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat)
 struct Material {{color:vec4<f32>,legacy_env:f32,legacy_spec:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
-fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
+fn portal_surface(rec_idx:u32,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn eval_material(v:VsOut,front:bool)->Material {{
     blend_raw_alpha = records[v.record].base_color.a;
@@ -479,6 +481,21 @@ fn once(v:VsOut,@builtin(front_facing) front:bool)->BlendOnce {{return fs_blend_
         portal = flags::PORTAL_EFFECT,
         mask = flags::ALPHA_MASK,
     )
+}
+
+// The GPU tests skip adapters without early depth tests, including Metal.
+#[test]
+fn exact_blend_fixture_validates_without_a_gpu() {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    for fixture in [shader_source(), diffuse_source(false), diffuse_source(true)] {
+        for features in [EARLY_TEST, EARLY_TEST | TWO_SOURCES] {
+            let source = scene_source(fixture.clone(), features);
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            Validator::new(ValidationFlags::all(), Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }
+    }
 }
 
 /// How the layers of a view are drawn.
@@ -987,6 +1004,7 @@ fn diffuse_source(diffuse: bool) -> String {
             "FLAG_PBR",
             "FLAG_LEGACY_MAT",
             "FLAG_EMISSIVE_MASK",
+            "FLAG_PORTAL_CLIP",
             "TRACED_REFLECTIONS",
             "SPECULAR_AA",
             "GRAIN_OWN_OFF",
@@ -1035,7 +1053,7 @@ const WATER_CLIP=0u;
 fn water_clip_camera_under()->bool {return false;}
 fn water_clip_above(p:vec3f)->bool {return true;}
 struct Surface {alpha:f32,color:vec3f,glow:f32}
-fn portal_surface(r:DrawRecord,uv:vec2f,aa:f32)->Surface {return Surface();}
+fn portal_surface(r:u32,uv:vec2f,aa:f32)->Surface {return Surface();}
 fn apply_fog(c:vec3f,p:vec3f)->vec3f {return c;}
 fn legacy_may_glare(record:u32,env:f32,gloss:f32,p:vec3f,at:vec2f)->bool {return false;}
 fn rain_veiled(c:vec3f,w:vec3f,portal:bool)->vec3f {return c;}
@@ -1066,7 +1084,7 @@ fn eval_material(v:VsOut,front:bool)->Material {
 }
 "#;
     // Keep the deferred sRGB conversion. No weather, glare, haze or shadows.
-    material += &between(&object, "fn shade_material(", "let rec = records[in.record];");
+    material += &between(&object, "fn shade_material(", "let rec = &records[in.record];");
     material += r#"
     let v=normalize(vec3f(0.2,0.1,1.0));
     var col:vec3f;

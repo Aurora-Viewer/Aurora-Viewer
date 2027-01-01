@@ -689,7 +689,7 @@ fn rule(v: vec4<f32>) -> f32 {
     let n = normal_at(0.0);
     let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
     let base = vec3<f32>(0.8, 0.5, 0.2);
-    let lit = legacy_light(base * 0.4, base, v.x, vec4<f32>(0.0), v.y, n, view, vec3<f32>(0.0), vec2<f32>(0.0), 1.0, vec3<f32>(1.0), 1.0);
+    let lit = legacy_light(base * 0.4, base, v.x, vec4<f32>(0.0), v.y, n, view, vec3<f32>(0.0), vec2<f32>(0.0), 1.0, vec3<f32>(1.0), false);
     lamps_taken = vec3<f32>(0.0);
     let without = face(lit, vec3<f32>(v.w), base, v);
     lamps_taken = base * v.z;

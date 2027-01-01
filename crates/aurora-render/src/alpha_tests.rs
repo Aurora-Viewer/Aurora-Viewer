@@ -57,6 +57,8 @@ fn blended_alpha_preserves_pixels_and_detects_discard_mismatches() {
         .replace("@location(0) ", "");
     let source = format!(
         r#"
+const NO_PORTAL:u32=0x200000u;
+fn frame_light_mode_w()->u32 {{return 0u;}}
 const FLAG_PORTAL_EFFECT:u32={portal}u;
 const FLAG_ALPHA_MASK:u32={mask}u;
 const FLAG_EMISSIVE_MASK:u32={emissive}u;
@@ -99,7 +101,7 @@ fn water_clip_above(w:vec3<f32>)->bool{{return true;}}
 fn blend_class()->u32{{return 0u;}}
 {texel}
 fn rain_veiled(c:vec3<f32>,w:vec3<f32>,portal:bool)->vec3<f32>{{return c;}}
-fn portal_surface(r:Record,uv:vec2<f32>,aa:f32)->Surface{{return Surface(vec3<f32>(0.2),0.5);}}
+fn portal_surface(r:u32,uv:vec2<f32>,aa:f32)->Surface{{return Surface(vec3<f32>(0.2),0.5);}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32>{{return c;}}
 fn rez_alpha(i:u32,z:f32)->f32{{return records[i].params.z;}}
 {entry}

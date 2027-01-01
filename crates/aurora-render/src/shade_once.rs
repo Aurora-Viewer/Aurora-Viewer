@@ -464,7 +464,7 @@ mod tests {
         let body = |name: &str| crate::blend_tests::shader_function(&object, name, &[]);
         for name in ["eval_material_base", "once_material"] {
             assert!(
-                body(name).contains("m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n,"),
+                body(name).contains("m.own_roughness = grain_roughness(rec.tex.y, m.roughness, in.uv_n,"),
                 "{name}"
             );
         }

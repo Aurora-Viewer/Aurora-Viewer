@@ -280,6 +280,8 @@ pub(super) struct Words {
     pub mirror_normal: [f32; 3],
     /// As uploaded by Probes, except 2 for a view with only the sky slot.
     pub probes_enabled: u32,
+    /// Whether the login / avatar studio backdrop or white reveal is active.
+    pub studio_active: bool,
 }
 
 /// The folded elements of the float words: the constant's name and where it
@@ -438,7 +440,7 @@ impl Switches {
     /// value that is not a number. `groups` are the groups of [`more`] asked
     /// for; one with a value that cannot be folded is left to the uniforms.
     pub(super) fn of(words: &Words, groups: u32) -> Option<Self> {
-        if words.photo != [0.0; 4] {
+        if words.photo != [0.0; 4] || words.studio_active {
             return None;
         }
         let mut floats = [0; FLOATS.len()];
@@ -546,6 +548,7 @@ impl Switches {
         );
         let water = self.water.unwrap_or_default();
         constants.extend(WATER.iter().map(|(name, on)| (*name, f64::from(u8::from(on(&water))))));
+        constants.push(("FOLD_BLEND_SHADE", 1.0));
         constants
     }
 }
@@ -1073,13 +1076,7 @@ fn color_only_source(mut s: String) -> Option<String> {
         let start = s.find(&format!("fn {entry}("))?;
         let end = start + s[start..].find("\n}")?;
         let mut part = s[start..end].to_owned();
-        // fs_blend borrows the record to test coverage before shading.
-        let binding = if entry == "fs_blend" {
-            "let rec = &records[in.record];"
-        } else {
-            "let rec = records[in.record];"
-        };
-        if !part.contains(binding) {
+        if !part.contains("let rec = &records[in.record];") {
             return None;
         }
         for &(from, to) in values {
@@ -1239,16 +1236,26 @@ fn compile(
     (broken, takes): (Option<usize>, fn(usize, Blend) -> bool),
 ) -> Option<Vec<wgpu::RenderPipeline>> {
     let constants = switches.constants();
+    let solid_constants = (what == "scene").then(|| {
+        constants
+            .iter()
+            .map(|&(k, v)| (k, if k == "FOLD_BLEND_SHADE" { 0.0 } else { v }))
+            .collect::<Vec<_>>()
+    });
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
         // the fragment stages' module, for the set's constants and no
-        // others; none: the generic module
-        let fragment = read.filter(|_| switches.pruned).and_then(|read| {
-            let mut given = constants.clone();
+        // others. Both scene modules use the generic blend class.
+        // Solid slots also drop the translucent receiver and lighting paths.
+        let folded = |label: &str, values: &[(&str, f64)]| {
+            let read = read.filter(|_| switches.pruned)?;
+            let mut given = values.to_vec();
             if switches.water.is_none() {
                 given.push(("BLEND_CLASS", 0.0));
             }
-            crate::shader_prune::folded_module(device, &format!("{what} folded"), read, &given)
-        });
+            crate::shader_prune::folded_module(device, label, read, &given)
+        };
+        let fragment = folded(&format!("{what} folded"), &constants);
+        let solid_fragment = solid_constants.as_deref().and_then(|values| folded("scene solid folded", values));
         let batch = pipeline_batch::Batch::default();
         let slots: Vec<pipeline_batch::Slot> = sources
             .iter()
@@ -1267,7 +1274,13 @@ fn compile(
                 } else {
                     &s.desc
                 };
-                batch.add_folded(&s.module, fragment.as_ref(), &s.layout, desc, &constants)
+                let is_solid = solid_constants.is_some() && i < Slot::BlendOnce as usize;
+                let (frag_mod, slot_consts) = if is_solid {
+                    (solid_fragment.as_ref(), solid_constants.as_deref().unwrap_or(&constants))
+                } else {
+                    (fragment.as_ref(), constants.as_slice())
+                };
+                batch.add_folded(&s.module, frag_mod, &s.layout, desc, slot_consts)
             })
             .collect();
         let mut done = batch.run(device);
@@ -1828,6 +1841,7 @@ mod tests {
             tex_lod_x: -0.5,
             mirror_normal: [0.0, 0.0, 1.0],
             probes_enabled: 1,
+            studio_active: false,
         }
     }
 
@@ -2330,7 +2344,8 @@ mod tests {
         assert_eq!(value("FOLD_AVATAR_NO_WATER"), 0.0);
         assert_eq!(value("FOLD_AVATAR_NO_SNOW"), 0.0);
         assert_eq!(value("FOLD_BLEND_POINTS"), 0.0);
-        assert_eq!(constants.len(), 6 + FLOATS.len() + EXTRA.len() + WATER.len());
+        assert_eq!(value("FOLD_BLEND_SHADE"), 1.0);
+        assert_eq!(constants.len(), 7 + FLOATS.len() + EXTRA.len() + WATER.len());
         // the other switches: words whole, floats by their value
         assert_eq!(value("FOLD_MORE"), f64::from(more::ALL));
         assert_eq!(value("FOLD_LIGHT_MODE_Y"), 0.0);
@@ -3396,6 +3411,55 @@ mod tests {
         assert!(shaders[0].1.contains("(frame_light_mode_z_uniform() & LOCAL_TRACED)"));
         assert_eq!(shaders[0].1.matches("frame_light_mode_z_uniform()").count(), 1);
         assert!(shaders[0].1.contains("if (frame.light_mode.x != 0u)") && shaders[0].1.contains("(water_fx.counts.z & bit)"));
+    }
+
+    #[test]
+    fn studio_frames_do_not_fold_and_solid_folding_prunes_studio_and_rt_csm() {
+        assert_eq!(
+            of(&Words {
+                studio_active: true,
+                ..words()
+            }),
+            None
+        );
+        let mut solid_consts = switches(0x0903).constants();
+        solid_consts.push(("BLEND_CLASS", 0.0));
+        for (k, v) in &mut solid_consts {
+            if *k == "FOLD_BLEND_SHADE" {
+                *v = 0.0;
+            }
+        }
+        let rt_paths = super::super::ShaderPaths::SHADOW
+            | super::super::ShaderPaths::TRACED
+            | super::super::ShaderPaths::SCREEN
+            | super::super::ShaderPaths::PROBE;
+        let src = super::super::scene_shader_source(wgpu::Features::empty(), rt_paths);
+        let mut module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        crate::shader_prune::prune_given(&mut module, &solid_consts);
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let given: naga::back::PipelineConstants = solid_consts.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+        let (compacted, _) =
+            naga::back::pipeline_constants::process_overrides(&module, &info, Some((naga::ShaderStage::Fragment, "fs_opaque")), &given)
+                .expect("process_overrides fs_opaque");
+        let names: Vec<&str> = compacted.functions.iter().filter_map(|(_, f)| f.name.as_deref()).collect();
+        assert!(
+            !names.contains(&"studio_sky_color"),
+            "studio_sky_color kept in folded fs_opaque: {names:?}"
+        );
+        assert!(
+            !names.contains(&"read_layer_direct"),
+            "read_layer_direct kept in solid fs_opaque: {names:?}"
+        );
+        assert!(
+            !names.contains(&"shadow_factor"),
+            "shadow_factor kept in RT solid fs_opaque: {names:?}"
+        );
+        assert!(
+            !names.contains(&"cascade_shadow"),
+            "cascade_shadow kept in RT solid fs_opaque: {names:?}"
+        );
     }
 
     #[test]

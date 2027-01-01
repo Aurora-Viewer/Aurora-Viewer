@@ -56,7 +56,7 @@ fn fs_survey_object(in: VsOut) -> SurveyOut {
     let masked = ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w)
         || ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && (m.color.a < 0.5 || survey_sheen(rec, m)));
     if (!masked && in.world_pos.z <= base + survey.x) {
-        out.color = vec4<f32>(m.color.rgb, select(1.0, 0.0, rez_still_grey(rec)));
+        out.color = vec4<f32>(m.color.rgb, select(1.0, 0.0, rez_still_grey(rec.tex.x)));
         out.height = in.world_pos.z;
     } else {
         discard;
@@ -93,7 +93,7 @@ fn fs_survey_see_through(in: VsOut) -> @location(0) vec4<f32> {
     let ground = textureLoad(survey_ground, pixel, 0).x;
     let base = max(ground, survey.y);
     let below = textureLoad(survey_below, pixel, 0).x;
-    let grey = rez_still_grey(rec);
+    let grey = rez_still_grey(rec.tex.x);
     let sheen = survey_sheen(rec, m);
     let faint = m.color.a < 0.05 || (m.color.a >= 0.5 && !sheen);
     if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u || (faint && !grey)

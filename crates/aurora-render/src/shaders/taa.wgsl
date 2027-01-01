@@ -99,10 +99,13 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
     var squares = vec3<f32>(0.0);
     var near = vec3<f32>(0.0);
     var weight = 0.0;
-    // the four pixels beside this one, for `AREA_CHANGE`
-    var beside: array<vec3<f32>, 4>;
-    var beside_at: array<vec2<f32>, 4>;
-    var besides = 0;
+    // the four pixels beside this one, for `AREA_CHANGE` (kept as plain locals
+    // rather than dynamically indexed var arrays, which spill to thread-private
+    // memory on Apple GPUs)
+    var b_top = vec3<f32>(0.0);
+    var b_left = vec3<f32>(0.0);
+    var b_right = vec3<f32>(0.0);
+    var b_bot = vec3<f32>(0.0);
     // where the jitter put each pixel's sample, in pixels from its centre
     // (`taa.motion.yz` is where it moved the image, in uv)
     let jitter = taa.motion.yz * taa.params.zw;
@@ -118,10 +121,14 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
             let w = exp(-SAMPLE_FALLOFF * dot(d, d));
             near += s * w;
             weight += w;
-            if (abs(dx) + abs(dy) == 1) {
-                beside[besides] = s;
-                beside_at[besides] = vec2<f32>(f32(dx), f32(dy));
-                besides++;
+            if (dx == 0 && dy == -1) {
+                b_top = s;
+            } else if (dx == -1 && dy == 0) {
+                b_left = s;
+            } else if (dx == 1 && dy == 0) {
+                b_right = s;
+            } else if (dx == 0 && dy == 1) {
+                b_bot = s;
             }
         }
     }
@@ -163,12 +170,15 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
     let moved = length((puv - in.uv) * taa.params.zw);
     var reach = spread * (STILL_SIGMA * (1.0 - clamp(moved * 2.0, 0.0, 1.0)));
     if (any(reach > vec3<f32>(0.0)) && (any(h < mn) || any(h > mx))) {
-        var around = 1e9;
-        for (var i = 0; i < 4; i++) {
-            let was = tm(textureSampleLevel(hist_tex, lin, puv + beside_at[i] / taa.params.zw, 0.0).rgb);
-            let change = abs(was - beside[i]);
-            around = min(around, max(change.r, max(change.g, change.b)));
-        }
+        let inv_size = vec2<f32>(1.0) / taa.params.zw;
+        let c0 = abs(tm(textureSampleLevel(hist_tex, lin, puv + vec2<f32>(0.0, -inv_size.y), 0.0).rgb) - b_top);
+        let c1 = abs(tm(textureSampleLevel(hist_tex, lin, puv + vec2<f32>(-inv_size.x, 0.0), 0.0).rgb) - b_left);
+        let c2 = abs(tm(textureSampleLevel(hist_tex, lin, puv + vec2<f32>(inv_size.x, 0.0), 0.0).rgb) - b_right);
+        let c3 = abs(tm(textureSampleLevel(hist_tex, lin, puv + vec2<f32>(0.0, inv_size.y), 0.0).rgb) - b_bot);
+        var around = max(c0.r, max(c0.g, c0.b));
+        around = min(around, max(c1.r, max(c1.g, c1.b)));
+        around = min(around, max(c2.r, max(c2.g, c2.b)));
+        around = min(around, max(c3.r, max(c3.g, c3.b)));
         let change = abs(h - c);
         let own = max(change.r, max(change.g, change.b));
         reach *= 1.0 - smoothstep(AREA_CHANGE.x, AREA_CHANGE.y, around / max(own, 1e-4));

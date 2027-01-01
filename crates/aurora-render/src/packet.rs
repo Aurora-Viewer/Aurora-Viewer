@@ -223,6 +223,8 @@ pub(crate) struct SceneGpu {
     pub joint_boxes: wgpu::Buffer,
     /// Record slots that fit this frame, including those without a culling entry.
     pub record_slots: usize,
+    /// Whether a live record needs portal clipping or a portal surface.
+    pub has_portal: bool,
     /// Texture pages, sampler and locations.
     pub textures: wgpu::BindGroup,
     pub vertices: wgpu::Buffer,

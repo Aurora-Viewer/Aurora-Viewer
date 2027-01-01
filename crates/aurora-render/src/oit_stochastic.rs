@@ -1875,7 +1875,7 @@ mod tests {
         assert!(body.contains("FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND | FLAG_FULLBRIGHT | FLAG_EMISSIVE_MASK"));
         assert!(body.contains("== (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)"));
         assert!(body.contains("rec.legacy.z > 0.0 || rec.legacy.w > 0.0"));
-        assert!(object.contains("glare_possible(rec) && base_a < rec.base_color.a"));
+        assert!(object.contains("glare_possible(*rec) && base_a < rec.base_color.a"));
     }
 
     #[test]

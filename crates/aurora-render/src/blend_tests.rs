@@ -45,6 +45,8 @@ const FLAG_LEGACY_MAT:u32={legacy}u;
 fn edge_alpha(record:u32)->f32 {{return 1.0;}}
 const DEPTH_CONTACT_ALPHA:f32=0.5;
 const TRACE_RECEIVER_PASS:bool=false;
+const NO_PORTAL:u32=0x200000u;
+fn frame_light_mode_w()->u32 {{return 0u;}}
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 fn receiver_coverage(r:DrawRecord,uv:vec2<f32>,a:f32)->f32 {{return a;}}
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
@@ -64,7 +66,7 @@ struct Surface {{alpha:f32,color:vec3<f32>}};
 struct DepthMaskOut {{clip:vec4<f32>,record:u32,uv:vec2<f32>,world_pos:vec3<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>}};
 // (no pipeline of this test measures a texel against the surface behind it)
 fn texel_lies(r:DrawRecord,uv:vec2<f32>,clip:vec4<f32>,p:vec3<f32>,n:vec3<f32>)->f32 {{return 0.0;}}
-fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
+fn portal_surface(rec_idx:u32,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
@@ -664,7 +666,7 @@ fn strands_behind_the_nearest_keep_the_lamps_shadow_gpu() {
     // one texel of the guide on the left, lit by a quarter, and none on the
     // right
     let source = String::from(
-        "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
+        "const FOLD_BLEND_SHADE:bool=true;\nvar<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
 var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
 var<private> tag:u32;\nvar<private> traced_room_share:f32;
 fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}\nfn local_traced(p:vec2<f32>)->bool{return true;}
@@ -706,7 +708,7 @@ fn what_lies_behind_a_strand_takes_its_own_shadow_gpu() {
     let common = crate::common_wgsl().replace("\r\n", "\n");
     // a strand at 1 m lit by a quarter, before a top at 1.3 m lit by three
     let source = String::from(
-        "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
+        "const FOLD_BLEND_SHADE:bool=true;\nvar<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
 var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
 fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}
 fn recorded(q:vec2<i32>)->vec4<u32>{let top=q.y>1; return vec4<u32>(bitcast<u32>(select(1.0,1.3,top)),pack4x8unorm(vec4<f32>(select(0.2,0.6,top))),pack4x8unorm(vec4<f32>(select(0.25,0.75,top))),1u);}\n",
@@ -1495,7 +1497,7 @@ fn blended_faces_take_the_screen_terms_by_their_opacity_without_a_step_on_gpu() 
     let shade = &shade[..shade.find("\n}").expect("shade_material end")];
     let (_, coverage) = shade.split_once("var coverage = m.color.a;").expect("the material's alpha");
     let (guard, shares) = coverage
-        .split_once("coverage = receiver_coverage(rec, in.uv, coverage);")
+        .split_once("coverage = receiver_coverage(*rec, in.uv, coverage);")
         .expect("the guide can reduce the coverage");
     assert!(guard.contains("coverage >= SCREEN_BLEND_ALPHA || (TRACE_PATH && coverage >= 0.5)"));
     assert!(shares.contains("blend_screen_share(coverage)"), "the shares of a blended fragment");

@@ -91,6 +91,10 @@ var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
 var<private> lamps_left: f32 = 1.0;
+var<private> legacy_probe_want: u32 = 0u;
+var<private> legacy_probe_lod: f32 = 0.0;
+var<private> legacy_probe_gloss: vec4<f32> = vec4<f32>(0.0);
+var<private> legacy_probe_env: vec4<f32> = vec4<f32>(0.0);
 var<private> classic_mode: bool = true;
 const BLEND_DIFFUSE: bool = false;
 const FOLD_BLEND_POINTS: bool = false;
@@ -544,6 +548,59 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
     ));
     assert!(object.contains("if (pbr_lit) {"));
     assert!(object.contains("let legacy = !pbr_lit;"));
+}
+
+/// Snow adds gloss even to a PBR face. Under a sky with probe ambiance
+/// shade_pbr used its radiance lookup for the PBR material itself. Only a
+/// legacy face can reuse it for the gloss, including a cached miss.
+#[test]
+fn snow_on_a_pbr_face_samples_its_own_glossy_probe_gpu() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let shade = shader_function(&object, "shade_material", &[]);
+    let start = shade.find("col = legacy_light(col - m.emissive,").expect("probe sky lighting");
+    let call = &shade[start..=start + shade[start..].find(';').expect("end of call")];
+    let mut source = surroundings(&common) + &shader_struct(&object, "Material");
+    source += &shader_function(
+        &common,
+        "frame_light_mode_z",
+        &["FOLD_MORE", "MORE_MODES", "FOLD_LIGHT_MODE_Z", "DEBUG_PATH"],
+    );
+    source += &shader_function(&object, "legacy_light", &["LEGACY_NAN_CHECK"]);
+    for name in ["ll_light_func", "ll_spec"] {
+        source += &shader_function(&object, name, &[]);
+    }
+    source += "
+var<private> legacy_glare: f32 = 0.0;
+fn legacy_finite(x: f32) -> f32 { return x; }
+fn legacy_finite3(c: vec3<f32>) -> vec3<f32> { return c; }
+struct Input { world_pos: vec3<f32>, clip: vec4<f32> }
+fn rule(data: vec4<f32>) -> f32 {
+    let legacy = data.x > 0.0;
+    // The same reflection as a direct lookup in surroundings, or no hit.
+    legacy_probe_gloss = vec4<f32>(0.2, 0.3, 0.4, data.y);
+    var in: Input;
+    var m: Material;
+    m.legacy_spec = vec4<f32>(0.04, 0.04, 0.045, 0.35);
+    m.n = vec3<f32>(0.0, 0.0, 1.0);
+    frame.sun_dir = vec4<f32>(m.n, 1.0);
+    let v = vec3<f32>(1.0, 0.0, 0.0);
+    let sh = 1.0;
+    var col = vec3<f32>(0.0);
+";
+    source += call;
+    source += "
+    // A cached hit needs no reads. A cached miss needs the sky, and
+    // snow on PBR needs a separate probe walk that succeeds here.
+    if (lookups != select(1u, 0u, legacy && data.y > 0.0)) { return -1.0; }
+    return col.r;
+}";
+    let Some(light) = evaluate(&source, &[[0.0; 4], [1.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]) else {
+        return;
+    };
+    let [snow, hit, miss] = light[..] else { unreachable!() };
+    assert!(snow > 0.0 && hit > 0.0 && miss > 0.0, "wrong number of lookups: {light:?}");
+    assert!((snow - hit).abs() < 1e-6 && (snow - miss).abs() > 1e-5, "{light:?}");
 }
 
 /// One walk of the lamps everywhere but on a Mac, whose compiler has not
