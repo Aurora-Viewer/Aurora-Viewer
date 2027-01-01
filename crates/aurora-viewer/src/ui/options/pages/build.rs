@@ -353,7 +353,7 @@ fn scripts(cx: &mut Cx) {
     cx.group(tr!("script-history-title"), |cx| {
         cx.toggle(
             tr!("script-history-keep"),
-            tr!("script-history-keep-hint"),
+            tr!("script-history-keep-hint-owned"),
             &field!(script_editor.local_history),
         );
         let disabled = !cx.s.script_editor.local_history;
