@@ -843,6 +843,27 @@ fn moved_joint(world: &World, name: &str, step: Vec3, only: bool) -> data::Sessi
     editor.commit_poser_manipulation(rig, &frame, false);
     editor.poser.sessions[&world.agent_id].clone()
 }
+/// A picture made of a frozen world (the photo mode's true lens, a strobe) is made
+/// again when a pose changes, whatever changed it.
+#[test]
+fn a_pose_changed_by_any_means_is_told() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.move_joint_only = true;
+    editor.select(rig.names["mHead"], rig, &frame);
+    editor.poses_changed();
+    assert!(!editor.poses_changed(), "nothing since");
+    for _ in 0..2 {
+        editor.position += Vec3::X * 0.02;
+        editor.commit_poser_manipulation(rig, &frame, false);
+        assert!(editor.poses_changed());
+        assert!(!editor.poses_changed(), "told once");
+    }
+    let session = editor.poser.sessions.get_mut(&world.agent_id).expect("our own");
+    assert!(session.history(false));
+    assert!(editor.poses_changed(), "a step back is a change");
+}
 /// Every joint of `loaded` stands and turns as in `saved`.
 fn assert_loaded_as_saved(rig: &Rig, what: &str, saved: &SubjectPose, loaded: &SubjectPose) {
     for joint in 0..rig.len() {
@@ -1043,6 +1064,22 @@ fn poser_mirror_undo_hand_presets_reset_and_native_export_use_real_bento_channel
     let native = storage::native(&rig, &session.authored(&rig, frame.model).unwrap(), "Pose".into(), 4).unwrap();
     assert!(native.animation.looping);
     assert_eq!(native.animation.base_priority, 4);
+    let pose = session.authored(&rig, frame.model).unwrap();
+    let bvh = bvh::encode(&rig, &pose, false).unwrap();
+    let from_file = aurora_assets::import_animation::parse_bvh(bvh.as_bytes(), world.avatar_lib.skeleton.as_ref().unwrap()).unwrap();
+    assert_eq!(native.animation.duration, 1.0, "a held pose, not the editor's blank half minute");
+    assert_eq!(native.animation.duration, from_file.animation.duration, "as long as its BVH file");
+    assert_eq!((native.animation.loop_in, native.animation.loop_out), (0.0, 1.0));
+    for joint in &native.animation.joints {
+        assert!(
+            joint
+                .rot_keys
+                .iter()
+                .map(|k| k.time)
+                .chain(joint.pos_keys.iter().map(|k| k.time))
+                .all(|t| t <= 1.0)
+        );
+    }
     assert!(native.animation.joints.iter().any(|j| j.joint_name == "mHandIndex1Left"));
     editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
     assert!((0..rig.len()).all(|b| !editor.poser.sessions[&world.agent_id].edited(b)));

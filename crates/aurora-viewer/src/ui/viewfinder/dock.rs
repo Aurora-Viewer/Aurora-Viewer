@@ -42,6 +42,7 @@ pub(super) enum DockButton {
     Pad,
     FreezeWorld,
     Light,
+    OpenShutter,
     Isolate,
     Looks,
     Presets,
@@ -54,17 +55,18 @@ pub(super) enum DockButton {
 /// Those above the shutter, the first of `DockButton::ALL`: the display and
 /// the panels of the shot. Under it, what the photo shows, the tools of the
 /// scene and the help.
-const ABOVE: usize = 6;
+const ABOVE: usize = 7;
 
 impl DockButton {
     /// In the dock's order.
-    pub const ALL: [DockButton; 13] = [
+    pub const ALL: [DockButton; 14] = [
         DockButton::Menu,
         DockButton::Drawer,
         DockButton::Display,
         DockButton::Pad,
         DockButton::FreezeWorld,
         DockButton::Light,
+        DockButton::OpenShutter,
         DockButton::Isolate,
         DockButton::Looks,
         DockButton::Presets,
@@ -83,6 +85,7 @@ impl DockButton {
             DockButton::Pad => "pad",
             DockButton::FreezeWorld => "freeze-world",
             DockButton::Light => "light",
+            DockButton::OpenShutter => "open-shutter",
             DockButton::Isolate => "isolate",
             DockButton::Looks => "filters",
             DockButton::Presets => "camera-presets",
@@ -102,6 +105,7 @@ impl DockButton {
             DockButton::Pad => tr!("photo-vf-dock-pad"),
             DockButton::FreezeWorld => tr!("photo-freeze-world"),
             DockButton::Light => tr!("photo-section-light"),
+            DockButton::OpenShutter => tr!("photo-open-shutter"),
             DockButton::Isolate => tr!("photo-isolate"),
             DockButton::Looks => tr!("photo-looks"),
             DockButton::Presets => tr!("camera-presets"),
@@ -121,6 +125,7 @@ impl DockButton {
             DockButton::Pad => "device-gamepad-filled",
             DockButton::FreezeWorld => "snowflake",
             DockButton::Light => "sun-filled",
+            DockButton::OpenShutter => "aperture",
             DockButton::Isolate => "user-scan",
             DockButton::Looks => "color-filter",
             DockButton::Presets => "bookmark-filled",
@@ -167,6 +172,7 @@ impl Tools<'_> {
             DockButton::Pad => tr!("photo-vf-pad-toggle-tip"),
             DockButton::FreezeWorld => tr!("photo-freeze-world-tip"),
             DockButton::Light => tr!("photo-vf-light-tip"),
+            DockButton::OpenShutter => tr!("photo-open-shutter-effects-tip"),
             DockButton::Isolate => tr!("photo-isolate-tip"),
             DockButton::Looks => tr!("photo-looks-tip"),
             DockButton::Presets => tr!("camera-presets-tip"),
@@ -185,6 +191,8 @@ fn tool(b: DockButton, inventory: DockTool, edit: DockTool) -> DockTool {
     match b {
         DockButton::Inventory => inventory,
         DockButton::Edit => edit,
+        // (nor is an outfit's square picture painted in)
+        DockButton::OpenShutter if edit == DockTool::Absent => DockTool::Absent,
         _ => DockTool::Closed,
     }
 }
@@ -310,6 +318,7 @@ impl Viewfinder {
             DockButton::Pad => s.viewfinder.pad,
             DockButton::FreezeWorld => panel.freeze_world,
             DockButton::Light => self.light,
+            DockButton::OpenShutter => self.open_shutter || panel.exposed().is_some(),
             DockButton::Isolate => self.isolate || tools.isolating,
             DockButton::Looks => self.looks || !s.looks.is_empty(),
             DockButton::Presets => self.presets,
@@ -338,6 +347,12 @@ impl Viewfinder {
             DockButton::Light => {
                 self.light = !self.light;
                 if self.light {
+                    self.only_panel(b, out);
+                }
+            }
+            DockButton::OpenShutter => {
+                self.open_shutter = !self.open_shutter;
+                if self.open_shutter {
                     self.only_panel(b, out);
                 }
             }
@@ -384,6 +399,7 @@ impl Viewfinder {
     fn only_panel(&mut self, kept: DockButton, out: &mut Vec<Out>) {
         self.drawer &= kept == DockButton::Drawer;
         self.light &= kept == DockButton::Light;
+        self.open_shutter &= kept == DockButton::OpenShutter;
         self.looks &= kept == DockButton::Looks;
         self.presets &= kept == DockButton::Presets;
         if self.isolate && kept != DockButton::Isolate {

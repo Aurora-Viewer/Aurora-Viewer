@@ -105,6 +105,8 @@ pub(crate) struct Frame {
     pub far: f32,
     /// vertical field of view, radians
     pub fov_y: f32,
+    /// the steps of the G-buffer's fourth channel (renderer.rs `gbuf_steps`)
+    pub gbuf_steps: [u32; 2],
 }
 
 /// Streamline's render sizes already asked, of one start of Streamline: a new start (a
@@ -354,6 +356,7 @@ mod sl {
     /// `sl::BaseStructure`: every struct the interface passes starts with
     /// it.
     #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct Base {
         pub next: *mut Base,
         pub id: Guid,
@@ -816,6 +819,7 @@ mod sl {
 
     /// `sl::Constants`
     #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct Constants {
         pub base: Base,
         pub camera_view_to_clip: Float4x4,
@@ -1433,6 +1437,42 @@ mod sl {
             /// Its question before each present, whether the window showed
             /// the last; None from an sl-ngx built before it.
             pub set_gate: Option<unsafe extern "C" fn(*mut c_void, *const Gate) -> vk::Result>,
+            /// More than one generated frame for a rendered one; None from
+            /// an sl-ngx built before it, which makes and shows one.
+            pub multi: Option<MultiFns>,
+        }
+
+        /// Multi frame generation's functions: an sl-ngx has all of them
+        /// or none.
+        pub struct MultiFns {
+            pub get: unsafe extern "C" fn(*mut MultiFrame) -> vk::Result,
+            pub set_generated: unsafe extern "C" fn(u32, u32, u32) -> vk::Result,
+            pub present: unsafe extern "C" fn(*mut c_void, *const Frames, u64) -> vk::Result,
+        }
+
+        /// `SLNGX_MULTI_VERSION`
+        pub const MULTI_VERSION: u32 = 1;
+
+        /// `SlngxMultiFrame`
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, Debug)]
+        pub struct MultiFrame {
+            pub version: u32,
+            pub max_generated: u32,
+        }
+
+        /// `SlngxPresentFrames`
+        #[repr(C)]
+        pub struct Frames {
+            pub version: u32,
+            pub frame: u32,
+            pub generated_count: u32,
+            pub generated: *const Image,
+            pub real: Image,
+            pub ready: vk::Semaphore,
+            pub ready_value: u64,
+            pub released: vk::Semaphore,
+            pub released_value: u64,
         }
 
         /// `SLNGX_PACE_VERSION`
@@ -1643,6 +1683,13 @@ mod sl {
                         get_pace: as_fn(symbol(handle, c"slngxPresenterGetPace")),
                         get_window: as_fn(symbol(handle, c"slngxPresenterGetWindow")),
                         set_gate: as_fn(symbol(handle, c"slngxPresenterSetGate")),
+                        multi: (|| {
+                            Some(present::MultiFns {
+                                get: as_fn(symbol(handle, c"slngxGetMultiFrame"))?,
+                                set_generated: as_fn(symbol(handle, c"slngxSetGeneratedFrame"))?,
+                                present: as_fn(symbol(handle, c"slngxPresentMulti"))?,
+                            })
+                        })(),
                     };
                     if fns.pace.is_none() {
                         log::info!(
@@ -2116,6 +2163,13 @@ mod imp {
         }
     }
 
+    /// sl-ngx's multi frame generation, None from one built before it. On
+    /// Windows Streamline is told the count at the present (`fg_present`).
+    #[cfg(target_os = "linux")]
+    fn multi_fns(lib: &sl::Lib) -> Option<&sl::present::MultiFns> {
+        lib.presenter.as_ref()?.multi.as_ref()
+    }
+
     /// Frame generation's feature given back, `why` (for the log): once
     /// frame generation is off (`RenderSettings::frame_generation`), its
     /// images were refused, the render targets were short of memory, the
@@ -2257,20 +2311,6 @@ mod imp {
             let _ = setting;
             false
         }
-    }
-
-    /// Windows: frames generated per frame drawn, `AURORA_DLSS_FG_FRAMES`
-    /// for a test (1 for 2x, 3 for 4x; the GPU's most at most), else 1.
-    #[cfg(windows)]
-    fn fg_frames() -> u32 {
-        static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-        *N.get_or_init(|| {
-            std::env::var("AURORA_DLSS_FG_FRAMES")
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .filter(|n| *n >= 1)
-                .unwrap_or(1)
-        })
     }
 
     /// `AURORA_DLSS_FG` for a test: `1` turns frame generation on whatever
@@ -4194,6 +4234,27 @@ mod imp {
                 if ok {
                     log::info!("DLSS: frame generation supported here");
                 }
+                // (how many frames it makes for one drawn. Windows: read with
+                // the state of a feature that runs, `fg_present`; until then
+                // not known, and none of the choices is greyed)
+                #[cfg(target_os = "linux")]
+                {
+                    let multi = lib.presenter.as_ref().and_then(|p| p.multi.as_ref()).filter(|_| ok);
+                    let card = multi.and_then(|multi| {
+                        let mut most = sl::present::MultiFrame {
+                            version: sl::present::MULTI_VERSION,
+                            ..Default::default()
+                        };
+                        // SAFETY: under the lock, Streamline started on this
+                        // device; `most` lives through the call
+                        let r = unsafe { (multi.get)(&mut most) };
+                        (r == vk::Result::SUCCESS).then_some(most.max_generated)
+                    });
+                    crate::fg_count::set_most(card, if multi.is_some() { crate::fg_count::FG_FRAMES_MOST } else { 1 });
+                    if let Some(most) = card.filter(|_| ok) {
+                        log::info!("DLSS: frame generation makes up to {most} frames for one drawn here");
+                    }
+                }
             }
             if RR_DEVICE.load(Ordering::Relaxed) {
                 // (Streamline's answer alone: a refusal of the feature on
@@ -5211,19 +5272,22 @@ mod imp {
         }
 
         /// Hands this frame over, once its commands are submitted:
-        /// `generated` (none: the rendered frame alone) and `real`, both
-        /// left by the frame in the transfer source layout. `ready` is
+        /// `generated`, in the order they are shown (none: the rendered
+        /// frame alone; more than one only where sl-ngx takes them,
+        /// `fg_count::most`), and `real`, all left by the frame in the
+        /// transfer source layout. `ready` is
         /// signalled after everything submitted so far. Ok(Some(value)):
         /// taken, the images are the presenter's until `released` reaches
         /// `value` ([`Presenter::turn`]); Ok(None): not taken
         /// (the presenter was paused, or still had a frame waiting after
-        /// `wait`, less where one waited in vain just before), the images
-        /// stay the viewer's. Err: the presenter is
-        /// gone or failed, frame generation stops presenting through it.
+        /// `wait`, less where one waited in vain just before:
+        /// `Backlog::patience`), the images stay the viewer's. Err: the
+        /// presenter is gone or failed, frame generation stops presenting
+        /// through it.
         pub(crate) fn hand_over(
             &mut self,
             queue: &wgpu::Queue,
-            generated: Option<(&wgpu::Texture, (u32, u32))>,
+            generated: &[(&wgpu::Texture, (u32, u32))],
             real: (&wgpu::Texture, (u32, u32)),
             wait: std::time::Duration,
         ) -> Result<Option<u64>, String> {
@@ -5245,10 +5309,11 @@ mod imp {
                 height: 0,
             };
             let real = image(real.0, real.1).ok_or("not a Vulkan texture")?;
-            let generated = match generated {
-                Some((texture, size)) => image(texture, size).ok_or("not a Vulkan texture")?,
-                None => none,
-            };
+            let generated = generated
+                .iter()
+                .map(|&(texture, size)| image(texture, size))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("not a Vulkan texture")?;
             self.value += 1;
             let value = self.value;
             // `ready` signalled by the next submission, which comes after
@@ -5261,10 +5326,22 @@ mod imp {
                 None => return Err(String::from("not a Vulkan queue")),
             }
             queue.submit(std::iter::empty());
+            let number = self.token.map_or(0, |(_, f)| f);
             let frame = sl::present::Frame {
                 version: sl::present::VERSION,
-                frame: self.token.map_or(0, |(_, f)| f),
-                generated,
+                frame: number,
+                generated: generated.first().copied().unwrap_or(none),
+                real,
+                ready: self.ready,
+                ready_value: value,
+                released: self.released,
+                released_value: value,
+            };
+            let frames = sl::present::Frames {
+                version: sl::present::MULTI_VERSION,
+                frame: number,
+                generated_count: generated.len() as u32,
+                generated: generated.as_ptr(),
                 real,
                 ready: self.ready,
                 ready_value: value,
@@ -5275,16 +5352,20 @@ mod imp {
             let wait = wait.min(self.backlog.patience(std::time::Instant::now()));
             let wait_ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
             // SAFETY: under the lock, the presenter live on its start;
-            // `frame` lives through the call, its images and timelines as
-            // its contract asks (the caller's and `self`'s)
-            let r = self.call(|fns, raw| unsafe { (fns.present)(raw, &frame, wait_ns) });
+            // `frame`, `frames` and the images it points to live through the
+            // call, the images and timelines as its contract asks (the
+            // caller's and `self`'s)
+            let r = self.call(|fns, raw| match &fns.multi {
+                Some(multi) if generated.len() > 1 => unsafe { (multi.present)(raw, &frames, wait_ns) },
+                _ => unsafe { (fns.present)(raw, &frame, wait_ns) },
+            });
             self.mark(sl::pcl::PRESENT_END);
             self.token = None;
             match r {
                 Some(vk::Result::SUCCESS) => {
                     self.taken_before = self.taken;
                     self.taken = value;
-                    self.backlog.handed(std::time::Instant::now());
+                    self.backlog.handed_set(generated.len(), std::time::Instant::now());
                     Ok(Some(value))
                 }
                 Some(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
@@ -5316,7 +5397,7 @@ mod imp {
             let st = self.stats()?;
             Some(format!(
                 "the presenter took {}, skipped {}, presented {} generated and {} real, {} swapchains at {}x{}, copies {:.2} ms \
-                 on the GPU, {:.1} ms between frames, {:.1} ms between the two presents, low latency {}, last error {}",
+                 on the GPU, {:.1} ms between frames, {:.1} ms between two presents, low latency {}, last error {}",
                 st.frames_accepted,
                 st.frames_skipped,
                 st.generated_presented,
@@ -5990,6 +6071,7 @@ mod imp {
     struct GuidesU {
         inv_view_proj: [[f32; 4]; 4],
         eye: [f32; 4],
+        gbuf_steps: [u32; 4],
     }
 
     /// Ray Reconstruction's guides (`RenderSettings::rr_guides`), at
@@ -7009,6 +7091,7 @@ mod imp {
                 let u = GuidesU {
                     inv_view_proj: (f.proj * f.view).inverse().to_cols_array_2d(),
                     eye: f.camera_pos.extend(1.0).to_array(),
+                    gbuf_steps: [f.gbuf_steps[0], f.gbuf_steps[1], 0, 0],
                 };
                 queue.write_buffer(&rr.buffer, 0, bytemuck::bytes_of(&u));
                 let target = |view| {
@@ -7516,16 +7599,15 @@ mod imp {
         /// dlss_fg.rs `Interface` draws it; None with `AURORA_DLSS_FG_UI=0`)
         /// and the copies of the depth and the motion
         /// ([`Dlss::fg_copy_inputs`]) tagged with the frame's token, and
-        /// frame generation asked on for the present, [`fg_frames`]
-        /// generated per frame drawn (1 for 2x, at most what the GPU says),
-        /// the interface recomposed over them when `ui` is given (guide
+        /// frame generation asked on for the present, the interface recomposed over them when `ui` is given (guide
         /// §6.6: the scene and the interface interpolated apart, so the
         /// interface does not move with the scene). Off with `hudless` None (the setting off, a modal's blur, a
         /// resize to come), for a frame DLSS did not draw, for a window
         /// under the smallest size it takes, and at a size its status was
         /// not OK at; `keep` keeps the feature's memory through an off of a
-        /// moment. The commands go after the encoder's; None when there
-        /// are none to run.
+        /// moment; `frames` are generated for this one drawn, no more than
+        /// the GPU makes. The commands go after the encoder's; None when
+        /// there are none to run.
         #[cfg(windows)]
         pub fn fg_present(
             &mut self,
@@ -7533,6 +7615,7 @@ mod imp {
             hudless: Option<&wgpu::TextureView>,
             ui: Option<&wgpu::TextureView>,
             keep: bool,
+            frames: u32,
         ) -> Option<wgpu::CommandBuffer> {
             // (one left by a present whose outcome was not taken)
             self.fg_win.outcome = None;
@@ -7552,6 +7635,7 @@ mod imp {
                 self.fg_win.state_read = true;
                 if let Some(state) = self.fg_state() {
                     (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+                    crate::fg_count::set_most(Some(self.fg_win.max), crate::fg_count::FG_FRAMES_MOST);
                     log::info!(
                         "DLSS frame generation: up to {}x here, windows from {} pixels a side",
                         state.num_frames_to_generate_max + 1,
@@ -7618,10 +7702,7 @@ mod imp {
                 );
             }
             let on = tagged.is_some();
-            let frames = match self.fg_win.max {
-                0 => 1,
-                max => fg_frames().min(max),
-            };
+            let frames = frames.clamp(1, self.fg_win.max.max(1));
             let apart = on && ui_tagged.is_some();
             let mut options = sl::DlssgOptions::new(
                 if on { sl::dlssg_mode::ON } else { sl::dlssg_mode::OFF },
@@ -7940,6 +8021,7 @@ mod imp {
             };
             self.fg_win.outcome.get_or_insert(Ok(()));
             (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+            crate::fg_count::set_most(Some(self.fg_win.max), crate::fg_count::FG_FRAMES_MOST);
             self.fg_win.presented_total += u64::from(state.num_frames_actually_presented);
             self.fg_win.drawn_total += 1;
             let n = self.fg_win.presents;
@@ -8117,14 +8199,24 @@ mod imp {
         /// (a photo's tiles refused, then the render targets made again).
         /// Where it must be made again, the gate decides. The depth and
         /// motion are tagged with the evaluate for that.
+        ///
+        /// `nth`: which generated frame of how many for this frame drawn,
+        /// from 1 on: (1, 1) is the one halfway, (1, 3) a quarter of the
+        /// way from the last frame. Called for each in turn, with the same images
+        /// but `out`, which may be the same one once it was read. The first
+        /// after a reset, or of a new feature, makes no frame and is told to
+        /// NGX as one of one: none of the others is asked for then.
         pub fn generate(
             &mut self,
             encoder: &mut wgpu::CommandEncoder,
             hudless: &wgpu::TextureView,
             out: &wgpu::TextureView,
             reset: bool,
+            nth: (u32, u32),
         ) -> Result<Option<(wgpu::CommandBuffer, bool)>, super::FgFailed> {
-            let (token, mut constants) = self.fg_frame.take().ok_or("no DLSS evaluate this frame")?;
+            // (kept for the frame's next one)
+            let frame = if nth.0 < nth.1 { self.fg_frame } else { self.fg_frame.take() };
+            let (token, mut constants) = frame.ok_or("no DLSS evaluate this frame")?;
             if !self.on() || self.lost.get() {
                 return Err("DLSS is off".into());
             }
@@ -8272,6 +8364,18 @@ mod imp {
                     ];
                     let mut inputs = vec![(&raw const handle).cast::<sl::Base>()];
                     inputs.extend(tags.iter().map(|tag| (&raw const *tag).cast::<sl::Base>()));
+                    // (an sl-ngx without it makes the only one, which is
+                    // all that is asked of it: fg_count.rs)
+                    #[cfg(target_os = "linux")]
+                    let (index, count) = if constants.reset == sl::TRUE { (1, 1) } else { nth };
+                    #[cfg(target_os = "linux")]
+                    if count > 1 {
+                        let set = multi_fns(lib).ok_or((None, String::from("this sl-ngx makes one frame")))?;
+                        let r = (set.set_generated)(fg.id, index, count);
+                        if r != vk::Result::SUCCESS {
+                            return Err((None, format!("slngxSetGeneratedFrame {index} of {count}: {r}")));
+                        }
+                    }
                     let code = (lib.evaluate)(sl::FEATURE_DLSS_G, token, inputs.as_ptr(), inputs.len() as u32, cmd);
                     sl::check(code).map_err(|e| (Some(code), format!("slEvaluateFeature (frame generation): {e}")))
                 });
@@ -8705,6 +8809,7 @@ mod imp {
             _: &wgpu::TextureView,
             _: &wgpu::TextureView,
             _: bool,
+            _: (u32, u32),
         ) -> Result<Option<(wgpu::CommandBuffer, bool)>, super::FgFailed> {
             match self.0 {}
         }
@@ -8721,6 +8826,7 @@ mod imp {
             _: Option<&wgpu::TextureView>,
             _: Option<&wgpu::TextureView>,
             _: bool,
+            _: u32,
         ) -> Option<wgpu::CommandBuffer> {
             match self.0 {}
         }
@@ -9130,7 +9236,7 @@ pub(crate) fn fg_fail_range(value: &str) -> Option<std::ops::RangeInclusive<u64>
 
 /// The room for frame generation's feature, as its gate reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FgRoom {
+pub(crate) enum FgRoom {
     /// no reading, and none to wait for: made, as before
     Unknown,
     /// the reading began before the last made ([`FG_MADE_AT`]), or the
@@ -9192,7 +9298,7 @@ fn fg_room_now(budget: u64, usage: u64, allocated: u64, then: u64) -> i64 {
     not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
     allow(dead_code, reason = "builds with DLSS only")
 )]
-fn fg_room(device: &wgpu::Device) -> FgRoom {
+pub(crate) fn fg_room(device: &wgpu::Device) -> FgRoom {
     let memory = *FG_MEMORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let made_at = *FG_MADE_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     fg_room_at(
@@ -9694,7 +9800,7 @@ impl SimMarks {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "305c8a934cbd2904e068f63e3e1f37c784143337";
+pub(crate) const SL_NGX_COMMIT: &str = "4d3cdb22b63b8d5558abd7aaa7236cc09aaec653";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

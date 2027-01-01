@@ -14,7 +14,7 @@ use super::widgets::{self, ActionKind};
 use crate::camera::track;
 use crate::director::Director;
 use crate::director::lights::{FADE, MAX_CHANGES, Strength, TrackLights};
-use crate::snapshot::placed_lights::Tint;
+use crate::snapshot::placed_lights::{Kind, Tint};
 use crate::theme::Palette;
 use aurora_i18n::{number, tr};
 use egui::{Color32, Id, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2};
@@ -90,9 +90,11 @@ pub fn title(index: usize, time: f64) -> String {
 /// light is as the film begins.
 pub fn describe(lights: &TrackLights, index: usize) -> Vec<String> {
     let line = |slot: u8, strength: Option<Strength>, tint: Option<Tint>| {
+        // (a cloud that was a light below 0 is at the 0 its slider shows)
+        let kind = lights.lights().iter().find(|l| l.slot == slot).map_or(Kind::Bulb, |l| l.kind);
         let strength = strength.map(|s| {
             if s.on {
-                format!("{}%", number(f64::from(s.brightness * 100.0), 0))
+                format!("{}%", number(f64::from(s.level(kind) * 100.0), 0))
             } else {
                 tr!("photo-vf-off").to_owned()
             }
@@ -824,6 +826,15 @@ mod tests {
         set(&mut d, 2, |l| l.tint = Tint::Rgb([154, 60, 255]));
         d.track.lights.unset(2, 0, Side::Strength);
         assert_eq!(describe(&d.track.lights, 2), [line("#9A3CFF")]);
+        // below 0 a cloud has nothing to take: it is told as its slider shows it
+        set(&mut d, 2, |l| l.brightness = -0.5);
+        let below = format!("{}%", number(-50.0, 0));
+        assert!(describe(&d.track.lights, 2)[0].contains(&below));
+        set(&mut d, 0, |l| (l.kind, l.brightness) = (Kind::Bokeh, -0.5));
+        for change in [0, 2] {
+            let told = &describe(&d.track.lights, change)[0];
+            assert!(told.contains(&format!("{}%", number(0.0, 0))) && !told.contains(&below), "{told}");
+        }
         // the Start: every light, as the film begins
         assert_eq!(describe(&d.track.lights, 0).len(), 2);
         assert!(describe(&d.track.lights, 99).is_empty());

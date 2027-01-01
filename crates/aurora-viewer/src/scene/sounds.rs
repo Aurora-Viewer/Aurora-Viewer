@@ -463,6 +463,11 @@ pub struct SoundManager {
     /// World voices whose stop the mixer's full command queue dropped:
     /// resent by `update` until the stop lands.
     stops_retry: Vec<u64>,
+    /// Voices a packet ended since the last `update`, with their object:
+    /// they sound on until that frame's starts, where the object's next
+    /// sound takes their place, so that it is never silent in between. The
+    /// others end with that frame (`end_replaced`).
+    replaced: Vec<(Uuid, u64)>,
     /// When the decoded sounds were last held against their limits.
     trimmed: Option<Instant>,
     /// Dropped sources since the last per-minute summary, by kind
@@ -535,6 +540,7 @@ impl SoundManager {
             doppler: Default::default(),
             heard: Default::default(),
             stops_retry: Vec::new(),
+            replaced: Vec::new(),
             trimmed: None,
             drops_since_summary: (0, 0),
             parked_drops_since_summary: 0,
@@ -714,13 +720,13 @@ impl SoundManager {
             if s.flags & FLAG_LOOP != 0 {
                 // llStopSound: the loop goes away
                 if let Some(p) = s.playing {
-                    stop(engine, &mut self.stops_retry, p.voice);
+                    self.replaced.push((object, p.voice));
                 }
                 self.sources.remove(&object);
             } else {
                 if flags & FLAG_STOP != 0 {
                     if let Some(p) = s.playing.take() {
-                        stop(engine, &mut self.stops_retry, p.voice);
+                        self.replaced.push((object, p.voice));
                     }
                     s.pending = None;
                 }
@@ -815,6 +821,7 @@ impl SoundManager {
             return;
         }
         self.want(sound);
+        let ready = self.clips.get(&sound).is_some_and(|c| c.clip.is_some());
         let created = !self.sources.contains_key(&object);
         let s = self.sources.entry(object).or_insert(Source {
             owner: Uuid::nil(),
@@ -855,11 +862,12 @@ impl SoundManager {
             s.flags = flags;
             return;
         }
-        // not queued: stop the current sound first (SL-1541)
-        if let Some(p) = s.playing.take()
-            && !stop(engine, &mut self.stops_retry, p.voice)
-        {
-            s.stopped_voice = Some(p.voice);
+        // not queued: the current sound gives way to it (SL-1541). The Second
+        // Life viewer stops one and starts the other in one go
+        // (LLViewerObject::setAttachedSound, indra/newview/llviewerobject.cpp);
+        // here the start waits for `update`, and so does the stop
+        if let Some(p) = s.playing.take() {
+            self.replaced.push((object, p.voice));
         }
         s.sound = sound;
         s.flags = flags;
@@ -879,6 +887,11 @@ impl SoundManager {
         s.suspended_voice = None;
         s.retired_voices.clear();
         s.absent_since = None;
+        // a sound not downloaded yet starts later still: silence meanwhile,
+        // as in the Second Life viewer
+        if !ready {
+            self.end_replaced(engine, Some(object));
+        }
     }
 
     /// AttachedSoundGainChange (llAdjustSoundVolume).
@@ -960,6 +973,7 @@ impl SoundManager {
                 stop(engine, &mut self.stops_retry, p.voice);
             }
         }
+        self.end_replaced(engine, None);
         self.sources.clear();
         self.triggered.clear();
         // and whatever Sfx voice was lost track of before: nothing of the
@@ -1187,6 +1201,24 @@ impl SoundManager {
             gain * Self::attenuation(l, d),
             Vec3::new(dir.dot(l.right), dir.dot(l.forward), dir.dot(l.up)),
         )
+    }
+
+    /// Stop the voices replaced since the last frame (those of `only`, when
+    /// given) whose place no start took. A start that takes one ends it in
+    /// the mixer itself (`AudioEngine::replace_world`): stopped as its packet
+    /// arrived, the old sound was over a whole mixer buffer or more before the
+    /// new one began, heard as a gap at every switch (issue #7567).
+    fn end_replaced(&mut self, engine: Option<&AudioEngine>, only: Option<Uuid>) {
+        for (object, voice) in self.replaced.extract_if(.., |(o, _)| only.is_none_or(|id| *o == id)) {
+            // a stop the full queue dropped holds back the start still to
+            // come, until it lands
+            if !stop(engine, &mut self.stops_retry, voice)
+                && let Some(s) = self.sources.get_mut(&object)
+                && s.playing.is_none()
+            {
+                s.stopped_voice = Some(voice);
+            }
+        }
     }
 
     /// Plays the mixer dropped at its voice cap never sounded, though the
@@ -1590,7 +1622,7 @@ impl SoundManager {
         // both, so a world play is not started past the cap either (the
         // mixer would drop it unseen; reconcile_dropped is the backstop
         // for the other producers sharing the mixer)
-        let mut in_mixer = self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len();
+        let mut in_mixer = self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len() + self.replaced.len();
         self.audible.clear();
         let glide = self.heard.step(now);
         for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
@@ -1628,9 +1660,14 @@ impl SoundManager {
             // a restart waits while its own previous voice's stop is
             // still unqueued (the mixer would admit it alongside the old
             // rendition); other sounds' starts do not wait for it
+            // the voice this start would take the place of, counted in
+            // `in_mixer` already
+            let replaced = (kind == 0 && playing.is_none())
+                .then(|| self.replaced.iter().position(|(o, _)| *o == key))
+                .flatten();
             let audible = within_radius
                 && voices < MAX_VOICES
-                && in_mixer < aurora_audio::MAX_WORLD_VOICES
+                && (in_mixer < aurora_audio::MAX_WORLD_VOICES || replaced.is_some())
                 && (playing.is_some() || !prev_voice.is_some_and(|v| self.stops_retry.contains(&v)));
             // (panned from where it is heard; its distance stays its own)
             // (a new sound of an object heard from elsewhere starts there)
@@ -1737,9 +1774,10 @@ impl SoundManager {
                     // a play the mixer's full command queue drops never
                     // started: keep the sound pending and retry next frame
                     // instead of believing a phantom voice is playing
+                    let old = replaced.map(|i| self.replaced[i].1);
                     let sent = engine.is_none_or(|e| match place {
-                        Placement::Panned(g) => e.play_world(voice, Channel::Sfx, &clip, looped, g),
-                        Placement::Binaural(g, d) => e.play_world_binaural(voice, Channel::Sfx, &clip, looped, g, d.to_array()),
+                        Placement::Panned(g) => e.replace_world(old, voice, Channel::Sfx, &clip, looped, g),
+                        Placement::Binaural(g, d) => e.replace_world_binaural(old, voice, Channel::Sfx, &clip, looped, g, d.to_array()),
                     });
                     if !sent {
                         // the tentative heard-from start above belongs to
@@ -1749,7 +1787,10 @@ impl SoundManager {
                     }
                     self.next_voice += 1;
                     voices += 1;
-                    in_mixer += 1;
+                    match replaced {
+                        Some(i) => drop(self.replaced.swap_remove(i)),
+                        None => in_mixer += 1,
+                    }
                     let sent_rate = rate == 1.0 || engine.is_none_or(|e| e.world_rate(voice, rate));
                     if !at_listener {
                         self.audible.push(Audible { voice, pos, emitter });
@@ -1781,6 +1822,7 @@ impl SoundManager {
                 None => {}
             }
         }
+        self.end_replaced(engine, None);
         // triggered sounds: done once played, or too late
         self.triggered.retain(|t| match t.playing {
             Some(p) => p.length.is_none_or(|len| now.duration_since(p.started) < len),
@@ -1923,7 +1965,8 @@ impl SoundManager {
         // previews share the mixer's world voices with what is playing
         // (and with stops it has not landed yet): past its cap a play is
         // dropped there, so start none past it
-        let mut used = self.voices() + self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len();
+        let mut used =
+            self.voices() + self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len() + self.replaced.len();
         self.previews.retain(|asset, (asked, playing)| {
             if world.derender.sound_blocked(*asset, Uuid::nil(), 0) {
                 if let Some(p) = *playing {
@@ -3181,6 +3224,82 @@ mod tests {
         sounds.update(None, &world, &listener, now + Duration::from_millis(20));
         assert_eq!(sounds.voices(), 0, "the loop stays stopped when its object returns");
         assert!(sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_none());
+    }
+
+    /// Issue #7567: a sound its object replaces sounds on until the frame's
+    /// starts are sent, so the object is not silent in between; the same when
+    /// its script stops one loop and starts another. Nothing it leaves behind
+    /// outlives that frame, nor waits for a sound not downloaded yet.
+    #[test]
+    fn a_replaced_sound_ends_with_the_start_of_the_next_one() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let [first, second, missing] = [61, 62, 63].map(Uuid::from_u128);
+        let listener = Listener::looking(Vec3::ZERO, Vec3::Y, false, false);
+        for flags in [0, FLAG_LOOP] {
+            for stopped_first in [false, true] {
+                let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-switch-tests"));
+                for asset in [first, second] {
+                    sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+                }
+                let now = Instant::now();
+                sounds.set_attached(None, child, first, 0.6, flags);
+                sounds.update(None, &world, &listener, now);
+                let old = sounds.sources[&child].playing.expect("first sound playing").voice;
+                if stopped_first {
+                    sounds.set_attached(None, child, Uuid::nil(), 0.6, FLAG_STOP);
+                }
+                sounds.set_attached(None, child, second, 0.6, flags);
+                assert_eq!(sounds.replaced, [(child, old)], "not stopped before the new one starts");
+                assert!(sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_some());
+                sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+                assert_ne!(sounds.sources[&child].playing.expect("second sound playing").voice, old);
+                assert!(sounds.replaced.is_empty(), "the old one ends in the same frame");
+
+                // stopped at once: the next one cannot start yet; the same
+                // when a stop, or a sound that could start, came in between
+                match (stopped_first, flags) {
+                    (true, _) => sounds.set_attached(None, child, Uuid::nil(), 0.6, FLAG_STOP),
+                    (false, FLAG_LOOP) => sounds.set_attached(None, child, first, 0.6, flags),
+                    _ => {}
+                }
+                sounds.set_attached(None, child, missing, 0.6, flags);
+                assert!(sounds.replaced.is_empty(), "nothing waits for a sound not downloaded");
+                sounds.update(None, &world, &listener, now + Duration::from_millis(40));
+                assert!(sounds.sources[&child].playing.is_none() && sounds.replaced.is_empty());
+
+                sounds.set_attached(None, child, second, 0.6, flags);
+                sounds.update(None, &world, &listener, now + Duration::from_millis(60));
+                sounds.set_attached(None, child, first, 0.6, flags);
+                sounds.clear(None);
+                assert!(sounds.replaced.is_empty(), "nor does it outlive the session");
+            }
+        }
+    }
+
+    /// Issue #7567: objects that all switch sounds in one frame, as many as
+    /// may play beside previews that fill the mixer, all go on playing: each
+    /// next sound has the room of the one it replaces.
+    #[test]
+    fn switches_at_the_voice_cap_silence_no_object() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let [first, second] = [64, 65].map(Uuid::from_u128);
+        let listener = Listener::looking(Vec3::ZERO, Vec3::Y, false, false);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-cap-switch-tests"));
+        for asset in [first, second] {
+            sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        }
+        let now = Instant::now();
+        sounds.set_attached(None, child, first, 0.6, FLAG_LOOP);
+        sounds.update(None, &world, &listener, now);
+        let old = sounds.sources[&child].playing.expect("first sound playing").voice;
+        // the rest of the mixer's room is held by stops still to land
+        sounds.stops_retry = (0..aurora_audio::MAX_WORLD_VOICES as u64 - 1).map(|v| 1_000_000 + v).collect();
+        sounds.set_attached(None, child, second, 0.6, FLAG_LOOP);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_ne!(sounds.sources[&child].playing.expect("the next sound plays").voice, old);
+        assert!(sounds.replaced.is_empty());
     }
 
     /// A play the mixer dropped at its voice cap never sounds, though the

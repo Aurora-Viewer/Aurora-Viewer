@@ -59,7 +59,7 @@ pub fn page(cx: &mut Cx) {
         });
     });
     let off = !cx.s.chat_commands.enabled;
-    cx.group(tr!("common-teleport-commands"), |cx| {
+    cx.series().group(tr!("common-teleport-commands"), |cx| {
         cx.greyed(off);
         command(
             cx,
@@ -130,7 +130,7 @@ pub fn page(cx: &mut Cx) {
             &field!(chat_commands.track_pos),
         );
     });
-    cx.group(tr!("common-camera-and-display-commands"), |cx| {
+    cx.series().group(tr!("common-camera-and-display-commands"), |cx| {
         cx.greyed(off);
         command(
             cx,
@@ -169,7 +169,7 @@ pub fn page(cx: &mut Cx) {
             &field!(chat_commands.paste_cam),
         );
     });
-    cx.group(tr!("common-other-commands"), |cx| {
+    cx.series().group(tr!("common-other-commands"), |cx| {
         cx.greyed(off);
         command(
             cx,

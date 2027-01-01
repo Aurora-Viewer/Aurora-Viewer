@@ -4700,6 +4700,100 @@ fn a_real_menu_drag_can_return_an_entry_to_another_submenu() {
     assert_eq!(children[inserted + 1].button.command, "menu:common-build/poser-title");
 }
 
+/// While the menu is searched, its closest entry stands above the others: a
+/// drop beside any other row goes where that row is, and none beside this one.
+#[test]
+fn a_command_dropped_in_the_searched_menu_goes_beside_the_row_under_it() {
+    let entry = |id: &str, parent: &str, name: &str| commands::Entry {
+        button: ToolButton {
+            command: format!("menu:{id}"),
+            icon: String::new(),
+            tooltip: name.to_owned(),
+        },
+        parent: parent.to_owned(),
+        group: parent.is_empty(),
+        info: false,
+        separator: false,
+        enabled: true,
+        checked: None,
+        keys: String::new(),
+    };
+    let entries = [
+        entry("one", "", "One"),
+        entry("one/hidden", "menu:one", "Other"),
+        entry("one/blog", "menu:one", "Blog"),
+        entry("two", "", "Two"),
+        entry("two/analog", "menu:two", "Analog"),
+        entry("two/log", "menu:two", "Log x"),
+        entry("three", "", "Three"),
+        entry("three/catalog", "menu:three", "Catalog"),
+    ];
+    let dropped = |beside: &str| {
+        let (ctx, p) = (egui::Context::default(), crate::theme::Theme::default().palette());
+        let (settings, mut state, mut time) = (ToolbarSettings::default(), ToolbarUi::default(), 0.0);
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let catalogue = commands::Catalogue {
+                    entries: entries.to_vec(),
+                    unnamed: Vec::new(),
+                };
+                commands::publish(ui.ctx(), catalogue);
+                state.prepare(ui.ctx(), &settings);
+                menu::popup_at(ui.ctx(), Id::unique("searched"), egui::pos2(40.0, 40.0), &mut true, &p, |ui| {
+                    menu::searchable(ui, &p, |ui| commands::show(ui, &p, &mut state, &settings, ""));
+                });
+            });
+            output.textures_delta.clear();
+            state.pending.take()
+        };
+        let row = |id: &str| {
+            ctx.data(|data| data.get_temp::<Rect>(Id::unique(("main_menu_entry", format!("menu:{id}").as_str()))))
+                .expect("a row of the menu")
+        };
+        let moved = egui::Event::PointerMoved;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for _ in 0..3 {
+            frame(Vec::new());
+        }
+        frame(vec![egui::Event::Text("log".into())]);
+        for _ in 0..3 {
+            frame(Vec::new());
+        }
+        assert!(row("two/log").bottom() < row("one/blog").top(), "the closest stands on top");
+        let from = row("three/catalog").center();
+        frame(vec![moved(from), button(from, true)]);
+        for _ in 0..3 {
+            frame(vec![moved(from + Vec2::new(12.0, 0.0))]);
+        }
+        assert!(ToolbarUi::dragging(&ctx));
+        let to = row(beside).center_top() + Vec2::new(0.0, 3.0);
+        for _ in 0..3 {
+            frame(vec![moved(to)]);
+        }
+        match frame(vec![button(to, false)]) {
+            Some(Edit::MenuInsert(parent, command, rank)) => Some((parent, command, rank)),
+            Some(_) => panic!("another edit beside {beside}"),
+            None => None,
+        }
+    };
+    let catalog = "menu:three/catalog".to_owned();
+    assert_eq!(dropped("one/blog"), Some(("menu:one".into(), catalog.clone(), 1)));
+    assert_eq!(dropped("two/analog"), Some(("menu:two".into(), catalog, 0)));
+    assert_eq!(dropped("two/log"), None);
+}
+
 #[test]
 fn menu_row_right_click_adds_and_removes_its_toolbar_command_without_running_it() {
     fn click(bench: &mut Bench, point: Pos2, button: egui::PointerButton) {

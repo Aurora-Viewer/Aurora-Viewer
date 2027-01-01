@@ -379,8 +379,9 @@ struct Direct {
     // legacy one (`lamp_light`), their shadows in it but on a projector's
     // ambiance
     lamps: vec3<f32>,
-    // what the lights below zero take, unshadowed (its luminance)
-    taken: f32,
+    // what the lights below zero take, unshadowed: one through a coloured
+    // picture takes more of one colour than of another
+    taken: vec3<f32>,
 };
 
 // `Direct` at a hit: the sun with a shadow ray (`offset` off the surface),
@@ -438,13 +439,17 @@ fn bounced_share(lit: HitLight) -> f32 {
     return select(traced_share(lit), 1.0, bounce_of_arriving(lit));
 }
 
-// `light` without the luminance `taken` of it, its hue kept, to black at most
-// (common.wgsl `darkened`).
-fn hit_darkened(light: vec3<f32>, taken: f32) -> vec3<f32> {
-    if (!(taken > 0.0)) {
-        return light;
+// What the lights below zero take of the face `hit_diffuse` lit last, as it
+// sends it back (its luminance).
+var<private> hit_taken: f32 = 0.0;
+
+// How much of `shown`, all that this face sends but its glow, what it mirrors
+// too, those lights leave: none at the least (common.wgsl `lamps_leave`).
+fn hit_left(shown: vec3<f32>) -> f32 {
+    if (!(hit_taken > 0.0)) {
+        return 1.0;
     }
-    return light * max(1.0 - taken / max(dot(light, LUMA), 1e-6), 0.0);
+    return max(1.0 - hit_taken / max(dot(shown, LUMA), 1e-6), 0.0);
 }
 
 // The diffuse colour a hit's surface sends back, lit as the view's pixels
@@ -465,8 +470,8 @@ fn hit_darkened(light: vec3<f32>, taken: f32) -> vec3<f32> {
 // lighting as common.wgsl has it: `ll_classic_sun_ambient` for a legacy
 // face, `ll_classic_pbr`'s diffuse for a PBR one, with softenLightF's
 // final scale and multiPointLightF's (`ll_final_scale`, `ll_local_scale`).
-// What the lights below zero take dims it (`hit_darkened`), both as the face
-// sends them back.
+// Without what the lights below zero take, which is set apart (`hit_taken`) for
+// the caller to dim all the face sends by it (`hit_left`).
 // Not here: the ambient occlusion and the sun through a tinted pane, which
 // are the view's.
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
@@ -477,9 +482,11 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
     if (model < 0.5) {
         if (pbr) {
             let color = base * (1.0 - metallic);
-            return hit_darkened(color * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced), dot(color, LUMA) * d.taken);
+            hit_taken = dot(color * d.taken, LUMA);
+            return color * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced);
         }
-        return hit_darkened(base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced), dot(base, LUMA) * d.taken);
+        hit_taken = dot(base * d.taken, LUMA);
+        return base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced);
     }
     let classic = model < 1.5;
     let final_scale = select(1.0, 1.1, classic);
@@ -500,7 +507,8 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
         let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * bounced;
         // (`lamp_light` is over pi: pbrCalcPointLightOrSpotLight's diffuse)
-        return hit_darkened(col * final_scale + color * d.lamps * local_scale, dot(color, LUMA) * d.taken * local_scale);
+        hit_taken = dot(color * d.taken, LUMA) * local_scale;
+        return col * final_scale + color * d.lamps * local_scale;
     }
     var light: vec3<f32>;
     if (classic) {
@@ -513,7 +521,8 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         }
         light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
     }
-    return hit_darkened(base * ((light + bounced) * final_scale + d.lamps * local_scale), dot(base, LUMA) * d.taken * local_scale);
+    hit_taken = dot(base * d.taken, LUMA) * local_scale;
+    return base * ((light + bounced) * final_scale + d.lamps * local_scale);
 }
 
 // A lit colour `col` at `rel` from the eye, behind the haze between them,
