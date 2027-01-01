@@ -18465,7 +18465,7 @@ What the inventory must show with these scenarios:
   video memory is short (`budget_memory`): from a reading that leaves
   nothing free past the margin of a growth ahead of need until one that
   leaves 384 MB, and the log says so once each way (`rt shadows: … MB of
-  video memory free past the margin, a frame poses the least`);
+  video memory free past the margin, a frame builds the least`);
   `AURORA_VRAM_BUDGET_MB` shows it on a large card. In a group of detailed
   avatars that all animate, look at the others' skin (between the thighs,
   a raised arm, a face and chest going dark): with `4`, hard dark patches

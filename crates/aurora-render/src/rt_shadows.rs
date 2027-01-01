@@ -222,12 +222,18 @@ fn shared_vertices(known: Option<u32>, index_count: u32) -> u32 {
 }
 
 /// [`Posed::vertices`] and [`Posed::mesh`] of a face of `index_count`
-/// indices, `known` being what the arena says of the mesh at its first
-/// vertex (`GeometryArena::mesh_of`).
-fn shared_mesh(known: Option<(u32, u32)>, index_count: u32) -> (u32, u32) {
-    match shared_vertices(known.map(|(vertices, _)| vertices), index_count) {
+/// indices from `first_index`, `known` being what the arena says of the
+/// mesh at its first vertex (`GeometryArena::mesh_of`). A face whose
+/// indices are not all its mesh's own shares nothing: its level would be
+/// built over another mesh's indices, or past the arena's.
+fn shared_mesh(known: Option<crate::arena::Mesh>, first_index: u32, index_count: u32) -> (u32, u32) {
+    let within = |m: &crate::arena::Mesh| {
+        first_index >= m.first_index && u64::from(first_index) + u64::from(index_count) <= u64::from(m.first_index) + u64::from(m.indices)
+    };
+    let known = known.filter(within);
+    match shared_vertices(known.map(|m| m.vertices), index_count) {
         0 => (0, 0),
-        vertices => (vertices, known.map_or(0, |(_, number)| number)),
+        vertices => (vertices, known.map_or(0, |m| m.number)),
     }
 }
 
@@ -235,12 +241,13 @@ fn shared_mesh(known: Option<(u32, u32)>, index_count: u32) -> (u32, u32) {
 /// with (`mesh_of`: the arena's now). A mesh that took the place of one
 /// freed, with as many indices at the same place, changes nothing its
 /// face's record says, and its level would be updated in place with other
-/// indices than its build's. Looked for at the meshes `reserved` since last
-/// frame (sorted), or at every face when those were not `noted`.
-fn mesh_swapped(faces: &[Posed], noted: bool, reserved: &[u32], mesh_of: impl Fn(u32) -> Option<(u32, u32)>) -> bool {
+/// indices than its build's. Looked for at the meshes reserved or freed
+/// since last frame (`changed`, sorted), or at every face when those were
+/// not `noted`.
+fn mesh_swapped(faces: &[Posed], noted: bool, changed: &[u32], mesh_of: impl Fn(u32) -> Option<crate::arena::Mesh>) -> bool {
     faces.iter().any(|f| {
-        (!noted || reserved.binary_search(&f.base_vertex).is_ok())
-            && (f.vertices, f.mesh) != shared_mesh(mesh_of(f.base_vertex), f.index_count)
+        (!noted || changed.binary_search(&f.base_vertex).is_ok())
+            && (f.vertices, f.mesh) != shared_mesh(mesh_of(f.base_vertex), f.first_index, f.index_count)
     })
 }
 
@@ -605,8 +612,8 @@ const POSE_FRAME_MS: f64 = 50.0;
 /// A card without timestamps keeps the least.
 static POSE_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(POSED_VERTICES);
 
-/// `AURORA_RT_POSE_BUDGET=<millions of vertices>`: the budget held there,
-/// for a comparison (`4`: the fixed count of before).
+/// `AURORA_RT_POSE_BUDGET=<millions of corners>`: the budget held there,
+/// for a comparison (`4`: the least).
 fn forced_budget() -> Option<u64> {
     static FORCED: OnceLock<Option<u64>> = OnceLock::new();
     *FORCED.get_or_init(|| {
@@ -724,8 +731,9 @@ pub(crate) fn budget_memory(allowance: Option<u64>) {
     POSE_HELD.store(if held { 2 } else { 1 }, Relaxed);
     if held {
         log::info!(
-            "rt shadows: {} MB of video memory free past the margin, a frame poses the least ({POSED_VERTICES} vertices)",
-            allowance >> 20
+            "rt shadows: {} MB of video memory free past the margin, a frame builds the least ({} triangles)",
+            allowance >> 20,
+            POSED_VERTICES / 3
         );
     } else if was == Some(true) {
         log::info!("rt shadows: video memory free again, a frame poses what the card has the time for");
@@ -1650,7 +1658,7 @@ pub(crate) struct PoseTracker {
     /// The skeletons' faces were last read with `AURORA_RT_AB`'s `shared`
     /// taken out ([`ab_shared_off`]).
     unshared: bool,
-    /// The meshes reserved since last frame
+    /// The meshes reserved or freed since last frame
     /// (`GeometryArena::take_reserved`), kept for its room.
     reserved: Vec<u32>,
 }
@@ -2655,8 +2663,11 @@ pub(crate) fn gather(
     if std::mem::replace(&mut tracker.unshared, unshared) != unshared {
         tracker.skeletons.values_mut().for_each(|s| s.dirty = true);
     }
-    for key in take_apart() {
-        if let Some(s) = tracker.skeletons.get_mut(&key).filter(|s| !s.apart) {
+    // (of these faces: a key is a palette's first entry, which another
+    // skeleton takes once this one is gone, and the card's word comes a
+    // few frames late)
+    for (key, faces) in take_apart() {
+        if let Some(s) = tracker.skeletons.get_mut(&key).filter(|s| !s.apart && s.hash == faces) {
             (s.apart, s.dirty) = (true, true);
         }
     }
@@ -2679,7 +2690,7 @@ pub(crate) fn gather(
             let (vertices, mesh) = if unshared {
                 (0, 0)
             } else {
-                shared_mesh(arena.mesh_of(base_vertex), index_count)
+                shared_mesh(arena.mesh_of(base_vertex), face.first_index, index_count)
             };
             let face = Posed {
                 record: id,
@@ -3227,19 +3238,20 @@ fn place_groups(faces: &Faces, ceiling: u64, placing: &mut Placing) {
 
 /// The skeletons the card found a vertex of that is not finite ([`Found`]),
 /// for the main thread to pose a triangle a thread ([`Skeleton::apart`]).
-static APART: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+static APART: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
 
-/// The skeleton of this key has a vertex that is not finite.
-fn pose_apart(key: u32) {
+/// The skeleton of this key and these faces ([`PosedGroup::faces`]) has a
+/// vertex that is not finite.
+fn pose_apart(skeleton: (u32, u64)) {
     if let Ok(mut apart) = APART.lock()
-        && !apart.contains(&key)
+        && !apart.contains(&skeleton)
     {
-        apart.push(key);
+        apart.push(skeleton);
     }
 }
 
 /// The skeletons to pose a triangle a thread from now on, taken once.
-fn take_apart() -> Vec<u32> {
+fn take_apart() -> Vec<(u32, u64)> {
     APART.lock().map(|mut apart| std::mem::take(&mut *apart)).unwrap_or_default()
 }
 
@@ -3257,8 +3269,11 @@ fn take_apart() -> Vec<u32> {
 struct Found {
     flags: wgpu::Buffer,
     /// Each read back, its state and the skeleton of each of its words.
-    ring: Vec<(wgpu::Buffer, Arc<std::sync::atomic::AtomicU8>, Vec<u32>)>,
+    ring: Vec<(wgpu::Buffer, Arc<std::sync::atomic::AtomicU8>, Vec<(u32, u64)>)>,
     next: usize,
+    /// The read back this frame's words were sent to ([`Self::send`]),
+    /// until the frame is known to be submitted ([`Self::submitted`]).
+    sent: Option<usize>,
     /// The words the last pose pass may have set.
     words: u64,
 }
@@ -3292,13 +3307,14 @@ impl Found {
             flags: Self::written(device, 0),
             ring: ring.collect(),
             next: 0,
+            sent: None,
             words: 0,
         }
     }
 
     /// Once a frame, before its pass: the words that came back, as the
     /// skeletons `said` to have a vertex that is not finite.
-    fn take(&mut self, mut said: impl FnMut(u32)) {
+    fn take(&mut self, mut said: impl FnMut((u32, u64))) {
         use std::sync::atomic::Ordering;
         for (buffer, state, keys) in &self.ring {
             match state.load(Ordering::Acquire) {
@@ -3335,8 +3351,8 @@ impl Found {
     }
 
     /// After the pass: its words to a read back that is free, with the
-    /// skeleton of each (`keys`).
-    fn send(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, keys: impl Iterator<Item = u32>) {
+    /// skeleton of each (`keys`: its key and its faces' hash).
+    fn send(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, keys: impl Iterator<Item = (u32, u64)>) {
         use std::sync::atomic::Ordering;
         if self.words == 0 {
             return;
@@ -3352,7 +3368,21 @@ impl Found {
         kept.extend(keys);
         encoder.copy_buffer_to_buffer(&self.flags, 0, readback, 0, self.words * 4);
         state.store(WRITTEN, Ordering::Release);
+        self.sent = Some(self.next);
         self.next = (self.next + 1) % self.ring.len();
+    }
+
+    /// The frame was submitted, or was not `accepted`: its copy never ran
+    /// then, and the read back holds the words of an earlier frame, which
+    /// are not these skeletons'.
+    fn submitted(&mut self, accepted: bool) {
+        use std::sync::atomic::Ordering;
+        if let Some(sent) = self.sent.take()
+            && !accepted
+        {
+            let (_, state, _) = &self.ring[sent];
+            let _ = state.compare_exchange(WRITTEN, FREE, Ordering::AcqRel, Ordering::Acquire);
+        }
     }
 }
 
@@ -5803,9 +5833,6 @@ impl Poser {
         self.found.take(pose_apart);
         place_groups(faces, self.ceiling, &mut self.placing);
         let (mut total, mut corners) = (self.placing.vertices, self.placing.corners);
-        if total > POSED_VERTICES {
-            self.heavy = self.frame;
-        }
         let skeletons = (self.placing.table.len(), total, corners);
         // (the cells in what the skeletons left of the frame's budget and
         // of the posed buffer: a vertex an index, a triangle a thread)
@@ -5835,9 +5862,14 @@ impl Poser {
         }
         let (shared_faces, shared_vertices) = self.placing.shared;
         // (a level built over a mesh's indices is given every vertex a
-        // u16 index reaches, [`shared_size`]: that many past the last)
+        // u16 index reaches, [`face_size`]: that many past the last)
         let reach = if shared_faces > 0 { FACE_VERTICES } else { 0 };
         let bytes = (total + reach).next_power_of_two().max(3 << 10) * POSED_BYTES;
+        // (whatever takes the buffer past its least keeps it: a load that
+        // goes back and forth over the line would make it again each time)
+        if total + reach > POSED_VERTICES {
+            self.heavy = self.frame;
+        }
         // (the room a heavy nearest avatar took is given back once it has
         // not been posed for a while)
         let kept = self.frame - self.heavy <= HEAVY_KEPT;
@@ -5930,7 +5962,7 @@ impl Poser {
                 .posed
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
-            run.iter().filter(|f| f.vertices > 0).map(|_| group.key)
+            run.iter().filter(|f| f.vertices > 0).map(|_| (group.key, group.faces))
         });
         self.found.send(device, encoder, keys);
         skeletons
@@ -7463,6 +7495,7 @@ impl RtShadows {
     /// effect. Do not trace them on a later frame or release the old
     /// members on the assumption that the replacement ran.
     pub(crate) fn submitted(&mut self, accepted: bool) -> Vec<wgpu::Blas> {
+        self.poser.found.submitted(accepted);
         if !accepted {
             self.making.draw_rejected(std::time::Instant::now());
             self.start_afresh();
@@ -13416,12 +13449,30 @@ fn rule(v: vec4<f32>) -> f32 {{
             opaque: true,
             strands: false,
         };
-        assert_eq!(shared_mesh(Some((110, 7)), 600), (110, 7));
+        // (a mesh of 1,200 indices, whose first is the arena's 0)
+        let mesh = |(vertices, number): (u32, u32)| crate::arena::Mesh {
+            vertices,
+            number,
+            first_index: 0,
+            indices: 1_200,
+        };
+        assert_eq!(shared_mesh(Some(mesh((110, 7))), 0, 600), (110, 7));
+        assert_eq!(shared_mesh(Some(mesh((110, 7))), 600, 600), (110, 7));
         // (a vertex an index, or unknown: no mesh's number)
-        assert_eq!(shared_mesh(Some((600, 7)), 600), (0, 0));
-        assert_eq!(shared_mesh(None, 600), (0, 0));
+        assert_eq!(shared_mesh(Some(mesh((600, 7))), 0, 600), (0, 0));
+        assert_eq!(shared_mesh(None, 0, 600), (0, 0));
+        // (indices that are not all the mesh's own: past its last, before
+        // its first, and a first index whose sum wraps)
+        assert_eq!(shared_mesh(Some(mesh((110, 7))), 603, 600), (0, 0));
+        let later = crate::arena::Mesh {
+            first_index: 300,
+            ..mesh((110, 7))
+        };
+        assert_eq!(shared_mesh(Some(later), 297, 600), (0, 0));
+        assert_eq!(shared_mesh(Some(later), 300, 600), (110, 7));
+        assert_eq!(shared_mesh(Some(mesh((110, 7))), u32::MAX - 2, 600), (0, 0));
         let faces = [face(0, 110, 7), face(400, 0, 0), face(900, 110, 9)];
-        let arena = |meshes: [(u32, (u32, u32)); 3]| move |first: u32| meshes.iter().find(|m| m.0 == first).map(|m| m.1);
+        let arena = move |meshes: [(u32, (u32, u32)); 3]| move |first: u32| meshes.iter().find(|m| m.0 == first).map(|m| mesh(m.1));
         let same = arena([(0, (110, 7)), (400, (600, 8)), (900, (110, 9))]);
         assert!(!mesh_swapped(&faces, true, &[0, 400, 900], same));
         assert!(!mesh_swapped(&faces, false, &[], same));
@@ -13429,7 +13480,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let other = arena([(0, (110, 7)), (400, (600, 8)), (900, (110, 12))]);
         assert!(mesh_swapped(&faces, true, &[900], other));
         assert!(mesh_swapped(&faces, false, &[], other));
-        // (looked for at the meshes reserved since alone)
+        // (looked for at the meshes reserved or freed since alone)
         assert!(!mesh_swapped(&faces, true, &[0, 400], other));
         assert!(!mesh_swapped(&faces, true, &[], other));
         // one with fewer vertices than indices where a vertex an index stood
@@ -13438,6 +13489,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // and a mesh freed, with none in its place yet
         let freed = move |first: u32| same(first).filter(|_| first != 0);
         assert!(mesh_swapped(&faces, false, &[], freed));
+        assert!(mesh_swapped(&faces, true, &[0], freed));
     }
 
     /// The faces posed a vertex a thread are the first of the posed buffer
@@ -13577,10 +13629,12 @@ fn rule(v: vec4<f32>) -> f32 {{
     fn rt_shadows_the_skeletons_to_pose_a_triangle_a_thread_are_taken_once() {
         // (the one test of the shared list: the others would race it)
         let _ = take_apart();
-        pose_apart(300);
-        pose_apart(900);
-        pose_apart(300);
-        assert_eq!(take_apart(), [300, 900]);
+        pose_apart((300, 1));
+        pose_apart((900, 1));
+        pose_apart((300, 1));
+        // (the same key with other faces is another skeleton's word)
+        pose_apart((300, 2));
+        assert_eq!(take_apart(), [(300, 1), (900, 1), (300, 2)]);
         assert!(take_apart().is_empty());
     }
 
@@ -16331,16 +16385,29 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(blas_of(&poser, 0) == first && blas_of(&poser, 300) == second);
 
         // the second skeleton's vertices are not numbers: it meets no ray,
-        // the others are as they were, and the card says which it is
+        // the others are as they were. Of a frame that was not submitted
+        // the card's words are not read: its copy never ran, and the read
+        // back holds an earlier frame's
         let (met, _) = frame(&mut poser, [-0.5, 0.25, f32::NAN, 0.5], false);
         assert_eq!(met, [(1.5, 0.0), (1.5, 1.0), (0.75, 0.0), MISS, (0.5, 0.0), MISS]);
+        poser.found.submitted(false);
         let mut said = Vec::new();
-        for _ in 0..2 {
-            poser.found.take(|key| said.push(key));
-            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-        }
-        poser.found.take(|key| said.push(key));
-        assert!(!said.is_empty() && said.iter().all(|&key| key == 300), "{said:?}");
+        let heard = |poser: &mut Poser, said: &mut Vec<(u32, u64)>| {
+            for _ in 0..2 {
+                poser.found.take(|skeleton| said.push(skeleton));
+                device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            }
+            poser.found.take(|skeleton| said.push(skeleton));
+        };
+        heard(&mut poser, &mut said);
+        assert!(said.is_empty(), "{said:?}");
+        // and of one that was, the card says which skeleton it is, with
+        // the faces it had
+        let (met, _) = frame(&mut poser, [-0.5, 0.25, f32::NAN, 0.5], false);
+        assert_eq!(met, [(1.5, 0.0), (1.5, 1.0), (0.75, 0.0), MISS, (0.5, 0.0), MISS]);
+        poser.found.submitted(true);
+        heard(&mut poser, &mut said);
+        assert!(!said.is_empty() && said.iter().all(|&skeleton| skeleton == (300, 2)), "{said:?}");
 
         // posed a triangle a thread, with another level: still no ray met
         // while it is not numbers, and met again once it is

@@ -452,17 +452,32 @@ pub struct GeometryArena {
     /// many they are, and the ray tracer poses each of a rigged face's
     /// once, and builds its level over the mesh's own indices
     /// ([`Self::mesh_of`]).
-    spans: Option<HashMap<u32, (u32, u32)>>,
+    spans: Option<HashMap<u32, Mesh>>,
     /// The last number given, and the first vertices of the meshes
-    /// reserved since they were last taken ([`Self::take_reserved`]): None
-    /// once they are more than [`RESERVED_NOTED`].
+    /// reserved or freed since they were last taken
+    /// ([`Self::take_reserved`]): None once they are more than
+    /// [`RESERVED_NOTED`].
     numbered: u32,
     reserved: Option<Vec<u32>>,
 }
 
-/// The meshes reserved between two frames that are noted one by one
-/// ([`GeometryArena::take_reserved`]): a frame that loads more is told so.
-const RESERVED_NOTED: usize = 64;
+/// The meshes reserved or freed between two frames that are noted one by
+/// one ([`GeometryArena::take_reserved`]): a frame with more is told so.
+const RESERVED_NOTED: usize = 256;
+
+/// A mesh as the ray tracer's pose pass knows it
+/// ([`GeometryArena::mesh_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mesh {
+    pub vertices: u32,
+    /// Another for each mesh reserved, and never 0: a mesh that takes the
+    /// place of one freed, with other indices at the same place, is told
+    /// from it.
+    pub number: u32,
+    /// Its indices in the arena's.
+    pub first_index: u32,
+    pub indices: u32,
+}
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
 const SKIN_SIZE: u64 = std::mem::size_of::<SkinVertex>() as u64;
@@ -550,19 +565,16 @@ impl GeometryArena {
         }
     }
 
-    /// How many vertices the mesh whose first vertex is `first` has, and
-    /// its number: None where the device does not trace, and for what is
-    /// no mesh's first vertex. The number is another for each mesh
-    /// reserved, and never 0: a mesh that takes the place of one freed,
-    /// with other indices at the same place, is told from it.
-    pub(crate) fn mesh_of(&self, first: u32) -> Option<(u32, u32)> {
+    /// The mesh whose first vertex is `first`: None where the device does
+    /// not trace, and for what is no mesh's first vertex.
+    pub(crate) fn mesh_of(&self, first: u32) -> Option<Mesh> {
         self.spans.as_ref()?.get(&first).copied()
     }
 
-    /// The first vertices of the meshes reserved since this was last
-    /// called, into `out`: at those alone may [`Self::mesh_of`] say another
-    /// mesh than it did. False, and none, when they were too many to note:
-    /// it may then say another anywhere.
+    /// The first vertices of the meshes reserved or freed since this was
+    /// last called, into `out`: at those alone may [`Self::mesh_of`] say
+    /// something else than it did. False, and none, when they were too
+    /// many to note: it may then say something else anywhere.
     pub(crate) fn take_reserved(&mut self, out: &mut Vec<u32>) -> bool {
         out.clear();
         match &mut self.reserved {
@@ -1034,11 +1046,14 @@ impl GeometryArena {
         }?;
         if let Some(spans) = &mut self.spans {
             self.numbered = self.numbered.wrapping_add(1).max(1);
-            spans.insert(m.vertex_offset, (m.vertex_count, self.numbered));
-            match &mut self.reserved {
-                Some(noted) if noted.len() < RESERVED_NOTED => noted.push(m.vertex_offset),
-                noted => *noted = None,
-            }
+            let mesh = Mesh {
+                vertices: m.vertex_count,
+                number: self.numbered,
+                first_index: m.index_offset,
+                indices: m.index_count,
+            };
+            spans.insert(m.vertex_offset, mesh);
+            self.note(m.vertex_offset);
         }
         Some(m)
     }
@@ -1136,10 +1151,19 @@ impl GeometryArena {
         Some(m)
     }
 
+    /// Notes a mesh reserved or freed ([`Self::take_reserved`]).
+    fn note(&mut self, first: u32) {
+        match &mut self.reserved {
+            Some(noted) if noted.len() < RESERVED_NOTED => noted.push(first),
+            noted => *noted = None,
+        }
+    }
+
     pub fn free(&mut self, m: MeshAlloc) {
         self.skin_slots.forget(m);
         if let Some(spans) = &mut self.spans {
             spans.remove(&m.vertex_offset);
+            self.note(m.vertex_offset);
         }
         if let Some(in_place) = &mut self.in_place {
             return in_place.free(m);
@@ -2240,7 +2264,7 @@ mod tests {
             };
             let (a, b) = (mesh(&mut arena, 5, 12), mesh(&mut arena, 300, 900));
             let traced = !features.is_empty();
-            let vertices = |arena: &GeometryArena, first: u32| arena.mesh_of(first).map(|(vertices, _)| vertices);
+            let vertices = |arena: &GeometryArena, first: u32| arena.mesh_of(first).map(|mesh| mesh.vertices);
             let known = |count: u32| traced.then_some(count);
             assert_eq!(vertices(&arena, a.vertex_offset), known(5));
             assert_eq!(vertices(&arena, b.vertex_offset), known(300));
@@ -2270,11 +2294,20 @@ mod tests {
                     "the place of the mesh freed"
                 );
                 assert_ne!(arena.mesh_of(c.vertex_offset), first);
-                assert!(arena.mesh_of(c.vertex_offset).is_some_and(|(_, number)| number != 0));
+                let mesh = arena.mesh_of(c.vertex_offset).expect("the new mesh");
+                assert_ne!(mesh.number, 0);
+                assert_eq!((mesh.first_index, mesh.indices), (c.index_offset, 12));
             }
-            // and is the one said to be reserved since
+            // and its place is said twice: freed, then reserved
             assert!(arena.take_reserved(&mut reserved));
-            assert_eq!(reserved, if traced { vec![c.vertex_offset] } else { Vec::new() });
+            assert_eq!(
+                reserved,
+                if traced {
+                    vec![a.vertex_offset, c.vertex_offset]
+                } else {
+                    Vec::new()
+                }
+            );
             assert!(arena.take_reserved(&mut reserved) && reserved.is_empty());
             // more than are noted: any mesh may be another, said once
             let many: Vec<_> = (0..=RESERVED_NOTED).map(|_| mesh(&mut arena, 3, 3)).collect();
