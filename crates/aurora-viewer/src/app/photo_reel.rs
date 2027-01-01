@@ -504,11 +504,10 @@ impl App {
             ReelAction::ApplyPick(id) => {
                 self.snapshots.reel.pick_sel = None;
                 self.snapshots.reel.pick_apply = Some(id);
-                // the list of our picks: AgentProfile / AvatarPicksReply
+                // the list of our picks: AgentProfile / AvatarPicksReply,
+                // asked again so a pick made since the last read is listed
                 let me = self.world.agent_id;
-                if self.world.profiles.get(&me).is_none() {
-                    self.send(aurora_net::NetCommand::RequestProfile(me));
-                }
+                self.send(aurora_net::NetCommand::RequestProfile(me));
             }
             ReelAction::Reveal(id) => {
                 if let Some(path) = self.snapshots.reel.reel.get(id).and_then(|p| p.on_disk()) {
@@ -796,7 +795,7 @@ impl App {
     }
 
     /// The pick's details arrived: finish a waiting apply.
-    fn photo_reel_pick_pending(&mut self) {
+    pub(super) fn photo_reel_pick_pending(&mut self) {
         let Some((photo_id, pick_id)) = self.snapshots.reel.pick_pending else {
             return;
         };

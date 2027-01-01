@@ -4006,6 +4006,9 @@ LUT_3D_SIZE {n}
         } else {
             self.snapshots.reel.quick.close();
         }
+        // a pick photo waiting for its pick's details finishes even if the
+        // reel was closed meanwhile
+        self.photo_reel_pick_pending();
         if !self.panels.snapshot {
             // (a closed window leaves the 360° format, and its panorama is let go)
             self.snapshots.ui.set_pano(false);
