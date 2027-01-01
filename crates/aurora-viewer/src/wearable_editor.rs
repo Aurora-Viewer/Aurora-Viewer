@@ -224,11 +224,12 @@ pub struct State {
     /// Export of the draft to an appearance XML.
     pub xml_export: crate::shape_editor::xml_export::Export,
     /// Full color picker for the layer tint (kinds 4-16), named so it does
-    /// not fight the build editor's picker over the same window id.
+    /// not fight the build editor's picker over the same window id. Its
+    /// Apply/palette preferences live in `Settings::wearable_color_picker`,
+    /// apart from the build picker's (`settings.build.color_picker`), so the
+    /// two editors do not fight over one shared set and the preferences
+    /// survive a logout.
     pub color_picker: crate::ui::color_picker::ColorPicker,
-    /// Its own Apply/palette preferences, so build and wearable settings do
-    /// not fight over one shared set.
-    pub color_picker_prefs: crate::ui::color_picker::Preferences,
     color_session: Option<ColorSession>,
 }
 
@@ -261,7 +262,6 @@ impl Default for State {
             xml: Default::default(),
             xml_export: Default::default(),
             color_picker: crate::ui::color_picker::ColorPicker::named("wearable_color_picker".into()),
-            color_picker_prefs: Default::default(),
             color_session: None,
         }
     }

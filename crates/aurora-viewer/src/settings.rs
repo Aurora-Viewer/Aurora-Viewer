@@ -827,6 +827,12 @@ pub struct Settings {
     pub dev_toolbox: Option<crate::dev_toolbox::tools::Layout>,
     /// Local construction preferences and layout, shared by every account.
     pub build: crate::build::BuildSettings,
+    /// The wearable editor's tint picker's own Apply/palette preferences, kept
+    /// apart from the build picker's (`build.color_picker`) so the two editors
+    /// do not fight over one set. Saved here and persisted across a logout, as
+    /// the build picker's are (Firestorm's ApplyColorImmediately and
+    /// ColorPaletteEntry01..32).
+    pub wearable_color_picker: crate::ui::color_picker::Preferences,
     /// Camera (Firestorm "Move & View › View").
     pub camera: crate::camera::CameraSettings,
     /// The crosshair in mouselook (ShowCrosshairs; #1166).
@@ -3118,6 +3124,7 @@ impl Default for Settings {
             debug: DebugView::default(),
             dev_toolbox: None,
             build: Default::default(),
+            wearable_color_picker: Default::default(),
             camera: Default::default(),
             crosshair: Default::default(),
             pointer: Default::default(),
@@ -5916,6 +5923,23 @@ mod tests {
         let restored: Settings = serde_json::from_slice(&saved).expect("restore preferences");
         assert_eq!(restored.audio.output_device, "Speakers");
         assert_eq!(restored.audio.voice_output_device, "Headset");
+    }
+
+    #[test]
+    fn wearable_color_picker_preferences_keep_their_own_settings_across_a_round_trip() {
+        let mut settings = super::Settings::default();
+        settings.wearable_color_picker.apply = false;
+        settings.wearable_color_picker.store(3, [0.25, 0.5, 0.75]);
+        let saved = serde_json::to_vec(&settings).expect("save preferences");
+        let restored: super::Settings = serde_json::from_slice(&saved).expect("restore preferences");
+        assert!(!restored.wearable_color_picker.apply);
+        assert_eq!(restored.wearable_color_picker.palette[3], [0.25, 0.5, 0.75]);
+        // The build picker keeps its own settings: the two editors do not
+        // fight over one shared set.
+        assert!(restored.build.color_picker.apply);
+        // An older file has no wearable picker settings: it takes the defaults.
+        let old: super::Settings = serde_json::from_str(r#"{"build":{}}"#).expect("older preferences");
+        assert_eq!(old.wearable_color_picker, crate::ui::color_picker::Preferences::default());
     }
 
     #[test]

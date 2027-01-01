@@ -97,13 +97,17 @@ impl App {
         self.wearable_local_demo();
         self.wearable_ui.update(&mut self.world);
         let group = self.wearable_ui.group.clone();
+        // The controls are a value, so their borrow of the settings ends here
+        // and the picker's preferences can be borrowed mutably beside them.
+        let controls = (&self.settings).into();
         for action in ui::wearable::show(
             ctx,
             p,
             &mut self.world,
             &mut self.wearable_ui,
             &self.ui_images,
-            (&self.settings).into(),
+            controls,
+            &mut self.settings.wearable_color_picker,
         ) {
             match action {
                 ui::wearable::Action::Appearance(action) => self.appearance_editor_action(action),

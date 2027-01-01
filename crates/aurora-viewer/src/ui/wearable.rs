@@ -104,6 +104,7 @@ pub fn show(
     st: &mut State,
     images: &HashMap<Uuid, egui::TextureHandle>,
     controls: super::shape::AppearanceControls,
+    prefs: &mut crate::ui::color_picker::Preferences,
 ) -> Vec<Action> {
     if !st.open {
         return Vec::new();
@@ -378,7 +379,7 @@ pub fn show(
     if let Some(rgb) = tint_click {
         st.toggle_color_picker(world, rgb);
     }
-    if let Some(event) = st.color_picker.show(ctx, p, &mut st.color_picker_prefs) {
+    if let Some(event) = st.color_picker.show(ctx, p, prefs) {
         st.color_event(world, event);
     }
     if let Some(slot) = choose {
@@ -497,6 +498,7 @@ mod tests {
                     state,
                     &HashMap::new(),
                     crate::ui::shape::AppearanceControls { camera: true, pose: true },
+                    &mut crate::ui::color_picker::Preferences::default(),
                 );
             },
         );
