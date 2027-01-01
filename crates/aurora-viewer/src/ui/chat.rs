@@ -906,10 +906,10 @@ impl ChatUi {
     /// A notification of the nearby chat clicked: its own window, when it has
     /// one, is shown from now on, the keyboard left where it is. Not at its
     /// next draw: a logout may come first, and the window's state is saved
-    /// there (`App::remember_chat_windows`).
-    pub fn show_nearby_window(&mut self, ctx: &egui::Context) {
+    /// there (`App::remember_chat_windows`). False when it has none.
+    pub fn show_nearby_window(&mut self, ctx: &egui::Context) -> bool {
         self.drop_waiting_close(ctx, None);
-        self.popped.raise(None, false);
+        self.popped.raise(None, false)
     }
 
     /// The chat island's button with the nearby chat in its own window:
@@ -1011,7 +1011,8 @@ impl ChatUi {
     /// that draw (`select_main` in [`conversations`]). A logout or a quit may
     /// come first, and the window's state is saved there
     /// (`App::remember_chat_windows`).
-    pub fn answer_asked_open(&mut self, ctx: &egui::Context, world: &mut World, open: bool, contacts_tab: bool) {
+    pub fn answer_asked_open(&mut self, ctx: &egui::Context, world: &mut World, open: bool, contacts_tab: bool, own_windows: bool) {
+        self.own_windows = own_windows;
         if !open || self.main_open || contacts_tab || !super::widgets::open_is_asked(ctx, "conversations") {
             return;
         }

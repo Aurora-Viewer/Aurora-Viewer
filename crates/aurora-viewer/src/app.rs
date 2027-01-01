@@ -9231,11 +9231,18 @@ impl App {
         event_loop.exit();
     }
 
+    /// A conversation opens in a window of its own (`conversations_own_windows`).
+    fn conversations_own_windows(&self) -> bool {
+        self.settings.conversations_own_windows || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option))
+    }
+
     /// Keeps the nearby chat's and Contacts' own windows as they are now.
     fn remember_chat_windows(&mut self) {
         let contacts_tab = self.settings.show_contacts_tab && !self.settings.contacts.torn_off;
+        // (the chat may not have been drawn yet, where this is set)
+        let own_windows = self.conversations_own_windows();
         self.chat_ui
-            .answer_asked_open(&self.egui_ctx, &mut self.world, self.panels.chat, contacts_tab);
+            .answer_asked_open(&self.egui_ctx, &mut self.world, self.panels.chat, contacts_tab, own_windows);
         self.chat_ui.remember_layout(&mut self.settings);
         // a window outside closed while the interface is not drawn: its
         // code, which records it, has not run yet
@@ -24305,8 +24312,7 @@ impl App {
                     .flatten()
                     .unwrap_or(self.settings.conversation_unread_mark);
                 self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
-                self.chat_ui.own_windows = self.settings.conversations_own_windows
-                    || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option));
+                self.chat_ui.own_windows = self.conversations_own_windows();
                 // AURORA_DEMO_CONV_POPOUT: at frame 640, the friend's IM and
                 // the group popped out, or the group opened with the option
                 // on, their windows at the left of the Conversations window

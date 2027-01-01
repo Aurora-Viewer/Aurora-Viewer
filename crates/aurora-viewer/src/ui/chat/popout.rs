@@ -1366,8 +1366,7 @@ mod tests {
                 kit.world.social.focus_im_to_type = true;
             }),
             ("a notification of the desktop clicked", |kit, ctx| {
-                kit.world.social.focus_im = Some(Uuid::nil());
-                kit.st.show_nearby_window(ctx);
+                assert!(kit.st.show_nearby_window(ctx));
             }),
         ];
         for style in STYLES {
@@ -1405,7 +1404,7 @@ mod tests {
         let (mut kit, mut frames, source) = detached_fixture(ChatStyle::Aurora, false);
         close(&mut frames, &mut kit, &source, true);
         assert!(!kit.st.popped.shown(None));
-        kit.st.show_nearby_window(&frames.ctx.clone());
+        assert!(kit.st.show_nearby_window(&frames.ctx.clone()));
         assert!(kit.st.popped.shown(None));
         assert!(!kit.st.popped.focus_requested(None), "the keyboard stays where it is");
     }
@@ -1440,7 +1439,7 @@ mod tests {
             for _ in 0..toggles {
                 crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
             }
-            kit.st.answer_asked_open(&ctx, &mut kit.world, kit.main_open, contacts_tab);
+            kit.st.answer_asked_open(&ctx, &mut kit.world, kit.main_open, contacts_tab, false);
             let mut settings = crate::settings::Settings::default();
             kit.st.remember_layout(&mut settings);
             assert_eq!(settings.nearby_chat_window, saved, "{case}");
@@ -1473,7 +1472,7 @@ mod tests {
             kit.st.open_unasked(ctx, &mut kit.main_open);
             crate::ui::widgets::asked_open(ctx, "conversations", true);
         }
-        let cases: [(&str, bool, Steps, NearbyChatWindow); 10] = [
+        let cases: [(&str, bool, Steps, NearbyChatWindow); 11] = [
             ("a call's own window", true, call, NearbyChatWindow::Detached),
             ("a call in Conversations", false, call, NearbyChatWindow::Hidden),
             (
@@ -1525,6 +1524,16 @@ mod tests {
             ),
             ("closed outside alone", true, close_outside, NearbyChatWindow::Hidden),
             (
+                "a desktop notification clicked, then put away by the chat island's button",
+                true,
+                |kit, ctx| {
+                    kit.st.popped.set_hidden(None, true);
+                    assert!(kit.st.show_nearby_window(ctx));
+                    kit.st.toggle_nearby_window(ctx);
+                },
+                NearbyChatWindow::Hidden,
+            ),
+            (
                 "a notification clicked, then closed outside",
                 true,
                 |kit, ctx| {
@@ -1556,12 +1565,13 @@ mod tests {
                 kit.main_open = false;
                 settle(&mut frames, &mut kit);
                 kit.show_contacts_tab = false;
-                kit.st.own_windows = own_windows;
+                // (set at the draw: not yet before the first one)
+                kit.st.own_windows = draw && own_windows;
                 steps(&mut kit, &ctx);
                 if draw {
                     settle(&mut frames, &mut kit);
                 }
-                kit.st.answer_asked_open(&ctx, &mut kit.world, kit.main_open, false);
+                kit.st.answer_asked_open(&ctx, &mut kit.world, kit.main_open, false, own_windows);
                 let mut settings = crate::settings::Settings::default();
                 kit.st.remember_layout(&mut settings);
                 // (as `App::remember_chat_windows`)
