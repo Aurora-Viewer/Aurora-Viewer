@@ -956,6 +956,20 @@ pub(super) fn gain_slider(ui: &mut egui::Ui, p: &Palette, label: &str, gain: &mu
             .max_decimals(2),
             widgets::TextPolicy::Decimal,
         ));
+        // egui's slider and number take a screen reader's request when they
+        // are gray too, and take a value that is no number with it.
+        let refused = !ui.is_enabled()
+            || ui.input(|input| {
+                use egui::accesskit::{Action, ActionData};
+                [track.id, number.id].into_iter().any(|id| {
+                    input
+                        .accesskit_action_requests(id, Action::SetValue)
+                        .any(|request| matches!(request.data, Some(ActionData::NumericValue(value)) if !value.is_finite()))
+                })
+            });
+        if refused {
+            *gain = before;
+        }
         // ... and hears the gain and its ends, not the handle's place in 0..1.
         ui.ctx().accesskit_node_builder(track.id, |node| {
             node.set_label(label);
@@ -964,7 +978,10 @@ pub(super) fn gain_slider(ui: &mut egui::Ui, p: &Palette, label: &str, gain: &mu
             node.set_numeric_value_step(0.01);
         });
         let mut response = track | number;
-        if *gain != before {
+        if refused {
+            // egui has marked the request it took, which is put back above
+            response.flags.remove(egui::response::Flags::CHANGED);
+        } else if *gain != before {
             response.mark_changed();
         }
         response
@@ -1792,6 +1809,42 @@ mod tests {
             gain_frame(&mut frames, &mut gain, vec![request(action, data)]);
             assert_eq!(gain, expected, "{action:?}");
             assert_eq!(heard(&mut frames, &mut gain).1, Some(f64::from(expected)));
+        }
+        // The number beside the handle can be asked too. Neither takes a value
+        // that is no number, and gray ones take nothing.
+        let (_, platform) = frames.run_with_output(Vec::new(), |ui| {
+            draw_gain(ui, &mut gain);
+        });
+        let nodes = platform.accesskit_update.expect("a tree").nodes;
+        let (number, _) = nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::accesskit::Role::SpinButton)
+            .expect("the number");
+        let set = |value| (Action::SetValue, Some(ActionData::NumericValue(value)));
+        for target in [handle.accesskit_id(), *number] {
+            for (gray, (action, data)) in [
+                (false, set(f64::NAN)),
+                (false, set(f64::INFINITY)),
+                (false, set(f64::NEG_INFINITY)),
+                (true, set(3.0)),
+                (true, (Action::Increment, None)),
+                (true, (Action::Decrement, None)),
+            ] {
+                let request = egui::Event::AccessKitActionRequest(ActionRequest {
+                    action,
+                    target_tree: TreeId::ROOT,
+                    target_node: target,
+                    data: data.clone(),
+                });
+                let mut changed = false;
+                frames.run(vec![request], |ui| {
+                    if gray {
+                        ui.disable();
+                    }
+                    changed |= draw_gain(ui, &mut gain).changed();
+                });
+                assert_eq!((gain, changed), (0.5, false), "{action:?} {data:?}, gray: {gray}");
+            }
         }
     }
 
