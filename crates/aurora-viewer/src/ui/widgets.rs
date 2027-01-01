@@ -3837,17 +3837,30 @@ pub fn asked_open(ctx: &egui::Context, id: &str, asked: bool) {
     });
 }
 
-/// The user opened the floater `id`, and its window has not read it yet
-/// ([`take_asked_open`]).
+/// The user opened the floater `id`, its window has not read it yet
+/// ([`take_asked_open`]), and nothing they did since answers it
+/// ([`answer_open`]).
 pub fn open_is_asked(ctx: &egui::Context, id: &str) -> bool {
     ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with("asked_open")))
         .unwrap_or_default()
 }
 
+/// What the user does now comes after their opening of the floater `id`,
+/// when its window has not read it yet: that window still opens, without
+/// what it would have done more for them. Opening it again asks anew.
+pub fn answer_open(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(id).with("asked_open");
+        if d.get_temp::<bool>(id).is_some() {
+            d.insert_temp(id, false);
+        }
+    });
+}
+
 /// The user opened the floater `id` since the last call ([`asked_open`]).
 pub fn take_asked_open(ctx: &egui::Context, id: &str) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with("asked_open")))
-        .unwrap_or_default()
+        .is_some()
 }
 
 /// The user closed the floater `id` other than by its cross, Ctrl+W or

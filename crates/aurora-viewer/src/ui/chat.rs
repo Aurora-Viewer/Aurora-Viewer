@@ -885,6 +885,13 @@ impl ChatUi {
         }
     }
 
+    /// The user puts the nearby chat's own window away: a Conversations
+    /// window they opened before, not drawn yet (the interface hidden), does
+    /// not bring it back.
+    pub fn nearby_put_away(&self, ctx: &egui::Context) {
+        super::widgets::answer_open(ctx, "conversations");
+    }
+
     /// A notification of the nearby chat clicked: its own window, when it has
     /// one, is shown from now on, the keyboard left where it is. Not at its
     /// next draw: a logout may come first, and the window's state is saved
@@ -900,6 +907,7 @@ impl ChatUi {
     pub fn toggle_nearby_window(&mut self, ctx: &egui::Context) {
         if self.nearby_window_shown(ctx) {
             self.popped.set_hidden(None, true);
+            self.nearby_put_away(ctx);
         } else {
             self.raise_nearby(ctx);
         }
@@ -938,6 +946,7 @@ impl ChatUi {
             }
             NearbyChatShortcut::HideDetached => {
                 self.popped.set_hidden(None, true);
+                self.nearby_put_away(ctx);
             }
             NearbyChatShortcut::ShowDocked => {
                 self.selected = None;
@@ -995,10 +1004,14 @@ impl ChatUi {
         if !open || self.main_open || contacts_tab || !super::widgets::open_is_asked(ctx, "conversations") {
             return;
         }
-        let entries: Vec<Option<uuid::Uuid>> = std::iter::once(None)
-            .chain(world.social.ims.iter().map(|s| Some(s.other)))
-            .collect();
-        if popout::main_selection(&self.popped, self.selected, &entries).is_none() {
+        // a conversation asked to show is opened first by that draw: in its
+        // own window, or in this one, which then has something to show
+        let opening = world.social.focus_im.filter(|f| !f.is_nil());
+        if opening.is_some() && !popout::opens_in_own_window(&self.popped, opening, self.own_windows) {
+            return;
+        }
+        let detached = |conversation| self.popped.contains(conversation) || (conversation.is_some() && conversation == opening);
+        if detached(None) && detached(self.selected) && world.social.ims.iter().all(|s| detached(Some(s.other))) {
             self.raise_nearby(ctx);
         }
     }
@@ -4730,7 +4743,10 @@ pub fn show(
         st.previews.lightbox_keys(ctx);
     }
     // opened by the user as well: theirs wins, whatever the order
+    let nearby_wanted = super::widgets::open_is_asked(ctx, "conversations");
     let asked = super::widgets::take_asked_open(ctx, "conversations");
+    // (the nearby chat's own window put away since: `nearby_put_away`)
+    let put_away = asked && !nearby_wanted;
     st.opened_unasked &= !asked;
     st.reorder.begin(ctx, world);
     // what the thumbnails' menus asked, drawn with the bars before
@@ -4804,8 +4820,9 @@ pub fn show(
                 // that the button always answers (#6938). Not at the start
                 // of a session (unless the user was as quick), nor when its
                 // last conversation closes, nor when the viewer opened it
-                // (`open_unasked`).
-                if *open && !st.main_open && (st.drawn_once || asked) && !st.opened_unasked {
+                // (`open_unasked`), nor when the user put the nearby chat
+                // away since.
+                if *open && !st.main_open && (st.drawn_once || asked) && !st.opened_unasked && !put_away {
                     st.raise_nearby(ctx);
                 }
                 // LLMultiFloater::tabClose (indra/llui/llmultifloater.cpp):

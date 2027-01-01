@@ -1450,6 +1450,105 @@ mod tests {
         }
     }
 
+    /// Whatever else waits with that request, a logout before the next draw
+    /// saves the nearby chat as that draw would leave it: a call about to
+    /// open its conversation in a window of its own, and the nearby chat put
+    /// away before the request or after it.
+    #[test]
+    fn a_logout_before_the_draw_saves_what_the_draw_would() {
+        use crate::settings::NearbyChatWindow;
+        type Steps = fn(&mut Kit, &egui::Context);
+        fn ask(kit: &mut Kit, ctx: &egui::Context) {
+            crate::ui::widgets::toggle_floater(ctx, "conversations", &mut kit.main_open);
+        }
+        // as the cross of its window outside (`app/outside.rs`)
+        fn close_outside(kit: &mut Kit, ctx: &egui::Context) {
+            crate::ui::widgets::close_floater(ctx, &floater_id(None));
+            kit.st.nearby_put_away(ctx);
+        }
+        fn call(kit: &mut Kit, ctx: &egui::Context) {
+            kit.st.popped.remove(Some(JANE));
+            kit.st.popped.set_hidden(None, true);
+            kit.world.social.focus_im = Some(JANE);
+            kit.st.open_unasked(ctx, &mut kit.main_open);
+            crate::ui::widgets::asked_open(ctx, "conversations", true);
+        }
+        let cases: [(&str, bool, Steps, NearbyChatWindow); 8] = [
+            ("a call's own window", true, call, NearbyChatWindow::Detached),
+            ("a call in Conversations", false, call, NearbyChatWindow::Hidden),
+            (
+                "asked, then closed outside",
+                true,
+                |kit, ctx| {
+                    ask(kit, ctx);
+                    close_outside(kit, ctx);
+                },
+                NearbyChatWindow::Hidden,
+            ),
+            (
+                "closed outside, then asked",
+                true,
+                |kit, ctx| {
+                    close_outside(kit, ctx);
+                    ask(kit, ctx);
+                },
+                NearbyChatWindow::Detached,
+            ),
+            (
+                "asked, closed outside, asked again",
+                true,
+                |kit, ctx| {
+                    ask(kit, ctx);
+                    close_outside(kit, ctx);
+                    ask(kit, ctx);
+                    ask(kit, ctx);
+                },
+                NearbyChatWindow::Detached,
+            ),
+            (
+                "asked, then put away by the chat island's button",
+                true,
+                |kit, ctx| {
+                    ask(kit, ctx);
+                    kit.st.toggle_nearby_window(ctx);
+                },
+                NearbyChatWindow::Hidden,
+            ),
+            (
+                "put away by the chat island's button, then asked",
+                true,
+                |kit, ctx| {
+                    kit.st.toggle_nearby_window(ctx);
+                    ask(kit, ctx);
+                },
+                NearbyChatWindow::Detached,
+            ),
+            ("closed outside alone", true, close_outside, NearbyChatWindow::Hidden),
+        ];
+        for (case, own_windows, steps, saved) in cases {
+            for draw in [false, true] {
+                let (mut kit, mut frames, _) = detached_fixture(ChatStyle::Aurora, false);
+                let ctx = frames.ctx.clone();
+                kit.main_open = false;
+                settle(&mut frames, &mut kit);
+                kit.show_contacts_tab = false;
+                kit.st.own_windows = own_windows;
+                steps(&mut kit, &ctx);
+                if draw {
+                    settle(&mut frames, &mut kit);
+                }
+                kit.st.answer_asked_open(&ctx, &kit.world, kit.main_open, false);
+                let mut settings = crate::settings::Settings::default();
+                kit.st.remember_layout(&mut settings);
+                // (as `App::remember_chat_windows`)
+                if crate::ui::widgets::close_waits(&ctx, &floater_id(None)) {
+                    settings.nearby_chat_window = NearbyChatWindow::Hidden;
+                }
+                assert_eq!(settings.nearby_chat_window, saved, "{case}, drawn {draw}");
+            }
+        }
+    }
+
     /// A conference keeps its window's floater when the server gives it its
     /// id: the close that waits is that floater's.
     #[test]
