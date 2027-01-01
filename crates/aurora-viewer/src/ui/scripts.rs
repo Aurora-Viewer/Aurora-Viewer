@@ -229,15 +229,20 @@ impl Editor {
         self.compile_failure_stop_pending = false;
     }
 
+    /// What the script's running state is to be, when that is not (yet)
+    /// what the simulator says: the state to take up again after a failed
+    /// compile, or a Run, a Stop or a recovery not confirmed yet.
+    fn running_intent(&self) -> Option<bool> {
+        if self.compile_failed {
+            Some(self.resume_running)
+        } else {
+            self.requested_running.or(self.recovery_in_flight)
+        }
+    }
+
     fn submit(&mut self) -> Option<Action> {
         let request = Uuid::new_v4();
-        let running = if self.compile_failed {
-            self.resume_running
-        } else {
-            self.requested_running
-                .or(self.recovery_in_flight)
-                .unwrap_or(self.running.unwrap_or(false))
-        };
+        let running = self.running_intent().or(self.running).unwrap_or(false);
         self.saving = Some(PendingSave {
             request,
             source: self.source.clone(),
@@ -409,6 +414,12 @@ impl Editors {
         if let Some(editor) = self.documents.iter_mut().find(|editor| editor.target == target) {
             editor.request_running(running);
         }
+    }
+
+    /// The running state the editor of `target` is to give it, when the
+    /// simulator has not confirmed it ([`Editor::running_intent`]).
+    pub fn running_intent(&self, target: ScriptTarget) -> Option<bool> {
+        self.documents.iter().find(|e| e.target == target)?.running_intent()
     }
 
     pub fn running_refused(&mut self, target: ScriptTarget, running: bool) {
@@ -2497,6 +2508,24 @@ print(\"bye\")"
         editors.running(target, true, None);
 
         assert_eq!(editors.documents[0].requested_running, Some(false));
+    }
+
+    /// What a recompile saves the script with.
+    #[test]
+    fn a_stop_not_confirmed_yet_is_told_until_it_is() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(90),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        assert_eq!(editors.running_intent(target), None, "not open");
+        editors.open(target, "Test".into(), true, true, 0);
+        editors.running(target, true, Some(CompileTarget::Mono));
+        assert_eq!(editors.running_intent(target), None, "as the simulator says");
+        editors.request_running(target, false);
+        assert_eq!(editors.running_intent(target), Some(false));
+        editors.running(target, false, None);
+        assert_eq!(editors.running_intent(target), None);
     }
 
     #[test]

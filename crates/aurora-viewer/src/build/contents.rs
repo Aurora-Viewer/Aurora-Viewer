@@ -112,6 +112,29 @@ pub struct Contents {
     /// trimmed, as its saves read their scripts' rights from them.
     pub pinned: Vec<Uuid>,
     pending_running_confirmation: HashMap<(Uuid, Uuid), (bool, bool)>,
+    /// Saves by an editor answered so far, per object and script name (a
+    /// save gives the script another item id; an empty name: the script was
+    /// not listed, so any of the object's).
+    editor_saves: HashMap<(Uuid, String), u64>,
+}
+
+impl Contents {
+    /// An editor's save of `item` was answered. Counted on its own: a
+    /// listing may leave the asset ids out, and then tells no change.
+    pub fn editor_saved(&mut self, object: Uuid, item: Uuid) {
+        let name = self
+            .objects
+            .get(&object)
+            .and_then(|inv| inv.items.iter().find(|it| it.item_id == item))
+            .map_or_else(String::new, |it| it.name.clone());
+        *self.editor_saves.entry((object, name)).or_default() += 1;
+    }
+
+    /// How many editor saves may have been of the script of that name.
+    pub fn editor_saves(&self, object: Uuid, name: &str) -> u64 {
+        let count = |name: &str| self.editor_saves.get(&(object, name.to_owned())).copied().unwrap_or(0);
+        count("") + if name.is_empty() { 0 } else { count(name) }
+    }
 }
 
 /// "YYYY-MM-DD HH:MM:SS lsl2 script" (LLViewerAssetType::generateDescriptionFor:
@@ -702,6 +725,29 @@ mod tests {
 
     /// Our own change (a rename, a removal, a new item) moves the generation,
     /// so the Contents list rebuilds its cached order.
+    #[test]
+    fn editor_saves_are_counted_by_the_scripts_name() {
+        let (object, item) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut contents = Contents::default();
+        contents.objects.entry(object).or_default().items = vec![TaskItem {
+            item_id: item,
+            name: "Door".into(),
+            ..TaskItem::default()
+        }];
+        contents.editor_saved(object, item);
+        assert_eq!(
+            (contents.editor_saves(object, "Door"), contents.editor_saves(object, "Lamp")),
+            (1, 0)
+        );
+        // listed under another item id since: any of them may be the one
+        contents.editor_saved(object, Uuid::from_u128(3));
+        assert_eq!(
+            (contents.editor_saves(object, "Door"), contents.editor_saves(object, "Lamp")),
+            (2, 1)
+        );
+        assert_eq!(contents.editor_saves(Uuid::from_u128(4), "Door"), 0);
+    }
+
     #[test]
     fn our_own_change_bumps_the_listing_generation() {
         let mut tool = BuildTool::default();

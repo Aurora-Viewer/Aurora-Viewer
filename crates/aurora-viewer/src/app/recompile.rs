@@ -22,7 +22,7 @@
 //! afresh. The window is found by its `slot`, as each queue has one.
 
 use super::*;
-use crate::build::recompile::{Candidate, Need, Outcome, Recompile, Redo};
+use crate::build::recompile::{Candidate, Need, Outcome, Recompile, Redo, Revision};
 use crate::ui::script_queue::QueueEvent;
 use aurora_net::build::BuildCmd;
 use aurora_net::scripts::{ScriptSaved, ScriptTarget};
@@ -109,6 +109,14 @@ impl App {
         }
     }
 
+    /// The revision of a script as known now.
+    fn script_revision(&self, target: ScriptTarget, info: &scripts::ScriptInfo) -> Revision {
+        Revision {
+            asset: info.asset,
+            saves: self.build.contents.editor_saves(target.object, &info.name),
+        }
+    }
+
     /// The script being worked on was saved or replaced since it was read:
     /// its running state, its experience and its text are asked again.
     fn recompile_read_again(&mut self, slot: usize, target: ScriptTarget) {
@@ -154,8 +162,9 @@ impl App {
             }
             Need::Experiences { request, target } => match self.script_info(target) {
                 Some(info) => {
+                    let now = self.script_revision(target, &info);
                     if let Some(r) = self.recompile_mut(slot)
-                        && !r.reading(request, info.asset)
+                        && !r.reading(request, now)
                     {
                         self.recompile_read_again(slot, target);
                         return;
@@ -172,8 +181,9 @@ impl App {
                 Some(info) => {
                     // saved since its experience was asked: that one may be
                     // the older save's
+                    let now = self.script_revision(target, &info);
                     if let Some(r) = self.recompile_mut(slot)
-                        && !r.reading(request, info.asset)
+                        && !r.reading(request, now)
                     {
                         self.recompile_read_again(slot, target);
                         return;
@@ -226,13 +236,19 @@ impl App {
                         // the text read is not to take the place of the
                         // newer one. The grid has no such check: a change
                         // this viewer has not heard of is still lost.
-                        if self.script_editors.saving(target) || self.recompile_ref(slot).is_some_and(|r| r.outdated(request, info.asset)) {
+                        let now = self.script_revision(target, &info);
+                        if self.script_editors.saving(target) || self.recompile_ref(slot).is_some_and(|r| r.outdated(request, now)) {
                             self.recompile_read_again(slot, target);
                             return;
                         }
                         // started or stopped since it was asked (a Run or
-                        // Stop not confirmed yet included)
-                        if let Some(on) = self.build.script_running_wanted(target.object, target.item) {
+                        // Stop not confirmed yet included, its editor's or
+                        // the contents')
+                        if let Some(on) = self
+                            .script_editors
+                            .running_intent(target)
+                            .or_else(|| self.build.script_running_wanted(target.object, target.item))
+                        {
                             options.running = on;
                         }
                         log::info!(
@@ -276,7 +292,7 @@ impl App {
     pub(super) fn recompile_saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
         let mut finished = None;
         let mut compile = None;
-        let asset_now = self.script_info(target).map(|i| i.asset);
+        let revision = self.script_info(target).map(|i| self.script_revision(target, &i));
         for r in self
             .object_menu
             .queues
@@ -288,7 +304,7 @@ impl App {
             // target and asset stand
             let newer = result
                 .as_ref()
-                .is_ok_and(|saved| asset_now.is_some_and(|now| r.superseded(request, now, saved.asset)));
+                .is_ok_and(|saved| revision.is_some_and(|now| r.superseded(request, now, saved.asset)));
             let target_of_save = r.compiles_for(request).filter(|_| !newer);
             if r.saved(request, result) {
                 compile = target_of_save;
@@ -552,6 +568,7 @@ impl App {
             object: target.object,
             script,
             asked,
+            retried: false,
             since: Instant::now(),
         });
     }
@@ -592,19 +609,38 @@ impl App {
                 continue;
             };
             let (target, name) = (row.target, row.script.clone());
-            let listing = self
+            let answered = self
                 .build
                 .contents
                 .objects
                 .get(&target.object)
-                .filter(|i| i.settled() && i.requested >= o.asked)
-                .map(|i| {
-                    i.items
-                        .iter()
-                        .filter(|it| it.asset_type == 10)
-                        .map(|it| (it.item_id, it.name.clone()))
-                        .collect::<Vec<_>>()
-                });
+                .filter(|i| i.settled() && i.requested >= o.asked);
+            // one that failed leaves the contents listed before: asked once
+            // more, then the script opens as it was listed
+            if answered.is_some_and(|i| i.listing_failed()) {
+                if !o.retried
+                    && let Some(idx) = self.world.objects.index_of_uuid(&target.object)
+                {
+                    self.build.refresh_contents(&self.world, idx);
+                    o.asked = self.build.contents.objects.get(&target.object).and_then(|i| i.requested);
+                    o.retried = true;
+                    self.object_menu.opening.push(o);
+                } else {
+                    log::warn!(
+                        "recompile: the contents of object {} could not be listed; opening the script as listed before",
+                        target.object
+                    );
+                    self.recompile_open_now(o.slot, o.row, target);
+                }
+                continue;
+            }
+            let listing = answered.map(|i| {
+                i.items
+                    .iter()
+                    .filter(|it| it.asset_type == 10)
+                    .map(|it| (it.item_id, it.name.clone()))
+                    .collect::<Vec<_>>()
+            });
             let Some(scripts) = listing else {
                 if now.duration_since(o.since) < OPEN_WAIT {
                     self.object_menu.opening.push(o);
@@ -678,5 +714,7 @@ pub(super) struct Opening {
     object: Uuid,
     script: String,
     asked: Option<Instant>,
+    /// That listing failed and was asked for once more.
+    retried: bool,
     since: Instant,
 }

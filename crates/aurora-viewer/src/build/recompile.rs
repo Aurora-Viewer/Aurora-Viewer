@@ -234,6 +234,17 @@ pub enum Need {
     },
 }
 
+/// Which text of a script was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Revision {
+    /// Its asset as listed: nil when the listing leaves it out.
+    pub asset: Uuid,
+    /// The editor saves of it answered by then
+    /// (`contents::Contents::editor_saves`): tells a save apart where the
+    /// asset does not.
+    pub saves: u64,
+}
+
 enum Stage {
     Running,
     Experiences(Uuid),
@@ -250,9 +261,9 @@ struct Current {
     asked: Instant,
     running: bool,
     experience: Uuid,
-    /// The asset its experience and its text were read from
+    /// The revision its experience and its text were read from
     /// ([`Recompile::reading`]).
-    asset: Option<Uuid>,
+    read: Option<Revision>,
 }
 
 /// A save sent for a script of an object taken out since.
@@ -263,7 +274,7 @@ struct LetGo {
     script: String,
     since: Instant,
     compile: CompileTarget,
-    asset: Option<Uuid>,
+    read: Option<Revision>,
 }
 
 struct PendingInclude {
@@ -469,42 +480,42 @@ impl Recompile {
         matches!(current.stage, Stage::Saving(r) if r == request).then(|| self.rows[current.row].compile)
     }
 
-    /// The experience or the text asked for as `request` is that of `asset`.
+    /// The experience or the text asked for as `request` is that of `now`.
     /// False when the script was saved (or replaced) between the two: the
     /// experience read is that of the older one, so it is to start over
     /// ([`Recompile::start_over`]) and not to be loaded.
     #[must_use]
-    pub fn reading(&mut self, request: Uuid, asset: Uuid) -> bool {
+    pub fn reading(&mut self, request: Uuid, now: Revision) -> bool {
         if let Some(c) = self.current.as_mut()
             && matches!(c.stage, Stage::Experiences(r) | Stage::Loading(r) if r == request)
         {
-            return *c.asset.get_or_insert(asset) == asset;
+            return *c.read.get_or_insert(now) == now;
         }
         true
     }
 
     /// The script saved as `request` was saved again since, by its editor:
-    /// the asset it has now (`asset`) is neither the one the save was made
-    /// from nor the one it gave (`saved`).
-    pub fn superseded(&self, request: Uuid, asset: Uuid, saved: Uuid) -> bool {
+    /// such a save was answered, or the asset it has now is neither the one
+    /// the save was made from nor the one it gave (`saved`).
+    pub fn superseded(&self, request: Uuid, now: Revision, saved: Uuid) -> bool {
         let read = match self.let_go.get(&request) {
-            Some(let_go) => let_go.asset,
+            Some(let_go) => let_go.read,
             None => self
                 .current
                 .as_ref()
                 .filter(|c| matches!(c.stage, Stage::Saving(r) if r == request))
-                .and_then(|c| c.asset),
+                .and_then(|c| c.read),
         };
-        asset != saved && read.is_some_and(|read| read != asset)
+        read.is_some_and(|read| read.saves != now.saves || (now.asset != saved && read.asset != now.asset))
     }
 
-    /// The script about to be saved as `request` was read from another asset
-    /// than `asset`, the one it has now: it was saved, or replaced by
-    /// another of its name, since.
-    pub fn outdated(&self, request: Uuid, asset: Uuid) -> bool {
+    /// The script about to be saved as `request` was read from another
+    /// revision than `now`, the one it has now: it was saved, or replaced
+    /// by another of its name, since.
+    pub fn outdated(&self, request: Uuid, now: Revision) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|c| matches!(c.stage, Stage::Saving(r) if r == request) && c.asset.is_some_and(|read| read != asset))
+            .is_some_and(|c| matches!(c.stage, Stage::Saving(r) if r == request) && c.read.is_some_and(|read| read != now))
     }
 
     /// The script being worked on starts over, nothing having been sent for
@@ -519,7 +530,7 @@ impl Recompile {
             c.stage = Stage::Running;
             c.since = now;
             c.asked = now;
-            c.asset = None;
+            c.read = None;
             c.experience = Uuid::nil();
         }
     }
@@ -550,7 +561,7 @@ impl Recompile {
                             script,
                             since: Instant::now(),
                             compile: self.rows[c.row].compile,
-                            asset: c.asset,
+                            read: c.read,
                         },
                     );
                 } else {
@@ -592,6 +603,16 @@ impl Recompile {
     /// its saves gave.
     pub fn object_finished(&self, id: Uuid) -> bool {
         self.object_rows(id).all(|(_, r)| r.outcome.is_some())
+    }
+
+    /// The object's contents are still to be read: it waits for its listing
+    /// (it has no row before the first), or has scripts without a result.
+    pub fn needs_contents(&self, id: Uuid) -> bool {
+        !self.object_finished(id)
+            || self
+                .objects
+                .iter()
+                .any(|o| o.id == id && !matches!(o.listing, Listing::Listed | Listing::Missed))
     }
 
     /// The one row of that object with that script's name, once its rows
@@ -889,7 +910,7 @@ impl Recompile {
             asked: now,
             running: false,
             experience: Uuid::nil(),
-            asset: None,
+            read: None,
         });
     }
 
@@ -1677,13 +1698,17 @@ mod tests {
         }
     }
 
+    fn revision(asset: Uuid) -> Revision {
+        Revision { asset, saves: 0 }
+    }
+
     /// The first script of `q`, read from `asset`, up to its save.
     fn to_its_save(q: &mut Recompile, asset: Uuid, text: &str, now: Instant) -> Uuid {
         let needs = next(q, now);
         let [Need::Load { request, .. }] = needs[..] else {
             panic!("{needs:?}")
         };
-        assert!(q.reading(request, asset));
+        assert!(q.reading(request, revision(asset)));
         assert!(q.loaded(request, Ok(text.into()), now));
         let needs = next(q, now);
         let [Need::Save { request, ref source, .. }] = needs[..] else {
@@ -1704,15 +1729,15 @@ mod tests {
         next(&mut q, now);
         let save = to_its_save(&mut q, older, "older", now);
         assert_eq!(q.compiles_for(save), Some(CompileTarget::Lsl2));
-        assert!(!q.outdated(save, older));
-        assert!(q.outdated(save, newer));
+        assert!(!q.outdated(save, revision(older)));
+        assert!(q.outdated(save, revision(newer)));
         q.start_over(now);
         assert!(!q.owns(save) && q.rows[0].uploaded.is_none());
         assert_eq!(q.step_of(0), Step::Checking);
         // its running state is asked again by the app: nothing before it
         assert!(q.poll(now, |_| None).is_empty());
         let save = to_its_save(&mut q, newer, "newer", now);
-        assert!(!q.outdated(save, newer));
+        assert!(!q.outdated(save, revision(newer)));
         assert!(q.saved(save, &saved(true, &[])));
         assert!(q.finished());
     }
@@ -1734,12 +1759,12 @@ mod tests {
             let [Need::Experiences { request, .. }] = next(&mut q, now)[..] else {
                 panic!()
             };
-            assert!(q.reading(request, asked));
+            assert!(q.reading(request, revision(asked)));
             assert!(q.experiences(request, none(), now));
             let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
                 panic!()
             };
-            assert_eq!(q.reading(request, loaded), asked == loaded);
+            assert_eq!(q.reading(request, revision(loaded)), asked == loaded);
             if asked != loaded {
                 q.start_over(now);
                 assert!(!q.owns(request));
@@ -1760,12 +1785,60 @@ mod tests {
         next(&mut q, now);
         let save = to_its_save(&mut q, read, "text", now);
         for _ in 0..2 {
-            assert!(!q.superseded(save, read, given), "as it was read");
-            assert!(!q.superseded(save, given, given), "a listing told it already");
-            assert!(q.superseded(save, newer, given));
+            assert!(!q.superseded(save, revision(read), given), "as it was read");
+            assert!(!q.superseded(save, revision(given), given), "a listing told it already");
+            assert!(q.superseded(save, revision(newer), given));
             // the same once its object is taken out
             q.remove_object(door);
         }
+    }
+
+    /// A listing without asset ids (nil before and after) does not hide a
+    /// save by the editor.
+    #[test]
+    fn a_save_is_told_without_asset_ids() {
+        let now = Instant::now();
+        let (before, after) = (
+            revision(Uuid::nil()),
+            Revision {
+                asset: Uuid::nil(),
+                saves: 1,
+            },
+        );
+        let given = Uuid::from_u128(52);
+        let mut q = queue(CompileTarget::Lsl2, false);
+        q.add(q.target, [script(1, 0, true, false)]);
+        next(&mut q, now);
+        let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        assert!(q.reading(request, before));
+        assert!(!q.reading(request, after), "saved before its text was asked");
+        q.start_over(now);
+        let save = to_its_save(&mut q, Uuid::nil(), "older", now);
+        assert!(!q.outdated(save, before));
+        assert!(q.outdated(save, after));
+        assert!(!q.superseded(save, before, given));
+        assert!(q.superseded(save, after, given));
+    }
+
+    /// Before its first listing an object has no row, and is not done.
+    #[test]
+    fn an_object_waiting_for_its_listing_needs_its_contents() {
+        let now = Instant::now();
+        let (door, scripts) = object(100, &[1]);
+        let mut q = queue(CompileTarget::Lsl2, false);
+        assert!(!q.needs_contents(door));
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        assert!(q.needs_contents(door), "asked for");
+        q.listed(door, scripts);
+        assert!(q.needs_contents(door), "listed, its rows not made yet");
+        next(&mut q, now);
+        q.abandon("no".into());
+        assert!(!q.needs_contents(door));
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        q.missed(door);
+        assert!(!q.needs_contents(door));
     }
 
     /// Taken out while a script of it compiles, then added again: the

@@ -1016,6 +1016,10 @@ impl App {
     }
 
     pub(super) fn script_saved(&mut self, request: Uuid, target: ScriptTarget, result: Result<ScriptSaved, String>) {
+        // one that failed too: its answer may be what was lost
+        if !target.object.is_nil() {
+            self.build.contents.editor_saved(target.object, target.item);
+        }
         if !self.script_editors.saved(request, target, &result) {
             return;
         }
