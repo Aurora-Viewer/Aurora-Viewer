@@ -96,6 +96,7 @@ mod payment_card;
 mod plain;
 pub(crate) mod popout;
 pub mod previews;
+mod quote;
 mod reorder;
 pub(crate) mod shortcuts;
 pub use reorder::Demo as ReorderDemo;
@@ -4462,19 +4463,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         mark,
                     );
                 } else {
-                    chat_text_marked(
-                        ui,
-                        p,
-                        env.emoji,
-                        world,
-                        line.wording(env.names),
-                        env.want_names,
-                        &visible,
-                        size,
-                        color,
-                        emphasis,
-                        mark,
-                    );
+                    quote::message(ui, env, line, &visible, size, color, emphasis, mark);
                 }
             }
             // Aurora also offers its previews in Lines (#976), extending

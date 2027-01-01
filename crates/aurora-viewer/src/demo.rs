@@ -2212,6 +2212,12 @@ pub fn bubbles_lines(world: &mut crate::world::World, view: Bubbles) {
                 line(ago(2), &me, Uuid::nil(), ChatKind::OWN, aurora_i18n::tr!("demo-bubbles-coming")),
                 line(ago(1), &me, Uuid::nil(), ChatKind::OWN, aurora_i18n::tr!("demo-bubbles-send-tp")),
             ];
+            // AURORA_DEMO_CONV_QUOTE=1: Nova quotes the two messages of the
+            // day before, and we quote her last one (`ui/chat/quote.rs`)
+            if std::env::var("AURORA_DEMO_CONV_QUOTE").is_ok() {
+                lines[2].text = format!("> {}\n> {}\n{}", lines[0].text, lines[1].text, lines[2].text);
+                lines[4].text = format!("> {}\n{}", lines[3].text, lines[4].text);
+            }
             if let Some(extra) = emoji_lines {
                 lines.splice(4..4, extra);
             }
