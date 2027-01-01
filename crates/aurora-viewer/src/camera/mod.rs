@@ -2584,11 +2584,11 @@ impl Camera {
     /// Left-drag orbit after ClickOnAvatarKeepsCamera. When `after_aim` is
     /// true, drop the aim transition so the orbit follows the mouse at once
     /// (no ZoomTime glide under the pointer). A repeated press that skipped
-    /// [`Self::focus_own_surface`] leaves smoothing on, so the unfinished
-    /// orbit keeps gliding.
+    /// [`Self::focus_own_surface`] keeps a running aim and leaves smoothing
+    /// on, so clicking again before ZoomTime ends does not snap.
     pub fn begin_keep_camera_orbit(&mut self, after_aim: bool) {
-        self.anim = None;
         if after_aim {
+            self.anim = None;
             self.smoothing_stop = true;
             self.focus_offset = self.focus_offset_target;
         }
@@ -10703,6 +10703,50 @@ mod tests {
         assert!(
             kept < snapped * 0.25,
             "a repeated press must keep smoothing ({kept}), not jump like after_aim ({snapped})"
+        );
+    }
+
+    #[test]
+    fn a_repeated_keep_camera_press_keeps_a_running_aim() {
+        // Alt-aim starts a ZoomTime glide. A later plain press that skips
+        // re-aiming must leave that glide alone: clearing it snapped the
+        // viewing direction to the unfinished focus.
+        let s = CameraSettings {
+            smoothing: 0.0,
+            zoom_time: 1.0,
+            ..Default::default()
+        };
+        let mut w = hover_world(false);
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let idx = w.objects.index_of_uuid(&w.agent_id).unwrap();
+        let object = pick_focus_object(&w, idx, Instant::now());
+        let hit = cam.avatar.position + Vec3::new(0.2, 0.35, 1.1);
+        cam.alt_focus(hit, object, (hit + Vec3::X, Vec3::NEG_X), &mut w.agent, &s);
+        assert!(cam.anim.is_some(), "alt focus starts the aim transition");
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(cam.anim.is_some(), "aim still running after one frame");
+        let mid_target = cam.target;
+        cam.begin_keep_camera_orbit(false);
+        assert!(cam.anim.is_some(), "a press without a new aim keeps the transition");
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(
+            cam.target.distance(mid_target) < 0.2,
+            "kept aim continues from the mid glide, not the final focus: mid {mid_target} now {}",
+            cam.target
+        );
+        // By contrast, after_aim cancels the transition and takes the final focus.
+        let mut snapped = hover_world(false);
+        let mut cam2 = Camera::default();
+        settle(&mut cam2, &mut snapped, &s);
+        cam2.alt_focus(hit, object, (hit + Vec3::X, Vec3::NEG_X), &mut snapped.agent, &s);
+        cam2.update(&mut snapped, &s, &frame(1.0 / 60.0));
+        let mid2 = cam2.target;
+        cam2.begin_keep_camera_orbit(true);
+        cam2.update(&mut snapped, &s, &frame(1.0 / 60.0));
+        assert!(
+            cam2.target.distance(mid2) > cam.target.distance(mid_target),
+            "after_aim jumps farther toward the final focus than a kept aim"
         );
     }
 
