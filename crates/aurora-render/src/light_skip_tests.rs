@@ -5,6 +5,46 @@
 //! in the place of one for each.
 use crate::blend_tests::{evaluate, frame_accessors, shader_function};
 
+/// Once the highest tap fails to clear the bias, none of the seven
+/// shorter taps can contribute either. Check both sides of the boundary.
+#[test]
+fn normal_map_occlusion_skips_only_zero_angles_gpu() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let fast = shader_function(&common, "normal_map_occlusion_of", &["PI"]);
+    assert!(fast.contains("scale * rise < 0.04999"));
+    let full = shader_function(&common, "normal_map_occlusion_of", &[])
+        .replace("normal_map_occlusion_of", "full")
+        .replace("scale * rise < 0.04999", "rise < 1e-7");
+    let source = fast
+        + &full
+        + "
+fn rule(v: vec4<f32>) -> f32 {
+    let n = vec3<f32>(0, 0, 1);
+    let m = vec3<f32>(1, 0, 0);
+    let dx = vec3<f32>(v.x, 0, 0);
+    let dy = vec3<f32>(0, v.x, 0);
+    let a = normal_map_occlusion_of(n, m, dx, dy, v.y);
+    let b = full(n, m, dx, dy, v.y);
+    return select(-1.0, a, abs(a - b) <= 1e-6);
+}";
+    let mut cases = Vec::new();
+    for z in [0.01_f32, 1.0, 2.5, 5.0, 25.0, 128.0, 512.0] {
+        let scale = (500.0 / z).min(200.0);
+        for height in [0.0, 1e-8, 0.01, 0.04998, 0.04999, 0.05, 0.05001, 0.08, 1.0, 4.0] {
+            cases.push([height / scale, z, height, 0.0]);
+        }
+    }
+    let Some(results) = evaluate(&source, &cases) else { return };
+    for (case, value) in cases.iter().zip(results) {
+        assert!((0.0..=1.0).contains(&value), "{case:?} disagrees with all taps");
+        if case[2] < 0.04999 {
+            assert_eq!(value, 0.0, "{case:?}");
+        } else if case[2] > 0.06 {
+            assert!(value > 0.0, "{case:?}");
+        }
+    }
+}
+
 /// The source of the shader struct `name`.
 pub(crate) fn shader_struct(shader: &str, name: &str) -> String {
     let start = shader
@@ -52,6 +92,8 @@ var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
 var<private> lamps_left: f32 = 1.0;
 var<private> classic_mode: bool = true;
+const BLEND_DIFFUSE: bool = false;
+const FOLD_BLEND_POINTS: bool = false;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;
 var<private> ray_reads: u32 = 0u;
@@ -119,8 +161,7 @@ fn probe_max_lod() -> f32 { return 5.0; }
 fn probe_pass_ambiance() -> f32 { return 1.0; }
 fn traced_ambient() -> f32 { return 1.0; }
 fn traced_bounced() -> f32 { return 1.0; }
-fn traced_mode(bits: u32) -> bool { return true; }
-const TRACED_LARGER: u32 = 0x20000u;
+fn larger_bounce() -> bool { return true; }
 var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
 fn probe_pass_radiance() -> f32 { return 1.0; }
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
@@ -495,7 +536,9 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
         assert!(spec.find(lookup).expect(lookup) > leaves, "{lookup} comes after the return");
     }
     // and `plain` is those two conditions, on a legacy face that is lit
-    assert!(object.contains("let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;"));
+    assert!(object.contains(
+        "let pbr_lit = !BLEND_DIFFUSE && (kind == FLAG_PBR || (kind == 0u && (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0));"
+    ));
     assert!(object.contains(
         "let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;"
     ));
@@ -525,14 +568,8 @@ fn a_mac_keeps_the_two_walks_of_the_lamps() {
     assert_eq!(two.replace(crate::TWO_LAMP_WALKS, crate::ONE_LAMP_WALK), object);
 }
 
-/// Under a classic sky a legacy face takes its colour and its highlights
-/// from one walk of the lamps (`legacy_local`): the light and the glare of
-/// the two walks, one for each (`ll_local_diffuse`, `legacy_local_spec`),
-/// whether the face shines, shows the projectors' images, does both or
-/// neither. Where what is injected is not a finite number, one walk makes
-/// no such value the two did not.
-#[test]
-fn one_walk_of_the_lamps_lights_a_legacy_face_as_two_gpu() {
+/// A point light and a projector, with both walks of the local lights.
+pub(crate) fn legacy_surroundings() -> String {
     let common = crate::common_wgsl().replace("\r\n", "\n");
     let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut source =
@@ -559,6 +596,21 @@ fn projector_specular(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> {
     images += 1u;
     return vec4<f32>(tc, blur, 1.0);
 }
+";
+    source
+}
+
+/// Under a classic sky a legacy face takes its colour and its highlights
+/// from one walk of the lamps (`legacy_local`): the light and the glare of
+/// the two walks, one for each (`ll_local_diffuse`, `legacy_local_spec`),
+/// whether the face shines, shows the projectors' images, does both or
+/// neither. Where what is injected is not a finite number, one walk makes
+/// no such value the two did not.
+#[test]
+fn one_walk_of_the_lamps_lights_a_legacy_face_as_two_gpu() {
+    let object = crate::object_wgsl();
+    let mut source = legacy_surroundings();
+    source += "
 fn bad(c: vec3<f32>) -> bool {
     return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
 }
@@ -819,7 +871,7 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
             "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
             "let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);",
             "let gloss = rec.legacy.z * select(nrm_s.a, 1.0, rec.tex.y == 1u);",
-            "let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));",
+            "n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));",
         ]
     );
     assert!(body.contains(

@@ -427,7 +427,9 @@ pub fn top(
             egui::PopupCloseBehavior::CloseOnClickOutside,
             Some((egui::RectAlign::BOTTOM_START, 10.0)),
             |ui| {
-                menu::searchable(ui, usual, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""));
+                menu::searchable(ui, usual, |ui| {
+                    menu::tearable(ui, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""))
+                });
             },
         );
     });

@@ -111,6 +111,12 @@ listed by name with a cross each. With a transparent background (the
 default) the photo has no sky, ground or water and is saved as a PNG whose
 transparency follows the real edges, soft hair included.
 
+A large photo is drawn in several parts and can take a few seconds. It keeps
+what was isolated when you pressed the shutter, so you can go on and change
+the choice for the next one. Leave photo mode meanwhile and it closes once the
+photo is finished (a photo with light painting, strobe or the true lens stops
+instead).
+
 **My choice** also takes the HUDs you wear: they all show while you choose,
 and a click on one adds or removes it without pressing its buttons. Once you
 have chosen a HUD, only the HUDs you chose are on the screen and in the photo,

@@ -965,6 +965,8 @@ pub struct App {
     stand_fidget: stand_fidget::Fidget,
     follow_ui: ui::follow::FollowUi,
     portal_ui: ui::portals::PortalUi,
+    /// The wolf menu's sub-menus torn off this session (`ui/bars/torn.rs`).
+    torn_menus: ui::bars::torn::TornMenus,
     /// Build › Edit particles (ParticleEditor).
     object_export: crate::build::ui::export::ExportWindow,
     object_export_job: object_export::Job,
@@ -2260,6 +2262,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_HDR") {
         settings.hdr_emissive = v != "0";
     }
+    match std::env::var("AURORA_PBR").as_deref() {
+        Ok("0") => settings.pbr_enabled = false,
+        Ok("1") => settings.pbr_enabled = true,
+        _ => {}
+    }
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
@@ -2959,6 +2966,7 @@ impl App {
             first_arrival_done: false,
             follow_ui: Default::default(),
             portal_ui: Default::default(),
+            torn_menus: Default::default(),
             object_export: Default::default(),
             object_export_job: Default::default(),
             particle_editor: Default::default(),
@@ -4733,6 +4741,8 @@ impl App {
         self.pay_ui.session_over();
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
+        // torn-off menus last for the session (`ui/bars/torn.rs`)
+        self.torn_menus.clear(&self.egui_ctx);
         // A preview can already own large buffered downloads.
         self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
         self.object_export = Default::default();
@@ -6691,8 +6701,9 @@ impl App {
     /// while the boom is still easing out of mouselook towards it —
     /// Escape leaves the transition to finish rather than restarting
     /// it: the pose is already the reset pose in every other respect
-    /// (`settled_except_animation`), and once it lands and the boom has
-    /// reached its distance the next Escape cancels the pilot.
+    /// (`settled_except_animation`), and once it lands (after mouselook,
+    /// once the boom has reached its distance) the next Escape cancels
+    /// the pilot.
     /// Restarting it on every press would prolong exactly the state
     /// that blocks cancellation.
     fn escape_reset_camera_view(&mut self) {
@@ -13364,6 +13375,7 @@ impl App {
         {
             self.set_mouselook_grab(true);
         }
+        self.photo_closing();
         // a photo drawn in several frames: from its second part on, the
         // world keeps the instant of the first, time does not step and the
         // network's events wait (snapshot::Hold, rawSnapshot's single call)
@@ -13990,6 +14002,7 @@ impl App {
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
         let photo = self.photo_frame(&mut gfx.renderer);
+        self.photo_isolation_lent();
         let window_aspect = w as f32 / h.max(1) as f32;
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
@@ -14444,7 +14457,7 @@ impl App {
         // what the second camera sees is listed too (its terrain, water and
         // blended faces: our avatar's hair seen from the front)
         self.second_camera_frame(now, dt);
-        cull.second = self.second_camera_planes();
+        cull = self.with_second_camera(cull);
         // (and what a point of a lens sees beside the view)
         let through = self.true_lens_reach();
         if let Some((radius, focus)) = through {
@@ -14980,7 +14993,7 @@ impl App {
                     texture_aspect,
                     camera_fast,
                 );
-                cull.second = self.second_camera_planes();
+                cull = self.with_second_camera(cull);
                 if let Some((radius, focus)) = through {
                     cull = cull.through_lens(radius, focus);
                 }
@@ -15859,8 +15872,17 @@ impl App {
         let light_view = in_world.then(|| crate::scene::lights::LightView {
             eye: self.camera.position,
             forward: self.camera.forward(),
-            // the frame's own view, even when the culling is frozen
-            frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+            // the frame's own view, even when the culling is frozen, and
+            // the second camera's: the lights it sees light its picture (a
+            // photo's part draws none: its lights are the photo's alone)
+            frustum: {
+                let main = CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y);
+                if self.snapshots.capturing.is_some() {
+                    main
+                } else {
+                    self.with_second_camera(main)
+                }
+            },
             range: self.settings.draw_distance,
             dt,
             projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
@@ -15894,9 +15916,8 @@ impl App {
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
-            let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
-            // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
-            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
+            let (level, requested) = crate::scene::probes::request(self.settings.reflection_probes, self.settings.probe_count);
+            let slots = gfx.renderer.probe_slots_held(requested);
             self.probes.follow(slots, level, gfx.renderer.probe_set());
             self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
             self.probes.refresh_per_sec = crate::scene::probes::refresh_rate(self.settings.probe_refresh);
@@ -16378,6 +16399,7 @@ impl App {
 
         self.frame_profile.lap(Lap::Params);
         self.strobe_end();
+        self.photo_isolation_back(true);
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
@@ -16843,6 +16865,7 @@ impl App {
             // last: the room egui's own pointer test reads (#6657)
             ui::widgets::record_root_room(ui);
         });
+        self.photo_isolation_back(false);
         // the layers of tooltips and popups no longer shown, a capture's too
         self.layout_autosave.prune_layers(&ctx);
         // a capture leaves the user's layout as it is (as at exit)
@@ -17996,6 +18019,13 @@ impl App {
                 let to = self.world.agent.position + crate::demo::freeze_world::TELEPORT_BY;
                 self.teleport_to_location(aurora_i18n::tr!("common-aurora-demo").into(), to);
                 log::info!("demo freeze world: teleport to {to:.1?}, frozen {}", self.photo_world_frozen());
+            }
+        }
+        if self.demo
+            && let Some(away) = crate::demo::couple_dance::away()
+        {
+            for event in crate::demo::couple_dance::events(self.frame_count, away) {
+                self.world.apply(event);
             }
         }
         if self.demo && crate::demo::seat_kill::on() {
@@ -20669,6 +20699,7 @@ impl App {
                     self.photo_window_toggled_off();
                 } else {
                     self.panels.snapshot = true;
+                    self.snapshots.mode_stays();
                     if self.snapshots.ui.set_pano(true) {
                         self.photo_release_freeze();
                     }
@@ -23380,6 +23411,7 @@ impl App {
                     chrome.bottom = true;
                 }
                 if self.toolbar_ui.needs_commands(&ctx, self.settings.toolbar.as_ref())
+                    || self.torn_menus.any()
                     || (self.demo && std::env::var_os("AURORA_DEMO_TOOLBAR").is_some())
                 {
                     ui::bars::collect_menu(ui, &p, &mut self.panels, &status);
@@ -23635,6 +23667,15 @@ impl App {
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
+                // the torn-off menus: windows, shown and hidden with the
+                // others, also while the top bar is not drawn; their
+                // entries ask for their command, run by `dispatch_menu`
+                // (after the lock is set aside: edited as the menu itself; and
+                // after `prepare`, which forgets the last frame's drops)
+                if self.demo {
+                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
+                }
+                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 tb = crate::frame_profile::step("bars_items", tb);
                 // the bars at their own scale (`ui::bar_scale`): laid out in
                 // their own points, what they leave given back on the screen
@@ -27033,6 +27074,13 @@ impl ApplicationHandler for App {
                     Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::typing_animation(), &rig)),
                 );
             }
+            if let Some(away) = crate::demo::couple_dance::away() {
+                for (id, anim) in crate::demo::couple_dance::animations(away) {
+                    self.scene
+                        .anims
+                        .insert(id, Arc::new(crate::scene::anim::BoundAnim::bind(anim, &rig)));
+                }
+            }
             if crate::demo::pose_stand::mode().is_some() {
                 for (id, anim) in crate::demo::pose_stand::animations() {
                     self.scene
@@ -29789,6 +29837,12 @@ impl ApplicationHandler for App {
                 for ev in crate::demo::hair_events(hair, crate::demo::crowd_count().unwrap_or(0)) {
                     self.world.apply(ev);
                 }
+            }
+            // AURORA_DEMO_COUPLE_DANCE=<m>,wings: the mesh one of them wears
+            if crate::demo::couple_dance::wings()
+                && let Some(g) = &mut self.gfx
+            {
+                self.scene.install_demo_wings(&mut g.renderer);
             }
             // AURORA_DEMO_PHYSICS: a physics layer and balls on the body of
             // our avatar and of the one in front of it
