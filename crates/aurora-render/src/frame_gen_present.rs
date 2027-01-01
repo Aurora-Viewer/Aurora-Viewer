@@ -3,8 +3,9 @@
 //!
 //! The renderer draws each frame offscreen (`target`, three images in
 //! turn). At its end the render thread composes the generated frame with
-//! the interface of the real one (`shaders/frame_gen_present.wgsl`: the
-//! real pixel wherever the interface drew) into a second offscreen image and hands both
+//! the interface of the real one (`shaders/frame_gen_present.wgsl`: by how
+//! much the interface covers each pixel, fg_interface.rs, or else the real
+//! pixel wherever it drew) into a second offscreen image and hands both
 //! to the pacing thread, which copies them to the swapchain in turn:
 //!
 //! the generated one at once, it shows when the GPU is through the frame;
@@ -223,6 +224,9 @@ pub(crate) struct Presenter {
     composed_tex: [wgpu::Texture; SLOTS],
     composed: [wgpu::TextureView; SLOTS],
     compose: wgpu::RenderPipeline,
+    /// Where the real frame's alpha holds what its interface covers
+    /// (fg_interface.rs).
+    compose_apart: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     jobs: Option<SyncSender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -390,6 +394,7 @@ impl Presenter {
         let reals: [_; SLOTS] = std::array::from_fn(|_| image(device, "frame gen real", format, size));
         let composed: [_; SLOTS] = std::array::from_fn(|_| image(device, "frame gen composed", format, size));
         let compose = pipeline(device, &module, "fs_gen", format);
+        let compose_apart = pipeline(device, &module, "fs_apart", format);
         let plain = pipeline(device, &module, "fs_real", format);
         // the pacing thread's copies: each image's group made once
         let copy = |view: &wgpu::TextureView| {
@@ -480,6 +485,7 @@ impl Presenter {
             composed_tex,
             composed: composed_views,
             compose,
+            compose_apart,
             uniform,
             jobs: thread.is_some().then_some(tx),
             thread,
@@ -571,13 +577,15 @@ impl Presenter {
     /// The end of frame `frame`, drawn into `target`: the generated frame
     /// (`generated`: its picture and the scene before the interface)
     /// composed with the interface, and both handed to the pacing thread.
-    /// False for a frame drawn aside, which is not.
+    /// `over`: the real frame's alpha holds what its interface covers, and
+    /// this is drawn over the generated one (fg_interface.rs). False for a frame drawn aside, which is not.
     pub(crate) fn present(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: u64,
         generated: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        over: crate::fg_interface::Over,
     ) -> bool {
         // (a frame drawn aside: its image still holds an older frame)
         if !self.held.handed(frame) {
@@ -588,17 +596,22 @@ impl Presenter {
             label: Some("frame gen compose"),
         });
         if let Some((picture, scene)) = generated {
-            let g = group(
-                device,
-                &self.compose,
-                &[
-                    (0, self.uniform.as_entire_binding()),
-                    (1, wgpu::BindingResource::TextureView(&self.real_raw[slot])),
-                    (2, wgpu::BindingResource::TextureView(picture)),
-                    (3, wgpu::BindingResource::TextureView(scene)),
-                ],
-            );
-            draw(&mut encoder, &self.composed[slot], &self.compose, &g);
+            let images = [
+                (0, self.uniform.as_entire_binding()),
+                (1, wgpu::BindingResource::TextureView(&self.real_raw[slot])),
+                (2, wgpu::BindingResource::TextureView(picture)),
+                (3, wgpu::BindingResource::TextureView(scene)),
+            ];
+            let composed = &self.composed[slot];
+            if let Some(over) = over {
+                // (its images alone: `fs_apart` reads no uniform)
+                let g = group(device, &self.compose_apart, &images[1..]);
+                draw(&mut encoder, composed, &self.compose_apart, &g);
+                over(&mut encoder, [composed, scene, picture]);
+            } else {
+                let g = group(device, &self.compose, &images);
+                draw(&mut encoder, composed, &self.compose, &g);
+            }
         }
         // left for copying: the second queue's copy finds them in the
         // layout wgpu tracks (TRANSFER_SRC_OPTIMAL)
