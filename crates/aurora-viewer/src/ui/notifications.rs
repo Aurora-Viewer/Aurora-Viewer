@@ -465,6 +465,52 @@ pub(super) fn card(
     toast: bool,
     aurora: bool,
 ) -> Option<Response> {
+    card_with_minimize(ui, p, icons, world, images, emoji, wanted, n, toast, aurora, None, 300.0)
+}
+
+/// The same original Aurora card, with one minimize button in its own header.
+pub(super) fn movable_script_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    world: &World,
+    images: &HashMap<Uuid, egui::TextureHandle>,
+    emoji: &mut super::emoji::Emoji,
+    wanted: &mut HashSet<Uuid>,
+    n: &mut Notification,
+    minimized: &mut bool,
+    body_limit: f32,
+) -> Option<Response> {
+    card_with_minimize(
+        ui,
+        p,
+        icons,
+        world,
+        images,
+        emoji,
+        wanted,
+        n,
+        false,
+        true,
+        Some(minimized),
+        body_limit,
+    )
+}
+
+fn card_with_minimize(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    world: &World,
+    images: &HashMap<Uuid, egui::TextureHandle>,
+    emoji: &mut super::emoji::Emoji,
+    wanted: &mut HashSet<Uuid>,
+    n: &mut Notification,
+    toast: bool,
+    aurora: bool,
+    mut minimized: Option<&mut bool>,
+    body_limit: f32,
+) -> Option<Response> {
     let mut out = None;
     // a new version: the updates' icon (the menu's "Check for updates")
     let update = matches!(n.data, Data::Update { .. });
@@ -532,7 +578,8 @@ pub(super) fn card(
                 }
                 // keep room for the time and the close button
                 let time = super::chat::hhmm(n.time);
-                let w = (ui.available_width() - 34.0 - time_width(ui, &time)).max(40.0);
+                let extra = if minimized.is_some() { 20.0 } else { 0.0 };
+                let w = (ui.available_width() - 34.0 - extra - time_width(ui, &time)).max(40.0);
                 ui.allocate_ui(Vec2::new(w, 18.0), |ui| {
                     if update && aurora {
                         let title = super::notification_center::aurora::title(ui, p, &n.title, 12.5);
@@ -578,9 +625,50 @@ pub(super) fn card(
                     if resp.on_hover_text(tip).clicked() {
                         out = Some(Response::Dismiss);
                     }
+
+                    if let Some(minimized) = minimized.as_deref_mut() {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                        let resp = ui.interact(r, egui::Id::unique(("script_dialog_minimize", n.id)), egui::Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, ui.visuals().window_corner_radius, p.raised);
+                        }
+                        let glyph = if *minimized { "square" } else { "minus" };
+                        if let Some(t) = icons.get(glyph) {
+                            ui.painter().image(
+                                t.id(),
+                                egui::Rect::from_center_size(r.center(), Vec2::splat(11.0)),
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                if resp.hovered() { p.ink } else { p.muted },
+                            );
+                        } else {
+                            let s = egui::Stroke::new(1.0, p.muted);
+                            if *minimized {
+                                ui.painter().rect_stroke(
+                                    egui::Rect::from_center_size(r.center(), Vec2::splat(9.0)),
+                                    0.0,
+                                    s,
+                                    egui::StrokeKind::Inside,
+                                );
+                            } else {
+                                ui.painter()
+                                    .line_segment([r.center() - Vec2::new(4.0, 0.0), r.center() + Vec2::new(4.0, 0.0)], s);
+                            }
+                        }
+                        let tip = if *minimized {
+                            aurora_i18n::tr!("common-expand")
+                        } else {
+                            aurora_i18n::tr!("common-collapse")
+                        };
+                        if resp.on_hover_text(tip).clicked() {
+                            *minimized = !*minimized;
+                        }
+                    }
                     ui.label(RichText::new(time).size(10.5).color(p.muted_dim));
                 });
             });
+            if minimized.as_deref().is_some_and(|m| *m) {
+                return;
+            }
             let shown = world.notification_body(n);
             if !shown.is_empty() {
                 ui.add_space(2.0);
@@ -596,37 +684,39 @@ pub(super) fn card(
                     // Firestorm's rule for a script's dialog: the symbols
                     // its text fonts have stay text (#6686, `Emoji::has`)
                     emoji.script_dialog(|emoji| {
-                        crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                            ui.set_width(text_w);
-                            let scope = world.notifications.text_of(n);
-                            if shown.chars().any(|c| emoji.has(c)) {
-                                // Preserve the script's hard line breaks, including empty lines,
-                                // while the inline emoji and links wrap within each paragraph.
-                                ui.scope(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
-                                    for line in shown.split('\n') {
-                                        if line.is_empty() {
-                                            ui.add_space(row);
-                                        } else {
-                                            super::chat::text_with_links_emoji(
-                                                ui,
-                                                p,
-                                                world,
-                                                scope,
-                                                line,
-                                                &n.name_links,
-                                                12.0,
-                                                p.ink,
-                                                Some(&mut *emoji),
-                                            );
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .max_height(body_limit)
+                            .show(ui, |ui| {
+                                ui.set_width(text_w);
+                                let scope = world.notifications.text_of(n);
+                                if shown.chars().any(|c| emoji.has(c)) {
+                                    // Preserve the script's hard line breaks, including empty lines,
+                                    // while the inline emoji and links wrap within each paragraph.
+                                    ui.scope(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+                                        for line in shown.split('\n') {
+                                            if line.is_empty() {
+                                                ui.add_space(row);
+                                            } else {
+                                                super::chat::text_with_links_emoji(
+                                                    ui,
+                                                    p,
+                                                    world,
+                                                    scope,
+                                                    line,
+                                                    &n.name_links,
+                                                    12.0,
+                                                    p.ink,
+                                                    Some(&mut *emoji),
+                                                );
+                                            }
                                         }
-                                    }
-                                });
-                            } else {
-                                super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
-                            }
-                        });
+                                    });
+                                } else {
+                                    super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
+                                }
+                            });
                     });
                 } else {
                     ui.horizontal(|ui| {
