@@ -47,9 +47,11 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // [Second Life viewer] newview/app_settings/shaders/class2/deferred/alphaF.glsl,
-// newview/app_settings/shaders/class1/deferred/fullbrightF.glsl,
-// newview/app_settings/shaders/class1/deferred/emissiveF.glsl
-//   Copyright (C) 2005-2007, Linden Research, Inc.
+// newview/app_settings/shaders/class1/deferred/fullbrightF.glsl
+//   Copyright (C) 2007, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/app_settings/shaders/class1/deferred/emissiveF.glsl
+//   Copyright (C) 2005, Linden Research, Inc.
 //   originally LGPL 2.1 only
 // [Second Life viewer] newview/llvopartgroup.cpp, newview/llvopartgroup.h
 //   Copyright (C) 2010, Linden Research, Inc.

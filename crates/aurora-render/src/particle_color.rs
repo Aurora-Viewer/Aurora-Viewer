@@ -32,6 +32,7 @@
 //! The tests below extract those WGSL helpers and run them on the GPU, so a
 //! shader change that breaks the colour path fails here.
 
+#[cfg(test)]
 /// Scene glow alpha after one particle's colour (suppress) then its glow
 /// (add), matching `LLDrawPoolAlpha` glow suppression then `emissiveF`.
 pub fn particle_scene_glow_after(behind: f32, coverage: f32, glow: f32) -> f32 {
