@@ -955,7 +955,9 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
                 native.title = builder.title;
             }
             if native.route.overlaid {
-                native.text_menu.dismiss();
+                // before this viewport's run_ui: ctx.viewport_id is still the
+                // caller's, so name the owner that published the menu state
+                native.text_menu.dismiss(ctx, target);
             } else {
                 text_menu = palette.map(|p| (std::mem::take(&mut native.text_menu), p));
             }
