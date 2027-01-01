@@ -965,6 +965,8 @@ pub struct App {
     stand_fidget: stand_fidget::Fidget,
     follow_ui: ui::follow::FollowUi,
     portal_ui: ui::portals::PortalUi,
+    /// The wolf menu's sub-menus torn off this session (`ui/bars/torn.rs`).
+    torn_menus: ui::bars::torn::TornMenus,
     /// Build › Edit particles (ParticleEditor).
     object_export: crate::build::ui::export::ExportWindow,
     object_export_job: object_export::Job,
@@ -2964,6 +2966,7 @@ impl App {
             first_arrival_done: false,
             follow_ui: Default::default(),
             portal_ui: Default::default(),
+            torn_menus: Default::default(),
             object_export: Default::default(),
             object_export_job: Default::default(),
             particle_editor: Default::default(),
@@ -4738,6 +4741,8 @@ impl App {
         self.pay_ui.session_over();
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
+        // torn-off menus last for the session (`ui/bars/torn.rs`)
+        self.torn_menus.clear(&self.egui_ctx);
         // A preview can already own large buffered downloads.
         self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
         self.object_export = Default::default();
@@ -14449,7 +14454,7 @@ impl App {
         // what the second camera sees is listed too (its terrain, water and
         // blended faces: our avatar's hair seen from the front)
         self.second_camera_frame(now, dt);
-        cull.second = self.second_camera_planes();
+        cull = self.with_second_camera(cull);
         // (and what a point of a lens sees beside the view)
         let through = self.true_lens_reach();
         if let Some((radius, focus)) = through {
@@ -14985,7 +14990,7 @@ impl App {
                     texture_aspect,
                     camera_fast,
                 );
-                cull.second = self.second_camera_planes();
+                cull = self.with_second_camera(cull);
                 if let Some((radius, focus)) = through {
                     cull = cull.through_lens(radius, focus);
                 }
@@ -15864,8 +15869,17 @@ impl App {
         let light_view = in_world.then(|| crate::scene::lights::LightView {
             eye: self.camera.position,
             forward: self.camera.forward(),
-            // the frame's own view, even when the culling is frozen
-            frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+            // the frame's own view, even when the culling is frozen, and
+            // the second camera's: the lights it sees light its picture (a
+            // photo's part draws none: its lights are the photo's alone)
+            frustum: {
+                let main = CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y);
+                if self.snapshots.capturing.is_some() {
+                    main
+                } else {
+                    self.with_second_camera(main)
+                }
+            },
             range: self.settings.draw_distance,
             dt,
             projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
@@ -23391,6 +23405,7 @@ impl App {
                     chrome.bottom = true;
                 }
                 if self.toolbar_ui.needs_commands(&ctx, self.settings.toolbar.as_ref())
+                    || self.torn_menus.any()
                     || (self.demo && std::env::var_os("AURORA_DEMO_TOOLBAR").is_some())
                 {
                     ui::bars::collect_menu(ui, &p, &mut self.panels, &status);
@@ -23646,6 +23661,15 @@ impl App {
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
+                // the torn-off menus: windows, shown and hidden with the
+                // others, also while the top bar is not drawn; their
+                // entries ask for their command, run by `dispatch_menu`
+                // (after the lock is set aside: edited as the menu itself; and
+                // after `prepare`, which forgets the last frame's drops)
+                if self.demo {
+                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
+                }
+                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 tb = crate::frame_profile::step("bars_items", tb);
                 // the bars at their own scale (`ui::bar_scale`): laid out in
                 // their own points, what they leave given back on the screen

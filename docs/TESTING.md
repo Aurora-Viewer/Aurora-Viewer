@@ -1832,6 +1832,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_TIMERS=<time> [name];…` | Timers that already run when `AURORA_DEMO_COMMAND_SEARCH` opens Quick Find, such as `5s tea;20:20` |
 | `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` | Then presses `enter`, `page`, `up`, `down`, `left`, `right`, `tab`, `escape` or `clear` in it, one every 20 frames |
+| `AURORA_DEMO_MENU_TEAROFF=<menus>` | Wolf menu sub-menus torn off into windows |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -2353,7 +2354,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|far|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -2384,7 +2385,12 @@ when unfocused") is ignored during a screenshot.
   (the Conversations window, its field taking the keyboard: `typing=true`
   in the log at 600), 12 wheel clicks in at 650 (mouselook: the window and
   every other one go, `typing=false` at 662), out at 700 (the windows back,
-  still `typing=false` at 712; capture at 640, 680 and 730); pulling back in
+  still `typing=false` at 712; capture at 640, 680 and 730); `far`: 30
+  wheel clicks out at 500, the main camera as far from our avatar as its
+  limits let it (about 25 m; some 560 m with `AURORA_CAMERA_LIMITS=0`, past
+  the draw distance). With `AURORA_DEMO_SECOND_CAMERA=face` and a capture at
+  650, the second camera's close-up keeps its full detail, what our avatar
+  wears included (#6890); pulling back in
   flight; sitting on a
   seat that rotates, with a seat camera and an animation started by a linked
   prim (frame 300), then standing up and a request to stop it (frame 700;
@@ -2828,6 +2834,17 @@ when unfocused") is ignored during a screenshot.
   this run only: with `e`, captures at frames 620, 621 and 622 show the menu
   at the same place, clear of its button and on the screen
   ([#6968](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/6968)).
+- **`AURORA_DEMO_MENU_TEAROFF=<menus>`**: sub-menus of the wolf menu torn
+  off into windows of their own at frame 400, side by side from the left,
+  as a click on their tear-off row does. Each menu is its path of labels in
+  the interface's language joined with `/`, the menus separated by `;`
+  (`World;Me/Avatar health;Help`). Capture frame 620: each window has the
+  menu's label as its title, no minimize button, the double line of its
+  tear-off row, then the entries of that sub-menu only, as wide as its
+  widest entry (a tall one, World, scrolls). Clicking an entry leaves the
+  window open; its tear-off row or its cross closes it. In the wolf menu, a
+  torn-off sub-menu no longer opens on hover: a click on its row brings its
+  window to the front. A path that is not in the menu opens nothing.
 - **`AURORA_DEMO_DOUBLECLICK=walk|run|tp[,x,y]`**: the double-click action
   of the session (the saved one is left alone), and a double click of the
   left button at pixel (x, y) at frames 700 to 703 (ground ahead and to the
