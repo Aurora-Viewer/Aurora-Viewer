@@ -201,7 +201,7 @@ pub(super) struct List {
     known: HashMap<Id, Known>,
     /// Enter on a row whose control is not drawn yet.
     pressed: Option<RowKey>,
-    /// The row that asks whether to press its button (`SettingRow::asks`),
+    /// The row that asks whether to go ahead (`SettingRow::asks`, `Entry::asks`),
     /// and since when: the lit one, until something else is done.
     asked: Option<(RowKey, f64)>,
     /// A button that opens something was pressed on this frame.
@@ -504,7 +504,7 @@ impl List {
         }
         let into_menus = self.choose(keys, typed);
         // (Enter held down does not answer the question it brought)
-        let held = !keys.fresh && !keys.go && self.selected.as_ref().is_some_and(|row| self.question(row).is_some());
+        let held = !keys.fresh && self.selected.as_ref().is_some_and(|row| self.question(row, keys.go).is_some());
         let mut act = (keys.enter && !held).then(|| (self.selected.clone(), keys.go));
         ui.add_space(4.0);
         self.row_h = row_height(ui);
@@ -571,12 +571,14 @@ impl List {
         self.ranked = false;
     }
 
-    /// What the row asks before its button is pressed.
-    fn question(&self, row: &RowKey) -> Option<&str> {
-        let Some(Hit::Setting(i)) = self.position(row).and_then(|n| self.hits.get(n)) else {
-            return None;
-        };
-        self.index.as_ref()?.get(*i)?.row.asks.as_deref()
+    /// What the row asks before its button is pressed or its command runs;
+    /// `go`: before Ctrl+Enter, which only shows a setting on its page.
+    fn question(&self, row: &RowKey, go: bool) -> Option<&str> {
+        match *self.position(row).and_then(|n| self.hits.get(n))? {
+            Hit::Setting(i) if !go => self.index.as_ref()?.get(i)?.row.asks.as_deref(),
+            Hit::Setting(_) => None,
+            Hit::Entry(i) => self.entry(i)?.asks(),
+        }
     }
 
     /// Its question was asked long enough ago for a press to answer it.
@@ -939,12 +941,12 @@ impl List {
                 selected: self.selected.as_ref() == Some(&row),
                 hovered: resp.hovered(),
                 written: self.written.contains(&row) || fresh < ROWS_ANYWAY || started.elapsed() < FRAME_SHARE,
-                asks: setting
+                asks: self
+                    .question(&row, false)
                     .filter(|_| self.asked.as_ref().is_some_and(|(asked, _)| *asked == row))
-                    .and_then(|s| {
-                        let question = s.row.asks.as_ref()?;
-                        let about = f.preferences.as_ref().and_then(|pr| pr.state.question_about(s.row.id));
-                        Some(about.map_or_else(|| question.clone(), |name| format!("{name} · {question}")))
+                    .map(|question| {
+                        let about = setting.and_then(|s| f.preferences.as_ref()?.state.question_about(s.row.id));
+                        about.map_or_else(|| question.to_owned(), |name| format!("{name} · {question}"))
                     }),
             };
             if !line.written {
@@ -982,10 +984,11 @@ impl List {
                 _ => {}
             }
             let name = match (hit, setting) {
-                (_, Some(setting)) => line.asks.as_deref().unwrap_or(&setting.row.label),
+                (_, Some(setting)) => &setting.row.label,
                 (Hit::Entry(i), None) => self.entry(*i).map_or("", |e| e.name.as_str()),
                 _ => "",
             };
+            let name = line.asks.as_deref().unwrap_or(name);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
             if resp.clicked() && chosen.is_none() {
                 self.selected = Some(row.clone());
@@ -1144,6 +1147,15 @@ impl List {
                 let Some(entry) = self.entry(i).filter(|e| e.enabled).cloned() else {
                     return;
                 };
+                let now = ui.input(|i| i.time);
+                if entry.asks().is_some() && !self.answers(row, now) {
+                    // (one that comes too early leaves the question)
+                    if self.asked.as_ref().is_none_or(|(asked, _)| asked != row) {
+                        self.asked = Some((row.clone(), now));
+                    }
+                    ui.ctx().request_repaint();
+                    return;
+                }
                 if remembers && !self.is_answer(i) {
                     f.usage.record(&entry.key, usage::now());
                 }

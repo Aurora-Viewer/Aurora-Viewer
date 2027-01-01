@@ -18953,6 +18953,7 @@ command-search-asks-title-buttons = Press Enter again to show every button in ev
 command-search-asks-github = Press Enter again to forget the GitHub connection
 command-search-asks-cache = Press Enter again to clear the cache
 command-search-asks-forget = Press Enter again to forget what you use often
+command-search-asks-home = Press Enter again to set your home here
 ui-options-opacity-command-search-override = Override Quick Find’s opacity
 ui-options-opacity-command-search-override-hint = Off, Quick Find follows the Menus slider. On, the slider below sets its opacity alone.
 

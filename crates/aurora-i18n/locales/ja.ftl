@@ -18611,6 +18611,7 @@ command-search-asks-title-buttons = もう一度Enterを押すと、すべての
 command-search-asks-github = もう一度Enterを押すと、GitHubの接続を消去します
 command-search-asks-cache = もう一度Enterを押すと、キャッシュをクリアします
 command-search-asks-forget = もう一度Enterを押すと、よく使う項目の記録を消去します
+command-search-asks-home = もう一度Enterを押すと、現在地をホームに設定します
 ui-options-opacity-command-search-override = スピード検索の不透明度を上書きする
 ui-options-opacity-command-search-override-hint = オフのとき、スピード検索は「メニュー」のスライダーに従います。オンのとき、下のスライダーでスピード検索だけの不透明度を設定します。
 
