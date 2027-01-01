@@ -3,7 +3,7 @@
 
 use crate::gpu_alloc::{Backoff, fallback_capacities, try_buffer};
 use crate::gpu_cull::{CullFace, DirtyChunks, GpuTable, Touched};
-use crate::types::{DrawRecord, RiggedCoverage, SkinVertex, Vertex};
+use crate::types::{BlendMaterial, DrawRecord, RiggedCoverage, SkinVertex, Vertex};
 use crate::upload::{StagedMesh, UploadQueue};
 use crate::writes::GpuWrites;
 use in_place::{INDEX_BLOCK, InPlace, VERTEX_BLOCK};
@@ -420,6 +420,7 @@ fn ahead_within(vertices: (u32, u32), indices: (u32, u32), allowance: u64) -> (u
 /// (geometry_memory.rs), none of this happens: the buffers stay, their
 /// memory comes and goes by blocks (arena/in_place.rs).
 pub struct GeometryArena {
+    pub(crate) skin_slots: crate::skin_slots::Slots,
     pub vertex_buffer: wgpu::Buffer,
     /// Parallel stream of `SkinVertex` (same element offsets as vertices).
     pub skin_buffer: wgpu::Buffer,
@@ -509,6 +510,7 @@ impl GeometryArena {
         in_place: Option<InPlace<crate::geometry_memory::Blocks>>,
     ) -> Self {
         Self {
+            skin_slots: Default::default(),
             vertex_buffer,
             skin_buffer,
             index_buffer,
@@ -703,6 +705,25 @@ impl GeometryArena {
             None => !self.backoff.ready(now),
         };
         refused.then(|| self.available())
+    }
+
+    /// The last face stopped waiting for its block. Only the ticket for
+    /// that face can claim the corresponding grant.
+    pub fn take_missed_mesh_wait(&mut self) -> Option<Instant> {
+        self.in_place.as_mut()?.take_missed_wait()
+    }
+
+    /// One actual release can bring the first growth retry forward.
+    pub(crate) fn targets_returned(&mut self, now: Instant, released: Instant) -> bool {
+        self.in_place
+            .as_mut()
+            .is_some_and(|arena| arena.targets_returned(now, || crate::gpu_alloc::full_since().is_some_and(|full| full <= released)))
+    }
+
+    /// The block arrived after the wait, without an intervening refusal.
+    pub fn late_mesh_grant(&self) -> Option<Instant> {
+        let wait = self.in_place.as_ref()?.late_grant()?;
+        crate::gpu_alloc::full_since().is_none_or(|full| full < wait).then_some(wait)
     }
 
     fn max_vertices(&self) -> u32 {
@@ -1048,6 +1069,7 @@ impl GeometryArena {
     }
 
     pub fn free(&mut self, m: MeshAlloc) {
+        self.skin_slots.forget(m);
         if let Some(in_place) = &mut self.in_place {
             return in_place.free(m);
         }
@@ -1140,6 +1162,9 @@ pub struct RecordStore {
     /// Reading the full records in attachment order every frame can fetch
     /// a cache line per face. Only alloc and set change the tint or effect.
     coverage: Vec<RiggedCoverage>,
+    /// Keep the base texture slot alongside the material. Streaming can
+    /// replace its placeholder without a record write.
+    blend_material: Vec<(BlendMaterial, u32)>,
     free: Vec<u32>,
     dirty: DirtyChunks,
     /// The records that changed, for `take_changed`.
@@ -1166,6 +1191,7 @@ impl RecordStore {
             faces: GpuTable::new(device, "cull faces", cap, CullFace::NONE),
             mirror: Blocks::new(),
             coverage: Vec::new(),
+            blend_material: Vec::new(),
             free: Vec::new(),
             dirty: DirtyChunks::default(),
             touched: Touched::default(),
@@ -1266,6 +1292,7 @@ impl RecordStore {
         }
         let id = self.mirror.len() as u32;
         self.coverage.push(RiggedCoverage::of(&rec));
+        self.blend_material.push((BlendMaterial::of(&rec), rec.tex[0]));
         self.mirror.push(rec);
         self.mark(id as usize);
         self.fresh.push(id);
@@ -1329,6 +1356,7 @@ impl RecordStore {
             }
             rec.identity[2] = (slot.identity[2] & !DrawRecord::MARKS) | (rec.identity[2] & DrawRecord::MARKS);
             self.coverage[id as usize] = RiggedCoverage::of(&rec);
+            self.blend_material[id as usize] = (BlendMaterial::of(&rec), rec.tex[0]);
             *slot = rec;
             self.mark(id as usize);
         }
@@ -1353,6 +1381,9 @@ impl RecordStore {
             let old_flags = slot.flags;
             slot.set_hud_zoom(1.0);
             slot.set_anchor(anchor);
+            if slot.flags != old_flags {
+                self.blend_material[id as usize].0 = BlendMaterial::of(slot);
+            }
             if slot.model != model || slot.flags != old_flags {
                 slot.model = model;
                 self.mark(id as usize);
@@ -1378,6 +1409,7 @@ impl RecordStore {
             && slot.rez != rez
         {
             slot.rez = rez;
+            self.blend_material[id as usize].0 = BlendMaterial::of(slot);
             self.mark(id as usize);
         }
     }
@@ -1402,6 +1434,7 @@ impl RecordStore {
             if slot.portal_clip != data || slot.flags[0] != flags {
                 slot.portal_clip = data;
                 slot.flags[0] = flags;
+                self.blend_material[id as usize].0 = BlendMaterial::of(slot);
                 self.mark(id as usize);
             }
         }
@@ -1418,14 +1451,35 @@ impl RecordStore {
         self.mirror.get(id as usize)
     }
 
+    pub(crate) fn blend_material(&self, id: u32) -> (BlendMaterial, u32) {
+        self.blend_material.get(id as usize).copied().unwrap_or((BlendMaterial::Full, 0))
+    }
+
     pub(crate) fn rigged_coverage(&self, id: u32) -> RiggedCoverage {
         self.coverage.get(id as usize).copied().unwrap_or(RiggedCoverage::Opaque)
+    }
+
+    // The texture callback can edit a record after its flush. Only use
+    // blend shortcuts when the journal has that version of the record.
+    pub(crate) fn packet_material(&self, id: u32) -> (BlendMaterial, u32) {
+        if self.dirty.may_be_dirty(id as usize) {
+            return (BlendMaterial::Full, 0);
+        }
+        self.blend_material(id)
+    }
+
+    pub(crate) fn packet_coverage(&self, id: u32) -> RiggedCoverage {
+        if self.dirty.may_be_dirty(id as usize) {
+            return RiggedCoverage::Opaque;
+        }
+        self.rigged_coverage(id)
     }
 
     pub fn free(&mut self, id: u32) {
         if let Some(slot) = self.mirror.get_mut(id as usize) {
             self.skin_products.detach(slot);
             self.coverage[id as usize] = RiggedCoverage::Opaque;
+            self.blend_material[id as usize] = (BlendMaterial::Full, 0);
             self.live = self.live.saturating_sub(1);
             self.free.push(id);
             self.faces.set(id as usize, CullFace::NONE);
@@ -2375,6 +2429,65 @@ mod tests {
         anchored.set_anchor(Some(5));
         store.renew(a, anchored, None);
         assert!(store.fresh.contains(&a));
+
+        // A draw keeps the slot across material and palette changes. Its
+        // shader choice must follow the record that is actually uploaded.
+        use crate::types::BlendClass::{Diffuse, Legacy, Pbr};
+        use crate::types::{BlendMaterial::*, PALETTE_STRIDE, flags};
+        let mut glass = record(12);
+        glass.flags[0] = flags::ALPHA_BLEND;
+        store.renew(a, glass, None);
+        assert_eq!(store.blend_material(a), (Static(Diffuse), glass.tex[0]));
+        glass.tex[0] = 73;
+        store.set_if_changed(a, glass);
+        assert_eq!(store.blend_material(a), (Static(Diffuse), 73));
+        store.set_rez(a, [0, crate::types::rez_mode::HOLOGRAM, 0, 0]);
+        assert_eq!(store.blend_material(a).0, Full);
+        store.set_rez(a, [0; 4]);
+        assert_eq!(store.blend_material(a), (Static(Diffuse), 73));
+        store.set_portal_clip(a, Some(crate::PortalClip { data: [0.0; 4] }));
+        assert_eq!(store.blend_material(a).0, Full);
+        store.set_portal_clip(a, None);
+        assert_eq!(store.blend_material(a), (Static(Diffuse), 73));
+        store.set_placement(a, glass.model, Some(PALETTE_STRIDE + 5));
+        assert_eq!(store.blend_material(a).0, Palette(Diffuse, 1));
+        store.set_placement(a, glass.model, None);
+        assert_eq!(store.blend_material(a).0, Static(Diffuse));
+        glass.flags[0] |= flags::LEGACY_MAT;
+        store.set_if_changed(a, glass);
+        assert_eq!(store.blend_material(a).0, Static(Legacy));
+        glass.flags[0] = flags::ALPHA_BLEND | flags::PBR;
+        glass.legacy[3] = -1.0;
+        store.set_if_changed(a, glass);
+        assert_eq!(store.blend_material(a).0, Full);
+        glass.legacy[3] = 0.0;
+        store.set_if_changed(a, glass);
+        assert_eq!(store.blend_material(a).0, Static(Pbr));
+        store.set(
+            a,
+            DrawRecord {
+                flags: [glass.flags[0] | flags::SKINNED, 2 * PALETTE_STRIDE, 0, 0],
+                ..glass
+            },
+        );
+        assert_eq!(store.blend_material(a).0, Palette(Pbr, 2));
+        store.free(a);
+        assert_eq!(store.blend_material(a).0, Full);
+        assert_eq!(store.blend_material(u32::MAX).0, Full);
+        assert_eq!(store.alloc(glass), a);
+        assert_eq!(store.blend_material(a), (Static(Pbr), 73));
+
+        // A late texture change affects only the next packet.
+        store.flush(&device, &mut GpuWrites::default());
+        assert_eq!(store.packet_material(a), (Static(Pbr), 73));
+        glass.tex[0] = 74;
+        glass.base_color[3] = 0.3;
+        store.set(a, glass);
+        assert_eq!(store.packet_material(a).0, Full);
+        assert_eq!(store.packet_coverage(a), RiggedCoverage::Opaque);
+        store.flush(&device, &mut GpuWrites::default());
+        assert_eq!(store.packet_material(a), (Static(Pbr), 74));
+        assert_eq!(store.packet_coverage(a), RiggedCoverage::Fringe);
     }
 
     /// GPU round trip of the draw records across growths of their buffer:

@@ -174,7 +174,8 @@ impl ChatStyle {
 }
 
 /// Nearby chat belongs to the layout, unlike account-specific IM sessions.
-/// Hidden keeps its detached window available to the nearby-chat button.
+/// Hidden: detached, its window closed or put away; each way to the nearby
+/// chat shows that window again.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NearbyChatWindow {
     #[default]
@@ -5541,7 +5542,7 @@ impl Settings {
             specular_aa: self.specular_aa,
             water_reflection_scale: Self::reflection_scale(self.water_reflections),
             mirror_scale: Self::reflection_scale(self.mirrors),
-            probe_slots: self.probe_count.clamp(8, 256),
+            probe_slots: crate::scene::probes::request(self.reflection_probes, self.probe_count).1,
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),

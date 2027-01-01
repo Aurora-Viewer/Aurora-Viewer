@@ -103,8 +103,8 @@ pub fn animations() -> Vec<(Uuid, aurora_assets::Animation)> {
         rot_keys: vec![RotKey { time: 0.0, rotation }],
         pos_keys: Vec::new(),
     };
-    let held = |joints: Vec<JointMotion>| aurora_assets::Animation {
-        base_priority: 4,
+    let held = |base_priority, joints: Vec<JointMotion>| aurora_assets::Animation {
+        base_priority,
         duration: 1.0,
         emote_name: String::new(),
         loop_in: 0.0,
@@ -120,25 +120,46 @@ pub fn animations() -> Vec<(Uuid, aurora_assets::Animation)> {
     vec![
         (
             crate::pose_stand::DEFAULT_POSE,
-            held(vec![
-                joint("mShoulderLeft", Quat::from_rotation_x(-down)),
-                joint("mShoulderRight", Quat::from_rotation_x(down)),
-                joint("mElbowLeft", Quat::IDENTITY),
-                joint("mElbowRight", Quat::IDENTITY),
-                joint("mHipLeft", Quat::IDENTITY),
-                joint("mHipRight", Quat::IDENTITY),
-            ]),
+            held(
+                4,
+                vec![
+                    joint("mShoulderLeft", Quat::from_rotation_x(-down)),
+                    joint("mShoulderRight", Quat::from_rotation_x(down)),
+                    joint("mElbowLeft", Quat::IDENTITY),
+                    joint("mElbowRight", Quat::IDENTITY),
+                    joint("mHipLeft", Quat::IDENTITY),
+                    joint("mHipRight", Quat::IDENTITY),
+                ],
+            ),
         ),
         (
             T_POSE,
-            held(vec![
-                joint("mShoulderLeft", Quat::IDENTITY),
-                joint("mShoulderRight", Quat::IDENTITY),
-                joint("mElbowLeft", Quat::IDENTITY),
-                joint("mElbowRight", Quat::IDENTITY),
-                joint("mWristLeft", Quat::IDENTITY),
-                joint("mWristRight", Quat::IDENTITY),
-            ]),
+            // The local stand keeps playing underneath. Holding only the
+            // arms leaves its chest and head animation, torso sway and gaze
+            // free to move the attached hair and clothes.
+            held(
+                6,
+                [
+                    "mPelvis",
+                    "mTorso",
+                    "mChest",
+                    "mNeck",
+                    "mHead",
+                    "mEyeLeft",
+                    "mEyeRight",
+                    "mFaceEyeAltLeft",
+                    "mFaceEyeAltRight",
+                    "mShoulderLeft",
+                    "mShoulderRight",
+                    "mElbowLeft",
+                    "mElbowRight",
+                    "mWristLeft",
+                    "mWristRight",
+                ]
+                .into_iter()
+                .map(|name| joint(name, Quat::IDENTITY))
+                .collect(),
+            ),
         ),
     ]
 }
@@ -162,6 +183,53 @@ mod tests {
         assert_eq!(step("cycle", end), Some(Step::Close));
         assert_eq!(step("cycle", end + CYCLE_STEP), None);
         assert_eq!(step("open", T_POSE_FRAME), Some(Step::Pose(T_POSE)));
+    }
+
+    #[test]
+    fn the_demo_t_pose_holds_the_head_and_body_over_the_idle_loop() {
+        use crate::scene::anim::{BoundAnim, Controller, PALETTE_JOINTS, Rig};
+        use crate::world::PlayingAnimation;
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let xml = include_bytes!("../assets/character/avatar_skeleton.xml");
+        let rig = Rig::new(&aurora_assets::Skeleton::parse(xml).expect("skeleton"));
+        let pose = animations().into_iter().find(|(id, _)| *id == T_POSE).expect("T-pose").1;
+        assert_eq!(pose.base_priority, 6);
+        assert!(pose.joints.iter().all(|j| j.priority == -1 || j.priority == 6));
+        let pose = Arc::new(BoundAnim::bind(pose, &rig));
+        assert!(pose.joints.iter().all(Option::is_some));
+        let idle = Arc::new(BoundAnim::bind(super::super::idle_animation(), &rig));
+        let start = Instant::now();
+        let stand = PlayingAnimation::from_signal(super::super::IDLE_ANIM, 1, start, None);
+        let held = PlayingAnimation::from_signal(T_POSE, 2, start, None);
+        let mut controller = Controller::default();
+        let mut out = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let mut first = out.clone();
+        let tick = |controller: &mut Controller, signals: &[PlayingAnimation], step: u64, out: &mut [_]| {
+            let now = start + Duration::from_millis(step * 100);
+            controller.sync(signals, now, |id| Some(if *id == T_POSE { pose.clone() } else { idle.clone() }));
+            controller.evaluate(&rig, now, None, out);
+        };
+        // Wait for the ease-in, then cross two complete four-second idle loops.
+        for step in 0..=90 {
+            tick(&mut controller, &[stand, held], step, &mut out);
+            if step == 10 {
+                first.copy_from_slice(&out);
+            } else if step > 10 {
+                for (i, name) in rig.canonical_names.iter().enumerate() {
+                    assert_eq!(out[i], first[i], "{name} moved at step {step}");
+                }
+            }
+        }
+        // Releasing just the pose should let the stand move the chest again.
+        for step in 91..=100 {
+            tick(&mut controller, &[stand], step, &mut out);
+        }
+        let chest = rig.names["mChest"];
+        assert_ne!(out[chest], first[chest]);
     }
 
     #[test]

@@ -438,6 +438,19 @@ pub(super) fn cargo(ctx: &egui::Context) -> Option<Arc<Drag>> {
     (crate::ui::inventory::drag::carried_ids(ctx)? == [cargo.dragged]).then_some(cargo.drag)
 }
 
+/// An inventory item on its way to the bars, as `frame` leaves it.
+#[cfg(test)]
+pub(super) fn carry(ctx: &egui::Context, button: ToolButton) {
+    let dragged = Uuid::from_u128(1);
+    egui::DragAndDrop::set_payload(ctx, crate::ui::inventory::InvDrag(dragged));
+    let drag = Arc::new(Drag {
+        button,
+        from: None,
+        members: Vec::new(),
+    });
+    ctx.data_mut(|data| data.insert_temp(cargo_id(), Some(Cargo { dragged, drag })));
+}
+
 /// A place of the bars takes the inventory item held over it, or just took
 /// it: the world leaves the drop to them (`claims`), and the cursor says it
 /// lands.

@@ -1318,10 +1318,14 @@ pub fn show(
                             ui.add_space(14.0);
                             return;
                         }
+                        // the width the bar leaves, whether it shows or not,
+                        // as in Aurora's center (#7699)
+                        let width = super::widgets::scrolled_width(ui);
                         crate::ui::scroll_area::ScrollArea::vertical()
                             .max_height(ctx.content_rect().height() * 0.7)
                             .min_scrolled_height(ctx.content_rect().height() * 0.5)
                             .show(ui, |ui| {
+                                ui.set_width(width);
                                 ui.spacing_mut().item_spacing.y = 4.0;
                                 // newest first
                                 for n in list.list.iter_mut().rev().filter(|n| !n.transient) {
@@ -1837,6 +1841,109 @@ mod tests {
             let (commands, url) = list.respond(id, Response::Ignore, |_| Uuid::nil(), Uuid::nil());
             assert!(commands.is_empty() && url.is_none(), "{commands:?}");
             assert!(list.list.is_empty(), "nothing waits in the list");
+        }
+    }
+
+    /// #7699: clicks at one place dismiss every notification, in both
+    /// styles: the newest card's cross stays there when the list gets short
+    /// enough to lose its scroll bar.
+    #[test]
+    fn the_cross_stays_under_the_pointer_while_the_list_gets_short() {
+        for legacy in [true, false] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let mut list = Notifications::default();
+            const COUNT: usize = 40;
+            for i in 0..COUNT {
+                list.push(Kind::Info, format!("Upload {i}"), "Uploaded.", Data::None);
+            }
+            let (mut hist, mut nui) = (Default::default(), NotifUi::default());
+            nui.open = true;
+            let (pics, images) = (HashMap::new(), HashMap::new());
+            let mut time = 0.0;
+            let mut frame = |list: &mut Notifications, nui: &mut NotifUi, events| {
+                time += 0.1;
+                let mut answers = Vec::new();
+                let out = crate::ui::login::test_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut env = ToastEnv {
+                            pics: &pics,
+                            images: &images,
+                            emoji: &mut emoji,
+                            hidden: false,
+                            scripts_in_view: false,
+                            message_seconds: 30.0,
+                            tip_seconds: TOAST_TIP,
+                            restart: None,
+                            presence_at: Default::default(),
+                            classic_bars: legacy,
+                            toast_gap: crate::settings::TOAST_GAP,
+                        };
+                        let draw = if legacy { show } else { super::super::notification_center::show };
+                        answers.extend(draw(ui.ctx(), &p, &icons, &world, list, &mut hist, nui, &mut env, false).0);
+                    },
+                ));
+                (out, answers)
+            };
+            // the time of the newest card, left of its cross
+            let newest_time = |out: &egui::FullOutput, hhmm: &str| {
+                out.shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == hhmm => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.top().total_cmp(&b.top()))
+                    .expect("the newest card shows its time")
+            };
+            for _ in 0..20 {
+                frame(&mut list, &mut nui, vec![]);
+            }
+            let out = frame(&mut list, &mut nui, vec![]).0;
+            let first = newest_time(&out, &crate::ui::chat::hhmm(list.list[COUNT - 1].time));
+            let pos = egui::pos2(first.right() + ctx.global_style().spacing.item_spacing.x + 8.0, first.center().y);
+            frame(&mut list, &mut nui, vec![egui::Event::PointerMoved(pos)]);
+            for left in (0..COUNT).rev() {
+                let mut answers = Vec::new();
+                for pressed in [true, false] {
+                    let click = egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    answers.extend(frame(&mut list, &mut nui, vec![click]).1);
+                }
+                assert!(
+                    matches!(answers.as_slice(), [(id, Response::Dismiss)] if *id == list.list[left].id),
+                    "legacy={legacy}, {left} left: {answers:?}"
+                );
+                list.respond(answers[0].0, Response::Dismiss, |_| Uuid::nil(), Uuid::nil());
+                assert_eq!(list.list.len(), left);
+                // past the fade of the bar
+                for _ in 0..5 {
+                    frame(&mut list, &mut nui, vec![]);
+                }
+                if left > 0 {
+                    let out = frame(&mut list, &mut nui, vec![]).0;
+                    let now = newest_time(&out, &crate::ui::chat::hhmm(list.list[left - 1].time));
+                    assert!(
+                        (now.right() - first.right()).abs() < 0.01 && (now.top() - first.top()).abs() < 0.01,
+                        "legacy={legacy}, {left} left: {first:?} / {now:?}"
+                    );
+                }
+            }
         }
     }
 

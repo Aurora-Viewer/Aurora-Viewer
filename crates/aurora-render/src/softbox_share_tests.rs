@@ -43,6 +43,7 @@ fn around() -> String {
     cascade_splits: vec4<f32>,
 }}
 var<private> frame: Frame;
+const FOLD_BLEND_POINTS: bool = false;
 const LAMP: vec3<f32> = vec3<f32>(1.0, 0.0, 0.0);
 fn set_frame() {{
     frame.lights[0] = Light(vec4<f32>(LAMP, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5));

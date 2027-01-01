@@ -46,6 +46,9 @@ pub mod pointing;
 pub mod pose_stand;
 #[path = "demo_poser.rs"]
 pub mod poser;
+/// Trees full of small lights, for a true lens (AURORA_DEMO_TREE_LIGHTS).
+#[path = "demo_tree_lights.rs"]
+pub mod tree_lights;
 #[path = "demo_vehicle.rs"]
 pub mod vehicle;
 
@@ -172,6 +175,9 @@ pub mod coplanar_decal;
 /// (AURORA_DEMO_COPLANAR_LAYERS).
 #[path = "demo_coplanar_layers.rs"]
 pub mod coplanar_layers;
+/// Two residents drawn away from their seats (AURORA_DEMO_COUPLE_DANCE).
+#[path = "demo_couple_dance.rs"]
+pub mod couple_dance;
 #[path = "demo_crowd_skin.rs"]
 pub(crate) mod crowd_skin;
 /// AURORA_DEMO_DECK: a wide pale deck over a white floor.
@@ -491,6 +497,9 @@ pub mod sprite;
 /// The Aurora team's marks on demo residents (AURORA_DEMO_STAFF).
 #[path = "demo_staff.rs"]
 pub mod staff;
+/// The camera held at a place (AURORA_DEMO_VIEW).
+#[path = "demo_still_view.rs"]
+pub mod still_view;
 /// Streaming hitch test: objects and textures arriving in waves
 /// (AURORA_DEMO_STREAM).
 #[path = "demo_stream.rs"]
@@ -735,6 +744,45 @@ fn alpha_planes_spec(value: Option<&str>) -> Option<(u32, f32, f32)> {
     let alpha = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.3).clamp(0.02, 1.0);
     let spacing = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.25).clamp(0.0, 2.0);
     Some((n, alpha, spacing))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaneMaterial {
+    Plain,
+    Legacy,
+    Pbr,
+}
+
+/// Materials of the first two panes, repeated from near to far.
+fn pane_materials(mode: Option<&str>) -> [PaneMaterial; 2] {
+    use PaneMaterial::{Legacy, Pbr, Plain};
+    match mode.map(str::trim) {
+        Some("legacy") => [Legacy; 2],
+        Some("pbr") => [Pbr; 2],
+        Some("mixed") => [Legacy, Pbr],
+        _ => [Plain; 2],
+    }
+}
+
+fn alpha_planes() -> Option<(u32, f32, f32, [PaneMaterial; 2])> {
+    let (n, alpha, spacing) = alpha_planes_spec(std::env::var("AURORA_DEMO_ALPHA_PLANES").ok().as_deref())?;
+    let materials = pane_materials(std::env::var("AURORA_DEMO_ALPHA_MATERIAL").ok().as_deref());
+    Some((n, alpha, spacing, materials))
+}
+
+fn alpha_pane(materials: [PaneMaterial; 2], i: u32, color: [f32; 4]) -> (Arc<TextureEntry>, ExtraParams) {
+    let mut entry = te(color, 0, false, 0.0);
+    let mut extra = ExtraParams::default();
+    match materials[(i % 2) as usize] {
+        PaneMaterial::Plain => {}
+        PaneMaterial::Legacy => {
+            for face in Arc::make_mut(&mut entry).faces.iter_mut() {
+                face.material_id = MAT_ALPHA_LEGACY;
+            }
+        }
+        PaneMaterial::Pbr => extra.render_materials = (0..6).map(|face| (face, MAT_ALPHA_PBR)).collect(),
+    }
+    (entry, extra)
 }
 
 /// `AURORA_DEMO_GLASS_PATCH=<percent>[,<alpha>]`: the part of the view one
@@ -1860,7 +1908,7 @@ pub fn bubbles_scenario() -> Option<Bubbles> {
     })
 }
 
-/// `AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out` (with `AURORA_DEMO_CONV=aurora…` or
+/// `AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|nearby-closed` (with `AURORA_DEMO_CONV=aurora…` or
 /// `bubbles…`): conversations in their own windows (#717).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popout {
@@ -1872,6 +1920,9 @@ pub enum Popout {
     Nearby,
     /// The same nearby chat detached into its own window.
     NearbyOut,
+    /// That window closed at frame 760, then the Conversations button
+    /// pressed at frame 900 (#6938).
+    NearbyClosed,
 }
 
 pub fn popout_scenario() -> Option<Popout> {
@@ -1879,6 +1930,7 @@ pub fn popout_scenario() -> Option<Popout> {
         "option" => Some(Popout::Option),
         "nearby" => Some(Popout::Nearby),
         "nearby-out" => Some(Popout::NearbyOut),
+        "nearby-closed" => Some(Popout::NearbyClosed),
         "" | "0" => None,
         _ => Some(Popout::Hand),
     }
@@ -3918,6 +3970,8 @@ fn demo_profile(id: Uuid) -> aurora_net::AvatarProfile {
             p.sl_image = tags::picture_texture(3);
         } else if id == DEMO_AGENT {
             p.sl_image = tags::picture_texture(0);
+        } else if chatlog::has_sender_picture(&id) {
+            p.sl_image = tags::picture_texture(2);
         }
     }
     // AURORA_DEMO_PEOPLE: what the rows and the sheet show of them
@@ -4340,7 +4394,7 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                         if let Some(name) = minimap_name_for(id) {
                             return (*id, name.legacy_first, name.legacy_last);
                         }
-                        if let Some((first, last, _)) = group::member_name(id) {
+                        if let Some((first, last, _)) = group::member_name(id).or_else(|| chatlog::sender_name(id)) {
                             return (*id, first.to_owned(), last.to_owned());
                         }
                         let n = (id.as_u128() & 0xFF) as usize % names.len();
@@ -4374,7 +4428,7 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                             resident
                         } else if let Some(resident) = tags::name(id) {
                             resident
-                        } else if let Some(member) = group::member_name(id) {
+                        } else if let Some(member) = group::member_name(id).or_else(|| chatlog::sender_name(id)) {
                             member
                         } else if let Some((first, sample)) = &glyphs {
                             (first.as_str(), "Resident", sample.display_name)
@@ -5889,6 +5943,11 @@ fn caps() -> std::collections::HashMap<String, String> {
         .chain(region::open_settings_caps())
         .chain(chatlog::service_caps())
         .collect();
+    // AURORA_DEMO_REBAKE=1: a region with IncrementCOFVersion, so a rebake
+    // steps the outfit version and then asks for its bake (both logged)
+    if std::env::var_os("AURORA_DEMO_REBAKE").is_some() {
+        caps.insert("IncrementCOFVersion".to_owned(), "demo://cof-version".to_owned());
+    }
     if crate::world::inventory::demo::big().is_some_and(|big| big.fetch) {
         for (name, url) in [
             ("InventoryAPIv3", "demo://inventory"),
@@ -7949,7 +8008,7 @@ pub fn events() -> Vec<NetEvent> {
     // over nearly every pixel (the load of the order-independent
     // transparency, aurora-render oit_stochastic.rs). A hue ramp from the
     // nearest to the farthest, so that a wrong order shows.
-    if let Some((n, alpha, spacing)) = alpha_planes_spec(std::env::var("AURORA_DEMO_ALPHA_PLANES").ok().as_deref()) {
+    if let Some((n, alpha, spacing, materials)) = alpha_planes() {
         let (sx, sy) = std::env::var("AURORA_DEMO_POS")
             .ok()
             .and_then(|v| {
@@ -7967,14 +8026,15 @@ pub fn events() -> Vec<NetEvent> {
             let (w, h) = (4.0 + 1.6 * d, 2.0 + 0.8 * d);
             let t = i as f32 / n.max(2) as f32 * std::f32::consts::TAU;
             let color = [0.5 + 0.5 * t.sin(), 0.5 + 0.5 * (t + 2.1).sin(), 0.5 + 0.5 * (t + 4.2).sin(), alpha];
+            let (entry, extra) = alpha_pane(materials, i, color);
             add(prim(
                 id,
                 Vec3::new(px, py, g(px, py) + 1.5 + 0.3 * d),
                 Quat::from_rotation_z(dy.atan2(dx)),
                 Vec3::new(0.05, w, h),
                 boxp,
-                te(color, 0, false, 0.0),
-                ExtraParams::default(),
+                entry,
+                extra,
                 "",
             ));
             id += 1;
@@ -8524,6 +8584,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_shadows::events());
     ev.extend(contact_shadows::events());
     ev.extend(lamp_rows::events());
+    ev.extend(tree_lights::events());
     ev.extend(reflect_edge::events());
     ev.extend(snow_traced::events());
     ev.extend(thin_shadows::events());
@@ -9976,6 +10037,114 @@ pub const BUSY_HUD_PRIMS: u32 = 250;
 /// linked below it.
 pub const BUSY_SPINNERS: u32 = 60;
 
+/// What our avatar wears for AURORA_DEMO_STROBE: a ponytail, a see-through veil
+/// and a skirt of six panels, all of them flexible, so that they bend another way
+/// in each pose; and a small lamp in its hand.
+pub fn strobe_outfit() -> Vec<NetEvent> {
+    let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let mut flexp = boxp;
+    flexp.path.curve_type = aurora_prim::params::LL_PCODE_PATH_FLEXIBLE;
+    let mut objects = Vec::new();
+    // (the attachment points: 2 the skull, 10 the pelvis, 6 the right hand)
+    let mut wear = |point: u8, place: (Vec3, Quat, Vec3), color: [f32; 4], volume, glow: bool, extra: ExtraParams| {
+        let id = 88_000 + objects.len() as u32;
+        let (at, turn, size) = place;
+        let mut worn = prim(
+            id,
+            at,
+            turn,
+            size,
+            volume,
+            te(color, 0, glow, if glow { 0.3 } else { 0.0 }),
+            extra,
+            "",
+        );
+        worn.parent_id = 9000;
+        worn.state = point.rotate_right(4);
+        objects.push(worn);
+    };
+    let bends = || ExtraParams {
+        flexible: Some(crate::build::edits::FLEX_DEFAULT),
+        ..Default::default()
+    };
+    let hangs = Quat::from_rotation_y(-1.9);
+    let tail = (Vec3::new(-0.3, 0.0, 0.05), hangs, Vec3::new(0.03, 0.1, 0.55));
+    wear(2, tail, [0.25, 0.1, 0.05, 1.0], flexp, false, bends());
+    let veil = (Vec3::new(-0.3, 0.12, 0.05), hangs, Vec3::new(0.02, 0.12, 0.6));
+    wear(2, veil, [0.9, 0.5, 0.9, 0.45], flexp, false, bends());
+    for panel in 0..6 {
+        let out = Quat::from_rotation_z(panel as f32 * std::f32::consts::TAU / 6.0);
+        let place = (
+            out * Vec3::new(0.27, 0.0, -0.16),
+            out * Quat::from_rotation_y(2.6),
+            Vec3::new(0.01, 0.16, 0.45),
+        );
+        wear(10, place, [0.75, 0.1, 0.2, 1.0], flexp, false, bends());
+    }
+    let light = aurora_prim::extra::LightParams {
+        color: [1.0, 0.75, 0.4, 0.8],
+        radius: 3.0,
+        cutoff: 0.0,
+        falloff: 0.75,
+    };
+    let lamp = ExtraParams {
+        light: Some(light),
+        ..Default::default()
+    };
+    let hand = (Vec3::new(0.0, 0.0, -0.05), Quat::IDENTITY, Vec3::splat(0.07));
+    wear(6, hand, [1.0, 0.8, 0.5, 1.0], boxp, true, lamp);
+    vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+}
+
+/// Its dance: it turns once while it crosses two metres of the plaza, its arms up
+/// and down, a leg out, in four seconds.
+pub fn strobe_dance() -> aurora_assets::Animation {
+    use aurora_assets::anim::{JointMotion, PosKey, RotKey};
+    const SECONDS: f32 = 4.0;
+    let mut a = idle_animation();
+    a.duration = SECONDS;
+    a.loop_out = SECONDS;
+    let turns = |name: &str, keys: &[Quat]| JointMotion {
+        joint_name: name.into(),
+        priority: 5,
+        rot_keys: keys
+            .iter()
+            .enumerate()
+            .map(|(k, rotation)| RotKey {
+                time: k as f32 * SECONDS / (keys.len() - 1) as f32,
+                rotation: *rotation,
+            })
+            .collect(),
+        pos_keys: Vec::new(),
+    };
+    let about = |axis: Vec3, angles: [f32; 5]| angles.map(|angle| Quat::from_axis_angle(axis, angle));
+    let steps = [(-1.1, 0.0), (-0.55, 0.1), (0.0, 0.0), (0.55, 0.1), (1.1, 0.0)];
+    let around: Vec<Quat> = (0..=8)
+        .map(|k| Quat::from_rotation_z(k as f32 * std::f32::consts::FRAC_PI_4))
+        .collect();
+    a.joints = vec![
+        JointMotion {
+            pos_keys: (0..)
+                .zip(steps)
+                .map(|(k, (y, z))| PosKey {
+                    time: k as f32 * SECONDS / 4.0,
+                    position: Vec3::new(0.0, y, z),
+                })
+                .collect(),
+            ..turns("mPelvis", &around)
+        },
+        turns("mShoulderLeft", &about(Vec3::X, [-1.2, 0.3, 1.0, 0.2, -1.2])),
+        turns("mShoulderRight", &about(Vec3::X, [1.2, -0.3, -1.0, -0.2, 1.2])),
+        turns("mElbowLeft", &about(Vec3::Z, [0.0, -0.8, -0.2, -1.0, 0.0])),
+        turns("mElbowRight", &about(Vec3::Z, [0.0, 0.8, 0.2, 1.0, 0.0])),
+        turns("mHipLeft", &about(Vec3::Y, [0.0, -0.9, 0.0, 0.4, 0.0])),
+        turns("mHipRight", &about(Vec3::Y, [0.0, 0.3, 0.0, -0.9, 0.0])),
+        turns("mKneeRight", &about(Vec3::Y, [0.0, 0.0, 0.0, 0.9, 0.0])),
+        turns("mTorso", &about(Vec3::Y, [0.0, 0.2, -0.15, 0.2, 0.0])),
+    ];
+    a
+}
+
 /// What a busy place has besides worn prims and meshes, for `n` crowd
 /// avatars: on each of them a flexible ribbon and a spinning ornament with
 /// two prims linked below it (the ribbon left to the sync, the ornament
@@ -11314,6 +11483,7 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || plants::is_texture(id)
         || neon_room::is_normal_map(id)
         || light_texture::is_texture(id)
+        || tree_lights::is_texture(id)
 }
 
 #[cfg(test)]
@@ -11342,6 +11512,30 @@ mod sun_tests {
         // fully transparent, at most 2 m apart
         assert_eq!(alpha_planes_spec(Some("on")), Some((8, 0.3, 0.25)));
         assert_eq!(alpha_planes_spec(Some("500,0,9")), Some((64, 0.02, 2.0)));
+    }
+
+    #[test]
+    fn alpha_panes_alternate_whole_materials_and_keep_the_plain_default() {
+        use PaneMaterial::{Legacy, Pbr, Plain};
+        let color = [0.4, 0.6, 0.8, 0.3];
+        for (mode, expected) in [
+            (None, [Plain; 4]),
+            (Some("other"), [Plain; 4]),
+            (Some("legacy"), [Legacy; 4]),
+            (Some("pbr"), [Pbr; 4]),
+            (Some("mixed"), [Legacy, Pbr, Legacy, Pbr]),
+        ] {
+            for (i, kind) in expected.into_iter().enumerate() {
+                let (entry, extra) = alpha_pane(pane_materials(mode), i as u32, color);
+                let legacy = if kind == Legacy { MAT_ALPHA_LEGACY } else { Uuid::nil() };
+                assert!(entry.faces.iter().all(|face| face.material_id == legacy && face.color == color));
+                if kind == Pbr {
+                    assert!(extra.render_materials.iter().copied().eq((0..6).map(|face| (face, MAT_ALPHA_PBR))));
+                } else {
+                    assert!(extra.render_materials.is_empty());
+                }
+            }
+        }
     }
 
     #[test]
@@ -11982,6 +12176,8 @@ pub(crate) const MAT_MASK: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_000
 const MAT_EMISSIVE: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0003);
 const MAT_BUMPY: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0004);
 const MAT_BLEND: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0005);
+const MAT_ALPHA_LEGACY: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_A0B1);
+const MAT_ALPHA_PBR: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_A0B2);
 /// Mask with a cutoff of 0 (AURORA_DEMO_MASK_ZERO): every texel drawn.
 const MAT_MASK_ZERO: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0006);
 const MAT_MASK_255: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0007);
@@ -12086,6 +12282,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
         return Some(pixels);
     }
     if let Some(texture) = light_texture::texture(id) {
+        return Some(texture);
+    }
+    if let Some(texture) = tree_lights::texture(id) {
         return Some(texture);
     }
     let alpha = match *id {
@@ -12463,6 +12662,22 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     if bom_rezzed::pbr() {
         list.push((bom_rezzed::MATERIAL, bom_rezzed::material()));
     }
+    if let Some((_, alpha, _, materials)) = alpha_planes()
+        && materials.contains(&PaneMaterial::Pbr)
+    {
+        // The glTF factor replaces the face tint, including its opacity.
+        list.push((
+            MAT_ALPHA_PBR,
+            aurora_assets::PbrMaterial {
+                base_color_factor: [0.35, 0.6, 0.8, alpha],
+                normal_texture: Some(TEX_BUMPS),
+                metallic_factor: 0.1,
+                roughness_factor: 0.6,
+                alpha_mode: aurora_assets::AlphaMode::Blend,
+                ..Default::default()
+            },
+        ));
+    }
     if let Some((alpha, true)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
         list.push((
             MAT_PBR_POND,
@@ -12563,6 +12778,17 @@ pub fn legacy_materials() -> Vec<(Uuid, crate::scene::legacy_mat::LegacyMaterial
     }
     if wet_layer::enabled() {
         list.push((wet_layer::MATERIAL, wet_layer::material()));
+    }
+    if alpha_planes().is_some_and(|(_, _, _, materials)| materials.contains(&PaneMaterial::Legacy)) {
+        list.push((
+            MAT_ALPHA_LEGACY,
+            LegacyMaterial {
+                normal_map: TEX_BUMPS,
+                normal_st: [2.0, 2.0, 0.0, 0.0],
+                diffuse_alpha_mode: alpha_mode::BLEND,
+                ..Default::default()
+            },
+        ));
     }
     list
 }

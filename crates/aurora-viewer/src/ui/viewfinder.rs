@@ -20,10 +20,12 @@ mod dock;
 mod isolate;
 mod light;
 mod looks;
+pub mod open_shutter;
 pub mod placed_lights;
 mod presets;
 mod quick_menu;
 pub(super) mod side_panel;
+pub mod strobe_page;
 pub(super) use controls::segmented;
 pub(crate) use controls::top_room;
 pub use controls::{CamMode, Pad, roll_text};
@@ -63,6 +65,11 @@ pub struct Viewfinder {
     pub studio: bool,
     /// The camera presets panel (`presets`) and its saving form.
     pub presets: bool,
+    /// The light painting's panel, whether it was there at the last frame, and
+    /// a setting of its light not saved yet.
+    pub open_shutter: bool,
+    open_shutter_seen: bool,
+    brush_moved: bool,
     pub preset_form: PresetForm,
     pub dial: Dial,
     /// The shutter half-pressed (Enter or the button held).
@@ -223,6 +230,8 @@ pub struct Frame<'a> {
     /// What the light panel's studio lights are placed with; None where
     /// there are none (the Avatar Studio, which has its own).
     pub placed: Option<placed_lights::PlacedView>,
+    /// What the light painting's panel is told; None out of the world.
+    pub painting: Option<open_shutter::Here>,
     /// The texture the studio spot shown there projects.
     pub placed_texture: Option<placed_lights::ShownTexture>,
     /// The interface's pictures, by texture.
@@ -898,9 +907,10 @@ impl Viewfinder {
         if self.light {
             self.light_panel(ctx, p, screen, panel, view, f, &mut out);
         }
+        self.open_shutter_panel(ctx, p, screen, (&mut s.brush, &mut s.strobe), panel, f, &mut out);
         if self.isolate {
             self.isolate_picking(ctx, p, frame, f, &mut out);
-            self.isolate_panel(ctx, p, screen, f, &mut out);
+            self.isolate_panel(ctx, p, screen, panel.exposed(), f, &mut out);
         }
         if self.presets {
             self.preset_picking(ctx, p, frame, f, &mut out);

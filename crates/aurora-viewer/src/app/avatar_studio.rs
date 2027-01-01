@@ -26,8 +26,22 @@ impl App {
         self.world
             .objects
             .index_of_uuid(&self.world.agent_id)
-            .and_then(|i| Scene::object_transform(&self.world, i, Instant::now(), 0))
+            .and_then(|i| Scene::object_transform_own(&self.world, i, Instant::now()))
             .map_or(self.world.agent.position, |(p, _, _)| p)
+    }
+
+    /// The middle of the podium's top, and the way the avatar faced as the Studio
+    /// opened: what is painted and recorded there is measured from it. None in the
+    /// world.
+    pub(super) fn studio_podium(&self) -> Option<(Vec3, Quat)> {
+        let view = self.studio_view(1.0)?;
+        Some((view.floor, Quat::from_rotation_z(self.avatar_studio.facing)))
+    }
+
+    /// The Studio opens or closes, or its avatar still fades from white: no picture
+    /// is to keep that.
+    pub(super) fn studio_settles(&self) -> bool {
+        self.studio_transition.busy() || self.studio_effect_age().is_some()
     }
 
     fn studio_subject(&self) -> (Vec3, f32, Option<(uuid::Uuid, Vec3)>) {
@@ -99,6 +113,7 @@ impl App {
                 self.scene.studio_stage.clear(renderer);
             }
             self.placed_stage();
+            self.open_shutter_stage(renderer);
             renderer.cut_motion_history();
             log::info!("avatar studio: {}", if active { "entered" } else { "left" });
         }
@@ -302,7 +317,20 @@ impl App {
         }
     }
 
-    pub(super) fn studio_render(&mut self, renderer: &mut Renderer, fp: &mut FrameParams, view: View) {
+    /// Demo: the frame a photo scenario of `AURORA_DEMO_LIGHT_PAINTING` or
+    /// `AURORA_DEMO_STROBE` is at, and how many it started late: once the Studio
+    /// is open, where `AURORA_DEMO_AVATAR_STUDIO` opens it.
+    pub(super) fn demo_stage_frame(&self) -> (u64, u64) {
+        let late = if std::env::var_os("AURORA_DEMO_AVATAR_STUDIO").is_some() {
+            160
+        } else {
+            0
+        };
+        (self.frame_count.saturating_sub(late), late)
+    }
+
+    /// `clock`: the frame's, in seconds.
+    pub(super) fn studio_render(&mut self, renderer: &mut Renderer, fp: &mut FrameParams, view: View, clock: f32) {
         let studio_lighting = self.avatar_studio.lighting == Lighting::Studio;
         if studio_lighting && !self.placed_only() {
             let rotation = Quat::from_rotation_z(self.avatar_studio.yaw);
@@ -326,9 +354,10 @@ impl App {
         fp.probes = Default::default();
         fp.mirror = None;
         // the stage's own lighting casts no shadow: the user's spots and
-        // softboxes alone do (`placed_lights`)
+        // softboxes alone do (`placed_lights`), and the painted torches
         fp.projector_shadows_only = true;
-        fp.shadows &= fp.spot_shadows.iter().any(Option::is_some);
+        let spots = fp.spot_shadows.iter().any(Option::is_some);
+        fp.shadows = crate::avatar_studio::casts_shadows(fp.shadows, spots, self.painting_torches());
         fp.water_height = view.floor.z + crate::scene::avatar_studio::WATER_OFFSET;
         let effect_age = self.studio_effect_age();
         if studio_lighting {
@@ -340,11 +369,7 @@ impl App {
                 .map(|c| [f32::from(c.r()) / 255.0, f32::from(c.g()) / 255.0, f32::from(c.b()) / 255.0, 0.0]);
             fp.sky.studio_aurora[0][3] = 1.0;
             fp.sky.studio_aurora[1][3] = self.avatar_studio.yaw;
-            fp.sky.studio_aurora[2][3] = if self.settings.reduce_motion {
-                0.0
-            } else {
-                self.start.elapsed().as_secs_f32()
-            };
+            fp.sky.studio_aurora[2][3] = crate::avatar_studio::curtains(clock, self.settings.reduce_motion);
             fp.sky.star_brightness = 250.0;
             fp.fog_density = 0.0;
             if !self.viewfinder_on() {

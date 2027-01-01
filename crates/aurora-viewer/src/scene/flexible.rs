@@ -252,6 +252,13 @@ pub(super) struct State {
     last: Instant,
 }
 
+impl State {
+    #[cfg(test)]
+    pub(super) fn new(id: Uuid, sim: Flexible, last: Instant) -> State {
+        State { id, sim, last }
+    }
+}
+
 impl Scene {
     /// LLVolumeImplFlexible::getPivotPosition / getAnchorPosition: the
     /// negative-Z end, independent of the bent geometry's bounds.
@@ -323,7 +330,12 @@ impl Scene {
             }
             let (pos, rot, hud) = self.xf_cache.get(idx).or_else(|| Self::object_transform(world, idx, now, 0))?;
             let scale = world.visual_scale(idx).max(Vec3::splat(0.001));
-            if !hud && pos.distance(view.eye) > self.draw_distance + scale.length() {
+            // (what the second camera sees within its own draw distance
+            // keeps swaying: `second_within`, #6890)
+            if !hud
+                && pos.distance(view.eye) > self.draw_distance + scale.length()
+                && !super::second_within(view, pos, scale.length(), self.draw_distance)
+            {
                 return None;
             }
             if !state.sim.matches(p.softness, scale.z) {
@@ -375,7 +387,8 @@ impl Scene {
                     return None;
                 }
             }
-            let path = state.sim.render_path(pos, rot);
+            let kept = self.replay.as_ref().and_then(|replay| replay.bend(&o.full_id));
+            let path = kept.unwrap_or_else(|| state.sim.render_path(pos, rot));
             let mesh = aurora_prim::volume::generate_flexible_volume(
                 &o.volume,
                 aurora_prim::volume::DETAIL_SCALES[g.lod as usize % 4],
