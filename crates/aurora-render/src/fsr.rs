@@ -1508,7 +1508,8 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     /// How much a pixel changes from one frame to the next on average, once
-    /// FSR has settled, over its whole sequence of offsets.
+    /// FSR has settled, over its whole sequence of offsets. The image has the
+    /// contrast of the scene: black or one grey would hold still too.
     fn shake(shade: impl Fn(Vec2, u32) -> (f32, f32) + Copy, keep_still: bool) -> Option<f32> {
         let mut stand = Stand::new()?;
         let phases = jitter_phase_count(Stand::RENDER, Stand::DISPLAY);
@@ -1522,6 +1523,14 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             sum += image.iter().zip(&last).map(|(a, b)| (a - b).abs()).sum::<f32>() / image.len() as f32;
             last = image;
         }
+        let (dark, bright) = last
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        // (the sky of these scenes is 4, 0.8 tone mapped)
+        assert!(
+            (bright - 0.8).abs() < 0.05 && dark < bright - 0.1,
+            "the scene is drawn: {dark} to {bright}"
+        );
         Some(sum / phases as f32)
     }
 
@@ -1578,6 +1587,12 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             let (mut worst, mut sum, mut count) = (0.0f32, 0.0f32, 0);
             for frame in START + 1..START + 36 {
                 let image = stand.draw(shade, keep_still);
+                // the disc is drawn, where it is now
+                let middle = (centre(frame) * (Stand::DISPLAY as f32 / Stand::RENDER as f32)).as_ivec2();
+                if (2..Stand::DISPLAY as i32 - 2).contains(&middle.x) {
+                    let i = (middle.y * Stand::DISPLAY as i32 + middle.x) as usize;
+                    assert!(image[i] < clean[i] - 0.2, "the disc at {middle}: {} on {}", image[i], clean[i]);
+                }
                 for (i, (now, was)) in image.iter().zip(&clean).enumerate() {
                     let i = i as u32;
                     let at = Vec2::new((i % Stand::DISPLAY) as f32, (i / Stand::DISPLAY) as f32) + 0.5;
@@ -1599,6 +1614,53 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             assert!(now.1 < before.1 + 0.005, "trail {now:?}, before {before:?}");
             assert!(now.0 < before.0 + 0.03, "trail {now:?}, before {before:?}");
         }
+    }
+
+    /// What passed behind a still pane leaves nothing of its own behind it
+    /// where the ground has two tones, one darker and one brighter: what is
+    /// there then is the same after a dark disc and after a grey one.
+    #[test]
+    fn what_passes_before_two_tones_leaves_no_grey() {
+        const START: u32 = 72;
+        let _gpu = crate::test_gpu::lock();
+        let centre = |frame: u32| Vec2::new(frame as f32 - START as f32 - 6.0, 16.0);
+        // the image through the pane after a disc of this grey
+        let images = |grey: f32, keep_still: bool| {
+            let shade = |at: Vec2, frame: u32| {
+                let ground = if at.y < 16.0 { 0.6 } else { 6.0 };
+                let scene = if at.distance(centre(frame)) < 4.0 { grey } else { ground };
+                (scene, scene * 0.3)
+            };
+            let mut stand = Stand::new()?;
+            let drawn: Vec<Vec<f32>> = (0..START + 36).map(|_| stand.draw(shade, keep_still)).collect();
+            Some(drawn)
+        };
+        // how far apart the two are 6 to 14 pixels behind the disc, over the
+        // dark tone and over the bright one
+        let left = |keep_still: bool| {
+            let (dark, grey) = (images(0.2, keep_still)?, images(2.5, keep_still)?);
+            let mut apart = [(0.0f32, 0u32); 2];
+            for frame in START + 1..START + 36 {
+                let pairs = dark[frame as usize].iter().zip(&grey[frame as usize]);
+                for (i, (a, b)) in pairs.enumerate() {
+                    let i = i as u32;
+                    let at = Vec2::new((i % Stand::DISPLAY) as f32, (i / Stand::DISPLAY) as f32) + 0.5;
+                    let at = at * (Stand::RENDER as f32 / Stand::DISPLAY as f32);
+                    let behind = centre(frame) - at;
+                    if behind.y.abs() < 3.0 && (6.0..14.0).contains(&behind.x) {
+                        let tone = &mut apart[usize::from(at.y > 16.0)];
+                        tone.0 += b - a;
+                        tone.1 += 1;
+                    }
+                }
+            }
+            Some(apart.map(|(sum, count)| (sum / count as f32).abs()))
+        };
+        let Some(before) = left(false) else {
+            return;
+        };
+        let now = left(true).expect("the same device");
+        assert!(now.iter().all(|v| *v < 0.01), "left by the grey: {now:?}, before {before:?}");
     }
 
     /// A photo drawn at twice its size and then reduced is as sharp as an

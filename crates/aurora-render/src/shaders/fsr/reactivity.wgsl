@@ -231,19 +231,25 @@ fn composition_mask(p: vec2<i32>) -> f32 {
 // luma it showed (`MarkedStill::luma`), for as long as one like it is in the
 // 3 x 3 around it. The sub-pixel offset moves an edge by less than a pixel and
 // leaves it there; once it is gone, something else is shown, and the history
-// goes with it. It goes on two frames in a row (`MARKED_AGAIN`): a pixel of the
-// image reads the masks of the pixels around it, which an edge passes one
-// frame after the other, and each alone left it a part of what had gone.
+// goes with it. One like it, and not only a darker and a brighter one: a grey
+// thing that passed before two tones left its grey between them. It goes on
+// `MARKED_DROPS` frames in a row: a pixel of the image reads the masks of the
+// pixels around it, which an edge passes a frame or two apart with the
+// sub-pixel offset, and each alone left it a part of what had gone.
 
 // The mask drops the history of a pixel that moves by this much of a 4K
 // image's pixels a frame, and less of it below.
 const MARKED_MOVES: f32 = 2.0;
-// How far from the lumas around it (tone mapped) the one remembered may be:
-// what the 8 bits it is kept in round, and a light that flickers.
+// How far from the nearest luma around it (tone mapped) the one remembered may
+// be: what the 8 bits it is kept in round, and a light that flickers.
 const MARKED_MARGIN: f32 = 0.04;
-// Remembered in a luma's place by a pixel whose history was dropped: it is
-// once more on the next frame. (The lumas start above it, `marked_luma`.)
-const MARKED_AGAIN: f32 = 1.0 / 255.0;
+// The same between the lumas around it, as a part of their range: on a grainy
+// texture the sub-pixel offset finds other lumas at each frame.
+const MARKED_GRAIN: f32 = 0.2;
+// The frames in a row that drop the history. Those left are remembered in the
+// luma's place, in 255ths: the lumas start above them (`marked_luma`).
+const MARKED_DROPS: f32 = 3.0;
+const MARKED_FIRST: f32 = (MARKED_DROPS - 1.0) / 255.0;
 
 struct MarkedStill {
     // 1: the pixel shows something else than its history does
@@ -255,19 +261,21 @@ struct MarkedStill {
 fn marked_still(p: vec2<i32>, uv: vec2<f32>, mv: vec2<f32>, marked: f32) -> MarkedStill {
     let q = clamp_load(vec2<i32>((uv + mv) * render_size()), vec2<i32>(0), fsr.render_size);
     let before = textureLoad(prev_accumulation_tex, q, 0).y;
-    let again = before > 0.0 && before < 1.5 * MARKED_AGAIN;
+    let drops = round(before * 255.0);
+    let dropping = drops > 0.0 && drops < MARKED_DROPS;
+    let next = (drops - 1.0) / 255.0;
     if (marked == 0.0) {
         // what marked it has left
-        return MarkedStill(step(0.001, before), select(0.0, MARKED_AGAIN, before > 0.0 && !again));
+        return MarkedStill(step(0.001, before), select(select(0.0, MARKED_FIRST, before > 0.0), next, dropping));
     }
     if (before == 0.0) {
         // it comes, once it is on the pixel and no more beside it
         let here = step(0.001, reactive_mask(p, 0, 0));
-        return MarkedStill(here, here * MARKED_AGAIN);
+        return MarkedStill(here, here * MARKED_FIRST);
     }
     let l0 = marked_luma(p, 0, 0);
-    if (again) {
-        return MarkedStill(1.0, l0);
+    if (dropping) {
+        return MarkedStill(1.0, select(l0, next, drops > 1.0));
     }
     // (written out: see thin_feature_confidence)
     let l1 = marked_luma(p, -1, -1);
@@ -280,14 +288,18 @@ fn marked_still(p: vec2<i32>, uv: vec2<f32>, mv: vec2<f32>, marked: f32) -> Mark
     let l8 = marked_luma(p, 1, 1);
     let lo = min(min(min(min(min(min(min(min(l0, l1), l2), l3), l4), l5), l6), l7), l8);
     let hi = max(max(max(max(max(max(max(max(l0, l1), l2), l3), l4), l5), l6), l7), l8);
-    let gone = before < lo - MARKED_MARGIN || before > hi + MARKED_MARGIN;
-    return MarkedStill(select(0.0, 1.0, gone), select(before, MARKED_AGAIN, gone));
+    var near = min(min(abs(before - l0), abs(before - l1)), abs(before - l2));
+    near = min(near, min(min(abs(before - l3), abs(before - l4)), abs(before - l5)));
+    near = min(near, min(min(abs(before - l6), abs(before - l7)), abs(before - l8)));
+    let between = before > lo && before < hi;
+    let gone = near > max(MARKED_MARGIN, select(0.0, (hi - lo) * MARKED_GRAIN, between));
+    return MarkedStill(select(0.0, 1.0, gone), select(before, MARKED_FIRST, gone));
 }
 
-// tone mapped, and above `MARKED_AGAIN` once in 8 bits
+// tone mapped, and above the frames left to drop once in 8 bits
 fn marked_luma(p: vec2<i32>, x: i32, y: i32) -> f32 {
     let l = thin_feature_luma(p, x, y);
-    return max(l / (1.0 + l), 2.0 * MARKED_AGAIN);
+    return max(l / (1.0 + l), MARKED_DROPS / 255.0);
 }
 
 @fragment
