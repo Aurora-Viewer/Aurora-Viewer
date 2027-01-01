@@ -19,6 +19,8 @@ pub enum ReelAction {
     Close,
     /// Sent again: held, then the destination's own flow.
     Send(u64, Destination),
+    /// Choose one of our picks and set this uploaded photo as its picture.
+    ApplyPick(u64),
     /// Its file in the file manager, its item in the inventory, the profile.
     Reveal(u64),
     ShowItem(u64),
@@ -344,6 +346,7 @@ fn place_name(place: &Place) -> &'static str {
         Place::Disk(_) => aurora_i18n::tr!("photo-destination-disk"),
         Place::Inventory(_) => aurora_i18n::tr!("photo-destination-inventory"),
         Place::Profile => aurora_i18n::tr!("photo-destination-profile"),
+        Place::Pick => aurora_i18n::tr!("photo-reel-pick-place"),
         Place::Email => aurora_i18n::tr!("photo-destination-email"),
     }
 }
@@ -351,7 +354,7 @@ fn place_name(place: &Place) -> &'static str {
 /// The photo's destinations offered again: those it has not gone to, the
 /// e-mail always (to someone else). The profile picture comes once the
 /// photo is uploaded to the inventory, whose texture it uses, in the
-/// upload's place.
+/// upload's place. A pick picture uses that same upload.
 fn destinations(photo: &Photo) -> Vec<Destination> {
     let mut out = Vec::new();
     if photo.on_disk().is_none() {
@@ -364,6 +367,12 @@ fn destinations(photo: &Photo) -> Vec<Destination> {
     }
     out.push(Destination::Email);
     out
+}
+
+/// An uploaded photo can become a pick's picture (same texture as Apply to
+/// profile). Offered whenever the inventory item is there.
+pub(crate) fn offers_pick(photo: &Photo) -> bool {
+    photo.item().is_some()
 }
 
 fn send_button(d: Destination) -> (&'static str, &'static str) {
@@ -694,6 +703,23 @@ impl QuickView {
                     out.push(ReelAction::Send(photo.id, d));
                 }
             }
+            // same uploaded texture as Apply to profile; logged in like inventory
+            if offers_pick(photo) {
+                let can_pick = view
+                    .can_send
+                    .iter()
+                    .any(|d| matches!(d, Destination::Inventory | Destination::Profile));
+                let enabled = ready && can_pick;
+                let resp = button(ui, "map-pin-filled", aurora_i18n::tr!("photo-reel-pick"), ActionKind::Flat, enabled);
+                let resp = if ready {
+                    resp
+                } else {
+                    resp.on_hover_text(aurora_i18n::tr!("photo-reel-preparing"))
+                };
+                if resp.clicked() && enabled {
+                    out.push(ReelAction::ApplyPick(photo.id));
+                }
+            }
             if photo.on_disk().is_some()
                 && button(
                     ui,
@@ -826,17 +852,21 @@ mod tests {
         // not uploaded: no texture for the profile picture yet
         let fresh = [Destination::Disk, Destination::Inventory, Destination::Email];
         assert_eq!(destinations(&photo(vec![])), fresh);
-        // uploaded: the profile picture in the upload's place
+        assert!(!offers_pick(&photo(vec![])));
+        // uploaded: the profile picture in the upload's place, and a pick
         let uploaded = photo(vec![Place::Disk("a.png".into()), Place::Inventory(Uuid::nil())]);
         assert_eq!(destinations(&uploaded), [Destination::Profile, Destination::Email]);
+        assert!(offers_pick(&uploaded));
         let sent = photo(vec![
             Place::Disk("a.png".into()),
             Place::Inventory(Uuid::nil()),
             Place::Profile,
+            Place::Pick,
             Place::Email,
         ]);
-        // the e-mail always: to someone else
+        // the e-mail always: to someone else; a pick stays offered
         assert_eq!(destinations(&sent), [Destination::Email]);
+        assert!(offers_pick(&sent));
     }
 
     #[test]
