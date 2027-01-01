@@ -7560,6 +7560,7 @@ impl App {
             // stationary; movement / RMB promotes to mouse steer (Legacy Viewer).
             let s = &self.settings.camera;
             let object = own_idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
+            let mut keep_camera_aimed = false;
             if s.click_avatar_keeps_camera {
                 if self.world.rlva.camera_value("setcam_unlock").is_none() {
                     // First press aims at the hit. A later left drag while the
@@ -7570,6 +7571,7 @@ impl App {
                     if !already_on_self {
                         let (s, joint) = self.own_follow_joint();
                         self.camera.focus_own_surface(p, object, joint, &s);
+                        keep_camera_aimed = true;
                     }
                 }
             } else {
@@ -7579,7 +7581,7 @@ impl App {
             if self.settings.mmo_mouse_buttons {
                 self.begin_avatar_orbit();
             } else if s.click_avatar_keeps_camera && !self.right_drag {
-                self.camera.begin_keep_camera_orbit();
+                self.camera.begin_keep_camera_orbit(keep_camera_aimed);
                 self.mouse_mode = MouseMode::AvatarKeepOrbit;
                 self.set_mouselook_grab(true);
             } else {
