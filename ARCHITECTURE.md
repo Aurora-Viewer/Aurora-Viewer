@@ -4815,6 +4815,22 @@ the same placement and normal calculation. Both keep the direct joint
 path when prepared matrices are unavailable. Lip morphs, terrain,
 planar coordinates and animated UVs keep the full vertex path.
 
+On small discrete GPUs, placing a pair of full-size targets after a burst
+of mesh uploads can make the depth prepass much slower. In automatic mode
+the main view can prepare the targets while the scene loads, once Exact
+has measured its pool. A fresh memory sample must cover the pair and the
+normal upload margin. The same density, delay and frame limits still
+select the lighting pass. Unused targets yield to a competing allocation
+or a loss of headroom. Once used, they have the normal lifetime of the pass.
+
+The in-place mesh allocator gives waiting meshes priority after a refusal.
+It asks for smaller blocks and pauses prefetch during the first retry.
+When the render thread returns unused targets for an upload, the frame
+result carries the time of that decision. The scene can retry up to two
+eligible mesh levels per quarter second from that wave. A mesh whose
+request timed out can also retry when its own block arrives. Another
+refusal keeps the normal delay.
+
 `joystick/` owns persisted NDOF settings, native input and the six-axis flycam
 pose. `backend.rs` reads generic joysticks through gilrs-core and SpaceMouse
 HID reports through hidapi on one worker. Joystick and Gamepad preferences

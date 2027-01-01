@@ -507,6 +507,60 @@ pub fn allocated(device: &wgpu::Device) -> u64 {
     (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + ours
 }
 
+/// Read-only access to the sampler's last result, without the device or
+/// ownership of its thread. No driver query on the render thread.
+#[derive(Clone)]
+pub(crate) struct AheadBudget {
+    latest: Arc<parking_lot::Mutex<Option<Sample>>>,
+    local: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AheadRoom {
+    /// What can still be spent after the usual growth margin.
+    pub allowance: u64,
+    /// The immediate headroom, before the growth margin.
+    pub free: u64,
+    /// The last tenth of the budget, where the texture streamer guards memory.
+    pub tight: bool,
+    /// Effective budget, including the low watermark and any test limit.
+    pub budget: u64,
+    /// Whether an existing pair can finish its wait at a stable budget.
+    pub can_wait: bool,
+}
+
+impl AheadBudget {
+    pub(crate) fn read(&self, device: &wgpu::Device, now: std::time::Instant, bytes: u64) -> Option<AheadRoom> {
+        let sample = (*self.latest.lock())?;
+        sample.ahead_room(now, allocated(device), forced_budget(), self.local, bytes)
+    }
+}
+
+impl Sample {
+    fn ahead_room(&self, now: std::time::Instant, live: u64, forced: Option<u64>, local: u64, bytes: u64) -> Option<AheadRoom> {
+        if now.saturating_duration_since(self.began) > PROBE_INTERVAL * 2 {
+            return None;
+        }
+        let budget = gate_budget(forced, self.budget);
+        // Both totals include the textures and the mesh arena. Count what
+        // grew since the sample without adding the whole scene twice.
+        let growth = self.allocated.map_or(0, |baseline| live.saturating_sub(baseline));
+        let used = self.usage.saturating_add(growth).max(live);
+        Some(AheadRoom {
+            allowance: crate::gpu_alloc::ahead_allowance(budget, used),
+            free: budget.saturating_sub(used),
+            tight: used >= budget - budget / 10,
+            budget,
+            // The changing estimate can fall below the bytes already in
+            // use. Never start an allocation on that basis. A pair we
+            // already have may finish a short wait if the rest stays
+            // within a tenth of the budget and the last tenth of the
+            // local heap is still free. Always respect an explicit cap.
+            can_wait: forced.is_none() && used < local - local / 10 && used.saturating_sub(bytes) <= budget.saturating_add(budget / 10),
+        })
+    }
+}
+
 /// The driver can block even a physical-device memory query (#1992: the
 /// main thread in NVIDIA's driver, the render thread idle). Keep that call
 /// off every frame/UI path; readers only copy the last complete sample.
@@ -766,6 +820,13 @@ fn plausible(budget: u64, usage: u64) -> bool {
 }
 
 impl VideoMemoryProbe {
+    pub(crate) fn ahead_budget(&self, local_mb: u64) -> AheadBudget {
+        AheadBudget {
+            latest: self.sampler.latest.clone(),
+            local: local_mb.saturating_mul(1 << 20),
+        }
+    }
+
     #[cfg_attr(
         not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
         allow(unused_variables, reason = "frame generation's baseline: builds with DLSS only")
@@ -1022,6 +1083,56 @@ mod tests {
         assert_eq!(largest_of(held.into_iter(), 2), "shadow=7.0 (2), arena=5.0 (1), others=1.5");
         assert_eq!(largest_of(held.into_iter().take(1), 2), "shadow=3.0 (1), others=0.0");
         assert_eq!(largest_of([].into_iter(), 2), "others=0.0");
+    }
+
+    #[test]
+    fn reserving_images_needs_a_recent_budget_and_room_beyond_the_growth_margin() {
+        let began = Instant::now();
+        let sample = Sample {
+            budget: 1600 * MB,
+            usage: 800 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (1700 * MB, 800 * MB, 0, 0).into(),
+            began,
+            allocated: None,
+            passing: 120 * MB,
+        };
+        // The driver and the live counters both include what is on its
+        // way back. Whoever saw the larger total has the last word.
+        let room = |mib, forced| sample.ahead_room(began, mib * MB, forced, 2000 * MB, 60 * MB).unwrap();
+        assert_eq!(room(600, None).allowance, 288 * MB);
+        assert_eq!(room(1000, None).allowance, 88 * MB);
+        assert_eq!(room(1000, Some(2500 * MB)).allowance, 88 * MB);
+        assert_eq!(room(1000, Some(1500 * MB)).allowance, 0);
+        assert!(!room(1439, None).tight);
+        assert!(room(1440, None).tight);
+        assert_eq!(room(1800, None).allowance, 0);
+        assert_eq!(room(1800, None).free, 0);
+        assert_eq!(room(1550, None).free, 50 * MB);
+        assert_eq!(room(1550, Some(1510 * MB)).budget, 1510 * MB);
+        assert!(!room(1550, Some(1510 * MB)).can_wait);
+        assert!(room(1799, None).can_wait);
+        assert_eq!(room(1799, None).allowance, 0);
+        assert!(!room(1800, None).can_wait);
+        assert!(!sample.ahead_room(began, 1500 * MB, None, 0, 60 * MB).unwrap().can_wait);
+        let larger = |mib| sample.ahead_room(began, mib * MB, None, 3000 * MB, 60 * MB).unwrap();
+        assert!(larger(1820).can_wait);
+        assert!(!larger(1821).can_wait);
+        let tracked = Sample {
+            allocated: Some(700 * MB),
+            ..sample
+        };
+        assert_eq!(
+            tracked.ahead_room(began, 900 * MB, None, 2000 * MB, 60 * MB).unwrap().allowance,
+            88 * MB
+        );
+        assert_eq!(
+            tracked.ahead_room(began, 600 * MB, None, 2000 * MB, 60 * MB).unwrap().allowance,
+            288 * MB
+        );
+        assert!(sample.ahead_room(began + PROBE_INTERVAL * 2, 0, None, 2000 * MB, 60 * MB).is_some());
+        assert!(sample.ahead_room(began + PROBE_INTERVAL * 3, 0, None, 2000 * MB, 60 * MB).is_none());
     }
 
     #[test]

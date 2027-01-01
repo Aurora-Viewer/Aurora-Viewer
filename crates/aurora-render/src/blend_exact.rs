@@ -597,6 +597,13 @@ impl Lists {
         self.size
     }
 
+    /// The first page count has come back. Before then, an apparently
+    /// empty pool may be about to grow. A view taking zero pages counts
+    /// too: it adds to the run of quiet views.
+    pub fn pool_measured(&self) -> bool {
+        self.watch.lock().is_ok_and(|w| !w.refused && (w.taken > 0 || w.quiet > 0))
+    }
+
     /// The pool these fronts should have instead of theirs, from what the
     /// last views took of it (`pool_wanted`), within what one binding of
     /// the device holds.

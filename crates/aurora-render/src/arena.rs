@@ -707,6 +707,25 @@ impl GeometryArena {
         refused.then(|| self.available())
     }
 
+    /// The last face stopped waiting for its block. Only the ticket for
+    /// that face can claim the corresponding grant.
+    pub fn take_missed_mesh_wait(&mut self) -> Option<Instant> {
+        self.in_place.as_mut()?.take_missed_wait()
+    }
+
+    /// One actual release can bring the first growth retry forward.
+    pub(crate) fn targets_returned(&mut self, now: Instant, released: Instant) -> bool {
+        self.in_place
+            .as_mut()
+            .is_some_and(|arena| arena.targets_returned(now, || crate::gpu_alloc::full_since().is_some_and(|full| full <= released)))
+    }
+
+    /// The block arrived after the wait, without an intervening refusal.
+    pub fn late_mesh_grant(&self) -> Option<Instant> {
+        let wait = self.in_place.as_ref()?.late_grant()?;
+        crate::gpu_alloc::full_since().is_none_or(|full| full < wait).then_some(wait)
+    }
+
     fn max_vertices(&self) -> u32 {
         (self.max_buffer_size / VERTEX_SIZE).min(u32::MAX as u64) as u32
     }

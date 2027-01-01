@@ -1608,8 +1608,9 @@ struct Targets {
     /// first use: `Renderer::snow_mask_wanted`).
     snow_mask: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// What the shade-once pass lights (object.wgsl `ThinOut`), and the
-    /// group it reads them by; made on its first use.
+    /// group it reads them by. Small cards may reserve these while loading.
     thin: Option<Thin>,
+    thin_reservation: crate::shade_once::Reservation,
     /// The lists of the blended fragments of each pixel
     /// (`RiggedBlendDepth::Exact`, made on its first use).
     blend_exact: Option<crate::blend_exact::Lists>,
@@ -3261,6 +3262,20 @@ struct Thin {
     planes: bool,
 }
 
+impl Targets {
+    /// An unused reservation has no work in flight. Unlike targets the
+    /// pass already uses, it can go immediately, even on a skipped frame.
+    fn cancel_thin_reservation(&mut self) {
+        if self.thin_reservation.waiting() {
+            self.thin_reservation.interrupt(Instant::now(), crate::gpu_alloc::full_since());
+            self.thin = None;
+            if profile() {
+                log::info!("shade once: dropped unused targets before a view or target change");
+            }
+        }
+    }
+}
+
 impl Thin {
     /// `bare`: the one black texel read where deep snow leaves no mark.
     fn new(device: &wgpu::Device, size: wgpu::Extent3d, planes: bool, bare: &wgpu::TextureView) -> Self {
@@ -3765,6 +3780,7 @@ pub(crate) struct Backend {
     water_copy_idle: Option<Instant>,
     /// Whether the frames light each pixel once (shade_once.rs).
     shade_once: crate::shade_once::Choice,
+    thin_budget: Option<crate::vram::AheadBudget>,
     surface_srgb: bool,
     egui: EguiSlot,
     /// egui's textures video memory refused, kept to be made again
@@ -4681,6 +4697,7 @@ pub(crate) struct BackendInit {
     /// The CPU can map little video memory (`vram::SMALL_MAPPABLE_MB`):
     /// the journal's staging buffers stay small (write_staging.rs).
     pub small_mappable: bool,
+    pub thin_budget: Option<crate::vram::AheadBudget>,
 }
 
 pub(crate) fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -8312,6 +8329,7 @@ impl Backend {
             lost,
             gpu_frames,
             small_mappable,
+            thin_budget,
         } = init;
         let scene = scene.ok_or_else(|| RenderError::Surface("no scene given".into()))?;
         let caps = surface
@@ -9382,6 +9400,7 @@ impl Backend {
             taa_bytes: 0,
             water_copy_idle: None,
             shade_once: Default::default(),
+            thin_budget,
             surface_srgb,
             egui,
             ui_textures: Default::default(),
@@ -12473,6 +12492,7 @@ impl Backend {
             blend_layers: None,
             snow_mask: None,
             thin: None,
+            thin_reservation: Default::default(),
             blend_exact: None,
             depth_ss,
             water_interface,
@@ -13268,6 +13288,7 @@ impl Backend {
     /// were refused and the world stayed black for the session, the memory
     /// freed or not (#3016 covers the start only). True when made.
     fn make_probes(&mut self, slots: u32) -> bool {
+        self.targets.cancel_thin_reservation();
         let device = self.device.clone();
         // (any error of the scope refuses the set, as for the atlas
         // (`make_shadows`): one that is not worded as a full memory must not
@@ -13359,6 +13380,7 @@ impl Backend {
             self.shadows_refused = None;
             return false;
         }
+        self.targets.cancel_thin_reservation();
         // one more map for the rain's shelter where it fits: free up to
         // three projectors (the fourth tile), a row at 4, 8 and 12
         let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
@@ -13642,6 +13664,7 @@ impl Backend {
     }
 
     fn remake_taa(&mut self) {
+        self.targets.cancel_thin_reservation();
         let before = self.live_bytes();
         let old = self.taa.as_mut().and_then(|t| t.dlss.take()).map(|(dlss, _)| dlss);
         let aside = self.dlss_aside.take().map(|(dlss, _)| dlss);
@@ -13674,6 +13697,7 @@ impl Backend {
     /// try: otherwise a card with room for one set but not two would refuse
     /// every try.
     fn rebuild_targets(&mut self) {
+        self.targets.cancel_thin_reservation();
         // (what makes the window's again is new to a film's set too, or needs
         // its room; the window's stays aside while a film frame's are made)
         if self.snapshot_window.is_none() {
@@ -13965,6 +13989,9 @@ impl Backend {
     fn drop_draw_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        // Preserve the retry interval when the whole set is rebuilt
+        // to recover from an allocation failure.
+        self.targets.cancel_thin_reservation();
         self.targets.thin = None;
     }
 
@@ -14122,10 +14149,15 @@ impl Backend {
         } else {
             None
         };
+        // An AA change can rebuild the same view in consecutive frames.
+        // Keep the one-attempt rule when Exact keeps its measurements.
+        // A resize must not start a new wait for refused uploads either.
         self.drop_draw_targets();
+        let reservation = self.targets.thin_reservation.rebuilt(order.is_some());
         let before = self.live_bytes();
         let (mut targets, rr_refused) = self.make_set(refuse, size, reuse);
         targets.blend_exact = order;
+        targets.thin_reservation = reservation;
         // (a snapshot's Ray Reconstruction targets refused: super
         // resolution draws every capture from here, the window's left as it
         // was)
@@ -14189,6 +14221,11 @@ impl Backend {
             if s.presentation.vsync && !vsync && self.vsync {
                 log::info!("DLSS frame generation: the window presents without vsync while it is on (Direct3D 12 only)");
             }
+        }
+        // The new swapchain may be made before the render targets.
+        // Images of the old size cannot serve the resized frame.
+        if resize {
+            self.targets.cancel_thin_reservation();
         }
         self.set_presentation(vsync, direct, self.fg_paced);
         if resize {
@@ -15454,6 +15491,7 @@ impl Backend {
         if self.fg_presenter.is_some() {
             return;
         }
+        self.targets.cancel_thin_reservation();
         if renew && self.renew_surface() {
             return;
         }
@@ -15608,6 +15646,9 @@ impl Backend {
     /// and no swapchain of wgpu's may be made on it (nor while one that
     /// could not be stopped is left).
     fn configure_window(&mut self) {
+        // Even switching out of the initial vsynced frames can require
+        // another swapchain beside the one in use.
+        self.targets.cancel_thin_reservation();
         // (wgpu makes no swapchain while an image of the old one is out)
         self.present_gate.release();
         #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -16505,6 +16546,10 @@ impl Backend {
         FrameResult {
             index,
             stats,
+            released_for_uploads: match self.targets.thin_reservation {
+                crate::shade_once::Reservation::Upload(at) if self.targets.thin.is_none() => Some(at),
+                _ => None,
+            },
             hover: self.depth_pick.latest(),
             picks: self.depth_pick.take_click_answers(),
             drawn: self.drawn_pick.take_answers(),
@@ -16865,6 +16910,7 @@ impl Backend {
         uploads: FrameUploads,
         spent: Spent,
     ) -> FrameResult {
+        self.targets.cancel_thin_reservation();
         if upload_cmds.is_some() {
             // (noted for the line of a device loss, device_lost.rs)
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds);
@@ -17212,6 +17258,11 @@ impl Backend {
 
     pub fn render(&mut self, mut packet: FramePacket) -> FrameResult {
         self.rt_retired.collect();
+        // These paths can retain the window targets for a long time or
+        // need another set before the next window frame.
+        if packet.capture_under_way || packet.surface.minimised || packet.params.scene_paused || packet.second_view.is_some() {
+            self.targets.cancel_thin_reservation();
+        }
         // the 360° snapshot's panorama, before the frame: projected from the
         // cube the faces filled, its readback begun and answered by a later
         // frame (equirect.rs). The cube is let go once the GPU has the job.
@@ -17368,6 +17419,7 @@ impl Backend {
         // retires it as a skipped one, not to the headset's eyes and mirror
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let packet = if !self.lost.get() && self.xr_seed.is_some() && (self.vr.wanted() || self.xr_world.is_some()) {
+            self.targets.cancel_thin_reservation();
             match self.render_xr(packet) {
                 Ok(result) => {
                     // (the headset draws no second camera)
@@ -19110,6 +19162,15 @@ impl Backend {
         let rt_normals = self.rt_now && self.rt.as_ref().is_some_and(|rt| rt.lights_indirectly() || rt.traces_lights());
         let fg_motion = self.frame_gen.as_ref().is_some_and(|fg| fg.wants_motion());
         self.motion_now = self.gtao_normals_now || self.taa.is_some() || self.blur_now || rt_normals || fg_motion;
+        let still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY || self.compared;
+        // A settings change may require the normals plane or make it
+        // redundant. Release incompatible images before allocating
+        // motion vectors for the new settings.
+        if self.targets.thin_reservation.waiting()
+            && (still || self.targets.thin.as_ref().is_none_or(|thin| thin.planes != self.motion_now))
+        {
+            self.targets.cancel_thin_reservation();
+        }
         self.ensure_prepass_motion();
         // the blended faces' own depth and motion, for TAA or FSR, or for
         // MetalFX's frame interpolation alone in the frames it takes (not
@@ -19185,7 +19246,6 @@ impl Backend {
                 self.remake_frame_groups();
             }
         }
-        let still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY || self.compared;
         let exact_mode = matches!(lists.blend_depth_mode, RiggedBlendDepth::Exact);
         let exact_wanted = exact_mode || (lists.blend_exact_held && self.snapshot_window.is_none() && f.film_job.is_none());
         // A view with a G-buffer can take 32-36 more bytes per pixel for
@@ -19209,26 +19269,135 @@ impl Backend {
                 u64::from(world_size.0) * u64::from(world_size.1),
                 self.device.limits().max_storage_buffer_binding_size,
             );
-        let room = exact_room(&self.oom, pending, faces, other_eye, now);
-        if !still && self.targets.thin.is_some() && (room == ExactRoom::Reserve || self.shade_once.lets_go(now)) {
+        // A reservation must not displace a required target. These two
+        // checks also drive first use below, before the final composite.
+        let scaled_scene = post_size != (self.config.width, self.config.height);
+        let make_scaled = scaled_scene
+            && self
+                .rlva_scaled
+                .as_ref()
+                .is_none_or(|scaled| scaled.size() != post_size || scaled.smooth != spatial_upscale);
+        let make_spheres = !f.rlva_spheres.is_empty() && self.rlva_spheres.as_ref().is_none_or(|spheres| spheres.needs_targets(post_size));
+        let mode = crate::shade_once::Mode::from_env();
+        let needed = self.shade_once.makes_targets(mode);
+        if window_frame && self.thin_budget.is_some() {
+            self.targets.thin_reservation.follow(&self.shade_once, now);
+        }
+        let preparing = self.targets.thin_reservation.waiting();
+        // Both growing and shrinking Exact require the new buffer beside
+        // the old one. The counts only change after submission. A pool
+        // first made later in this frame has no counts to act on yet.
+        let resize_pages = self
+            .targets
+            .blend_exact
+            .as_ref()
+            .filter(|_| exact_mode)
+            .and_then(|order| order.pool_wanted(&self.device));
+        // A required vision effect can also request its first targets
+        // just as the pass would take ownership of the reservation.
+        let other_targets = resize_pages.is_some() || make_scaled || make_spheres;
+        let resizing = preparing && other_targets;
+        let full = preparing.then(crate::gpu_alloc::full_since).flatten();
+        let for_upload = self.targets.thin_reservation.yield_to_upload(now, full);
+        let room = if resizing || for_upload {
+            ExactRoom::Reserve
+        } else {
+            exact_room(&self.oom, pending, faces, other_eye, now)
+        };
+        // A pair of large images allocated after a burst of uploads can
+        // be much slower on small cards. Only prepare them for the main
+        // view, after Exact has had its first chance to size its pool.
+        let ahead = self.thin_budget.as_ref().and_then(|budget| {
+            if !self.shade_once.may_prepare(mode)
+                || (!preparing
+                    && (self.targets.thin.is_some() || !matches!(self.targets.thin_reservation, crate::shade_once::Reservation::Available)))
+                || room != ExactRoom::Free
+                || !window_frame
+                || still
+                || capturing
+                || f.cutout
+                || f.scene_paused
+                || self.second_build.is_some()
+                || self.second.is_some()
+                || self.lost.get()
+                || !faces
+                || !exact_mode
+                || self.oom.exact_refused
+            {
+                return None;
+            }
+            // A skipped or refused XR frame can still draw the window.
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            if self.vr.wanted() || self.xr_world.is_some() {
+                return None;
+            }
+            let order = self.targets.blend_exact.as_ref()?;
+            if !order.pool_measured()
+                || other_targets
+                || !self.oom.extras_ready(now)
+                || !self.oom.required_quiet(now, WATER_COPY_IDLE)
+                || (!preparing && crate::gpu_alloc::full_since().is_some_and(|at| now.saturating_duration_since(at) < WATER_COPY_IDLE))
+            {
+                return None;
+            }
+            let size = self.targets.depth_ss_tex.size();
+            let pixels = u64::from(size.width) * u64::from(size.height);
+            let bytes = pixels * if self.motion_now { 36 } else { 32 };
+            let space = budget.read(&self.device, now, bytes)?;
+            self.targets.thin_reservation.fits(space, bytes).then_some(space)
+        });
+        let promote = preparing && needed && self.oom.extras_ready(now) && room == ExactRoom::Free;
+        let release = preparing && self.targets.thin_reservation.release(now, promote, ahead, &self.shade_once);
+        if promote && profile() {
+            log::info!("shade once: using prepared targets");
+        }
+        if !still && self.targets.thin.is_some() && (release || room == ExactRoom::Reserve || (!preparing && self.shade_once.lets_go(now)))
+        {
+            // Live allocation counters can fall before the driver or
+            // wgpu's allocator returns memory to the system.
+            let before = (preparing && profile()).then(|| crate::vram::allocated(&self.device));
             self.targets.thin = None;
+            if let Some(before) = before {
+                log::info!(
+                    "shade once: dropped unused targets, uploads={for_upload} competing={resizing} live_kib={} -> {}",
+                    before >> 10,
+                    crate::vram::allocated(&self.device) >> 10
+                );
+            }
         }
         let thin_fits = self.targets.thin.as_ref().is_some_and(|t| t.serves(self.motion_now));
+        let early = !preparing && ahead.is_some();
         // (what video memory refuses is tried again later: the forward pass
         // lights the faces meanwhile)
-        if self.shade_once.makes_targets(crate::shade_once::Mode::from_env()) && !still && !thin_fits && room == ExactRoom::Free {
+        if (needed || early) && !still && !thin_fits && room == ExactRoom::Free {
             let size = self.targets.depth_ss_tex.size();
             let planes = self.motion_now;
             let lost = self.lost.get();
             // The previous two targets cannot serve a frame with planes.
             self.targets.thin = None;
             let bare = &self.dummies.black;
-            self.targets.thin = extra(&mut self.oom, &self.device, lost, "shade once", |d| {
-                Thin::new(d, size, planes, bare)
-            });
+            let make = |device: &wgpu::Device| Thin::new(device, size, planes, bare);
+            self.targets.thin = if early {
+                // A failed speculation must not put every other optional
+                // target on hold. The scope still reports memory pressure.
+                let (made, refused) = crate::gpu_alloc::scoped(&self.device, || make(&self.device));
+                (!refused && !crate::gpu_alloc::first_use_refused()).then_some(made)
+            } else {
+                extra(&mut self.oom, &self.device, lost, "shade once", make)
+            };
+            if early && profile() {
+                let state = if self.targets.thin.is_some() {
+                    "prepared"
+                } else {
+                    "could not prepare"
+                };
+                log::info!("shade once: {state} targets at {}x{}, normals={planes}", size.width, size.height);
+            }
+            self.targets.thin_reservation.made(early && self.targets.thin.is_some(), now);
         }
         // (the mark is made anew with the other targets only, as `thin`)
-        if let (Some(thin), Some((_, mark))) = (&mut self.targets.thin, &self.targets.snow_mask)
+        if !self.targets.thin_reservation.waiting()
+            && let (Some(thin), Some((_, mark))) = (&mut self.targets.thin, &self.targets.snow_mask)
             && thin.snowy.is_none()
         {
             thin.snowy = Some(Thin::group(&self.device, &thin.views, mark));
@@ -22043,7 +22212,13 @@ impl Backend {
         // (made without the planes, before a frame it could not light: the
         // forward pass, until the next one makes them again)
         let thin_made = self.targets.thin.as_ref().filter(|t| t.serves(normals.is_some()));
-        let once = if takes_once { thin_made } else { None };
+        // The density can cross the threshold during this frame, after
+        // targets would have been made. Start on exactly the same frame.
+        let once = if takes_once && !self.targets.thin_reservation.waiting() {
+            thin_made
+        } else {
+            None
+        };
         stats.shade_once = once.is_some();
         let thin_target = |load: wgpu::LoadOp<wgpu::Color>| -> Vec<Option<wgpu::RenderPassColorAttachment<'_>>> {
             let kept = |view| {
@@ -24281,13 +24456,7 @@ impl Backend {
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
         // views until the larger one is there mix what found no page.)
-        let pool = self
-            .targets
-            .blend_exact
-            .as_ref()
-            .filter(|_| exact_mode)
-            .and_then(|order| order.pool_wanted(&self.device).map(|pages| (order, pages)));
-        if let Some((previous, pages)) = pool {
+        if let Some((previous, pages)) = self.targets.blend_exact.as_ref().zip(resize_pages) {
             let (order, refused) = crate::gpu_alloc::scoped(&self.device, || previous.resized_pool(&self.device, pages));
             match order {
                 Some(order) if !refused => {
@@ -25984,13 +26153,9 @@ impl Backend {
         mark(&mut encoder, MARK_BLOOM_END);
 
         let draw_huds = lists.hud_view.is_some() && self.hud_depth.is_some() && snapshot.is_none_or(|s| s.huds);
-        if post_size != (self.config.width, self.config.height) {
+        if scaled_scene {
             let smooth = spatial_upscale;
-            if self
-                .rlva_scaled
-                .as_ref()
-                .is_none_or(|scaled| scaled.size() != post_size || scaled.smooth != smooth)
-            {
+            if make_scaled {
                 let format = self.config.format;
                 let (scaled, refused) = crate::gpu_alloc::scoped(&self.device, || {
                     crate::rlva::resolution::Scaled::new(&self.device, format, post_size, smooth)
@@ -26010,7 +26175,7 @@ impl Backend {
             let spheres = self
                 .rlva_spheres
                 .get_or_insert_with(|| crate::rlva::Spheres::new(&self.device, format));
-            if spheres.needs_targets(post_size) {
+            if make_spheres {
                 // refused, they stay for this frame, which fails as a
                 // whole: drawn without them, it would show what the
                 // spheres hide

@@ -115,6 +115,11 @@ pub struct GpuInfo {
 }
 
 impl GpuInfo {
+    /// A discrete card with a known, small local heap.
+    pub fn small_discrete(&self) -> bool {
+        !self.integrated && self.vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB)
+    }
+
     /// Both independently reported heaps, without counting a unified heap twice.
     pub fn memory_label(&self) -> String {
         gpu_memory_label(self.dedicated_mb, self.shared_mb, self.integrated, self.vram_mb)
@@ -522,6 +527,9 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// When unused targets were returned and when growth may resume.
+    /// The latter is also the cutoff for the tickets that can try early.
+    released_for_uploads: Option<(Instant, Instant)>,
     /// Last measured order, across calls with multiple completed frames.
     last_blend: BlendDraw,
     /// The GPU times the frames applied brought since the last call
@@ -1064,7 +1072,7 @@ impl Renderer {
         let slots = crate::textures::slot_capacity(std::env::var("AURORA_TEXTURE_SLOTS").ok().as_deref());
         let mut textures = TextureTable::new_with_integrated(&device, &mut writes, slots, max_textures, 8, info.integrated);
         // (an integrated card takes its textures from the memory of the PC)
-        if !info.integrated && info.vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB) {
+        if info.small_discrete() {
             textures.start_small();
         }
         let mut geometry = GeometryArena::open(&device);
@@ -1134,6 +1142,7 @@ impl Renderer {
             lost_fixed_alpha: Arc::new(missing_defaults.into()),
             gpu_frames: gpu_frames.clone(),
             small_mappable: mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB),
+            thin_budget: info.small_discrete().then(|| video_memory.ahead_budget(info.vram_mb.unwrap_or(0))),
             device: device.clone(),
             queue,
             surface: Some(Arc::new(surface)),
@@ -1262,6 +1271,7 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            released_for_uploads: None,
             last_blend: BlendDraw::Unmeasured,
             gpu_new: Default::default(),
             gpu_outside: None,
@@ -1351,6 +1361,22 @@ impl Renderer {
         device.create_buffer(&Self::skin_bind_desc(count))
     }
 
+    /// A growing crowd can require a second buffer while the first
+    /// is still in use. On small cards split each doubling above 16 MiB
+    /// into four growth steps. This leaves room for more uploads without
+    /// doubling a 16 MiB allocation for the first joint past its end.
+    fn skin_bind_ceiling(count: usize, small: bool) -> u64 {
+        let bytes = std::mem::size_of::<SkinBind>() as u64;
+        let needed = (count as u64).saturating_mul(bytes);
+        if !small || needed <= 16 << 20 {
+            return u64::MAX;
+        }
+        let Some(next) = needed.checked_next_power_of_two() else {
+            return u64::MAX;
+        };
+        needed.next_multiple_of(next / 8)
+    }
+
     fn skin_bind_desc(count: usize) -> wgpu::BufferDescriptor<'static> {
         wgpu::BufferDescriptor {
             label: Some("skin binds"),
@@ -1372,12 +1398,13 @@ impl Renderer {
         let bytes = std::mem::size_of_val(binds) as u64;
         self.binds_short = false;
         if bytes > self.skin_bind_buffer.size()
-            && crate::gpu_alloc::grow_upload_buffer(
+            && crate::gpu_alloc::grow_upload_buffer_to(
                 &self.device,
                 &mut self.skin_bind_buffer,
                 &mut self.skin_bind_backoff,
                 "skin binds",
                 bytes,
+                Self::skin_bind_ceiling(binds.len(), self.info.small_discrete()),
             )
         {
             self.bind_generation += 1;
@@ -1476,6 +1503,14 @@ impl Renderer {
     /// it is being made, after ray tracing was turned on.
     pub fn rt_tracing(&self) -> bool {
         self.last_stats.traced
+    }
+
+    /// Tickets issued from the refusal until growth can resume
+    /// can use the space given back by the render thread. A new refusal
+    /// or the end of the grace period closes that opportunity.
+    pub fn upload_retry_window(&self, now: Instant) -> Option<(Instant, Instant)> {
+        let released = self.released_for_uploads?;
+        crate::shade_once::Reservation::retry_window(released, now, crate::gpu_alloc::full_since)
     }
 
     /// The frames come back so far: the same number twice means that
@@ -2152,6 +2187,28 @@ impl Renderer {
             r.stats.blend_draw.include(self.last_stats.blend_draw);
         }
         self.last_stats = r.stats;
+        // The render thread reports the release through the grace
+        // period. Act on it only once. Never move the cutoff forward
+        // to include tickets from retries.
+        if let Some(released) = r.released_for_uploads
+            && self.released_for_uploads.is_none_or(|(last, _)| last < released)
+        {
+            let now = Instant::now();
+            let due = released + crate::gpu_alloc::Backoff::FIRST;
+            let ready = if now < due && self.geometry.targets_returned(now, released) {
+                now
+            } else {
+                due
+            };
+            self.released_for_uploads = Some((released, ready));
+            if crate::renderer::profile() {
+                log::info!(
+                    "shade once: mesh retry after target release, seen_ms={} ready_ms={}",
+                    now.saturating_duration_since(released).as_millis(),
+                    ready.saturating_duration_since(released).as_millis()
+                );
+            }
+        }
         self.gpu_new.merge(&r.stats.gpu_new);
         if let Some(outside) = &r.stats.gpu_outside {
             self.gpu_outside.get_or_insert_default().merge(outside);
@@ -3728,6 +3785,23 @@ fn memory_said(last: &RenderStats) -> RenderStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crowd_can_use_a_smaller_joint_table_without_removing_a_joint() {
+        let first = (16 << 20) / std::mem::size_of::<SkinBind>();
+        assert_eq!(Renderer::skin_bind_ceiling(first, true), u64::MAX);
+        for n in [first + 1, 240_004, 250_071, 262_144] {
+            assert_eq!(Renderer::skin_bind_ceiling(n, true), 20 << 20);
+            assert_eq!(Renderer::skin_bind_ceiling(n, false), u64::MAX);
+        }
+        assert_eq!(Renderer::skin_bind_ceiling(262_145, true), 24 << 20);
+        for n in [300_000, 360_123, 419_431, 520_042, 800_034, 950_000] {
+            let needed = (n * std::mem::size_of::<SkinBind>()) as u64;
+            let cap = Renderer::skin_bind_ceiling(n, true);
+            assert!((needed..=needed + needed / 4).contains(&cap));
+            assert!(cap.is_multiple_of(4 << 20));
+        }
+    }
 
     /// A frame not built while the GPU stalls said that ray tracing was
     /// aside, but not that the world had no room either.

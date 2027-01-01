@@ -8415,8 +8415,14 @@ both open states and the selection count. Capture at frame 620.
   place, `AURORA_GPU_OOM=8,20,10` refuses its blocks from the 10th second on:
   the log says once `geometry memory could not grow past … MB`, the demo's
   meshes stop there (`no room left in the arena`), and the view keeps drawing.
-  Objects refused that way come back, 8 s later at the soonest, whatever the
-  driver's budget said meanwhile: with `AURORA_DEMO_ARRIVAL` and
+  The ordinary retry delay is 8 s. On a small discrete card, two events
+  can bring a retry forward. A late reply can deliver the requested block,
+  or the renderer can return unused lighting targets after a refusal.
+  In the second case, `seen_ms` and `ready_ms` count from the release
+  decision. A later refusal closes the early retry window. In `mesh cache`,
+  check `retries_after_release` and `retries_after_late_block` separately
+  from `released_for_upload`, which counts reclaimed mesh entries.
+  With `AURORA_DEMO_ARRIVAL` and
   `AURORA_GPU_OOM=8,8,5`, `retry_queue=` in the `mesh cache:` lines goes back
   to 0 and `prepared=` in `object flow:` reaches `known=`.
   With `AURORA_GPU_OOM=1,20,3`, `AURORA_DEMO_TEXTURES=3000` and
@@ -18864,6 +18870,14 @@ What the inventory must show with these scenarios:
   which it would hold for several frames (`present_apart.rs`): the time that it
   waits for that is not counted. `AURORA_DEMO_GEOMETRY` fills the arena, and
   `memory largest:` (`AURORA_PROFILE=1`) names what it holds `geometry blocks`.
+  The warning reports whole MiB, rounded down, and can refer to a spare
+  block. Under `AURORA_PROFILE=1`, check `refused` and `retry_queue` in the
+  mesh cache separately from `geom_pending` in the ordinary upload queue.
+  On small discrete GPUs, watch `pages_mb` during texture churn. Common
+  sizes grow in pages up to 8 MiB while more than half of the page bindings
+  remain free. A single layer can be larger. A crowd using more than 16 MiB
+  of `skin binds` can grow that buffer in steps of 4 MiB up to 32 MiB,
+  doubling the step size at each power of two.
   On a PC with a GPU, `cargo test --workspace --offline arena_in_place_round_trip
   -- --ignored` writes 80 meshes, reads them back, squeezes the blocks that most
   of them leave while others come (below) and gives the memory back, both ways,
@@ -21820,6 +21834,24 @@ What the inventory must show with these scenarios:
     a little (its targets cost the same whatever it holds). Its video memory
     is given back after a minute unused. `0` never takes it, `1` takes it
     wherever it can, `alt` changes every `AURORA_ALT_SECONDS`.
+  - With automatic selection and Exact on a small discrete GPU, test a
+    scene that fills gradually and one already dense on arrival. After
+    Exact measures its pool, the main view can prepare the targets from
+    0.2 solid triangles per pixel. The pass still starts at the usual
+    threshold. The pair costs 32 bytes per world pixel, or 36 with the
+    full-size normals plane. It waits at most 15 s before first use.
+    In the last tenth of the budget, allow at most 6 s of that wait,
+    plus up to a second to finish a density check already under way.
+    A budget fluctuation of up to 512 KiB can leave a pair in place when
+    the other limits allow it. It never gives a new pair extra budget.
+  - Under `AURORA_PROFILE=1`, look for `shade once: prepared targets`
+    and `using prepared targets`. Check `shade_once=` for actual use.
+    Resizing the window or the Exact pool should release an unused pair.
+    Compare `g_depth` and `g_objects` at the same resolution, visible
+    geometry and `blend_gpu`. Check for missing parts after loading.
+  - A `shade once: dropped unused targets` line means the renderer let
+    go of its references. The `live_kib` change measures the engine's
+    counters. The driver's estimate can take longer to fall.
   - The forward pass always lights the frames it does not fit (`Limits`):
     MSAA, the sun's shadows without mesh normals, wet or snowy
     avatars where their faces are not drawn apart (`AURORA_WEATHER_APART=off`,

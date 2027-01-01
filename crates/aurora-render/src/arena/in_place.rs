@@ -370,9 +370,17 @@ impl Space {
     }
 
     /// Whether room for that many elements side by side is on its way.
-    fn coming(&self, kind: Kind, len: u32) -> bool {
-        let filled = |o: &Open| o.run.kind == kind && o.change == Some(Change::Fill) && o.longest_empty() >= len;
-        self.asked.iter().any(|r| r.kind == kind && r.elements() >= len) || self.open.iter().any(filled)
+    fn coming(&self, kind: Kind, len: u32) -> Option<Run> {
+        self.asked
+            .iter()
+            .copied()
+            .find(|r| r.kind == kind && r.elements() >= len)
+            .or_else(|| {
+                self.open
+                    .iter()
+                    .find(|o| o.run.kind == kind && o.change == Some(Change::Fill) && o.longest_empty() >= len)
+                    .map(|o| o.run)
+            })
     }
 
     /// The lowest place for that many units side by side, starting at
@@ -415,6 +423,16 @@ impl Space {
     }
 }
 
+/// Only an answer to the growth that ran past a streamed upload's
+/// deadline can bring a retry forward. A refusal invalidates both ends.
+#[derive(Default)]
+enum LateBlock {
+    #[default]
+    None,
+    Waiting(Run, Instant),
+    Opened(Instant),
+}
+
 /// The ranges of an arena that grows in place.
 pub(super) struct InPlace<M> {
     pub(super) memory: M,
@@ -433,12 +451,15 @@ pub(super) struct InPlace<M> {
     short: bool,
     /// The driver gave no memory: when to ask again.
     backoff: Backoff,
-    /// Another request already in flight can succeed after a refusal.
-    /// Let that success unblock uploads without restarting prefetch.
-    mesh_first: bool,
+    /// The last refusal or the first grant after it. Keep
+    /// growth small across streams even when one has already succeeded.
+    recovery_since: Option<Instant>,
     /// Someone waited for it in vain: nobody does again until it has
     /// answered, or each mesh of a frame would in its turn.
     silent: bool,
+    late: LateBlock,
+    /// An expired wait of the last failed face, taken by its caller.
+    missed: Option<Instant>,
     /// No place was found for a block: said once.
     full: bool,
     squeeze: Squeeze,
@@ -469,8 +490,10 @@ impl<M: Memory> InPlace<M> {
             pressure: 0,
             short: false,
             backoff: Backoff::default(),
-            mesh_first: false,
+            recovery_since: None,
             silent: false,
+            late: LateBlock::None,
+            missed: None,
             full: false,
             squeeze: Squeeze::Rest(now),
             squeezed_at: now,
@@ -510,9 +533,6 @@ impl<M: Memory> InPlace<M> {
     /// As [`super::GeometryArena::set_pressure`].
     pub fn set_pressure(&mut self, pressure: u8) {
         self.pressure = pressure;
-        if pressure < 2 {
-            self.mesh_first = false;
-        }
     }
 
     /// As [`super::GeometryArena::set_short`].
@@ -610,9 +630,30 @@ impl<M: Memory> InPlace<M> {
         !(self.backoff.ready(now) && left(&self.vertices) && left(&self.indices))
     }
 
+    /// A refusal may still be in the answers. Read it before checking
+    /// that no newer failure followed the release.
+    pub(super) fn targets_returned(&mut self, now: Instant, current: impl FnOnce() -> bool) -> bool {
+        self.listen(now);
+        // A grant of indices can already have cleared a vertex delay.
+        self.recovering(now) && current() && (!self.backoff.waiting() || self.backoff.advance_first(now))
+    }
+
+    pub fn take_missed_wait(&mut self) -> Option<Instant> {
+        self.missed.take()
+    }
+
+    pub fn late_grant(&self) -> Option<Instant> {
+        if let LateBlock::Opened(start) = self.late {
+            Some(start)
+        } else {
+            None
+        }
+    }
+
     /// Ranges for a mesh of `vertices`, that fills the second stream or not,
     /// and of `indices`. `retryable`: the caller can come back with it.
     pub fn reserve(&mut self, vertices: u32, skinned: bool, indices: u32, retryable: bool) -> Option<MeshAlloc> {
+        self.missed = None;
         let now = Instant::now();
         self.listen(now);
         let kind = if skinned { Kind::Skinned } else { Kind::Plain };
@@ -656,29 +697,32 @@ impl<M: Memory> InPlace<M> {
             at.flatten().map(|at| (Kind::Skinned, at))
         };
         let mut found = self.space(kind).take(kind, len, pack).map(|at| (kind, at));
-        // rather than wait for its block, a mesh lies where there is a second
-        // stream too; the block comes all the same, for those after it
+        // A plain mesh can use room in a skinned block. In that case
+        // its own block is only for the meshes that follow. It must not
+        // spend the first growth attempt after a refusal.
         if found.is_none() && kind == Kind::Plain {
-            if !self.of(kind).coming(kind, len) {
+            found = beside(self);
+            if found.is_some() && self.prefetch_ready(now) && self.of(kind).coming(kind, len).is_none() {
                 self.ask(kind, len, now);
             }
-            found = beside(self);
         }
         if found.is_none() {
             let until = now + if retryable { SHORT_WAIT } else { LONG_WAIT };
-            found = self.wait_for(kind, len, until).map(|at| (kind, at));
+            found = self.wait_for(kind, len, until, retryable).map(|at| (kind, at));
         }
         // (one with a second stream may have come meanwhile)
         let (kind, at) = found.or_else(|| beside(self))?;
+        // Taking a second stream after timing out is still a success.
+        self.missed = None;
         self.used[kind as usize] += u64::from(len);
         Some(at)
     }
 
     /// No block has the room: one comes, or as many as it takes.
-    fn wait_for(&mut self, kind: Kind, len: u32, until: Instant) -> Option<u32> {
+    fn wait_for(&mut self, kind: Kind, len: u32, until: Instant, retryable: bool) -> Option<u32> {
         loop {
             let now = Instant::now();
-            if !self.of(kind).coming(kind, len) && !self.ask(kind, len, now) {
+            if self.of(kind).coming(kind, len).is_none() && !self.ask(kind, len, now) {
                 return None;
             }
             let within = if self.silent {
@@ -687,6 +731,14 @@ impl<M: Memory> InPlace<M> {
                 until.saturating_duration_since(now)
             };
             let Some(answer) = self.memory.hear(within) else {
+                if retryable
+                    && !within.is_zero()
+                    && let Some(run) = self.of(kind).coming(kind, len)
+                {
+                    let timeout = Instant::now();
+                    self.missed = Some(timeout);
+                    self.late = LateBlock::Waiting(run, timeout);
+                }
                 self.silent = true;
                 return None;
             };
@@ -717,12 +769,13 @@ impl<M: Memory> InPlace<M> {
         if !self.backoff.ready(now) {
             return false;
         }
-        if len != 0 {
-            self.mesh_first = false;
-        }
         let space = self.of(kind);
         let minimum = self.minimum(space, len == 0);
-        let step = if self.pressure() < 2 { UNITS } else { minimum };
+        // A refusal is more recent than the pressure estimate. Keep
+        // growth small throughout the first retries, even when a grant
+        // to the other stream has already cleared the delay.
+        let retry = len != 0 && !self.prefetch_ready(now);
+        let step = if retry || self.pressure() >= 2 { minimum } else { UNITS };
         let need = len.div_ceil(kind.unit()).max(minimum);
         let units = need.next_multiple_of(step);
         // Interleaving plain and skinned runs prevents both from using
@@ -768,6 +821,17 @@ impl<M: Memory> InPlace<M> {
         self.silent = false;
         match answer {
             Answer::Open(run) => {
+                if let LateBlock::Waiting(expected, since) = self.late
+                    && run == expected
+                {
+                    self.late = LateBlock::Opened(since);
+                }
+                // The two streams can arrive on opposite sides of the
+                // retry deadline. Protect both from the first grant,
+                // without extending the interval on every success.
+                if self.backoff.waiting() {
+                    self.recovery_since = Some(now);
+                }
                 self.backoff.succeeded();
                 let more = if self.space(run.kind).answered(run) {
                     let space = self.space(run.kind);
@@ -784,7 +848,8 @@ impl<M: Memory> InPlace<M> {
                 log::debug!("geometry memory: {} MB, {} of them more in {run:?}", self.bytes >> 20, more >> 20);
             }
             Answer::Refused(run, why) => {
-                self.mesh_first = true;
+                self.late = LateBlock::None;
+                self.recovery_since = Some(now);
                 if self.space(run.kind).answered(run) {
                     self.space(run.kind).mark(run, false);
                 } else {
@@ -832,6 +897,18 @@ impl<M: Memory> InPlace<M> {
         }
     }
 
+    fn recovering(&self, now: Instant) -> bool {
+        self.recovery_since
+            .is_some_and(|at| now.saturating_duration_since(at) < Backoff::FIRST)
+    }
+
+    /// Pressure readings can lag behind a refusal. Leave the first
+    /// retry interval to meshes even if the card looks empty or a small
+    /// request (often just indices) succeeded in the meantime.
+    fn prefetch_ready(&self, now: Instant) -> bool {
+        !self.backoff.waiting() && !self.recovering(now)
+    }
+
     /// Once a frame, its meshes placed: the blocks that those to come will
     /// need are asked for, and the runs where nothing lies any more leave.
     /// Their memory may only go back once the GPU is through with this frame:
@@ -842,8 +919,7 @@ impl<M: Memory> InPlace<M> {
         for kind in Kind::ALL {
             let arriving = self.arriving(kind, now);
             let ahead = self.ahead(kind);
-            // Once refused, let an actual mesh use the next try.
-            let prefetch = arriving && ahead != 0 && !(self.pressure() >= 2 && (self.mesh_first || self.backoff.waiting()));
+            let prefetch = arriving && ahead != 0 && self.prefetch_ready(now);
             while prefetch && self.space(kind).room(kind) < ahead && self.ask(kind, 0, now) {}
             let keep = match self.pressure() {
                 _ if arriving => ahead,

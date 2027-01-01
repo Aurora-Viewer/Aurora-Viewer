@@ -1087,6 +1087,9 @@ impl Binder {
             {
                 let _alone = QUEUE.lock();
                 if let Err(e) = held.device.queue_bind_sparse(self.queue, &order, held.fence) {
+                    if e == vk::Result::ERROR_OUT_OF_DEVICE_MEMORY {
+                        crate::gpu_alloc::note_full();
+                    }
                     return Ok(Err(format!("the driver binds no memory ({e})")));
                 }
             }
