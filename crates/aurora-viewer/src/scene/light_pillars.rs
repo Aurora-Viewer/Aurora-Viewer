@@ -433,11 +433,15 @@ fn quad(lamp: &Lamp, lit: f32, look: &PillarLook, view: &PillarView) -> Option<P
         pos: (lamp.at + Vec3::Z * (height * 0.5)).to_array(),
         texture: 0,
         size: [width, height],
-        flags: particle_flags::EMISSIVE | particle_flags::ADDITIVE | particle_flags::AXIS | particle_flags::PILLAR,
+        flags: particle_flags::EMISSIVE
+            | particle_flags::ADDITIVE
+            | particle_flags::AXIS
+            | particle_flags::PILLAR
+            | particle_flags::BRIGHTNESS,
         color: [rgb[0], rgb[1], rgb[2], (start * 255.0).round() as u8],
         axis: [0.0, 0.0, height],
-        // the shader multiplies the colour by 1 + 2 * glow: in a float, its
-        // brightness has no steps
+        // PART_BRIGHTNESS: the shader multiplies colour by max(1 + 2 * glow, 0),
+        // so light maps straight onto brightness, with no bloom and no steps
         glow: (light - 1.0) * 0.5,
         ..Default::default()
     })
@@ -896,6 +900,7 @@ mod tests {
             assert!((foot - 5.0).abs() < 1e-3, "{x} m: its foot is at {foot}");
             assert_eq!([q.axis[0], q.axis[1]], [0.0, 0.0], "upright");
             assert_eq!([q.pos[0], q.pos[1]], [x, 0.0]);
+            assert_eq!(q.flags & particle_flags::BRIGHTNESS, particle_flags::BRIGHTNESS);
             (q.axis[2] / x).atan().to_degrees()
         };
         let (near, far) = (angle(60.0), angle(200.0));

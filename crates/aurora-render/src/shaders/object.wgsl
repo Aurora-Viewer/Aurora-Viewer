@@ -6136,6 +6136,9 @@ const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
 const PART_RIBBON: u32 = 32u;
 const PART_PILLAR: u32 = 64u;
+// Viewer-made particles only: glow brightens (or dims) albedo instead of
+// writing bloom. Simulator particles keep the Second Life glow path.
+const PART_BRIGHTNESS: u32 = 128u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -6161,7 +6164,8 @@ struct PartOut {
     @location(3) @interpolate(flat) flags: u32,
     @location(4) world_pos: vec3<f32>,
     // Particle glow (LLVOPartGroup emissive / mGlow.a). Feeds fs_particle_glow
-    // into the scene alpha for Aurora's glow pass; never scales albedo.
+    // into the scene alpha for Aurora's glow pass, unless PART_BRIGHTNESS
+    // scales albedo instead.
     @location(5) glow: f32,
 };
 
@@ -6176,6 +6180,13 @@ fn particle_albedo_linear(tex_srgb: vec3<f32>, color_srgb: vec3<f32>) -> vec3<f3
 // glow there, and particles follow the same emissive stream.
 fn particle_glow_amount(coverage: f32, glow: f32) -> f32 {
     return max(coverage * glow, 0.0);
+}
+
+// Albedo scale for PART_BRIGHTNESS particles (viewer-made light pillars,
+// lightning, studio sparkles). Glow is an HDR brightness control here, not
+// Second Life bloom: negative values dim, positive values brighten.
+fn particle_brightness_scale(glow: f32) -> f32 {
+    return max(1.0 + 2.0 * glow, 0.0);
 }
 
 // Environment light for a non-fullbright particle (alphaF): amblit plus
@@ -6293,8 +6304,9 @@ fn vs_particle(in: PartIn) -> PartOut {
     out.uv = uv;
     // Keep the particle colour in sRGB: the fragment multiplies texture and
     // colour there, then linearizes once, as fullbrightF / alphaF do.
-    // Glow is not applied to albedo: in the Second Life viewer it only
-    // feeds the bloom buffer (mGlow.a / emissiveF), never the diffuse.
+    // Simulator glow is not applied to albedo (Second Life bloom /
+    // mGlow.a / emissiveF). PART_BRIGHTNESS particles scale linear colour
+    // in fs_particle instead.
     out.color = vec4<f32>(color.rgb, color.a);
     out.texture = in.texture;
     out.flags = in.flags;
@@ -6308,6 +6320,10 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     let tex = particle_tex(in);
     // Second Life viewer: multiply in sRGB, then linearize once.
     var col = particle_albedo_linear(tex.rgb, in.color.rgb);
+    // Viewer-made particles only: glow as brightness, not bloom.
+    if ((in.flags & PART_BRIGHTNESS) != 0u) {
+        col *= particle_brightness_scale(in.glow);
+    }
     var alpha = tex.a;
     if ((in.flags & PART_EMISSIVE) == 0u) {
         // Non-fullbright particles in the Second Life viewer (alphaF.glsl):
@@ -6376,6 +6392,10 @@ fn particle_glow_coverage(in: PartOut) -> f32 {
 // later particle in front can dim it through glow suppression.
 @fragment
 fn fs_particle_glow(in: PartOut) -> @location(0) vec4<f32> {
+    // PART_BRIGHTNESS particles keep glow on albedo; they must not bloom.
+    if ((in.flags & PART_BRIGHTNESS) != 0u) {
+        discard;
+    }
     let glow = particle_glow_amount(particle_glow_coverage(in), in.glow);
     if (glow <= 0.0) {
         discard;

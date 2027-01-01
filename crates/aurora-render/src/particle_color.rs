@@ -1,9 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer sources (indra/):
 // [Second Life viewer] newview/app_settings/shaders/class2/deferred/alphaF.glsl,
-// newview/app_settings/shaders/class1/deferred/fullbrightF.glsl,
-// newview/app_settings/shaders/class1/deferred/emissiveF.glsl
-//   Copyright (C) 2005-2007, Linden Research, Inc.
+// newview/app_settings/shaders/class1/deferred/fullbrightF.glsl
+//   Copyright (C) 2007, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/app_settings/shaders/class1/deferred/emissiveF.glsl
+//   Copyright (C) 2005, Linden Research, Inc.
 //   originally LGPL 2.1 only
 // [Second Life viewer] newview/llvopartgroup.cpp, newview/llvopartgroup.h
 //   Copyright (C) 2010, Linden Research, Inc.
@@ -19,12 +21,15 @@
 //! Particle albedo, glow and environment lighting.
 //!
 //! The production maths live in `object.wgsl` (`particle_albedo_linear`,
-//! `particle_glow_amount`, `particle_env_light`), matching the Second Life
-//! viewer's particle path in `LLVOPartGroup` / `alphaF.glsl` /
-//! `fullbrightF.glsl` / `emissiveF.glsl`. Texture and vertex colour are
-//! multiplied in sRGB, then converted to linear once. Glow is written to
-//! the scene alpha (Aurora's glow pass) and must not scale albedo.
-//! Non-fullbright particles use atmosphere amblit and object-scale sunlit.
+//! `particle_glow_amount`, `particle_brightness_scale`, `particle_env_light`),
+//! matching the Second Life viewer's particle path in `LLVOPartGroup` /
+//! `alphaF.glsl` / `fullbrightF.glsl` / `emissiveF.glsl`. Texture and vertex
+//! colour are multiplied in sRGB, then converted to linear once. Simulator
+//! glow is written to the scene alpha (Aurora's glow pass) and must not
+//! scale albedo. Viewer-made particles marked `PART_BRIGHTNESS` are the
+//! exception: they scale linear colour by `max(1 + 2 * glow, 0)` and emit
+//! no scene glow. Non-fullbright particles use atmosphere amblit and
+//! object-scale sunlit.
 //!
 //! Particle glow is composed in draw order with the colour pass's glow
 //! suppression (`LLDrawPoolAlpha`): a particle in front dims glow behind.
@@ -69,6 +74,7 @@ mod tests {
         for name in [
             "fn particle_albedo_linear(",
             "fn particle_glow_amount(",
+            "fn particle_brightness_scale(",
             "fn particle_env_light(",
             "fn fs_particle_glow(",
         ] {
@@ -84,9 +90,35 @@ mod tests {
             "fs_particle must call particle_albedo_linear"
         );
         assert!(fs.contains("particle_env_light("), "fs_particle must call particle_env_light");
+        // Glow may brighten albedo only on the PART_BRIGHTNESS path.
+        let brighten = fs.find("particle_brightness_scale(");
+        let flag = fs.find("PART_BRIGHTNESS");
         assert!(
-            !fs.contains("glow * 2.0") && !fs.contains("1.0 + glow"),
-            "fs_particle must not brighten albedo with glow"
+            brighten.is_some() && flag.is_some() && flag.expect("flag") < brighten.expect("scale"),
+            "fs_particle may brighten colour only after checking PART_BRIGHTNESS"
+        );
+        assert!(
+            !fs.contains("glow * 2.0") && !fs.contains("1.0 + glow * 2.0") && !fs.contains("1.0 + 2.0 * glow"),
+            "fs_particle must not brighten albedo inline; use particle_brightness_scale"
+        );
+    }
+
+    #[test]
+    fn brightness_flag_is_viewer_only() {
+        assert_eq!(crate::particle_flags::BRIGHTNESS, 128);
+        let object = object();
+        assert!(
+            object.contains("const PART_BRIGHTNESS: u32 = 128u;"),
+            "shader flag must match particle_flags::BRIGHTNESS"
+        );
+        let glow_fs = object
+            .split("fn fs_particle_glow(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n@fragment").next().or_else(|| rest.split("\n// -").next()))
+            .expect("fs_particle_glow body");
+        assert!(
+            glow_fs.contains("PART_BRIGHTNESS"),
+            "fs_particle_glow must refuse PART_BRIGHTNESS particles"
         );
     }
 
@@ -142,6 +174,34 @@ fn rule(v: vec4<f32>) -> f32 {
         };
         for (case, result) in cases.iter().zip(results) {
             assert_eq!(result as u32, 0xf, "glow amount rules: {case:?} -> {result}");
+        }
+    }
+
+    #[test]
+    fn brightness_scale_dims_and_boosts_gpu() {
+        let object = object();
+        let source = particle_helpers(&object, &["particle_brightness_scale"])
+            + "
+fn rule(v: vec4<f32>) -> f32 {
+    let glow = v.x;
+    let got = particle_brightness_scale(glow);
+    let expected = max(1.0 + 2.0 * glow, 0.0);
+    var out = 0u;
+    if (abs(got - expected) < 1e-6) { out |= 1u; }
+    // Light pillars: glow = (light - 1) * 0.5 maps light onto the scale.
+    if (abs(particle_brightness_scale((0.16 - 1.0) * 0.5) - 0.16) < 1e-6) { out |= 2u; }
+    // Lightning core: 1 + 4 * lit when glow = 2 * lit.
+    if (abs(particle_brightness_scale(2.0 * 0.5) - 3.0) < 1e-6) { out |= 4u; }
+    // Glow below -0.5 must clamp to black, not invert.
+    if (particle_brightness_scale(-1.0) == 0.0) { out |= 8u; }
+    return f32(out);
+}";
+        let cases = [[-0.42, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.4, 0.0, 0.0, 0.0]];
+        let Some(results) = evaluate(&source, &cases) else {
+            return;
+        };
+        for (case, result) in cases.iter().zip(results) {
+            assert_eq!(result as u32, 0xf, "brightness scale rules: {case:?} -> {result}");
         }
     }
 

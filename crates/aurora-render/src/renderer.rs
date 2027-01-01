@@ -19144,7 +19144,10 @@ impl Backend {
         }
         // glow passes only when some visible face or particle glows (RenderGlow)
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
-        let particle_has_glow = lists.particles.iter().any(|p| p.glow > 0.0 || p.prev_glow > 0.0);
+        let particle_has_glow = lists
+            .particles
+            .iter()
+            .any(|p| p.flags & crate::particle_flags::BRIGHTNESS == 0 && (p.glow > 0.0 || p.prev_glow > 0.0));
         let glow_on = f.glow
             && !f.cutout
             && (!lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true) || particle_has_glow);
@@ -23271,7 +23274,9 @@ impl Backend {
                 let particle_glows = |i: u32| {
                     glow_on && {
                         let p = &lists.particles[i as usize];
-                        p.glow > 0.0 || p.prev_glow > 0.0
+                        // Viewer-made brightness particles keep glow on
+                        // albedo and must not enter the scene glow pass.
+                        p.flags & crate::particle_flags::BRIGHTNESS == 0 && (p.glow > 0.0 || p.prev_glow > 0.0)
                     }
                 };
                 blend_calls(0, n_particles, false, particle_glows, |first, count, glow| {
