@@ -16,7 +16,8 @@ const FRAMES: u8 = 4;
 
 /// Whether the first start holds the window. Through sl-ngx it does;
 /// Streamline (Windows) starts NVIDIA's library with the viewer, and DLSS
-/// comes on at once when chosen.
+/// comes on without a stop when chosen (the longest frame 63 ms, RTX 4080;
+/// the first time after a driver update was not measured).
 pub(crate) const HOLDS: bool = !cfg!(windows);
 
 static FIRST: Mutex<FirstStart> = Mutex::new(FirstStart::new(HOLDS));
