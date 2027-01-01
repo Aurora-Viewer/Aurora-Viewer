@@ -1650,9 +1650,9 @@ the entire scene does not reload all at once on its return (#1374).
 `AURORA_DEMO_SNAPSHOT_TILE=256` and `AURORA_DEMO_SNAPSHOT_FRAME=1300`, either
 comes in the middle of a photo in many parts: it must show our avatar alone,
 blurred alike from top to bottom, and be the photo taken without them; the log
-gives `photo mode: closes once its photo is complete`, then, after
-`photo: <w> x <h> drawn in <n> part(s)`, `photo mode: closed, its photo is
-complete`. With
+gives `photo mode: closes after its photo`, then, after
+`photo: <w> x <h> drawn in <n> part(s)`, `photo mode: closed after its photo`.
+With
 `AURORA_CPU_CULL=1`, `own` and `pick` show the checkerboard all around the
 avatar, without a black ground; built with `--profile debugging`, a table of
 the occlusion that does not match the draws stops the viewer at the first

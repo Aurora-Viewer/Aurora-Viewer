@@ -88,9 +88,10 @@ impl App {
         }
     }
 
-    /// Every frame, before it is laid out.
-    pub(super) fn photo_isolate_frame(&mut self, renderer: &mut Renderer) {
-        self.photo_isolate_demo(renderer);
+    /// The isolation opens and closes with what uses it, and knows our avatar:
+    /// every frame, and before a photo takes its copy, which the first preview
+    /// of a window just opened does earlier in the frame. Whether it is open.
+    pub(super) fn photo_isolation_opened(&mut self) -> bool {
         // (the outfit's auto portrait isolates as the photo mode does, and
         // so does the Director, for the film)
         let open = self.panels.snapshot || self.outfit_portrait_studio() || self.panels.director;
@@ -98,7 +99,14 @@ impl App {
         let iso = &mut self.world.photo_isolation;
         iso.set_own(agent);
         iso.set_open(open);
-        if !iso.picking && !self.snapshots.vf.preset_form.picking {
+        open
+    }
+
+    /// Every frame, before it is laid out.
+    pub(super) fn photo_isolate_frame(&mut self, renderer: &mut Renderer) {
+        self.photo_isolate_demo(renderer);
+        let open = self.photo_isolation_opened();
+        if !self.world.photo_isolation.picking && !self.snapshots.vf.preset_form.picking {
             self.snapshots.isolate_hover = None;
         }
         if !open {
@@ -143,8 +151,10 @@ impl App {
             }
         }
         // this frame's point (a click before the pointer's hover): a HUD
-        // there answers at once, over what the scene has under it
-        let point = self.snapshots.isolate_point.take();
+        // there answers at once, over what the scene has under it. None while
+        // a photo is drawn: the frames are its parts, where the point is on
+        // something else than in the window
+        let point = self.snapshots.isolate_point.take().filter(|_| !self.snapshots.drawing_photo());
         let hud = point.and_then(|(at, pick)| Some((self.photo_hud_at(at).filter(|_| pick != Pick::Anchor)?, pick)));
         if let Some((id, pick)) = hud {
             self.snapshots.isolate_picks.retain(|(ticket, pick)| {

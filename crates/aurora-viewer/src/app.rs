@@ -20684,6 +20684,7 @@ impl App {
                     self.photo_window_toggled_off();
                 } else {
                     self.panels.snapshot = true;
+                    self.snapshots.mode_stays();
                     if self.snapshots.ui.set_pano(true) {
                         self.photo_release_freeze();
                     }
