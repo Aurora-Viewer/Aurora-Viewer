@@ -106,7 +106,7 @@ pub fn show(
         );
         v.page = page;
         // (each page scrolls on its own)
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("vtuber page", page as u8))
             .auto_shrink([false, false])
             .show(ui, |ui| match page {
@@ -681,9 +681,14 @@ fn swatches(ui: &mut egui::Ui, p: &Palette, value: &mut Background) {
         }
         let selected = *value == background;
         if selected || response.hovered() || response.has_focus() {
-            let color = if selected { p.violet } else { p.muted };
+            // (high contrast gives both the same colour: the width tells them apart)
+            let usual = if selected {
+                Stroke::new(2.0, p.violet)
+            } else {
+                Stroke::new(1.0, p.muted)
+            };
             ui.painter()
-                .rect_stroke(rect, radius, Stroke::new(2.0, color), egui::StrokeKind::Inside);
+                .rect_stroke(rect, radius, widgets::border_stroke(p, usual), egui::StrokeKind::Inside);
         }
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, background.label()));
         if response.on_hover_text(background.label()).clicked() {

@@ -78,7 +78,8 @@ pub struct Targets {
     /// not as the eyes, for `lid_closed` (`sources::Smoother`).
     pub lids_down: Option<[f32; 2]>,
     /// Whole joints turned from their rest, in the avatar's axes, by name
-    /// (a VMC app's bones): they take over from the rest.
+    /// (a VMC app's bones): they take over from the rest. A finger's is from
+    /// its hand instead.
     pub turns: Vec<(&'static str, Quat)>,
     /// Leaning toward the camera (radians forward), from the head's distance.
     pub lean: Option<f32>,
@@ -512,6 +513,9 @@ enum Drive {
     /// Aim a finger's bone at a direction given in the hand's own frame:
     /// the wrist, that frame at rest, the bone, the direction.
     Finger(usize, Quat, Vec3, Vec3, f32),
+    /// A finger's turn from its rest, as the hand holds it: the wrist, the
+    /// turn.
+    OnHand(usize, Quat, f32),
     /// A turn in the joint's own frame, on top of its rest.
     Local(Quat, f32),
     /// An eye: the same, or turned to a direction as far as its second
@@ -714,10 +718,11 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
         if live && below_the_waist(joint) {
             continue;
         }
-        let drive = if matches!(*joint, "mTorso" | "mChest") {
-            Drive::Over(*turn, *weight)
-        } else {
-            Drive::Turn(*turn, *weight)
+        let wrist = joints.arm[usize::from(joint.ends_with("Right"))][2];
+        let drive = match (parts::of_joint(joint), wrist) {
+            (Some(Part::Fingers), Some(wrist)) => Drive::OnHand(wrist, *turn, *weight),
+            _ if matches!(*joint, "mTorso" | "mChest") => Drive::Over(*turn, *weight),
+            _ => Drive::Turn(*turn, *weight),
         };
         set(rig.names.get(*joint).copied(), drive);
     }
@@ -739,6 +744,10 @@ fn lay(rig: &Rig, joints: &Joints, rest_positions: &[Vec3], rotations: &mut [Qua
             Some(Drive::Finger(wrist, frame, bone, target, weight)) => {
                 let hand = world[*wrist] * rest[*wrist].inverse() * *frame;
                 aim(*bone, hand * *target, *weight)
+            }
+            Some(Drive::OnHand(wrist, turn, weight)) => {
+                let hand = world[*wrist] * rest[*wrist].inverse();
+                inherited.slerp((hand * *turn * rest[j]).normalize(), *weight)
             }
             Some(Drive::Eye(look, weight, gaze, looking)) => {
                 let ahead = (parent * rig.local_rot[j]).normalize();
@@ -883,6 +892,44 @@ mod tests {
         // and the head looks straight ahead, not where the chair turned it
         let head = rig.names["mHead"];
         assert!(world[head].angle_between(rest[head]) < 0.01);
+    }
+
+    #[test]
+    fn an_app_s_fingers_bend_on_whatever_moves_the_hand() {
+        let library = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &library.rig;
+        let (rotations, positions) = seated(rig);
+        let (wrist, finger) = (rig.names["mWristLeft"], rig.names["mHandIndex1Left"]);
+        let curl = Quat::from_rotation_z(0.6);
+        let laid = |arms: bool, arm: Quat, curl: Quat| {
+            let state = aurora_vtuber::vmc::State {
+                bones: [("LeftUpperArm", arm), ("LeftHand", Quat::IDENTITY), ("LeftIndexProximal", curl)]
+                    .map(|(bone, turn)| (bone.to_owned(), turn))
+                    .into(),
+                ..Default::default()
+            };
+            let mut settings = super::super::Settings::default();
+            settings.track.arms = arms;
+            let mut targets = Targets::default();
+            super::super::sources::vmc(&mut targets, &state);
+            settings.leave_out(&mut targets);
+            layer(rig, after(&targets))
+                .over(rig, &rig.local_pos, &rotations, &positions)
+                .expect("laid")
+                .0
+        };
+        let raised = Quat::from_rotation_z(1.2);
+        // the arm left out: straight fingers stay straight however the
+        // person's arm turns, and the hand keeps its animation
+        for arm in [Quat::IDENTITY, raised] {
+            let r = laid(false, arm, Quat::IDENTITY);
+            assert!(r[finger].angle_between(rig.local_rot[finger]) < 5e-3);
+            assert!(r[wrist].angle_between(rotations[wrist]) < 2e-3);
+        }
+        // the same bend, with the arm tracked or not
+        let bent = laid(false, raised, curl)[finger];
+        assert!((bent.angle_between(rig.local_rot[finger]) - 0.6).abs() < 0.01);
+        assert!(bent.angle_between(laid(true, raised, curl)[finger]) < 5e-3);
     }
 
     #[test]

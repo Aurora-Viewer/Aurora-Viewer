@@ -88,6 +88,8 @@ const BONES: [(&str, &str, &str); 54] = [
 
 /// What a VMC app sent: each bone's turn from its rest (VRM models rest in
 /// the T, as our skeleton does), in the avatar's axes, and its expressions.
+/// The fingers' turns are from the app's own hand: they bend the same on a
+/// hand that something else moves.
 pub fn vmc(t: &mut Targets, state: &vmc::State) {
     let mut world: HashMap<&str, Quat> = HashMap::new();
     for (name, parent, joint) in BONES.iter() {
@@ -104,6 +106,11 @@ pub fn vmc(t: &mut Targets, state: &vmc::State) {
         };
         world.insert(name, turn);
         if !joint.is_empty() && state.bones.contains_key(*name) {
+            let hand = if name.starts_with("Left") { "LeftHand" } else { "RightHand" };
+            let turn = match world.get(hand) {
+                Some(hand) if parts::of_joint(joint) == Some(Part::Fingers) => hand.inverse() * turn,
+                _ => turn,
+            };
             t.turns.push((joint, unity_quat(turn)));
         }
     }

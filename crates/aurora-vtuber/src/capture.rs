@@ -30,8 +30,10 @@ pub fn bgrx_to_frame(width: u32, height: u32, stride: i32, data: &[u8]) -> Optio
     let (w, h) = (width as usize, height as usize);
     let mut row = stride.unsigned_abs() as usize;
     // a decoder that pads the picture to its blocks (a 700×420 video comes
-    // as 704×432) says so only by the buffer's size: the row it implies
-    if data.len() != row * h {
+    // as 704×432) says so only by the buffer's size: the row it implies. A
+    // stride that counts its own padding is right as it is, rows added below
+    // the picture or not
+    if data.len() < row * h || (row <= w * 4 && data.len() != row * h) {
         for align in [64, 32, 16, 2] {
             let tall = h.div_ceil(align) * align;
             if data.len().is_multiple_of(tall) && (w * 4..=w * 4 + 256).contains(&(data.len() / tall)) {
@@ -511,6 +513,12 @@ mod tests {
         padded[16..20].copy_from_slice(&[9, 8, 7, 0]);
         let frame = bgrx_to_frame(3, 2, 12, &padded).expect("padded frame");
         assert_eq!(&frame.rgb[9..12], &[7, 8, 9]);
+        // the padding in the stride, and rows added below: the stride is kept
+        let (stride, w, h) = (3072, 720, 360);
+        let mut padded = vec![0u8; stride * 368];
+        padded[stride..stride + 4].copy_from_slice(&[9, 8, 7, 0]);
+        let frame = bgrx_to_frame(w, h, stride as i32, &padded).expect("padded frame");
+        assert_eq!(&frame.rgb[w as usize * 3..w as usize * 3 + 3], &[7, 8, 9]);
     }
 
     #[test]

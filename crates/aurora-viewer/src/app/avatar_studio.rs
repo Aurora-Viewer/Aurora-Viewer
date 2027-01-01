@@ -97,6 +97,8 @@ impl App {
                 self.avatar_studio.enter(studio_facing(&self.world, Instant::now()), height);
                 self.avatar_studio.floor_offset = floor.z - self.studio_root().z;
                 self.avatar_studio.podium_center = podium_center;
+                // a new camera: VTuber mode frames it again
+                self.vtuber.framed = None;
                 if self.demo && std::env::var("AURORA_DEMO_AVATAR_STUDIO").is_ok_and(|mode| mode == "grounding") {
                     self.avatar_studio.floor_offset -= 1.25;
                 }

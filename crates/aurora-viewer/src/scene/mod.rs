@@ -9335,7 +9335,12 @@ impl Scene {
     pub fn own_eyes_to(&self, world: &World, point: Vec3, now: Instant) -> Option<Vec3> {
         let idx = world.objects.index_of_uuid(&world.agent_id)?;
         let (_, r, _) = Self::object_transform(world, idx, now, 0)?;
-        Some(r.inverse() * (point - self.eyes_world(world, &world.agent_id, now)?))
+        let mut eyes = self.eyes_world(world, &world.agent_id, now)?;
+        if world.avatar_studio && self.studio_pose == crate::avatar_studio::Pose::Animated {
+            // (the animated eyes are read before the studio's Hover Height)
+            eyes.z += world.avatar_studio_lift;
+        }
+        Some(r.inverse() * (point - eyes))
     }
 
     /// The animated left system eye relative to the avatar root, before its
@@ -11925,6 +11930,14 @@ mod tests {
         let look = scene.eyes_world(&world, &owner, now).expect("look-at eyes");
         let head_world = scene.head_world(&world, &owner, now).expect("head");
         assert!(look.distance(head_world) < 0.3, "{look} / {head_world}");
+        // in the studio, the eyes that look at the camera are lifted with the
+        // avatar
+        let low = scene.own_eyes_to(&world, look + Vec3::X, now).expect("own eyes");
+        (world.avatar_studio, world.avatar_studio_lift) = (true, 0.25);
+        scene.studio_pose = crate::avatar_studio::Pose::Animated;
+        let lifted = scene.own_eyes_to(&world, look + Vec3::X, now).expect("own eyes");
+        assert!((low.z - lifted.z - 0.25).abs() < 1e-4, "{low} / {lifted}");
+        (world.avatar_studio, world.avatar_studio_lift) = (false, 0.0);
 
         let settings = CameraSettings::default();
         let mut camera = Camera::default();
