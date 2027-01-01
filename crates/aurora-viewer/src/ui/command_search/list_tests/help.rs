@@ -330,3 +330,43 @@ fn enter_takes_no_other_word_than_the_lit_one() {
     b.press(Key::Enter);
     assert_eq!(b.search.list.query(), "1+1");
 }
+
+/// A saved place named like a command, or like a setting used often, does not
+/// come first under its name: another one is proposed, or none.
+#[test]
+fn a_place_is_proposed_only_if_its_name_brings_it_first() {
+    let place = |n: u128, name: &str| crate::world::landmarks::SavedPlace {
+        name: name.to_owned(),
+        asset: Uuid::from_u128(n),
+        favorite: true,
+        folders: String::new(),
+    };
+    let taken = [tr!("common-world-map"), tr!("common-draw-distance")];
+    let mut b = bench();
+    b.type_in(taken[1]);
+    let setting = b.search.list.first_key().to_owned();
+    for _ in 0..5 {
+        b.search.usage.record(&setting, usage::now());
+    }
+    b.places = vec![place(1, taken[0]), place(2, taken[1]), place(3, PLACE)];
+    b.idle(40);
+    for name in taken {
+        b.search.list.set_query(name);
+        b.idle(2);
+        assert!(!b.search.list.first_key().starts_with("place:"), "{name}");
+    }
+    b.clear();
+    b.type_in("?");
+    b.press(Key::ArrowDown);
+    b.press(Key::ArrowDown);
+    b.press(Key::Enter);
+    assert_eq!(b.search.list.query(), PLACE);
+    b.idle(2);
+    assert!(b.search.list.first_key().starts_with("place:"));
+
+    b.places.truncate(2);
+    b.clear();
+    b.type_in("?");
+    b.idle(40);
+    assert!(about(&b) && b.text_at(tr!("command-search-help-place")).is_none());
+}

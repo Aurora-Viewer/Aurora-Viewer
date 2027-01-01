@@ -179,6 +179,9 @@ pub(super) struct List {
     query: String,
     /// The help, shown in place of the rows and the menus.
     help: Option<Help>,
+    /// The saved place it proposes, and the `refreshed` it was looked for at.
+    place_to_try: Option<String>,
+    place_read: Option<f64>,
     tried: Option<Tried>,
     field: Option<Id>,
     commands: Vec<Entry>,
@@ -577,10 +580,12 @@ impl List {
     /// The help in place of the rows, which stay as they are behind it. The
     /// word chosen in it goes into the field.
     fn show_help(&mut self, ui: &mut egui::Ui, f: &Frame<'_, '_>, keys: Keys, room: f32) {
-        let mut places = self.saved.iter().filter(|e| e.enabled && e.key.starts_with("place:"));
-        let named = |name: &str| !Query::new(name).is_empty() && !help::asked_by(name) && answers(name, &Timers::default()).is_empty();
+        if self.place_read != Some(self.refreshed) {
+            self.place_read = Some(self.refreshed);
+            self.place_to_try = self.find_place_to_try(f);
+        }
         let now = help::Now {
-            place: places.find(|e| named(&e.name)).map(|e| e.name.as_str()),
+            place: self.place_to_try.as_deref(),
             timers: !answers("t", f.timers).is_empty(),
         };
         let Some(help) = self.help.as_mut() else { return };
@@ -607,6 +612,33 @@ impl List {
         }
         self.caret_to_end(ui.ctx());
         ui.ctx().request_repaint();
+    }
+
+    /// The name of a saved place that brings its own row first: a command of
+    /// the same name, or a setting used often, comes before it (`rank`).
+    fn find_place_to_try(&self, f: &Frame<'_, '_>) -> Option<String> {
+        let index = self.index.as_deref().unwrap_or_default();
+        let scores = if f.remembers() {
+            f.usage.scores(usage::now())
+        } else {
+            HashMap::new()
+        };
+        let used = |key: &str| scores.get(key).copied().unwrap_or_default();
+        let first = |name: &str| {
+            let query = Query::new(name);
+            let one_word = query.is_one_word();
+            let entries = self.entries().enumerate();
+            let entries = entries.filter_map(|(i, e)| Some((Order::entry(e, query.fit(&e.text)?, used(&e.key), one_word), Hit::Entry(i))));
+            let rows = index.iter().enumerate().filter_map(|(i, r)| {
+                let order = Order::setting(&r.row, r.text.len(), query.fit(&r.text)?, used(&r.row.key), one_word);
+                Some((order, Hit::Setting(i)))
+            });
+            entries.chain(rows).min_by(|a, b| a.0.cmp(&b.0)).map(|(_, hit)| hit)
+        };
+        let named = |name: &str| !Query::new(name).is_empty() && !help::asked_by(name) && answers(name, &Timers::default()).is_empty();
+        let mut places = self.entries().enumerate().filter(|(_, e)| e.enabled && e.key.starts_with("place:"));
+        let place = places.find(|(i, e)| named(&e.name) && first(&e.name) == Some(Hit::Entry(*i)));
+        place.map(|(_, e)| e.name.clone())
     }
 
     /// The next letter goes on after what stands in the field.
