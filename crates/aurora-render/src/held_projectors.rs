@@ -80,6 +80,10 @@ pub(crate) struct StillChanges {
     /// World spheres where a still caster came, went, moved or changed: for
     /// one that moved, where it was and where it is.
     pub bounds: Vec<[f32; 4]>,
+    /// Those of `bounds` whose faces or records changed where they stand: a
+    /// change of level of detail fades for a moment after it is told
+    /// ([`SETTLE`]).
+    pub changed: Vec<[f32; 4]>,
 }
 
 impl StillChanges {
@@ -87,8 +91,10 @@ impl StillChanges {
     pub fn join(&mut self, later: StillChanges) {
         self.lost = self.lost.max(later.lost);
         self.bounds.extend(later.bounds);
+        self.changed.extend(later.changed);
         if self.bounds.len() > MOST_CHANGES {
             self.bounds.clear();
+            self.changed.clear();
             self.lost += 1;
         }
     }
@@ -322,6 +328,87 @@ struct CopyU {
     layer: [u32; 4],
 }
 
+/// Layout of a depth copy's group (held_projectors.wgsl,
+/// held_cascades.wgsl): its block of `size` bytes, chosen by a dynamic
+/// offset, and the depth texture it reads at `binding`.
+pub(crate) fn depth_copy_layout(
+    device: &wgpu::Device,
+    label: &'static str,
+    binding: u32,
+    dimension: wgpu::TextureViewDimension,
+    size: u64,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(size),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: dimension,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// A depth copy: `vs_full` of `shader` over the target, each fragment
+/// writing the depth `fs` gives, with no test.
+pub(crate) fn depth_copy_pipeline(
+    device: &wgpu::Device,
+    label: &'static str,
+    shader: &wgpu::ShaderModule,
+    group: &wgpu::BindGroupLayout,
+    fs: &'static str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(group)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_full"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs),
+            targets: &[],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// The layers kept aside, one per map and a spare one.
 struct Layers {
     maps: usize,
@@ -355,69 +442,10 @@ impl HeldProjectors {
             label: Some("held projectors"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/held_projectors.wgsl").into()),
         });
-        let layout = |label, binding, dimension| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some(label),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: true,
-                            min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<CopyU>() as u64),
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
-                            view_dimension: dimension,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                ],
-            })
-        };
-        let layers_layout = layout("held projectors: layers", 1, wgpu::TextureViewDimension::D2Array);
-        let atlas_layout = layout("held projectors: atlas", 2, wgpu::TextureViewDimension::D2);
-        let pipeline = |label, group: &wgpu::BindGroupLayout, fs| {
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(group)],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_full"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fs),
-                    targets: &[],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let size = std::mem::size_of::<CopyU>() as u64;
+        let layers_layout = depth_copy_layout(device, "held projectors: layers", 1, wgpu::TextureViewDimension::D2Array, size);
+        let atlas_layout = depth_copy_layout(device, "held projectors: atlas", 2, wgpu::TextureViewDimension::D2, size);
+        let pipeline = |label, group: &wgpu::BindGroupLayout, fs| depth_copy_pipeline(device, label, &shader, group, fs, format);
         HeldProjectors {
             maps: HeldMaps::default(),
             lay: pipeline("held projectors: lay", &layers_layout, "fs_from_layer"),
@@ -817,13 +845,15 @@ mod tests {
         all.join(StillChanges {
             lost: 0,
             bounds: vec![[0.0; 4]; MOST_CHANGES],
+            changed: vec![[0.0; 4]; 3],
         });
-        assert_eq!((all.lost, all.bounds.len()), (0, MOST_CHANGES));
+        assert_eq!((all.lost, all.bounds.len(), all.changed.len()), (0, MOST_CHANGES, 3));
         all.join(StillChanges {
             lost: 0,
             bounds: vec![[0.0; 4]; 1],
+            changed: Vec::new(),
         });
-        assert_eq!((all.lost, all.bounds.len()), (1, 0));
+        assert_eq!((all.lost, all.bounds.len(), all.changed.len()), (1, 0, 0));
     }
 
     #[test]

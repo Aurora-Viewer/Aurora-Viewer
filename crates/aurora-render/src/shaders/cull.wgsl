@@ -38,7 +38,10 @@
 // The tests mirror Scene::build_lists (CPU path) and `gpu_cull::face_bins`.
 // The Hi-Z sphere test (hiz_test.wgsl) is prepended to this module.
 
-const BINS: u32 = 35u;
+// Bins counted: those drawn, each with its region of arguments, then the
+// kept cascades' (BIN_KEPT), which only count.
+const BINS: u32 = 41u;
+const DRAWN_BINS: u32 = 35u;
 const BIN_WATER_EXCLUSION: u32 = 29u;
 const BIN_PROBE_SHADOW: u32 = 30u;
 // Radius of the smallest caster of that map (m, probes.rs).
@@ -54,6 +57,18 @@ const BIN_SPOT: u32 = 13u;
 // main bin with MASK_WEATHER beside it (`in_bin`)
 const BIN_WEATHER: u32 = 31u;
 const MASK_WEATHER: u32 = 0x80000000u;
+// What a kept cascade draws again into its layer (held_cascades.rs): the
+// still casters of its bin that touch a part of the layer to make again.
+// They come first in the region of that bin, before what moves, and these
+// bins only count them (depth only, then alpha tested): in `counts` from
+// COUNT_KEPT.
+const BIN_KEPT: u32 = 35u;
+const BIN_KEPT_ALPHA: u32 = 38u;
+const COUNT_KEPT: u32 = 65u;
+// Parts of its layer a cascade makes again in a frame (CullFrame.kept_rects).
+const KEPT_RECTS: u32 = 8u;
+// Casters drawn as what moves for having just changed (CullFrame.unsettled).
+const UNSETTLED: u32 = 64u;
 // argument regions after the bins: occlusion phase 1 and phase 2 prepass
 // lists of each main bin (own counts)
 const REGION_PRE1: u32 = 35u;
@@ -241,6 +256,25 @@ struct CullFrame {
     // x those that take only what stands still this frame, y those that take
     // only the rest; z: 1 while the maps can be kept
     held: vec4<u32>,
+    // the sun's kept cascades (held_cascades.rs): x a bit per cascade whose
+    // layer holds its still casters this frame, y how many of `unsettled`
+    // count
+    kept: vec4<u32>,
+    // xyz the way the light goes, as the layers were made
+    kept_light: vec4<f32>,
+    // per cascade: xyz the eye its layer was made for, w how far from it the
+    // eye may be by now (`kept_near`)
+    kept_eye: array<vec4<f32>, 3>,
+    // per cascade, what its layer was made with: x how far a caster may be,
+    // y the pixel scale (`dist.z`), z how far along the light from that eye
+    // its depths reach
+    kept_rule: array<vec4<f32>, 3>,
+    // per cascade, KEPT_RECTS parts of its layer to make again, in its clip
+    // space (x0, y0, x1, y1; x0 > x1: none)
+    kept_rects: array<vec4<f32>, 24>,
+    // the spheres (`CullObject.sphere`) of the still casters that changed a
+    // moment ago: no layer holds them yet
+    unsettled: array<vec4<f32>, 64>,
 }
 
 struct OcclParams {
@@ -261,7 +295,7 @@ struct OcclParams {
 @group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
 // per workgroup and bin: face count, then (after cs_scan) offset
 @group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
-@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 65>;
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 71>;
 // DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance
 @group(0) @binding(7) var<storage, read_write> args: array<u32>;
 @group(0) @binding(8) var<uniform> occl: OcclParams;
@@ -644,8 +678,24 @@ fn merged_from_finer(k: u32, c: vec3<f32>, r: f32) -> bool {
     return abs(q.x) + rho <= 1.0 && abs(q.y) + rho <= 1.0;
 }
 
-// Bin `b` holds a face of mask `m`.
-fn in_bin(m: u32, b: u32) -> bool {
+// Where `counts` holds the count of bin `b`.
+fn count_of(b: u32) -> u32 {
+    return select(b, COUNT_KEPT + b - BIN_KEPT, b >= BIN_KEPT);
+}
+
+// The bin that counts the kept casters of a cascade's bin `b`.
+fn kept_bin(b: u32) -> u32 {
+    return select(BIN_KEPT + b - BIN_SHADOW, BIN_KEPT_ALPHA + b - BIN_SHADOW_ALPHA, b >= BIN_SHADOW_ALPHA);
+}
+
+// Bin `b` holds a face of mask `m`; `kept`: the cascades whose layer takes it
+// this frame (`face_kept`).
+fn in_bin(m: u32, kept: u32, b: u32) -> bool {
+    if (b >= BIN_KEPT) {
+        let alpha = b >= BIN_KEPT_ALPHA;
+        let k = b - select(BIN_KEPT, BIN_KEPT_ALPHA, alpha);
+        return ((m >> (select(BIN_SHADOW, BIN_SHADOW_ALPHA, alpha) + k)) & (kept >> k) & 1u) != 0u;
+    }
     let weather = (m & MASK_WEATHER) != 0u;
     if (b >= BIN_WEATHER) {
         return weather && ((m >> (b - BIN_WEATHER)) & 1u) != 0u;
@@ -703,8 +753,10 @@ fn edge_fade(was: u32, reach: f32) -> u32 {
     return min(gone + step, EDGE_GONE);
 }
 
-// What `face_mask` found besides the bins.
+// What `face_mask` found besides the bins: the face's fade, and the cascades
+// whose layer takes it this frame (a bit each).
 var<private> face_edge: u32 = 0u;
+var<private> face_kept: u32 = 0u;
 
 // Whether a caster is one a kept projector map holds from frame to frame
 // (gpu_cull.rs `stands_still`): it keeps its shape and its place until its
@@ -714,9 +766,83 @@ fn stands_still(o: CullObject, bits: u32, n: u32) -> bool {
         && o.avatar >= n && o.anchor == 0u && (bits & FACE_ANIMATED) == 0u;
 }
 
+// Whether a caster is of those the sun's kept layers hold from frame to
+// frame (gpu_cull.rs `kept_kind`, kept line for line): one that stands still,
+// has come in, casts, and did not change a moment ago.
+fn kept_kind(o: CullObject, f: CullFace) -> bool {
+    if (!stands_still(o, f.bits, frame.sizes.y) || o.arrive >= EDGE_GONE) {
+        return false;
+    }
+    if ((f.bits & PASS_BITS) == PASS_BLEND && (frame.sizes.w & F_BLEND_CASTS) == 0u) {
+        return false;
+    }
+    for (var j = 0u; j < min(frame.kept.y, UNSETTLED); j++) {
+        if (all(frame.unsettled[j] == o.sphere)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether the layer of cascade `k` holds such a caster (gpu_cull.rs
+// `kept_near`, kept line for line): near enough the eye the layer was made
+// for to cast and to be large from wherever the eye has gone since, and
+// within the depths of the layer. held_cascades.rs keeps `kept_rule` within
+// this frame's shadow distance, fade and pixel scale, so that a kept caster
+// is one the rules of a caster drawn every frame take. The layer outlives
+// the view's turns: the planes of what the view samples and the merge from
+// the finer cascade are not asked.
+fn kept_near(k: u32, c: vec3<f32>, r: f32) -> bool {
+    if (((frame.kept.x >> k) & 1u) == 0u) {
+        return false;
+    }
+    let eye = frame.kept_eye[k];
+    let rule = frame.kept_rule[k];
+    let away = c - eye.xyz;
+    let far = length(away) + eye.w;
+    return far - r < rule.x && r * rule.y / max(far, 0.1) >= 1.5 && abs(dot(away, frame.kept_light.xyz)) + r <= rule.z;
+}
+
+// The kept caster touches a part of the layer of cascade `k` to make again.
+fn in_kept_rects(k: u32, c: vec3<f32>, r: f32) -> bool {
+    let m = frame.cascades[k];
+    let p = m * vec4<f32>(c, 1.0);
+    let rr = r * length(m[0].xyz);
+    for (var j = 0u; j < KEPT_RECTS; j++) {
+        let rect = frame.kept_rects[k * KEPT_RECTS + j];
+        if (p.x + rr >= rect.x && p.x - rr <= rect.z && p.y + rr >= rect.y && p.y - rr <= rect.w) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `face_kept` of a face whose bins are `m`, for the passes after the one that
+// found it: a kept caster is in a cascade's bin only to be drawn into its
+// layer.
+fn kept_of(i: u32, m: u32) -> u32 {
+    let shadow = ((m >> BIN_SHADOW) | (m >> BIN_SHADOW_ALPHA)) & 7u;
+    if (frame.kept.x == 0u || shadow == 0u) {
+        return 0u;
+    }
+    let f = faces[i];
+    if (!kept_kind(objects[f.object], f)) {
+        return 0u;
+    }
+    let sphere = sphere_of(f.object);
+    var kept = 0u;
+    for (var k = 0u; k < 3u; k++) {
+        if (((shadow >> k) & 1u) != 0u && kept_near(k, sphere.xyz, sphere.w)) {
+            kept |= 1u << k;
+        }
+    }
+    return kept;
+}
+
 // Bins of face `i` this frame (0: not drawn anywhere).
 fn face_mask(i: u32) -> u32 {
     face_edge = 0u;
+    face_kept = 0u;
     let f = faces[i];
     let n = frame.sizes.y;
     if (f.object >= n) {
@@ -764,6 +890,17 @@ fn face_mask(i: u32) -> u32 {
         return 0u;
     }
     let fl = frame.sizes.w;
+    // the cascades whose layer holds it (held_cascades.rs): its place in
+    // them does not follow the fade at the draw distance, which it is well
+    // inside of
+    var layers = 0u;
+    if (frame.kept.x != 0u && (fl & F_SHADOWS) != 0u && kept_kind(o, f)) {
+        for (var k = 0u; k < 3u; k++) {
+            if (kept_near(k, c, r)) {
+                layers |= 1u << k;
+            }
+        }
+    }
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
     let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
     // what has faded out, or not come in yet, is in no other view either:
@@ -783,7 +920,7 @@ fn face_mask(i: u32) -> u32 {
     // open to the rain, cut at the seams between a building's meshes)
     let shelter_map = min(frame.groups.w, 15u);
     let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
-    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters) {
+    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && layers == 0u) {
         return 0u;
     }
     // tiny objects far away (small object culling)
@@ -791,7 +928,7 @@ fn face_mask(i: u32) -> u32 {
     let sized = large || captured || probe_caster;
     // (not in a kept projector map, which outlives the camera's place)
     let still = frame.held.z != 0u && stands_still(o, f.bits, n);
-    if (!sized && !(still && shadow_reach)) {
+    if (!sized && !(still && shadow_reach) && layers == 0u) {
         return 0u;
     }
     let in_view = viewed && large && gone < EDGE_GONE;
@@ -813,7 +950,7 @@ fn face_mask(i: u32) -> u32 {
     // (renderAlphaObjects), with fs_shadow's alpha rules
     let rigged = (o.flags & (OBJ_RIGGED | OBJ_AVATAR)) != 0u;
     let caster = casts && (fp != PASS_BLEND || rigged || (fl & F_BLEND_CASTS) != 0u);
-    if (caster) {
+    if (caster || layers != 0u) {
         // fs_shadow only tests the alpha of masked and blended faces: the
         // others are drawn without a fragment shader, which culls their
         // back faces (F_SHADOW_SIDES); a double-sided opaque face casts
@@ -826,8 +963,18 @@ fn face_mask(i: u32) -> u32 {
         let flags = OBJ_RIGGED | OBJ_POSED;
         let posed = (o.flags & flags) == flags && r != o.sphere.w;
         for (var k = 0u; k < 3u; k++) {
-            if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r)
-                && !(depth_only && merged_from_finer(k, c, r)) && !(posed && misses_receivers(k, c, r, depth_only))) {
+            // in a layer: drawn only where the layer is made again, and
+            // first in the bin; the rest as ever
+            let layer = ((layers >> k) & 1u) != 0u;
+            var drawn = false;
+            if (layer) {
+                drawn = in_cascade(frame.cascades[k], c, r) && in_kept_rects(k, c, r);
+                face_kept |= select(0u, 1u << k, drawn);
+            } else {
+                drawn = caster && in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r)
+                    && !(depth_only && merged_from_finer(k, c, r)) && !(posed && misses_receivers(k, c, r, depth_only));
+            }
+            if (drawn) {
                 m |= 1u << (bin + k);
                 if ((fl & F_SHADOW_STATS) != 0u) {
                     atomicAdd(&wg_shadow[k], tris);
@@ -924,8 +1071,9 @@ fn cs_classify(
             atomicAdd(&counts[COUNT_CLAMPED], 1u);
         }
     }
+    let kept = face_kept;
     for (var b = 0u; b < BINS; b++) {
-        if (in_bin(m, b)) {
+        if (in_bin(m, kept, b)) {
             atomicAdd(&wg_bins[b], 1u);
         }
     }
@@ -979,31 +1127,18 @@ fn cs_scan(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid
         workgroupBarrier();
     }
     if (lid == 0u) {
-        atomicStore(&counts[b], carry);
+        atomicStore(&counts[count_of(b)], carry);
     }
 }
 
 // One 8-bit counter per bin, four bins per lane (128 threads: at most 128).
-struct BinPack {
-    low: vec4<u32>,
-    high: vec4<u32>,
-    last: u32,
-}
+const PACK_LANES: u32 = 11u;
 
-fn pack_bins(m: u32) -> BinPack {
-    var v: BinPack;
-    v.low = vec4<u32>(0u);
-    v.high = vec4<u32>(0u);
-    v.last = 0u;
+fn pack_bins(m: u32, kept: u32) -> array<u32, PACK_LANES> {
+    var v: array<u32, PACK_LANES>;
     for (var b = 0u; b < BINS; b++) {
-        if (in_bin(m, b)) {
-            if (b < 16u) {
-                v.low[b >> 2u] += 1u << ((b & 3u) * 8u);
-            } else if (b >= 32u) {
-                v.last += 1u << ((b & 3u) * 8u);
-            } else {
-                v.high[(b - 16u) >> 2u] += 1u << ((b & 3u) * 8u);
-            }
+        if (in_bin(m, kept, b)) {
+            v[b >> 2u] += 1u << ((b & 3u) * 8u);
         }
     }
     return v;
@@ -1024,7 +1159,7 @@ fn write_args(slot: u32, f: CullFace, rec: u32, instances: u32) {
     args[a + 4u] = rec;
 }
 
-var<workgroup> ranks: array<BinPack, 128>;
+var<workgroup> ranks: array<array<u32, PACK_LANES>, 128>;
 
 @compute @workgroup_size(128)
 fn cs_scatter(
@@ -1034,50 +1169,54 @@ fn cs_scatter(
 ) {
     let i = gid.x;
     var m = 0u;
+    var kept = 0u;
     if (i < frame.sizes.x) {
         m = masks[i].x;
+        kept = kept_of(i, m);
     }
-    let own = pack_bins(m);
+    let own = pack_bins(m, kept);
     ranks[lid] = own;
     workgroupBarrier();
     // inclusive prefix sum of the packed counters (no carry between fields)
     for (var off = 1u; off < 128u; off <<= 1u) {
-        var add: BinPack;
-        add.low = vec4<u32>(0u);
-        add.high = vec4<u32>(0u);
-        add.last = 0u;
+        var add: array<u32, PACK_LANES>;
         if (lid >= off) {
             add = ranks[lid - off];
         }
         workgroupBarrier();
-        ranks[lid].low += add.low;
-        ranks[lid].high += add.high;
-        ranks[lid].last += add.last;
+        for (var lane = 0u; lane < PACK_LANES; lane++) {
+            ranks[lid][lane] += add[lane];
+        }
         workgroupBarrier();
     }
     if (m == 0u) {
         return;
     }
-    let low = ranks[lid].low - own.low;
-    let high = ranks[lid].high - own.high;
-    let last = ranks[lid].last - own.last;
+    // faces of the workgroup before this one, in each bin
+    var before = ranks[lid];
+    for (var lane = 0u; lane < PACK_LANES; lane++) {
+        before[lane] -= own[lane];
+    }
     let f = faces[i];
     let cap = frame.sizes.z;
     let occlusion = (frame.sizes.w & F_OCCLUSION) != 0u;
-    for (var b = 0u; b < BINS; b++) {
-        if (!in_bin(m, b)) {
+    for (var b = 0u; b < DRAWN_BINS; b++) {
+        if (!in_bin(m, kept, b)) {
             continue;
         }
-        var packed: u32;
-        if (b < 16u) {
-            packed = low[b >> 2u];
-        } else if (b >= 32u) {
-            packed = last;
-        } else {
-            packed = high[(b - 16u) >> 2u];
+        let rank = (before[b >> 2u] >> ((b & 3u) * 8u)) & 0xffu;
+        var pos = group_data[wid.x * BINS + b] + rank;
+        // a kept cascade's bin: what its layer takes first, then the rest
+        let cascade = (b >= BIN_SHADOW && b < BIN_SHADOW + 3u) || (b >= BIN_SHADOW_ALPHA && b < BIN_SHADOW_ALPHA + 3u);
+        if (cascade && frame.kept.x != 0u) {
+            let kb = kept_bin(b);
+            let kept_before = group_data[wid.x * BINS + kb] + ((before[kb >> 2u] >> ((kb & 3u) * 8u)) & 0xffu);
+            if (in_bin(m, kept, kb)) {
+                pos = kept_before;
+            } else {
+                pos = atomicLoad(&counts[count_of(kb)]) + pos - kept_before;
+            }
         }
-        let rank = (packed >> ((b & 3u) * 8u)) & 0xffu;
-        let pos = group_data[wid.x * BINS + b] + rank;
         write_args(b * cap + pos, f, i, 1u);
         if ((b < MAIN_BINS || b >= BIN_WEATHER) && occlusion) {
             // phase 1 prepass: what was visible last frame (depth only: the

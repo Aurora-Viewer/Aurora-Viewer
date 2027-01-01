@@ -17592,6 +17592,7 @@ What the inventory must show with these scenarios:
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
 | `AURORA_KEPT_LAMPS=0` or `check` | The projectors' shadow maps drawn whole at each frame, as before, or kept and how each stands logged once a second |
+| `AURORA_KEPT_SUN=0` or `check` | The sun's cascades drawn whole at each frame, as before, or kept, how they stand logged once a second and each layer drawn again compared with what it held |
 | `AURORA_SHADOW_OCCLUSION=0`, `alt`, `alt,1` or `check` | The sun's cascades draw the casters no light reaches too, by turns, or once more over the finished maps, the texels that this changes counted in the log |
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
@@ -21796,6 +21797,70 @@ What the inventory must show with these scenarios:
   the High preset's 1024 texels), one per map of the budget and a spare
   one. Where the lists are the CPU's (`AURORA_CPU_CULL`, or a device without
   indirect draws by count) the maps are drawn whole.
+- **`AURORA_KEPT_SUN=0|check`**: with the GPU culling, the sun's cascades
+  are kept from frame to frame (`aurora-render/src/held_cascades.rs`), as
+  the projectors' maps are (`AURORA_KEPT_LAMPS`). Each cascade has a layer
+  aside that holds the depth of its casters that stand still (the same ones:
+  not avatars and what they wear, rigged and physical objects, what spins or
+  travels, an object a script or an edit moved in the last seconds, flexible
+  prims, masked or blended faces with an animated texture). A cascade
+  follows the camera, so its layer is anchored on the world: while the
+  layer stands, the cascade's tile slides over it by whole texels, and a
+  frame draws again only the strips its move uncovered and the places where
+  a still caster came, went, moved or changed. It then lays the layer over
+  the tile and draws over it what moves, the terrain, and the still casters
+  too near a limit to be kept: within 8 m of the shadow distance or of the
+  fade at the draw distance, or too small on screen to cast from 8 m
+  further. A caster whose faces changed where it stands (a level of detail)
+  is drawn with what moves for half a second, while it fades in.
+  - A layer is drawn whole again when the eye has gone 5 to 7 m from where
+    it was made (one cascade a frame), when the cascade's size, the shadow
+    distance or the pixel scale leave what it was made for, when more than
+    half of it is to draw again, and every four seconds as it stands. All
+    three are when the sun has turned by 0.0005 radian from the direction
+    they were made along (about once a second under a four-hour day), the
+    atlas is made again or the changes were too many to follow.
+  - While one of these comes back within a fifth of a second (the sun
+    dragged by hand, a zoom, a resize, flying at more than 25 m/s, more than
+    64 casters changing at once), the cascades are drawn as before for half
+    a second, with the matrices of a frame without layers.
+  - What differs from a frame drawn whole: the cascades look along the
+    direction their layers were made along, up to 0.0005 radian behind the
+    sun's (a shadow 10 m long lags by 5 mm); their depths go by steps of
+    16 m along the light; a coarser cascade holds its own still casters
+    under the finer one's square too, where the nearest of the two depths
+    is kept (there the picture is the one of `AURORA_SHADOW_LEGACY=separate`,
+    which the filling from the finer map differs from by a texel of the
+    coarser one here and there); a still caster more than 400 m nearer the sun than a
+    cascade's sphere, which a frame without layers cut off, casts; and the
+    chessboard a half-clear face casts through is the layer's, so it stays
+    on the face as the camera moves where it was the tile's. The texels are
+    the same grid's.
+  - `0` draws every cascade whole at each frame, as before. `check` keeps
+    them and logs `kept sun: kept=K rested=R wholes=W parts=P changes=N
+    unsettled=U checked=C off=O` once a second: the frames that kept and
+    those drawn as before, the layers drawn whole and the parts drawn
+    again, the still casters told changed, those drawn with what moves for
+    now, and since the start the layers compared and those where a texel
+    was far off. The comparison is of a layer drawn whole again for its age
+    (every quarter of a second with `check`, one cascade after the other)
+    with what it held, texel by texel, outside the parts that frame was to
+    draw again anyway: `kept sun check: cascade k: D texels differ, A of
+    them far off (N nearer, F farther, by X at most) of M covered`. D is 0
+    while the camera stands. As it goes, the tile has slid over the layer
+    since, and the rounding of its matrix differs: some thousands of texels
+    by a millionth of the depth at most, and now and then a texel at a
+    triangle's edge that falls on the other side. A is the texels more than
+    0.00001 apart: more than a few of them is a layer that no longer holds
+    what is drawn.
+  - Compare `g_shadows_depth`, `g_shadow0`, `g_shadow1` and `g_shadow2` of
+    the profile with `0` and without, by day in
+    `AURORA_DEMO_KEPT_LAMPS=4000,bench` or `AURORA_DEMO_STREAM=12000,400`;
+    `AURORA_DEMO_CAMERA=drift,800,450,60,0.5` turns the camera around the
+    scene. The three layers are a cascade's size each (16 MiB at 2048
+    texels, 64 MiB at 4096). Where the lists are the CPU's
+    (`AURORA_CPU_CULL`, or a device without indirect draws by count), or the
+    video memory refuses the layers, the cascades are drawn whole.
 - **`AURORA_SHADOW_OCCLUSION=0|alt|alt,1|check`**: with the GPU culling, the
   sun's cascades leave out the objects that others hide from the light: under
   a roof, behind a wall (`aurora-render/src/shadow_occlusion.rs`). The maps are

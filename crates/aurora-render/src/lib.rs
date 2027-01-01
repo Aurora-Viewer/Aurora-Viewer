@@ -175,6 +175,7 @@ pub mod gpu_times;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gpu_validation;
 mod gtao;
+mod held_cascades;
 mod held_projectors;
 mod helpers;
 mod histogram;

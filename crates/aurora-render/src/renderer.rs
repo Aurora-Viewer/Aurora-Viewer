@@ -71,6 +71,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CASCADES: usize = 3;
+/// First of the blocks of the cascades drawn to be kept, in
+/// `Renderer::shadow_buffers` (held_cascades.rs).
+const KEPT_SUN_SHADOWS: usize = CASCADES + SPOT_SHADOWS;
 /// Lights of the frame uniform, which every pass reads; the main view of a
 /// frame with more takes them all from light_list.rs.
 const MAX_LIGHTS: usize = 64;
@@ -404,7 +407,9 @@ struct FrameU {
 struct ShadowU {
     vp: [[f32; 4]; 4],
     anim_clock: [u32; 4],
-    /// x: 1 for the rain prototype's shelter map (`fs_shadow`); z: 1 where
+    /// x: 1 for the rain prototype's shelter map (`fs_shadow`); y: the shore
+    /// map's lowest height, and `held_cascades::Map::squares` in a kept
+    /// cascade; z: 1 where
     /// a one-sided face casts from its lit side only
     /// (`shadow_cull::path::SIDES`); w: how far the faces with alpha are
     /// pushed away from the light (`shadow_cull::layer_push`, f32 bits)
@@ -3804,6 +3809,8 @@ pub(crate) struct Backend {
     /// The projectors' shadow maps kept from frame to frame
     /// (held_projectors.rs).
     held_projectors: crate::held_projectors::HeldProjectors,
+    /// The sun's cascades kept from frame to frame (held_cascades.rs).
+    held_cascades: crate::held_cascades::HeldCascades,
     /// Casters the light does not reach (shadow_occlusion.rs), where the
     /// lists are the GPU's.
     shadow_occlusion: Option<crate::shadow_occlusion::ShadowOcclusion>,
@@ -7289,9 +7296,37 @@ impl Impostors {
 /// a square of half size `half` (impostor pictures).
 /// World point the shadow texel grid of a cascade is anchored on: its
 /// center rounded down to a lattice of the cascade radius (see
-/// `cascade_matrices`).
+/// `cascade_matrix`).
 fn shadow_anchor(center: Vec3, radius: f32) -> Vec3 {
     (center / radius).floor() * radius
+}
+
+/// Matrix of the cascade that holds `fit`, lit along `light_dir`, in a tile
+/// `shadow_size` texels across: what a frame draws it with when nothing of
+/// it is kept (held_cascades.rs gives the same grid of texels to the frames
+/// of a kept one).
+pub(crate) fn cascade_matrix(fit: &crate::held_cascades::Fit, light_dir: Vec3, shadow_size: u32) -> Mat4 {
+    let (center, radius) = (fit.center, fit.radius);
+    let up = if light_dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+    let eye = center - light_dir * (radius + crate::shadow_cull::CASCADE_DEPTH_PAD);
+    let mut view = glam::camera::rh::view::look_at_mat4(eye, center, up);
+    // snap to texel grid to avoid shimmering when the camera moves.
+    // The grid is anchored on a world point near the cascade (its
+    // center rounded to a lattice of the cascade's radius), not on
+    // the region origin: the grid turns with the sun around its
+    // anchor, and from ~200 m away it swept the shadows by up to
+    // ~12 texels a second near the camera (visible jumps as the EEP
+    // sun moves); from the cell it is 20-80 times slower, a slow
+    // glide like Firestorm (which does not snap). The anchor only
+    // changes when the camera crosses a cell.
+    let texel = 2.0 * radius / shadow_size as f32;
+    let anchor = shadow_anchor(center, radius);
+    let origin = view.transform_point3(anchor);
+    let snapped = Vec3::new((origin.x / texel).round() * texel, (origin.y / texel).round() * texel, origin.z);
+    view = Mat4::from_translation(snapped - origin) * view;
+    let depth = radius * 2.0 + 2.0 * crate::shadow_cull::CASCADE_DEPTH_PAD;
+    let proj = glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.1, depth);
+    proj * view
 }
 
 /// The projection of the whole image a frame draws with `proj`: the
@@ -8219,6 +8254,8 @@ impl Backend {
         let shadow_merge = crate::shadow_merge::ShadowMerge::new(&device, &shadow_view, shadow_size, SHADOW_FORMAT);
         let mut held_projectors = crate::held_projectors::HeldProjectors::new(&device, SHADOW_FORMAT);
         held_projectors.for_atlas(&device, &shadow_view, SHADOW_FORMAT, shadow_size, 2);
+        let mut held_cascades = crate::held_cascades::HeldCascades::new(&device, SHADOW_FORMAT);
+        held_cascades.for_atlas(&device, &shadow_view, SHADOW_FORMAT, shadow_size);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -8243,8 +8280,9 @@ impl Backend {
             label: Some("nearest clamp"),
             ..Default::default()
         });
-        // one per cascade, then one per projector shadow map
-        let shadow_buffers: Vec<wgpu::Buffer> = (0..CASCADES + SPOT_SHADOWS)
+        // one per cascade, then one per projector shadow map, then one per
+        // cascade drawn to be kept (held_cascades.rs)
+        let shadow_buffers: Vec<wgpu::Buffer> = (0..KEPT_SUN_SHADOWS + CASCADES)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("shadow vp"),
@@ -8777,6 +8815,7 @@ impl Backend {
             shelter_centre: None,
             shadow_merge,
             held_projectors,
+            held_cascades,
             shadow_occlusion,
             post_buffer,
             post_sampler,
@@ -12468,6 +12507,7 @@ impl Backend {
         self.shadow_merge.atlas_changed(for_merge);
         self.held_projectors
             .for_atlas(&device, &self.shadow_view, SHADOW_FORMAT, res, count as usize);
+        self.held_cascades.for_atlas(&device, &self.shadow_view, SHADOW_FORMAT, res);
         if let Some(o) = &mut self.shadow_occlusion {
             o.atlas_changed();
         }
@@ -15123,7 +15163,9 @@ impl Backend {
 
     // ---------------------------------------------------------------- frame
 
-    fn cascade_matrices(&self, f: &FrameParams) -> ([Mat4; CASCADES], [f32; CASCADES]) {
+    /// The sphere each cascade holds this frame, its slice of the view, and
+    /// where the slices end.
+    fn cascade_fits(&self, f: &FrameParams) -> ([crate::held_cascades::Fit; CASCADES], [f32; CASCADES]) {
         let far = f.far.min(f.shadow_distance).max(16.0);
         let splits = [far * 0.08, far * 0.3, far];
         // the whole photo's proportions when a frame draws one of its tiles
@@ -15132,8 +15174,10 @@ impl Backend {
         // the tiles off that axis outside them
         let aspect = (self.config.width as f32 * f.photo_tile.x_axis.x) / (self.config.height.max(1) as f32 * f.photo_tile.y_axis.y);
         let inv_view = f.view.inverse();
-        let light_dir = -f.sun_dir.normalize_or(Vec3::Z);
-        let mut out = [Mat4::IDENTITY; CASCADES];
+        let mut out = [crate::held_cascades::Fit {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        }; CASCADES];
         let mut near = f.near;
         for (i, &split) in splits.iter().enumerate() {
             // frustum slice corners in view space
@@ -15149,29 +15193,48 @@ impl Backend {
             let center = corners.iter().fold(Vec3::ZERO, |a, c| a + *c) / 8.0;
             let radius = corners.iter().map(|c| c.distance(center)).fold(0.0f32, f32::max).max(1.0);
             let radius = (radius * 16.0).ceil() / 16.0;
-            let up = if light_dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
-            let eye = center - light_dir * (radius + crate::shadow_cull::CASCADE_DEPTH_PAD);
-            let mut view = glam::camera::rh::view::look_at_mat4(eye, center, up);
-            // snap to texel grid to avoid shimmering when the camera moves.
-            // The grid is anchored on a world point near the cascade (its
-            // center rounded to a lattice of the cascade's radius), not on
-            // the region origin: the grid turns with the sun around its
-            // anchor, and from ~200 m away it swept the shadows by up to
-            // ~12 texels a second near the camera (visible jumps as the EEP
-            // sun moves); from the cell it is 20-80 times slower, a slow
-            // glide like Firestorm (which does not snap). The anchor only
-            // changes when the camera crosses a cell.
-            let texel = 2.0 * radius / self.shadow_size as f32;
-            let anchor = shadow_anchor(center, radius);
-            let origin = view.transform_point3(anchor);
-            let snapped = Vec3::new((origin.x / texel).round() * texel, (origin.y / texel).round() * texel, origin.z);
-            view = Mat4::from_translation(snapped - origin) * view;
-            let depth = radius * 2.0 + 2.0 * crate::shadow_cull::CASCADE_DEPTH_PAD;
-            let proj = glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.1, depth);
-            out[i] = proj * view;
+            out[i] = crate::held_cascades::Fit { center, radius };
             near = split;
         }
         (out, splits)
+    }
+
+    /// The sun's kept cascades of this frame (held_cascades.rs), where the
+    /// lists are the GPU's, which tell what stands still from what moves;
+    /// None: its cascades are drawn as without keeping.
+    fn plan_kept_sun(
+        &mut self,
+        f: &FrameParams,
+        gpu: Option<&crate::gpu_cull::GpuCullView>,
+        fits: [crate::held_cascades::Fit; CASCADES],
+        shadow_texels: bool,
+        changes: &crate::held_projectors::StillChanges,
+    ) -> Option<crate::held_cascades::Plan> {
+        let now = Instant::now();
+        let side = self.shadow_size;
+        let held = &mut self.held_cascades;
+        let plan = match gpu.filter(|g| g.shadows && f.shadows && !f.projector_shadows_only && held.keeps(side)) {
+            Some(g) => held.sun.plan(&crate::held_cascades::Inputs {
+                fits,
+                light: -f.sun_dir.normalize_or(Vec3::Z),
+                side,
+                eye: g.eye,
+                // (cull.wgsl `face_mask`: how far a caster casts, and is
+                // not going at the draw distance)
+                reach: g.shadow_distance.min(g.draw_distance - 2.0 * g.edge[0].max(0.0)),
+                scale: g.pixel_scale,
+                // (how the faces cast)
+                key: u64::from(self.shadow_path) | (u64::from(crate::shadow_cull::blend_casts()) << 32) | (u64::from(shadow_texels) << 33),
+                changes,
+                now,
+            }),
+            None => {
+                held.sun.forget();
+                None
+            }
+        };
+        held.log(now, changes.bounds.len());
+        plan
     }
 
     /// Fill the uniform block for a camera (main view or a reflection).
@@ -16803,6 +16866,7 @@ impl Backend {
             let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             self.shadow_merge.atlas_changed(for_merge);
             self.held_projectors.shed();
+            self.held_cascades.shed();
             if let Some(o) = &mut self.shadow_occlusion {
                 o.shed();
             }
@@ -16911,7 +16975,7 @@ impl Backend {
             input_at,
             rt: rt_faces,
         } = packet;
-        // (kept until a frame draws the projectors' maps, which may not be
+        // (kept until a frame draws the kept shadow maps, which may not be
         // this one)
         self.held_projectors.pending.join(still);
         let external_output = output.is_some();
@@ -17920,7 +17984,29 @@ impl Backend {
         let textures = f.tex_anim_at.map_or(effects, |at| self.anim_clock.now(at));
         self.anim_now = [effects[0], effects[1], textures[0], textures[1]];
         self.shadow_path = crate::shadow_cull::current_path();
-        let (cascades, splits) = self.cascade_matrices(f);
+        // AURORA_SHADOW_BIAS=texels|plane|alt: the sun's shadows of before
+        // (casters pushed back with their slope, a receiver bias of two
+        // texels), those read on the receiver's plane, or one second in two
+        // each (common.wgsl SHADOW_BIAS_TEXELS, shadow_plane.wgsl)
+        static SHADOW_BIAS: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let bias = *SHADOW_BIAS.get_or_init(|| match std::env::var("AURORA_SHADOW_BIAS").as_deref().map(str::trim) {
+            Ok("texels") => 1,
+            Ok("alt") => 2,
+            _ => 0,
+        });
+        let shadow_texels = shadow_bias_texels_now(bias, std::time::SystemTime::now());
+        let (fits, splits) = self.cascade_fits(f);
+        // what changed among the still casters, for the kept shadow maps:
+        // the sun's here, the projectors' below
+        let still_changes = std::mem::take(&mut self.held_projectors.pending);
+        let kept_sun = self.plan_kept_sun(f, lists.gpu.as_ref().filter(|_| self.gpu_cull), fits, shadow_texels, &still_changes);
+        let cascades: [Mat4; CASCADES] = match &kept_sun {
+            Some(plan) => std::array::from_fn(|k| plan.maps[k].vp),
+            None => {
+                let light_dir = -f.sun_dir.normalize_or(Vec3::Z);
+                fits.map(|fit| cascade_matrix(&fit, light_dir, self.shadow_size))
+            }
+        };
         let unjittered_vp = f.proj * f.view;
         let jittered;
         // where the scene's depth has a pixel of the image, in pixels (y down)
@@ -18432,17 +18518,7 @@ impl Backend {
             Ok("mapped") => 0x200,
             _ => 0,
         });
-        // AURORA_SHADOW_BIAS=texels|plane|alt: the sun's shadows of before
-        // (casters pushed back with their slope, a receiver bias of two
-        // texels), those read on the receiver's plane, or one second in two
-        // each (common.wgsl SHADOW_BIAS_TEXELS, shadow_plane.wgsl)
-        static SHADOW_BIAS: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-        let bias = *SHADOW_BIAS.get_or_init(|| match std::env::var("AURORA_SHADOW_BIAS").as_deref().map(str::trim) {
-            Ok("texels") => 1,
-            Ok("alt") => 2,
-            _ => 0,
-        });
-        let shadow_texels = shadow_bias_texels_now(bias, std::time::SystemTime::now());
+        // (AURORA_SHADOW_BIAS)
         if shadow_texels {
             main.light_sets.mode[2] |= 0x2000;
         }
@@ -19089,7 +19165,7 @@ impl Backend {
                 anim_clock: self.anim_now,
                 kind: [
                     u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
-                    0,
+                    kept_sun.as_ref().filter(|_| i < CASCADES).map_or(0, |plan| plan.maps[i].squares()),
                     u32::from(shadow_sides),
                     if i < CASCADES && !shadow_texels {
                         crate::shadow_cull::layer_push(&m, i, self.shadow_size).to_bits()
@@ -19099,6 +19175,29 @@ impl Backend {
                 ],
             };
             self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
+        }
+        // the sun's kept cascades (held_cascades.rs): what is drawn to be
+        // kept has the depths of its layer
+        if let Some(plan) = &kept_sun {
+            for (k, map) in plan.maps.iter().enumerate() {
+                let u = ShadowU {
+                    vp: map.layer_vp.to_cols_array_2d(),
+                    anim_clock: self.anim_now,
+                    kind: [
+                        0,
+                        map.squares(),
+                        u32::from(shadow_sides),
+                        if shadow_texels {
+                            0
+                        } else {
+                            crate::shadow_cull::layer_push(&map.layer_vp, k, self.shadow_size).to_bits()
+                        },
+                    ],
+                };
+                self.queue
+                    .write_buffer(&self.shadow_buffers[KEPT_SUN_SHADOWS + k], 0, bytemuck::bytes_of(&u));
+            }
+            self.held_cascades.write(&self.queue, plan);
         }
         // glow passes only when some visible face glows (RenderGlow)
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
@@ -19425,7 +19524,7 @@ impl Backend {
         let keeping = gpu.as_ref().filter(|_| f.shadows && crate::held_projectors::enabled());
         {
             let now = Instant::now();
-            let changes = std::mem::take(&mut self.held_projectors.pending);
+            let changes = still_changes;
             let told = changes.bounds.len();
             let held = &mut self.held_projectors;
             match keeping {
@@ -19596,6 +19695,18 @@ impl Backend {
                     1,
                     0,
                 ];
+            }
+            if let Some(plan) = &kept_sun {
+                frame.kept = [(1 << CASCADES) - 1, plan.unsettled.len() as u32, 0, 0];
+                frame.kept_light = plan.light.extend(0.0).to_array();
+                for (k, map) in plan.maps.iter().enumerate() {
+                    frame.kept_eye[k] = map.eye;
+                    frame.kept_rule[k] = map.rule;
+                    for (rect, part) in frame.kept_rects[k].iter_mut().zip(map.again.parts(self.shadow_size)) {
+                        *rect = part.clip(self.shadow_size);
+                    }
+                }
+                frame.unsettled[..plan.unsettled.len()].copy_from_slice(&plan.unsettled);
             }
             frame.edge[2] = match apart {
                 pipeline_fold::Apart::No => 0.0,
@@ -20351,8 +20462,55 @@ impl Backend {
             // does (another place in the atlas rounds the edges of their
             // triangles otherwise); the tile is then copied to its layer.
             // The atlas is cleared here, then: the passes below load it.
+            use crate::held_cascades::Again;
             use crate::held_projectors::{Source, Step as HeldStep};
             let mut atlas_cleared = false;
+            // The parts of the sun's kept cascades to draw again
+            // (held_cascades.rs): the still casters that touch them, which
+            // come first in each cascade's bin, with the depths of its
+            // layer and in its own tile, as a frame without layers draws
+            // them; the parts are then copied to the layer. The layers are
+            // laid over the whole of their tiles below.
+            if let Some(plan) = kept_sun
+                .as_ref()
+                .filter(|plan| gpu_on && plan.maps.iter().any(|m| m.again != Again::Nothing))
+            {
+                atlas_cleared = true;
+                let mut pass = begin_pass(&mut encoder, "held cascades", wgpu::LoadOp::Clear(1.0), None);
+                for (k, map) in plan.maps.iter().enumerate() {
+                    let Some(all) = map.again.parts(size).into_iter().reduce(|a, b| a.union(b)) else {
+                        continue;
+                    };
+                    let (x, y) = crate::held_cascades::tile_origin(k, size);
+                    pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(x + all.x0, y + all.y0, all.width(), all.height());
+                    pass.set_bind_group(3, &self.shadow_bind_groups[KEPT_SUN_SHADOWS + k], &[]);
+                    for (pipe, bin) in [(opaque_pipe, BIN_SHADOW + k), (alpha_pipe, BIN_SHADOW_ALPHA + k)] {
+                        pass.set_pipeline(pipe);
+                        pass.multi_draw_indexed_indirect_count(
+                            cull.args(),
+                            cull.region_offset(bin),
+                            cull.counts(),
+                            GpuCull::kept_count_offset(bin),
+                            cull.cap(),
+                        );
+                        calls.set(calls.get() + 1);
+                    }
+                }
+                drop(pass);
+                for (k, map) in plan.maps.iter().enumerate() {
+                    self.held_cascades.check(&mut encoder, k, map);
+                    self.held_cascades.save(&mut encoder, k, map);
+                }
+            }
+            // a kept cascade's layer over its tile, before anything else is
+            // drawn there
+            let lay_sun = |pass: &mut wgpu::RenderPass, ci: usize| {
+                if kept_sun.is_some() {
+                    self.held_cascades.lay(pass, ci);
+                    calls.set(calls.get() + 1);
+                }
+            };
             for (k, _) in spot_steps.iter().enumerate().filter(|(_, s)| **s == Some(HeldStep::Capture)) {
                 let load = if atlas_cleared {
                     wgpu::LoadOp::Load
@@ -20385,9 +20543,10 @@ impl Backend {
                 let casters = cull.casters(&scene.faces, &scene.objects);
                 o.encode_first(&self.device, &mut encoder, casters);
                 let mut pass = begin_pass(&mut encoder, "shadow first", atlas_load, None);
-                pass.set_pipeline(opaque_pipe);
                 for ci in 0..CASCADES {
                     set_cascade(&mut pass, ci);
+                    lay_sun(&mut pass, ci);
+                    pass.set_pipeline(opaque_pipe);
                     o.draw(&mut pass, List::First, ci);
                     calls.set(calls.get() + 1);
                 }
@@ -20406,6 +20565,9 @@ impl Backend {
                     match step {
                         Opaque(ci) | Alpha(ci) => {
                             set_cascade(&mut pass, ci);
+                            if matches!(step, Opaque(_)) && occluded.is_none() {
+                                lay_sun(&mut pass, ci);
+                            }
                             // depth only, then alpha tested: the depth kept
                             // is the nearest whatever the order
                             let (pipe, (off, count), bin, list) = match step {

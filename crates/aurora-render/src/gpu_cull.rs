@@ -121,7 +121,11 @@ pub mod avatar_state {
     pub const LOADING: u32 = 4;
 }
 
-pub const BINS: usize = 35;
+/// Bins counted: those drawn, each with its region of arguments
+/// ([`DRAWN_BINS`]), then the kept cascades' ([`BIN_KEPT`]), which only
+/// count.
+pub const BINS: usize = 41;
+pub const DRAWN_BINS: usize = 35;
 pub const BIN_WATER_EXCLUSION: usize = 29;
 /// Shadow casters of the probe being captured, drawn with the alpha test.
 pub const BIN_PROBE_SHADOW: usize = 30;
@@ -143,15 +147,29 @@ pub const BIN_SPOT: usize = 13;
 /// with `MASK_WEATHER` beside it.
 pub const BIN_WEATHER: usize = 31;
 pub const MASK_WEATHER: u32 = 1 << 31;
+/// What a kept cascade draws again into its layer (held_cascades.rs): the
+/// still casters of its bin that touch a part of the layer to make again.
+/// They come first in the region of that bin, before what moves, and these
+/// bins only count them: depth only, then ([`BIN_KEPT_ALPHA`]) alpha tested.
+pub const BIN_KEPT: usize = 35;
+pub const BIN_KEPT_ALPHA: usize = 38;
+/// Parts of its layer a cascade makes again in a frame
+/// (`CullFrame::kept_rects`).
+pub const KEPT_RECTS: usize = 8;
+/// A part of a layer that holds nothing (`CullFrame::kept_rects`).
+pub const KEPT_RECT_NONE: [f32; 4] = [2.0, 2.0, -2.0, -2.0];
+/// Casters drawn as what moves for having just changed
+/// (`CullFrame::unsettled`).
+pub const UNSETTLED: usize = 64;
 /// Projector shadow maps of a frame.
 pub const SPOT_SHADOWS: usize = crate::projector_shadows::MAX_PROJECTOR_SHADOWS;
 /// Argument regions: the bins, then the occlusion's phase 1 and phase 2
 /// prepass lists of the main bins (depth only, in no particular order).
-pub const REGION_PRE1: usize = BINS;
+pub const REGION_PRE1: usize = DRAWN_BINS;
 pub const REGION_PRE2: usize = REGION_PRE1 + MAIN_BINS;
 const REGIONS: usize = REGION_PRE2 + MAIN_BINS;
 
-const COUNT_VISIBLE: usize = BINS;
+const COUNT_VISIBLE: usize = DRAWN_BINS;
 const COUNT_TRIANGLES: usize = COUNT_VISIBLE + 1;
 const COUNT_HIDDEN: usize = COUNT_VISIBLE + 2;
 /// Counts of the phase 1 and phase 2 prepass lists of each main bin.
@@ -175,7 +193,14 @@ pub(crate) const COUNT_SHADOW_LEFT: usize = 57;
 const COUNT_HIDDEN_TRIS: usize = 63;
 /// Triangles of the main draws from `BIN_WEATHER`, those hidden taken off.
 const COUNT_WEATHER_TRIS: usize = 64;
-const COUNTS: usize = 65;
+/// The counts of the bins from [`BIN_KEPT`] ([`count_of`]).
+const COUNT_KEPT: usize = 65;
+const COUNTS: usize = COUNT_KEPT + BINS - BIN_KEPT;
+
+/// Where the counts hold the count of bin `b` (cull.wgsl `count_of`).
+pub const fn count_of(b: usize) -> usize {
+    if b >= BIN_KEPT { COUNT_KEPT + b - BIN_KEPT } else { b }
+}
 
 /// Keep the whole indirect index range inside the bound u16 index buffer.
 /// Invalid face metadata skips the draw rather than exposing an out-of-range
@@ -676,6 +701,25 @@ pub struct CullFrame {
     /// maps can be kept, and what stands still then casts in them whatever
     /// its size on screen (a kept map outlives the camera's place).
     pub held: [u32; 4],
+    /// The sun's kept cascades (held_cascades.rs): `[0]` a bit per cascade
+    /// whose layer holds its still casters this frame, `[1]` how many of
+    /// `unsettled` count.
+    pub kept: [u32; 4],
+    /// The way the light goes, as the layers were made.
+    pub kept_light: [f32; 4],
+    /// Per cascade: the eye its layer was made for, and how far from it the
+    /// eye may be by now ([`kept_near`]).
+    pub kept_eye: [[f32; 4]; 3],
+    /// Per cascade, what its layer was made with: `[0]` how far a caster may
+    /// be, `[1]` the pixel scale (`dist[2]`), `[2]` how far along the light
+    /// from that eye its depths reach.
+    pub kept_rule: [[f32; 4]; 3],
+    /// Per cascade, the parts of its layer to make again, in its clip space
+    /// (x0, y0, x1, y1; [`KEPT_RECT_NONE`]: none).
+    pub kept_rects: [[[f32; 4]; KEPT_RECTS]; 3],
+    /// The spheres (`CullObject::sphere`) of the still casters that changed
+    /// a moment ago: no layer holds them yet.
+    pub unsettled: [[f32; 4]; UNSETTLED],
 }
 
 /// Whether a caster is one a kept projector map holds from frame to frame
@@ -762,6 +806,12 @@ impl CullFrame {
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
             held: [0; 4],
+            kept: [0; 4],
+            kept_light: [0.0; 4],
+            kept_eye: [[0.0; 4]; 3],
+            kept_rule: [[0.0; 4]; 3],
+            kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
+            unsettled: [[0.0; 4]; UNSETTLED],
         }
     }
 }
@@ -935,6 +985,48 @@ fn misses_receivers(frame: &CullFrame, k: usize, c: Vec3, r: f32, depth_only: bo
     before && after
 }
 
+/// `kept_kind` of cull.wgsl (kept line for line): whether a caster is of
+/// those the sun's kept layers hold from frame to frame. One that stands
+/// still, has come in, casts, and did not change a moment ago.
+pub fn kept_kind(frame: &CullFrame, o: &CullObject, f: &CullFace) -> bool {
+    if !stands_still(o, f.bits, frame.sizes[1]) || o.arrive >= EDGE_GONE {
+        return false;
+    }
+    if f.bits & pass::BITS == pass::BLEND && frame.sizes[3] & frame_flags::BLEND_CASTS == 0 {
+        return false;
+    }
+    !frame.unsettled[..(frame.kept[1] as usize).min(UNSETTLED)].contains(&o.sphere)
+}
+
+/// `kept_near` of cull.wgsl (kept line for line): whether the layer of
+/// cascade `k` holds such a caster. Near enough the eye the layer was made
+/// for to cast and to be large from wherever the eye has gone since, and
+/// within the depths of the layer. held_cascades.rs keeps `kept_rule` within
+/// this frame's shadow distance, fade and pixel scale, so that a kept caster
+/// is one the rules of a caster drawn every frame take. The layer outlives
+/// the view's turns: the planes of what the view samples and the merge from
+/// the finer cascade are not asked.
+pub fn kept_near(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
+    if frame.kept[0] >> k & 1 == 0 {
+        return false;
+    }
+    let (eye, rule, light) = (frame.kept_eye[k], frame.kept_rule[k], frame.kept_light);
+    let away = c - Vec3::new(eye[0], eye[1], eye[2]);
+    let far = away.length() + eye[3];
+    far - r < rule[0] && r * rule[1] / far.max(0.1) >= 1.5 && away.dot(Vec3::new(light[0], light[1], light[2])).abs() + r <= rule[2]
+}
+
+/// `in_kept_rects` of cull.wgsl: the kept caster touches a part of the layer
+/// of cascade `k` to make again.
+pub fn in_kept_rects(frame: &CullFrame, k: usize, c: Vec3, r: f32) -> bool {
+    let m = Mat4::from_cols_array_2d(&frame.cascades[k]);
+    let p = m * c.extend(1.0);
+    let rr = r * m.x_axis.truncate().length();
+    frame.kept_rects[k]
+        .iter()
+        .any(|rect| p.x + rr >= rect[0] && p.x - rr <= rect[2] && p.y + rr >= rect[1] && p.y - rr <= rect[3])
+}
+
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
 /// face `i`, and whether it counts as a visible object. `spheres`: the
 /// world sphere of each object (`world_spheres`).
@@ -951,29 +1043,48 @@ pub fn face_bins_from(
     i: usize,
     was: u32,
 ) -> (u32, bool) {
+    let (m, _, visible) = face_bins_all(frame, faces, objects, spheres, i, was);
+    (m, visible)
+}
+
+/// `face_kept` of cull.wgsl: the cascades whose layer takes face `i` this
+/// frame, a bit each (it is in their bins to be drawn into the layer).
+pub fn face_kept(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], spheres: &[(Vec3, f32)], i: usize, was: u32) -> u32 {
+    face_bins_all(frame, faces, objects, spheres, i, was).1
+}
+
+fn face_bins_all(
+    frame: &CullFrame,
+    faces: &[CullFace],
+    objects: &[CullObject],
+    spheres: &[(Vec3, f32)],
+    i: usize,
+    was: u32,
+) -> (u32, u32, bool) {
+    let none = (0, 0, false);
     let Some(f) = faces.get(i) else {
-        return (0, false);
+        return none;
     };
     let n = frame.sizes[1];
     if f.object >= n {
-        return (0, false);
+        return none;
     }
     let o = objects[f.object as usize];
     if o.flags & object_flags::ACTIVE == 0 || o.flags & (object_flags::HUD | object_flags::HIDDEN) != 0 {
-        return (0, false);
+        return none;
     }
     let is_avatar = o.flags & object_flags::AVATAR != 0;
     let own_first_person = frame.sizes[3] & frame_flags::FIRST_PERSON != 0 && frame.groups[1] != 0 && o.avatar == frame.groups[1] - 1;
     if own_first_person && frame.sizes[3] & frame_flags::SHOW_SELF == 0 {
-        return (0, false);
+        return none;
     }
     if o.avatar != NO_OBJECT {
         if o.avatar >= n {
-            return (0, false);
+            return none;
         }
         let st = objects[o.avatar as usize].state;
         if st & avatar_state::FULL == 0 || (st & avatar_state::TOO_COMPLEX != 0 && !is_avatar) || st & avatar_state::LOADING != 0 {
-            return (0, false);
+            return none;
         }
     }
     let (c, r) = spheres[f.object as usize];
@@ -983,9 +1094,20 @@ pub fn face_bins_from(
     // past the draw distance only what has not faded out yet
     let past = d - r > frame.eye[3] && !is_avatar;
     if past && (edge == 0 || gone == EDGE_GONE) {
-        return (0, false);
+        return none;
     }
     let fl = frame.sizes[3];
+    // the cascades whose layer holds it (held_cascades.rs): its place in
+    // them does not follow the fade at the draw distance, which it is well
+    // inside of
+    let mut layers = 0u32;
+    if frame.kept[0] != 0 && fl & frame_flags::SHADOWS != 0 && kept_kind(frame, &o, f) {
+        for k in 0..3 {
+            if kept_near(frame, k, c, r) {
+                layers |= 1 << k;
+            }
+        }
+    }
     let viewed = o.flags & object_flags::UNSEEN == 0
         && sphere_in(&frame.planes, c, r)
         && !(own_first_person && (o.flags & object_flags::FIRST_PERSON_HIDDEN != 0 || f.bits & FACE_FIRST_PERSON_HIDDEN != 0));
@@ -1014,31 +1136,32 @@ pub fn face_bins_from(
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
-    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters {
-        return (0, false);
+    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && layers == 0 {
+        return none;
     }
     // small object culling is the camera's too
     let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
     let sized = large || captured || probe_caster;
     // (not in a kept projector map, which outlives the camera's place)
     let still = frame.held[2] != 0 && stands_still(&o, f.bits, n);
-    if !sized && !(still && shadow_reach) {
-        return (0, false);
+    if !sized && !(still && shadow_reach) && layers == 0 {
+        return none;
     }
     let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
     let visible = in_view && f.bits & FACE_FIRST != 0;
     let p = f.bits & pass::BITS;
     if p == pass::HIDDEN {
-        return (0, visible);
+        return (0, 0, visible);
     }
     if p == pass::WATER_EXCLUSION {
         let allowed = in_view && o.flags & (object_flags::AVATAR | object_flags::RIGGED) == 0 && o.avatar >= n;
-        return (if allowed { 1 << BIN_WATER_EXCLUSION } else { 0 }, visible);
+        return (if allowed { 1 << BIN_WATER_EXCLUSION } else { 0 }, 0, visible);
     }
     let mut m = 0u32;
+    let mut kept = 0u32;
     let rigged = o.flags & (object_flags::RIGGED | object_flags::AVATAR) != 0;
     let caster = casts && (p != pass::BLEND || rigged || fl & frame_flags::BLEND_CASTS != 0);
-    if caster {
+    if caster || layers != 0 {
         let depth_only =
             (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
@@ -1048,11 +1171,20 @@ pub fn face_bins_from(
         let posed = o.flags & flags == flags && r != o.sphere[3];
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
-            if in_cascade(cm, c, r)
-                && casts_into(&frame.shadow_planes[k], c, r)
-                && !(depth_only && merged_from_finer(&cascades, &frame.shadow_planes, frame.dist[3], k, c, r))
-                && !(posed && misses_receivers(frame, k, c, r, depth_only))
-            {
+            // in a layer: drawn only where the layer is made again, and
+            // first in the bin; the rest as ever
+            let drawn = if layers >> k & 1 != 0 {
+                let again = in_cascade(cm, c, r) && in_kept_rects(frame, k, c, r);
+                kept |= u32::from(again) << k;
+                again
+            } else {
+                caster
+                    && in_cascade(cm, c, r)
+                    && casts_into(&frame.shadow_planes[k], c, r)
+                    && !(depth_only && merged_from_finer(&cascades, &frame.shadow_planes, frame.dist[3], k, c, r))
+                    && !(posed && misses_receivers(frame, k, c, r, depth_only))
+            };
+            if drawn {
                 m |= 1 << (bin + k);
             }
         }
@@ -1095,11 +1227,19 @@ pub fn face_bins_from(
         let dithered = gone > 0 && p <= pass::OPAQUE_2S;
         m |= 1 << (p - pass::OPAQUE + if dithered { 2 } else { 0 });
     }
-    (m, visible)
+    (m, kept, visible)
 }
 
 /// `in_bin` of cull.wgsl: bin `b` holds a face of mask `m`.
-pub fn in_bin(m: u32, b: usize) -> bool {
+pub fn in_bin(m: u32, kept: u32, b: usize) -> bool {
+    if b >= BIN_KEPT {
+        let (first, k) = if b >= BIN_KEPT_ALPHA {
+            (BIN_SHADOW_ALPHA, b - BIN_KEPT_ALPHA)
+        } else {
+            (BIN_SHADOW, b - BIN_KEPT)
+        };
+        return (m >> (first + k)) & (kept >> k) & 1 != 0;
+    }
     let weather = m & MASK_WEATHER != 0;
     if b >= BIN_WEATHER {
         return weather && (m >> (b - BIN_WEATHER)) & 1 != 0;
@@ -1111,25 +1251,46 @@ pub fn in_bin(m: u32, b: usize) -> bool {
 const PACK_LANES: usize = BINS.div_ceil(4);
 
 /// `pack_bins` of cull.wgsl: one 8-bit counter per bin, four per lane.
-pub fn pack_bins(m: u32) -> [u32; PACK_LANES] {
+pub fn pack_bins(m: u32, kept: u32) -> [u32; PACK_LANES] {
     let mut v = [0u32; PACK_LANES];
     for b in 0..BINS {
-        if in_bin(m, b) {
+        if in_bin(m, kept, b) {
             v[b >> 2] += 1 << ((b & 3) * 8);
         }
     }
     v
 }
 
+/// The bin that counts the kept casters of a cascade's bin (cull.wgsl
+/// `kept_bin`), if `b` is one.
+pub fn kept_bin(b: usize) -> Option<usize> {
+    if (BIN_SHADOW..BIN_SHADOW + 3).contains(&b) {
+        Some(BIN_KEPT + b - BIN_SHADOW)
+    } else if (BIN_SHADOW_ALPHA..BIN_SHADOW_ALPHA + 3).contains(&b) {
+        Some(BIN_KEPT_ALPHA + b - BIN_SHADOW_ALPHA)
+    } else {
+        None
+    }
+}
+
+/// The draws of a bin in the order cs_scatter writes them, from its faces in
+/// record order (each with its mask and the cascades whose layer takes it):
+/// in a cascade's bin what its layer takes comes first, then the rest.
+pub fn bin_order(faces: &[(u32, u32, u32)], b: usize) -> Vec<u32> {
+    let held = |&&(_, m, kept): &&(u32, u32, u32)| kept_bin(b).is_some_and(|kb| in_bin(m, kept, kb));
+    let of = |first: bool| faces.iter().filter(move |f| in_bin(f.1, f.2, b) && held(f) == first).map(|f| f.0);
+    of(true).chain(of(false)).collect()
+}
+
 /// Rank of each face in each of its bins inside one workgroup of the
 /// scatter pass, as cull.wgsl computes it (inclusive prefix sum of the
 /// packed counters minus the face's own): reference for the tests.
-pub fn workgroup_ranks(masks: &[u32]) -> Vec<[u32; BINS]> {
+pub fn workgroup_ranks(masks: &[(u32, u32)]) -> Vec<[u32; BINS]> {
     let mut acc = [0u32; PACK_LANES];
     masks
         .iter()
-        .map(|&m| {
-            let own = pack_bins(m);
+        .map(|&(m, kept)| {
+            let own = pack_bins(m, kept);
             for (a, o) in acc.iter_mut().zip(own) {
                 *a += o;
             }
@@ -2107,7 +2268,7 @@ impl GpuCull {
                     let n = crate::readback::u32_array::<COUNTS>(&view[..COUNTS * 4]);
                     let mut c = CullCounts::default();
                     c.bins.copy_from_slice(&n[..BIN_WEATHER]);
-                    c.weather.copy_from_slice(&n[BIN_WEATHER..BINS]);
+                    c.weather.copy_from_slice(&n[BIN_WEATHER..DRAWN_BINS]);
                     c.visible_objects = n[COUNT_VISIBLE];
                     c.triangles = n[COUNT_TRIANGLES];
                     c.hidden = n[COUNT_HIDDEN];
@@ -2181,6 +2342,13 @@ impl GpuCull {
     /// Byte offset of count `c`: a bin, or `COUNT_PRE1` / `COUNT_PRE2` + bin.
     pub fn count_offset(c: usize) -> u64 {
         c as u64 * 4
+    }
+
+    /// Byte offset of the count of what the layer of a kept cascade takes of
+    /// its bin `b` (`BIN_SHADOW` or `BIN_SHADOW_ALPHA` + cascade): the first
+    /// draws of that bin's region.
+    pub fn kept_count_offset(b: usize) -> u64 {
+        kept_bin(b).map_or(0, count_of) as u64 * 4
     }
 }
 
@@ -2305,10 +2473,12 @@ mod tests {
         assert!(src.contains(&format!("const POSED_RADIUS_MAX: f32 = {POSED_RADIUS_MAX:?};")));
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
         // Main, water reflection/exterior, mirror, probe and spot frusta;
-        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 11 vectors.
+        // the capture's origin; then 4 matrices, 3 x 12 shadow planes, 11
+        // vectors and the kept cascades' (two, two per cascade, their parts
+        // to make again and the unsettled casters).
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 11 * 16
+            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 11 * 16 + (8 + 3 * KEPT_RECTS + UNSETTLED) * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -2330,9 +2500,18 @@ mod tests {
                 "edge",
                 "shadow_cone",
                 "shadow_reach",
-                "held"
+                "held",
+                "kept",
+                "kept_light",
+                "kept_eye",
+                "kept_rule",
+                "kept_rects",
+                "unsettled"
             ]
         );
+        assert!(src.contains(&format!("kept_rects: array<vec4<f32>, {}>,", 3 * KEPT_RECTS)));
+        assert!(src.contains(&format!("unsettled: array<vec4<f32>, {UNSETTLED}>,")));
+        assert!(src.contains(&format!("const PACK_LANES: u32 = {PACK_LANES}u;")));
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
         assert!(src.contains(&format!("counts: array<atomic<u32>, {COUNTS}>;")));
         assert!(src.contains(&format!("const COUNT_CLAMPED: u32 = {COUNT_CLAMPED}u;")));
@@ -2438,7 +2617,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 63] = [
+        let pairs: [(&str, u32); 69] = [
             ("COUNT_WEATHER_TRIS", COUNT_WEATHER_TRIS as u32),
             ("BIN_WEATHER", BIN_WEATHER as u32),
             ("OBJ_BOUNDED", object_flags::BOUNDED),
@@ -2466,6 +2645,12 @@ mod tests {
             ("F_SHADOW_ALPHA_ALL", frame_flags::SHADOW_ALPHA_ALL),
             ("F_BLEND_CASTS", frame_flags::BLEND_CASTS),
             ("BINS", BINS as u32),
+            ("DRAWN_BINS", DRAWN_BINS as u32),
+            ("BIN_KEPT", BIN_KEPT as u32),
+            ("BIN_KEPT_ALPHA", BIN_KEPT_ALPHA as u32),
+            ("COUNT_KEPT", COUNT_KEPT as u32),
+            ("KEPT_RECTS", KEPT_RECTS as u32),
+            ("UNSETTLED", UNSETTLED as u32),
             ("MAIN_BINS", MAIN_BINS as u32),
             ("BIN_SHADOW", BIN_SHADOW as u32),
             ("BIN_REFL_WATER", BIN_REFL_WATER as u32),
@@ -2525,7 +2710,7 @@ mod tests {
             assert!(src.contains(&format!("const {name}: f32 = {v:?};")), "{name}");
         }
         assert!(src.contains(&format!("const PROBE_CASTER_MIN: f32 = {:?};", crate::probes::CASTER_MIN)));
-        const { assert!(REGION_PRE2 + MAIN_BINS == REGIONS && REGION_PRE1 == BINS) };
+        const { assert!(REGION_PRE2 + MAIN_BINS == REGIONS && REGION_PRE1 == DRAWN_BINS && BIN_KEPT == DRAWN_BINS) };
     }
 
     #[test]
@@ -2658,14 +2843,20 @@ mod tests {
             seed
         };
         for round in 0..20 {
-            let masks: Vec<u32> = (0..CLASSIFY_GROUP)
-                .map(|_| if round == 0 { u32::MAX } else { rand() as u32 })
+            let masks: Vec<(u32, u32)> = (0..CLASSIFY_GROUP)
+                .map(|_| {
+                    if round == 0 {
+                        (u32::MAX, 7)
+                    } else {
+                        (rand() as u32, rand() as u32 & 7)
+                    }
+                })
                 .collect();
             let ranks = workgroup_ranks(&masks);
             let mut seen = [0u32; BINS];
-            for (m, r) in masks.iter().zip(&ranks) {
+            for ((m, kept), r) in masks.iter().zip(&ranks) {
                 for b in 0..BINS {
-                    if in_bin(*m, b) {
+                    if in_bin(*m, *kept, b) {
                         assert_eq!(r[b], seen[b]);
                         seen[b] += 1;
                     }
@@ -2903,6 +3094,122 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_kept_cascade_takes_its_still_casters_only_where_it_is_made_again() {
+        let mut frame = frame_for_tests();
+        frame.sizes[1] = 6;
+        let at = |p: [f32; 3], r: f32, flags: u32| CullObject {
+            sphere: [p[0], p[1], p[2], r],
+            flags: object_flags::ACTIVE | flags,
+            ..CullObject::NONE
+        };
+        let objects = [
+            at([10.0, 0.0, 0.0], 1.0, object_flags::BOUNDED),
+            // a flexible prim, which moves its own vertices
+            at([12.0, 0.0, 0.0], 1.0, 0),
+            // elsewhere in the cascades' square
+            at([10.0, 20.0, 0.0], 1.0, object_flags::BOUNDED),
+            // changed a moment ago
+            at([14.0, 0.0, 0.0], 1.0, object_flags::BOUNDED),
+            // large enough from here, not from everywhere the eye may go
+            at([50.0, 0.0, 0.0], 0.04, object_flags::BOUNDED),
+            // past the depths of the layers
+            at([10.0, 0.0, 30.0], 1.0, object_flags::BOUNDED),
+        ];
+        let face = |object: u32, bits: u32| CullFace {
+            index_count: 30,
+            object,
+            bits,
+            ..CullFace::NONE
+        };
+        let faces = [
+            face(0, pass::OPAQUE | FACE_FIRST),
+            face(1, pass::OPAQUE | FACE_FIRST),
+            face(2, pass::OPAQUE | FACE_FIRST),
+            face(3, pass::OPAQUE | FACE_FIRST),
+            face(4, pass::OPAQUE | FACE_FIRST),
+            face(5, pass::OPAQUE | FACE_FIRST),
+            face(0, pass::MASK),
+            // (blended faces do not cast here)
+            face(0, pass::BLEND),
+        ];
+        let spheres = world_spheres(&objects, &[], &[], &[]);
+        let all = |frame: &CullFrame, i: usize| face_bins(frame, &faces, &objects, &spheres, i).0;
+        let sun = |frame: &CullFrame, i: usize| {
+            let m = all(frame, i);
+            (
+                (m >> BIN_SHADOW) & 7,
+                (m >> BIN_SHADOW_ALPHA) & 7,
+                face_kept(frame, &faces, &objects, &spheres, i, 0),
+            )
+        };
+        let plain = frame;
+        assert_eq!(
+            (0..8).map(|i| sun(&plain, i)).collect::<Vec<_>>(),
+            [
+                (7, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (0, 7, 0),
+                (0, 0, 0)
+            ]
+        );
+        // every cascade kept, with nothing to make again: the layers hold
+        // the still casters, the frame draws the others as ever
+        frame.kept = [7, 1, 0, 0];
+        frame.kept_light = [0.0, 0.0, -1.0, 0.0];
+        frame.kept_eye = [[0.0, 0.0, 0.0, 8.0]; 3];
+        frame.kept_rule = [[64.0, frame.dist[2], 20.0, 0.0]; 3];
+        frame.unsettled[0] = objects[3].sphere;
+        assert_eq!(
+            (0..8).map(|i| sun(&frame, i)).collect::<Vec<_>>(),
+            [
+                (0, 0, 0),
+                (7, 0, 0),
+                (0, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (0, 0, 0),
+                (0, 0, 0)
+            ]
+        );
+        // a part of the second cascade's layer around the first object is
+        // made again: its faces are drawn there, and first
+        frame.kept_rects[1][3] = [0.15, -0.05, 0.25, 0.05];
+        assert_eq!(
+            (0..8).map(|i| sun(&frame, i)).collect::<Vec<_>>(),
+            [
+                (2, 0, 2),
+                (7, 0, 0),
+                (0, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (7, 0, 0),
+                (0, 2, 2),
+                (0, 0, 0)
+            ]
+        );
+        let drawn: Vec<(u32, u32, u32)> = (0..8).map(|i| (i as u32, all(&frame, i), sun(&frame, i).2)).collect();
+        assert_eq!(bin_order(&drawn, BIN_SHADOW + 1), [0, 1, 3, 4, 5]);
+        assert_eq!(bin_order(&drawn, BIN_KEPT + 1), [0]);
+        assert_eq!(bin_order(&drawn, BIN_KEPT_ALPHA + 1), [6]);
+        assert!(bin_order(&drawn, BIN_KEPT).is_empty() && bin_order(&drawn, BIN_KEPT + 2).is_empty());
+        // one cascade not kept takes every caster, as without layers
+        frame.kept[0] = 0b101;
+        assert_eq!(sun(&frame, 0), (2, 0, 0));
+        assert_eq!(sun(&frame, 2), (2, 0, 0));
+        // the other bins are the same with and without layers
+        frame.kept[0] = 7;
+        let others = !(7 << BIN_SHADOW | 7 << BIN_SHADOW_ALPHA);
+        for i in 0..8 {
+            assert_eq!(all(&frame, i) & others, all(&plain, i) & others, "face {i}");
+        }
+    }
+
     fn frame_for_tests() -> CullFrame {
         let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
@@ -2928,6 +3235,12 @@ mod tests {
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
             held: [0; 4],
+            kept: [0; 4],
+            kept_light: [0.0; 4],
+            kept_eye: [[0.0; 4]; 3],
+            kept_rule: [[0.0; 4]; 3],
+            kept_rects: [[KEPT_RECT_NONE; KEPT_RECTS]; 3],
+            unsettled: [[0.0; 4]; UNSETTLED],
         }
     }
 
@@ -4008,6 +4321,21 @@ mod tests {
         frame.dist[3] = 2048.0;
         frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
         frame.shadow_reach = [20.0, 36.0, 0.25, 0.5];
+        // kept cascades: the first and the third hold their still casters,
+        // each made for an eye of its own; the first makes two parts of its
+        // layer again, the third one; some objects changed a moment ago
+        frame.kept = [0b101, 40, 0, 0];
+        frame.kept_eye = [[3.3, -2.1, 0.7, 4.5], [0.0; 4], [-11.7, 6.3, 1.9, 16.5]];
+        // (within the shadow distance and twice the fade inside the draw
+        // distance, as held_cascades.rs keeps them)
+        frame.kept_light = [0.36, 0.48, -0.8, 0.0];
+        frame.kept_rule = [[36.3, frame.dist[2] * 0.9, 21.7, 0.0], [0.0; 4], [30.1, frame.dist[2], 400.0, 0.0]];
+        frame.kept_rects[0][0] = [-0.913, -0.871, 0.107, 0.643];
+        frame.kept_rects[0][5] = [0.351, -0.427, 0.933, 0.911];
+        frame.kept_rects[2][KEPT_RECTS - 1] = [-0.357, -1.0, 0.293, 1.0];
+        for (j, u) in frame.unsettled.iter_mut().enumerate() {
+            *u = objects[(j * 37 + 40) % n_obj as usize].sphere;
+        }
         // Exterior and reflection share one draw bin but retain independent
         // frusta. Include objects behind the main/reflection camera as well.
         frame.water_air = view_planes(
@@ -4075,7 +4403,7 @@ mod tests {
         let counts = crate::readback::u32s(&counts[..COUNTS * 4]);
         // a face past the index buffer is counted once and its triangles left out
         let fits = |i: usize| !bound_index_range(faces[i].first_index, faces[i].index_count, 200_000).2;
-        let mut expect: Vec<Vec<u32>> = vec![Vec::new(); BINS];
+        let mut listed = Vec::with_capacity(n_faces);
         let mut wanted = Vec::with_capacity(n_faces);
         let (mut visible, mut tris, mut weather_tris, mut clamped_faces) = (0, 0, 0, 0);
         let mut all_receivers = f;
@@ -4108,21 +4436,46 @@ mod tests {
             let (m, v) = face_bins_from(&f, &faces, &objects, &spheres, i, kept[i][1]);
             rejected = rejected || face_bins_from(&all_receivers, &faces, &objects, &spheres, i, kept[i][1]).0 != m;
             let m = with_weather(m, faces[i].object != NO_OBJECT && weathered[faces[i].object as usize]);
+            let layers = face_kept(&f, &faces, &objects, &spheres, i, kept[i][1]);
             wanted.push(m);
+            listed.push((i as u32, m, layers));
             visible += v as u32;
             clamped_faces += (m != 0 && !fits(i)) as u32;
-            for (b, e) in expect.iter_mut().enumerate() {
-                if in_bin(m, b) {
-                    e.push(i as u32);
-                    if !(MAIN_BINS..BIN_WEATHER).contains(&b) && fits(i) {
-                        tris += faces[i].index_count / 3;
-                        if b >= BIN_WEATHER {
-                            weather_tris += faces[i].index_count / 3;
-                        }
+            for b in (0..MAIN_BINS).chain(BIN_WEATHER..DRAWN_BINS) {
+                if in_bin(m, layers, b) && fits(i) {
+                    tris += faces[i].index_count / 3;
+                    if b >= BIN_WEATHER {
+                        weather_tris += faces[i].index_count / 3;
                     }
                 }
             }
         }
+        // (a kept cascade's bin: what its layer takes, then the rest)
+        let expect: Vec<Vec<u32>> = (0..BINS).map(|b| bin_order(&listed, b)).collect();
+        for k in [0, 2] {
+            for (bin, what) in [(BIN_KEPT, "depth only"), (BIN_KEPT_ALPHA, "alpha tested")] {
+                let (held, all) = (expect[bin + k].len(), expect[bin - BIN_KEPT + BIN_SHADOW + k].len());
+                assert!(held > 5 && held + 5 < all, "cascade {k}, {what}: {held} of {all} for its layer");
+            }
+        }
+        assert!(expect[BIN_KEPT + 1].is_empty() && expect[BIN_KEPT_ALPHA + 1].is_empty());
+        let unsettled = |o: &CullObject| f.unsettled[..f.kept[1] as usize].contains(&o.sphere);
+        let held_back = |face: &&CullFace| {
+            objects
+                .get(face.object as usize)
+                .is_some_and(|o| unsettled(o) && stands_still(o, face.bits, n_obj))
+        };
+        assert!(
+            faces.iter().filter(held_back).count() > 20,
+            "some still casters changed a moment ago"
+        );
+        let deep = (0..n_obj as usize)
+            .filter(|&o| {
+                let from = spheres[o].0 - Vec3::new(3.3, -2.1, 0.7);
+                from.length() + 4.5 - spheres[o].1 < 36.3 && !kept_near(&f, 0, spheres[o].0, spheres[o].1)
+            })
+            .count();
+        assert!(deep > 20, "{deep} casters near enough, past the depths of the first layer");
         assert!(rejected, "the receiver check omits some posed casters");
         // what the edge of the draw distance takes of each face
         let masks: Vec<[u32; 2]> = bytemuck::cast_slice(&masks_read.get_mapped_range(..).expect("masks mapped")).to_vec();
@@ -4139,7 +4492,7 @@ mod tests {
         assert!(edges.iter().any(|e| e & EDGE_BLEND != 0 && e & EDGE_GONE > 0), "a blended one too");
         assert!(expect.iter().take(MAIN_BINS + 3).all(|e| !e.is_empty()), "every bin used");
         assert!(
-            expect[BIN_WEATHER..].iter().all(|e| !e.is_empty()),
+            expect[BIN_WEATHER..DRAWN_BINS].iter().all(|e| !e.is_empty()),
             "every bin of water and snow used"
         );
         assert!(
@@ -4191,7 +4544,10 @@ mod tests {
         assert_eq!(counts[COUNT_CLAMPED], clamped_faces, "each clamped face counted once");
         let cap = cull.cap() as usize;
         for (b, e) in expect.iter().enumerate() {
-            assert_eq!(counts[b] as usize, e.len(), "bin {b} size");
+            assert_eq!(counts[count_of(b)] as usize, e.len(), "bin {b} size");
+            if b >= DRAWN_BINS {
+                continue;
+            }
             for (j, &rec) in e.iter().enumerate() {
                 let a = &args[(b * cap + j) * 5..(b * cap + j) * 5 + 5];
                 let fc = &faces[rec as usize];

@@ -339,10 +339,11 @@ mod tests {
         let mut cmd = draws.repeat(PICK_BINS);
         cmd[2 * 8 + 4].instance_count = 0;
         cmd[5 * 8 + 4].instance_count = 0;
-        // (the last ones from `BIN_WEATHER` on, the bins between not drawn)
+        // (the other four from `BIN_WEATHER` on, the bins between and after
+        // not drawn)
         let mut listed = draws.repeat(BINS);
         listed[..MAIN_BINS * 8].copy_from_slice(&cmd[..MAIN_BINS * 8]);
-        listed[BIN_WEATHER * 8..].copy_from_slice(&cmd[MAIN_BINS * 8..]);
+        listed[BIN_WEATHER * 8..(BIN_WEATHER + MAIN_BINS) * 8].copy_from_slice(&cmd[MAIN_BINS * 8..]);
         let bins = upload(bytemuck::cast_slice(&listed));
         let counts = upload(bytemuck::cast_slice(&[slots; BINS]));
         let table = upload(bytemuck::cast_slice(&objects));
