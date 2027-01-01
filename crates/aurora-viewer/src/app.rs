@@ -17969,6 +17969,13 @@ impl App {
                 log::info!("demo freeze world: teleport to {to:.1?}, frozen {}", self.photo_world_frozen());
             }
         }
+        if self.demo
+            && let Some(away) = crate::demo::couple_dance::away()
+        {
+            for event in crate::demo::couple_dance::events(self.frame_count, away) {
+                self.world.apply(event);
+            }
+        }
         if self.demo && crate::demo::seat_kill::on() {
             for event in crate::demo::seat_kill::events(self.frame_count) {
                 self.world.apply(event);
@@ -26989,6 +26996,13 @@ impl ApplicationHandler for App {
                     crate::demo::avatar_cache::WORN_MOTION,
                     Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::typing_animation(), &rig)),
                 );
+            }
+            if let Some(away) = crate::demo::couple_dance::away() {
+                for (id, anim) in crate::demo::couple_dance::animations(away) {
+                    self.scene
+                        .anims
+                        .insert(id, Arc::new(crate::scene::anim::BoundAnim::bind(anim, &rig)));
+                }
             }
             if crate::demo::pose_stand::mode().is_some() {
                 for (id, anim) in crate::demo::pose_stand::animations() {

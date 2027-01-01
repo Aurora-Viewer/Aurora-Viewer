@@ -3992,6 +3992,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `demo_notifs.rs` | `AURORA_DEMO_NOTIFS` scenario: the notification center's mockup (an IM, a friend online, a teleport and an inventory offer, a burst of five), in do not disturb, with the list or the history open, or with Firestorm's toasts |
 | `demo_freeze_world.rs` | `AURORA_DEMO_FREEZE_WORLD` scenario (issue #1154): a prop derezzed and a script's particles started while the photo mode holds the world still; the prop stays and nothing is emitted until the thaw |
 | `demo_seat_kill.rs` | `AURORA_DEMO_SEAT_KILL` scenario (issue #746): a resident's seat deleted before the simulator stands them up; they stay where they sat, with what they wear |
+| `demo_couple_dance.rs` | `AURORA_DEMO_COUPLE_DANCE` scenario: two residents whose dance draws them metres from their seats, in front of a crowd over the avatar limit |
 | `demo_presence.rs` | `AURORA_DEMO_PRESENCE` scenario: the friends' online / offline toasts at one of their six places, above the nearby chat lines, waiting at the top right under an IM card and the open list (shown, or dropped after 3.5 s) |
 | `demo_attention.rs` | `AURORA_DEMO_ATTENTION` scenario: the window to the taskbar, then an IM, mentions in nearby and group chat, an object's message, a teleport offer and a script dialog |
 | `demo_im_announce.rs` | `AURORA_DEMO_IM_ANNOUNCE` scenario: Nova and Tess in turn start typing IMs to us, then send them; both settings on for the run, or `prefs` |
@@ -6703,7 +6704,10 @@ large again as the 16-point icon slot (their Tabler margins keep them in
 the row), so the symbol is legible without changing the row height.
 
 Avatar impostor pictures (`scene/impostors.rs`, `aurora-render`): only visible
-avatars allocate or refresh tiles. Offscreen cached pictures expire after five
+avatars allocate or refresh tiles. Who is visible, for these pictures and for
+the fully rendered places, and where a picture is framed and its card stands
+follow the drawn body (`ObjGpu::body_place`, `body_in_view`), not the avatar's
+position: a dance or a seat can draw it metres away. Offscreen cached pictures expire after five
 seconds and are reclaimed immediately under pressure. The renderer grows an
 array atlas from one to four 64-tile pages (32 to 128 MiB), preserving existing
 pictures by GPU copy. The two-capture frame budget and full-avatar limit remain

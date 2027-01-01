@@ -21,7 +21,8 @@ use std::marker::PhantomData;
 const MAX_ANIM_DURATION: f32 = 60.0;
 const MAX_JOINTS: usize = 256;
 const MAX_KEYS: usize = 16384;
-const LL_MAX_PELVIS_OFFSET: f32 = 5.0;
+/// How far an animation may move a joint on each axis (m).
+pub const LL_MAX_PELVIS_OFFSET: f32 = 5.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RotKey {
