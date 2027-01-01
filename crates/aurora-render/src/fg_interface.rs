@@ -1448,7 +1448,11 @@ mod tests {
                 quad(rect(30.0, 30.0, 6.0, 6.0), egui::Color32::RED),
             ]
         };
-        let glass = crate::ui_glass::Glass::new(&device, &mut egui, FORMAT, [SIDE, SIDE], 1.0);
+        let glass = crate::ui_glass::Glass::new(
+            &device,
+            &mut egui,
+            std::sync::Arc::new(crate::ui_blur::Blur::new(&device, FORMAT, [SIDE, SIDE], 1.0)),
+        );
         let mut soft = crate::ui_soft::UiSoft::new(&device, FORMAT);
         let pyramid = soft.make(&device, [SIDE, SIDE]);
         soft.keep(Some(pyramid));

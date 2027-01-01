@@ -133,13 +133,57 @@ fn sun_ray(
         *stopped_at = met.t;
         sun_ray_noted(met, false, curved, dist);
     } else if (posed) {
+        // (what this level's traversal changes, should it be run again)
+        let glass_before = glass;
+        let weighed_before = glass_weighed;
+        let way_before = way;
         rayQueryInitialize(&rq, posed_tlas, ray);
         while (rayQueryProceed(&rq)) {
             if (sun_meets(rayQueryGetCandidateIntersection(&rq), true, dir, n, lying, curved, &glass)) {
                 rayQueryConfirmIntersection(&rq);
             }
         }
-        let worn = rayQueryGetCommittedIntersection(&rq);
+        var worn = rayQueryGetCommittedIntersection(&rq);
+        // The old pose of an avatar left waiting stopped the ray near its
+        // start (rt_common.wgsl `late_lets_by`): where the pixel is of
+        // that avatar, its skin or what it wears, the level is traced
+        // again without that pose. No ray pays for it but those.
+        if (worn.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(worn.instance_custom_data, worn.t)) {
+            let body = caster_body(worn.instance_custom_data);
+            // the pixel's own body: the nearest face of the posed level
+            // under where its rays start, any kind, either side
+            rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -n));
+            while (rayQueryProceed(&rq)) {
+            }
+            let under = rayQueryGetCommittedIntersection(&rq);
+            var own = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
+            if (own) {
+                // and no face of what stands before it: a floor over the
+                // room an avatar is in, a wall it stands behind. As far
+                // as the ray's own lift past it, under which the pixel's
+                // surface is: a floor whose ray starts over a sole of the
+                // old pose is the floor's.
+                rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(dist), origin, -n));
+                while (rayQueryProceed(&rq)) {
+                }
+                own = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+            }
+            if (own) {
+                // every face a candidate, which `sun_meets` lets by or not
+                glass = glass_before;
+                glass_weighed = weighed_before;
+                way = way_before;
+                late_own = body;
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, ray.cull_mask, 0.0, reach, origin, dir));
+                while (rayQueryProceed(&rq)) {
+                    if (sun_meets(rayQueryGetCandidateIntersection(&rq), true, dir, n, lying, curved, &glass)) {
+                        rayQueryConfirmIntersection(&rq);
+                    }
+                }
+                late_own = 0u;
+                worn = rayQueryGetCommittedIntersection(&rq);
+            }
+        }
         if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
             shadow = 1.0;
             *stopped_at = worn.t;
@@ -228,6 +272,10 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return false;
     }
+    // (the old pose of the pixel's own body, near the ray's start)
+    if (posed && late_passes(c.instance_custom_data, c.t)) {
+        return false;
+    }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     let blended = (record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u;
     if (blended && is_strand(h)) {
@@ -243,6 +291,10 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
         *glass *= pane.rgb;
         glass_weighed += u32(pane.a > 0.0);
         return false;
+    }
+    // (an opaque face of the level traced again: as the first time)
+    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {
+        return true;
     }
     if (lies_on(c, posed, dir, flat, lying)) {
         // (`sun_ray` asks for the front this ray entered by, which the

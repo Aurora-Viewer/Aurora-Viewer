@@ -658,6 +658,9 @@ fn lamp_trace(
         var hit = rayQueryGetCommittedIntersection(&rq);
         var moves = false;
         if (hit.kind == RAY_QUERY_INTERSECTION_NONE && posed) {
+            // (what this level's traversal changes, should it be run again)
+            let through_before = through;
+            let weighed_before = glass_weighed;
             rayQueryInitialize(&rq, posed_tlas, ray);
             while (rayQueryProceed(&rq)) {
                 if (lamp_meets(rayQueryGetCandidateIntersection(&rq), true, dir, curved, 0.0, own_pane, lying, &through)) {
@@ -665,6 +668,44 @@ fn lamp_trace(
                 }
             }
             hit = rayQueryGetCommittedIntersection(&rq);
+            // The old pose of an avatar left waiting stopped the ray
+            // near its start (rt_common.wgsl `late_lets_by`): where the
+            // pixel is of that avatar, its skin or what it wears, the
+            // level is traced again without that pose. No ray pays for it
+            // but those.
+            if (hit.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(hit.instance_custom_data, hit.t)) {
+                let body = caster_body(hit.instance_custom_data);
+                // the pixel's own body: the nearest face of the posed
+                // level under where its rays start, any kind, either side
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -flat));
+                while (rayQueryProceed(&rq)) {
+                }
+                let under = rayQueryGetCommittedIntersection(&rq);
+                var mine = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
+                if (mine) {
+                    // and no face of what stands before it, as far as
+                    // the ray's own lift past it (rt_sun_ray.wgsl `sun_ray`)
+                    rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(distance(origin, params.camera.xyz)), origin, -flat));
+                    while (rayQueryProceed(&rq)) {
+                    }
+                    mine = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+                }
+                if (mine) {
+                    // every face a candidate, which `lamp_meets` lets by
+                    // or not
+                    through = through_before;
+                    glass_weighed = weighed_before;
+                    late_own = body;
+                    rayQueryInitialize(&rq, posed_tlas, RayDesc(ray.flags | RAY_FLAG_FORCE_NO_OPAQUE, mask, ray.tmin, ray.tmax, origin, dir));
+                    while (rayQueryProceed(&rq)) {
+                        if (lamp_meets(rayQueryGetCandidateIntersection(&rq), true, dir, curved, 0.0, own_pane, lying, &through)) {
+                            rayQueryConfirmIntersection(&rq);
+                        }
+                    }
+                    late_own = 0u;
+                    hit = rayQueryGetCommittedIntersection(&rq);
+                }
+            }
             moves = true;
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
@@ -690,6 +731,9 @@ fn lamp_trace(
         var hit = rayQueryGetCommittedIntersection(&rq);
         var moves = false;
         if (hit.kind == RAY_QUERY_INTERSECTION_NONE && posed) {
+            // (what this level's traversal changes, should it be run again)
+            let through_before = through;
+            let weighed_before = glass_weighed;
             rayQueryInitialize(&rq, posed_tlas, ray);
             while (rayQueryProceed(&rq)) {
                 if (lamp_meets(rayQueryGetCandidateIntersection(&rq), true, dir, curved, own, own_pane, lying, &through)) {
@@ -697,6 +741,44 @@ fn lamp_trace(
                 }
             }
             hit = rayQueryGetCommittedIntersection(&rq);
+            // The old pose of an avatar left waiting stopped the ray
+            // near its start (rt_common.wgsl `late_lets_by`): where the
+            // pixel is of that avatar, its skin or what it wears, the
+            // level is traced again without that pose. No ray pays for it
+            // but those.
+            if (hit.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(hit.instance_custom_data, hit.t)) {
+                let body = caster_body(hit.instance_custom_data);
+                // the pixel's own body: the nearest face of the posed
+                // level under where its rays start, any kind, either side
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -flat));
+                while (rayQueryProceed(&rq)) {
+                }
+                let under = rayQueryGetCommittedIntersection(&rq);
+                var mine = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
+                if (mine) {
+                    // and no face of what stands before it, as far as
+                    // the ray's own lift past it (rt_sun_ray.wgsl `sun_ray`)
+                    rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(distance(origin, params.camera.xyz)), origin, -flat));
+                    while (rayQueryProceed(&rq)) {
+                    }
+                    mine = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+                }
+                if (mine) {
+                    // every face a candidate, which `lamp_meets` lets by
+                    // or not
+                    through = through_before;
+                    glass_weighed = weighed_before;
+                    late_own = body;
+                    rayQueryInitialize(&rq, posed_tlas, RayDesc(ray.flags | RAY_FLAG_FORCE_NO_OPAQUE, mask, ray.tmin, ray.tmax, origin, dir));
+                    while (rayQueryProceed(&rq)) {
+                        if (lamp_meets(rayQueryGetCandidateIntersection(&rq), true, dir, curved, own, own_pane, lying, &through)) {
+                            rayQueryConfirmIntersection(&rq);
+                        }
+                    }
+                    late_own = 0u;
+                    hit = rayQueryGetCommittedIntersection(&rq);
+                }
+            }
             moves = true;
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
@@ -824,6 +906,10 @@ fn glass_tally(passed: bool) {
 // it through).
 fn lamp_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, own: f32, own_pane: f32, lying: f32, through: ptr<function, vec3<f32>>) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return false;
+    }
+    // (the old pose of the pixel's own body, near the ray's start)
+    if (posed && late_passes(c.instance_custom_data, c.t)) {
         return false;
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);

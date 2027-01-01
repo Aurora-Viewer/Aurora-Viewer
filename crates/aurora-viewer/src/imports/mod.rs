@@ -1826,7 +1826,9 @@ impl Imports {
             _ => prices.cost(source.kind(), source.dimensions(options))?,
         })?;
         if let Source::Material { images, .. } = source {
-            for image in images.iter().flatten().filter(|i| i.asset.is_none()) {
+            for (slot, image) in map_images(images) {
+                // the key `start` keeps the receipt under
+                let options = map_options(options, slot);
                 if !self.uploaded.contains_key(&image.upload_key(options)) {
                     let size = import_texture::dimensions(image.pixels.width, image.pixels.height, options);
                     cost = cost.checked_add(prices.cost(Kind::Texture, size)?)?;

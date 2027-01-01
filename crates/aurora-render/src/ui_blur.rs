@@ -103,8 +103,8 @@ pub(crate) struct Blur {
 }
 
 impl Blur {
-    pub fn matches(&self, size: [u32; 2], scale: f32) -> bool {
-        self.size == size && self.scale == scale
+    pub fn matches(&self, format: wgpu::TextureFormat, size: [u32; 2], scale: f32) -> bool {
+        self.source.format() == format && self.size == size && self.scale == scale
     }
 
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], scale: f32) -> Self {

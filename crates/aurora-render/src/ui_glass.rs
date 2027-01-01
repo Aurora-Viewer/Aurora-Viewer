@@ -188,11 +188,10 @@ pub(crate) fn skip(primitives: &mut [egui::ClippedPrimitive]) {
 }
 
 pub(crate) struct Glass {
-    blur: super::ui_blur::Blur,
+    pub blur: Arc<super::ui_blur::Blur>,
     output: wgpu::TextureView,
     pub texture: egui::TextureId,
-    /// The scene alone, blurred where the world's labels show it
-    /// (`encode_under`): made with the first of them that asks for it.
+    /// The labels' own copy when a generated frame will read them again.
     under: Option<(wgpu::TextureView, egui::TextureId)>,
     format: wgpu::TextureFormat,
     size: [u32; 2],
@@ -227,8 +226,9 @@ fn target(
 }
 
 impl Glass {
-    pub fn new(device: &wgpu::Device, renderer: &mut egui_wgpu::Renderer, format: wgpu::TextureFormat, size: [u32; 2], scale: f32) -> Self {
-        let blur = super::ui_blur::Blur::new(device, format, size, scale);
+    pub fn new(device: &wgpu::Device, renderer: &mut egui_wgpu::Renderer, blur: Arc<super::ui_blur::Blur>) -> Self {
+        let format = blur.source.format();
+        let size = [blur.source.width(), blur.source.height()];
         let (output, texture) = target(device, renderer, "Window glass", format, size);
         Self {
             blur,
@@ -238,10 +238,6 @@ impl Glass {
             format,
             size,
         }
-    }
-
-    pub fn matches(&self, size: [u32; 2], scale: f32) -> bool {
-        self.blur.matches(size, scale)
     }
 
     /// The labels' target is made (`make_under`).
@@ -256,11 +252,15 @@ impl Glass {
             .get_or_insert_with(|| target(device, renderer, "Label glass", format, size));
     }
 
-    pub fn free(self, renderer: &mut egui_wgpu::Renderer) {
-        renderer.free_texture(&self.texture);
-        if let Some((_, texture)) = &self.under {
-            renderer.free_texture(texture);
+    pub fn free_under(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        if let Some((_, texture)) = self.under.take() {
+            renderer.free_texture(&texture);
         }
+    }
+
+    pub fn free(mut self, renderer: &mut egui_wgpu::Renderer) {
+        renderer.free_texture(&self.texture);
+        self.free_under(renderer);
     }
 
     /// `opaque`: the alpha of `scene` holds what the interface covers, for
@@ -268,15 +268,7 @@ impl Glass {
     /// opaque over it. Otherwise the blur keeps it, and glass over the empty
     /// background of a cut-out photo adds nothing of its own.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::Texture, opaque: bool) {
-        encoder.copy_texture_to_texture(
-            scene.as_image_copy(),
-            self.blur.source.as_image_copy(),
-            wgpu::Extent3d {
-                width: self.size[0],
-                height: self.size[1],
-                depth_or_array_layers: 1,
-            },
-        );
+        self.copy_part(encoder, scene, [0, 0, self.size[0], self.size[1]]);
         self.blur.encode(encoder, &self.output, opaque);
     }
 
@@ -290,6 +282,10 @@ impl Glass {
     }
 
     fn copy_part(&self, encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, [x, y, width, height]: [u32; 4]) {
+        // With a modal, the scene is already in this same blur's source.
+        if std::ptr::eq(from, &self.blur.source) {
+            return;
+        }
         let origin = wgpu::Origin3d { x, y, z: 0 };
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
@@ -311,23 +307,13 @@ impl Glass {
     /// Blur `scene` as it is before the world's labels are drawn on it, in
     /// `area` alone (their `bounds`): the labels cover little of the screen.
     /// Returns the texture their regions sample (`resolve`).
-    pub fn encode_under(
-        &mut self,
-        device: &wgpu::Device,
-        renderer: &mut egui_wgpu::Renderer,
-        encoder: &mut wgpu::CommandEncoder,
-        scene: &wgpu::Texture,
-        area: [u32; 4],
-    ) -> egui::TextureId {
-        let (format, size) = (self.format, self.size);
+    pub fn encode_under(&self, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::Texture, area: [u32; 4]) -> egui::TextureId {
         let part = self.blur.part(area);
         self.copy_part(encoder, scene, part.source);
-        let (view, texture) = self
-            .under
-            .get_or_insert_with(|| target(device, renderer, "Label glass", format, size));
+        let (view, texture) = self.under.as_ref().map_or((&self.output, self.texture), |(view, id)| (view, *id));
         // (before frame generation empties the alpha)
         self.blur.encode_part(encoder, view, &part, false);
-        *texture
+        texture
     }
 
     /// Turn the regions of `primitives` into meshes that sample `texture`.
@@ -598,7 +584,11 @@ mod tests {
         };
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut egui = egui_wgpu::Renderer::new(&device, format, Default::default());
-        let glass = Glass::new(&device, &mut egui, format, [SIDE, SIDE], 1.0);
+        let glass = Glass::new(
+            &device,
+            &mut egui,
+            Arc::new(crate::ui_blur::Blur::new(&device, format, [SIDE, SIDE], 1.0)),
+        );
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(SIDE as f32))),
