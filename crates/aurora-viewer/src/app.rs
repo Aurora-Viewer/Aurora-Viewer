@@ -17411,8 +17411,15 @@ impl App {
         );
         // background frame limit: raise while the window is behind and the
         // user is on the interface, before another viewer on the card
-        // throttles a window behind (instances.rs)
-        let cap = raise_background_for_ui(cap, ui_rate && !self.in_front(), &self.settings, crate::cli::get().fps_limit);
+        // throttles a window behind (instances.rs). Skip while a Director
+        // render is under way: raise_background_for_ui reapplies the user's
+        // limit that render_cap left out, and would slow the film.
+        let cap = raise_background_for_ui(
+            cap,
+            ui_rate && !rendering && !self.in_front(),
+            &self.settings,
+            crate::cli::get().fps_limit,
+        );
         // another viewer in front on this card: a window behind draws slowly
         // (instances.rs)
         let cap = shared_card_cap(
@@ -32860,6 +32867,33 @@ mod tests {
             raise_background_for_ui(process, true, &free, None),
             gaming_mode::OUTSIDE_FPS,
             "without --fps-limit the raise reaches the outside rate"
+        );
+    }
+
+    /// A Director render behind another window must keep render_cap's rate
+    /// when the pointer is over the interface: the raise reapplies the
+    /// user's limit that render_cap left out.
+    #[test]
+    fn a_background_render_skips_the_interface_raise() {
+        let low = Settings {
+            fps_cap: true,
+            fps_limit: 10,
+            background_fps_cap: false,
+            ..Settings::default()
+        };
+        let render = render_cap(&low, false, false, true, 144.0, true, Some(120));
+        assert_eq!(render, 120.0, "render_cap omits the user's 10 fps limit");
+        assert_eq!(
+            raise_background_for_ui(render, true, &low, Some(120)),
+            10.0,
+            "the raise would put the user's limit back"
+        );
+        // Call site: ui_rate && !rendering && !in_front(). While rendering,
+        // ui_behind is false, so the raise is a no-op.
+        assert_eq!(
+            raise_background_for_ui(render, false, &low, Some(120)),
+            120.0,
+            "skipping the raise keeps the render's pace"
         );
     }
 
