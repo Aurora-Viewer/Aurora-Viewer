@@ -58,13 +58,27 @@ function Read-QaPrText([string]$Body) {
 
 # --- The variables of a start --------------------------------------------------
 
+# Does this value give a file, a folder or an address, as $Doc describes the
+# variable? "NAME=<folder>" is one whatever it says; in "NAME=orb[:save:<folder>]"
+# only what has the word in front of the place, here "save".
+function Test-QaPlace([string]$Name, [string]$Value, [string]$Doc) {
+    foreach ($entry in [regex]::Matches($Doc, "\b$Name=([^``\r\n]*)")) {
+        $text = $entry.Groups[1].Value
+        foreach ($place in [regex]::Matches($text, '(?i)<[^<>]*(?:file|folder|path|url)[^<>]*>')) {
+            $word = [regex]::Match(($text.Substring(0, $place.Index) -split '[\[|,]')[-1], '[A-Za-z0-9]+').Value
+            if (-not $word -or $Value -match "(?<![A-Za-z0-9])$word(?![A-Za-z0-9])") { return $true }
+        }
+    }
+    $false
+}
+
 # "AURORA_A=1;AURORA_B=2" as a table. Only the viewer's own variables, and only
 # values that can name neither a file nor another variable: the pull request's
 # text may have been their source. The routine's own are not to be changed:
 # they keep the run offline and away from the user's settings. $Demo: the
 # start is an offline one. $Doc: docs/TESTING.md of this copy of the repository,
-# where a variable that takes a file, a folder or an address says so; it can
-# then only be switched on or off (1, 0).
+# where a variable that takes a file, a folder or an address says so (Test-QaPlace);
+# it can then only be switched on or off (1, 0).
 function Read-QaVariables([string[]]$Given, [bool]$Demo, [string]$Doc) {
     $set = @{}
     $own = @((Get-QaVariables @{ Name = ''; Frames = 1; Set = @{} } '.' '.').Keys | Where-Object { $_ -notin 'AURORA_GRAPHICS_PRESET', 'AURORA_WINDOW_SIZE', 'AURORA_FPS_LIMIT' })
@@ -72,7 +86,7 @@ function Read-QaVariables([string[]]$Given, [bool]$Demo, [string]$Doc) {
         $name, $value = $one.Split([char[]]'=', 2)
         if ($name -cnotmatch '^AURORA_[A-Z0-9_]+$' -or $null -eq $value) { throw "'$(Format-QaText $one 100)' is not a variable of the viewer: write it as AURORA_NAME=value, with a semicolon between two." }
         if ($name -in $own -or $name -match '^AURORA_(UPDATE|CAPTURE|PACKAGED|NEWS|MEDIA_PACK|TEST|LOGIN)|_(DIR|FILE|PATHS?|FEED|URL|FFMPEG|PORT|LOADER|LOG_NAME|WEB_BROWSER)$|CRASH_SEND' -or
-            ($value -notin '0', '1' -and $Doc -cmatch "\b$name=<[^<>]*(?i:file|folder|path|url)")) { throw "$name is not for this routine: it sets that one itself, or the variable reaches outside the test." }
+            ($value -notin '0', '1' -and (Test-QaPlace $name $value $Doc))) { throw "$name is not for this routine: it sets that one itself, or the variable reaches outside the test." }
         if (-not $Demo -and $name -match '^AURORA_DEMO') { throw "$name belongs to the offline demo: not for a viewer that somebody logs in with." }
         # a dot only inside a number: no "..", no name of a file or of a site
         if ($value -cnotmatch '^(?:[A-Za-z0-9_,:+=@ -]|(?<=[0-9])\.(?=[0-9])){1,200}$') { throw "The value of $name has characters this routine does not pass on: '$(Format-QaText $value 100)'." }

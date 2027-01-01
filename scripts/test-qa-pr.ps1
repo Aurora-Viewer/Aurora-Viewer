@@ -87,7 +87,7 @@ Test-Is 'a very long text is cut' (Format-QaText ('x' * 5000)).Length 1503
 
 # --- The variables of a start ---
 
-$doc = '| `AURORA_AA=1` | x | `AURORA_ONE=1`, `AURORA_NEW_THING=<a PNG file>` | `AURORA_DEMO_NEW=<folder>[:hide]` | `AURORA_DEMO_TAB=<tab>` |'
+$doc = '| `AURORA_AA=1` | x | `AURORA_ONE=1`, `AURORA_NEW_THING=<a PNG file>` | `AURORA_DEMO_NEW=<folder>[:hide]` | `AURORA_DEMO_TAB=<tab>` | `AURORA_DEMO_LATE=orb\|torch[:undo][:save-<w>x<h>:<folder>]`, `AURORA_DEMO_LATER=200,j2k=<folder>,net=2` |'
 $set = Read-QaVariables @('AURORA_AA=1; AURORA_DEMO_POS=70.5,128', 'AURORA_GRAPHICS_PRESET=low', 'AURORA_NEW_THING=1;AURORA_DEMO_TAB=x') $true $doc
 Test-Is 'a variable that takes a file is switched on, a decimal number passes' "$($set.AURORA_NEW_THING) $($set.AURORA_DEMO_POS) $($set.AURORA_DEMO_TAB)" '1 70.5,128 x'
 $set = Read-QaVariables @('AURORA_AA=1; AURORA_DEMO_POS=70,128', 'AURORA_GRAPHICS_PRESET=low') $true
@@ -101,11 +101,22 @@ foreach ($case in @(
         @('AURORA_AA=..', 'has characters'), @('AURORA_AA=.', 'has characters'), @('AURORA_AA=libx.dylib', 'has characters'), @('AURORA_AA=1.', 'has characters'),
         @('AURORA_NEW_THING=x', 'is not for this routine'), @('AURORA_DEMO_NEW=x:hide', 'is not for this routine'), @('AURORA_OPENXR_LOADER=1', 'is not for this routine'), @('AURORA_LOG_NAME=1', 'is not for this routine'), @('AURORA_DEMO_WEB_BROWSER=x', 'is not for this routine')
     )) { Test-Has "refused: $($case[0])" "$(try { Read-QaVariables $case[0] $true $doc } catch { $_.Exception.Message })" $case[1] }
+# a file or a folder further on in the value: only that part is refused
+foreach ($one in 'AURORA_DEMO_LATE=orb:undo', 'AURORA_DEMO_LATE=saved', 'AURORA_DEMO_LATER=200,net=2') {
+    Test-Is "passed on: $one" "$(try { (Read-QaVariables $one $true $doc).Count } catch { $_.Exception.Message })" '1'
+}
+foreach ($one in 'AURORA_DEMO_LATE=orb:save-64x64:out', 'AURORA_DEMO_LATE=orb:undo:save-1x1:C:out', 'AURORA_DEMO_LATER=200,j2k=x,net=2') {
+    Test-Has "refused: $one" "$(try { Read-QaVariables $one $true $doc } catch { $_.Exception.Message })" 'is not for this routine'
+}
 # the real list of variables says it of these
 $doc = [IO.File]::ReadAllText("$PSScriptRoot/../docs/TESTING.md")
 foreach ($name in 'TEXTURE_TRACE', 'DLSS_FG_DUMP', 'OPENXR_LOADER', 'EMOJI_FONT', 'SPLASH_CAPTURE', 'CRASH_CAPTURE', 'DEMO_MUSIC', 'DEMO_SNAPSHOT_360', 'DEMO_CACHE_MOVE', 'DEMO_WEAR', 'DEMO_SHAPE_XML_EXPORT') {
     Test-Has "refused with the real list: AURORA_$name" "$(try { Read-QaVariables "AURORA_$name=x" $true $doc } catch { $_.Exception.Message })" 'is not for this routine'
 }
+foreach ($one in 'AURORA_DEMO_SNAPSHOT=save:1600x900:png:out', 'AURORA_DEMO_SNAPSHOT=save-quality:1600x900:png:out', 'AURORA_DEMO_STREAM=200,j2k=out', 'AURORA_DEMO_CROSSHAIR=image:x') {
+    Test-Has "refused with the real list: $one" "$(try { Read-QaVariables $one $true $doc } catch { $_.Exception.Message })" 'is not for this routine'
+}
+Test-Is 'passed on with the real list: a scene of the same variable' (Read-QaVariables 'AURORA_DEMO_SNAPSHOT=viewfinder' $true $doc).AURORA_DEMO_SNAPSHOT 'viewfinder'
 Test-Has 'no variable of the demo where somebody logs in' "$(try { Read-QaVariables 'AURORA_DEMO_POS=1' $false } catch { $_.Exception.Message })" 'belongs to the offline demo'
 
 # --- A whole session ---

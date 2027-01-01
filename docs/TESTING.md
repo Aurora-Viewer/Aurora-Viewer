@@ -213,7 +213,9 @@ them. Its table of scenes and its checks are in `scripts/tools/qa.ps1`.
 the same for the steps of a pull request; its rules are in
 `scripts/tools/qa-pr.ps1`, its tests in `scripts/test-qa-pr.ps1`. It reads this
 file: a variable written here as `AURORA_NAME=<…file…>`, `<…folder…>`, `<…path…>`
-or `<…url…>` is not passed on with such a value, only as `1` or `0`.
+or `<…url…>` is not passed on with such a value, only as `1` or `0`; where the
+place comes later (`AURORA_NAME=orb[:save:<folder>]`), the word before it is
+refused.
 
 - Its offline scenes (`demo`, `open -Offline`) run like those above. `-With`
   passes variables of this file on, except those the routine sets itself and
