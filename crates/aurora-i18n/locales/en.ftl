@@ -9036,6 +9036,7 @@ photo-size = { $width } × { $height } px
 photo-one-pass = drawn in one pass
 photo-tiles = drawn in { $count } tiles
 photo-keep-ratio = Keep the proportions
+photo-flip-size = Swap the width and the height
 photo-destination-disk = Disk
 photo-destination-inventory = Inventory
 photo-destination-profile = Profile
