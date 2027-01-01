@@ -1,11 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Megapahit sources (indra/):
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Liny Odell (camera kept after teleport), nya
 //     (Exodus Viewer, mouselook combat options) and JogiTE Clip (patch
 //     provided, camera kept after teleport)
+//   [Megapahit] newview/skins/default/xui/en/panel_preferences_move.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+// Megapahit's changes to these sources: by HadetTheUndying (Megapahit viewer#23).
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -24,6 +29,7 @@ use crate::camera::{CameraPreset, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE};
 // The offsets' fields are the camera position window's
 // (`ui::camera_position`), which keeps a value set past their range.
 use crate::ui::camera_position::{mark_custom as custom, offset_fields as offset};
+use crate::ui::widgets::ChoiceList as _;
 
 pub fn page(cx: &mut Cx, tab: usize) {
     use aurora_i18n::tr;
@@ -43,9 +49,9 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         egui::ComboBox::from_id_salt(ui.scope_id().with("camera_preset"))
                             .width(COMBO_W)
                             .selected_text(preset.label())
-                            .show_ui(ui, |ui| {
+                            .show_choices(ui, |ui| {
                                 for v in CameraPreset::ALL {
-                                    ch |= ui.selectable_value(&mut preset, v, v.label()).changed();
+                                    ch |= crate::ui::widgets::choice_value(ui, &mut preset, v, v.label()).changed();
                                 }
                             });
                         if ch {
@@ -74,12 +80,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     },
                 );
                 let p = cx.p;
-                cx.link_as("camera.preset_angles").row(
+                cx.link_as("camera.preset_angles").asks(tr!("command-search-asks-camera")).press(
                     tr!("ui-options-camera-preset-angles"),
                     tr!("ui-options-camera-restores-the-preset-s-camera-position-and-focus-point"),
-                    &Nothing,
-                    |ui, s| {
-                        let reset = crate::ui::widgets::action_button(
+                    |ui, _, _| {
+                        crate::ui::widgets::action_button(
                             ui,
                             &p,
                             "restore",
@@ -87,11 +92,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
                             crate::ui::widgets::ActionKind::Flat,
                             egui::vec2(0.0, 26.0),
                         )
-                        .clicked();
-                        if reset {
-                            crate::ui::camera_position::reset_angles(s);
-                        }
-                        reset
+                        .clicked()
+                    },
+                    |s, _, _| {
+                        crate::ui::camera_position::reset_angles(s);
+                        true
                     },
                 );
             });
@@ -234,7 +239,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("common-limits"), |cx| {
                 cx.toggle(
                     tr!("ui-options-camera-unrestricted-camera"),
-                    tr!("ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below"),
+                    tr!("ui-options-camera-the-camera-can-go-below-ground-and-closer-to"),
                     &field!(camera.disable_constraints),
                 );
                 cx.toggle(
@@ -286,6 +291,45 @@ fn mouselook(cx: &mut Cx) {
             tr!("ui-options-camera-follow-eyes-tip"),
             &field!(camera.mouselook_follow_eyes),
         );
+        // OTSEnabled and its offsets (Megapahit viewer,
+        // panel_preferences_move.xml "Over-The-Shoulder")
+        cx.toggle(
+            tr!("ui-options-camera-over-the-shoulder"),
+            tr!("ui-options-camera-over-the-shoulder-tip"),
+            &field!(camera.over_the_shoulder),
+        );
+        let off = !cx.s.camera.over_the_shoulder;
+        cx.subs(off, |cx| {
+            use crate::camera::{OTS_DISTANCE_RANGE, OTS_FOCUS_RANGE, OTS_HEIGHT_RANGE, OTS_SIDE_RANGE};
+            cx.slider(
+                tr!("ui-options-camera-ots-distance"),
+                tr!("ui-options-camera-ots-distance-tip"),
+                &field!(camera.ots_distance),
+                OTS_DISTANCE_RANGE,
+                " m",
+            );
+            cx.slider(
+                tr!("ui-options-camera-ots-side"),
+                tr!("ui-options-camera-ots-side-tip"),
+                &field!(camera.ots_side),
+                OTS_SIDE_RANGE,
+                " m",
+            );
+            cx.slider(
+                tr!("ui-options-camera-ots-height"),
+                tr!("ui-options-camera-ots-height-tip"),
+                &field!(camera.ots_height),
+                OTS_HEIGHT_RANGE,
+                " m",
+            );
+            cx.slider(
+                tr!("ui-options-camera-ots-focus"),
+                tr!("ui-options-camera-ots-focus-tip"),
+                &field!(camera.ots_focus_distance),
+                OTS_FOCUS_RANGE,
+                " m",
+            );
+        });
         cx.toggle(
             tr!("ui-options-camera-alt-right-click-menu"),
             tr!("ui-options-camera-alt-right-click-menu-tip"),
@@ -364,6 +408,7 @@ fn crosshair(cx: &mut Cx) {
             );
             cx.link_as("camera.crosshair_preview")
                 .wide()
+                .at_once()
                 .row(tr!("ui-options-crosshair-preview"), "", &Nothing, |ui, s| {
                     // AURORA_DEMO_CROSSHAIR's shape in the demo's captures too
                     let shown = crosshair::demo(&s.crosshair);

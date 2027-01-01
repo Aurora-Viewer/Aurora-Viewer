@@ -301,7 +301,7 @@ const MIN_BLOCK: u32 = 4;
 
 /// soft_shadows.wgsl and the shadow lookup it shares with the shading
 /// (shadow_plane.wgsl), as one module.
-fn source() -> &'static str {
+pub(crate) fn source() -> &'static str {
     static SOURCE: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| format!("{}\n{}", include_str!("shaders/soft_shadows.wgsl"), crate::shadow_plane_wgsl()));
     &SOURCE
@@ -994,7 +994,7 @@ mod tests {
         assert!(env.contains("sheen = sunlit * lifted * pow("));
         // (the sheen and glints in the snow's tint: white by default)
         assert!(env.contains("sn, view, world, lifted, clip, false) + (sheen + glint) * tint.rgb + through;"));
-        assert!(env.contains("ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through, a);"));
+        assert!(env.contains("ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through;"));
         // the noise is counted from the photo's corner
         assert!(include_str!("shaders/soft_shadows.wgsl").contains("id.xy + p.size.zw"));
     }

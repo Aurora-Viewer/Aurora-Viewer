@@ -50,7 +50,7 @@ impl ComputeModules for wgpu::Device {
                 desc.label.unwrap_or_default()
             );
         }
-        let checkout = CHECKOUT.load(std::sync::atomic::Ordering::Relaxed);
+        let checkout = used_checkout();
         if !compute || counted(self.adapter_info().backend, asked.as_deref(), checkout) {
             return self.create_shader_module(desc);
         }
@@ -84,6 +84,12 @@ static CHECKOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// (common.wgsl is in most of them).
 pub(crate) fn from_the_checkout() {
     CHECKOUT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A shader from another checkout may use different storage invariants.
+/// This stays true across reloads, including a return to the baked source.
+pub(crate) fn used_checkout() -> bool {
+    CHECKOUT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the WGSL `source` has compute entry points and no other.
@@ -769,6 +775,60 @@ mod tests {
     /// the header, how many of them the file has, and why they end.
     const ENDING: &[(&str, &str, usize, &str)] = &[
         (
+            "shaders/skin_depth.wgsl",
+            "while (a < b)",
+            1,
+            "binary search among at most 2 MiB of mesh data: each miss shrinks the half-open interval",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "for (var i = 128u*id.x + lane; i < count; i += 128u*size.x)",
+            1,
+            "18 to 38 groups step by at least 2304 through at most 65536 commands",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "for (var i = skip + lane; i < normal * WIDTH; i += 128u)",
+            1,
+            "a range covers at most 65536 five-word commands, traversed in steps of 128",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "for (var q = lane; q*32u < count; q += 128u)",
+            1,
+            "at most 2048 mask words cover 65536 commands; q increases by 128",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "while (skip_groups < groups && atomicLoad(&bins[skip_groups]) == 0u)",
+            1,
+            "skip_groups increases to groups, at most 32 as step is at least min(cap / 32, 4096)",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "for (var i = first; i < end && taken < budget; i += 32u)",
+            1,
+            "end is at most 65536 and i increases by 32",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "while (b != 0u && taken < budget)",
+            1,
+            "each run increments taken toward a budget of at most 32 and removes at least one set bit or breaks",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "for (var k = lane; k < limit*32u; k += 128u)",
+            1,
+            "limit is 32 and k advances by 128 through 1024 lanes",
+        ),
+        (
+            "shaders/skin_depth.wgsl",
+            "while (kept < r.z && jobs < job_limit)",
+            1,
+            "each pass breaks or increments kept and jobs to at most 32 and 256 respectively",
+        ),
+        (
             "shaders/common.wgsl",
             "for (; boxes != 0u; boxes &= boxes - 1u)",
             1,
@@ -789,8 +849,14 @@ mod tests {
         (
             "shaders/common.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            3,
+            4,
             "`next_light`, as above",
+        ),
+        (
+            "shaders/common.wgsl",
+            "while (bits == 0u && k < end)",
+            1,
+            "`k` goes up by one at each pass, to `end` at most, 128",
         ),
         (
             "shaders/env.wgsl",
@@ -807,13 +873,13 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
-            2,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            2,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
@@ -824,9 +890,9 @@ mod tests {
         ),
         (
             "shaders/object.wgsl",
-            "for (; at > 0u; at--)",
+            "for (var base_slot = 0u; base_slot < n; base_slot += BLEND_SLOTS)",
             1,
-            "an insertion sort's step: `at` goes down by one at each pass, to 0 at most",
+            "blend_walk keeps at most 42 keys and advances by six slots at a time",
         ),
         (
             "shaders/object.wgsl",
@@ -948,12 +1014,6 @@ mod tests {
             "for (; sent < samples; sent++)",
             1,
             "a count upwards whose body only sets `sent` to 2 as it leaves",
-        ),
-        (
-            "shaders/contact_shadows.wgsl",
-            "for (var i = SAMPLE_COUNT - 1; i >= 0; i--)",
-            1,
-            "a signed count down to 0",
         ),
         (
             "shaders/frame_gen.wgsl",

@@ -89,15 +89,12 @@ pub(crate) fn fg_rates() -> Option<(f32, f32)> {
         .or_else(aurora_render::fsr_fg_rates)
 }
 
-/// Frames shown per frame drawn by frame generation over the last second,
-/// while it shows frames: DLSS's from its frames shown per real frame
-/// presented (frames drawn that its presenter did not take do not lower
-/// it), FSR's from its pacing thread's rates.
+/// Frames shown per frame drawn while frame generation shows frames: DLSS's
+/// as it makes them (frames drawn that its presenter did not take do not
+/// lower it), FSR's over the last second, from its pacing thread's rates.
 pub(crate) fn fg_shown_per_drawn() -> Option<f32> {
-    use aurora_render::DlssFgShown as S;
-    let fg = aurora_render::dlss_fg_status();
-    if matches!(fg.shown, S::Presenter | S::TwoPresents(_) | S::Streamline(None)) && fg.per_drawn > 0.0 {
-        return Some(fg.per_drawn);
+    if let Some(count) = aurora_render::dlss_fg_count() {
+        return Some((count.frames + 1) as f32);
     }
     aurora_render::fsr_fg_rates()
         .filter(|(_, drawn)| *drawn > 0.0)
@@ -132,17 +129,24 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     let galley = fg_tag_galley(ui, size);
     let (rect, resp) = ui.allocate_exact_size(fg_tag_size(&galley), Sense::hover());
     paint_fg_tag(ui, p, galley, rect, fill);
+    resp.on_hover_text(fg_tag_tip())
+}
+
+/// What the tag stands for: who makes the frames, and how many now.
+pub(crate) fn fg_tag_tip() -> String {
     // (FSR's frame generation when it is the one that runs; on a Mac the
     // same pacing thread shows MetalFX's frames)
-    resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
+    if aurora_render::fsr_fg_rates().is_some() {
         if cfg!(target_os = "macos") {
-            aurora_i18n::tr!("fg-tag-tip-metalfx")
+            aurora_i18n::tr!("fg-tag-tip-metalfx").to_owned()
         } else {
-            aurora_i18n::tr!("fg-tag-tip-fsr")
+            aurora_i18n::tr!("fg-tag-tip-fsr").to_owned()
         }
     } else {
-        aurora_i18n::tr!("fg-tag-tip")
-    })
+        // (what it makes now: fewer than chosen, at times)
+        let made = aurora_render::dlss_fg_count().map_or(1, |count| count.frames);
+        aurora_i18n::tr!("fg-tag-tip-dlss", made = made)
+    }
 }
 
 /// Top of the graph scale (images/s) for these frames: above the fast
@@ -199,6 +203,9 @@ fn smooth<const N: usize>(avg: &mut [f32; N], now: &[f32; N], k: f32) {
 pub struct PerfData {
     pub frame_ms: VecDeque<f32>,
     pub fps: f32,
+    /// The rate the frames are held to (`bars::fps_target`), for the colour
+    /// of the frame rate; None when nothing holds them.
+    pub fps_target: Option<f32>,
     /// Frame times, refreshed with `fps`.
     pub frames: FrameStats,
     last_fps_update: Instant,
@@ -245,6 +252,7 @@ impl Default for PerfData {
         PerfData {
             frame_ms: VecDeque::with_capacity(HISTORY),
             fps: 0.0,
+            fps_target: None,
             frames: FrameStats::default(),
             last_fps_update: Instant::now(),
             frames_since: 0,
@@ -615,16 +623,6 @@ pub fn show(
     actions
 }
 
-fn fps_color(p: &Palette, fps: f32) -> Color32 {
-    if fps >= 55.0 {
-        p.teal
-    } else if fps >= 28.0 {
-        p.amber
-    } else {
-        p.danger
-    }
-}
-
 /// Frame rate on the left, average / min / max frame time on the right.
 /// While frame generation shows frames, the card reads like the top bar:
 /// the frames shown and their time apart (60 images/s, 16.7 ms), the
@@ -633,16 +631,12 @@ fn fps_color(p: &Palette, fps: f32) -> Color32 {
 fn headline(ui: &mut egui::Ui, p: &Palette, d: &PerfData) {
     let fg = fg_rates();
     let fps = fg.map_or(d.fps, |(shown, _)| shown);
+    let color = super::bars::fps_color(p, fps, d.fps_target);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(
-            RichText::new(aurora_i18n::number(fps as f64, 0))
-                .size(28.0)
-                .strong()
-                .color(fps_color(p, fps)),
-        );
+        ui.label(RichText::new(aurora_i18n::number(fps as f64, 0)).size(28.0).strong().color(color));
         if fg.is_some() {
-            fg_tag(ui, p, 15.0, fps_color(p, fps));
+            fg_tag(ui, p, 15.0, color);
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -996,6 +990,7 @@ mod tests {
             dlss_folder: None,
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

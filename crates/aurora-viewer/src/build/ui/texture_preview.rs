@@ -52,9 +52,18 @@ impl PickTarget {
 }
 
 enum Original {
-    Diffuse(Uuid),
+    Diffuse {
+        picture: Uuid,
+        /// The picture the stored alpha mode was made for (`mode_picture`),
+        /// and whether it had an alpha channel (if it was loaded).
+        mode_picture: Uuid,
+        had_alpha: Option<bool>,
+    },
     Legacy(Option<LegacyMaterial>),
-    Material { asset: Uuid, over: PbrOverride },
+    Material {
+        asset: Uuid,
+        over: PbrOverride,
+    },
     Map(Uuid),
     Sculpt(Uuid),
     Light(Option<aurora_prim::extra::LightImageParams>),
@@ -69,6 +78,9 @@ struct Saved {
     /// base material's (`texture::pbr_maps_shown`); `None` while unknown.
     /// `original` keeps the override alone, which is what Cancel restores.
     map_shown: Option<Uuid>,
+    /// The face's Blinn-Phong material was not loaded when the picker took
+    /// the face: `original` is not known yet, and nothing can be previewed.
+    material_loading: bool,
 }
 
 pub(super) struct Session {
@@ -80,6 +92,9 @@ pub(super) struct Session {
     saved: Vec<Saved>,
     last_preview: Option<Uuid>,
     remote_changed: bool,
+    /// The last choice sent to the simulator (a local file never is), none
+    /// since the Alpha mode control was used.
+    given: Option<Uuid>,
 }
 
 impl Session {
@@ -89,13 +104,43 @@ impl Session {
         crate::build::rekey_map(&mut self.faces, pairs);
     }
 
+    pub(super) fn previews_diffuse(&self, object: Uuid, face: u8) -> bool {
+        self.target == PickTarget::Diffuse && self.saved.iter().any(|saved| (saved.object, saved.face) == (object, face))
+    }
+
+    /// The Alpha mode control was used on these faces: the mode is made for
+    /// the pictures they show now, and only a later choice changes it.
+    pub(super) fn alpha_mode_chosen(&mut self, tool: &BuildTool, world: &World, scene: &crate::scene::Scene) {
+        self.given = None;
+        for saved in &mut self.saved {
+            if let Original::Diffuse {
+                mode_picture, had_alpha, ..
+            } = &mut saved.original
+                && let Some(idx) = world.objects.index_of_uuid(&saved.object)
+                && let Some(te) = world.objects.get(idx).and_then(|o| o.te.as_ref())
+            {
+                let picture = te.face(saved.face as usize).texture;
+                (*mode_picture, *had_alpha) = tool.mode_picture(world, scene, idx, saved.face, picture);
+            }
+        }
+    }
+
     fn capture(tool: &mut BuildTool, world: &World, env: &Env, target: PickTarget) -> Self {
         let mut saved = Vec::new();
         for s in super::texture::selected(tool, world) {
             let Some(object) = world.objects.get(s.idx) else { continue };
             let mut map_shown = None;
+            let legacy = matches!(target, PickTarget::Normal | PickTarget::Specular);
+            let material_loading = legacy && tool.material_loading(env.scene, world, s.idx, s.face, &s.te);
             let original = match target {
-                PickTarget::Diffuse => Original::Diffuse(s.te.texture),
+                PickTarget::Diffuse => {
+                    let (mode_picture, had_alpha) = tool.mode_picture(world, env.scene, s.idx, s.face, s.te.texture);
+                    Original::Diffuse {
+                        picture: s.te.texture,
+                        mode_picture,
+                        had_alpha,
+                    }
+                }
                 PickTarget::Normal | PickTarget::Specular => Original::Legacy(tool.face_legacy(env, world, s.idx, s.face, &s.te)),
                 PickTarget::PbrMaterial => Original::Material {
                     asset: BuildTool::gltf_asset(world, s.idx, s.face).unwrap_or_default(),
@@ -120,6 +165,7 @@ impl Session {
                 original,
                 local: object.local_appearance(if target == PickTarget::LightTexture { 0 } else { s.face as usize }),
                 map_shown,
+                material_loading,
             });
             // Object parameters, unlike texture entries, affect one prim.
             if matches!(target, PickTarget::Sculpt | PickTarget::LightTexture) {
@@ -135,6 +181,7 @@ impl Session {
             saved,
             last_preview: None,
             remote_changed: false,
+            given: None,
         }
     }
 
@@ -165,7 +212,7 @@ impl Session {
         }
         Some(match &saved.original {
             Original::Map(_) => return saved.map_shown,
-            Original::Diffuse(id) | Original::Sculpt(id) => *id,
+            Original::Diffuse { picture: id, .. } | Original::Sculpt(id) => *id,
             Original::Material { asset, .. } => *asset,
             Original::Legacy(material) => material
                 .as_ref()
@@ -299,6 +346,14 @@ impl BuildTool {
 
     fn preview_texture(&mut self, world: &mut World, env: &mut Env, id: Uuid) {
         let Some(mut session) = self.ui.texture_edit.take() else { return };
+        self.save_loaded_materials(world, env, &mut session);
+        if session.last_preview != Some(id) {
+            let sel = session.resolve(self, world);
+            if self.picture_must_wait(env.scene, world, session.target, id, &sel) {
+                self.ui.texture_edit = Some(session);
+                return;
+            }
+        }
         // OK after a preview confirms it without sending it a second time.
         if session.last_preview != Some(id) {
             let sel = session.resolve(self, world);
@@ -334,9 +389,43 @@ impl BuildTool {
                 }
                 session.last_preview = Some(id);
                 session.remote_changed = true;
+                session.given = Some(id);
             }
         }
         self.ui.texture_edit = Some(session);
+    }
+
+    /// A Normal or Specular picture for a face whose material is loading.
+    /// Asked before `admit_item` takes the picture out of the inventory. One
+    /// from the disk changes no material.
+    pub(super) fn picture_must_wait(
+        &mut self,
+        scene: &crate::scene::Scene,
+        world: &World,
+        target: PickTarget,
+        id: Uuid,
+        sel: &[Sel],
+    ) -> bool {
+        matches!(target, PickTarget::Normal | PickTarget::Specular)
+            && !world.local_assets.contains_key(&id)
+            && self.edit_must_wait(scene, world, sel)
+    }
+
+    /// The materials that have arrived since the picker took the faces.
+    fn save_loaded_materials(&mut self, world: &World, env: &Env, session: &mut Session) {
+        for saved in session.saved.iter_mut().filter(|saved| saved.material_loading) {
+            let Some(idx) = world.objects.index_of_uuid(&saved.object) else {
+                continue;
+            };
+            let te = world.objects.get(idx).and_then(|o| o.te.as_ref());
+            let Some(te) = te.and_then(|te| te.faces.get(saved.face as usize)).copied() else {
+                continue;
+            };
+            if !self.material_loading(env.scene, world, idx, saved.face, &te) {
+                saved.original = Original::Legacy(self.face_legacy(env, world, idx, saved.face, &te));
+                saved.material_loading = false;
+            }
+        }
     }
 
     /// A picker choice (OK, or a live one) with the inventory item behind it:
@@ -351,6 +440,9 @@ impl BuildTool {
         {
             let target = session.target;
             let sel = session.resolve(self, world);
+            if self.picture_must_wait(env.scene, world, target, id, &sel) {
+                return;
+            }
             if !super::texture::texture_drop::picker_takes(world, &sel, target, item) {
                 world.system_notice(
                     aurora_i18n::tr!("build-ui-texture-drop-restricted"),
@@ -380,10 +472,27 @@ impl BuildTool {
         self.restore_texture_preview(world, env);
     }
 
-    pub(super) fn dismiss_texture_picker(&mut self) {
+    pub(in crate::build) fn dismiss_texture_picker(&mut self) {
         self.ui.picker.open = false;
         self.ui.pick_target = None;
-        self.ui.texture_edit = None;
+        self.keep_texture_preview();
+    }
+
+    /// The picker lets go of its faces without a Cancel: they keep the last
+    /// choice, which was sent already (a local file is not). Their stored
+    /// alpha mode is to follow the last diffuse picture sent
+    /// (`alpha_follow`), unless the user set it after that one.
+    fn keep_texture_preview(&mut self) {
+        let Some(session) = self.ui.texture_edit.take() else { return };
+        let Some(to) = session.given else { return };
+        for saved in session.saved {
+            if let Original::Diffuse {
+                mode_picture, had_alpha, ..
+            } = saved.original
+            {
+                self.picture_given(saved.object, saved.face, mode_picture, had_alpha, to);
+            }
+        }
     }
 
     /// The selection changed under an open picker. LLTextureCtrl keeps it
@@ -393,7 +502,7 @@ impl BuildTool {
     /// edit disables the control, and closeDependentFloater closes the picker
     /// without a cancel (indra/newview/lltexturectrl.cpp).
     fn follow_texture_selection(&mut self, world: &World, env: &Env) {
-        self.ui.texture_edit = None;
+        self.keep_texture_preview();
         let Some(target) = self.ui.pick_target else { return };
         let session = Session::capture(self, world, env, target);
         if session.saved.is_empty() {
@@ -433,8 +542,8 @@ impl BuildTool {
                 .saved
                 .iter()
                 .filter_map(|saved| {
-                    if let Original::Diffuse(id) = saved.original {
-                        world.objects.index_of_uuid(&saved.object).map(|idx| ((idx, saved.face), id))
+                    if let Original::Diffuse { picture, .. } = saved.original {
+                        world.objects.index_of_uuid(&saved.object).map(|idx| ((idx, saved.face), picture))
                     } else {
                         None
                     }
@@ -468,8 +577,15 @@ impl BuildTool {
                 continue;
             };
             match &saved.original {
-                Original::Diffuse(_) => {}
+                Original::Diffuse { .. } => {}
                 Original::Legacy(original) => {
+                    if saved.material_loading {
+                        continue;
+                    }
+                    if self.material_loading(env.scene, world, idx, saved.face, &te) {
+                        self.say_material_left();
+                        continue;
+                    }
                     let current = self.face_legacy(env, world, idx, saved.face, &te);
                     let default = super::texture::default_legacy(env, &te);
                     let mut material = current.clone().unwrap_or_else(|| default.clone());
@@ -563,7 +679,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world
         .is_some_and(|s| s.selection != tool.selection || s.faces != tool.faces || s.linked != tool.selection_linked);
     if reopened {
         // Switching controls keeps the edits already applied to the old target.
-        tool.ui.texture_edit = None;
+        tool.keep_texture_preview();
     } else if !tool.ui.picker.open {
         tool.dismiss_texture_picker();
     } else if changed {
@@ -603,7 +719,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world
     if let Some(id) = accepted {
         let item = tool.ui.picker.chosen_item(id);
         tool.apply_choice(world, env, id, item);
-        tool.ui.texture_edit = None;
+        tool.keep_texture_preview();
         tool.ui.pick_target = None;
     } else if !tool.ui.picker.open {
         if tool.ui.picker.cancelled() {
@@ -716,6 +832,106 @@ mod tests {
         }
         tool.ui.pick_target = Some(target);
         tool.ui.texture_edit = None;
+    }
+
+    /// Over the photo mode, Escape is the open picker's before the
+    /// selection's: it is its Cancel, which gives the texture back.
+    #[test]
+    fn escape_over_the_photo_mode_cancels_the_picker() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            tool.open = true;
+            tool.ui.over_photo = true;
+            let before = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, before);
+            settle(&ctx, tool, world, env, 0.0);
+            assert!(super::super::asks(&ctx, tool), "Escape is the picker's");
+            // a choice shown at once on the object, not confirmed
+            tool.apply_choice(world, env, Uuid::from_u128(777), None);
+            assert_ne!(texture(world, prims[0], 0), before);
+            let selection = tool.selection.clone();
+            let mut settings = crate::build::BuildSettings::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    time: Some(5.0),
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| {
+                    super::super::shortcuts(&ctx, tool, world, &mut settings);
+                    show(&ctx, &p, tool, world, env);
+                },
+            );
+            output.textures_delta.clear();
+            assert!(!tool.ui.picker.open);
+            assert_eq!(texture(world, prims[0], 0), before, "given back");
+            assert!(tool.open);
+            assert_eq!(tool.selection, selection);
+            assert!(!super::super::asks(&ctx, tool), "the next Escape clears the selection");
+        });
+    }
+
+    /// Escape and a click on another swatch in one frame: the picker that
+    /// opens is not the one that was cancelled.
+    #[test]
+    fn a_picker_opened_after_a_cancel_stays_open() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let current = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 0.0);
+            tool.ui.picker.ask_cancel();
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 5.0);
+            assert!(tool.ui.picker.open);
+        });
+    }
+
+    /// A dialog over the picker ("Save material as") keeps its Escape.
+    #[test]
+    fn escape_under_a_dialog_leaves_the_picker_open() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            tool.open = true;
+            tool.ui.over_photo = true;
+            let current = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 0.0);
+            let mut settings = crate::build::BuildSettings::default();
+            let p = crate::theme::Theme::default().palette();
+            for (n, escape) in [false, false, true].into_iter().enumerate() {
+                let key = egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    time: Some(5.0 + n as f64),
+                    events: if escape { vec![key] } else { Vec::new() },
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |_| {
+                    super::super::shortcuts(&ctx, tool, world, &mut settings);
+                    show(&ctx, &p, tool, world, env);
+                    crate::ui::widgets::Modal::new(egui::Id::unique("over_the_picker")).show(&ctx, |ui| ui.label("Save as"));
+                }));
+            }
+            assert!(tool.ui.picker.open);
+        });
     }
 
     fn settle(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, env: &mut Env, time: f64) -> HashMap<String, egui::Pos2> {
@@ -1747,6 +1963,1242 @@ mod tests {
                 ],
             );
         }
+    }
+
+    /// The faces' stored materials: a repeat of 3 for the normal map, one of
+    /// `modes` and a cutoff of 40; and pictures with and without an alpha
+    /// channel.
+    fn store_modes(world: &mut World, env: &mut Env, prims: &[usize], modes: &[u8]) {
+        for (n, (&idx, &mode)) in prims.iter().zip(modes).enumerate() {
+            let id = Uuid::from_u128(700 + n as u128);
+            env.scene.legacy_mats.insert(
+                id,
+                LegacyMaterial {
+                    normal_st: [3.0, 1.0, 0.0, 0.0],
+                    diffuse_alpha_mode: mode,
+                    alpha_cutoff: 40,
+                    ..Default::default()
+                },
+            );
+            let o = world.objects.get_mut(idx).unwrap();
+            Arc::make_mut(o.te.as_mut().unwrap()).faces[0].material_id = id;
+        }
+        for id in [100, 101, OPAQUE.as_u128()] {
+            picture(env, Uuid::from_u128(id), false);
+        }
+        picture(env, HOLES, true);
+        picture(env, LEAVES, true);
+    }
+
+    const OPAQUE: Uuid = Uuid::from_u128(801);
+    const HOLES: Uuid = Uuid::from_u128(802);
+    const LEAVES: Uuid = Uuid::from_u128(803);
+
+    /// A picture arrives.
+    fn picture(env: &mut Env, id: Uuid, alpha: bool) {
+        use crate::scene::jobs::AlphaKind;
+        let kind = if alpha { AlphaKind::Mask } else { AlphaKind::Opaque };
+        env.scene.textures.alpha_channel_by_slot.resize(2, false);
+        env.scene.textures.register_local_image(id, u32::from(alpha), kind, alpha);
+    }
+
+    /// One frame of the app, the Build window closed.
+    fn update(tool: &mut BuildTool, world: &mut World, env: &Env) {
+        let settings = crate::build::BuildSettings::default();
+        tool.update(world, &settings, Some(env.scene), (0.0, 0.0), false, crate::build::Mods::default());
+    }
+
+    fn modes(tool: &mut BuildTool, world: &World, env: &Env, prims: &[usize]) -> Vec<Option<u8>> {
+        prims
+            .iter()
+            .map(|&idx| {
+                let te = *world.objects.get(idx).unwrap().te.as_ref().unwrap().face(0);
+                tool.face_legacy(env, world, idx, 0, &te).map(|m| m.diffuse_alpha_mode)
+            })
+            .collect()
+    }
+
+    /// The alpha modes in the materials sent since the last call (`None`: a
+    /// material removed).
+    fn modes_sent(tool: &mut BuildTool) -> Vec<Option<i32>> {
+        tool.out
+            .drain(..)
+            .filter_map(|command| match command {
+                NetCommand::Build(BuildCmd::Cap { cap, body, .. }) if cap == "RenderMaterials" => {
+                    crate::scene::legacy_mat::unzip_llsd(body.get("Zipped").as_binary())
+                }
+                _ => None,
+            })
+            .flat_map(|body| {
+                let faces = body.get("FullMaterialsPerFace").as_array().to_vec();
+                faces.into_iter().map(|face| {
+                    let material = face.get("Material");
+                    material.as_map().map(|_| material.get("DiffuseAlphaMode").as_i32())
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_stored_alpha_mode_follows_a_picture_confirmed_with_ok() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        // FSPanelFace::onSelectTexture: on OK, not while the picker previews
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            for (time, button, expected) in [(0.0, "common-cancel", NONE), (10.0, "common-ok", BLEND)] {
+                open(tool, world, env, PickTarget::Diffuse);
+                settle(&ctx, tool, world, env, time);
+                tool.preview_texture(world, env, HOLES);
+                tool.ui.picker.follow(HOLES);
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(NONE); 2], "live preview");
+                let positions = settle(&ctx, tool, world, env, time + 1.0);
+                let label = if button == "common-ok" {
+                    aurora_i18n::tr!("common-ok")
+                } else {
+                    aurora_i18n::tr!("common-cancel")
+                };
+                click(&ctx, tool, world, env, time + 2.0, positions[label]);
+                assert!(!tool.ui.picker.open);
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(expected); 2], "{button}");
+            }
+            assert_eq!(modes_sent(tool), [Some(i32::from(BLEND)); 2], "sent once per face");
+            update(tool, world, env);
+            assert_eq!(modes_sent(tool), []);
+        });
+    }
+
+    #[test]
+    fn a_new_picture_keeps_the_alpha_mode_somebody_chose() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, EMISSIVE, MASK, NONE};
+        for (stored, from, to, expected) in [
+            (MASK, HOLES, LEAVES, MASK),
+            (EMISSIVE, HOLES, LEAVES, EMISSIVE),
+            (NONE, HOLES, LEAVES, NONE),
+            (NONE, OPAQUE, LEAVES, BLEND),
+            (BLEND, HOLES, OPAQUE, NONE),
+            (MASK, HOLES, OPAQUE, NONE),
+            (MASK, HOLES, aurora_prim::te::BLANK_TEXTURE, NONE),
+        ] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[stored, NONE]);
+                set_texture(world, prims[0], 0, from);
+                set_texture(world, prims[1], 0, OPAQUE);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, to);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let material = tool.face_legacy(env, world, prims[0], 0, &te).unwrap();
+                assert_eq!(material.diffuse_alpha_mode, expected, "{stored} from {from} to {to}");
+                assert_eq!((material.alpha_cutoff, material.normal_st[0]), (40, 3.0));
+                // each face by its own picture and mode
+                let other = if to == LEAVES { BLEND } else { NONE };
+                assert_eq!(modes(tool, world, env, &prims[1..]), [Some(other)]);
+            });
+        }
+    }
+
+    #[test]
+    fn the_alpha_mode_waits_for_a_picture_that_is_loading() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, MASK, NONE};
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, MASK]);
+            let loading = Uuid::from_u128(810);
+            open(tool, world, env, PickTarget::Diffuse);
+            tool.preview_texture(world, env, loading);
+            tool.dismiss_texture_picker();
+            update(tool, world, env);
+            assert_eq!(modes(tool, world, env, prims), [Some(NONE), Some(MASK)]);
+            // updates sent before the simulator had the new picture: the one
+            // before, and another one
+            for late in [Uuid::from_u128(100), LEAVES] {
+                set_texture(world, prims[0], 0, late);
+                update(tool, world, env);
+            }
+            set_texture(world, prims[0], 0, loading);
+            picture(env, loading, true);
+            update(tool, world, env);
+            assert_eq!(modes(tool, world, env, prims), [Some(BLEND), Some(MASK)]);
+            assert_eq!(modes_sent(tool), [Some(i32::from(BLEND))]);
+        });
+    }
+
+    #[test]
+    fn the_alpha_mode_is_stored_when_the_open_picker_moves_to_another_face() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let both = std::mem::take(&mut tool.selection);
+            tool.selection = both[..1].to_vec();
+            open(tool, world, env, PickTarget::Diffuse);
+            tool.preview_texture(world, env, HOLES);
+            tool.selection = both[1..].to_vec();
+            tool.follow_texture_selection(world, env);
+            update(tool, world, env);
+            assert!(tool.ui.picker.open);
+            assert_eq!(modes(tool, world, env, prims), [Some(BLEND), Some(NONE)]);
+        });
+    }
+
+    #[test]
+    fn a_picture_confirmed_unchanged_leaves_the_alpha_mode() {
+        use crate::scene::legacy_mat::alpha_mode::{MASK, NONE};
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[MASK, NONE]);
+            let loading = Uuid::from_u128(810);
+            set_texture(world, prims[1], 0, loading);
+            for (n, own) in [(0, Uuid::from_u128(100)), (1, loading)] {
+                let both = tool.selection.clone();
+                tool.selection = vec![both[n]];
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, LEAVES);
+                tool.preview_texture(world, env, own);
+                tool.dismiss_texture_picker();
+                tool.selection = both;
+            }
+            picture(env, loading, true);
+            update(tool, world, env);
+            assert_eq!(modes(tool, world, env, prims), [Some(MASK), Some(NONE)]);
+            assert_eq!(modes_sent(tool), []);
+        });
+    }
+
+    #[test]
+    fn the_alpha_mode_control_wins_over_the_picture_being_chosen() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for picker_open in [true, false] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, HOLES);
+                if !picker_open {
+                    tool.dismiss_texture_picker();
+                }
+                let sel = super::super::texture::selected(tool, world);
+                tool.set_alpha_mode(env, world, &sel, NONE);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(NONE); 2], "picker open: {picker_open}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_dropped_picture_sets_the_alpha_mode_and_a_plain_face_sends_nothing() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE]);
+            let plain = world.objects.get_mut(prims[1]).unwrap();
+            Arc::make_mut(plain.te.as_mut().unwrap()).faces[0].material_id = Uuid::nil();
+            for &idx in prims {
+                tool.apply_inventory_surface_with(world, env, idx, &[0], HOLES, false, false, true);
+            }
+            update(tool, world, env);
+            assert_eq!(modes(tool, world, env, prims), [Some(BLEND), None]);
+            assert_eq!(modes_sent(tool), [Some(i32::from(BLEND))]);
+        });
+    }
+
+    #[test]
+    fn a_material_left_with_only_the_pictures_own_mode_is_removed() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            for id in [700, 701] {
+                let material = LegacyMaterial {
+                    diffuse_alpha_mode: NONE,
+                    ..Default::default()
+                };
+                env.scene.legacy_mats.insert(Uuid::from_u128(id), material);
+            }
+            open(tool, world, env, PickTarget::Diffuse);
+            tool.preview_texture(world, env, HOLES);
+            tool.dismiss_texture_picker();
+            update(tool, world, env);
+            assert_eq!(modes_sent(tool), [None; 2]);
+            assert_eq!(modes(tool, world, env, prims), [None; 2], "drawn by the picture's format");
+        });
+    }
+
+    #[test]
+    fn a_material_an_opaque_picture_makes_redundant_is_removed() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        // None chosen on a picture with alpha: the first face's material
+        // holds nothing else, the second one's a repeat
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let only_the_mode = LegacyMaterial {
+                diffuse_alpha_mode: NONE,
+                ..Default::default()
+            };
+            env.scene.legacy_mats.insert(Uuid::from_u128(700), only_the_mode);
+            for &idx in prims {
+                set_texture(world, idx, 0, HOLES);
+            }
+            for (to, sent, left) in [(LEAVES, vec![], Some(NONE)), (OPAQUE, vec![None], None)] {
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, to);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes_sent(tool), sent, "{to}");
+                assert_eq!(modes(tool, world, env, prims), [left, Some(NONE)], "{to}");
+            }
+        });
+    }
+
+    /// A picture from the disk with an alpha channel, shown on the faces.
+    fn show_local(tool: &mut BuildTool, world: &mut World, env: &mut Env) {
+        let local = Uuid::from_u128(820);
+        world.local_assets.insert(local, ("Local leaves".into(), false));
+        picture(env, local, true);
+        open(tool, world, env, PickTarget::Diffuse);
+        tool.preview_texture(world, env, local);
+    }
+
+    #[test]
+    fn a_none_chosen_over_a_local_picture_stays_and_one_left_from_the_region_does_not() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        for chosen in [true, false] {
+            for (picker_open, dropped) in [(true, false), (false, false), (false, true)] {
+                fixture(|world, tool, env, prims| {
+                    store_modes(world, env, prims, &[NONE, NONE]);
+                    show_local(tool, world, env);
+                    if !picker_open {
+                        tool.dismiss_texture_picker();
+                    }
+                    if chosen {
+                        let sel = super::super::texture::selected(tool, world);
+                        tool.set_alpha_mode(env, world, &sel, BLEND);
+                        tool.set_alpha_mode(env, world, &sel, NONE);
+                    }
+                    if dropped {
+                        for &idx in prims {
+                            tool.apply_inventory_surface_with(world, env, idx, &[0], HOLES, false, false, true);
+                        }
+                    } else {
+                        if !picker_open {
+                            open(tool, world, env, PickTarget::Diffuse);
+                        }
+                        tool.preview_texture(world, env, HOLES);
+                        tool.dismiss_texture_picker();
+                    }
+                    update(tool, world, env);
+                    let expected = if chosen { NONE } else { BLEND };
+                    let case = format!("chosen {chosen}, picker open {picker_open}, dropped {dropped}");
+                    assert_eq!(modes(tool, world, env, prims), [Some(expected); 2], "{case}");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_none_chosen_by_hand_outlives_the_picture_it_was_chosen_on() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        // the local copy removed from its list before the uploaded one is
+        // chosen, or the region's picture dropped by the texture store
+        for local in [true, false] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[BLEND, BLEND]);
+                if local {
+                    show_local(tool, world, env);
+                    tool.dismiss_texture_picker();
+                } else {
+                    for &idx in prims {
+                        set_texture(world, idx, 0, HOLES);
+                    }
+                }
+                let sel = super::super::texture::selected(tool, world);
+                tool.set_alpha_mode(env, world, &sel, NONE);
+                for &idx in prims {
+                    world.objects.get_mut(idx).unwrap().render.local_appearance.clear();
+                }
+                let gone = if local { Uuid::from_u128(820) } else { HOLES };
+                env.scene.textures.unregister_local(&gone);
+                assert_eq!(env.scene.textures.picture_alpha(&gone), None);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, LEAVES);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(NONE); 2], "local: {local}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_picture_confirmed_unchanged_keeps_the_memory_of_the_mode_chosen() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        // tried in the picker before it closes; none: dropped on the face
+        for tried in [&[HOLES][..], &[OPAQUE, HOLES], &[]] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[BLEND, BLEND]);
+                for &idx in prims {
+                    set_texture(world, idx, 0, HOLES);
+                }
+                let sel = super::super::texture::selected(tool, world);
+                tool.set_alpha_mode(env, world, &sel, NONE);
+                if tried.is_empty() {
+                    for &idx in prims {
+                        tool.apply_inventory_surface_with(world, env, idx, &[0], HOLES, false, false, true);
+                    }
+                } else {
+                    open(tool, world, env, PickTarget::Diffuse);
+                    for &id in tried {
+                        tool.preview_texture(world, env, id);
+                    }
+                    tool.dismiss_texture_picker();
+                }
+                update(tool, world, env);
+                // the texture store drops the picture
+                env.scene.textures.unregister_local(&HOLES);
+                assert_eq!(env.scene.textures.picture_alpha(&HOLES), None);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, LEAVES);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(NONE); 2], "{tried:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_none_chosen_for_several_faces_stays_only_where_the_picture_had_alpha() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[BLEND, NONE]);
+            set_texture(world, prims[0], 0, HOLES);
+            set_texture(world, prims[1], 0, OPAQUE);
+            let sel = super::super::texture::selected(tool, world);
+            tool.set_alpha_mode(env, world, &sel, NONE);
+            open(tool, world, env, PickTarget::Diffuse);
+            tool.preview_texture(world, env, LEAVES);
+            tool.dismiss_texture_picker();
+            update(tool, world, env);
+            assert_eq!(modes(tool, world, env, prims), [Some(NONE), Some(BLEND)]);
+        });
+    }
+
+    #[test]
+    fn the_alpha_mode_follows_a_picture_tried_after_the_control_was_used() {
+        use crate::scene::legacy_mat::alpha_mode::{MASK, NONE};
+        for (to, expected) in [(OPAQUE, NONE), (LEAVES, MASK)] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, HOLES);
+                let sel = super::super::texture::selected(tool, world);
+                tool.set_alpha_mode(env, world, &sel, MASK);
+                tool.preview_texture(world, env, to);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(expected); 2], "{to}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_pasted_alpha_mode_wins_over_the_open_picker() {
+        use super::super::texture::{copy_faces, paste_faces, selected};
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        use crate::ui::context::flags::{OBJECT_COPY, OBJECT_TRANSFER};
+        for cancel in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                set_texture(world, prims[1], 0, HOLES);
+                for &idx in prims {
+                    let o = world.objects.get_mut(idx).unwrap();
+                    o.update_flags |= OBJECT_COPY | OBJECT_TRANSFER;
+                    let props = aurora_net::build::ObjectProps {
+                        object_id: o.full_id,
+                        full: true,
+                        owner_id: world.agent_id,
+                        creator_id: world.agent_id,
+                        ..Default::default()
+                    };
+                    tool.props.insert(o.full_id, props);
+                }
+                let both = std::mem::take(&mut tool.selection);
+                tool.selection = vec![both[1]];
+                let sel = selected(tool, world);
+                tool.ui.face_clipboard = Some(copy_faces(tool, env, world, &sel));
+                tool.selection = vec![both[0]];
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, HOLES);
+                tool.out.clear();
+                let sel = selected(tool, world);
+                paste_faces(tool, world, env, &sel);
+                assert_eq!(modes_sent(tool), [Some(i32::from(NONE))], "the pasted material");
+                // whichever way a picker left open is closed after it
+                if cancel {
+                    tool.cancel_texture_picker(world, env);
+                } else {
+                    tool.dismiss_texture_picker();
+                }
+                update(tool, world, env);
+                assert_eq!(texture(world, prims[0], 0), HOLES, "cancel: {cancel}");
+                assert_eq!(modes_sent(tool), [], "cancel: {cancel}");
+            });
+        }
+    }
+
+    /// The region has not answered yet: the face still has the material id of
+    /// the material before, and that one is still loaded.
+    #[test]
+    fn a_picture_chosen_right_after_a_paste_keeps_the_pasted_material() {
+        use super::super::texture::{copy_faces, paste_faces, selected};
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        use crate::ui::context::flags::{OBJECT_COPY, OBJECT_TRANSFER};
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                let pasted = LegacyMaterial {
+                    normal_st: [5.0, 1.0, 0.0, 0.0],
+                    diffuse_alpha_mode: NONE,
+                    env_intensity: 9,
+                    ..Default::default()
+                };
+                env.scene.legacy_mats.insert(Uuid::from_u128(701), pasted.clone());
+                set_texture(world, prims[1], 0, OPAQUE);
+                for &idx in prims {
+                    let o = world.objects.get_mut(idx).unwrap();
+                    o.update_flags |= OBJECT_COPY | OBJECT_TRANSFER;
+                    let props = aurora_net::build::ObjectProps {
+                        object_id: o.full_id,
+                        full: true,
+                        owner_id: world.agent_id,
+                        creator_id: world.agent_id,
+                        ..Default::default()
+                    };
+                    tool.props.insert(o.full_id, props);
+                }
+                let both = std::mem::take(&mut tool.selection);
+                tool.selection = vec![both[1]];
+                let sel = selected(tool, world);
+                tool.ui.face_clipboard = Some(copy_faces(tool, env, world, &sel));
+                tool.selection = vec![both[0]];
+                let sel = selected(tool, world);
+                paste_faces(tool, world, env, &sel);
+                assert_eq!(texture(world, prims[0], 0), OPAQUE);
+                choose(tool, world, env, prims[0], dropped);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let followed = LegacyMaterial {
+                    diffuse_alpha_mode: BLEND,
+                    ..pasted
+                };
+                assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), Some(followed), "dropped: {dropped}");
+            });
+        }
+    }
+
+    /// "Occlude water" removes the material this way.
+    #[test]
+    fn a_picture_chosen_right_after_a_material_was_removed_does_not_bring_it_back() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                tool.legacy_put(world, vec![(prims[0], 0, None)]);
+                assert_eq!(modes_sent(tool), [None]);
+                choose(tool, world, env, prims[0], dropped);
+                assert_eq!(modes_sent(tool), [], "dropped: {dropped}");
+            });
+        }
+    }
+
+    /// The region gave the face a material that is not loaded yet, after an
+    /// edit made here: the picture waits for it, not for the edit's.
+    #[test]
+    fn the_alpha_mode_waits_for_a_material_changed_elsewhere_after_an_edit() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let edited = LegacyMaterial {
+                    normal_st: [5.0, 1.0, 0.0, 0.0],
+                    diffuse_alpha_mode: NONE,
+                    ..Default::default()
+                };
+                tool.legacy_put(world, vec![(prims[0], 0, Some(edited))]);
+                modes_sent(tool);
+                let elsewhere = Uuid::from_u128(750);
+                let o = world.objects.get_mut(prims[0]).unwrap();
+                Arc::make_mut(o.te.as_mut().unwrap()).faces[0].material_id = elsewhere;
+                choose(tool, world, env, prims[0], dropped);
+                assert_eq!(modes_sent(tool), [], "dropped: {dropped}");
+                let changed = LegacyMaterial {
+                    normal_st: [7.0, 1.0, 0.0, 0.0],
+                    diffuse_alpha_mode: NONE,
+                    ..Default::default()
+                };
+                env.scene.legacy_mats.insert(elsewhere, changed.clone());
+                update(tool, world, env);
+                assert_eq!(modes_sent(tool), [Some(i32::from(BLEND))], "dropped: {dropped}");
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let followed = LegacyMaterial {
+                    diffuse_alpha_mode: BLEND,
+                    ..changed
+                };
+                assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), Some(followed), "dropped: {dropped}");
+            });
+        }
+    }
+
+    /// The tags of the materials sent since the last call.
+    fn material_requests(tool: &mut BuildTool) -> Vec<u64> {
+        tool.out
+            .drain(..)
+            .filter_map(|command| match command {
+                NetCommand::Build(BuildCmd::Cap { cap, tag, .. }) if cap == "RenderMaterials" => Some(tag),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The region refuses a material, or a removal ("Occlude water"): the face
+    /// still has its own, and the next picture starts from that one.
+    #[test]
+    fn a_refused_material_no_longer_counts_as_the_faces_own() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        let edited = LegacyMaterial {
+            normal_st: [5.0, 1.0, 0.0, 0.0],
+            diffuse_alpha_mode: NONE,
+            ..Default::default()
+        };
+        for sent in [None, Some(edited)] {
+            for dropped in [false, true] {
+                fixture(|world, tool, env, prims| {
+                    let case = format!("sent: {sent:?}, dropped: {dropped}");
+                    store_modes(world, env, prims, &[NONE, NONE]);
+                    tool.selection.truncate(1);
+                    let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                    let own = tool.face_legacy(env, world, prims[0], 0, &te);
+                    tool.legacy_put(world, vec![(prims[0], 0, sent.clone())]);
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), sent, "{case}");
+                    let tags = material_requests(tool);
+                    assert_eq!(tags.len(), 1, "{case}");
+                    tool.on_cap_reply(world, tags[0], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), own, "{case}");
+                    choose(tool, world, env, prims[0], dropped);
+                    assert_eq!(modes_sent(tool), [Some(i32::from(BLEND))], "{case}");
+                    let followed = own.map(|own| LegacyMaterial {
+                        diffuse_alpha_mode: BLEND,
+                        ..own
+                    });
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), followed, "{case}");
+                });
+            }
+        }
+    }
+
+    /// The answer was lost, but the region stored the material: the one sent
+    /// stands in until the face's new one is loaded.
+    #[test]
+    fn a_lost_answer_keeps_the_material_sent_while_the_new_one_loads() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let sent = Some(LegacyMaterial {
+                normal_st: [5.0, 1.0, 0.0, 0.0],
+                ..Default::default()
+            });
+            tool.legacy_put(world, vec![(prims[0], 0, sent.clone())]);
+            let tags = material_requests(tool);
+            let o = world.objects.get_mut(prims[0]).unwrap();
+            Arc::make_mut(o.te.as_mut().unwrap()).faces[0].material_id = Uuid::from_u128(750);
+            tool.on_cap_reply(world, tags[0], Err("connection lost".into()));
+            let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+            assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), sent);
+        });
+    }
+
+    /// The object is out of view when the region refuses the material, and
+    /// comes back unchanged.
+    #[test]
+    fn a_refused_material_does_not_wait_for_an_object_out_of_view() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let object = world.objects.get(prims[0]).unwrap();
+            let (key, id) = (object.key, object.full_id);
+            let te = *object.te.as_ref().unwrap().face(0);
+            let own = tool.face_legacy(env, world, prims[0], 0, &te);
+            tool.legacy_put(world, vec![(prims[0], 0, None)]);
+            let tags = material_requests(tool);
+            world.objects.remove(&key);
+            assert_eq!(world.objects.index_of_uuid(&id), None);
+            tool.on_cap_reply(world, tags[0], Err("refused".into()));
+            for event in crate::demo::events() {
+                if matches!(event, aurora_net::NetEvent::ObjectUpdates { .. }) {
+                    world.apply(event);
+                }
+            }
+            let idx = world.objects.index_of_uuid(&id).unwrap();
+            let back = world.objects.get_mut(idx).unwrap();
+            Arc::make_mut(back.te.as_mut().unwrap()).faces[0] = te;
+            assert_eq!(tool.face_legacy(env, world, idx, 0, &te), own);
+        });
+    }
+
+    /// Only the last material sent for a face counts, whatever the order of
+    /// the region's answers.
+    #[test]
+    fn a_refused_material_leaves_a_newer_one_alone() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+            let own = tool.face_legacy(env, world, prims[0], 0, &te);
+            let material = |repeats| {
+                Some(LegacyMaterial {
+                    normal_st: [repeats, 1.0, 0.0, 0.0],
+                    ..Default::default()
+                })
+            };
+            // the same material twice: told apart by the request, not by its values
+            for older_first in [true, false] {
+                tool.legacy_put(world, vec![(prims[0], 0, material(5.0))]);
+                tool.legacy_put(world, vec![(prims[0], 0, material(5.0))]);
+                let tags = material_requests(tool);
+                assert_eq!(tags.len(), 2);
+                if older_first {
+                    tool.on_cap_reply(world, tags[0], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), material(5.0));
+                    tool.on_cap_reply(world, tags[1], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), own);
+                } else {
+                    tool.on_cap_reply(world, tags[1], Ok(aurora_llsd::Llsd::Undef));
+                    tool.on_cap_reply(world, tags[0], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), material(5.0));
+                }
+            }
+            // the newer one refused, the older one not answered yet
+            tool.legacy_put(world, vec![(prims[0], 0, material(5.0))]);
+            tool.legacy_put(world, vec![(prims[0], 0, material(6.0))]);
+            let tags = material_requests(tool);
+            tool.on_cap_reply(world, tags[1], Err("refused".into()));
+            tool.on_cap_reply(world, tags[0], Ok(aurora_llsd::Llsd::Undef));
+            assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), own);
+            // one request for two faces, one of them edited again since
+            let faces = |repeats| vec![(prims[0], 0, material(repeats)), (prims[1], 0, material(repeats))];
+            let other = *world.objects.get(prims[1]).unwrap().te.as_ref().unwrap().face(0);
+            let others_own = tool.face_legacy(env, world, prims[1], 0, &other);
+            tool.legacy_put(world, faces(6.0));
+            tool.legacy_put(world, vec![(prims[0], 0, material(7.0))]);
+            let tags = material_requests(tool);
+            tool.on_cap_reply(world, tags[0], Err("refused".into()));
+            assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), material(7.0));
+            assert_eq!(tool.face_legacy(env, world, prims[1], 0, &other), others_own);
+        });
+    }
+
+    /// What the region is asked to store since the last call.
+    fn materials_sent(tool: &mut BuildTool) -> Vec<Option<LegacyMaterial>> {
+        tool.out
+            .drain(..)
+            .filter_map(|command| match command {
+                NetCommand::Build(BuildCmd::Cap { cap, body, .. }) if cap == "RenderMaterials" => {
+                    crate::scene::legacy_mat::unzip_llsd(body.get("Zipped").as_binary())
+                }
+                _ => None,
+            })
+            .flat_map(|body| body.get("FullMaterialsPerFace").as_array().to_vec())
+            .map(|face| {
+                let material = face.get("Material");
+                material.as_map().map(|_| LegacyMaterial::from_llsd(material))
+            })
+            .collect()
+    }
+
+    /// A material told apart by the repeat of its normal map.
+    fn repeated(repeats: f32) -> LegacyMaterial {
+        LegacyMaterial {
+            normal_map: Uuid::from_u128(860),
+            normal_st: [repeats, 1.0, 0.0, 0.0],
+            specular_map: Uuid::from_u128(861),
+            specular_exp: 90,
+            ..Default::default()
+        }
+    }
+
+    /// The region gives face 0 another material.
+    fn material_changed(world: &mut World, idx: usize, id: Uuid) {
+        let o = world.objects.get_mut(idx).unwrap();
+        Arc::make_mut(o.te.as_mut().unwrap()).faces[0].material_id = id;
+    }
+
+    /// The region's answer to the materials of face 0: their new ids.
+    fn stored_as(world: &World, idx: usize, id: Uuid) -> Result<aurora_llsd::Llsd, String> {
+        let mut face = aurora_llsd::Llsd::new_map();
+        face.insert("Face", 0);
+        face.insert("ID", world.objects.get(idx).unwrap().key.local_id as i32);
+        face.insert("MaterialID", aurora_llsd::Llsd::Binary(id.as_bytes().to_vec()));
+        let list = aurora_llsd::Llsd::Array(vec![face]);
+        let mut answer = aurora_llsd::Llsd::new_map();
+        answer.insert("Zipped", aurora_llsd::Llsd::Binary(crate::scene::legacy_mat::zip_llsd(&list)));
+        Ok(answer)
+    }
+
+    const ELSEWHERE: Uuid = Uuid::from_u128(750);
+
+    /// Face 0 of the first prim, the only one selected, has a material that
+    /// is not loaded yet; an older edit made here was refused, or not.
+    fn loading(world: &mut World, tool: &mut BuildTool, env: &mut Env, prims: &[usize], refused: bool) {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        store_modes(world, env, prims, &[NONE, NONE]);
+        tool.selection.truncate(1);
+        let mut tags = Vec::new();
+        if refused {
+            tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(5.0)))]);
+            tags = material_requests(tool);
+        }
+        material_changed(world, prims[0], ELSEWHERE);
+        for tag in tags {
+            tool.on_cap_reply(world, tag, Err("refused".into()));
+        }
+        tool.status.clear();
+    }
+
+    /// Every control of the panel goes through `edit_legacy`: nothing is sent
+    /// while the face's material is loading, and the user is told. Once it is
+    /// there, its other values stay.
+    #[test]
+    fn an_edit_is_not_made_before_the_faces_material_is_loaded() {
+        for refused in [false, true] {
+            fixture(|world, tool, env, prims| {
+                loading(world, tool, env, prims, refused);
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                assert_eq!(materials_sent(tool), [], "refused: {refused}");
+                assert!(!tool.status.is_empty(), "refused: {refused}");
+                env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let edited = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(7.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(edited)], "refused: {refused}");
+            });
+        }
+    }
+
+    /// One face still loading holds the edit of all the selected ones: none
+    /// is changed without the others.
+    #[test]
+    fn an_edit_of_several_faces_waits_for_all_of_them() {
+        fixture(|world, tool, env, prims| {
+            let both = tool.selection.clone();
+            loading(world, tool, env, prims, false);
+            tool.selection = both;
+            let sel = super::super::texture::selected(tool, world);
+            assert_eq!(sel.len(), 2);
+            tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+            assert_eq!(materials_sent(tool), []);
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+            assert_eq!(materials_sent(tool).len(), 2);
+        });
+    }
+
+    /// The region does not know the material: there is nothing to keep, and
+    /// the face can be given a new one.
+    #[test]
+    fn a_material_the_region_does_not_know_does_not_block_the_face() {
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            env.scene.legacy_mats.unknown_to_the_region(ELSEWHERE);
+            let sel = super::super::texture::selected(tool, world);
+            tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+            assert_eq!(materials_sent(tool).len(), 1);
+        });
+    }
+
+    #[test]
+    fn copy_waits_for_the_material_and_keeps_what_was_copied_before() {
+        use super::super::texture::{copy_to_clipboard, selected};
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            let both = std::mem::take(&mut tool.selection);
+            tool.selection = vec![world.objects.get(prims[1]).unwrap().key];
+            let sel = selected(tool, world);
+            copy_to_clipboard(tool, env, world, &sel);
+            let repeats = |tool: &BuildTool| {
+                let clip = tool.ui.face_clipboard.as_ref().unwrap();
+                clip[0].legacy.as_ref().map(|m| m.normal_st[0])
+            };
+            assert_eq!(repeats(tool), Some(3.0));
+            tool.selection = both;
+            let sel = selected(tool, world);
+            copy_to_clipboard(tool, env, world, &sel);
+            assert_eq!(repeats(tool), Some(3.0), "the face still loading is not copied");
+            assert!(!tool.status.is_empty());
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            copy_to_clipboard(tool, env, world, &sel);
+            assert_eq!(repeats(tool), Some(7.0));
+        });
+    }
+
+    /// A map that may not be copied stays the target's: Paste has to know it.
+    #[test]
+    fn paste_waits_when_it_keeps_a_map_of_the_face() {
+        use super::super::texture::{copy_faces, paste_faces, selected};
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            let sel = selected(tool, world);
+            for kept in [true, false] {
+                let mut clip = copy_faces(tool, env, world, &sel);
+                clip[0].legacy = Some(LegacyMaterial {
+                    normal_map: Uuid::nil(),
+                    ..repeated(4.0)
+                });
+                (clip[0].normal_kept, clip[0].specular_kept) = (kept, false);
+                clip[0].face.glow = 0.5;
+                clip[0].image.full = true;
+                tool.ui.face_clipboard = Some(clip);
+                let glow = |world: &World| world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0).glow;
+                let before = glow(world);
+                paste_faces(tool, world, env, &sel);
+                if kept {
+                    assert_eq!(materials_sent(tool), []);
+                    assert_eq!(glow(world), before, "nothing of the paste is applied");
+                    env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+                    paste_faces(tool, world, env, &sel);
+                    let pasted = materials_sent(tool);
+                    assert_eq!(pasted[0].as_ref().unwrap().normal_map, repeated(7.0).normal_map);
+                    assert_eq!(pasted[0].as_ref().unwrap().normal_st[0], 4.0);
+                    // the next round pastes everything on a face still loading
+                    material_changed(world, prims[0], Uuid::from_u128(751));
+                } else {
+                    let whole = materials_sent(tool);
+                    assert_eq!(whole.len(), 1, "a whole material needs nothing of the face's own");
+                }
+            }
+        });
+    }
+
+    /// The picker opened, or turned to the face, before its material was
+    /// loaded: Cancel puts back the map the material has.
+    #[test]
+    fn cancel_in_a_picker_opened_too_early_keeps_the_faces_own_map() {
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            open(tool, world, env, PickTarget::Normal);
+            tool.preview_texture(world, env, Uuid::from_u128(870));
+            assert_eq!(materials_sent(tool), []);
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            tool.preview_texture(world, env, Uuid::from_u128(870));
+            let previewed = LegacyMaterial {
+                normal_map: Uuid::from_u128(870),
+                ..repeated(7.0)
+            };
+            assert_eq!(materials_sent(tool), [Some(previewed)]);
+            tool.cancel_texture_picker(world, env);
+            assert_eq!(materials_sent(tool), [Some(repeated(7.0))]);
+        });
+    }
+
+    /// A no-copy picture stays in the inventory while the face's material is
+    /// loading, and goes into the object once it can be put on the face.
+    #[test]
+    fn a_picture_is_not_taken_from_the_inventory_while_the_material_loads() {
+        use crate::world::inventory::actions;
+        fixture(|world, tool, env, prims| {
+            let (picture, owner_mask) = (Uuid::from_u128(400), actions::MODIFY | actions::TRANSFER);
+            let item = pbr_map_faces(world, tool, prims, owner_mask);
+            tool.selection = vec![world.objects.get(prims[0]).unwrap().key];
+            loading(world, tool, env, prims, false);
+            open(tool, world, env, PickTarget::Normal);
+            tool.apply_choice(world, env, picture, Some(item));
+            assert!(world.inventory.items.contains_key(&item));
+            assert_eq!(materials_sent(tool), []);
+            assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-wait"));
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            tool.apply_choice(world, env, picture, Some(item));
+            let sent = materials_sent(tool);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].as_ref().unwrap().normal_map, picture);
+        });
+    }
+
+    /// "Align planar faces" is not ticked without aligning anything, and a
+    /// resize says that it left the repeats of the maps.
+    #[test]
+    fn align_and_a_resize_say_that_the_material_is_loading() {
+        use super::super::texture::{selected, set_planar_align};
+        fixture(|world, tool, env, prims| {
+            loading(world, tool, env, prims, false);
+            let sel = selected(tool, world);
+            set_planar_align(tool, world, env, &sel, true);
+            assert!(!tool.ui.planar_align);
+            assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-wait"));
+            tool.status.clear();
+            tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+            assert_eq!(materials_sent(tool), []);
+            assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-left"));
+            env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+            set_planar_align(tool, world, env, &sel, true);
+            assert!(tool.ui.planar_align);
+        });
+    }
+
+    /// A resize does not send a material the face had before: one sent from
+    /// here is only a guess at what the face has once its id has changed.
+    #[test]
+    fn a_resize_does_not_bring_back_a_material_sent_before() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for unknown in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(5.0)))]);
+                let tag = material_requests(tool)[0];
+                tool.on_cap_reply(world, tag, Ok(aurora_llsd::Llsd::Undef));
+                material_changed(world, prims[0], ELSEWHERE);
+                if unknown {
+                    env.scene.legacy_mats.unknown_to_the_region(ELSEWHERE);
+                }
+                tool.status.clear();
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                assert_eq!(materials_sent(tool), [], "unknown: {unknown}");
+                if unknown {
+                    assert!(tool.status.is_empty(), "nothing is loading");
+                } else {
+                    assert_eq!(tool.status, aurora_i18n::tr!("build-material-loading-left"));
+                }
+                let own = LegacyMaterial {
+                    specular_exp: 33,
+                    ..repeated(7.0)
+                };
+                env.scene.legacy_mats.insert(ELSEWHERE, own.clone());
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let resized = LegacyMaterial {
+                    normal_st: [te.scale_s, te.scale_t, 0.0, 0.0],
+                    specular_st: [te.scale_s, te.scale_t, own.specular_st[2], own.specular_st[3]],
+                    ..own
+                };
+                assert_eq!(materials_sent(tool), [Some(resized)], "unknown: {unknown}");
+            });
+        }
+    }
+
+    /// A resize right after an edit changes the repeats of the material just
+    /// sent: its new id is on the face before it is loaded, or the face still
+    /// shows the first of two edits.
+    #[test]
+    fn a_resize_starts_from_the_last_edit() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for (edits, loaded) in [(1, false), (1, true), (2, false), (2, true)] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                let mut tags = Vec::new();
+                for n in 1..=edits {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(4.0 + n as f32)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                tool.on_cap_reply(world, tags[0], stored_as(world, prims[0], first));
+                material_changed(world, prims[0], first);
+                if loaded {
+                    env.scene.legacy_mats.insert(first, repeated(5.0));
+                }
+                let mut resized = repeated(4.0 + edits as f32);
+                tool.status.clear();
+                tool.send_stretch_materials(world, Some(env.scene), prims[0], false);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                resized.normal_st[..2].copy_from_slice(&[te.scale_s, te.scale_t]);
+                resized.specular_st[..2].copy_from_slice(&[te.scale_s, te.scale_t]);
+                assert_eq!(materials_sent(tool), [Some(resized)], "{edits} edits, loaded: {loaded}");
+                assert!(tool.status.is_empty(), "{edits} edits, loaded: {loaded}: {}", tool.status);
+            });
+        }
+    }
+
+    /// Two quick edits, and the region answers the first one before the
+    /// second: the face shows the first one's material for a moment. The next
+    /// edit starts from the second.
+    #[test]
+    fn a_third_edit_starts_from_the_second_while_the_region_stores_the_first() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for answered in [true, false] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let mut tags = Vec::new();
+                for repeats in [5.0, 6.0] {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(repeats)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                if answered {
+                    tool.on_cap_reply(world, tags[0], stored_as(world, prims[0], first));
+                }
+                material_changed(world, prims[0], first);
+                env.scene.legacy_mats.insert(first, repeated(5.0));
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let third = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(6.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(third)], "answered: {answered}");
+            });
+        }
+    }
+
+    /// The same with another picture as the third change.
+    #[test]
+    fn a_picture_starts_from_the_second_edit_while_the_region_stores_the_first() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let edit = |repeats| LegacyMaterial {
+                    diffuse_alpha_mode: NONE,
+                    ..repeated(repeats)
+                };
+                let mut tags = Vec::new();
+                for repeats in [5.0, 6.0] {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(edit(repeats)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                tool.on_cap_reply(world, tags[0], stored_as(world, prims[0], first));
+                material_changed(world, prims[0], first);
+                env.scene.legacy_mats.insert(first, edit(5.0));
+                choose(tool, world, env, prims[0], dropped);
+                let followed = LegacyMaterial {
+                    diffuse_alpha_mode: BLEND,
+                    ..edit(6.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(followed)], "dropped: {dropped}");
+            });
+        }
+    }
+
+    /// The answers to two quick edits arrive in the other order: the first
+    /// one's material is still our own, and the second keeps counting.
+    #[test]
+    fn the_second_edit_counts_when_its_answer_arrives_first() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for loaded in [true, false] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let mut tags = Vec::new();
+                for repeats in [5.0, 6.0] {
+                    tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(repeats)))]);
+                    tags.extend(material_requests(tool));
+                }
+                let first = Uuid::from_u128(761);
+                tool.on_cap_reply(world, tags[1], stored_as(world, prims[0], Uuid::from_u128(762)));
+                material_changed(world, prims[0], first);
+                if loaded {
+                    env.scene.legacy_mats.insert(first, repeated(5.0));
+                }
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let edited = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(6.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(edited)], "loaded: {loaded}");
+            });
+        }
+    }
+
+    /// The region's answers name both materials sent; a third one on the face
+    /// is somebody else's, and counts.
+    #[test]
+    fn a_material_changed_elsewhere_after_two_edits_is_waited_for() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for removed in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let sent = [Some(repeated(5.0)), (!removed).then(|| repeated(6.0))];
+                for (n, material) in sent.into_iter().enumerate() {
+                    tool.legacy_put(world, vec![(prims[0], 0, material)]);
+                    let id = if n == 1 && removed {
+                        Uuid::nil()
+                    } else {
+                        Uuid::from_u128(761 + n as u128)
+                    };
+                    let tag = material_requests(tool)[0];
+                    tool.on_cap_reply(world, tag, stored_as(world, prims[0], id));
+                }
+                material_changed(world, prims[0], ELSEWHERE);
+                let sel = super::super::texture::selected(tool, world);
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                assert_eq!(materials_sent(tool), [], "removed: {removed}");
+                env.scene.legacy_mats.insert(ELSEWHERE, repeated(7.0));
+                tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = 99);
+                let edited = LegacyMaterial {
+                    alpha_cutoff: 99,
+                    ..repeated(7.0)
+                };
+                assert_eq!(materials_sent(tool), [Some(edited)], "removed: {removed}");
+            });
+        }
+    }
+
+    /// The user's own edit does not block the next one: the material the
+    /// region gives the face for it counts as known before it is loaded.
+    #[test]
+    fn an_own_edit_does_not_block_the_next_one() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        // the object's update before the region's answer, and after it, with
+        // and without the material's id in the answer
+        for (update_first, named) in [(true, true), (false, true), (true, false), (false, false)] {
+            let case = format!("update first: {update_first}, named: {named}");
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                tool.legacy_put(world, vec![(prims[0], 0, Some(repeated(5.0)))]);
+                let tag = material_requests(tool)[0];
+                let id = Uuid::from_u128(761);
+                let edit = |tool: &mut BuildTool, world: &World, env: &Env, cutoff: u8| {
+                    let sel = super::super::texture::selected(tool, world);
+                    tool.edit_legacy(env, world, &sel, |m| m.alpha_cutoff = cutoff);
+                };
+                if update_first {
+                    material_changed(world, prims[0], id);
+                    edit(tool, world, env, 98);
+                    assert_eq!(materials_sent(tool).len(), 1, "{case}");
+                }
+                let answer = if named {
+                    stored_as(world, prims[0], id)
+                } else {
+                    Ok(aurora_llsd::Llsd::Undef)
+                };
+                tool.on_cap_reply(world, tag, answer);
+                material_changed(world, prims[0], id);
+                edit(tool, world, env, 99);
+                let sent = materials_sent(tool);
+                assert_eq!(sent.len(), 1, "{case}");
+                assert_eq!(
+                    sent[0].as_ref().map(|m| (m.normal_st[0], m.alpha_cutoff)),
+                    Some((5.0, 99)),
+                    "{case}"
+                );
+            });
+        }
+    }
+
+    /// The picture with holes, dropped on the face or confirmed in the picker.
+    fn choose(tool: &mut BuildTool, world: &mut World, env: &mut Env, idx: usize, dropped: bool) {
+        if dropped {
+            tool.apply_inventory_surface_with(world, env, idx, &[0], HOLES, false, false, true);
+        } else {
+            open(tool, world, env, PickTarget::Diffuse);
+            tool.preview_texture(world, env, HOLES);
+            tool.dismiss_texture_picker();
+        }
+        update(tool, world, env);
     }
 
     #[test]

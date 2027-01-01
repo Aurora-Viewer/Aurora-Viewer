@@ -137,12 +137,12 @@ impl HudScales {
                 Some(read) => {
                     if read.repaired() {
                         // rewritten without the sizes this build cannot read
-                        crate::tolerant::backup(&path);
+                        crate::tolerant::backup_bytes(&path, bytes);
                     }
                     read.value
                 }
                 None => {
-                    crate::tolerant::backup(&path);
+                    crate::tolerant::backup_bytes(&path, bytes);
                     Vec::new()
                 }
             },
@@ -485,6 +485,22 @@ impl World {
             idx = parent;
         }
         None
+    }
+
+    /// Object `idx` is a prim of a HUD that is hidden while others stay
+    /// (`kept_huds`): neither drawn, nor picked, nor its text or media shown.
+    /// Never an object that is no HUD of ours.
+    pub fn hud_put_away(&self, idx: usize) -> bool {
+        self.kept_huds
+            .as_ref()
+            .is_some_and(|kept| self.hud_root(idx).is_some() && !self.hud_among(idx, kept))
+    }
+
+    /// Object `idx` is a prim of one of these HUDs (ids of their roots).
+    pub fn hud_among(&self, idx: usize, huds: &[Uuid]) -> bool {
+        self.hud_root(idx)
+            .and_then(|root| self.objects.get(root))
+            .is_some_and(|root| huds.contains(&root.full_id))
     }
 
     /// The lower bound of the HUD view zoom: `LOCKED_VIEW_MIN` while RLVa

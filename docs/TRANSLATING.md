@@ -319,11 +319,13 @@ Ukrainian have none. The main ones, to look up before choosing another word:
   the infinitive, plurals one / few / many / other.
 
 `tr!` borrows labels without variables from the cache; a message with
-variables returns a `String`. `Localized<T>` caches an array of labels for
-each language, so that a change also applies to the menus already open.
-Dates are messages with named components. For visible decimals, use
-`number` or `number_text`, and `integer` to group thousands; the egui
-controls use the same separator, and `parse_number` accepts it on input.
+variables returns a `String`. `tr_typed!` is for a message around what the
+user typed: `tr!` puts the grid's own money in place of every `L$`, there
+too. `Localized<T>` caches an array of labels for each language, so that a
+change also applies to the menus already open. Dates are messages with
+named components. For visible decimals, use `number` or `number_text`, and
+`integer` to group thousands; the egui controls use the same separator, and
+`parse_number` accepts it on input.
 
 Translate only what Aurora writes for the user. Protocol fields, command or
 widget identifiers, UUIDs, font names and saved identifiers stay stable.

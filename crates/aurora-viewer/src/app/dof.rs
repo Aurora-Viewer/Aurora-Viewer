@@ -19,37 +19,102 @@ use super::App;
 use crate::dof::{self, FocusMode};
 use aurora_render::{DepthOfField, Renderer};
 
-/// AURORA_DEMO_DOF=<f-number>:<focus distance m>[:debug]: the effect on,
-/// at that aperture, focused at that distance (no transition).
-fn demo_lens() -> Option<(f32, f32, bool)> {
-    static DEMO: std::sync::OnceLock<Option<(f32, f32, bool)>> = std::sync::OnceLock::new();
-    *DEMO.get_or_init(|| {
-        let v = std::env::var("AURORA_DEMO_DOF").ok()?;
+/// AURORA_DEMO_DOF=<f-number>:<focus distance m>[:<largest blur>]
+/// [:bokeh=<highlights %>[,<sides>[,<rim %>]]][:debug]: the effect on, at that
+/// aperture, focused at that distance (no transition), its largest blur (pixels
+/// of the window) Preferences' unless given, and within what Preferences allow;
+/// with the photo's bokeh if given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DemoLens {
+    f_number: f32,
+    distance: f32,
+    largest: Option<f32>,
+    bokeh: dof::Bokeh,
+    debug: bool,
+}
+
+impl DemoLens {
+    fn parse(v: &str) -> Option<DemoLens> {
         let mut parts = v.split(':');
-        let n = parts.next()?.parse().ok()?;
-        let d = parts.next()?.parse().ok()?;
-        Some((n, d, parts.next() == Some("debug")))
-    })
+        let f_number = parts.next()?.parse().ok()?;
+        let distance = parts.next()?.parse().ok()?;
+        let rest: Vec<&str> = parts.collect();
+        Some(DemoLens {
+            f_number,
+            distance,
+            largest: rest.first().and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()),
+            bokeh: rest
+                .iter()
+                .find_map(|v| v.strip_prefix("bokeh="))
+                .map_or_else(Default::default, parse_bokeh),
+            debug: rest.last() == Some(&"debug"),
+        })
+    }
+
+    /// The user's settings `s` with this lens.
+    fn applied(&self, s: &dof::Settings) -> dof::Settings {
+        dof::Settings {
+            enabled: true,
+            f_number: self.f_number,
+            max_coc: self
+                .largest
+                .map_or(s.max_coc, |v| v.clamp(*dof::MAX_COC.start(), *dof::MAX_COC.end())),
+            ..s.clone()
+        }
+    }
+}
+
+/// `<highlights %>[,<sides>[,<rim %>]]`, what is missing or no number neutral.
+pub(super) fn parse_bokeh(v: &str) -> dof::Bokeh {
+    let mut parts = v.split(',').map(str::trim);
+    let mut bokeh = dof::Bokeh {
+        highlights: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        sides: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        rim: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+    };
+    bokeh.sanitize();
+    bokeh
+}
+
+fn demo_lens() -> Option<DemoLens> {
+    static DEMO: std::sync::OnceLock<Option<DemoLens>> = std::sync::OnceLock::new();
+    *DEMO.get_or_init(|| DemoLens::parse(&std::env::var("AURORA_DEMO_DOF").ok()?))
 }
 
 impl App {
-    /// The largest blur, in pixels, of a photo of `size` taken now from a
-    /// `window` (pixels): None when no depth of field may be drawn (the lens
-    /// `dof_frame` gives, without its conditions of the moment).
-    pub(super) fn photo_dof_max_coc(&self, size: (u32, u32), window: (u32, u32)) -> Option<f32> {
-        let s = if self.demo && demo_lens().is_some() {
-            dof::Settings {
-                enabled: true,
-                ..self.settings.dof.clone()
-            }
+    /// How far, in pixels, the depth of field of a photo of `size` taken now
+    /// from a `window` (pixels) reads around each of its own: 0 when none may be
+    /// drawn (the lens `dof_frame` gives, without its conditions of the moment).
+    pub(super) fn photo_dof_reach(&self, size: (u32, u32), window: (u32, u32)) -> u32 {
+        let (s, bokeh) = if let Some(demo) = self.demo.then(demo_lens).flatten() {
+            (demo.applied(&self.settings.dof), demo.bokeh)
         } else if self.panels.snapshot {
-            self.settings.snapshot.dof.applied(&self.settings.dof).0
+            let photo = &self.settings.snapshot.dof;
+            (photo.applied(&self.settings.dof).0, photo.bokeh)
         } else {
-            self.settings.dof.clone()
+            (self.settings.dof.clone(), dof::Bokeh::default())
         };
+        if !s.enabled {
+            return 0;
+        }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view = dof::View::photo(self.camera.fov_y, window, aspect, size.1);
-        s.enabled.then(|| dof::lens(&s, 1.0, view, false).max_coc)
+        let lens = bokeh.on(dof::lens(&s, 1.0, view, false));
+        if self.true_lens_on() {
+            return crate::snapshot::true_lens::reach(&lens);
+        }
+        aurora_render::dof_tile_reach(lens.max_coc, lens.pixel, lens.highlights > 0.0)
+    }
+
+    /// Whether this frame's lens may draw discs: the scene then lists its lights
+    /// for it (`Scene::lens_lights`).
+    pub(super) fn lens_draws_discs(&self) -> bool {
+        if let Some(demo) = self.demo.then(demo_lens).flatten() {
+            return demo.bokeh.highlights > 0;
+        }
+        let photo = &self.settings.snapshot.dof;
+        let drawn = self.in_world() && !self.pano_open() && !self.capture_360.drawing_face();
+        self.panels.snapshot && photo.enabled && photo.bokeh.highlights > 0 && drawn
     }
 
     /// The lens of this frame, None when the effect is off (or in edit mode
@@ -57,12 +122,9 @@ impl App {
     /// window's, or a photo's).
     pub(super) fn dof_frame(&mut self, renderer: &mut Renderer, dt: f32, view: dof::View) -> Option<DepthOfField> {
         let demo = self.demo.then(demo_lens).flatten();
-        if let Some((n, d, debug)) = demo {
-            let s = dof::Settings {
-                enabled: true,
-                f_number: n,
-                ..self.settings.dof.clone()
-            };
+        if let Some(demo) = demo {
+            let s = demo.applied(&self.settings.dof);
+            let (n, d) = (demo.f_number, demo.distance);
             self.dof_focus.set(d);
             if self.frame_count == 600 {
                 // the scene's distances along the view axis, to read the captures
@@ -76,11 +138,12 @@ impl App {
                     .map(|(_, a)| format!("{:.1}", dof::distance_along(eye, at, a.position)))
                     .collect();
                 log::info!(
-                    "dof demo: f/{n}, focus {d} m; own avatar at {avatar:.1} m, other avatars at {} m",
+                    "dof demo: f/{n}, focus {d} m, largest blur {} px; own avatar at {avatar:.1} m, other avatars at {} m",
+                    s.max_coc,
                     others.join(", ")
                 );
             }
-            return Some(dof::lens(&s, d, view, debug));
+            return Some(demo.bokeh.on(dof::lens(&s, d, view, demo.debug)));
         }
         // the Director's lens while its window is open with its depth of
         // field on: at its own aperture, focused on the lock's target or at
@@ -110,7 +173,7 @@ impl App {
             (self.settings.dof.clone(), None)
         };
         if !s.enabled
-            || (self.build.open && !s.in_edit)
+            || super::photo_edit::tools_turn_lens_off(self.build.open, s.in_edit, self.photo_full_frame())
             || posing_turns_dof_off(self.ik_editor.posing(), self.ik_editor.poser_dof(), self.panels.snapshot)
             || !self.in_world()
         {
@@ -125,7 +188,7 @@ impl App {
             let d = self.snapshots.vf.af.distance();
             self.dof_focus.set(d);
             let (near, far) = self.snapshots.vf.zone.map_or((d, d), |z| z.at(d));
-            let mut lens = dof::lens(&s, near, view, false);
+            let mut lens = photo.bokeh.on(dof::lens(&s, near, view, false));
             lens.focus_far = far;
             return Some(lens);
         }
@@ -161,6 +224,9 @@ impl App {
         let transition = s.transition;
         let focus = self.dof_focus.update(target, dt, transition);
         let mut lens = dof::lens(&s, focus, view, false);
+        if self.panels.snapshot {
+            lens = photo.bokeh.on(lens);
+        }
         // focus peaking in manual focus, on the view only (never a photo)
         if viewfinder && photo.focus == crate::dof::PhotoFocus::Manual && self.snapshots.capturing.is_none() {
             lens.peaking = crate::ui::viewfinder::peaking_color(&self.palette, self.settings.snapshot.viewfinder.peaking).map(|c| {
@@ -189,7 +255,7 @@ impl App {
             (self.settings.dof.clone(), None)
         };
         let lens_on = s.enabled
-            && !(self.build.open && !s.in_edit)
+            && !super::photo_edit::tools_turn_lens_off(self.build.open, s.in_edit, self.photo_full_frame())
             && !posing_turns_dof_off(self.ik_editor.posing(), self.ik_editor.poser_dof(), self.panels.snapshot)
             && self.in_world();
         // the Director's lens, a 360° picture (no depth of field), and the
@@ -233,7 +299,49 @@ fn posing_turns_dof_off(posing: bool, poser_dof: bool, photo_open: bool) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::posing_turns_dof_off;
+    use super::{DemoLens, posing_turns_dof_off};
+    use crate::dof::Bokeh;
+
+    #[test]
+    fn the_demo_lens_takes_a_largest_blur() {
+        let lens = |largest, debug| {
+            Some(DemoLens {
+                f_number: 1.4,
+                distance: 7.9,
+                largest,
+                bokeh: Bokeh::default(),
+                debug,
+            })
+        };
+        assert_eq!(DemoLens::parse("1.4:7.9"), lens(None, false));
+        assert_eq!(DemoLens::parse("1.4:7.9:debug"), lens(None, true));
+        assert_eq!(DemoLens::parse("1.4:7.9:48"), lens(Some(48.0), false));
+        assert_eq!(DemoLens::parse("1.4:7.9:48:debug"), lens(Some(48.0), true));
+        assert_eq!(DemoLens::parse("1.4"), None);
+        let with = |highlights, sides, rim| Bokeh { highlights, sides, rim };
+        for (asked, largest, bokeh) in [
+            ("1.4:7.9:bokeh=60", None, with(60, 0, 0)),
+            ("1.4:7.9:48:bokeh=60,6", Some(48.0), with(60, 6, 0)),
+            ("1.4:7.9:48:bokeh=100,5,-30", Some(48.0), with(100, 5, -30)),
+            ("1.4:7.9:48:bokeh=900,4,x", Some(48.0), with(100, 0, 0)),
+        ] {
+            let parsed = DemoLens::parse(asked).expect("a lens");
+            assert_eq!((parsed.largest, parsed.bokeh, parsed.debug), (largest, bokeh, false), "{asked}");
+        }
+    }
+
+    #[test]
+    fn the_demo_lens_blurs_no_more_than_preferences_can() {
+        let user = crate::dof::Settings::default();
+        let largest = |v: &str| DemoLens::parse(v).expect("a lens").applied(&user).max_coc;
+        assert_eq!(largest("1.4:7.9:48"), 48.0);
+        // (each more tiles looked in for every one of the image)
+        assert_eq!(largest("1.4:7.9:1000000"), 64.0);
+        assert_eq!(largest("1.4:7.9:0"), 1.0);
+        for v in ["1.4:7.9", "1.4:7.9:inf", "1.4:7.9:NaN", "1.4:7.9:debug"] {
+            assert_eq!(largest(v), user.max_coc, "{v}");
+        }
+    }
 
     #[test]
     fn the_photo_window_keeps_its_depth_of_field_while_posing() {

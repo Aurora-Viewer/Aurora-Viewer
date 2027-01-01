@@ -24,17 +24,20 @@ const MAX_WORKERS: usize = 12;
 
 /// The initial set holds up the first frame. Later sets can compile
 /// alongside scene downloads, decoding and geometry builds. A settings
-/// build is useful only as long as its receiver still wants it.
+/// build is useful only as long as its receiver still wants it, and so is
+/// the second camera's: its window shows nothing until then, so it is not
+/// left for the time other programs leave over.
 #[derive(Clone, Copy)]
 pub(super) enum Schedule<'a> {
     Immediate,
     Background,
     Settings(&'a std::sync::Weak<()>),
+    SecondCamera(&'a std::sync::Weak<()>),
 }
 
 impl Schedule<'_> {
     pub(super) fn cancelled(self) -> bool {
-        matches!(self, Self::Settings(ticket) if ticket.strong_count()==0)
+        matches!(self, Self::Settings(ticket) | Self::SecondCamera(ticket) if ticket.strong_count()==0)
     }
 
     fn workers(self, available: usize) -> usize {
@@ -45,18 +48,49 @@ impl Schedule<'_> {
         n.clamp(1, MAX_WORKERS)
     }
 
-    /// Only call on a dedicated compiler thread. On Windows the scene
-    /// workers already run below normal, so let them run before us.
-    pub(super) fn set_priority(self) {
+    /// Below every other work of the PC (Windows). The frames' threads go
+    /// before those at normal priority too (frame_priority.rs).
+    #[cfg(any(windows, test))]
+    fn last(self) -> bool {
+        matches!(self, Self::Background | Self::Settings(_))
+    }
+
+    /// Only call on a dedicated compiler thread, for as long as what it
+    /// returns lives. On Windows the workers of the scene, its saves and its
+    /// writes, below normal, go before us.
+    #[must_use = "the thread is back at normal priority when this is dropped"]
+    pub(super) fn set_priority(self) -> Lowered {
         #[cfg(windows)]
-        if !matches!(self, Self::Immediate) {
-            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
-            // SAFETY: the pseudo-handle for this thread is always valid.
-            // A refused request only leaves its priority unchanged.
-            unsafe {
-                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-            }
+        if self.last() {
+            use windows_sys::Win32::System::Threading::THREAD_PRIORITY_LOWEST;
+            priority(THREAD_PRIORITY_LOWEST);
         }
+        Lowered
+    }
+}
+
+/// A compiler thread at its [`Schedule`]'s priority. Dropped before the thread
+/// ends, which then ends at normal priority: Windows holds a lock of the whole
+/// process while a thread ends, that every other one needs to start or to end.
+/// With the processor full, a frame that started or ended a thread was seen to
+/// wait more than two seconds, until such a compile was over: 5 times in 251
+/// openings of the second camera, 2 in 1366 since its threads end like this.
+pub(super) struct Lowered;
+
+impl Drop for Lowered {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL);
+    }
+}
+
+#[cfg(windows)]
+fn priority(wanted: i32) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: the pseudo-handle for this thread is always valid.
+    // A refused request only leaves its priority unchanged.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), wanted);
     }
 }
 
@@ -74,6 +108,10 @@ fn order<K: PartialEq>(keys: &[K]) -> Vec<usize> {
 /// A pipeline the batch will make.
 pub(super) struct Slot(usize);
 
+/// A failed optimization may fall back to a different pipeline in the
+/// same batch. Its caller must handle the absence of the optimized one.
+pub(super) struct OptionalSlot(Slot);
+
 /// A [`PipeDesc`] whose texts outlive the closure that wrote it.
 #[derive(Clone)]
 pub(super) struct Owned {
@@ -88,6 +126,14 @@ pub(super) struct Owned {
 }
 
 impl Owned {
+    /// Distinguish failures of a material variant from the original pipeline.
+    pub(super) fn with_label(&self, label: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            ..self.clone()
+        }
+    }
+
     pub(super) fn new(d: PipeDesc<'_>) -> Self {
         Self {
             label: d.label.to_owned(),
@@ -125,6 +171,7 @@ impl Owned {
 
 struct Job<'a> {
     module: &'a wgpu::ShaderModule,
+    optional: bool,
     /// The fragment stage's module where it is not `module`
     /// ([`Batch::add_folded`]).
     fragment: Option<&'a wgpu::ShaderModule>,
@@ -146,26 +193,38 @@ impl Job<'_> {
         )
     }
 
-    fn make(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+    fn make(&self, device: &wgpu::Device) -> Option<wgpu::RenderPipeline> {
         let d = &self.desc;
         fn borrowed(c: &[(String, f64)]) -> Vec<(&str, f64)> {
             c.iter().map(|(k, v)| (k.as_str(), *v)).collect()
         }
         let constants = borrowed(&d.constants);
-        make_pipeline_folded(
-            device,
-            self.module,
-            self.fragment,
-            self.layout,
-            PipeDesc {
-                label: &d.label,
-                vs: &d.vs,
-                fs: d.fs.as_deref(),
-                constants: &constants,
-                ..d.rest
-            },
-            &borrowed(&d.fold),
-        )
+        let make = || {
+            make_pipeline_folded(
+                device,
+                self.module,
+                self.fragment,
+                self.layout,
+                PipeDesc {
+                    label: &d.label,
+                    vs: &d.vs,
+                    fs: d.fs.as_deref(),
+                    constants: &constants,
+                    ..d.rest
+                },
+                &borrowed(&d.fold),
+                self.optional,
+            )
+        };
+        if !self.optional {
+            return Some(make());
+        }
+        let (pipeline, error) = crate::gpu_alloc::scoped_error(device, make);
+        if let Some(error) = error {
+            log::warn!("pipeline '{}': using the regular shader ({error})", d.label);
+            return None;
+        }
+        Some(pipeline)
     }
 }
 
@@ -180,11 +239,18 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            optional: false,
             fragment: None,
             layout,
             desc: Owned::new(d),
         });
         Slot(jobs.len() - 1)
+    }
+
+    pub(super) fn add_optional(&self, module: &'a wgpu::ShaderModule, layout: &'a wgpu::PipelineLayout, d: PipeDesc<'_>) -> OptionalSlot {
+        let slot = self.add(module, layout, d);
+        self.jobs.borrow_mut()[slot.0].optional = true;
+        OptionalSlot(slot)
     }
 
     /// A pipeline already described, made again with `fold` as constants of
@@ -202,6 +268,7 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            optional: false,
             fragment,
             layout,
             desc: Owned {
@@ -228,14 +295,19 @@ impl<'a> Batch<'a> {
         }
         let jobs = self.jobs.into_inner();
         let started = Instant::now();
-        let made: Vec<OnceLock<wgpu::RenderPipeline>> = jobs.iter().map(|_| OnceLock::new()).collect();
+        let made: Vec<OnceLock<Option<wgpu::RenderPipeline>>> = jobs.iter().map(|_| OnceLock::new()).collect();
         let available = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
         let workers = schedule.workers(available).min(jobs.len());
         let parent = crate::gpu_alloc::enclosing();
         // the workers take this thread's cache, its scope's on a renderer's
         // pipeline worker (pipeline_cache::enter)
         let cache = crate::pipeline_cache::capture(device);
-        let order = order(&jobs.iter().map(Job::key).collect::<Vec<_>>());
+        let mut order = order(&jobs.iter().map(Job::key).collect::<Vec<_>>());
+        if cfg!(target_os = "macos") {
+            // A Metal compiler crash also fails concurrent jobs. Leave the
+            // optional shaders for this thread after the required ones.
+            order.retain(|&i| !jobs[i].optional);
+        }
         let next = AtomicUsize::new(0);
         let mut ran = 0;
         std::thread::scope(|s| {
@@ -244,7 +316,7 @@ impl<'a> Batch<'a> {
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
-                        schedule.set_priority();
+                        let _lowered = schedule.set_priority();
                         let _cache = crate::pipeline_cache::enter(cache);
                         crate::gpu_alloc::on_worker(device, parent, || {
                             while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -273,7 +345,7 @@ impl<'a> Batch<'a> {
             );
             return None;
         }
-        // No worker could start. Finish on this thread instead.
+        // Finish jobs held back on Metal, or all jobs if no worker started.
         for (job, slot) in jobs.iter().zip(&made) {
             if slot.get().is_none() {
                 if schedule.cancelled() {
@@ -287,7 +359,9 @@ impl<'a> Batch<'a> {
             jobs.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        Some(Done(made.into_iter().map(OnceLock::into_inner).collect()))
+        Some(Done(
+            made.into_iter().map(|slot| slot.into_inner().expect("all jobs ran")).collect(),
+        ))
     }
 }
 
@@ -304,6 +378,14 @@ impl Resolve for Slot {
     type Out = wgpu::RenderPipeline;
     fn resolve(self, done: &mut Done) -> wgpu::RenderPipeline {
         done.0[self.0].take().expect("a batch's slot is taken once, after its run")
+    }
+}
+
+impl Resolve for OptionalSlot {
+    type Out = Option<wgpu::RenderPipeline>;
+    fn resolve(self, done: &mut Done) -> Self::Out {
+        let Slot(index) = self.0;
+        done.0[index].take()
     }
 }
 
@@ -346,6 +428,94 @@ mod tests {
             assert_eq!(Schedule::Immediate.workers(available), available.min(MAX_WORKERS));
             assert_eq!(Schedule::Background.workers(available), available.div_ceil(2).min(MAX_WORKERS));
         }
+    }
+
+    /// The second camera's window waits for its set: given up with it, on
+    /// half of the processor, and not after every other work of the PC.
+    #[test]
+    fn the_second_cameras_set_is_not_compiled_last() {
+        let window = std::sync::Arc::new(());
+        let waiting = std::sync::Arc::downgrade(&window);
+        let schedule = Schedule::SecondCamera(&waiting);
+        assert!(!schedule.last() && Schedule::Settings(&waiting).last() && Schedule::Background.last());
+        assert_eq!(schedule.workers(12), 6);
+        assert!(!schedule.cancelled());
+        drop(window);
+        assert!(schedule.cancelled());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_thread_that_compiles_last_ends_at_normal_priority() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+        std::thread::spawn(|| {
+            // SAFETY: the calling thread's own pseudo-handle.
+            let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            let lowered = Schedule::Background.set_priority();
+            assert_eq!(now(), THREAD_PRIORITY_LOWEST);
+            drop(lowered);
+            assert_eq!(now(), THREAD_PRIORITY_NORMAL);
+        })
+        .join()
+        .expect("thread");
+    }
+
+    #[test]
+    fn rejecting_an_optional_pipeline_preserves_the_regular_batch_on_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("optional pipeline test"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0,0.0,0.0,1.0); }
+                 @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }"
+                    .into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&Default::default());
+        let d = PipeDesc {
+            label: "regular",
+            vs: "vs",
+            fs: Some("fs"),
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            a2c: false,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            gbuf: None,
+            albedo: false,
+            range: None,
+            depth_format: None,
+            depth_bias: Default::default(),
+            constants: &[],
+            polygon_line: false,
+            unclipped_depth: false,
+        };
+        let batch = Batch::default();
+        let regular = batch.add(&module, &layout, d);
+        let missing = batch.add_optional(
+            &module,
+            &layout,
+            PipeDesc {
+                label: "bad",
+                fs: Some("absent"),
+                ..d
+            },
+        );
+        let fast = batch.add_optional(&module, &layout, d);
+        let (mut done, error) = crate::gpu_alloc::scoped_error(&device, || batch.run(&device));
+        assert!(error.is_none(), "regular batch failed: {error:?}");
+        let _regular = regular.resolve(&mut done);
+        assert!(missing.resolve(&mut done).is_none());
+        assert!(fast.resolve(&mut done).is_some());
     }
 
     #[test]

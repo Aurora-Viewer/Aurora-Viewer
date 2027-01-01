@@ -247,15 +247,18 @@ fn append_podium(lists: &mut DrawLists, cmd: DrawCmd, floor: Vec3) {
     let radius = PODIUM_RADIUS.hypot(PODIUM_DEPTH * 0.5);
     let cmd = cmd.with_bounds(center, radius);
     lists.opaque.push(cmd);
-    // CPU supplemental draws are consumed alongside the GPU avatar draws in
-    // both water captures. Omitting the solid here exposes reflected soles.
-    lists.reflection.push(ShadowCaster {
+    let solid = ShadowCaster {
         cmd,
         center,
         radius,
         alpha: false,
         two_sided: false,
-    });
+    };
+    // CPU supplemental draws are consumed alongside the GPU avatar draws in
+    // both water captures. Omitting the solid here exposes reflected soles.
+    lists.reflection.push(solid);
+    // a studio light under the podium does not shine through it
+    lists.shadow_casters.push(solid);
 }
 
 fn ocean() -> (Vec<Vertex>, Vec<u16>) {
@@ -282,7 +285,7 @@ impl Stage {
             } else {
                 (Vec3::new(16384.0, 16384.0, 1.0), floor + Vec3::Z * WATER_OFFSET)
             };
-            renderer.records.set(
+            renderer.records.set_if_changed(
                 *record,
                 DrawRecord {
                     model: Mat4::from_scale_rotation_translation(scale, rotation, center).to_cols_array_2d(),

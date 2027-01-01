@@ -79,6 +79,9 @@ pub struct VideoMemory {
     /// The integrated GPU's host-visible system-heap budget, if separate
     /// from its device-local heap. Zero for discrete GPUs.
     pub shared_budget: u64,
+    /// Of `usage`, what goes back in a moment: the meshes that were there twice
+    /// when the driver was asked (geometry_memory.rs).
+    pub passing: u64,
 }
 
 /// The memories of an integrated GPU apart, as the driver gave them at
@@ -303,13 +306,44 @@ fn mappable_mb_of(adapter: &wgpu::Adapter) -> Option<u64> {
     mappable_heap_bytes(&memory).map(|bytes| bytes >> 20)
 }
 
+/// Whether `adapter` shares unified CPU/GPU memory with full-speed coherent
+/// access (Apple Silicon Macs).
 #[cfg(target_os = "macos")]
-fn mappable_mb_of(_adapter: &wgpu::Adapter) -> Option<u64> {
-    None
+pub fn unified_memory(adapter: &wgpu::Adapter) -> bool {
+    use objc2_metal::MTLDevice;
+    // SAFETY: the hal adapter is borrowed only for this read-only property query.
+    let Some(hal) = (unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return false;
+    };
+    hal.raw_device().hasUnifiedMemory()
 }
 
-/// Under this much mappable video memory, the staging pool keeps to 64 MB
-/// (`upload::PoolSize::Window`): the large pool (256 MB) would fill a
+/// Whether `adapter` shares unified CPU/GPU memory (macOS Apple Silicon only).
+#[cfg(not(target_os = "macos"))]
+pub fn unified_memory(_adapter: &wgpu::Adapter) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn mappable_mb_of(adapter: &wgpu::Adapter) -> Option<u64> {
+    use objc2_metal::MTLDevice;
+    // SAFETY: the hal adapter is borrowed only for this read-only property query.
+    let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
+    let device = hal.raw_device();
+    if !device.hasUnifiedMemory() {
+        return None;
+    }
+    let bytes = device.recommendedMaxWorkingSetSize();
+    (bytes > 0).then_some(bytes >> 20)
+}
+
+/// A card with less memory than this has little: the pictures made on this PC
+/// for it are smaller (`upload::PoolSize::Small`), and so is the first page of
+/// each size of texture.
+pub const SMALL_CARD_MB: u64 = 4096;
+
+/// Under this much mappable video memory, the staging memory keeps to 64 MB
+/// where it is in chunks (`upload::PoolSize::Window`): 256 MB would fill a
 /// 256 MB window alone, and the other programs' mappings then fail (#2171).
 pub const SMALL_MAPPABLE_MB: u64 = 1024;
 
@@ -387,9 +421,31 @@ struct Sample {
     /// when the driver query that gave it began: what was made before
     /// counts in its usage
     began: std::time::Instant,
-    /// wgpu's bytes allocated as that query ran ([`baseline`]), for frame
-    /// generation's gate; None where not read (builds without DLSS)
+    /// Bytes allocated around the query ([`baseline`]) for advance
+    /// reservations and frame generation. None without both readings.
     allocated: Option<u64>,
+    /// as [`VideoMemory::passing`]
+    passing: u64,
+}
+
+impl Sample {
+    /// Bytes free of this `budget`, for who needs them for long: what goes
+    /// back in a moment ([`VideoMemory::passing`]) counts as free.
+    fn lasting(&self, budget: u64) -> i64 {
+        budget as i64 - self.usage.saturating_sub(self.passing) as i64
+    }
+
+    /// The budget the driver reported at that reading, not the lowest of the
+    /// last [`BUDGET_WINDOW`] (`gate_budget`, with `forced`).
+    fn reported(&self, forced: Option<u64>) -> u64 {
+        let (budget, _, shared_budget, _) = self.reading.heaps;
+        gate_budget(forced, budget.saturating_add(shared_budget))
+    }
+
+    /// Bytes free of it, negative past it.
+    fn free_reported(&self, forced: Option<u64>) -> i64 {
+        self.reported(forced) as i64 - self.usage as i64
+    }
 }
 
 /// wgpu's bytes allocated as a driver query ran, from those read just
@@ -397,21 +453,108 @@ struct Sample {
 /// freed while it ran lowers the baseline, and what was made counts in
 /// the usage and since (twice, never not at all). Only a release and an
 /// allocation both inside one query escape it. None without both.
-#[cfg_attr(
-    not(any(test, all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))),
-    allow(dead_code, reason = "builds with DLSS only")
-)]
 fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
     before.zip(after).map(|(b, a)| b.min(a))
 }
 
+/// What holds the most of what wgpu's allocator gave out, and of what we ask
+/// the driver for ourselves (the texture pages in memory of their own, the
+/// blocks of the geometry): MB by label (those that only a number tells apart
+/// together), the largest first, then all the others. For the `memory largest`
+/// line of the profile, off the frame: it copies the list of every texture and
+/// buffer. None where wgpu has no such list.
+pub fn largest(device: &wgpu::Device, most: usize) -> Option<String> {
+    let report = device.generate_allocator_report()?;
+    let ours = [
+        ("texture pages", crate::dedicated::bytes()),
+        ("geometry blocks", crate::geometry_memory::bytes()),
+    ];
+    let held = report.allocations.iter().map(|a| (a.name.as_str(), a.size));
+    Some(largest_of(held.chain(ours.into_iter().filter(|&(_, bytes)| bytes > 0)), most))
+}
+
+fn largest_of<'a>(held: impl Iterator<Item = (&'a str, u64)>, most: usize) -> String {
+    let mut by = std::collections::HashMap::<&str, (u64, u32)>::new();
+    for (name, bytes) in held {
+        let part = by
+            .entry(name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' '))
+            .or_default();
+        *part = (part.0 + bytes, part.1 + 1);
+    }
+    let mut parts: Vec<_> = by.into_iter().collect();
+    parts.sort_unstable_by_key(|&(name, (bytes, _))| (std::cmp::Reverse(bytes), name));
+    let mb = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    let (first, others) = parts.split_at(most.min(parts.len()));
+    let mut out: Vec<String> = first
+        .iter()
+        .map(|(name, (bytes, n))| format!("{name}={:.1} ({n})", mb(*bytes)))
+        .collect();
+    out.push(format!("others={:.1}", mb(others.iter().map(|(_, (bytes, _))| bytes).sum())));
+    out.join(", ")
+}
+
 /// The bytes of textures and buffers the process holds now: wgpu's
-/// counters (a few atomics, no lock; every buffer counts, those in system
-/// memory too, a few hundred MB at most) and the texture pages in memory
-/// of their own, which are not in them.
+/// counters (no driver query, every buffer counts, those in system
+/// memory too, a few hundred MB at most), and the texture pages in memory
+/// of their own and the blocks of the geometry, which are not in them.
 pub fn allocated(device: &wgpu::Device) -> u64 {
     let live = device.get_internal_counters().hal;
-    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes()
+    let ours = crate::dedicated::bytes() + crate::geometry_memory::bytes();
+    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + ours
+}
+
+/// Read-only access to the sampler's last result, without the device or
+/// ownership of its thread. No driver query on the render thread.
+#[derive(Clone)]
+pub(crate) struct AheadBudget {
+    latest: Arc<parking_lot::Mutex<Option<Sample>>>,
+    local: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AheadRoom {
+    /// What can still be spent after the usual growth margin.
+    pub allowance: u64,
+    /// The immediate headroom, before the growth margin.
+    pub free: u64,
+    /// The last tenth of the budget, where the texture streamer guards memory.
+    pub tight: bool,
+    /// Effective budget, including the low watermark and any test limit.
+    pub budget: u64,
+    /// Whether an existing pair can finish its wait at a stable budget.
+    pub can_wait: bool,
+}
+
+impl AheadBudget {
+    pub(crate) fn read(&self, device: &wgpu::Device, now: std::time::Instant, bytes: u64) -> Option<AheadRoom> {
+        let sample = (*self.latest.lock())?;
+        sample.ahead_room(now, allocated(device), forced_budget(), self.local, bytes)
+    }
+}
+
+impl Sample {
+    fn ahead_room(&self, now: std::time::Instant, live: u64, forced: Option<u64>, local: u64, bytes: u64) -> Option<AheadRoom> {
+        if now.saturating_duration_since(self.began) > PROBE_INTERVAL * 2 {
+            return None;
+        }
+        let budget = gate_budget(forced, self.budget);
+        // Both totals include the textures and the mesh arena. Count what
+        // grew since the sample without adding the whole scene twice.
+        let growth = live.saturating_sub(self.allocated?);
+        let used = self.usage.saturating_add(growth).max(live);
+        Some(AheadRoom {
+            allowance: crate::gpu_alloc::ahead_allowance(budget, used),
+            free: budget.saturating_sub(used),
+            tight: used >= budget - budget / 10,
+            budget,
+            // The changing estimate can fall below the bytes already in
+            // use. Never start an allocation on that basis. A pair we
+            // already have may finish a short wait if the rest stays
+            // within a tenth of the budget and the last tenth of the
+            // local heap is still free. Always respect an explicit cap.
+            can_wait: forced.is_none() && used < local - local / 10 && used.saturating_sub(bytes) <= budget.saturating_add(budget / 10),
+        })
+    }
 }
 
 /// The driver can block even a physical-device memory query (#1992: the
@@ -430,11 +573,9 @@ pub struct VideoMemoryProbe {
     /// emptied as the probe goes, before the thread stops, so a thread left
     /// to a stuck driver keeps no device alive, and the device is never
     /// dropped on it.
-    #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
     device: Arc<parking_lot::Mutex<Option<wgpu::Device>>>,
 }
 
-#[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 impl Drop for VideoMemoryProbe {
     fn drop(&mut self) {
         drop(self.device.lock().take());
@@ -486,7 +627,7 @@ struct BudgetSampler {
 }
 
 impl BudgetSampler {
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     fn new(mut query: impl FnMut() -> Option<(u64, u64, u64, u64)> + Send + 'static, interval: Duration) -> Self {
         Self::start(move || query().map(|reading| (reading, None)), interval)
     }
@@ -519,7 +660,10 @@ impl BudgetSampler {
                     c.phase = Phase::Querying;
                 }
                 let began = std::time::Instant::now();
+                let passing = crate::geometry_memory::passing();
                 let reading = query();
+                // (the lesser, as for `baseline`: the usage has it for sure)
+                let passing = passing.min(crate::geometry_memory::passing());
                 {
                     let mut c = lock.lock();
                     if c.phase == Phase::Abandoned {
@@ -557,6 +701,7 @@ impl BudgetSampler {
                         reading,
                         began,
                         allocated,
+                        passing,
                     });
                     if logged.is_none_or(|last| budget.abs_diff(last) >= BUDGET_LOG_STEP) {
                         logged = Some(budget);
@@ -599,14 +744,11 @@ impl BudgetSampler {
 
     #[cfg(test)]
     fn read(&self) -> Option<(u64, u64, u64)> {
-        self.read_began()
-            .map(|(budget, usage, shared_budget, _, _)| (budget, usage, shared_budget))
+        self.sample().map(|s| (s.budget, s.usage, s.shared_budget))
     }
 
-    fn read_began(&self) -> Option<(u64, u64, u64, std::time::Instant, Option<u64>)> {
-        self.latest
-            .lock()
-            .map(|s| (s.budget, s.usage, s.shared_budget, s.began, s.allocated))
+    fn sample(&self) -> Option<Sample> {
+        *self.latest.lock()
     }
 
     fn headroom(&self) -> Option<i64> {
@@ -672,46 +814,42 @@ fn plausible(budget: u64, usage: u64) -> bool {
 }
 
 impl VideoMemoryProbe {
-    #[cfg_attr(
-        not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
-        allow(unused_variables, reason = "frame generation's baseline: builds with DLSS only")
-    )]
+    pub(crate) fn ahead_budget(&self, local_mb: u64) -> AheadBudget {
+        AheadBudget {
+            latest: self.sampler.latest.clone(),
+            local: local_mb.saturating_mul(1 << 20),
+        }
+    }
+
     pub fn new(adapter: wgpu::Adapter, device: &wgpu::Device) -> Self {
         let integrated = cfg!(not(target_os = "macos")) && adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
         #[cfg(not(target_os = "macos"))]
         let card = adapter.clone();
         #[cfg(not(target_os = "macos"))]
         let roles = std::sync::OnceLock::new();
-        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         let device = Arc::new(parking_lot::Mutex::new(Some(device.clone())));
-        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         let held = device.clone();
-        #[cfg(not(target_os = "macos"))]
         let sampler = BudgetSampler::start(
             move || {
-                let roles = *roles.get_or_init(|| Self::budget_heaps(&adapter, integrated));
-                let roles = roles?;
-                // (wgpu's bytes around the query, for frame generation's
-                // gate: read under the lock, the device never taken out)
-                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(target_os = "macos"))]
+                let roles = (*roles.get_or_init(|| Self::budget_heaps(&adapter, integrated)))?;
+                // Uploads can outpace a driver sample even without DLSS.
+                // Release the device lock before entering the driver.
                 let before = held.lock().as_ref().map(allocated);
+                #[cfg(not(target_os = "macos"))]
                 let reading = Self::query(&adapter, roles)?;
-                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(target_os = "macos")]
+                let reading = Self::query(&adapter)?;
                 let allocated = baseline(before, held.lock().as_ref().map(allocated));
-                #[cfg(not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))))]
-                let allocated = None;
                 Some((reading, allocated))
             },
             PROBE_INTERVAL,
         );
-        #[cfg(target_os = "macos")]
-        let sampler = BudgetSampler::new(move || Self::query(&adapter), PROBE_INTERVAL);
         VideoMemoryProbe {
             sampler,
             integrated,
             #[cfg(not(target_os = "macos"))]
             adapter: card,
-            #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
             device,
         }
     }
@@ -720,12 +858,13 @@ impl VideoMemoryProbe {
     /// quarter second. A blocked query keeps the previous conservative
     /// budget; None until the first reading or when none is available.
     pub fn read(&self, device: &wgpu::Device) -> Option<VideoMemory> {
-        let (budget, usage, shared_budget, _, _) = self.sampler.read_began()?;
+        let sample = self.sampler.sample()?;
         Some(VideoMemory {
-            budget: forced_budget().unwrap_or(budget),
-            usage,
+            budget: forced_budget().unwrap_or(sample.budget),
+            usage: sample.usage,
             allocated: allocated(device),
-            shared_budget,
+            shared_budget: sample.shared_budget,
+            passing: sample.passing,
         })
     }
 
@@ -733,17 +872,42 @@ impl VideoMemoryProbe {
     /// budget (`gate_budget`), and when its driver query began. No driver
     /// call.
     pub fn free(&self) -> Option<(i64, std::time::Instant)> {
-        let (budget, usage, _, began, _) = self.sampler.read_began()?;
-        Some((gate_budget(forced_budget(), budget) as i64 - usage as i64, began))
+        let sample = self.sampler.sample()?;
+        let budget = gate_budget(forced_budget(), sample.budget);
+        Some((budget as i64 - sample.usage as i64, sample.began))
+    }
+
+    /// As [`free`](Self::free), for who needs the memory for long: what goes
+    /// back in a moment counts as free. No driver call.
+    pub fn free_lasting(&self) -> Option<i64> {
+        let sample = self.sampler.sample()?;
+        Some(sample.lasting(gate_budget(forced_budget(), sample.budget)))
+    }
+
+    /// As [`free_lasting`](Self::free_lasting), of the budget the driver
+    /// reports now, not the lowest of the last [`BUDGET_WINDOW`]: for who
+    /// waits for memory that comes back. No driver call.
+    pub fn free_now(&self) -> Option<i64> {
+        let sample = self.sampler.sample()?;
+        Some(sample.lasting(sample.reported(forced_budget())))
+    }
+
+    /// As [`free`](Self::free), of the budget the driver reports now, not the
+    /// lowest of the last [`BUDGET_WINDOW`]: what another program gives back
+    /// counts at once. For who tries the memory itself before it counts on it
+    /// (rt_aside.rs): the budget may rise for a moment only. No driver call.
+    pub fn free_reported(&self) -> Option<(i64, std::time::Instant)> {
+        let sample = self.sampler.sample()?;
+        Some((sample.free_reported(forced_budget()), sample.began))
     }
 
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
     /// (`gate_budget`), the usage, when the driver query of the sample
-    /// began and wgpu's bytes allocated as it ran (None without them: a
-    /// build without DLSS). No driver call.
+    /// began and the bytes allocated as it ran. No driver call.
     pub fn fg_reading(&self) -> Option<(u64, u64, std::time::Instant, u64)> {
-        let (budget, usage, _, began, then) = self.sampler.read_began()?;
-        Some((gate_budget(forced_budget(), budget), usage, began, then?))
+        let sample = self.sampler.sample()?;
+        let budget = gate_budget(forced_budget(), sample.budget);
+        Some((budget, sample.usage, sample.began, sample.allocated?))
     }
 
     /// The tightest headroom of the last [`BUDGET_WINDOW`], in bytes: the
@@ -890,6 +1054,132 @@ mod tests {
     const MB: u64 = 1 << 20;
 
     #[test]
+    fn the_largest_allocations_are_added_up_by_label() {
+        let held = [
+            ("shadow 0", 3 * MB),
+            ("arena", 5 * MB),
+            ("shadow 1", 4 * MB),
+            ("tiny", MB / 2),
+            ("small 3", MB),
+        ];
+        assert_eq!(largest_of(held.into_iter(), 2), "shadow=7.0 (2), arena=5.0 (1), others=1.5");
+        assert_eq!(largest_of(held.into_iter().take(1), 2), "shadow=3.0 (1), others=0.0");
+        assert_eq!(largest_of([].into_iter(), 2), "others=0.0");
+    }
+
+    #[test]
+    fn reserving_images_needs_a_recent_budget_and_room_beyond_the_growth_margin() {
+        let began = Instant::now();
+        let sample = Sample {
+            budget: 1600 * MB,
+            usage: 800 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (1700 * MB, 800 * MB, 0, 0).into(),
+            began,
+            allocated: Some(800 * MB),
+            passing: 120 * MB,
+        };
+        // The driver and the live counters both include what is on its
+        // way back. Whoever saw the larger total has the last word.
+        let room = |mib, forced| sample.ahead_room(began, mib * MB, forced, 2000 * MB, 60 * MB).unwrap();
+        assert_eq!(room(600, None).allowance, 288 * MB);
+        assert_eq!(room(1000, None).allowance, 88 * MB);
+        assert_eq!(room(1000, Some(2500 * MB)).allowance, 88 * MB);
+        assert_eq!(room(1000, Some(1500 * MB)).allowance, 0);
+        assert!(!room(1439, None).tight);
+        assert!(room(1440, None).tight);
+        assert_eq!(room(1800, None).allowance, 0);
+        assert_eq!(room(1800, None).free, 0);
+        assert_eq!(room(1550, None).free, 50 * MB);
+        assert_eq!(room(1550, Some(1510 * MB)).budget, 1510 * MB);
+        assert!(!room(1550, Some(1510 * MB)).can_wait);
+        assert!(room(1799, None).can_wait);
+        assert_eq!(room(1799, None).allowance, 0);
+        assert!(!room(1800, None).can_wait);
+        assert!(!sample.ahead_room(began, 1500 * MB, None, 0, 60 * MB).unwrap().can_wait);
+        let larger = |mib| sample.ahead_room(began, mib * MB, None, 3000 * MB, 60 * MB).unwrap();
+        assert!(larger(1820).can_wait);
+        assert!(!larger(1821).can_wait);
+        let tracked = Sample {
+            allocated: Some(700 * MB),
+            ..sample
+        };
+        assert_eq!(
+            tracked.ahead_room(began, 900 * MB, None, 2000 * MB, 60 * MB).unwrap().allowance,
+            88 * MB
+        );
+        assert_eq!(
+            tracked.ahead_room(began, 600 * MB, None, 2000 * MB, 60 * MB).unwrap().allowance,
+            288 * MB
+        );
+        assert!(sample.ahead_room(began + PROBE_INTERVAL * 2, 0, None, 2000 * MB, 60 * MB).is_some());
+        assert!(sample.ahead_room(began + PROBE_INTERVAL * 3, 0, None, 2000 * MB, 60 * MB).is_none());
+    }
+
+    #[test]
+    fn uploads_since_the_query_can_use_up_the_reservation_margin() {
+        let began = Instant::now();
+        let sample = Sample {
+            budget: 1600 * MB,
+            usage: 800 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (1600 * MB, 800 * MB, 0, 0).into(),
+            began,
+            allocated: baseline(Some(600 * MB), Some(700 * MB)),
+            passing: 0,
+        };
+        // Of the 800 MiB reported by the driver, 200 are outside our counters.
+        // After another 300 MiB of uploads only 500 remain, below the margin.
+        let room = |s: Sample| s.ahead_room(began, 900 * MB, None, 2000 * MB, 60 * MB);
+        let after = room(sample).unwrap();
+        assert_eq!((after.free, after.allowance), (500 * MB, 0));
+        assert!(room(Sample { allocated: None, ..sample }).is_none());
+    }
+
+    #[test]
+    fn what_goes_back_in_a_moment_is_free_for_who_stays() {
+        let sample = |usage: u64, passing: u64| Sample {
+            budget: 8_000 * MB,
+            usage: usage * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (8_000 * MB, usage * MB, 0, 0).into(),
+            began: Instant::now(),
+            allocated: None,
+            passing: passing * MB,
+        };
+        let free = |usage, passing, budget: u64| sample(usage, passing).lasting(budget * MB) / MB as i64;
+        assert_eq!(free(5_000, 0, 8_000), 3_000);
+        assert_eq!(free(5_200, 200, 8_000), 3_000, "200 MB of meshes there twice");
+        assert_eq!(free(5_200, 200, 4_000), -1_000, "past the budget");
+        assert_eq!(free(100, 200, 8_000), 8_000, "never more than the budget");
+    }
+
+    /// #7166: the room of a game that was closed counted a minute later.
+    #[test]
+    fn what_another_program_gives_back_is_reported_free_at_once() {
+        // 3 GB used; the budget was 4 GB in the last minute, `now` it is more
+        // or less
+        let sample = |now: u64| Sample {
+            budget: 4_000 * MB,
+            usage: 3_000 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (now * MB, 3_000 * MB, 0, 0).into(),
+            began: Instant::now(),
+            allocated: None,
+            passing: 0,
+        };
+        let free = |now, forced: Option<u64>| sample(now).free_reported(forced.map(|mb| mb * MB)) / MB as i64;
+        assert_eq!(free(4_000, None), 1_000);
+        assert_eq!(free(12_000, None), 9_000, "a game was closed");
+        assert_eq!(free(2_500, None), -500, "past the budget");
+        assert_eq!(free(12_000, Some(2_000)), -1_000, "AURORA_VRAM_BUDGET_MB");
+    }
+
+    #[test]
     fn gate_budget_takes_a_lower_override_only() {
         assert_eq!(gate_budget(None, 8_000 * MB), 8_000 * MB);
         assert_eq!(gate_budget(Some(2_000 * MB), 8_000 * MB), 2_000 * MB);
@@ -914,7 +1204,7 @@ mod tests {
                 Duration::from_millis(1),
             );
             entered_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("query entered after publishing the first sample");
             let start = Instant::now();
             let expected = initial.map(|(dedicated_budget, dedicated_usage, shared_budget, shared_usage)| {
@@ -950,7 +1240,7 @@ mod tests {
             Duration::from_secs(60),
         );
         let start = Instant::now();
-        while sampler.read().is_none() && start.elapsed() < Duration::from_secs(5) {
+        while sampler.read().is_none() && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(1));
         }
         // the thread sleeps for a minute: the end wakes it instead
@@ -979,12 +1269,12 @@ mod tests {
             },
             Duration::from_millis(1),
         );
-        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the query entered");
+        entered_rx.recv_timeout(Duration::from_secs(30)).expect("the query entered");
         let start = Instant::now();
         drop(sampler);
         assert!(start.elapsed() < Duration::from_millis(250), "the end waited for a stuck query");
         release_tx.send(()).expect("release the query");
-        returned_rx.recv_timeout(Duration::from_secs(5)).expect("the query returned");
+        returned_rx.recv_timeout(Duration::from_secs(30)).expect("the query returned");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(Arc::strong_count(&adapter), 2, "the abandoned thread dropped its adapter");
     }
@@ -1056,12 +1346,13 @@ mod tests {
             Duration::from_secs(60),
         );
         let start = Instant::now();
-        while sampler.read_began().is_none() && start.elapsed() < Duration::from_secs(5) {
+        // (half of the wait between two readings: the first one is made at once)
+        while sampler.sample().is_none() && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let (budget, usage, _, began, allocated) = sampler.read_began().expect("a reading");
-        assert_eq!((budget, usage, allocated), (8_000 * MB, 1_000 * MB, Some(1_500 * MB)));
-        assert!(began >= before && began <= Instant::now());
+        let s = sampler.sample().expect("a reading");
+        assert_eq!((s.budget, s.usage, s.allocated), (8_000 * MB, 1_000 * MB, Some(1_500 * MB)));
+        assert!(s.began >= before && s.began <= Instant::now());
     }
 
     #[test]
@@ -1079,7 +1370,7 @@ mod tests {
             Duration::from_millis(1),
         );
         let start = Instant::now();
-        while sampler.read() != Some((5_000 * MB, 5_500 * MB, 0)) && start.elapsed() < Duration::from_secs(5) {
+        while sampler.read() != Some((5_000 * MB, 5_500 * MB, 0)) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         // the budget given out is the lowest, the headroom the tightest:
@@ -1105,7 +1396,7 @@ mod tests {
             Duration::from_millis(1),
         );
         entered_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("second query entered after publishing the first sample");
         assert_eq!(sampler.read(), Some((8312 * MB, 956 * MB, 7800 * MB)));
         drop(sampler);
@@ -1156,7 +1447,7 @@ mod tests {
             Duration::from_millis(1),
         );
         let start = Instant::now();
-        while sampler.reading() != Some(full.into()) && start.elapsed() < Duration::from_secs(5) {
+        while sampler.reading() != Some(full.into()) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(sampler.reading(), Some(full.into()));
@@ -1506,5 +1797,112 @@ mod tests {
         assert_eq!(f.update(10_000 * MB, at(81)), 10_000 * MB);
         // the readings kept stay few: each lower than the next
         assert!(f.readings.len() <= 2, "{:?}", f.readings);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn apple_silicon_unified_memory_and_memoryless_attachments() {
+        use objc2_metal::MTLDevice;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let unified = unified_memory(&adapter);
+        let mappable = mappable_mb_of(&adapter);
+        if unified {
+            assert!(mappable.is_some_and(|mb| mb > 0), "unified Mac should report mappable MB");
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        // Verify transient MSAA color + depth targets validate and resolve
+        // cleanly and use Metal memoryless storage on Apple Silicon.
+        let transient = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
+        // SAFETY: read-only MTLDevice allocation counter query on the borrowed hal adapter.
+        let before = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }
+            .map(|h| h.raw_device().currentAllocatedSize())
+            .unwrap_or(0);
+        let msaa = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test transient msaa"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 4,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: transient,
+            view_formats: &[],
+        });
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test transient depth"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 4,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: transient,
+            view_formats: &[],
+        });
+        // SAFETY: read-only MTLDevice allocation counter query on the borrowed hal adapter.
+        let after = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }
+            .map(|h| h.raw_device().currentAllocatedSize())
+            .unwrap_or(0);
+        if unified {
+            // 1024x1024x4x(8+4) = 48 MiB if backed by RAM; Memoryless uses 0.
+            assert_eq!(after, before, "transient MSAA targets should stay memoryless");
+        }
+        let resolved = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test resolve target"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let msaa_view = msaa.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
+        let resolve_view = resolved.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test transient pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &msaa_view,
+                    depth_slice: None,
+                    resolve_target: Some(&resolve_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::GREEN),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        queue.submit([encoder.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 }

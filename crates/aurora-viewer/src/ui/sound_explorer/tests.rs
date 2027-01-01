@@ -202,3 +202,34 @@ fn sound_explorer_native_widgets_select_pause_filter_and_dispatch_all_actions() 
         assert_eq!(h.click(aurora_i18n::tr!("blacklist-title")), Some(Action::BlacklistWindow));
     }
 }
+
+/// Buttons that took more lines in a narrow window give the room back to the
+/// list once the window is wide again.
+#[test]
+fn the_list_gets_back_the_room_of_buttons_that_wrapped() {
+    let last_button = |h: &mut Harness, width: f32| {
+        widgets::place_floater(&h.ctx, WINDOW, egui::pos2(10.0, 10.0), Vec2::new(width, 700.0));
+        for _ in 0..12 {
+            h.frame(Vec::new());
+        }
+        let (out, _) = h.frame(Vec::new());
+        let label = aurora_i18n::tr!("blacklist-title");
+        let shapes = &out.shapes;
+        let mut rects = shapes.iter().filter_map(|s| text_rect(&s.shape, label));
+        rects.next().expect("the last button").center().y
+    };
+    let wide = last_button(&mut Harness::new(2.0), 1060.0);
+    let mut h = Harness::new(2.0);
+    let line = h.ctx.global_style().spacing.interact_size.y;
+    let list = |h: &Harness| {
+        h.ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("sound-explorer-below-the-list")))
+            .expect("measured")
+    };
+    last_button(&mut h, 580.0);
+    let narrow = list(&h);
+    assert!(narrow > 110.0 + line * 0.5, "the buttons need more lines: {narrow}");
+    let back = last_button(&mut h, 1060.0);
+    assert!(list(&h) < narrow);
+    assert!((back - wide).abs() < 1.0, "{back} after the narrow window, {wide} without it");
+}

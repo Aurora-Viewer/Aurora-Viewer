@@ -18,9 +18,6 @@ pub const WINDOW: &str = "world_look";
 #[derive(Debug, Default)]
 pub struct WorldLookUi {
     pub looks: LooksUi,
-    /// A table imported from this window goes into the world's stack (set
-    /// by `app::world_look` once the import starts).
-    pub importing: bool,
 }
 
 /// Draw the window. `photo_shown`: the photo window or the Director is

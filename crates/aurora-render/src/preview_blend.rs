@@ -29,7 +29,7 @@ pub(crate) struct Exact {
 }
 
 /// The shader that lights and files a fragment.
-fn once_source(samples: u32) -> String {
+pub(crate) fn once_source(samples: u32) -> String {
     let depth = if samples > 1 {
         "texture_depth_multisampled_2d"
     } else {
@@ -44,7 +44,7 @@ fn once_source(samples: u32) -> String {
     .join("\n")
 }
 
-fn compose_source() -> String {
+pub(crate) fn compose_source() -> String {
     [&blend_exact::order_source(), include_str!("shaders/preview_compose.wgsl")].join("\n")
 }
 
@@ -206,9 +206,9 @@ impl Exact {
 
     /// The pool of the lists as the last picture asked for it.
     pub fn follow(&mut self, device: &wgpu::Device) {
-        self.lists.after_submit();
+        self.lists.after_submit(device);
         let Some(pages) = self.lists.pool_wanted(device) else { return };
-        let (lists, refused) = crate::gpu_alloc::scoped(device, || Lists::with_pool(device, (self.size[0], self.size[1]), DEPTH, pages));
+        let (lists, refused) = crate::gpu_alloc::scoped(device, || self.lists.resized_pool(device, pages));
         match lists.filter(|_| !refused) {
             Some(lists) => self.lists = lists,
             None => self.lists.pool_refused(),
@@ -217,7 +217,7 @@ impl Exact {
 
     /// A larger pool is on its way: the picture is worth drawing again.
     pub fn short(&self, device: &wgpu::Device) -> bool {
-        self.lists.after_submit();
+        self.lists.after_submit(device);
         self.lists.pool_wanted(device).is_some()
     }
 

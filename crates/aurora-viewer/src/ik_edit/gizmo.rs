@@ -116,6 +116,14 @@ impl Geometry {
         })
     }
 
+    /// Larger the nearer to the camera they are than `subject`, as a thing
+    /// nearer looks, up to `most` times: handles of one size on the screen
+    /// seem to be on what is behind them.
+    pub fn larger_before(mut self, subject: Vec3, most: f32) -> Self {
+        self.length *= (self.cam.depth(subject) / self.cam.depth(self.pivot)).clamp(1.0, most);
+        self
+    }
+
     fn axis(&self, axis: usize) -> Vec3 {
         self.basis * Vec3::AXES[axis]
     }

@@ -204,10 +204,13 @@ pub fn picture(size: (u32, u32), aspect: Option<f32>, format: Format) -> [u32; 4
     [w, h, (width - w) / 2, (height - h) / 2]
 }
 
-/// The arguments ffmpeg is run with: raw RGBA frames of `size` on its
-/// standard input at `fps`, cut to `crop` (`picture`), encoded by `encoder`
-/// into `out`, no sound.
+/// The arguments ffmpeg is run with: raw frames of `size` on its standard
+/// input at `fps`, RGBA (read without their alpha for the lossless file), cut
+/// to `crop` (`picture`), encoded by `encoder` into `out`, no sound.
 pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u32), crop: [u32; 4], fps: u32, out: &Path) -> Vec<OsString> {
+    // (the lossless file is written with an alpha it must hold full: a frame's
+    // own is left out, whatever it holds)
+    let pixels = if format == Format::Lossless { "rgb0" } else { "rgba" };
     let mut args: Vec<OsString> = [
         "-hide_banner",
         "-loglevel",
@@ -216,7 +219,7 @@ pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u3
         "-f",
         "rawvideo",
         "-pixel_format",
-        "rgba",
+        pixels,
         "-video_size",
     ]
     .iter()
@@ -268,7 +271,9 @@ pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u3
             "-pix_fmt",
             "yuv420p",
         ],
-        _ => vec!["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"],
+        // (not `bgr0`, which holds the same colors without an alpha: VLC draws
+        // it in wrong ones on Windows)
+        _ => vec!["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgra"],
     };
     args.extend(codec.into_iter().map(OsString::from));
     args.push(out.as_os_str().to_owned());
@@ -336,13 +341,9 @@ pub fn mux_arguments(video: &Path, audio: &Path, encoder: &str, out: &Path) -> V
 /// Run ffmpeg with `args` to its end (off the frame thread): what it said
 /// of a failure.
 pub fn run_to_end(program: &Path, args: &[OsString]) -> Result<(), String> {
-    let output = quiet(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("{}: {e}", program.display()))?;
+    let mut command = quiet(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let output = aurora_child::output(&mut command).map_err(|e| format!("{}: {e}", program.display()))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -390,11 +391,13 @@ impl Tool {
     /// Ask the program at `path` for its encoders. Runs it: off the frame
     /// thread. The error is what could not be done, for the log.
     pub fn probe(path: &Path) -> Result<Tool, String> {
-        let output = quiet(path)
+        let mut command = quiet(path);
+        command
             .args(["-hide_banner", "-encoders"])
             .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = aurora_child::output(&mut command).map_err(|e| format!("{}: {e}", path.display()))?;
         if !output.status.success() {
             return Err(format!("{}: {}", path.display(), output.status));
         }
@@ -472,13 +475,24 @@ impl Pace {
     /// How many frames the film is short of, `elapsed` seconds in: 0 when
     /// none is due yet, more than 1 when the viewer fell behind.
     pub fn due(&self, elapsed: f64) -> u32 {
-        let wanted = (elapsed.max(0.0) * f64::from(self.fps)).floor() as u64 + 1;
+        let wanted = self.frame_at(elapsed);
         let owed = wanted.saturating_sub(self.written);
         if self.capped {
             owed.min(u64::from(MAX_REPEAT_SECONDS * self.fps)) as u32
         } else {
             owed.min(u64::from(u32::MAX)) as u32
         }
+    }
+
+    /// The film's frame `elapsed` seconds in, counted from 1.
+    fn frame_at(&self, elapsed: f64) -> u64 {
+        (elapsed.max(0.0) * f64::from(self.fps)).floor() as u64 + 1
+    }
+
+    /// The film is a frame further `elapsed` seconds in than it was `asked`
+    /// seconds in.
+    fn further(&self, elapsed: f64, asked: f64) -> bool {
+        self.frame_at(elapsed) > self.frame_at(asked)
     }
 
     pub fn wrote(&mut self, frames: u32) {
@@ -539,13 +553,13 @@ fn run(sink: Sink, frames: &Receiver<Frame>) -> Outcome {
             write_frames(frames, std::io::BufWriter::new(file))
         }
         Sink::Ffmpeg(program, args) => {
-            let mut child = quiet(&program)
+            let mut command = quiet(&program);
+            command
                 .args(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("{}: {e}", program.display()))?;
+                .stderr(Stdio::piped());
+            let mut child = aurora_child::spawn(&mut command).map_err(|e| format!("{}: {e}", program.display()))?;
             let written = match child.stdin.take() {
                 Some(input) => write_frames(frames, input),
                 None => Err("no input".to_owned()),
@@ -624,6 +638,12 @@ impl Recording {
     /// A frame of the film is due: the view is to be captured now.
     pub fn wants_frame(&self, now: Instant) -> bool {
         self.pace.due(self.elapsed(now)) > 0
+    }
+
+    /// The same with views on their way, the last asked at `asked`: the frame
+    /// that one will be is not asked again.
+    pub fn wants_frame_after(&self, now: Instant, asked: Option<Instant>) -> bool {
+        self.wants_frame(now) && asked.is_none_or(|asked| self.pace.further(self.elapsed(now), self.elapsed(asked)))
     }
 
     /// The writer ended on its own: the encoder failed, or the disk.
@@ -844,6 +864,24 @@ mod tests {
     }
 
     #[test]
+    fn the_lossless_film_is_written_as_a_player_draws_it_right() {
+        let args = |format: Format| {
+            let encoder = format.encoders()[0];
+            let out = Path::new("film");
+            let args = arguments(encoder, format, Quality::Good, (800, 600), [800, 600, 0, 0], 24, out);
+            args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        // VLC draws an FFV1 film of `bgr0` in wrong colors on Windows
+        let lossless = args(Format::Lossless);
+        assert!(lossless.contains("-c:v ffv1") && lossless.contains("-pix_fmt bgra"), "{lossless}");
+        // its alpha is full: that of a frame is not read
+        assert!(lossless.contains("-pixel_format rgb0"), "{lossless}");
+        for format in Format::ALL.into_iter().filter(|format| *format != Format::Lossless) {
+            assert!(args(format).contains("-pixel_format rgba"), "{format:?}");
+        }
+    }
+
+    #[test]
     fn a_frame_is_due_every_period_and_late_ones_are_repeated() {
         let mut pace = Pace::new(30);
         assert_eq!(pace.due(0.0), 1, "the first frame at once");
@@ -859,6 +897,51 @@ mod tests {
         // a long stall is not a frozen film without end
         assert_eq!(pace.due(1000.0), MAX_REPEAT_SECONDS * 30);
         assert_eq!(Pace::new(0).due(-5.0), 1);
+    }
+
+    /// The different pictures and the frames of ten seconds of a film at `fps`
+    /// a second, in a window at `window` a second whose pictures come back
+    /// in time for the third frame after their own, `at_once` on their way at
+    /// a time.
+    fn ten_seconds(fps: u32, window: u32, at_once: usize) -> (u32, u64) {
+        let mut pace = Pace::new(fps);
+        let mut asked = std::collections::VecDeque::new();
+        let mut pictures = 0;
+        for frame in 0..window * 10 {
+            // (the frame's middle: no rounding at a film frame's edge)
+            let now = (f64::from(frame) + 0.5) / f64::from(window);
+            let next = asked.back().is_none_or(|(_, at)| pace.further(now, *at));
+            if asked.len() < at_once && pace.due(now) > 0 && next {
+                asked.push_back((frame, now));
+            }
+            // after the frame is sent: what came back with it
+            if let Some((_, at)) = asked.pop_front_if(|(first, _)| *first + 2 <= frame) {
+                let repeat = pace.due(at);
+                assert!(repeat > 0, "asked for nothing");
+                pace.wrote(repeat);
+                pictures += 1;
+            }
+        }
+        (pictures, pace.written())
+    }
+
+    #[test]
+    fn a_live_film_repeats_no_picture_with_three_on_their_way() {
+        let at_once = aurora_render::LIVE_FILM_FRAMES;
+        for fps in [24, 25, 30, 50, 60] {
+            let (pictures, frames) = ten_seconds(fps, 60, at_once);
+            assert!(frames >= u64::from(fps) * 10 - 3, "{fps}: {frames}");
+            assert_eq!(u64::from(pictures), frames, "{fps} a second: a picture was repeated");
+        }
+        // a single one: twenty pictures a second, whatever the film's rate
+        assert_eq!(ten_seconds(24, 60, 1).0, 200);
+        // two: forty a second, enough up to 30 (the last one of the ten
+        // seconds comes back after their end)
+        assert_eq!(ten_seconds(60, 60, 2).0, 399);
+        // a faster window needs no more, and asks for no more than the film has
+        let (pictures, frames) = ten_seconds(24, 300, at_once);
+        assert_eq!(u64::from(pictures), frames);
+        assert!(frames <= 240);
     }
 
     #[test]

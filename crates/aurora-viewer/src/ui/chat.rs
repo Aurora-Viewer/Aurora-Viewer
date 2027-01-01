@@ -87,12 +87,14 @@ mod invite_card;
 mod keys;
 mod latest;
 mod line_menu;
+mod link_label;
 mod members;
 pub mod moderation;
 mod object_row;
 mod offer_card;
 mod payment_card;
-mod popout;
+mod plain;
+pub(crate) mod popout;
 pub mod previews;
 mod reorder;
 pub(crate) mod shortcuts;
@@ -325,6 +327,10 @@ pub struct ChatUi {
     /// (Preferences › Chat's switch turned off), given every frame by the
     /// app; a conversation's top bar does not read it.
     pub hide_usernames: bool,
+    /// The Lines (Legacy) style writes each message as one line of plain
+    /// text (PlainTextChatHistory, `plain.rs`), given every frame by the
+    /// app; the other styles do not read it.
+    pub plain_text: bool,
     /// The nearby chat's field shows its channel selector (Preferences ›
     /// Chat, off by default), given every frame by the app.
     pub show_channel: bool,
@@ -405,6 +411,12 @@ pub struct ChatUi {
     /// The Conversations window was open last frame.
     main_open: bool,
     main_was_minimized: bool,
+    /// The windows were drawn once since this state was made: before that,
+    /// an open Conversations window was restored, not asked for.
+    drawn_once: bool,
+    /// The Conversations window was opened by the viewer (`open_unasked`),
+    /// until it is drawn.
+    opened_unasked: bool,
     /// The window whose emoji picker is open (`popout::one_picker`).
     picker_window: Option<popout::WindowKey>,
     /// The conversation shown, and the Contacts tab, last frame
@@ -442,7 +454,7 @@ impl ChatUi {
         match target {
             NearbyTypingTarget::Detached => {
                 self.draft_mut(None).push_str(text);
-                self.popped.raise(None, true);
+                self.raise_nearby(ctx);
             }
             NearbyTypingTarget::Main => {
                 self.draft_mut(None).push_str(text);
@@ -803,7 +815,7 @@ impl ChatUi {
         self.gesture_keep_cursor = false;
         let typed = std::mem::take(&mut self.input);
         self.draft_mut(None).push_str(&typed);
-        if self.popped.raise(None, true) {
+        if self.raise_nearby(ctx) {
             return;
         }
         self.selected = None;
@@ -849,9 +861,55 @@ impl ChatUi {
         self.popped.contains(Some(conversation))
     }
 
-    /// The nearby chat's own window is on screen, expanded.
+    /// The nearby chat's own window is on screen, expanded, and not asked
+    /// to close.
     pub fn nearby_window_shown(&self, ctx: &egui::Context) -> bool {
-        self.popped.shown(None) && !super::widgets::floater_minimized(ctx, &popout::floater_id(None))
+        let id = popout::floater_id(None);
+        self.popped.shown(None) && !super::widgets::floater_minimized(ctx, &id) && !super::widgets::close_waits(ctx, &id)
+    }
+
+    /// The user brings the nearby chat's own window back, its field taking
+    /// the keyboard: a close that still waits does not take it away again.
+    /// False when it has no window of its own.
+    fn raise_nearby(&mut self, ctx: &egui::Context) -> bool {
+        self.drop_waiting_close(ctx, None);
+        self.popped.raise(None, true)
+    }
+
+    /// The user opens `conversation` (None = nearby chat): a close of its own
+    /// window that still waits (the window outside closed while the interface
+    /// is hidden) is over. A call or a message that shows it leaves the close.
+    fn drop_waiting_close(&self, ctx: &egui::Context, conversation: Option<uuid::Uuid>) {
+        if let Some(floater) = self.popped.floater(conversation) {
+            super::widgets::drop_close(ctx, floater);
+        }
+    }
+
+    /// The user puts the nearby chat's own window away: a Conversations
+    /// window they opened before, not drawn yet (the interface hidden), does
+    /// not bring it back.
+    pub fn nearby_put_away(&self, ctx: &egui::Context) {
+        super::widgets::answer_open(ctx, "conversations");
+    }
+
+    /// The nearby chat's window outside the viewer's is closed by its cross:
+    /// put away, and a notification clicked before, not read yet, does not
+    /// bring it back either.
+    pub fn nearby_closed_outside(&self, ctx: &egui::Context, world: &mut World) {
+        self.nearby_put_away(ctx);
+        if world.social.focus_im.is_some_and(|f| f.is_nil()) {
+            world.social.focus_im = None;
+            world.social.focus_im_to_type = false;
+        }
+    }
+
+    /// A notification of the nearby chat clicked: its own window, when it has
+    /// one, is shown from now on, the keyboard left where it is. Not at its
+    /// next draw: a logout may come first, and the window's state is saved
+    /// there (`App::remember_chat_windows`). False when it has none.
+    pub fn show_nearby_window(&mut self, ctx: &egui::Context) -> bool {
+        self.drop_waiting_close(ctx, None);
+        self.popped.raise(None, false)
     }
 
     /// The chat island's button with the nearby chat in its own window:
@@ -860,8 +918,9 @@ impl ChatUi {
     pub fn toggle_nearby_window(&mut self, ctx: &egui::Context) {
         if self.nearby_window_shown(ctx) {
             self.popped.set_hidden(None, true);
+            self.nearby_put_away(ctx);
         } else {
-            self.popped.raise(None, true);
+            self.raise_nearby(ctx);
         }
     }
 
@@ -880,7 +939,13 @@ impl ChatUi {
         };
         let view = NearbyChatView {
             apart,
-            shown: if apart { self.popped.shown(None) } else { *conversations_open },
+            // (its window outside closed while the interface is not drawn:
+            // put away already, though its code has not run since)
+            shown: if apart {
+                self.popped.shown(None) && !super::widgets::close_waits(ctx, &id)
+            } else {
+                *conversations_open
+            },
             minimized: super::widgets::floater_minimized(ctx, &id),
             front: super::widgets::floater_is_front(ctx, &id),
             focused: super::widgets::floater_holds_keyboard(ctx, &id),
@@ -888,17 +953,18 @@ impl ChatUi {
         };
         match nearby_chat_shortcut(view) {
             NearbyChatShortcut::RaiseDetached => {
-                self.popped.raise(None, true);
+                self.raise_nearby(ctx);
             }
             NearbyChatShortcut::HideDetached => {
                 self.popped.set_hidden(None, true);
+                self.nearby_put_away(ctx);
             }
             NearbyChatShortcut::ShowDocked => {
                 self.selected = None;
                 self.contacts = false;
                 self.show_profile = false;
                 self.conv_focus_request = true;
-                super::widgets::open_floater(ctx, "conversations", conversations_open);
+                self.open_asked(ctx, conversations_open);
                 super::widgets::bring_floater_front(ctx, "conversations");
             }
             NearbyChatShortcut::CloseDocked => {
@@ -918,6 +984,65 @@ impl ChatUi {
     pub fn demo_pop_out(&mut self, ctx: &egui::Context, conversation: Option<uuid::Uuid>, pos: egui::Pos2, size: egui::Vec2) {
         self.popped.pop_out(conversation, self.members_open, self.stage_mini, false);
         demo_place_window(ctx, conversation, pos, size);
+    }
+
+    /// The viewer opens the Conversations window by itself (a new call,
+    /// offline messages): a nearby chat put away stays so, even when the
+    /// window has nothing to show.
+    pub fn open_unasked(&mut self, ctx: &egui::Context, open: &mut bool) {
+        // (a call and offline messages can both ask before it is drawn)
+        self.opened_unasked |= !*open;
+        super::notifications::open_conversations(ctx, open);
+    }
+
+    /// The user opens the Conversations window: with nothing to show, it
+    /// brings the nearby chat back, even when the viewer opened it as well
+    /// before it is drawn ([`Self::open_unasked`]). What the user opened it
+    /// for (Contacts, the nearby chat's tab) shows, even when a conversation
+    /// with its own window is opened before that draw too.
+    pub fn open_asked(&mut self, ctx: &egui::Context, open: &mut bool) {
+        super::widgets::asked_open(ctx, "conversations", true);
+        super::widgets::open_floater(ctx, "conversations", open);
+    }
+
+    /// The user opened the Conversations window, and it was not drawn since
+    /// (the interface hidden): with every conversation detached and no
+    /// Contacts tab, the nearby chat's window comes back now, as it would at
+    /// that draw (`select_main` in [`conversations`]). A logout or a quit may
+    /// come first, and the window's state is saved there
+    /// (`App::remember_chat_windows`).
+    pub fn answer_asked_open(&mut self, ctx: &egui::Context, world: &mut World, open: bool, contacts_tab: bool, own_windows: bool) {
+        self.own_windows = own_windows;
+        if !open || self.main_open || contacts_tab || !super::widgets::open_is_asked(ctx, "conversations") {
+            return;
+        }
+        for (from, to) in world.social.conference_rekeys.drain(..) {
+            self.rekey_conference(ctx, from, to);
+        }
+        // a conversation asked to show is opened first by that draw: in its
+        // own window, or in this one, which then has something to show
+        let opening = world.social.focus_im.filter(|f| !f.is_nil());
+        if opening.is_some() && !popout::opens_in_own_window(&self.popped, opening, self.own_windows) {
+            return;
+        }
+        let detached = |conversation| self.popped.contains(conversation) || (conversation.is_some() && conversation == opening);
+        if detached(None) && detached(self.selected) && world.social.ims.iter().all(|s| detached(Some(s.other))) {
+            self.raise_nearby(ctx);
+        }
+    }
+
+    /// The session is over, its windows saved ([`Self::remember_layout`]):
+    /// the next one starts from the settings, and a Conversations window
+    /// asked for and not drawn yet is not the next session's request.
+    pub fn end_session(&mut self, ctx: &egui::Context, settings: &crate::settings::Settings) {
+        super::widgets::take_asked_open(ctx, "conversations");
+        *self = Self::from_settings(settings);
+    }
+
+    /// `AURORA_DEMO_CONV_POPOUT=nearby-closed`: the nearby chat's own window
+    /// closed as by its cross.
+    pub fn demo_close_nearby(&mut self, ctx: &egui::Context) {
+        super::widgets::close_floater(ctx, &popout::floater_id(None));
     }
 
     /// What is typed in a conversation's field (None = nearby chat).
@@ -1470,6 +1595,11 @@ fn date_marker(ui: &mut egui::Ui, p: &Palette, year: i64, month: i64, day: i64) 
 #[derive(Debug, Clone, PartialEq)]
 enum Link {
     Url(String),
+    /// A web link whose text names another site (`link_label::other_site`).
+    OtherSite {
+        url: String,
+        says: String,
+    },
     Place(String, crate::slurl::PlaceLink),
     Agent(uuid::Uuid),
     /// A `secondlife:///app/...` command (`app_links.rs`).
@@ -1479,7 +1609,7 @@ enum Link {
 impl Link {
     fn action(&self) -> Option<action_marker::Action> {
         Some(match self {
-            Self::Url(_) => return None,
+            Self::Url(_) | Self::OtherSite { .. } => return None,
             Self::Agent(_) => action_marker::Action::Profile,
             Self::Place(_, place) => action_marker::Action::place(place.teleport),
             Self::App(_, app) => action_marker::Action::app(app),
@@ -1509,9 +1639,12 @@ fn pieces(text: &str, mut label_of: impl FnMut(&Seg) -> String) -> Vec<(String, 
                 (label, Some(Link::App(u.to_owned(), link)))
             }
             Seg::Labelled(label, inner) => (
-                label.into_owned(),
+                label.to_string(),
                 match *inner {
-                    Seg::Url(u) => Some(Link::Url(u.to_owned())),
+                    Seg::Url(u) => Some(match link_label::other_site(&label, u) {
+                        Some(says) => Link::OtherSite { url: u.to_owned(), says },
+                        None => Link::Url(u.to_owned()),
+                    }),
                     Seg::Agent(id) | Seg::Mention(id) => Some(Link::Agent(id)),
                     Seg::App(u, link) => Some(Link::App(u.to_owned(), link)),
                     _ => None,
@@ -1523,9 +1656,14 @@ fn pieces(text: &str, mut label_of: impl FnMut(&Seg) -> String) -> Vec<(String, 
 
 /// Check, warning triangle or cross before a web link (`link_trust`), with
 /// its explanation.
-fn link_badge_look(p: &Palette, url: &str) -> (&'static str, Color32, String) {
+/// `says`: the other site its text names, amber then.
+fn link_badge_look(p: &Palette, url: &str, says: Option<&str>) -> (&'static str, Color32, String) {
     use crate::link_trust::Trust;
-    match crate::link_trust::classify(&web_target(url)) {
+    let trust = crate::link_trust::classify(&web_target(url));
+    if let (Some(says), Trust::Trusted | Trust::Unknown) = (says, trust) {
+        return ("alert-triangle-filled", p.amber, other_site_words(url, says));
+    }
+    match trust {
         Trust::Trusted => ("circle-check-filled", p.success, aurora_i18n::tr!("ui-chat-trusted-site").into()),
         Trust::Unknown => (
             "alert-triangle-filled",
@@ -1540,8 +1678,14 @@ fn link_badge_look(p: &Palette, url: &str) -> (&'static str, Color32, String) {
     }
 }
 
-fn paint_link_badge(painter: &egui::Painter, p: &Palette, rect: egui::Rect, url: &str, alpha: f32) {
-    let (icon, col, _) = link_badge_look(p, url);
+/// "This link says example.com but goes to discord.gg."
+pub(crate) fn other_site_words(url: &str, says: &str) -> String {
+    let site = crate::link_preview::host(&web_target(url)).unwrap_or_else(|| url.to_owned());
+    aurora_i18n::tr!("ui-chat-link-says-another-site", says = says.to_owned(), site = site)
+}
+
+fn paint_link_badge(painter: &egui::Painter, p: &Palette, rect: egui::Rect, url: &str, says: Option<&str>, alpha: f32) {
+    let (icon, col, _) = link_badge_look(p, url, says);
     if let Some(t) = super::icons::global(icon) {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         painter.image(t.id(), rect, uv, col.gamma_multiply(alpha));
@@ -1549,11 +1693,11 @@ fn paint_link_badge(painter: &egui::Painter, p: &Palette, rect: egui::Rect, url:
 }
 
 /// The badge of a web link in a wrapping text (conversation, profile).
-fn link_badge(ui: &mut egui::Ui, p: &Palette, url: &str, size: f32) {
+fn link_badge(ui: &mut egui::Ui, p: &Palette, url: &str, says: Option<&str>, size: f32) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size + 3.0, size), egui::Sense::hover());
     let icon = egui::Rect::from_min_size(rect.min, egui::vec2(size, size)).shrink(1.0);
-    paint_link_badge(ui.painter(), p, icon, url, 1.0);
-    resp.on_hover_text(link_badge_look(p, url).2);
+    paint_link_badge(ui.painter(), p, icon, url, says, 1.0);
+    resp.on_hover_text(link_badge_look(p, url, says).2);
 }
 
 /// A place link of a text: its region's rating badge (as in the navigation
@@ -1580,6 +1724,7 @@ fn place_link(
         super::colors::text(k.chat_slurl),
         None,
         emphasis,
+        false,
     );
     place_menu(&r, p, u, &place);
     // TooltipTeleportUrl / TooltipSLURL; a place opens its
@@ -1638,19 +1783,24 @@ pub(crate) fn text_with_links_emoji(
     let (scope, wording) = (scope.names, scope);
     let segs = segments(text);
     let color_emoji = emoji.is_some();
-    let mut plain = |ui: &mut egui::Ui, t: &str| {
-        if !t.is_empty() {
-            if let Some(emoji) = emoji.as_deref_mut() {
-                super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
-            } else {
-                super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
-            }
-        }
-    };
     if segs.iter().all(|s| matches!(s, Seg::Text(_))) {
-        plain(ui, text);
+        if text.is_empty() {
+            return;
+        }
+        if let Some(emoji) = emoji {
+            super::notifications::text::show_emoji(ui, p, emoji, text, names, size, color, scope);
+        } else {
+            super::notifications::text::show(ui, p, text, names, size, color, false, true, scope);
+        }
         return;
     }
+    // a piece between two links: the next one goes on after its last row
+    let mut plain = |ui: &mut egui::Ui, t: &str| match emoji.as_deref_mut() {
+        Some(emoji) if t.chars().any(|c| emoji.has(c)) => {
+            super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
+        }
+        _ => super::notifications::text::show_piece(ui, p, t, names, size, color, scope),
+    };
     let k = super::colors::get();
     let mut wanted = HashSet::new();
     let draw = |ui: &mut egui::Ui| {
@@ -1748,6 +1898,21 @@ pub(crate) fn open_web_link(ctx: &egui::Context, url: &str) {
     super::context::request(ctx, CtxAction::OpenUrl(web_target(url).into_owned()));
 }
 
+/// `open_web_link` for a link with a text of its own: one that names another
+/// site (`says`) asks first.
+fn open_named_link(ctx: &egui::Context, url: &str, says: Option<&str>) {
+    match says {
+        None => open_web_link(ctx, url),
+        Some(says) => super::context::request(
+            ctx,
+            CtxAction::OpenNamedLink {
+                url: web_target(url).into_owned(),
+                says: says.to_owned(),
+            },
+        ),
+    }
+}
+
 /// The web addresses of a text and their byte ranges, in order, for the
 /// places that draw a one-line text with clickable links (the location
 /// field of the bars, `bars::place`): the Legacy Viewer linkifies the URLs
@@ -1786,7 +1951,8 @@ struct BubbleJob {
 
 /// The badge before a link: a web link's trust, a place's region rating.
 enum LinkBadge {
-    Web(String),
+    /// The address, and the other site its text names (`Link::OtherSite`).
+    Web(String, Option<String>),
     Rating(u8),
     Action(action_marker::Action),
 }
@@ -1975,7 +2141,8 @@ fn line_job(
             world.rlva_filter_text_in(wording, &piece).into_owned()
         };
         let badge = match &link {
-            Some(Link::Url(u)) => Some(LinkBadge::Web(u.clone())),
+            Some(Link::Url(u)) => Some(LinkBadge::Web(u.clone(), None)),
+            Some(Link::OtherSite { url, says }) => Some(LinkBadge::Web(url.clone(), Some(says.clone()))),
             Some(Link::Place(_, place)) if place.location.grid.is_none() => {
                 world.map.ratings.get(&place.location.region).map(LinkBadge::Rating)
             }
@@ -1991,7 +2158,7 @@ fn line_job(
         let k = super::colors::get();
         let fmt = match &link {
             None => text_fmt.clone(),
-            Some(Link::Url(_)) => egui::TextFormat {
+            Some(Link::Url(_) | Link::OtherSite { .. }) => egui::TextFormat {
                 color: super::colors::text(k.chat_urls),
                 ..text_fmt.clone()
             },
@@ -2441,7 +2608,8 @@ impl<'a> Linker<'a> {
     /// `\[(https?|secondlife)://\S+[ \t]+[^\]]+\]`; the text is unescaped
     /// like getLabelFromWikiLink, and a text that is itself a link shows the
     /// address instead (LLUrlEntryHTTPLabel::getLabel), so it cannot pass for
-    /// another destination.
+    /// another destination. One that names another site is followed by the
+    /// link's own (`link_label.rs`).
     fn labelled(&mut self, i: usize) -> Option<(usize, Seg<'a>)> {
         let text = self.text;
         let body = text[i..].strip_prefix('[')?;
@@ -2472,6 +2640,7 @@ impl<'a> Linker<'a> {
                     place.label = label.into_owned();
                     Seg::Place(u, place)
                 }
+                Seg::Url(url) => Seg::Labelled(link_label::shown(label, url), Box::new(Seg::Url(url))),
                 inner => Seg::Labelled(label, Box::new(inner)),
             },
         ))
@@ -2812,6 +2981,16 @@ pub(crate) struct EmoteName<'a> {
     pub names: NameScope,
     /// The conversation's menu of a line (`LineEnv::menu`).
     pub menu: Option<egui::Id>,
+    /// The name's own colour (a plain text line gives it the senders'
+    /// colour, `plain.rs`); None: the action's.
+    pub color: Option<Color32>,
+    /// The name's own style, in place of the action's (a plain text line
+    /// gives it a moderator's name style, FSModNameStyle, and the emote's
+    /// italics); None: the action's.
+    pub emphasis: Option<super::fonts::TextEmphasis>,
+    /// Underlined under the pointer when it is a link, as a plain text
+    /// line's names are (FSChatHistory's "UNDERLINE" hover style).
+    pub underline: bool,
 }
 
 /// An emote's action with its sender's name before it, a link like the
@@ -2887,6 +3066,14 @@ fn emote_name(
         pieces.push((m, mark.map(|mark| mark.wash)));
     }
     pieces.push((at..emote.name.len(), None));
+    let emphasis = emote.emphasis.unwrap_or(emphasis);
+    let color = emote.color.unwrap_or(color);
+    let underline = |ui: &egui::Ui, r: &egui::Response| {
+        if emote.underline && r.hovered() {
+            ui.painter()
+                .hline(r.rect.x_range(), r.rect.bottom() - 1.0, egui::Stroke::new(1.0, color));
+        }
+    };
     for (range, wash) in pieces {
         if range.is_empty() {
             continue;
@@ -2901,10 +3088,12 @@ fn emote_name(
             }
             Some(SenderLink::Object(_)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
+                underline(ui, &r);
                 line_object_sender(r, p, world, emote.line, emote.menu);
             }
             Some(SenderLink::Resident(id)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
+                underline(ui, &r);
                 line_name_menu(&r, p, world, id, emote.names, emote.line, emote.menu);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(aurora_i18n::tr!("common-view-profile"))
@@ -3050,6 +3239,7 @@ fn chat_text_all(
                         super::colors::c(k.mention_text),
                         Some(super::colors::c(bg)),
                         emphasis,
+                        super::context::name_has_menu(world, scope, id),
                     );
                     name_menu(&r, p, world, id, scope);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -3081,7 +3271,9 @@ fn chat_text_all(
 /// or the text it was written with.
 fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, emphasis: super::fonts::TextEmphasis) {
     let k = super::colors::get();
-    link_badge(ui, p, url, size);
+    let says = (text != url).then(|| link_label::other_site(text, url)).flatten();
+    let says = says.as_deref();
+    link_badge(ui, p, url, says, size);
     let behind = select::atom_begin(ui);
     // `egui::Link` (widgets/hyperlink.rs, egui 0.37), laid out by
     // `select::wrapping_label`: a link that wraps is known row by row, for
@@ -3103,7 +3295,7 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
     select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
     super::menu::context_menu(&r, p, |ui| {
         if super::menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open")) {
-            open_web_link(ui.ctx(), url);
+            open_named_link(ui.ctx(), url, says);
         }
         if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
             ui.ctx().copy_text(web_target(url).into_owned());
@@ -3112,7 +3304,7 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
     line_menu::inline(&r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
-        open_web_link(ui.ctx(), url);
+        open_named_link(ui.ctx(), url, says);
     }
 }
 
@@ -3138,6 +3330,7 @@ fn agent_link(
         super::colors::text(k.chat_slurl),
         None,
         emphasis,
+        super::context::name_has_menu(world, scope, id),
     );
     name_menu(&r, p, world, id, scope);
     if r.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3779,7 +3972,22 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     if st.selection.0 != st.selected {
         st.selection = (st.selected, select::Selection::default());
     }
+    // the Lines (Legacy) style's plain text lines (PlainTextChatHistory),
+    // with the times Preferences › Chat shows (FSShowTimestampsNearbyChat /
+    // FSShowTimestampsIM, the `show_time` FSChatHistory::appendMessage reads)
+    let plain = (st.plain_text && matches!(rows, Rows::Classic(None))).then_some(plain::Plain {
+        times: if st.selected.is_none() {
+            st.timestamps_nearby
+        } else {
+            st.timestamps_im
+        },
+    });
     let layout = match &rows {
+        // (the times change where the lines wrap: heights kept for one
+        // choice are not the other's)
+        Rows::Classic(None) if plain.is_some() => view::Layout::Plain {
+            times: plain.is_some_and(|p| p.times),
+        },
         Rows::Classic(_) => view::Layout::Classic,
         Rows::Thread(th) if th.compact => view::Layout::Compact,
         Rows::Thread(_) => view::Layout::Aurora,
@@ -3820,6 +4028,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         compact_notices: object_row::compact_notices(st.compact_automated, st.compact_im_notices, st.selected.is_none()),
         usernames: !st.hide_usernames,
         menu: Some(menu),
+        plain,
         bubbles: match rows {
             Rows::Classic(style) => style,
             Rows::Thread(_) => None,
@@ -4024,6 +4233,9 @@ pub(crate) struct LineEnv<'a> {
     pub usernames: bool,
     /// A transcript-owned popup; None for nearby-chat toasts and fixtures.
     pub menu: Option<egui::Id>,
+    /// The classic lines as plain text (`plain.rs`), each message one line
+    /// "[12:34] Name: text", in place of the header strips; None elsewhere.
+    pub plain: Option<plain::Plain>,
     /// The lines as bubbles (`bubbles.rs`), with the sender's name opening
     /// each group when `Some(true)` (several people write); `None`: the
     /// classic lines with their header strips.
@@ -4078,8 +4290,15 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
             text_left: 26.0,
             time_column: None,
         };
-        // (the header strips always show the time)
-        object_row::draw(ui, env, line, mark, place, true);
+        // the header strips always show the time; the plain text lines
+        // show it as the conversation's "Show time" says, theirs included
+        let times = env.plain.is_none_or(|look| look.times);
+        object_row::draw(ui, env, line, mark, place, times);
+        return;
+    }
+    if let Some(look) = env.plain {
+        // PlainTextChatHistory: "[12:34] Name: text" on one line
+        plain::draw(ui, env, line, look, tone, mark);
         return;
     }
     if line.kind == ChatKind::System {
@@ -4156,7 +4375,10 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         // (none for a speaker `@shownames` hid:
                         // FSChatHistoryHeader shows Unknown_Icon)
                         let pictured = if line.anonymous() { uuid::Uuid::nil() } else { line.source };
-                        if !pictured.is_nil() {
+                        // (asked for once in sight: the view also lays out
+                        // the rows out of sight, to learn their heights,
+                        // and each resident asked for is a request)
+                        if !pictured.is_nil() && ui.is_visible() {
                             env.wanted.insert(pictured);
                         }
                         avatar_pic(ui, p, env.pics.get(&pictured), &name, 20.0);
@@ -4229,6 +4451,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                             line,
                             names: env.names,
                             menu: env.menu,
+                            color: None,
+                            emphasis: None,
+                            underline: false,
                         },
                         &action,
                         size,
@@ -4535,6 +4760,12 @@ pub fn show(
     } else {
         st.previews.lightbox_keys(ctx);
     }
+    // opened by the user as well: theirs wins, whatever the order
+    let nearby_wanted = super::widgets::open_is_asked(ctx, "conversations");
+    let asked = super::widgets::take_asked_open(ctx, "conversations");
+    // (the nearby chat's own window put away since: `nearby_put_away`)
+    let put_away = asked && !nearby_wanted;
+    st.opened_unasked &= !asked;
     st.reorder.begin(ctx, world);
     // what the thumbnails' menus asked, drawn with the bars before
     let mut actions = std::mem::take(&mut st.thumbnails.actions);
@@ -4560,9 +4791,15 @@ pub fn show(
             if own_window {
                 // the keyboard asked of the Conversations window goes to its own
                 let focus = std::mem::take(&mut st.conv_focus_request) || take_keyboard;
+                if take_keyboard {
+                    // opened by the user, not by a call (`focus` may be
+                    // another request's)
+                    st.drop_waiting_close(ctx, conversation);
+                }
                 st.popped.pop_out(conversation, st.members_open, st.stage_mini, focus);
                 // and the Conversations window, opened for it, stays closed
-                if !st.main_open {
+                // (unless the user opened it too: `select_main` answers)
+                if !st.main_open && !asked {
                     *open = false;
                 }
             } else {
@@ -4594,9 +4831,22 @@ pub fn show(
         match popout::main_selection(&st.popped, st.selected, &entries) {
             Some(conversation) => st.selected = conversation,
             None if show_contacts_tab && docked => st.contacts = true,
-            // LLMultiFloater::tabClose (indra/llui/llmultifloater.cpp):
-            // close an empty container without reattaching its last tab.
-            None => *open = false,
+            None => {
+                // Just opened (its button, its shortcut, its menu entry)
+                // with every conversation detached, the nearby chat
+                // included: that window comes instead, put away or not, so
+                // that the button always answers (#6938). Not at the start
+                // of a session (unless the user was as quick), nor when its
+                // last conversation closes, nor when the viewer opened it
+                // (`open_unasked`), nor when the user put the nearby chat
+                // away since.
+                if *open && !st.main_open && (st.drawn_once || asked) && !st.opened_unasked && !put_away {
+                    st.raise_nearby(ctx);
+                }
+                // LLMultiFloater::tabClose (indra/llui/llmultifloater.cpp):
+                // close an empty container without reattaching its last tab.
+                *open = false;
+            }
         }
     };
     select_main(st, open);
@@ -4915,6 +5165,8 @@ pub fn show(
     };
     popout::show(ctx, env, world, st, &mut actions, open);
     st.main_open = *open;
+    st.drawn_once = true;
+    st.opened_unasked = false;
     st.main_was_minimized = minimized;
     // the column's "+" and search: one resident for an IM, several for a
     // conference (LLAvatarActions::startIM / startConference)
@@ -5371,8 +5623,13 @@ pub fn demo_place_window(ctx: &egui::Context, conversation: Option<uuid::Uuid>, 
 /// The conversations in sight (None: the nearby chat): the one the
 /// Conversations window shows while `main_open` and not minimized, and
 /// those of the windows of their own not minimized (FSFloaterIM::getVisible:
-/// a torn-off floater is visible on its own).
-pub fn conversations_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool) -> Vec<Option<uuid::Uuid>> {
+/// a torn-off floater is visible on its own). None while the windows are not
+/// `drawn` (`App::windows_drawn`): the photo mode, the Director's playback
+/// and "UI off" leave them open behind the picture.
+pub fn conversations_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool, drawn: bool) -> Vec<Option<uuid::Uuid>> {
+    if !drawn {
+        return Vec::new();
+    }
     let minimized = super::widgets::floater_minimized(ctx, "conversations");
     let main = (main_open && !minimized).then_some(st.selected);
     main.into_iter().chain(popout::in_sight(ctx, &st.popped)).collect()
@@ -5942,7 +6199,7 @@ fn line_extras(
         };
         let b = egui::Rect::from_center_size(g.center(), egui::vec2(size, size));
         match badge {
-            LinkBadge::Web(url) => paint_link_badge(painter, p, b, &url, alpha),
+            LinkBadge::Web(url, says) => paint_link_badge(painter, p, b, &url, says.as_deref(), alpha),
             LinkBadge::Rating(access) => {
                 let mut faded = painter.clone();
                 faded.multiply_opacity(alpha);
@@ -6201,8 +6458,14 @@ fn bubble_link(ctx: &egui::Context, p: &Palette, world: &World, k: usize, rect: 
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             match link {
                 Link::Url(u) => {
-                    if resp.on_hover_text(format!("{}\n{u}", link_badge_look(p, u).2)).clicked() {
+                    if resp.on_hover_text(format!("{}\n{u}", link_badge_look(p, u, None).2)).clicked() {
                         open_web_link(ui.ctx(), u);
+                    }
+                }
+                Link::OtherSite { url, says } => {
+                    let tip = format!("{}\n{url}", link_badge_look(p, url, Some(says)).2);
+                    if resp.on_hover_text(tip).clicked() {
+                        open_named_link(ui.ctx(), url, Some(says));
                     }
                 }
                 Link::Place(u, place) => {
@@ -7257,6 +7520,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A web link after a text that names someone: its mark, then its address,
+    /// on the row the text leaves off at, as after a text without a name.
+    #[test]
+    fn a_link_goes_on_after_a_text_that_names_someone() {
+        use crate::world::notifications::{NameLink, NameTarget};
+        let size = 12.0;
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let owner = NameLink {
+            name: "Demo Resident".into(),
+            target: NameTarget::Avatar(uuid::Uuid::from_u128(0x8981)),
+        };
+        // where the address is drawn, and the height of a row
+        let address = |text: &str, names: &[NameLink]| {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let mut row = 0.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
+                    text_with_links(ui, &p, &world, NameScope::World.into(), text, names, size, p.ink);
+                },
+            );
+            output.textures_delta.clear();
+            let drawn = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("https://") => {
+                    let glyph = t
+                        .galley
+                        .rows
+                        .iter()
+                        .find_map(|r| r.glyphs.first().map(|g| r.pos + g.pos.to_vec2()))?;
+                    Some(egui::pos2(t.pos.x + glyph.x, t.pos.y + glyph.y))
+                }
+                _ => None,
+            });
+            (drawn.unwrap_or_else(|| panic!("no address in {text:?}")), row)
+        };
+        for text in [
+            "Owner: Demo Resident\nVisit our shop\nhttps://example.invalid/shop",
+            "Owner: Demo Resident\nhttps://example.invalid/shop",
+            "Demo Resident: https://example.invalid/shop",
+        ] {
+            let (plain, row) = address(text, &[]);
+            let (named, _) = address(text, std::slice::from_ref(&owner));
+            assert!(
+                (named - plain).abs().max_elem() < row * 0.25,
+                "{text:?}: {named:?} against {plain:?}"
+            );
+        }
+        // the first row of the text above it, then a row for each line
+        let (one, row) = address("Owner: Demo Resident\nhttps://example.invalid/shop", std::slice::from_ref(&owner));
+        let (two, _) = address(
+            "Owner: Demo Resident\nVisit our shop\nhttps://example.invalid/shop",
+            std::slice::from_ref(&owner),
+        );
+        assert!((two.x - one.x).abs() < 0.5, "both addresses start their row: {one:?}, {two:?}");
+        assert!(
+            (two.y - one.y - row).abs() < row * 0.25,
+            "one row lower: {one:?}, {two:?}, row {row}"
+        );
     }
 
     /// #898: a script dialog's agent and group links show the names, not
@@ -8732,7 +9062,133 @@ mod tests {
         assert_eq!(text.lines().count(), 80, "{text:?}");
     }
 
+    /// The same in the Lines (Legacy) style, its messages as plain text
+    /// lines (PlainTextChatHistory, #6086) and under their header strips; a
+    /// drag from a plain text line's time or name takes them too.
+    #[test]
+    fn the_plain_text_lines_select_and_copy_like_a_transcript() {
+        select_and_copy_in(crate::settings::ChatStyle::Legacy, true);
+        select_and_copy_in(crate::settings::ChatStyle::Legacy, false);
+    }
+
+    /// A plain text line is "[time] Name: text" on one row, the name a link
+    /// to the profile; off, the name and the time stand on a header strip
+    /// above the text.
+    #[test]
+    fn a_plain_text_line_is_its_time_name_and_text() {
+        // one time for every line and the expected stamp: a minute that
+        // turns between them would change the text
+        let t = std::time::SystemTime::now();
+        let lines = |plain: bool, times: bool| {
+            let mut frames = Frames::new();
+            let p = crate::theme::Theme::default().palette();
+            let icons = crate::ui::icons::Icons::load(&frames.ctx, None);
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let pics = HashMap::new();
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for (from, text, kind) in [
+                ("Jane", "hello there", ChatKind::Local(ChatType::Normal)),
+                ("Jane", "/me waves", ChatKind::Local(ChatType::Normal)),
+                ("Jane", "Jane Doe is online.", ChatKind::System),
+                ("", "nameless words", ChatKind::Local(ChatType::Normal)),
+            ] {
+                world.chat.push_back(crate::world::ChatLine {
+                    time: t,
+                    from: from.into(),
+                    text: text.into(),
+                    kind,
+                    source: uuid::Uuid::from_u128(0xA),
+                    origin: Origin::Live,
+                    blocked: false,
+                    beyond_range: false,
+                    speaker: Default::default(),
+                    private_history: false,
+                });
+                world.chat_clock.pushed_back();
+            }
+            let gestures = crate::gestures::Manager::default();
+            let mut st = ChatUi {
+                style: crate::settings::ChatStyle::Legacy,
+                plain_text: plain,
+                timestamps_nearby: times,
+                ..ChatUi::default()
+            };
+            let mut contacts = crate::ui::contacts::ContactsUi::default();
+            let mut contacts_settings = crate::ui::contacts::ContactsSettings::default();
+            let mut open = true;
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frames.run(Vec::new(), |ui| {
+                    show(
+                        ui.ctx(),
+                        &p,
+                        &icons,
+                        &mut emoji,
+                        &pics,
+                        &pics,
+                        &mut world,
+                        &gestures,
+                        &mut st,
+                        &mut contacts,
+                        &mut contacts_settings,
+                        false,
+                        None,
+                        &mut open,
+                    );
+                });
+            }
+            texts
+        };
+        let sources = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().map(|t| t.source.clone()).collect::<Vec<_>>();
+        let texts = lines(true, true);
+        let stamp = format!("[{}] ", hhmm(t));
+        let row = |source: &str| painted(&texts, source).rect.center().y;
+        let text = row("hello there");
+        // the time, the name and its colon on the text's row, before it
+        assert!(
+            texts.iter().filter(|t| t.source == stamp).count() >= 4,
+            "a time on each line: {:?}",
+            sources(&texts)
+        );
+        let name = painted(&texts, "Jane");
+        assert!((name.rect.center().y - text).abs() < 2.0, "the name on the text's row");
+        assert!(name.rect.right() < painted(&texts, "hello there").rect.left());
+        assert!(texts.iter().any(|t| t.source == ":" && (t.rect.center().y - text).abs() < 2.0));
+        // an emote: the name and its action, no colon; a notice: its text
+        assert!(
+            texts.iter().any(|t| t.source == "Jane" && t.rect.center().y > text + 4.0),
+            "the emote's name"
+        );
+        assert!(row(" waves") > text && row("Jane Doe is online.") > row(" waves"));
+        // no header strip: the next line follows right under the first one
+        assert!(row(" waves") - text < 24.0, "{:?}", sources(&texts));
+        // a line with no name has no colon before its text
+        let nameless = row("nameless words");
+        assert!(
+            !texts.iter().any(|t| t.source == ":" && (t.rect.center().y - nameless).abs() < 2.0),
+            "{:?}",
+            sources(&texts)
+        );
+        // "Show time" off: the lines start with their names
+        let texts = lines(true, false);
+        assert!(!texts.iter().any(|t| t.source == stamp), "{:?}", sources(&texts));
+        let name = painted(&texts, "Jane");
+        assert!((name.rect.center().y - painted(&texts, "hello there").rect.center().y).abs() < 2.0);
+        // the header strips: the name above its text
+        let texts = lines(false, true);
+        let name = painted(&texts, "Jane");
+        assert!(
+            name.rect.center().y < painted(&texts, "hello there").rect.top(),
+            "{:?}",
+            sources(&texts)
+        );
+    }
+
     fn select_and_copy_like_a_transcript(style: crate::settings::ChatStyle) {
+        select_and_copy_in(style, false);
+    }
+
+    fn select_and_copy_in(style: crate::settings::ChatStyle, plain_text: bool) {
         let mut frames = Frames::new();
         let p = crate::theme::Theme::default().palette();
         let icons = crate::ui::icons::Icons::load(&frames.ctx, None);
@@ -8757,6 +9213,10 @@ mod tests {
         let gestures = crate::gestures::Manager::default();
         let mut st = ChatUi {
             style,
+            plain_text,
+            // (the plain text lines with their times; the other styles as
+            // before)
+            timestamps_nearby: plain_text,
             ..ChatUi::default()
         };
         let mut contacts = crate::ui::contacts::ContactsUi::default();
@@ -8890,6 +9350,36 @@ mod tests {
         }
         frame(&mut st, vec![button(from, false)]);
         assert!(st.selection.1.is_empty(), "a drag from the strip selects nothing");
+        if !plain_text {
+            return;
+        }
+        // from the first line's time, then its name, into its text: the line
+        // from its head, the name's profile not opened by the drag
+        let (texts, _) = frame(&mut st, Vec::new());
+        // (the drag from the strip moved the window)
+        let first = painted(&texts, "hello there").rect;
+        let on_row = |starts: &str| {
+            texts
+                .iter()
+                .find(|t| t.source.starts_with(starts) && (t.rect.center().y - first.center().y).abs() < 3.0)
+                .unwrap_or_else(|| {
+                    let drawn: Vec<_> = texts.iter().map(|t| (&t.source, t.rect)).collect();
+                    panic!("no {starts:?} on the first line, at {first:?}: {drawn:?}")
+                })
+                .rect
+        };
+        let end = egui::pos2(first.right() + 2.0, first.center().y);
+        for start in [on_row("[").center(), on_row("Jane").center()] {
+            frame(&mut st, vec![egui::Event::PointerMoved(start), button(start, true)]);
+            for k in 1..=4 {
+                let at = start + (end - start) * (k as f32 / 4.0);
+                frame(&mut st, vec![egui::Event::PointerMoved(at)]);
+            }
+            frame(&mut st, vec![button(end, false)]);
+            let (_, out) = frame(&mut st, vec![egui::Event::Copy]);
+            let text = copied(&out).expect("the line is copied from its head");
+            assert!(text.starts_with('[') && text.ends_with("] Jane: hello there"), "{text:?}");
+        }
     }
 
     #[test]
@@ -9323,6 +9813,7 @@ mod tests {
                         compact_notices: false,
                         usernames: true,
                         menu: None,
+                        plain: None,
                         bubbles: (renderer == 2).then_some(true),
                         previews: None,
                         moderators: None,

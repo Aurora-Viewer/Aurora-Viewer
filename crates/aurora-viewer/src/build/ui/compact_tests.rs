@@ -12,6 +12,9 @@
 //   newview/skins/default/xui/en/panel_tools_texture.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -231,8 +234,9 @@ fn construction_hides_forbidden_geometry_and_feature_parameters() {
         let mut inspector = Inspector::new();
         inspector.settings.legacy_window = legacy;
         inspector.settings.transform_expanded = false;
-        inspector.screen = vec2(1600.0, 1400.0);
-        resize_inspector(&mut inspector, vec2(700.0, 1190.0));
+        // (tall enough for the last field under every language's wrapped lines)
+        inspector.screen = vec2(1600.0, 1600.0);
+        resize_inspector(&mut inspector, vec2(700.0, 1390.0));
         let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
         let object = inspector.world.objects.get_mut(idx).unwrap();
         object.volume.path.curve_type = aurora_prim::params::LL_PCODE_PATH_FLEXIBLE;
@@ -249,7 +253,7 @@ fn construction_hides_forbidden_geometry_and_feature_parameters() {
             ..PROBE_DEFAULT
         });
         inspector.tool.physics.insert(
-            object.key.local_id,
+            object.full_id,
             aurora_net::build::PhysicsParams {
                 density: 1234.0,
                 ..Default::default()
@@ -742,13 +746,13 @@ fn build_commands_reserve_logical_keys_and_preserve_text_alt_camera_and_closed_t
         kb.set(Action::Forward, 0, Some(Binding::captured(input.clone(), KeyMods::default())));
         kb.set(Action::CamZoomIn, 0, Some(Binding::captured(input.clone(), KeyMods::default())));
         let mut down = std::collections::HashSet::from([input.clone()]);
-        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, true, &mut down).is_some());
+        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, true, &mut down).is_some());
         assert!(down.is_empty());
         assert!(!kb.held(Action::Forward, &down, KeyMods::default()));
         assert!(!kb.held(Action::CamZoomIn, &down, KeyMods::default()));
         // A focused field owns its own editing events, even if build is open.
-        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, &mut down).is_none());
-        assert!(super::super::Shortcut::take_native_key(&key, code, KeyMods { alt: true, ..mods }, true, true, &mut down).is_none());
+        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, false, &mut down).is_none());
+        assert!(super::super::Shortcut::take_native_key(&key, code, KeyMods { alt: true, ..mods }, true, false, true, &mut down).is_none());
     }
     assert!(
         super::super::Shortcut::from_key(
@@ -757,11 +761,12 @@ fn build_commands_reserve_logical_keys_and_preserve_text_alt_camera_and_closed_t
                 ctrl: true,
                 ..Default::default()
             },
+            false,
             false
         )
         .is_none()
     );
-    assert!(super::super::Shortcut::from_key(egui::Key::G, KeyMods::default(), false).is_none());
+    assert!(super::super::Shortcut::from_key(egui::Key::G, KeyMods::default(), false, false).is_none());
 }
 
 #[test]
@@ -2000,6 +2005,139 @@ fn material_inspector() -> Inspector {
 }
 
 #[test]
+fn shifted_mesh_selection_edits_specular_values_across_different_maps() {
+    use crate::scene::legacy_mat::LegacyMaterial;
+    use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_MOVE};
+
+    let mut inspector = material_inspector();
+    inspector.tool.tab = 3;
+    inspector.tool.ui.tex_tab = 0;
+    let objects: Vec<_> = [118, 151]
+        .into_iter()
+        .map(|local_id| {
+            inspector
+                .world
+                .objects
+                .iter()
+                .find(|(_, object)| object.key.local_id == local_id)
+                .unwrap()
+                .0
+        })
+        .collect();
+    let material_ids = [uuid::Uuid::from_u128(0x5001), uuid::Uuid::from_u128(0x5002)];
+    let specular_maps = [uuid::Uuid::from_u128(0x6001), uuid::Uuid::from_u128(0x6002)];
+    for (index, (&object_idx, &material_id)) in objects.iter().zip(&material_ids).enumerate() {
+        let object = inspector.world.objects.get_mut(object_idx).unwrap();
+        object.update_flags |= OBJECT_MODIFY | OBJECT_MOVE;
+        object.volume.sculpt = Some(aurora_prim::params::SculptParams {
+            texture: uuid::Uuid::from_u128(0x7000 + index as u128),
+            sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
+        });
+        let mut te = object.te.as_deref().unwrap().clone();
+        for face in &mut te.faces {
+            face.material_id = material_id;
+        }
+        object.te = Some(std::sync::Arc::new(te));
+        inspector.scene.legacy_mats.insert(
+            material_id,
+            LegacyMaterial {
+                specular_map: specular_maps[index],
+                specular_exp: 70,
+                env_intensity: 15,
+                ..Default::default()
+            },
+        );
+    }
+
+    inspector
+        .tool
+        .click_select(&mut inspector.world, &inspector.settings, Some(objects[0]), false);
+    inspector.tool.mouse_down(
+        &mut inspector.world,
+        &mut inspector.settings,
+        None,
+        Some(objects[1]),
+        None,
+        (10_000.0, 10_000.0),
+        Mods {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    inspector.tool.mouse_up(
+        &mut inspector.world,
+        &inspector.settings,
+        None,
+        (10_000.0, 10_000.0),
+        Mods {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(inspector.tool.selection.len(), 2, "Shift-click should select both mesh roots");
+
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let (_, texts) = inspector.show(vec![]);
+    let environment = texts
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("common-environment"))
+        .unwrap()
+        .1;
+    let field = texts
+        .iter()
+        .find(|(text, rect)| {
+            aurora_i18n::parse_number(text) == Some(15.0) && rect.top() > environment.top() && rect.top() < environment.bottom() + 32.0
+        })
+        .unwrap()
+        .1;
+    let click = |inspector: &mut Inspector, point| {
+        inspector.show(vec![egui::Event::PointerMoved(point)]);
+        for pressed in [true, false] {
+            inspector.show(vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+    };
+    click(&mut inspector, field.center());
+    inspector.show(vec![egui::Event::Text("44".into())]);
+    inspector.show(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+
+    for (object_idx, _) in objects.iter().zip(&material_ids) {
+        let id = inspector.world.objects.get(*object_idx).unwrap().full_id;
+        assert!(
+            inspector.tool.ui.legacy_pending.iter().any(|((object_id, _), (_, material))| {
+                *object_id == id && material.as_ref().is_some_and(|material| material.env_intensity == 44)
+            }),
+            "the selected mesh {id} should receive the edited environment value"
+        );
+    }
+    for (object_idx, specular_map) in objects.iter().zip(&specular_maps) {
+        let id = inspector.world.objects.get(*object_idx).unwrap().full_id;
+        assert!(
+            inspector
+                .tool
+                .ui
+                .legacy_pending
+                .iter()
+                .filter(|((object_id, _), _)| *object_id == id)
+                .all(|(_, (_, material))| material.as_ref().is_some_and(|material| material.specular_map == *specular_map)),
+            "the selected mesh {id} should keep its own specular map"
+        );
+    }
+}
+
+#[test]
 fn pbr_tab_clears_and_disables_planar_alignment_in_both_editors() {
     let label = aurora_i18n::tr!("build-ui-texture-align-planar-faces");
     for legacy in [false, true] {
@@ -2198,6 +2336,66 @@ fn a_texture_dropped_on_a_texture_slot_applies_to_the_selected_faces() {
 }
 
 #[test]
+fn a_picture_dropped_on_the_diffuse_slot_sets_the_stored_alpha_mode() {
+    use crate::scene::{jobs::AlphaKind, legacy_mat};
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let mut inspector = material_inspector();
+    inspector.tool.tab = 3;
+    inspector.tool.ui.tex_tab = 0;
+    let idx = inspector.tool.sel_prims(&inspector.world)[0];
+    let (texture, asset, material) = (
+        uuid::Uuid::from_u128(0x0721_4001),
+        uuid::Uuid::from_u128(0x0721_4002),
+        uuid::Uuid::from_u128(0x0721_4003),
+    );
+    let all = crate::build::contents_drop::UNRESTRICTED;
+    let item = aurora_net::inventory::InvItem {
+        id: texture,
+        asset_id: asset,
+        owner: inspector.world.agent_id,
+        base_mask: all,
+        owner_mask: all,
+        ..Default::default()
+    };
+    inspector.world.inventory.items.insert(texture, item);
+    inspector.scene.textures.alpha_channel_by_slot.resize(2, false);
+    inspector.scene.textures.register_local_image(asset, 1, AlphaKind::Mask, true);
+    let stored = legacy_mat::LegacyMaterial {
+        normal_st: [3.0, 1.0, 0.0, 0.0],
+        diffuse_alpha_mode: legacy_mat::alpha_mode::NONE,
+        ..Default::default()
+    };
+    inspector.scene.legacy_mats.insert(material, stored);
+    let object = inspector.world.objects.get_mut(idx).unwrap();
+    std::sync::Arc::make_mut(object.te.as_mut().unwrap()).faces[0].material_id = material;
+    let face = (object.full_id, 0);
+    for _ in 0..5 {
+        inspector.show(vec![]);
+    }
+    let id = egui::Id::unique(("material_preview", format!("{:?}", super::super::PickTarget::Diffuse)));
+    let pos = inspector.ctx.data(|d| d.get_temp::<egui::Rect>(id)).expect("diffuse slot").center();
+    egui::DragAndDrop::set_payload(&inspector.ctx, crate::ui::inventory::InvDrag(texture));
+    inspector.show(vec![egui::Event::PointerMoved(pos)]);
+    inspector.show(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    let settings = BuildSettings::default();
+    inspector.tool.update(
+        &mut inspector.world,
+        &settings,
+        Some(&inspector.scene),
+        (0.0, 0.0),
+        false,
+        Mods::default(),
+    );
+    let sent = inspector.tool.ui.legacy_pending.get(&face).and_then(|(_, m)| m.as_ref());
+    assert_eq!(sent.map(|m| m.diffuse_alpha_mode), Some(legacy_mat::alpha_mode::BLEND));
+}
+
+#[test]
 fn material_previews_are_larger_above_their_options_and_open_the_correct_picker() {
     let _inline = crate::scene::jobs::execute_inline_on_this_thread();
     for pbr in [false, true] {
@@ -2290,6 +2488,13 @@ fn material_previews_are_larger_above_their_options_and_open_the_correct_picker(
         }
         assert!(inspector.tool.ui.picker.open);
         assert_eq!(inspector.tool.ui.pick_target, Some(targets[1]));
+        // "Blank": the base colour's is white, the normal map's flat
+        let blank = if pbr {
+            aurora_prim::te::BLANK_TEXTURE
+        } else {
+            aurora_prim::te::BLANK_NORMAL
+        };
+        assert_eq!(inspector.tool.ui.picker.blank, blank);
         let (_, labels) = inspector.show(vec![]);
         assert!(
             labels.iter().any(|(label, _)| label == aurora_i18n::tr!("picker-bom")),
@@ -2541,8 +2746,16 @@ fn blinn_phong_captions_follow_the_legacy_panel() {
     let shininess = caption(aurora_i18n::tr!("build-ui-texture-shininess")).expect("a Shininess caption");
     let glossiness = caption(aurora_i18n::tr!("build-legacy-glossiness")).expect("a Glossiness caption");
     assert!(shininess.top() < glossiness.top(), "the menu comes before the exponent");
-    assert!(
-        caption(aurora_i18n::tr!("common-brightness")).is_none(),
+    // some languages name one of the tab's own rows with that word
+    let brightness = aurora_i18n::tr!("common-brightness");
+    let own = [
+        aurora_i18n::tr!("build-ui-texture-glow"),
+        aurora_i18n::tr!("build-ui-texture-shininess"),
+        aurora_i18n::tr!("build-legacy-glossiness"),
+    ];
+    assert_eq!(
+        texts.iter().filter(|(text, _)| text == brightness).count(),
+        own.iter().filter(|name| **name == brightness).count(),
         "no Brightness caption on the Blinn-Phong tab"
     );
 }
@@ -2932,9 +3145,17 @@ fn material_spinner_drags_commit_all_uv_channels_and_glow_only_on_release() {
                 }
             }
             let (_, texts) = inspector.show(vec![]);
+            // the row, not the emissive map of the same name in Russian
             let glow = texts
                 .iter()
-                .find(|(text, _)| text == aurora_i18n::tr!("build-ui-texture-glow"))
+                .filter(|(text, _)| text == aurora_i18n::tr!("build-ui-texture-glow"))
+                .find(|(_, caption)| {
+                    texts.iter().any(|(text, rect)| {
+                        aurora_i18n::parse_number(text).is_some()
+                            && rect.left() > caption.right()
+                            && (rect.center().y - caption.center().y).abs() < 10.0
+                    })
+                })
                 .unwrap()
                 .1;
             let point = texts
@@ -3692,6 +3913,100 @@ fn pbr_repeats_per_meter_edits_the_material_transforms() {
     }
 }
 
+/// #7559: a material whose item the agent cannot modify, or contents not
+/// listed yet, do not hold back the placement of the PBR faces of an object
+/// it can modify, nor their repeats per meter (LLPanelFace::updateUIGLTF); the
+/// material's own values stay locked. On an object it cannot modify nothing
+/// shows. Both window styles.
+#[test]
+fn a_locked_material_still_takes_a_placement() {
+    let asset = uuid::Uuid::from_u128(0x7559);
+    let sent = |inspector: &Inspector| {
+        inspector.tool.out.iter().any(|command| {
+            matches!(
+                command,
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::Cap { cap, .. }) if cap == "ModifyMaterialParams"
+            )
+        })
+    };
+    for legacy in [false, true] {
+        for listed in [false, true] {
+            for repeats in [false, true] {
+                let case = format!("legacy={legacy} listed={listed} repeats={repeats}");
+                let mut inspector = material_inspector();
+                inspector.settings.legacy_window = legacy;
+                inspector.tool.tab = 3;
+                inspector.tool.ui.tex_tab = 1;
+                let key_ = inspector.tool.selection[0];
+                let idx = inspector.world.objects.index_of(&key_).unwrap();
+                let object = inspector.world.objects.get_mut(idx).unwrap();
+                object.scale = glam::Vec3::splat(2.0);
+                object.extra.render_materials = vec![(u8::MAX, asset)];
+                let object = object.full_id;
+                inspector.scene.materials.insert(asset, aurora_assets::PbrMaterial::default());
+                if listed {
+                    let held = aurora_net::inventory::InvItem {
+                        id: uuid::Uuid::from_u128(5),
+                        asset_id: asset,
+                        asset_type: 57,
+                        owner: inspector.world.agent_id,
+                        owner_mask: crate::world::inventory::actions::COPY | crate::world::inventory::actions::TRANSFER,
+                        ..Default::default()
+                    };
+                    inspector.tool.contents_ready(&inspector.world, idx);
+                    inspector.tool.on_task_inventory(
+                        &inspector.world,
+                        object,
+                        Some(1),
+                        vec![crate::build::task_inventory::from_inventory(object, &held)],
+                    );
+                }
+                assert!(!inspector.tool.material_edit_allowed(&inspector.world, &[(idx, 0)]), "{case}");
+                inspector.show(vec![]);
+                crate::ui::widgets::size_floater(&inspector.ctx, super::super::INSPECTOR_ID, egui::vec2(390.0, 1500.0));
+                for _ in 0..5 {
+                    inspector.show(vec![]);
+                }
+                let (_, texts) = inspector.show(vec![]);
+                let field = if repeats {
+                    row_field(&texts, aurora_i18n::tr!("build-ui-texture-repeats-meter")).map(|(_, rect)| rect)
+                } else {
+                    uv_field(&texts, 0).map(|(_, (_, rect))| rect)
+                };
+                let field = field.unwrap_or_else(|| panic!("{case}: no field"));
+                press(&mut inspector, field.center());
+                inspector.tool.out.clear();
+                inspector.show(vec![egui::Event::Text("4".into())]);
+                key(&mut inspector, egui::Key::Enter);
+                inspector.show(vec![]);
+                assert!(sent(&inspector), "{case}: the placement is sent");
+                let over = BuildTool::gltf_override(&inspector.world, idx, 0);
+                let want = if repeats { [8.0, 8.0] } else { [4.0, 1.0] };
+                assert_eq!(over.transforms[0].scale, want, "{case}");
+                // only the placement: the material's own values are not touched
+                assert_eq!(
+                    aurora_assets::material::PbrOverride {
+                        transforms: Default::default(),
+                        ..over
+                    },
+                    Default::default(),
+                    "{case}"
+                );
+
+                inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MODIFY;
+                for _ in 0..2 {
+                    inspector.show(vec![]);
+                }
+                let (_, texts) = inspector.show(vec![]);
+                assert!(
+                    uv_field(&texts, 0).is_none(),
+                    "{case}: no field on an object that cannot be modified"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn gltf_repeats_follow_the_faces_axes() {
     let t = aurora_assets::material::TextureTransform {
@@ -3715,16 +4030,23 @@ fn gltf_repeats_follow_the_faces_axes() {
 /// The value under a row's caption: the first number or "—" to its right,
 /// on the same line.
 fn row_field(texts: &[(String, egui::Rect)], caption: &str) -> Option<(String, egui::Rect)> {
-    let label = texts.iter().find(|(text, _)| text == caption)?.1;
-    texts
-        .iter()
-        .filter(|(text, rect)| {
-            (text == "—" || aurora_i18n::parse_number(text).is_some())
-                && (rect.center().y - label.center().y).abs() < 8.0
-                && rect.left() > label.right()
-        })
-        .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
-        .cloned()
+    row_fields(texts, caption).next()
+}
+
+/// `row_field` of each row with this caption, which two rows share in some
+/// languages.
+fn row_fields<'a>(texts: &'a [(String, egui::Rect)], caption: &'a str) -> impl Iterator<Item = (String, egui::Rect)> + 'a {
+    texts.iter().filter(move |(text, _)| text == caption).filter_map(|(_, label)| {
+        texts
+            .iter()
+            .filter(|(text, rect)| {
+                (text == "—" || aurora_i18n::parse_number(text).is_some())
+                    && (rect.center().y - label.center().y).abs() < 8.0
+                    && rect.left() > label.right()
+            })
+            .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
+            .cloned()
+    })
 }
 
 /// #1956: the other mixed texture spinners take a value typed over "—" too,
@@ -3842,7 +4164,10 @@ fn typed_value_over_the_other_mixed_texture_fields_reaches_every_face() {
                 Field::Environment => aurora_i18n::tr!("common-environment"),
                 Field::MaskCutoff => aurora_i18n::tr!("build-ui-texture-mask-cutoff"),
             };
-            let (shown, rect) = row_field(&texts, caption).unwrap_or_else(|| panic!("{case}: no field beside {caption}"));
+            // (of two rows with one caption, the mixed one)
+            let (shown, rect) = row_fields(&texts, caption)
+                .min_by_key(|(shown, _)| shown != "—")
+                .unwrap_or_else(|| panic!("{case}: no field beside {caption}"));
             assert_eq!(shown, "—", "{case}: the field is mixed");
             press(&mut inspector, rect.center());
             assert!(
@@ -4517,9 +4842,10 @@ fn compact_object_shape_fields_stay_inside_at_large_text_size() {
     inspector.settings.transform_expanded = false;
     inspector.screen = vec2(1600.0, 1400.0);
     // Keep a normal Build width: large text must reflow inside it, not grow the floater.
-    // Height is only enough to keep the top shape rows on screen at 1.75× (rows are taller).
+    // Height is only enough to keep the top shape rows on screen at 1.75× (rows are taller,
+    // and two lines high in some languages).
     let min = super::minimum_size(&inspector.tool, &inspector.settings);
-    resize_inspector(&mut inspector, vec2(min.x.max(320.0), 1100.0));
+    resize_inspector(&mut inspector, vec2(min.x.max(320.0), 1340.0));
     let (window, texts) = inspector.show(vec![]);
     // Top shape rows stay reachable without horizontal clipping; they are the ones Heeks
     // saw clipped past the right edge while the middle stayed empty.
@@ -5119,12 +5445,12 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
 }
 
 /// The build tools' Delete key closes the menus in the frame it sends the
-/// delete, the world's pie menu included, which leaves the key to them while
-/// it shows over the build window (the Second Life viewer's, Firestorm's and
-/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
-/// nothing (a worn object, an empty selection) closes nothing.
+/// delete or asks about it, the world's pie menu included, which leaves the
+/// key to them while it shows over the build window (the Second Life viewer's,
+/// Firestorm's and Alchemy's handle_object_delete, llviewermenu.cpp). A Delete
+/// with nothing to delete (a worn object, an empty selection) closes nothing.
 #[test]
-fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent_or_asked_about() {
     let delete = |inspector: &mut Inspector| -> bool {
         inspector.tool.out.clear();
         let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
@@ -5146,10 +5472,30 @@ fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
             .iter()
             .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
         let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
-        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        let asked = inspector.tool.ui.object_delete.is_some();
+        assert_eq!(
+            sent || asked,
+            hidden,
+            "the menus close exactly when a delete is sent or asked about"
+        );
+        assert!(!(sent && asked), "nothing is sent while the question is open");
         sent
     };
+    // a locked object: the menus make way for the question
     let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MOVE;
+    assert!(!delete(&mut inspector));
+    assert!(inspector.tool.ui.object_delete.is_some());
+    assert_eq!(inspector.tool.selection.len(), 1);
+
+    let mut inspector = Inspector::new();
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags |=
+        crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_COPY | crate::ui::context::flags::OBJECT_YOU_OWNER;
     for _ in 0..4 {
         inspector.show(vec![]);
     }
@@ -5160,4 +5506,590 @@ fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
     let before = crate::ui::menu::hidden_through(&inspector.ctx);
     assert!(!delete(&mut inspector));
     assert_eq!(crate::ui::menu::hidden_through(&inspector.ctx), before);
+}
+
+/// The fields showing `text` exactly, in reading order (top to bottom, then
+/// left to right): found by the values the test gives the object, so the
+/// same test reads both window styles' layouts. A number is written with a
+/// dot and found as the system's language shows it ("33,500" in French); a
+/// label is found as it is.
+fn fields_showing(texts: &[(String, egui::Rect)], text: &str) -> Vec<egui::Rect> {
+    let text = if text.parse::<f64>().is_ok() {
+        aurora_i18n::number_text(text)
+    } else {
+        text.to_owned()
+    };
+    let mut found: Vec<_> = texts.iter().filter(|(t, _)| *t == text).map(|(_, rect)| *rect).collect();
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+    found
+}
+
+fn shows(inspector: &mut Inspector, text: &str) -> bool {
+    let (_, texts) = inspector.show(vec![]);
+    !fields_showing(&texts, text).is_empty()
+}
+
+fn text_event(text: &str) -> egui::Event {
+    egui::Event::Text(text.into())
+}
+
+/// An inspector on the demo object's Object tab, in the window style asked,
+/// the object at `position` and turned by `degrees`.
+fn object_inspector(legacy: bool, position: glam::Vec3, degrees: glam::Vec3) -> Inspector {
+    let mut inspector = Inspector::new();
+    inspector.settings.legacy_window = legacy;
+    let idx = inspector.tool.sel_prims(&inspector.world)[0];
+    let object = inspector.world.objects.get_mut(idx).unwrap();
+    object.position = position;
+    object.rotation = crate::build::geom::rotation_from_typed_degrees(degrees);
+    // tall enough for the Legacy style's Rotation Z
+    inspector.show(vec![]);
+    crate::ui::widgets::size_floater(&inspector.ctx, super::super::INSPECTOR_ID, egui::vec2(344.0, 860.0));
+    for _ in 0..5 {
+        inspector.show(vec![]);
+    }
+    inspector
+}
+
+fn object_position(inspector: &Inspector) -> glam::Vec3 {
+    let idx = inspector.tool.sel_prims(&inspector.world)[0];
+    inspector.world.objects.get(idx).unwrap().position
+}
+
+/// #6641: Tab goes from Position X to Y to Z in both window styles, the
+/// copy and paste buttons not being Tab stops (as in Firestorm, see
+/// `legacy_vec_block`), and each value typed keeps its digits.
+#[test]
+fn tab_types_position_x_y_and_z_in_both_styles() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500");
+        assert_eq!(x.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, x[0].center());
+        for (i, value) in ["100.00", "200.050", "25.7500"].iter().enumerate() {
+            for c in value.chars() {
+                inspector.show(vec![text_event(&c.to_string())]);
+            }
+            key(&mut inspector, if i < 2 { egui::Key::Tab } else { egui::Key::Enter });
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(100.0, 200.05, 25.75),
+            "legacy={legacy}"
+        );
+        for shown in ["100.000", "200.050", "25.750"] {
+            assert!(shows(&mut inspector, shown), "legacy={legacy}: {shown} not shown");
+        }
+    }
+}
+
+/// #6641: an object update that arrives while a position is being typed
+/// (the simulator's report of the field committed just before) leaves the
+/// text being typed alone, as LLSpinCtrl::setValue does for a focused
+/// editor; the field shows the object's value again once the entry ends,
+/// by Enter or by Tab.
+#[test]
+fn an_object_update_while_typing_keeps_the_typed_digits() {
+    for (legacy, end) in [
+        (false, egui::Key::Enter),
+        (true, egui::Key::Enter),
+        (false, egui::Key::Tab),
+        (true, egui::Key::Tab),
+    ] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        for c in "25.7".chars() {
+            inspector.show(vec![text_event(&c.to_string())]);
+        }
+        // the report of an earlier edit moves the object under the entry
+        let moved = glam::Vec3::new(101.0, 99.0, 31.5);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("5")]);
+        key(&mut inspector, end);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(101.0, 99.0, 25.75),
+            "legacy={legacy} {end:?}"
+        );
+        for shown in ["101.000", "99.000", "25.750"] {
+            assert!(shows(&mut inspector, shown), "legacy={legacy}: {shown} not shown");
+        }
+        // a field not being typed in follows the object
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        inspector.show(vec![]);
+        assert!(shows(&mut inspector, "31.500"), "legacy={legacy}: the update is not shown");
+    }
+}
+
+/// The value typed over the one the entry started on still reaches the
+/// object when an update moved it meanwhile: the held value is not the
+/// object's.
+#[test]
+fn the_starting_value_typed_again_after_an_update_reaches_the_object() {
+    for (legacy, end) in [(false, egui::Key::Enter), (true, egui::Key::Tab)] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        for c in "33.".chars() {
+            inspector.show(vec![text_event(&c.to_string())]);
+        }
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(11.5, 22.5, 31.5);
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("5")]);
+        key(&mut inspector, end);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(11.5, 22.5, 33.5),
+            "legacy={legacy} {end:?}"
+        );
+    }
+}
+
+/// A number entered through an input method (its commit, not a Text event)
+/// is an entry like a typed one: Enter sends it instead of reverting it.
+#[test]
+fn a_number_committed_by_an_input_method_reaches_the_object() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Commit("25.75".into()))]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 22.5, 25.75), "legacy={legacy}");
+    }
+}
+
+/// Digits being composed by an input method (its preedit) are kept through
+/// an object update too, and the text it commits reaches the object.
+#[test]
+fn an_object_update_during_a_composition_keeps_the_text() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "25".into(),
+            active_range_chars: None,
+        })]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(11.5, 22.5, 31.5);
+        inspector.show(vec![]);
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Commit("25.75".into()))]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 22.5, 25.75), "legacy={legacy}");
+    }
+}
+
+/// A press on another part of the build window ends the entry before the
+/// fields are drawn: the text typed while an update moved the object is
+/// still sent.
+#[test]
+fn an_entry_ended_by_a_press_elsewhere_in_build_survives_an_object_update() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        let z = fields_showing(&texts, "33.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(31.5, 22.5, 33.5);
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("0")]);
+        press(&mut inspector, z);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(40.0, 22.5, 33.5), "legacy={legacy}");
+    }
+}
+
+/// The value held under the text being typed is never sent: with the wheel
+/// on hover, a step on Y while X is typed in keeps the X the object moved to.
+#[test]
+fn a_wheel_step_on_another_axis_keeps_the_axis_being_typed_in() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        inspector.settings.wheel_on_hover = true;
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        let y = fields_showing(&texts, "22.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(31.5, 22.5, 33.5);
+        inspector.show(vec![egui::Event::PointerMoved(y)]);
+        inspector.show(vec![
+            egui::Event::PointerMoved(y),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            },
+        ]);
+        inspector.show(vec![]);
+        let at = object_position(&inspector);
+        assert_eq!((at.x, at.z), (31.5, 33.5), "legacy={legacy}: {at}");
+        assert!(at.y > 22.5, "legacy={legacy}: the wheel stepped Y: {at}");
+    }
+}
+
+/// A value typed over an object that is then replaced as the selection does
+/// not reach the next one: with the field still focused and Enter pressed
+/// after, or with the focus gone in the pass that shows the next object, and
+/// whether or not the two objects have the same value there.
+#[test]
+fn a_held_entry_does_not_follow_the_selection() {
+    for (legacy, focus_left, same_value) in [false, true].into_iter().flat_map(|legacy| {
+        [
+            (legacy, false, false),
+            (legacy, false, true),
+            (legacy, true, false),
+            (legacy, true, true),
+        ]
+    }) {
+        let case = format!("legacy={legacy}, focus left={focus_left}, same value={same_value}");
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let b = inspector.world.objects.index_of_uuid(&crate::demo::action_id(119)).unwrap();
+        let before = if same_value { start } else { glam::Vec3::new(12.5, 23.5, 34.5) };
+        let object = inspector.world.objects.get_mut(b).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        object.position = before;
+        // its rights are known, so its fields can be edited
+        let id = object.full_id;
+        let rights = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+        inspector.tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                owner_id: inspector.world.agent_id,
+                owner_mask: rights,
+                base_mask: rights,
+                ..Default::default()
+            },
+        );
+        inspector
+            .tool
+            .click_select(&mut inspector.world, &inspector.settings, Some(b), false);
+        if focus_left {
+            // as a press in the world surrenders it
+            inspector.ctx.memory_mut(|m| {
+                let field = m.focused().expect("the field typed in");
+                m.surrender_focus(field);
+            });
+            inspector.show(vec![]);
+        } else {
+            inspector.show(vec![]);
+            key(&mut inspector, egui::Key::Enter);
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), before, "{case}");
+        // an entry of its own does reach it
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, if same_value { "11.500" } else { "12.500" })[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("7")]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(7.0, before.y, before.z),
+            "{case}, its own entry"
+        );
+    }
+}
+
+/// The digits typed for one selection are not in the field of the next one,
+/// even over an equal value and with the field never clicked out of: keys
+/// typed in the pass that shows the next selection, or later, do not join
+/// them, and Enter sends nothing.
+#[test]
+fn typed_digits_do_not_stay_in_the_field_of_the_next_selection() {
+    for (legacy, same_pass) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("legacy={legacy}, typed in the same pass={same_pass}");
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let b = inspector.world.objects.index_of_uuid(&crate::demo::action_id(119)).unwrap();
+        let object = inspector.world.objects.get_mut(b).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        object.position = start;
+        // its rights are known, so its fields can be edited
+        let id = object.full_id;
+        let rights = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+        inspector.tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                owner_id: inspector.world.agent_id,
+                owner_mask: rights,
+                base_mask: rights,
+                ..Default::default()
+            },
+        );
+        inspector
+            .tool
+            .click_select(&mut inspector.world, &inspector.settings, Some(b), false);
+        if !same_pass {
+            inspector.show(vec![]);
+            assert!(
+                shows(&mut inspector, "11.500"),
+                "{case}: the next selection's own value is not shown"
+            );
+        }
+        // (the selection's own commands apart)
+        inspector.tool.out.clear();
+        inspector.show(vec![text_event("7")]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        // a command with the value already there would leave the position;
+        // the new selection still asks for its contents
+        inspector.tool.out.retain(|c| {
+            !matches!(
+                c,
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::RequestTaskInventory { .. })
+            )
+        });
+        assert!(inspector.tool.out.is_empty(), "{case}: sent {:?}", inspector.tool.out);
+        assert_eq!(object_position(&inspector), start, "{case}");
+        assert!(shows(&mut inspector, "11.500"), "{case}: typed digits left in the field");
+    }
+}
+
+/// A field only clicked into, with nothing typed, follows an object update
+/// and sends nothing when left, as LLSpinCtrl::onEditorLostFocus reverts a
+/// clean editor to the newer value: the hold of #6641 starts with typing.
+#[test]
+fn a_field_focused_without_typing_follows_the_object() {
+    for (legacy, end) in [(false, egui::Key::Tab), (true, egui::Key::Tab), (false, egui::Key::Enter)] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        // more decimals than the field shows: a re-read of its text differs
+        let moved = glam::Vec3::new(101.0, 99.0, 31.123_456);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        for _ in 0..2 {
+            inspector.show(vec![]);
+        }
+        key(&mut inspector, end);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), moved, "legacy={legacy} {end:?}");
+    }
+}
+
+/// Digits that only Ctrl+Z brought back in a field just clicked are an
+/// entry like typed ones, and reach the object. Ctrl+Z with nothing to undo,
+/// or only the caret's place, is none: leaving the field sends nothing.
+#[test]
+fn digits_an_undo_brings_back_reach_the_object() {
+    for legacy in [false, true] {
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        // egui keeps a text to go back to once it rested for a second
+        let rest = |inspector: &mut Inspector| {
+            inspector.show(vec![]);
+            inspector.frame += 90;
+            inspector.show(vec![]);
+        };
+        let undo = || {
+            vec![
+                history_key(egui::Key::Z, false, false),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]
+        };
+        let click = |inspector: &mut Inspector, shown: &str| {
+            let (_, texts) = inspector.show(vec![]);
+            let field = fields_showing(&texts, shown);
+            assert_eq!(field.len(), 1, "legacy={legacy}: {texts:?}");
+            press(inspector, field[0].center());
+        };
+        click(&mut inspector, "33.500");
+        rest(&mut inspector);
+        inspector.show(vec![text_event("40")]);
+        rest(&mut inspector);
+        key(&mut inspector, egui::Key::Enter);
+        rest(&mut inspector);
+        assert_eq!(object_position(&inspector).z, 40.0, "legacy={legacy}");
+        click(&mut inspector, "40.000");
+        rest(&mut inspector);
+        for _ in 0..2 {
+            inspector.show(undo());
+        }
+        assert!(shows(&mut inspector, "33.500"), "legacy={legacy}: nothing undone");
+        key(&mut inspector, egui::Key::Enter);
+        rest(&mut inspector);
+        assert_eq!(object_position(&inspector), start, "legacy={legacy}");
+
+        // more decimals than the field shows: a re-read of its text differs
+        let moved = glam::Vec3::new(101.123_46, 99.0, 31.5);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        for caret in [false, true] {
+            click(&mut inspector, "101.1235");
+            if caret {
+                rest(&mut inspector);
+                key(&mut inspector, egui::Key::Home);
+            }
+            inspector.show(undo());
+            inspector.tool.out.clear();
+            key(&mut inspector, egui::Key::Enter);
+            rest(&mut inspector);
+            assert_eq!(object_position(&inspector), moved, "legacy={legacy} caret={caret}");
+            let sent = &inspector.tool.out;
+            assert!(sent.is_empty(), "legacy={legacy} caret={caret}: {sent:?}");
+        }
+    }
+}
+
+/// #6659: at Y = 90° the X typed stays in its field and Z keeps its own
+/// value, where reading the rotation back (LLQuaternion::getEulerAngles)
+/// would show X = 0 and the turn on Z; the rotation is the one typed.
+/// Both window styles.
+#[test]
+fn rotation_x_typed_at_y_90_stays_in_its_field() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::new(0.0, 90.0, 0.0));
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        // X is the first "0.0" in reading order, Z the last
+        for (first, typed) in [(true, "30"), (false, "10")] {
+            let (_, texts) = inspector.show(vec![]);
+            let zeros = fields_showing(&texts, "0.0");
+            assert!(!zeros.is_empty(), "legacy={legacy}: {texts:?}");
+            let field = if first { zeros[0] } else { zeros[zeros.len() - 1] };
+            press(&mut inspector, field.center());
+            inspector.show(vec![text_event(typed)]);
+            key(&mut inspector, egui::Key::Enter);
+            for _ in 0..2 {
+                inspector.show(vec![]);
+            }
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        let (_, texts) = inspector.show(vec![]);
+        let (x, y, z) = (
+            fields_showing(&texts, "30.0"),
+            fields_showing(&texts, "90.0"),
+            fields_showing(&texts, "10.0"),
+        );
+        assert!(x.len() == 1 && y.len() == 1 && z.len() == 1, "legacy={legacy}: {texts:?}");
+        let order = |a: egui::Rect, b: egui::Rect| a.top() < b.top() - 4.0 || ((a.top() - b.top()).abs() <= 4.0 && a.left() < b.left());
+        assert!(order(x[0], y[0]) && order(y[0], z[0]), "legacy={legacy}: X, Y, Z out of order");
+        let q = inspector.world.objects.get(idx).unwrap().rotation;
+        let want = crate::build::geom::rotation_from_typed_degrees(glam::Vec3::new(30.0, 90.0, 10.0));
+        assert!(q.dot(want).abs() > 1.0 - 1e-6, "legacy={legacy}: {q} {want}");
+        // the Rotate tool, a script or another resident turns it: the
+        // fields read the rotation again
+        inspector.world.objects.get_mut(idx).unwrap().rotation =
+            crate::build::geom::rotation_from_typed_degrees(glam::Vec3::new(0.0, 45.0, 0.0));
+        inspector.show(vec![]);
+        assert!(shows(&mut inspector, "45.0"), "legacy={legacy}: the new rotation is not shown");
+        assert!(!shows(&mut inspector, "30.0"), "legacy={legacy}: the typed X stayed");
+    }
+}
+
+/// A face whose Blinn-Phong material is not loaded yet, in both styles: its
+/// controls are greyed and a line says why; both end when it is there. The
+/// panel asks the region for it, also on a face showing its PBR material.
+#[test]
+fn the_blinn_phong_controls_wait_for_the_faces_material() {
+    let id = uuid::Uuid::from_u128(0x7992);
+    let material = crate::scene::legacy_mat::LegacyMaterial {
+        normal_map: texture::DEFAULT_NORMAL,
+        specular_map: texture::DEFAULT_SPECULAR,
+        specular_exp: 123,
+        ..Default::default()
+    };
+    let line = aurora_i18n::tr!("build-material-loading");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.ui.tex_tab = 0;
+        inspector.tool.edit_mode = EditMode::Face;
+        inspector.tool.faces.insert(inspector.tool.selection[0], vec![0]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(idx).unwrap();
+        let region = object.key.region;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[0].material_id = id;
+        let caps = [("RenderMaterials".to_owned(), "https://region.example/materials".to_owned())];
+        inspector.world.regions.get_mut(&region).unwrap().caps = Arc::new(caps.into_iter().collect());
+        let slot = egui::Id::unique(("material_preview", "Normal".to_owned()));
+        for loaded in [false, true] {
+            if loaded {
+                inspector.scene.legacy_mats.insert(id, material.clone());
+                inspector.frame += 60;
+            }
+            let mut texts = Vec::new();
+            for _ in 0..5 {
+                texts = resize_inspector(&mut inspector, vec2(430.0, 1500.0)).1;
+            }
+            let case = format!("legacy: {legacy}, loaded: {loaded}");
+            assert_eq!(texts.iter().any(|(text, _)| text == line), !loaded, "{case}");
+            assert_eq!(texts.iter().any(|(text, _)| text == "123"), loaded, "{case}");
+            if !loaded {
+                for frame in 0..60 {
+                    let texts = inspector.show(vec![]).1;
+                    assert!(texts.iter().any(|(text, _)| text == line), "{case}: the line stays, frame {frame}");
+                }
+            }
+            let point = inspector.ctx.data(|d| d.get_temp::<egui::Rect>(slot)).unwrap().center();
+            click_at(&mut inspector, point);
+            assert_eq!(inspector.tool.ui.picker.open, loaded, "{case}: the Normal slot");
+            if !loaded {
+                assert_eq!(inspector.scene.legacy_mats.counts().1, 1, "{case}: asked");
+            }
+        }
+    }
 }

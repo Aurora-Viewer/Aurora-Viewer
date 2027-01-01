@@ -14,11 +14,11 @@
 //! (`FOLD_*`, common.wgsl), on worker threads, and drawn in the place of the
 //! generic ones while the frame's switches are the ones they were made for.
 //!
-//! - **The image is the generic pipelines'.** Only switches are folded: each
-//!   constant holds the very value the uniform has, read by the same code
-//!   ([`Switches`]). The vertex stage takes none of them
-//!   (`make_pipeline_folded`), so a folded pipeline's positions and depths
-//!   are those of the prepass and of the generic pipeline.
+//! - **The image is the generic pipelines'.** Each frame constant holds the
+//!   value of its uniform ([`Switches`]). The optional blend passes fold
+//!   material inputs shared by the draw too ([`diffuse_source`]). On dry
+//!   faces the vertex shader may omit unused outputs after calculating
+//!   exactly the same position, without any of the frame constants.
 //! - **The frame never waits.** A combination of switches is compiled once it
 //!   has held [`HOLD_FRAMES`] frames; until its set is made, and whenever the
 //!   switches are not those of a set made, the frame draws with the generic
@@ -52,6 +52,8 @@
 use super::pipeline_batch::{self, Resolve as _};
 use super::{PipeDesc, SidedPipelines};
 use crate::device_lost::DeviceLost;
+use crate::packet::AvatarMarks;
+use crate::types::{BlendClass, flags};
 use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -64,6 +66,11 @@ use std::time::SystemTime;
 /// compiled: one that only passes (a transition, the first frames) is not
 /// worth a set of pipelines.
 const HOLD_FRAMES: u32 = 15;
+
+/// An Exact material only costs a pair. On a slow GPU, waiting for the
+/// whole scene's interval can cost several seconds of shading each time
+/// the scene is rebuilt.
+const HOLD_PAIR: u32 = 4;
 
 /// Sets kept, the most recently drawn last.
 const MAX_SETS: usize = 6;
@@ -81,7 +88,10 @@ pub(super) fn overridable(src: &str) -> String {
 /// Whether `src` (a scene module's) declares the fold constants: a pipeline
 /// given a constant its module lacks is refused.
 pub(super) fn foldable(src: &str) -> bool {
-    src.contains(SWITCH) && src.contains("override FOLD_AVATAR_DRY: bool")
+    src.contains(SWITCH)
+        && src.contains("override FOLD_AVATAR_NO_WATER: bool")
+        && src.contains("override FOLD_AVATAR_NO_SNOW: bool")
+        && src.contains("override FOLD_BLEND_POINTS: bool")
 }
 
 /// `AURORA_PIPELINE_FOLD`.
@@ -206,14 +216,51 @@ impl More {
     }
 }
 
+/// `AURORA_WEATHER_APART`: whether the faces that show water or snow on an
+/// avatar are drawn apart from the rest (gpu_cull.rs `BIN_WEATHER`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Apart {
+    /// `off`: a mark on one avatar and the whole scene is drawn with the
+    /// code for it.
+    No,
+    Yes,
+    /// `all`: every face is drawn as if it showed some.
+    All,
+}
+
+impl Apart {
+    /// For a frame drawn at `now`; `alt`: off, then on, as [`Mode`]'s.
+    fn parse(value: Option<&str>, now: SystemTime) -> Self {
+        match value.map(str::trim) {
+            Some("off") => Self::No,
+            Some("all") => Self::All,
+            Some("alt") if even_five(now) => Self::No,
+            _ => Self::Yes,
+        }
+    }
+
+    pub(super) fn from_env() -> Self {
+        static APART: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let value = APART.get_or_init(|| std::env::var("AURORA_WEATHER_APART").ok());
+        Self::parse(value.as_deref(), SystemTime::now())
+    }
+}
+
 /// The words of a frame's uniforms that hold its switches (`FrameUniforms`,
 /// `Frame` in common.wgsl).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Words {
     pub blend: Blend,
-    /// Also part of the frame: no effect marked in its joint palettes.
-    pub dry_avatars: bool,
+    /// What the avatars drawn with the set may show.
+    pub avatars: AvatarMarks,
+    /// cam_right.w is zero. Only the material sets use this switch.
+    pub no_rain_veil: bool,
     pub light_mode_w: u32,
+    /// The two masks actually bound to the transparent pass. Changes
+    /// between projectors never change the scene or water keys.
+    pub projectors: [u32; 2],
+    /// The long list has a projector, possibly past both masks.
+    pub listed_projectors: bool,
     pub sky_ll: [f32; 4],
     pub contact: [f32; 4],
     pub misc: [f32; 4],
@@ -231,7 +278,7 @@ pub(super) struct Words {
     pub tex_lod_x: f32,
     /// `mirror_plane.xyz`.
     pub mirror_normal: [f32; 3],
-    /// The `enabled` of the probes' set, as `Probes::upload` writes it.
+    /// As uploaded by Probes, except 2 for a view with only the sky slot.
     pub probes_enabled: u32,
 }
 
@@ -350,12 +397,23 @@ fn extra_values(words: &Words) -> [Option<u32>; EXTRA.len()] {
     ]
 }
 
+/// Dry material sets can drop all projector lookups while both masks are empty.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum BlendLights {
+    All,
+    Points,
+}
+
 /// A frame's switches: what a set of folded pipelines is compiled for, and
 /// drawn with only on frames that have exactly these.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) struct Switches {
     blend: Blend,
-    dry_avatars: bool,
+    avatars: AvatarMarks,
+    no_rain_veil: bool,
+    /// Separate failure tracking even when every shader constant matches.
+    material: BlendClass,
+    blend_lights: BlendLights,
     light_mode_w: u32,
     /// The bits of [`FLOATS`]' values.
     floats: [u32; FLOATS.len()],
@@ -407,7 +465,10 @@ impl Switches {
         }
         Some(Self {
             blend: words.blend,
-            dry_avatars: words.dry_avatars,
+            avatars: words.avatars,
+            no_rain_veil: false,
+            material: BlendClass::Full,
+            blend_lights: BlendLights::All,
             light_mode_w: words.light_mode_w,
             floats,
             more,
@@ -429,16 +490,47 @@ impl Switches {
             // Neither the transparent passes nor the avatars' weather
             // affects the water surface.
             blend: Blend::default(),
-            dry_avatars: false,
+            avatars: AvatarMarks::BOTH,
+            no_rain_veil: false,
+            material: BlendClass::Full,
+            blend_lights: BlendLights::All,
             water: Some(water),
             ..self
+        }
+    }
+
+    /// Exact tests the palette of each face separately at submission.
+    /// A wet avatar elsewhere need not change its shader. Split keeps its
+    /// existing weather-aware variant when any avatar carries snow or water.
+    fn for_material(mut self, class: BlendClass, dry_enabled: bool, broken: Break) -> Option<Self> {
+        if broken != Break::None || class == BlendClass::Full {
+            return None;
+        }
+        self.material = class;
+        match self.blend {
+            Blend::Exact if dry_enabled => Some(Self {
+                avatars: AvatarMarks::DRY,
+                ..self
+            }),
+            Blend::Split if class == BlendClass::Diffuse => Some(self),
+            // Dry mapped surfaces, even when another avatar is wet.
+            Blend::Split if dry_enabled => Some(Self {
+                avatars: AvatarMarks::DRY,
+                ..self
+            }),
+            _ => None,
         }
     }
 
     /// The pipeline constants of a fragment stage folded for these.
     pub(super) fn constants(&self) -> Vec<(&'static str, f64)> {
         let mut constants = vec![("FOLD_FRAME", 1.0), ("FOLD_LIGHT_MODE_W", f64::from(self.light_mode_w))];
-        constants.push(("FOLD_AVATAR_DRY", f64::from(u8::from(self.dry_avatars))));
+        constants.push(("FOLD_AVATAR_NO_WATER", f64::from(u8::from(!self.avatars.water))));
+        constants.push(("FOLD_AVATAR_NO_SNOW", f64::from(u8::from(!self.avatars.snow))));
+        constants.push(("FOLD_BLEND_POINTS", f64::from(u8::from(self.blend_lights == BlendLights::Points))));
+        if self.no_rain_veil {
+            constants.push(("BLEND_NO_RAIN_VEIL", 1.0));
+        }
         constants.extend(
             FLOATS
                 .iter()
@@ -468,6 +560,9 @@ pub(super) enum Slot {
     Opaque2s,
     Mask,
     Mask2s,
+    /// The full-screen pass that shades once (`fs_once`).
+    Once,
+    OncePlanes,
     BlendOnce,
     BlendOnce2s,
     Colour,
@@ -487,6 +582,8 @@ pub(super) enum Blend {
     #[default]
     Exact,
     Sorted,
+    /// Sorted with the optional solid and fringe variants for Layers / Split.
+    Split,
     Stochastic(u32),
 }
 
@@ -497,7 +594,7 @@ impl Blend {
         }
         match self {
             Self::Exact => i < Slot::Colour as usize,
-            Self::Sorted => i >= Slot::Colour as usize,
+            Self::Sorted | Self::Split => i >= Slot::Colour as usize,
             Self::Stochastic(_) => (Slot::Colour as usize..Slot::Solid as usize).contains(&i),
         }
     }
@@ -544,7 +641,7 @@ impl Recorder {
     /// ([`foldable`]).
     /// `read`: the scene's module as `shader_prune` read it, for the sets'
     /// own fragment modules (none: the pruning is off).
-    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>) -> Folder {
+    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>, paths: super::ShaderPaths) -> Folder {
         let sources: Vec<Source> = self.sources.into_inner().into_iter().flatten().collect();
         let water = self.water.into_inner();
         let whole = foldable && sources.len() == SLOTS && !water.is_empty();
@@ -553,10 +650,13 @@ impl Recorder {
             log::warn!("pipeline fold: the scene's module or a pipeline to fold is missing, nothing is folded");
         }
         Folder {
+            paths,
             sources: whole.then(|| Arc::from(sources)),
             water_sources: whole.then(|| Arc::from(water)),
             read,
             fold: Fold::default(),
+            weather: Fold::default(),
+            materials: Materials::default(),
             water: Fold::default(),
             above: false,
             mode: Mode::from_env(),
@@ -576,7 +676,64 @@ pub(super) struct Set {
     pub opaque_2s: wgpu::RenderPipeline,
     pub mask: wgpu::RenderPipeline,
     pub mask_2s: wgpu::RenderPipeline,
+    pub once: wgpu::RenderPipeline,
+    pub once_planes: wgpu::RenderPipeline,
     pub blend: Blended,
+}
+
+/// Each material compiles and becomes usable independently. Turning a
+/// camera does not create cache keys for every combination in view.
+#[derive(Default)]
+pub(super) struct Materials<T> {
+    pub diffuse: T,
+    pub pbr: T,
+    pub legacy: T,
+}
+
+impl<T> Materials<T> {
+    fn update<U>(&mut self, mut f: impl FnMut(BlendClass, &mut T) -> U) -> Materials<U> {
+        Materials {
+            diffuse: f(BlendClass::Diffuse, &mut self.diffuse),
+            pbr: f(BlendClass::Pbr, &mut self.pbr),
+            legacy: f(BlendClass::Legacy, &mut self.legacy),
+        }
+    }
+}
+
+pub(super) type Ready = Materials<Option<Arc<MaterialSet>>>;
+
+/// Compiled only for the active method. The split mode also draws static
+/// faces with a single colour pass.
+pub(super) enum MaterialSet {
+    Exact(SidedPipelines),
+    Split {
+        colour: SidedPipelines,
+        solid: SidedPipelines,
+        fringe: SidedPipelines,
+    },
+}
+
+/// The target and coverage both matter. In particular a failed Exact
+/// allocation can change the order after this frame chose its folded set.
+#[derive(Clone, Copy)]
+pub(super) enum MaterialPass {
+    Disabled,
+    Exact,
+    Colour,
+    Solid,
+    Fringe,
+}
+
+impl MaterialSet {
+    pub(super) fn select(&self, pass: MaterialPass) -> Option<&SidedPipelines> {
+        match (self, pass) {
+            (Self::Exact(pair), MaterialPass::Exact) => Some(pair),
+            (Self::Split { colour, .. }, MaterialPass::Colour) => Some(colour),
+            (Self::Split { solid, .. }, MaterialPass::Solid) => Some(solid),
+            (Self::Split { fringe, .. }, MaterialPass::Fringe) => Some(fringe),
+            _ => None,
+        }
+    }
 }
 
 /// Only substitute a pair for its own draw. A target allocation can
@@ -591,6 +748,28 @@ pub(super) enum Blended {
     Stochastic(u32, SidedPipelines),
 }
 
+impl Blended {
+    fn new(made: &mut impl Iterator<Item = wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+        Some(match blend {
+            Blend::Exact => Self::Exact([made.next()?, made.next()?]),
+            Blend::Sorted | Blend::Split => Self::Sorted {
+                colour: [made.next()?, made.next()?],
+                solid: [made.next()?, made.next()?],
+                fringe: [made.next()?, made.next()?],
+            },
+            Blend::Stochastic(samples) => Self::Stochastic(samples, [made.next()?, made.next()?]),
+        })
+    }
+
+    /// The sorted order's colour pass.
+    pub fn colour(&self) -> Option<&SidedPipelines> {
+        match self {
+            Self::Sorted { colour, .. } => Some(colour),
+            _ => None,
+        }
+    }
+}
+
 impl Set {
     fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
         let mut made = made.into_iter();
@@ -602,15 +781,32 @@ impl Set {
             opaque_2s: made.next()?,
             mask: made.next()?,
             mask_2s: made.next()?,
-            blend: match blend {
-                Blend::Exact => Blended::Exact([made.next()?, made.next()?]),
-                Blend::Sorted => Blended::Sorted {
-                    colour: [made.next()?, made.next()?],
-                    solid: [made.next()?, made.next()?],
-                    fringe: [made.next()?, made.next()?],
-                },
-                Blend::Stochastic(samples) => Blended::Stochastic(samples, [made.next()?, made.next()?]),
-            },
+            once: made.next()?,
+            once_planes: made.next()?,
+            blend: Blended::new(&mut made, blend)?,
+        };
+        made.next().is_none().then_some(set)
+    }
+}
+
+/// What draws the faces that show water or snow on an avatar, apart from
+/// the rest of a scene drawn with a set that knows neither.
+pub(super) struct WeatherSet {
+    /// In the order of the main bins (gpu_cull.rs `MAIN_BINS`).
+    pub solid: [wgpu::RenderPipeline; 4],
+    pub blend: Blended,
+}
+
+impl WeatherSet {
+    fn takes(i: usize, blend: Blend) -> bool {
+        i >= Slot::Opaque as usize && i != Slot::Once as usize && i != Slot::OncePlanes as usize && blend.includes(i)
+    }
+
+    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+        let mut made = made.into_iter();
+        let set = Self {
+            solid: [made.next()?, made.next()?, made.next()?, made.next()?],
+            blend: Blended::new(&mut made, blend)?,
         };
         made.next().is_none().then_some(set)
     }
@@ -637,6 +833,28 @@ impl WaterSet {
 /// The labels of the water's pipelines (`make_pipelines`).
 pub(super) const WATER_LABELS: [&str; 2] = ["water", "portable water depth clamp"];
 
+/// Optional rain pipelines are built with the scene, but need the same
+/// fallback as a folded set if the driver invalidates one on first use.
+pub(super) const RAIN_LABELS: [&str; 3] = ["rain rings", "rain only", "rain only (G-buffer)"];
+static RAIN_REFUSED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn rain_available() -> bool {
+    !RAIN_REFUSED.load(Ordering::Relaxed)
+}
+
+const DIFFUSE_LABEL: &str = "blend diffuse";
+const PBR_LABEL: &str = "blend PBR";
+const LEGACY_LABEL: &str = "blend legacy";
+
+fn material_label(class: BlendClass) -> &'static str {
+    match class {
+        BlendClass::Diffuse => DIFFUSE_LABEL,
+        BlendClass::Pbr => PBR_LABEL,
+        BlendClass::Legacy => LEGACY_LABEL,
+        BlendClass::Full => unreachable!("only specialised materials compile separately"),
+    }
+}
+
 /// What ends the label of a folded pipeline (`Batch::add_folded`): an
 /// error wgpu reports for one names it apart from its generic pipeline
 /// ([`note_gpu_error`]).
@@ -652,6 +870,9 @@ pub(super) fn folded_label(label: &str) -> String {
 /// could not start ([`Folder::frame`]), or a frame was rejected for one of
 /// its pipelines ([`note_gpu_error`]).
 static SCENE_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Optional blend pipelines have their own failure budget.
+static MATERIAL_REFUSED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// The water's, for the same reasons ([`MAX_WATER_REFUSED`],
 /// [`Folder::frame_water`]). Apart: a compiler that refuses the one's sets
@@ -704,10 +925,17 @@ impl Session {
     }
 
     /// Whether the folding is off for sets of the kind of `switches`' own:
-    /// the scene's and the water's refusals are counted apart.
+    /// the scene, diffuse blends and water are counted separately.
     fn over(&self, switches: Switches) -> bool {
+        if switches.material != BlendClass::Full {
+            return self.refused.iter().any(|s| s.material == switches.material);
+        }
         let water = switches.water.is_some();
-        let refused = self.refused.iter().filter(|s| s.water.is_some() == water).count();
+        let refused = self
+            .refused
+            .iter()
+            .filter(|s| s.material == BlendClass::Full && s.water.is_some() == water)
+            .count();
         refused >= if water { MAX_WATER_REFUSED } else { MAX_REFUSED }
     }
 
@@ -740,6 +968,16 @@ fn refuse_scene_for_session(why: &str) {
     }
 }
 
+fn refuse_material_for_session(class: BlendClass, why: &str) {
+    let bit = 1 << (class as u8);
+    if MATERIAL_REFUSED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        log::warn!(
+            "pipeline fold: {} off for the rest of the session ({why}), using full materials",
+            material_label(class)
+        );
+    }
+}
+
 fn refuse_water_for_session(why: &str) {
     if !WATER_REFUSED.swap(true, Ordering::Relaxed) {
         log::warn!("pipeline fold: the water's off for the rest of the session ({why}), its generic pipeline draws");
@@ -755,18 +993,29 @@ fn refuse_water_for_session(why: &str) {
 pub(crate) fn note_gpu_error(text: &str) {
     let why = "a frame was rejected for a folded pipeline";
     match rejected_pipeline(text) {
+        Some(label) if RAIN_LABELS.contains(&label) => {
+            if !RAIN_REFUSED.swap(true, Ordering::Relaxed) {
+                log::warn!("wet ground: the device rejected '{label}', using the full shader for the rest of the session");
+            }
+        }
+        Some(DIFFUSE_LABEL) => refuse_material_for_session(BlendClass::Diffuse, why),
+        Some(PBR_LABEL) => refuse_material_for_session(BlendClass::Pbr, why),
+        Some(LEGACY_LABEL) => refuse_material_for_session(BlendClass::Legacy, why),
         Some(label) if WATER_LABELS.contains(&label) => refuse_water_for_session(why),
         Some(_) => refuse_scene_for_session(why),
         None => {}
     }
 }
 
-/// The folded pipeline wgpu rejected a frame for, by the label of its
-/// generic one.
+/// Identify only pipelines with a fallback. For a folded pipeline, return
+/// the label of its generic one.
 fn rejected_pipeline(text: &str) -> Option<&str> {
     text.lines().find_map(|l| {
         let (_, label) = l.split_once("RenderPipeline with '")?;
-        label.trim_end().strip_suffix("' label is invalid")?.strip_suffix(LABEL_MARK)
+        let label = label.trim_end().strip_suffix("' label is invalid")?;
+        label
+            .strip_suffix(LABEL_MARK)
+            .or_else(|| RAIN_LABELS.contains(&label).then_some(label))
     })
 }
 
@@ -814,32 +1063,188 @@ impl Break {
     }
 }
 
+/// Only for the split fragment stages. Substitute the facts guaranteed by
+/// DrawRecord::blend_class for diffuse faces, leaving the full shader
+/// (including its vertex stage) intact. The shader tests check these
+/// predicates on the baked source with and without optional paths.
+fn color_only_source(mut s: String) -> Option<String> {
+    const _: () = assert!(crate::textures::FLAT_NORMAL == 1 && crate::textures::WHITE == 0);
+    fn patch(s: &mut String, entry: &str, values: &[(&str, &str)]) -> Option<()> {
+        let start = s.find(&format!("fn {entry}("))?;
+        let end = start + s[start..].find("\n}")?;
+        let mut part = s[start..end].to_owned();
+        if !part.contains("let rec = records[in.record];") {
+            return None;
+        }
+        for &(from, to) in values {
+            if !part.contains(from) {
+                return None;
+            }
+            part = part.replace(from, to);
+        }
+        s.replace_range(start..end, &part);
+        Some(())
+    }
+    patch(
+        &mut s,
+        "eval_material_base",
+        &[
+            ("rec.tex.y", "1u"),
+            ("rec.tex.z", "0u"),
+            ("rec.tex.w", "0u"),
+            // Simplified glTF keeps its linear face tint on wet avatars too.
+            ("(rec.flags.x & (FLAG_PBR | FLAG_ALPHA_BLEND)) == FLAG_PBR", "false"),
+            ("(rec.flags.x & FLAG_LEGACY_MAT) != 0u", "false"),
+            ("(rec.flags.x & FLAG_LEGACY_MAT) == 0u", "true"),
+            ("(rec.flags.x & FLAG_EMISSIVE_MASK) != 0u", "false"),
+        ],
+    )?;
+    patch(
+        &mut s,
+        "shade_material",
+        &[
+            ("(rec.flags.x & FLAG_ALPHA_BLEND) != 0u", "true"),
+            ("(rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0", "false"),
+            (
+                "(rec.flags.x & (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) == (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)",
+                "false",
+            ),
+        ],
+    )?;
+    patch(
+        &mut s,
+        "fs_blend",
+        &[
+            // Diffuse may still be alpha-tested, including simplified glTF.
+            // Keep the mask and the single depth-dependent exit intact.
+            ("(rec.flags.x & FLAG_PORTAL_EFFECT) != 0u", "false"),
+            ("legacy_may_glare(rec, m, in.world_pos, in.clip.xy)", "false"),
+        ],
+    )?;
+    Some(s)
+}
+
+/// Only dry diffuse runs may use these stages. Set the constant before
+/// pruning so generic stages never have to carry both material paths.
+/// Check the declaration independently of checkout line endings.
+fn diffuse_source(mut s: String) -> Option<String> {
+    const _: () = assert!(crate::textures::FLAT_NORMAL == 1 && crate::textures::WHITE == 0);
+    const DECL: &str = "const BLEND_DIFFUSE: bool = false;";
+    let (before, after) = s.split_once(DECL)?;
+    if after.contains(DECL) {
+        return None;
+    }
+    let start = before.len();
+    s.replace_range(start..start + DECL.len(), "const BLEND_DIFFUSE: bool = true;");
+    Some(s)
+}
+
+/// The worker can only reproduce the baked scene.
+fn materials_available() -> bool {
+    static DEMO_WATER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !crate::shader_reload::active() && !*DEMO_WATER.get_or_init(|| std::env::var("AURORA_DEMO_WATER_SHADERS").as_deref() == Ok("1"))
+}
+
+fn compile_material(
+    device: &wgpu::Device,
+    sources: &[Source],
+    read: Option<&naga::Module>,
+    paths: super::ShaderPaths,
+    switches: Switches,
+) -> Option<MaterialSet> {
+    if !materials_available() {
+        return None;
+    }
+    let label = material_label(switches.material);
+    let mut constants = switches.constants();
+    let flag = match switches.material {
+        BlendClass::Pbr => flags::PBR,
+        BlendClass::Legacy => flags::LEGACY_MAT,
+        _ => 0,
+    };
+    constants.push(("BLEND_CLASS", f64::from(flag)));
+    // Mapped materials keep the scene vertex shader, layout, and parsed
+    // module. Only diffuse needs a new module with narrower inputs.
+    let source = if switches.material == BlendClass::Diffuse {
+        let scene = super::exact_writes(super::scene_shader_source(device.features(), paths), &device.adapter_info());
+        Some(if !switches.avatars.any() {
+            diffuse_source(scene)?
+        } else {
+            color_only_source(scene)?
+        })
+    } else {
+        None
+    };
+    let (pipes, error) = crate::gpu_alloc::scoped_error(device, || {
+        let fresh = source
+            .as_ref()
+            .map(|src| crate::shader_prune::create_shader_module_read(device, label, src));
+        let (module, read) = match &fresh {
+            Some((module, read)) => (Some(module), read.as_deref()),
+            None => (None, read),
+        };
+        let pruned = read
+            .filter(|_| switches.pruned)
+            .and_then(|r| crate::shader_prune::folded_module(device, &folded_label(label), r, &constants));
+        let fragment = pruned.as_ref().or(module);
+        let batch = pipeline_batch::Batch::default();
+        let pair = |first: Slot| {
+            std::array::from_fn(|side| {
+                let s = &sources[first as usize + side];
+                // The diffuse module skips tangents and weather after
+                // computing exactly the same invariant vertex position.
+                let vertex = module.filter(|_| !switches.avatars.any()).unwrap_or(&s.module);
+                let desc = s.desc.with_label(label);
+                batch.add_folded(vertex, fragment, &s.layout, &desc, &constants)
+            })
+        };
+        if switches.blend == Blend::Exact {
+            let once = pair(Slot::BlendOnce);
+            MaterialSet::Exact(once.resolve(&mut batch.run(device)))
+        } else {
+            let slots = [Slot::Colour, Slot::Solid, Slot::Fringe].map(pair);
+            let [colour, solid, fringe] = slots.resolve(&mut batch.run(device));
+            MaterialSet::Split { colour, solid, fringe }
+        }
+    });
+    if let Some(error) = error {
+        log::warn!("pipeline fold: {label} pipelines refused, using full materials: {error}");
+        return None;
+    }
+    Some(pipes)
+}
+
 /// On a worker: the pipelines of `sources` folded for `switches`, or none
 /// when the device refused one of them (a validation, memory or internal
 /// error: Metal's compiler failing is an internal one,
 /// `gpu_alloc::scoped_error`).
 /// `read`: the scene's module, to make the set's fragment module from.
-/// `broken`: which of them is made to be refused ([`Break`]).
+/// `broken`: which of them is made to be refused ([`Break`]); `takes`:
+/// `Job::takes`.
 fn compile(
     device: &wgpu::Device,
     what: &str,
     sources: &[Source],
     read: Option<&naga::Module>,
     switches: Switches,
-    broken: Option<usize>,
+    (broken, takes): (Option<usize>, fn(usize, Blend) -> bool),
 ) -> Option<Vec<wgpu::RenderPipeline>> {
     let constants = switches.constants();
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
         // the fragment stages' module, for the set's constants and no
         // others; none: the generic module
-        let fragment = read
-            .filter(|_| switches.pruned)
-            .and_then(|read| crate::shader_prune::folded_module(device, &format!("{what} folded"), read, &constants));
+        let fragment = read.filter(|_| switches.pruned).and_then(|read| {
+            let mut given = constants.clone();
+            if switches.water.is_none() {
+                given.push(("BLEND_CLASS", 0.0));
+            }
+            crate::shader_prune::folded_module(device, &format!("{what} folded"), read, &given)
+        });
         let batch = pipeline_batch::Batch::default();
         let slots: Vec<pipeline_batch::Slot> = sources
             .iter()
             .enumerate()
-            .filter(|(i, _)| switches.water.is_some() || switches.blend.includes(*i))
+            .filter(|(i, _)| takes(*i, switches.blend))
             .map(|(i, s)| {
                 let changed;
                 let desc = if broken == Some(i) {
@@ -899,6 +1304,16 @@ impl<P> Fold<P> {
     /// generic pipelines. `start` starts the compiling of a set and gives
     /// where it will arrive (none: it could not start).
     pub(super) fn frame(&mut self, now: Option<Switches>, start: impl FnOnce(Switches) -> Option<Receiver<Option<P>>>) -> Option<Arc<P>> {
+        self.frame_when(now, true, start)
+    }
+
+    /// Keep counting stable frames while another set has the compiler.
+    fn frame_when(
+        &mut self,
+        now: Option<Switches>,
+        available: bool,
+        start: impl FnOnce(Switches) -> Option<Receiver<Option<P>>>,
+    ) -> Option<Arc<P>> {
         self.collect();
         let Some(now) = now else {
             self.held = None;
@@ -912,7 +1327,8 @@ impl<P> Fold<P> {
         if let Some(drawn) = self.made_for(now) {
             return Some(drawn);
         }
-        if self.pending.is_none() && !self.refused && frames >= HOLD_FRAMES {
+        let pair = now.blend == Blend::Exact && now.material != BlendClass::Full;
+        if available && self.pending.is_none() && !self.refused && frames >= if pair { HOLD_PAIR } else { HOLD_FRAMES } {
             match start(now) {
                 Some(done) => self.pending = Some((now, done)),
                 None => self.refused = true,
@@ -928,6 +1344,50 @@ impl<P> Fold<P> {
         self.collect();
         self.held = None;
         self.made_for(now?)
+    }
+
+    /// A projector can reappear on any frame. Immediately use a shader
+    /// which handles it, even when the point-light set has just finished.
+    /// Keep building the general set through brief projector-free gaps.
+    fn material_target(&self, mut general: Switches, words: &Words) -> Switches {
+        if general.material == BlendClass::Full {
+            return general;
+        }
+        // Even a wet palette can go without a veil, and dry faces may
+        // need one. Keep it independent of the avatar marks.
+        general.no_rain_veil = words.no_rain_veil;
+        if words.projectors != [0, 0]
+            || words.listed_projectors
+            || general.avatars.any()
+            || (self.held.is_some_and(|(key, _)| key == general) && !self.made.iter().any(|(key, _)| *key == general))
+        {
+            return general;
+        }
+        Switches {
+            blend_lights: BlendLights::Points,
+            ..general
+        }
+    }
+
+    /// While a narrower set is compiling, a set that still checks for
+    /// projectors or distant rain can draw. Never the other way round.
+    fn material_fallback(&mut self, target: Switches) -> Option<Arc<P>> {
+        let lamps = Switches {
+            blend_lights: BlendLights::All,
+            ..target
+        };
+        let rain = Switches {
+            no_rain_veil: false,
+            ..target
+        };
+        let both = Switches {
+            no_rain_veil: false,
+            ..lamps
+        };
+        [lamps, rain, both]
+            .into_iter()
+            .filter(|s| *s != target)
+            .find_map(|s| self.made_for(s))
     }
 
     /// The set made for `now`, which becomes the most recently drawn.
@@ -954,14 +1414,23 @@ impl<P> Fold<P> {
             Ok(Some(set)) => {
                 self.made.retain(|(s, _)| s != switches);
                 self.made.push((*switches, Arc::new(set)));
-                if self.made.len() > MAX_SETS {
+                // Two variants per material (e.g. with and without projectors)
+                // keep as many Exact pairs as one scene cache holds sets.
+                let limit = if switches.material == BlendClass::Full { MAX_SETS } else { 2 };
+                if self.made.len() > limit {
                     self.made.remove(0);
                 }
                 // (how long it took: pipeline_batch's line before this one)
+                let kind = match switches.material {
+                    BlendClass::Full => "a set",
+                    BlendClass::Diffuse => "a diffuse set",
+                    BlendClass::Pbr => "a PBR set",
+                    BlendClass::Legacy => "a legacy set",
+                };
                 log::info!(
-                    "pipeline fold: a set made for the frame's switches ({} kept), dry avatars: {}, blend: {:?}",
+                    "pipeline fold: {kind} made for the frame's switches ({} kept), avatars: {:?}, blend: {:?}",
                     self.made.len(),
-                    switches.dry_avatars,
+                    switches.avatars,
                     switches.water.is_none().then_some(switches.blend)
                 );
                 self.pending = None;
@@ -986,12 +1455,18 @@ impl<P> Fold<P> {
 /// The folding of one `Pipelines`: dropped and made again with them (a
 /// settings change, a shader reload), its sets with it.
 pub(super) struct Folder {
+    /// Rebuild the split fragments on their worker only, without retaining
+    /// another copy of the scene source for every transparency method.
+    paths: super::ShaderPaths,
     /// None: nothing is folded (`Recorder::finish`).
     sources: Option<Arc<[Source]>>,
     water_sources: Option<Arc<[Source]>>,
     /// The scene's module read, for the sets' own fragment modules.
     read: Option<Arc<naga::Module>>,
     fold: Fold<Set>,
+    /// The faces with water or snow on them, where they are drawn apart.
+    weather: Fold<WeatherSet>,
+    materials: Materials<Fold<MaterialSet>>,
     water: Fold<WaterSet>,
     /// The last frame's [`WaterSwitches::above`].
     above: bool,
@@ -1003,11 +1478,8 @@ pub(super) struct Folder {
 }
 
 impl Folder {
-    /// The set the frame of `words` draws with (none: the generic
-    /// pipelines). A worker it starts joins `workers`, which the renderer
-    /// waits for before it closes; none is started unless `settled`
-    /// ([`settled`]), nor for a set refused ([`Session`]). None once the
-    /// folding is off for the session ([`SCENE_REFUSED`]).
+    /// Both sets use the same switches. The small set can be ready much
+    /// sooner than the full scene. The session still serializes workers.
     pub(super) fn frame(
         &mut self,
         device: &wgpu::Device,
@@ -1015,45 +1487,84 @@ impl Folder {
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
-    ) -> Option<Arc<Set>> {
+        visible: &[BlendClass],
+    ) -> (Option<Arc<Set>>, Ready) {
         if SCENE_REFUSED.load(Ordering::Relaxed) {
             self.fold.refuse();
-            return None;
+            self.materials.update(|_, fold| fold.refuse());
+            return (None, Ready::default());
         }
-        let drawn = self.frame_folding(device, lost, workers, words, settled);
-        if self.fold.refused {
-            refuse_scene_for_session("a set's worker failed");
-            return None;
-        }
-        drawn
-    }
-
-    fn frame_folding(
-        &mut self,
-        device: &wgpu::Device,
-        lost: &DeviceLost,
-        workers: &mut Vec<JoinHandle<()>>,
-        words: &Words,
-        settled: bool,
-    ) -> Option<Arc<Set>> {
-        let sources = self.sources.as_ref()?;
+        let Some(sources) = self.sources.as_ref() else {
+            return (None, Ready::default());
+        };
         let clock = SystemTime::now();
         let mut now = self.switches(words, clock);
         // Off/alt retain every other folded switch for an A/B measurement.
         static DRY: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
         let mode = DRY.get_or_init(|| Mode::parse(std::env::var("AURORA_PIPELINE_FOLD_DRY").ok().as_deref()));
-        if let Some(s) = &mut now {
-            s.dry_avatars &= mode.folds(clock);
+        let dry_enabled = mode.folds(clock);
+        if let Some(s) = &mut now
+            && !dry_enabled
+        {
+            s.avatars = AvatarMarks::BOTH;
         }
-        if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
-            return self.fold.frame_idle(now);
+        let enabled = !visible.is_empty() && materials_available();
+        let wanted = now.filter(|_| enabled);
+        let broken = if enabled { Break::from_env() } else { Break::None };
+        // One compiler for the process. Count consecutive visible frames
+        // for every class even while another one has the compiler.
+        let materials = self.materials.update(|class, fold| {
+            if MATERIAL_REFUSED.load(Ordering::Relaxed) & (1 << class as u8) != 0 {
+                fold.refuse();
+                return None;
+            }
+            let target = wanted
+                .filter(|_| visible.contains(&class))
+                .and_then(|s| s.for_material(class, dry_enabled, broken))
+                .map(|s| fold.material_target(s, words));
+            let available = target.is_some_and(|s| SESSION.lock().allows(s));
+            let made = fold.frame_when(target, available, |switches| {
+                let (device, lost, sources, paths) = (device.clone(), lost.clone(), sources.clone(), self.paths);
+                let read = self.read.clone();
+                let cache = crate::pipeline_cache::capture(&device);
+                let (done, worker) = start_worker(
+                    &SESSION,
+                    switches,
+                    move || lost.get() || !materials_available(),
+                    move || {
+                        let _lowered = pipeline_batch::Schedule::Background.set_priority();
+                        let _cache = crate::pipeline_cache::enter(&cache);
+                        compile_material(&device, &sources, read.as_deref(), paths, switches)
+                    },
+                )?;
+                workers.retain(|w| !w.is_finished());
+                workers.push(worker);
+                Some(done)
+            });
+            if fold.refused {
+                refuse_material_for_session(class, "a set's worker failed");
+                return None;
+            }
+            made.or_else(|| target.and_then(|key| fold.material_fallback(key)))
+        });
+        if !settled {
+            return (self.fold.frame_idle(now), materials);
+        }
+        let mut available = true;
+        if let Some(key) = now {
+            let session = SESSION.lock();
+            available = session.allows(key);
+            if !available && !session.compiling.is_some_and(|s| s.material != BlendClass::Full) {
+                return (self.fold.frame_idle(now), materials);
+            }
         }
         let read = &self.read;
-        self.fold.frame(now, |switches| {
+        let scene = self.fold.frame_when(now, available, |switches| {
             let job = Job {
                 what: "scene",
                 sources,
                 broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
+                takes: |i, blend| blend.includes(i),
             };
             let (done, worker) = start(device, lost, job, read.clone(), switches, move |made| {
                 Set::new(made, switches.blend)
@@ -1061,7 +1572,54 @@ impl Folder {
             workers.retain(|w| !w.is_finished());
             workers.push(worker);
             Some(done)
-        })
+        });
+        if self.fold.refused {
+            refuse_scene_for_session("a set's worker failed");
+            return (None, Ready::default());
+        }
+        (scene, materials)
+    }
+
+    /// The set that draws the faces with water or snow on them, `words` with
+    /// the scene's marks: as [`Self::frame`], after it in a frame. None for a
+    /// frame that draws none apart.
+    pub(super) fn frame_weather(
+        &mut self,
+        device: &wgpu::Device,
+        lost: &DeviceLost,
+        workers: &mut Vec<JoinHandle<()>>,
+        words: Option<&Words>,
+        settled: bool,
+    ) -> Option<Arc<WeatherSet>> {
+        if SCENE_REFUSED.load(Ordering::Relaxed) {
+            self.weather.refuse();
+            return None;
+        }
+        let sources = self.sources.as_ref()?;
+        let now = words.and_then(|w| self.switches(w, SystemTime::now()));
+        if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
+            return self.weather.frame_idle(now);
+        }
+        let read = &self.read;
+        let drawn = self.weather.frame(now, |switches| {
+            let job = Job {
+                what: "avatars' weather",
+                sources,
+                broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
+                takes: WeatherSet::takes,
+            };
+            let (done, worker) = start(device, lost, job, read.clone(), switches, move |made| {
+                WeatherSet::new(made, switches.blend)
+            })?;
+            workers.retain(|w| !w.is_finished());
+            workers.push(worker);
+            Some(done)
+        });
+        if self.weather.refused {
+            refuse_scene_for_session("a set's worker failed");
+            return None;
+        }
+        drawn
     }
 
     /// The set the water of the frame of `words` is drawn with, as
@@ -1112,6 +1670,7 @@ impl Folder {
                 what: "water",
                 sources,
                 broken: Break::from_env().water().then_some(0),
+                takes: |_, _| true,
             };
             let (done, worker) = start(device, lost, job, read.clone(), switches, WaterSet::new)?;
             workers.retain(|w| !w.is_finished());
@@ -1134,11 +1693,13 @@ impl Folder {
 
 /// What a worker compiles sets of.
 struct Job<'a> {
-    /// The scene or the water, for the log.
+    /// The scene, marked avatars or the water, for the log.
     what: &'static str,
     sources: &'a Arc<[Source]>,
     /// The source made to be refused ([`Break`]).
     broken: Option<usize>,
+    /// Which of the sources the set is made of, for its `Blend`.
+    takes: fn(usize, Blend) -> bool,
 }
 
 /// Starts the compiling of the set of `switches` on a thread of its own,
@@ -1153,7 +1714,7 @@ fn start<P: Send + 'static>(
     set: impl FnOnce(Vec<wgpu::RenderPipeline>) -> Option<P> + Send + 'static,
 ) -> Option<(Receiver<Option<P>>, JoinHandle<()>)> {
     let (device, lost) = (device.clone(), lost.clone());
-    let (what, sources, broken) = (job.what, job.sources.clone(), job.broken);
+    let (what, sources, broken, takes) = (job.what, job.sources.clone(), job.broken, job.takes);
     // this renderer's cache, as `start_pipeline_build` takes it
     let cache = crate::pipeline_cache::capture(&device);
     start_worker(
@@ -1162,7 +1723,7 @@ fn start<P: Send + 'static>(
         move || lost.get(),
         move || {
             let _cache = crate::pipeline_cache::enter(&cache);
-            compile(&device, what, &sources, read.as_deref(), switches, broken).and_then(set)
+            compile(&device, what, &sources, read.as_deref(), switches, (broken, takes)).and_then(set)
         },
     )
 }
@@ -1218,7 +1779,9 @@ impl<P, L: Fn() -> bool> Drop for Underway<P, L> {
         // (a lost device refuses them all, and the one after it may not)
         let refused = self.running && self.made.is_none() && !(self.lost)();
         if self.session.lock().end(self.switches, refused) {
-            if self.switches.water.is_some() {
+            if self.switches.material != BlendClass::Full {
+                refuse_material_for_session(self.switches.material, "a set was refused");
+            } else if self.switches.water.is_some() {
                 refuse_water_for_session("a set was refused");
             } else {
                 refuse_scene_for_session("a second set was refused");
@@ -1237,8 +1800,11 @@ mod tests {
     fn words() -> Words {
         Words {
             blend: Blend::Exact,
-            dry_avatars: false,
+            avatars: AvatarMarks::BOTH,
+            no_rain_veil: false,
             light_mode_w: 0x0903,
+            projectors: [0; 2],
+            listed_projectors: false,
             sky_ll: [1.0, 0.8, 1.0, 0.0],
             contact: [1.0, 0.0, 1.0, 0.0],
             misc: [2.0, 1.0, 0.0, 0.0],
@@ -1262,9 +1828,404 @@ mod tests {
     }
 
     #[test]
+    fn split_color_only_keeps_the_fragment_interface_and_removes_unused_paths() {
+        use crate::shader_prune::{prune, prune_given, staged};
+        let check = |m: &naga::Module| {
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(m)
+                .expect("valid scene module")
+        };
+        let build = |src: &str| {
+            let mut module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            check(&module);
+            prune(&mut module);
+            let generic = check(&module);
+            let constants = switches(0x0903).constants();
+            let sizes = |module: &naga::Module, info: &naga::valid::ModuleInfo| {
+                [1., 2.].map(|part| {
+                    let mut values = constants.clone();
+                    values.extend([
+                        ("WATER_CLIP", 1.),
+                        ("BLEND_EARLY_DISCARD", 1.),
+                        ("BLEND_SPLIT", part),
+                        ("BLEND_WRITES_DEPTH", if part == 1.0 { 1.0 } else { 0.0 }),
+                    ]);
+                    staged(module, info, naga::ShaderStage::Fragment, "fs_blend", &values).1
+                })
+            };
+            let full = sizes(&module, &generic);
+            prune_given(&mut module, &constants);
+            (full, sizes(&module, &check(&module)))
+        };
+        for (f, paths) in [
+            (wgpu::Features::SHADER_EARLY_DEPTH_TEST, super::super::ShaderPaths::ALL),
+            (wgpu::Features::empty(), super::super::ShaderPaths::NONE),
+        ] {
+            let scene = super::super::scene_shader_source(f, paths);
+            assert!(color_only_source(scene.replace("fn shade_material(", "fn other(")).is_none());
+            assert!(color_only_source(scene.replace("rec.tex.z", "other.tex.z")).is_none());
+            let plain = color_only_source(scene.clone()).expect("split fragment inputs");
+            let (generic, folded) = build(&plain);
+            let (_, normal) = build(&scene);
+            for i in 0..2 {
+                assert!(generic[i] > 0 && folded[i] > 0 && folded[i] < normal[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn mapped_blends_keep_their_lighting_and_drop_only_the_unused_effects() {
+        use super::super::{ShaderPaths, scene_shader_source};
+        use crate::shader_prune::{functions_of, prune, prune_given};
+        use crate::types::flags::{LEGACY_MAT, PBR};
+        let source = scene_shader_source(crate::blend_exact::EARLY_TEST, ShaderPaths::ALL);
+        let mut scene = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        prune(&mut scene);
+        // Both classes share the original vertex shader and all three map coordinates.
+        let vertex = functions_of(&scene, naga::ShaderStage::Vertex, "vs_main", &[]);
+        for name in ["vertex_tangent", "tangent_space_transform", "pbr_uv", "ll_uv"] {
+            assert!(vertex.iter().any(|f| f == name), "vertex lost {name}");
+        }
+        assert!(!vertex.iter().any(|f| f == "blend_class"));
+        for (classic, dry, points) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+            (false, true, true),
+        ] {
+            let mut frame = words();
+            frame.avatars = if dry { AvatarMarks::DRY } else { AvatarMarks::BOTH };
+            frame.sky_ll[0] = if classic { 1.0 } else { 0.0 };
+            for class in [0, PBR, LEGACY_MAT] {
+                if points && class == 0 {
+                    // The full scene always uses the projector-capable set.
+                    continue;
+                }
+                let mut switches = of(&frame).unwrap();
+                if points {
+                    switches.blend_lights = BlendLights::Points;
+                }
+                switches.no_rain_veil = dry && class != 0 && classic;
+                let mut constants = switches.constants();
+                constants.push(("BLEND_CLASS", f64::from(class)));
+                let mut module = scene.clone();
+                prune_given(&mut module, &constants);
+                constants.push(("WATER_CLIP", 1.0));
+                // Only dry faces with a specialised shader can take all
+                // three material passes. Keep the general Exact reference.
+                for split in [None, Some(0.0), Some(1.0), Some(2.0)] {
+                    if split.is_some() && (!dry || class == 0) {
+                        continue;
+                    }
+                    let (entry, values) = match split {
+                        Some(part) => {
+                            let mut values = constants.clone();
+                            values.extend([
+                                ("BLEND_EARLY_DISCARD", 1.0),
+                                ("BLEND_SPLIT", part),
+                                ("BLEND_WRITES_DEPTH", if part == 1.0 { 1.0 } else { 0.0 }),
+                            ]);
+                            ("fs_blend", values)
+                        }
+                        None => ("fs_blend_once", constants.clone()),
+                    };
+                    let left = functions_of(&module, naga::ShaderStage::Fragment, entry, &values);
+                    let check = |name: &str, expected: bool| {
+                        let kept = left.iter().any(|f| f == name);
+                        assert_eq!(kept, expected, "{class} {split:?} classic={classic} dry={dry} {name}");
+                    };
+                    let generic = !dry || class == 0;
+                    check("rain_far_open", !switches.no_rain_veil);
+                    check("projector_at", !points);
+                    for name in ["perturb_normal", "shared_light"] {
+                        check(name, true);
+                    }
+                    for name in ["portal_clip", "portal_surface", "rez_alpha", "rez_apply"] {
+                        check(name, generic);
+                    }
+                    check("blend_glow", split.is_none());
+                    check("rez_glow", split.is_none() && generic);
+                    check("blend_sample", split.is_none() && (generic || class == LEGACY_MAT));
+                    check("avatar_wet_on", !dry);
+                    check("avatar_snow_on", !dry);
+                    for name in ["legacy_may_glare", "legacy_glare_alpha", "legacy_light", "legacy_finite3"] {
+                        check(name, generic || class == LEGACY_MAT);
+                    }
+                    check("ll_classic_pbr", classic && (generic || class == PBR));
+                    check("shade_pbr", !classic);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diffuse_blends_keep_their_lighting_without_material_maps_or_legacy_glare() {
+        use super::super::{ShaderPaths, scene_shader_source};
+        use crate::shader_prune::{kept_of, prune, prune_given, staged};
+        let read = |s: &str| {
+            let mut m = naga::front::wgsl::parse_str(s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(s)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .expect("valid scene module");
+            prune(&mut m);
+            m
+        };
+        for (features, paths, classic, larger) in [
+            (crate::blend_exact::EARLY_TEST, ShaderPaths::ALL, false, false),
+            (crate::blend_exact::EARLY_TEST, ShaderPaths::ALL, false, true),
+            (wgpu::Features::empty(), ShaderPaths::NONE, true, false),
+        ] {
+            let scene = scene_shader_source(features, paths);
+            let switch = "const BLEND_DIFFUSE: bool = false;";
+            assert!(diffuse_source(scene.replace(switch, "")).is_none());
+            assert!(diffuse_source(format!("{scene}\n{switch}")).is_none());
+            assert!(diffuse_source(scene.lines().collect::<Vec<_>>().join("\r\n")).is_some());
+            let diffuse = diffuse_source(scene.clone()).expect("diffuse fragment inputs");
+            let mut words = words();
+            words.avatars = AvatarMarks::DRY;
+            words.sky_ll[0] = if classic { 1.0 } else { 0.0 };
+            if larger {
+                words.light_mode_w |= 0x20000; // TRACED_LARGER
+            }
+            let vertex = read(&diffuse);
+            let functions = kept_of(&vertex, naga::ShaderStage::Vertex, "vs_main", &[]).0;
+            for removed in ["avatar_water", "avatar_snow", "vertex_tangent", "tangent_space_transform"] {
+                assert!(!functions.iter().any(|f| f == removed), "diffuse vertex still calls {removed}");
+            }
+            for kept in ["eye_model", "eye_clip", "vertex_normal", "diffuse_uv"] {
+                assert!(functions.iter().any(|f| f == kept), "diffuse vertex lost {kept}");
+            }
+            let size = |src: &str, lights: Option<BlendLights>| {
+                let mut switches = of(&words).unwrap();
+                switches.blend_lights = lights.unwrap_or(BlendLights::All);
+                switches.no_rain_veil = lights.is_some() && !larger;
+                let constants = switches.constants();
+                let mut m = read(src);
+                prune_given(&mut m, &constants);
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&m)
+                    .unwrap();
+                [("fs_blend", 1.), ("fs_blend", 2.), ("fs_blend_once", 0.)].map(|(entry, split)| {
+                    let mut values = constants.clone();
+                    values.push(("WATER_CLIP", 1.));
+                    if split != 0. {
+                        values.extend([
+                            ("BLEND_EARLY_DISCARD", 1.),
+                            ("BLEND_SPLIT", split),
+                            ("BLEND_WRITES_DEPTH", if split == 1.0 { 1.0 } else { 0.0 }),
+                        ]);
+                    }
+                    let stage = naga::ShaderStage::Fragment;
+                    if let Some(lights) = lights {
+                        let (functions, globals) = kept_of(&m, stage, entry, &values);
+                        assert!(functions.iter().any(|f| f == "shared_light"), "{entry} lost point lights");
+                        assert_eq!(functions.iter().any(|f| f == "rain_far_open"), !switches.no_rain_veil);
+                        assert_eq!(functions.iter().any(|f| f == "projector_at"), lights == BlendLights::All);
+                        for removed in [
+                            "eval_material_base",
+                            "perturb_normal",
+                            "legacy_light",
+                            "legacy_local",
+                            "legacy_local_spec",
+                            "legacy_may_glare",
+                            "avatar_wet_local_light",
+                        ] {
+                            assert!(!functions.iter().any(|f| f == removed), "{entry} still calls {removed}");
+                        }
+                        let light = if classic { "ll_local_diffuse" } else { "shade_pbr" };
+                        assert!(functions.iter().any(|f| f == light), "{entry} lost {light}");
+                        assert!(functions.iter().any(|f| f == "diffuse_material"));
+                        assert!(!globals.iter().any(|g| g == "probe_tex"));
+                        if !classic {
+                            assert!(globals.iter().any(|g| g == "probe_irr_tex"));
+                            assert_eq!(functions.iter().any(|f| f == "irradiance_lit"), larger);
+                        }
+                    }
+                    staged(&m, &info, stage, entry, &values).1
+                })
+            };
+            let full = size(&scene, None);
+            let reduced = size(&diffuse, Some(BlendLights::All));
+            let point_only = size(&diffuse, Some(BlendLights::Points));
+            for ((f, r), p) in full.into_iter().zip(reduced).zip(point_only) {
+                assert!(p > 0 && p < r && r < f, "points {p} vs diffuse {r} vs full {f} SPIR-V words");
+            }
+        }
+    }
+
+    #[test]
+    fn diffuse_split_translates_to_metal() {
+        let mut switches = of(&Words {
+            avatars: AvatarMarks::DRY,
+            ..words()
+        })
+        .unwrap();
+        switches.blend_lights = BlendLights::Points;
+        crate::metal_shader_tests::check_split_pair(diffuse_source, &switches.constants());
+    }
+
+    #[test]
+    fn mapped_solid_and_fringe_variants_translate_to_metal() {
+        let scene = of(&Words {
+            blend: Blend::Split,
+            light_mode_w: 2,
+            ..words()
+        })
+        .unwrap();
+        for (class, flag) in [(BlendClass::Pbr, flags::PBR), (BlendClass::Legacy, flags::LEGACY_MAT)] {
+            let mut mapped = scene.for_material(class, true, Break::None).unwrap();
+            mapped.blend_lights = BlendLights::Points;
+            mapped.no_rain_veil = true;
+            let mut constants = mapped.constants();
+            constants.push(("BLEND_CLASS", f64::from(flag)));
+            crate::metal_shader_tests::check_split_pair(Some, &constants);
+        }
+    }
+
+    #[test]
+    fn split_color_only_translates_to_metal() {
+        crate::metal_shader_tests::check_split_pair(color_only_source, &switches(0x0903).constants());
+    }
+
+    #[test]
+    fn diffuse_selection_uses_only_the_weather_that_reaches_that_pass() {
+        let wet = of(&Words {
+            blend: Blend::Exact,
+            avatars: AvatarMarks::BOTH,
+            ..words()
+        })
+        .unwrap();
+        let dry = Switches {
+            avatars: AvatarMarks::DRY,
+            ..wet
+        };
+        let exact = dry.for_material(BlendClass::Diffuse, true, Break::None).unwrap();
+        assert_ne!(exact, dry);
+        assert_eq!(exact.constants(), dry.constants());
+        assert_eq!(wet.for_material(BlendClass::Diffuse, true, Break::None), Some(exact));
+        assert_eq!(dry.for_material(BlendClass::Diffuse, false, Break::None), None);
+        let split = Switches {
+            blend: Blend::Split,
+            ..wet
+        };
+        assert_eq!(
+            split.for_material(BlendClass::Diffuse, true, Break::None).unwrap().constants(),
+            split.constants()
+        );
+        for broken in [Break::Refused, Break::Accepted, Break::Water, Break::All] {
+            assert_eq!(dry.for_material(BlendClass::Diffuse, true, broken), None);
+            assert_eq!(split.for_material(BlendClass::Diffuse, true, broken), None);
+        }
+        for blend in [Blend::Sorted, Blend::Stochastic(4)] {
+            assert_eq!(Switches { blend, ..dry }.for_material(BlendClass::Diffuse, true, Break::None), None);
+        }
+    }
+
+    #[test]
+    fn a_projector_in_either_mask_or_beyond_restores_the_general_diffuse_shader() {
+        let w = words();
+        let scene = of(&w).unwrap();
+        let general = scene.for_material(BlendClass::Diffuse, true, Break::None).unwrap();
+        let mut fold = Fold::<u32>::default();
+        let points = fold.material_target(general, &w);
+        assert_ne!(points, general);
+        assert_ne!(points.constants(), general.constants());
+        assert!(points.constants().contains(&("FOLD_BLEND_POINTS", 1.0)));
+        fold.made.push((points, Arc::new(1)));
+        // The only projector can be the 65th light or later.
+        for (projectors, listed_projectors) in [([1, 0], false), ([0, 1 << 31], false), ([0, 0], true)] {
+            let projected = Words {
+                projectors,
+                listed_projectors,
+                ..w
+            };
+            let frame = of(&projected).unwrap();
+            assert_eq!(frame, scene);
+            let target = fold.material_target(frame.for_material(BlendClass::Diffuse, true, Break::None).unwrap(), &projected);
+            assert_eq!(target, general);
+            assert!(fold.frame_when(Some(target), false, |_| panic!("busy")).is_none());
+        }
+        // Keep counting towards the general set when the mask flickers.
+        assert_eq!(fold.material_target(general, &w), general);
+        fold.made.push((general, Arc::new(2)));
+        assert_eq!(fold.material_target(general, &w), points);
+        let wet = Switches {
+            blend: Blend::Split,
+            ..scene
+        }
+        .for_material(BlendClass::Diffuse, true, Break::None)
+        .unwrap();
+        assert_eq!(fold.material_target(wet, &w), wet);
+        for class in [BlendClass::Pbr, BlendClass::Legacy] {
+            let key = scene.for_material(class, true, Break::None).unwrap();
+            assert_eq!(key.avatars, AvatarMarks::DRY);
+            assert_eq!(fold.material_target(key, &w).blend_lights, BlendLights::Points);
+            assert_eq!(fold.material_target(key, &Words { projectors: [0, 1], ..w }), key);
+            assert_eq!(scene.for_material(class, false, Break::None), None);
+            let mapped = wet.for_material(class, true, Break::None).unwrap();
+            assert_eq!(mapped.avatars, AvatarMarks::DRY);
+            assert_eq!(mapped.blend, Blend::Split);
+            assert_eq!(wet.for_material(class, false, Break::None), None);
+            assert_eq!(
+                Switches {
+                    blend: Blend::Sorted,
+                    ..wet
+                }
+                .for_material(class, true, Break::None),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_material_with_no_distant_rain_can_skip_the_veil() {
+        for blend in [Blend::Exact, Blend::Split] {
+            let rain = Words { blend, ..words() };
+            let clear = Words {
+                no_rain_veil: true,
+                ..rain
+            };
+            let scene = of(&rain).unwrap();
+            assert_eq!(of(&clear), Some(scene));
+            for class in [BlendClass::Diffuse, BlendClass::Pbr, BlendClass::Legacy] {
+                let mut fold = Fold::<u32>::default();
+                let material = scene.for_material(class, true, Break::None).unwrap();
+                let wet = fold.material_target(material, &rain);
+                let bare = fold.material_target(material, &clear);
+                assert_eq!(bare.avatars, wet.avatars);
+                assert_ne!(wet, bare);
+                assert!(bare.constants().contains(&("BLEND_NO_RAIN_VEIL", 1.0)));
+                assert!(!wet.no_rain_veil);
+                // A late worker result cannot remove the veil after rain starts.
+                fold.pending = Some((bare, made(1).unwrap()));
+                assert!(fold.frame_idle(Some(wet)).is_none());
+                assert!(fold.material_fallback(wet).is_none());
+                fold.made.clear();
+                fold.made.push((wet, Arc::new(2)));
+                assert_eq!(fold.material_fallback(bare).as_deref(), Some(&2));
+                // Rain support alone cannot replace a missing projector.
+                let projected = fold.material_target(
+                    material,
+                    &Words {
+                        projectors: [1, 0],
+                        ..clear
+                    },
+                );
+                if wet.blend_lights == BlendLights::Points {
+                    assert!(fold.material_fallback(projected).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn blend_sets_only_compile_their_own_colour_passes() {
         let selected = |mode: Blend| (Slot::BlendOnce as usize..SLOTS).filter(|&i| mode.includes(i)).collect::<Vec<_>>();
         assert_eq!(selected(Blend::Exact), [Slot::BlendOnce as usize, Slot::BlendOnce2s as usize]);
+        assert_eq!(selected(Blend::Split), selected(Blend::Sorted));
+        assert_eq!(Slot::Solid as usize + 1, Slot::Solid2s as usize);
+        assert_eq!(Slot::Fringe as usize + 1, Slot::Fringe2s as usize);
         assert_eq!(selected(Blend::Stochastic(4)), [Slot::Colour as usize, Slot::Colour2s as usize]);
         assert_eq!(
             selected(Blend::Sorted),
@@ -1279,7 +2240,13 @@ mod tests {
         );
         let mut sets = Fold::default();
         let mut switches = Vec::new();
-        for blend in [Blend::Exact, Blend::Sorted, Blend::Stochastic(4), Blend::Stochastic(8)] {
+        for blend in [
+            Blend::Exact,
+            Blend::Sorted,
+            Blend::Split,
+            Blend::Stochastic(4),
+            Blend::Stochastic(8),
+        ] {
             let key = of(&Words { blend, ..words() }).unwrap();
             assert!(!switches.contains(&key));
             assert_eq!(
@@ -1351,8 +2318,10 @@ mod tests {
         assert_eq!(value("FOLD_MISC_Y"), 1.0);
         assert_eq!(value("FOLD_SOFT_X"), 1.0);
         assert_eq!(value("FOLD_WATER_AIR_X"), 1.0);
-        assert_eq!(value("FOLD_AVATAR_DRY"), 0.0);
-        assert_eq!(constants.len(), 4 + FLOATS.len() + EXTRA.len() + WATER.len());
+        assert_eq!(value("FOLD_AVATAR_NO_WATER"), 0.0);
+        assert_eq!(value("FOLD_AVATAR_NO_SNOW"), 0.0);
+        assert_eq!(value("FOLD_BLEND_POINTS"), 0.0);
+        assert_eq!(constants.len(), 6 + FLOATS.len() + EXTRA.len() + WATER.len());
         // the other switches: words whole, floats by their value
         assert_eq!(value("FOLD_MORE"), f64::from(more::ALL));
         assert_eq!(value("FOLD_LIGHT_MODE_Y"), 0.0);
@@ -1542,9 +2511,47 @@ mod tests {
     }
 
     #[test]
+    fn the_faces_with_weather_are_drawn_apart_unless_told_not_to() {
+        let at = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let clocks = [at(0), at(5)];
+        for (value, wanted) in [
+            (None, [Apart::Yes; 2]),
+            (Some("something"), [Apart::Yes; 2]),
+            (Some("off"), [Apart::No; 2]),
+            (Some(" all "), [Apart::All; 2]),
+            (Some("alt"), [Apart::No, Apart::Yes]),
+        ] {
+            assert_eq!(clocks.map(|now| Apart::parse(value, now)), wanted, "{value:?}");
+        }
+    }
+
+    /// Their set: the main bins' pipelines, then the blended faces' of the
+    /// frame's method, in the order `WeatherSet::new` takes them.
+    #[test]
+    fn the_weather_set_takes_the_faces_pipelines_alone() {
+        let taken = |blend| (0..SLOTS).filter(|&i| WeatherSet::takes(i, blend)).collect::<Vec<_>>();
+        let slots = |blended: &[Slot]| {
+            let solid = [Slot::Opaque, Slot::Opaque2s, Slot::Mask, Slot::Mask2s];
+            solid.iter().chain(blended).map(|s| *s as usize).collect::<Vec<_>>()
+        };
+        assert_eq!(taken(Blend::Exact), slots(&[Slot::BlendOnce, Slot::BlendOnce2s]));
+        assert_eq!(taken(Blend::Stochastic(4)), slots(&[Slot::Colour, Slot::Colour2s]));
+        let sorted = [
+            Slot::Colour,
+            Slot::Colour2s,
+            Slot::Solid,
+            Slot::Solid2s,
+            Slot::Fringe,
+            Slot::Fringe2s,
+        ];
+        assert_eq!(taken(Blend::Sorted), slots(&sorted));
+        assert_eq!(taken(Blend::Split), slots(&sorted));
+    }
+
+    #[test]
     fn a_dry_set_never_draws_the_first_wet_frame() {
         let dry = of(&Words {
-            dry_avatars: true,
+            avatars: AvatarMarks::DRY,
             ..words()
         })
         .unwrap();
@@ -1561,19 +2568,44 @@ mod tests {
     }
 
     #[test]
-    fn dry_scene_fragments_leave_out_both_avatar_effects() {
+    fn the_sky_slot_keeps_its_texture_without_walking_local_probes() {
         use crate::shader_prune::{functions_of, prune, prune_given};
         let source = super::super::scene_shader_source(crate::blend_exact::EARLY_TEST, super::super::ShaderPaths::ALL);
         let mut generic = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         prune(&mut generic);
-        for dry_avatars in [false, true] {
-            let constants = of(&Words { dry_avatars, ..words() }).unwrap().constants();
+        for probes_enabled in [1, 2] {
+            let frame = Words {
+                light_mode_w: 2, // tiled probe walk
+                sky_ll: [0.0, 0.8, 1.0, 0.0],
+                probes_enabled,
+                ..words()
+            };
+            let constants = of(&frame).expect("folds").constants();
+            let mut module = generic.clone();
+            prune_given(&mut module, &constants);
+            let left = functions_of(&module, naga::ShaderStage::Fragment, "fs_blend_once", &constants);
+            assert!(left.iter().any(|f| f == "probe_tap"));
+            for lookup in ["probe_word", "probe_box_exit", "probe_sphere_exit"] {
+                assert_eq!(left.iter().any(|f| f == lookup), probes_enabled == 1, "{lookup}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_set_holds_the_avatar_effects_its_scene_is_marked_with_alone() {
+        use crate::shader_prune::{functions_of, prune, prune_given};
+        let source = super::super::scene_shader_source(crate::blend_exact::EARLY_TEST, super::super::ShaderPaths::ALL);
+        let mut generic = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        prune(&mut generic);
+        for (water, snow) in [(false, false), (true, false), (false, true), (true, true)] {
+            let avatars = AvatarMarks { water, snow };
+            let constants = of(&Words { avatars, ..words() }).unwrap().constants();
             let mut module = generic.clone();
             prune_given(&mut module, &constants);
             for entry in ["fs_opaque", "fs_mask_g", "fs_blend_once", "fs_blend"] {
                 let left = functions_of(&module, naga::ShaderStage::Fragment, entry, &constants);
-                for effect in ["avatar_snow_on", "avatar_wet_on"] {
-                    assert_eq!(left.iter().any(|f| f == effect), !dry_avatars, "{entry} {effect}");
+                for (effect, on) in [("avatar_snow_on", snow), ("avatar_wet_on", water)] {
+                    assert_eq!(left.iter().any(|f| f == effect), on, "{entry} {effect} {avatars:?}");
                 }
                 assert!(left.iter().any(|f| f == "eval_material_base"));
             }
@@ -1710,7 +2742,7 @@ mod tests {
     #[test]
     fn a_group_that_is_not_folded_is_no_switch() {
         let w = words();
-        let mut changes: [(u32, Words); 10] = [(0, w); 10];
+        let mut changes: [(u32, Words); 11] = [(0, w); 11];
         changes[0] = (
             more::MODES,
             Words {
@@ -1739,6 +2771,7 @@ mod tests {
         changes[7] = (more::VALUES, Words { sky_obj_light_w: 0.0, ..w });
         changes[8] = (more::VALUES, Words { tex_lod_x: 0.0, ..w });
         changes[9] = (more::PROBES, Words { probes_enabled: 0, ..w });
+        changes[10] = (more::PROBES, Words { probes_enabled: 2, ..w });
         for (n, (group, other)) in changes.iter().enumerate() {
             // folded: another set
             assert_ne!(Switches::of(other, more::ALL), Switches::of(&w, more::ALL), "change {n}");
@@ -1903,6 +2936,20 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_diffuse_preserves_only_consecutive_scene_frames() {
+        let mut fold = Fold::<u32>::default();
+        let (a, b) = (switches(1), switches(2));
+        for _ in 1..HOLD_FRAMES {
+            assert!(fold.frame(Some(a), |_| panic!("not held yet")).is_none());
+        }
+        assert!(fold.frame_when(Some(a), false, |_| panic!("busy")).is_none());
+        assert!(fold.frame(Some(a), |_| made(3)).is_none());
+        assert_eq!(fold.frame_when(Some(a), false, |_| panic!("cached")).as_deref(), Some(&3));
+        assert!(fold.frame_when(Some(b), false, |_| panic!("changed")).is_none());
+        assert!(fold.frame(Some(b), |_| panic!("not held yet")).is_none());
+    }
+
+    #[test]
     fn nothing_is_compiled_while_the_pipelines_are_made_again() {
         let mut fold = Fold::<u32>::default();
         let a = switches(1);
@@ -2030,6 +3077,25 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_diffuse_set_spares_the_scene_and_water() {
+        let scene = Switches {
+            avatars: AvatarMarks::DRY,
+            ..switches(1)
+        };
+        let plain = scene.for_material(BlendClass::Diffuse, true, Break::None).unwrap();
+        let mut session = Session::new();
+        session.begin(plain);
+        assert!(!session.allows(scene));
+        assert!(session.end(plain, true));
+        assert!(!session.allows(switches(2).for_material(BlendClass::Diffuse, true, Break::None).unwrap()));
+        assert!(session.allows(scene));
+        assert!(session.allows(scene.with_water(WaterSwitches::default())));
+        session.begin(scene);
+        assert!(!session.end(scene, true), "first scene refusal");
+        assert!(session.allows(switches(2)));
+    }
+
+    #[test]
     fn a_second_refused_set_ends_the_folding() {
         let (a, b, c) = (switches(1), switches(2), switches(3));
         let mut session = Session::new();
@@ -2140,6 +3206,14 @@ mod tests {
         };
         assert!(rejected(&folded_label("opaque")));
         assert!(rejected(&folded_label("blend once 2s")));
+        for label in RAIN_LABELS {
+            assert!(rejected(label));
+        }
+        assert!(!rejected("wet ground"));
+        assert_eq!(
+            rejected_pipeline(&format!("RenderPipeline with '{}' label is invalid", folded_label(DIFFUSE_LABEL))),
+            Some(DIFFUSE_LABEL)
+        );
         assert_eq!(
             rejected_pipeline("RenderPipeline with 'water (folded)' label is invalid"),
             Some("water")

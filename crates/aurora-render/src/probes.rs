@@ -7,6 +7,12 @@
 //   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llsettingsvo.cpp
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -39,6 +45,9 @@ use crate::types::{ProbeFaceTimes, ProbeGpu};
 pub const PROBE_RES: u32 = 128;
 /// Mips 128 .. 2 (LL: log2(resolution)); the shaders use max lod 6.
 pub const PROBE_MIPS: u32 = 7;
+/// Each radiance cube takes about 1 MiB. Keep the requested slot count,
+/// but defer the long tail until a capture actually needs it.
+const FIRST_CUBES: u32 = 32;
 /// Probes the shaders can see per frame (the default probe included):
 /// RenderReflectionProbeCount's maximum. Must match `MAX_PROBES` in
 /// common.wgsl.
@@ -143,6 +152,9 @@ pub const SHADOW_SIZE: u32 = 1024;
 /// How far around a probe the surfaces of its capture are shadowed (m):
 /// RenderReflectionProbeDrawDistance.
 pub const SHADOW_RANGE: f32 = 64.0;
+/// The radius under which an object casts nothing there (m): half a texel of
+/// the map (cull.wgsl).
+pub const CASTER_MIN: f32 = SHADOW_RANGE / SHADOW_SIZE as f32;
 
 /// The sun's view of the place around a probe, for its capture
 /// (display_cube_face calls generateSunShadow for every cube face; the sun and
@@ -179,6 +191,21 @@ pub(crate) mod capture_lighting {
             (LIT, LIT | AMBIANCE)
         }
     }
+}
+
+/// What is left of the sky's ambient in the irradiance capture: the cloud
+/// cover's share. The Second Life viewer takes the sky's ambient colour out
+/// of that pass (LLSettingsVOSky::applySpecial, indra/newview/
+/// llsettingsvo.cpp), and calcAtmosphericVars (atmosphericsFuncs.glsl) still
+/// lightens an ambient of zero by half the cloud shadow, then takes its 0.9
+/// curve and 0.57. The value before `ambientLighting` and before it is made
+/// linear (common.wgsl `shade_pbr`). It is what keeps a closed room from
+/// going black there. 0 for a sky without clouds.
+pub(crate) fn cloud_ambient(cloud_shadow: f32) -> f32 {
+    if !cloud_shadow.is_finite() {
+        return 0.0;
+    }
+    (0.5 * cloud_shadow.clamp(0.0, 1.0)).powf(0.9) * 0.57
 }
 
 /// How a fragment walks the probes (AURORA_PROBE_WALK; the image is the
@@ -319,6 +346,10 @@ pub fn box_mask(probes: &[ProbeGpu]) -> [u32; WORDS] {
 
 pub(crate) struct Probes {
     pub slots: u32,
+    /// A refusal must not reset the scene halfway through a tiled photo.
+    reported_slots: u32,
+    /// Which set this is of all those made, from 1 (`RenderStats::probe_set`).
+    pub set: u32,
     /// Cube array view sampled by the scene shaders.
     pub array_view: wgpu::TextureView,
     /// Irradiance cubes (ambient of non classic skies), same slots.
@@ -340,6 +371,9 @@ pub(crate) struct Probes {
     irradiance_pipeline: [wgpu::ComputePipeline; 2],
     /// Scratch mip `i` into scratch mip `i + 1`.
     mip_bgs: Vec<wgpu::BindGroup>,
+    /// The same filter and capture scratch serve the larger array.
+    radiance_layout: wgpu::BindGroupLayout,
+    cube: wgpu::TextureView,
     /// The scratch cube into mip `m` of a slot's radiance: [slot][m].
     radiance_bgs: Vec<Vec<wgpu::BindGroup>>,
     /// The scratch cube into a slot's irradiance: [slot].
@@ -352,20 +386,112 @@ pub(crate) struct Probes {
     irr_source_bgs: Vec<wgpu::BindGroup>,
     /// Read back by the GPU test.
     #[cfg(test)]
-    array: wgpu::Texture,
-    #[cfg(test)]
     irradiance: wgpu::Texture,
 }
 
 /// The `enabled` word of the probes' set (`probe_set.enabled` in the
 /// shaders) for a frame with `probes` probes: what [`Probes::upload`] writes,
-/// and what the main view's folded pipelines take as a constant
-/// (pipeline_fold.rs).
+/// also the ordinary values of the folded switch (pipeline_fold.rs).
 pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
     u32::from(enabled && probes > 0)
 }
 
+/// Only the folded main view distinguishes the sky alone. Require a
+/// single allocated slot so that an empty view while local probes are
+/// being captured never requests a second set of pipelines.
+pub(crate) fn folded_probes(enabled: bool, slots: u32, active: &[ProbeGpu]) -> u32 {
+    if enabled
+        && slots == 1
+        && let [sky] = active
+        && sky.slot[0] == 0
+        && sky.params[3] == 0.0
+    {
+        return 2;
+    }
+    enabled_word(enabled, active.len())
+}
+
+/// Whether the view takes the clouds' share of the ambient from the probes,
+/// so that the traced hits leave it out (gi.rs `cloud_carried`): their
+/// captures keep it (`RenderSettings::probe_cloud_ambient`), and the shaders
+/// read them. Before the sky probe's first capture they do not, and the
+/// hits have it all.
+pub(crate) fn clouds_read(kept: bool, enabled: bool, probes: usize) -> bool {
+    kept && enabled_word(enabled, probes) != 0
+}
+
+fn mk_cubes(device: &wgpu::Device, label: &str, layers: u32, res: u32, mips: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: res,
+            height: res,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: PROBE_FORMAT,
+        usage: crate::gpu_alloc::remake_usage(usage),
+        view_formats: &[],
+    })
+}
+
+// the six faces of one mip of a cube, `first` being its first layer
+fn faces(texture: &wgpu::Texture, label: &str, mip: u32, first: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(label),
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        base_mip_level: mip,
+        mip_level_count: Some(1),
+        base_array_layer: first,
+        array_layer_count: Some(6),
+        ..Default::default()
+    })
+}
+
+fn group(
+    device: &wgpu::Device,
+    sampler: &wgpu::Sampler,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    source: (u32, &wgpu::TextureView),
+    target: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: source.0,
+                resource: wgpu::BindingResource::TextureView(source.1),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(target),
+            },
+        ],
+    })
+}
+
 impl Probes {
+    // All renderers share the counter. The headset's eyes and a renderer
+    // made again each get their own set.
+    fn next_set() -> u32 {
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// Request a new capture cycle without allocating the textures again.
+    pub(crate) fn restart(&mut self) -> u32 {
+        self.set = Self::next_set();
+        self.set
+    }
+
     /// The cube slots a device can hold of the `slots` asked: six layers
     /// per cube, 256 probes want 1536 (desktop GPUs allow 2048).
     pub fn fitted_slots(device: &wgpu::Device, slots: u32) -> u32 {
@@ -373,42 +499,111 @@ impl Probes {
         slots.clamp(1, MAX_PROBES as u32).min(fit)
     }
 
-    pub fn new(device: &wgpu::Device, slots: u32) -> Probes {
-        let slots = Self::fitted_slots(device, slots);
-        let mk_cubes = |label: &str, layers: u32, res: u32, mips: u32, usage: wgpu::TextureUsages| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: res,
-                    height: res,
-                    depth_or_array_layers: layers,
-                },
-                mip_level_count: mips,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: PROBE_FORMAT,
-                usage,
-                view_formats: &[],
-            })
-        };
-        // sampled by the scene, written by the filtering
-        let mut filtered = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
-        if cfg!(test) {
-            filtered |= wgpu::TextureUsages::COPY_SRC;
-        }
-        let array = mk_cubes("reflection probes", slots * 6, PROBE_RES, PROBE_MIPS, filtered);
-        let irradiance = mk_cubes("reflection probe irradiance", slots * 6, IRRADIANCE_RES, 1, filtered);
-        let irradiance_view = irradiance.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("reflection probe irradiance"),
-            dimension: Some(wgpu::TextureViewDimension::CubeArray),
-            ..Default::default()
-        });
+    fn radiance(
+        device: &wgpu::Device,
+        slots: u32,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        cube: &wgpu::TextureView,
+    ) -> (wgpu::TextureView, Vec<Vec<wgpu::BindGroup>>) {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST;
+        let array = mk_cubes(device, "reflection probes", slots * 6, PROBE_RES, PROBE_MIPS, usage);
         let array_view = array.create_view(&wgpu::TextureViewDescriptor {
             label: Some("reflection probes"),
             dimension: Some(wgpu::TextureViewDimension::CubeArray),
             ..Default::default()
         });
+        let radiance_bgs = (0..slots)
+            .map(|slot| {
+                (0..PROBE_MIPS)
+                    .map(|mip| {
+                        let target = faces(&array, "probe radiance target", mip, slot * 6);
+                        group(device, sampler, layout, "probe radiance", (1, cube), &target)
+                    })
+                    .collect()
+            })
+            .collect();
+        (array_view, radiance_bgs)
+    }
+
+    /// The array actually bound, including the second camera's borrowed one.
+    pub fn backed(&self) -> u32 {
+        self.array_view.texture().depth_or_array_layers() / 6
+    }
+
+    /// A settings change may already be waiting for another size.
+    pub fn growth_refused(&mut self, wanted: &mut Option<u32>) {
+        wanted.get_or_insert(self.slots);
+        self.slots = self.backed();
+    }
+
+    /// The scene starts its capture cycle over when the slot count changes.
+    pub fn scene_slots(&mut self, capturing: bool) -> u32 {
+        if !capturing {
+            self.reported_slots = self.slots;
+        }
+        self.reported_slots
+    }
+
+    /// One growth at most. Keep all finished faces, their roughness levels,
+    /// the in-progress cube, the irradiance and the set number. The copy
+    /// goes ahead of the frame so even a skipped draw keeps the pictures.
+    pub fn grow(&mut self, device: &wgpu::Device, submit: impl FnOnce(wgpu::CommandBuffer)) -> Result<(), String> {
+        let old = self.array_view.texture();
+        let pixels: u64 = (0..PROBE_MIPS).map(|m| u64::from(PROBE_RES >> m).pow(2)).sum();
+        let bytes = u64::from(self.slots) * 6 * pixels * 8;
+        let mut made = None;
+        crate::gpu_alloc::try_made(device, bytes, || {
+            let (view, groups) = Self::radiance(device, self.slots, &self.radiance_layout, &self.sampler, &self.cube);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for mip_level in 0..PROBE_MIPS {
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        mip_level,
+                        ..old.as_image_copy()
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        mip_level,
+                        ..view.texture().as_image_copy()
+                    },
+                    wgpu::Extent3d {
+                        width: PROBE_RES >> mip_level,
+                        height: PROBE_RES >> mip_level,
+                        ..old.size()
+                    },
+                );
+            }
+            made = Some((view, groups, encoder.finish()));
+        })
+        .map_err(|e| e.reason)?;
+        let (view, groups, cmd) = made.expect("the array and its copy were made");
+        let (_, error) = crate::gpu_alloc::scoped_error(device, || submit(cmd));
+        if let Some(error) = error {
+            return Err(error);
+        }
+        self.array_view = view;
+        self.radiance_bgs = groups;
+        Ok(())
+    }
+
+    pub fn new(device: &wgpu::Device, slots: u32, defer: bool) -> Probes {
+        let slots = Self::fitted_slots(device, slots);
+        // sampled by the scene, written by the filtering
+        let mut filtered = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+        if cfg!(test) {
+            filtered |= wgpu::TextureUsages::COPY_SRC;
+        }
+        let irradiance = mk_cubes(device, "reflection probe irradiance", slots * 6, IRRADIANCE_RES, 1, filtered);
+        let irradiance_view = irradiance.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("reflection probe irradiance"),
+            dimension: Some(wgpu::TextureViewDimension::CubeArray),
+            ..Default::default()
+        });
         let scratch = mk_cubes(
+            device,
             "reflection probe capture",
             6,
             CAPTURE_RES,
@@ -416,6 +611,7 @@ impl Probes {
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
         let irr_scratch = mk_cubes(
+            device,
             "reflection probe irradiance capture",
             6,
             IRR_CAPTURE_RES,
@@ -447,7 +643,7 @@ impl Probes {
                 res,
                 wgpu::TextureFormat::Depth32Float,
                 1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
             )
             .1
         };
@@ -531,44 +727,12 @@ impl Probes {
         let radiance_pipeline = all.map(|store| pipeline(&radiance_layout, "cs_radiance", store));
         let irradiance_pipeline = [Store::Plain, Store::Ldr].map(|store| pipeline(&radiance_layout, "cs_irradiance", store));
         let irr_source_pipeline = [Store::Legacy, Store::Ldr].map(|store| pipeline(&radiance_layout, "cs_irradiance_capture", store));
-        // the six faces of one mip of a cube, `first` being its first layer
-        let faces = |texture: &wgpu::Texture, label: &str, mip: u32, first: u32| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some(label),
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                base_mip_level: mip,
-                mip_level_count: Some(1),
-                base_array_layer: first,
-                array_layer_count: Some(6),
-                ..Default::default()
-            })
-        };
-        let group = |layout: &wgpu::BindGroupLayout, label: &str, source: (u32, &wgpu::TextureView), target: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: source.0,
-                        resource: wgpu::BindingResource::TextureView(source.1),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(target),
-                    },
-                ],
-            })
-        };
         let mip_chain = |texture: &wgpu::Texture, mips: u32| -> Vec<wgpu::BindGroup> {
             (1..mips)
                 .map(|mip| {
                     let source = faces(texture, "probe mip source", mip - 1, 0);
                     let target = faces(texture, "probe mip target", mip, 0);
-                    group(&mip_layout, "probe mip", (0, &source), &target)
+                    group(device, &sampler, &mip_layout, "probe mip", (0, &source), &target)
                 })
                 .collect()
         };
@@ -583,21 +747,13 @@ impl Probes {
         };
         let cube = cube_of(&scratch);
         let irr_cube = cube_of(&irr_scratch);
-        let radiance_bgs = (0..slots)
-            .map(|slot| {
-                (0..PROBE_MIPS)
-                    .map(|mip| {
-                        let target = faces(&array, "probe radiance target", mip, slot * 6);
-                        group(&radiance_layout, "probe radiance", (1, &cube), &target)
-                    })
-                    .collect()
-            })
-            .collect();
+        let made = if defer { slots.min(FIRST_CUBES) } else { slots };
+        let (array_view, radiance_bgs) = Self::radiance(device, made, &radiance_layout, &sampler, &cube);
         let irradiance_from = |source: &wgpu::TextureView| -> Vec<wgpu::BindGroup> {
             (0..slots)
                 .map(|slot| {
                     let target = faces(&irradiance, "probe irradiance target", 0, slot * 6);
-                    group(&radiance_layout, "probe irradiance", (1, source), &target)
+                    group(device, &sampler, &radiance_layout, "probe irradiance", (1, source), &target)
                 })
                 .collect()
         };
@@ -605,6 +761,8 @@ impl Probes {
         let irr_source_bgs = irradiance_from(&irr_cube);
         Probes {
             slots,
+            reported_slots: slots,
+            set: Self::next_set(),
             array_view,
             irradiance_view,
             capture_targets,
@@ -617,13 +775,13 @@ impl Probes {
             radiance_pipeline,
             irradiance_pipeline,
             mip_bgs,
+            radiance_layout,
+            cube,
             radiance_bgs,
             irradiance_bgs,
             irr_mip_bgs,
             irr_source_pipeline,
             irr_source_bgs,
-            #[cfg(test)]
-            array,
             #[cfg(test)]
             irradiance,
         }
@@ -632,11 +790,11 @@ impl Probes {
     /// Sample `from`'s cubes in place of these: the second camera's
     /// renderer (second_view.rs) captures none, the probes are in world
     /// space and the window's renderer keeps them up to date. True when the
-    /// views changed (the frame groups bind them: make those again); false
-    /// when they are already shared or the slots differ (settings not yet
-    /// applied to this renderer).
+    /// views changed (the frame groups bind them: make those again).
+    /// The second camera keeps a single capture slot of its own. It
+    /// samples up to `backed()` from the window, including after growth.
     pub(crate) fn share_cubes(&mut self, from: &Probes) -> bool {
-        if self.slots != from.slots || (self.array_view == from.array_view && self.irradiance_view == from.irradiance_view) {
+        if self.array_view == from.array_view && self.irradiance_view == from.irradiance_view {
             return false;
         }
         self.array_view = from.array_view.clone();
@@ -979,6 +1137,23 @@ mod tests {
     }
 
     #[test]
+    fn the_irradiance_capture_keeps_the_clouds_share_of_the_ambient() {
+        // (atmosphericsFuncs.glsl, an ambient colour of zero)
+        // the hits leave it out where the probes are read alone
+        for (kept, enabled, probes) in [(false, true, 3), (true, false, 3), (true, true, 0)] {
+            assert!(!clouds_read(kept, enabled, probes));
+        }
+        assert!(clouds_read(true, true, 1));
+        assert_eq!(cloud_ambient(0.0), 0.0);
+        assert!((cloud_ambient(0.27) - 0.5f32.mul_add(0.27, 0.0).powf(0.9) * 0.57).abs() < 1e-6);
+        assert!(cloud_ambient(0.5) > cloud_ambient(0.27));
+        assert_eq!(cloud_ambient(3.0), cloud_ambient(1.0));
+        for odd in [f32::NAN, f32::INFINITY, -1.0] {
+            assert_eq!(cloud_ambient(odd), 0.0, "{odd}");
+        }
+    }
+
+    #[test]
     fn captures_are_lit_by_the_probes_only_where_they_light_the_scene() {
         use capture_lighting::{AMBIANCE, DOME, LIT, bits};
         // the dome bit stands apart: every capture sets it, whatever the lighting
@@ -1028,6 +1203,25 @@ mod tests {
             params: [1.0, 1.0, 1.0, kind],
             slot: [0; 4],
             box_inv: box_inv.to_cols_array_2d(),
+        }
+    }
+
+    #[test]
+    fn only_a_single_sky_slot_folds_out_the_local_probes() {
+        let sky = probe(Vec3::Z * 64.0, 4096.0, 0.0, Mat4::IDENTITY);
+        assert_eq!(folded_probes(true, 1, &[sky]), 2);
+        assert_eq!(enabled_word(true, 1), 1);
+        assert_eq!(folded_probes(false, 1, &[sky]), 0);
+        assert_eq!(folded_probes(true, 1, &[]), 0);
+        assert_eq!(folded_probes(true, 8, &[sky]), 1);
+        assert_eq!(folded_probes(true, 1, &[sky, sky]), 1);
+        let mut other = sky;
+        other.slot[0] = 1;
+        assert_eq!(folded_probes(true, 1, &[other]), 1);
+        for kind in [-1.0, 0.5, 1.0] {
+            other = sky;
+            other.params[3] = kind;
+            assert_eq!(folded_probes(true, 1, &[other]), 1);
         }
     }
 
@@ -1285,11 +1479,17 @@ mod tests {
 
     /// The six faces of the capture cube, each of one color.
     fn capture(probes: &Probes, encoder: &mut wgpu::CommandEncoder, colors: [[f64; 3]; 6]) {
-        capture_into(encoder, colors, |face| probes.capture_target(face));
+        capture_into(encoder, colors, 1.0, |face| probes.capture_target(face));
     }
 
-    /// The same into the faces `target` gives.
-    fn capture_into<'a>(encoder: &mut wgpu::CommandEncoder, colors: [[f64; 3]; 6], target: impl Fn(u32) -> &'a wgpu::TextureView) {
+    /// The same into the faces `target` gives, `alpha` with it: in the
+    /// irradiance capture, the luminance of what the sky gives.
+    fn capture_into<'a>(
+        encoder: &mut wgpu::CommandEncoder,
+        colors: [[f64; 3]; 6],
+        alpha: f64,
+        target: impl Fn(u32) -> &'a wgpu::TextureView,
+    ) {
         for (face, c) in colors.into_iter().enumerate() {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -1302,7 +1502,7 @@ mod tests {
                             r: c[0],
                             g: c[1],
                             b: c[2],
-                            a: 1.0,
+                            a: alpha,
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -1334,28 +1534,66 @@ mod tests {
         let Some((device, queue)) = device() else {
             return;
         };
-        let probes = Probes::new(&device, 8);
-        let close = |a: [f32; 4], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k] as f32).abs() <= 2e-3 * (1.0 + b[k] as f32)) && a[3] == 1.0;
+        let mut probes = Probes::new(&device, 40, true);
+        let same = |a: [f32; 4], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k] as f32).abs() <= 2e-3 * (1.0 + b[k] as f32));
+        let close = |a: [f32; 4], b: [f64; 3]| same(a, b) && a[3] == 1.0;
+        // an irradiance's alpha is the luminance of what the sky does not
+        // give: none told apart without the irradiance capture
+        let lit = |a: [f32; 4], b: [f64; 3], sky: f64| {
+            let grey = b[0] * 0.2126 + b[1] * 0.7152 + b[2] * 0.0722;
+            same(a, b) && (a[3] - (grey - sky).max(0.0) as f32).abs() <= 4e-3
+        };
+        let untold = |a: [f32; 4], b: [f64; 3]| same(a, b) && a[3] == 0.0;
         // a cube of one color stays that color at every roughness
         let plain = [0.5, 2.0, 0.125];
         let mut encoder = device.create_command_encoder(&Default::default());
         capture(&probes, &mut encoder, [plain; 6]);
         probes.filter(&mut encoder, 3, false, true);
         queue.submit([encoder.finish()]);
+        let set = probes.set;
+        let old = probes.array_view.clone();
+        assert_eq!((probes.slots, probes.backed()), (40, FIRST_CUBES));
+        let mut second = Probes::new(&device, 1, false);
+        assert!(second.share_cubes(&probes));
+        assert_eq!((second.slots, second.backed()), (1, FIRST_CUBES));
+        assert!(!second.share_cubes(&probes));
+        crate::gpu_alloc::tests::refuse_made(1, 1 << 20);
+        assert!(probes.grow(&device, |_| panic!("no copy on refusal")).is_err());
+        assert_eq!(crate::gpu_alloc::tests::refusals_left(), 0);
+        assert_eq!(old, probes.array_view);
+        assert!(!second.share_cubes(&probes));
+        let mut wanted = Some(64);
+        probes.growth_refused(&mut wanted);
+        assert_eq!(wanted, Some(64));
+        assert_eq!(probes.scene_slots(true), 40);
+        assert_eq!(probes.scene_slots(false), FIRST_CUBES);
+        // Retry the original request on this same set to verify the copy.
+        probes.slots = 40;
+        probes
+            .grow(&device, |cmd| {
+                queue.submit([cmd]);
+            })
+            .unwrap();
+        assert_eq!((probes.set, probes.backed()), (set, 40));
+        assert_ne!(old, probes.array_view);
+        assert!(second.share_cubes(&probes));
+        assert_eq!((second.slots, second.backed()), (1, 40));
+        assert_eq!(second.irradiance_view, probes.irradiance_view);
+        assert_eq!(second.array_view, probes.array_view);
         for face in 0..6 {
             for mip in 0..PROBE_MIPS {
-                let texels = read(&device, &queue, &probes.array, mip, 3 * 6 + face);
+                let texels = read(&device, &queue, probes.array_view.texture(), mip, 3 * 6 + face);
                 assert_eq!(texels.len(), ((PROBE_RES >> mip) * (PROBE_RES >> mip)) as usize);
                 let off = texels.iter().position(|t| !close(*t, plain));
                 assert_eq!(off, None, "radiance face {face} mip {mip}: {:?}", off.map(|i| texels[i]));
             }
             let texels = read(&device, &queue, &probes.irradiance, 0, 3 * 6 + face);
-            let off = texels.iter().position(|t| !close(*t, plain));
+            let off = texels.iter().position(|t| !untold(*t, plain));
             assert_eq!(off, None, "irradiance face {face}: {:?}", off.map(|i| texels[i]));
             // the slots around it are left alone
             for slot in [2, 4] {
                 assert!(
-                    read(&device, &queue, &probes.array, 0, slot * 6 + face)
+                    read(&device, &queue, probes.array_view.texture(), 0, slot * 6 + face)
                         .iter()
                         .all(|t| *t == [0.0; 4])
                 );
@@ -1372,28 +1610,28 @@ mod tests {
         probes.filter(&mut encoder, 1, false, true);
         queue.submit([encoder.finish()]);
         for (face, color) in FACES.into_iter().enumerate() {
-            let sharp = read(&device, &queue, &probes.array, 0, 6 + face as u32);
+            let sharp = read(&device, &queue, probes.array_view.texture(), 0, 6 + face as u32);
             let center = sharp[(PROBE_RES / 2 * PROBE_RES + PROBE_RES / 2) as usize];
             assert!(close(center, color), "face {face}: {center:?}");
-            let rough = read(&device, &queue, &probes.array, PROBE_MIPS - 1, 6 + face as u32)[0];
+            let rough = read(&device, &queue, probes.array_view.texture(), PROBE_MIPS - 1, 6 + face as u32)[0];
             assert!(!close(rough, color), "face {face} at full roughness: {rough:?}");
         }
         // with its irradiance capture, a probe's irradiance comes from it and
         // its radiance from the radiance capture, both stored as the Legacy
         // Viewer stores its probes: 0.7 truncated to 6 bits of mantissa in
-        // red and green, 5 in blue
+        // red and green, 5 in blue; a quarter of it the sky's
         let grey = [0.7, 0.7, 0.7];
         let stored = [0.6953125, 0.6953125, 0.6875];
         let mut encoder = device.create_command_encoder(&Default::default());
         capture(&probes, &mut encoder, [plain; 6]);
-        capture_into(&mut encoder, [grey; 6], |face| probes.irr_capture_target(face));
-        probes.filter(&mut encoder, 5, true, true);
+        capture_into(&mut encoder, [grey; 6], 0.25, |face| probes.irr_capture_target(face));
+        probes.filter(&mut encoder, 35, true, true);
         queue.submit([encoder.finish()]);
         for face in 0..6 {
-            let radiance = read(&device, &queue, &probes.array, 0, 5 * 6 + face);
+            let radiance = read(&device, &queue, probes.array_view.texture(), 0, 35 * 6 + face);
             assert!(radiance.iter().all(|t| close(*t, plain)), "radiance face {face}");
-            let irradiance = read(&device, &queue, &probes.irradiance, 0, 5 * 6 + face);
-            let off = irradiance.iter().position(|t| !close(*t, stored));
+            let irradiance = read(&device, &queue, &probes.irradiance, 0, 35 * 6 + face);
+            let off = irradiance.iter().position(|t| !lit(*t, stored, 0.25));
             assert_eq!(off, None, "irradiance face {face}: {:?}", off.map(|i| irradiance[i]));
         }
         // without HDR every stage is 8 bits: clamped to 1, in 1 / 255 steps
@@ -1403,15 +1641,24 @@ mod tests {
         for (slot, irr_capture) in [(6, false), (7, true)] {
             let mut encoder = device.create_command_encoder(&Default::default());
             capture(&probes, &mut encoder, [plain; 6]);
-            capture_into(&mut encoder, [plain; 6], |face| probes.irr_capture_target(face));
+            capture_into(&mut encoder, [plain; 6], 0.25, |face| probes.irr_capture_target(face));
             probes.filter(&mut encoder, slot, irr_capture, false);
             queue.submit([encoder.finish()]);
             for face in 0..6 {
-                for (texture, mip) in [(&probes.array, 0), (&probes.array, PROBE_MIPS - 1), (&probes.irradiance, 0)] {
-                    let texels = read(&device, &queue, texture, mip, slot * 6 + face);
+                for mip in [0, PROBE_MIPS - 1] {
+                    let texels = read(&device, &queue, probes.array_view.texture(), mip, slot * 6 + face);
                     let off = texels.iter().position(|t| !close(*t, ldr));
                     assert_eq!(off, None, "slot {slot} face {face} mip {mip}: {:?}", off.map(|i| texels[i]));
                 }
+                let texels = read(&device, &queue, &probes.irradiance, 0, slot * 6 + face);
+                let off = texels.iter().position(|t| {
+                    if irr_capture {
+                        !lit(*t, ldr, 64.0 / 255.0)
+                    } else {
+                        !untold(*t, ldr)
+                    }
+                });
+                assert_eq!(off, None, "irradiance slot {slot} face {face}: {:?}", off.map(|i| texels[i]));
             }
         }
     }

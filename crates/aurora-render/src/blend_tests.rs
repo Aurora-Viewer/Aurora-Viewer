@@ -8,6 +8,7 @@ fn transparent_pbr_sidedness_matches_colour_and_depth_on_gpu() {
     let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut fragments = String::new();
     for name in [
+        "blend_class",
         "fs_blend",
         "depth_contact",
         "fs_depth_contact",
@@ -32,6 +33,11 @@ const FLAG_ALPHA_MASK:u32={mask}u;
 const PORTAL_SURFACE_SCALE:f32=1.16;
 const BLEND_EARLY_DISCARD:bool=true;
 const BLEND_SPLIT:u32=0u;
+const BLEND_DIFFUSE:bool=false;
+const BLEND_CLASS:u32=0u;
+const FOLD_AVATAR_NO_WATER:bool=false;
+const FOLD_AVATAR_NO_SNOW:bool=false;
+const BLEND_WRITES_DEPTH:bool=true;
 const DEPTH_CONTACT_ALPHA:f32=0.5;
 const TRACE_RECEIVER_PASS:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
@@ -59,7 +65,7 @@ fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return false;}}
-fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Material {{return m;}}
 fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32> {{return vec4<f32>(1.0);}}
@@ -236,7 +242,7 @@ fn world_blend_pick_gpu_uses_legacy_threshold_without_changing_worn_or_mask_rule
         .find(|line| line.starts_with("const PICK_ALPHA_CUTOFF:"))
         .expect("production cutoff");
     let mut fragments = String::new();
-    for name in ["pick_clip", "fs_pick", "fs_pick_visible"] {
+    for name in ["pick_depth", "pick_clip", "fs_pick", "fs_pick_visible"] {
         let start = object.find(&format!("fn {name}(")).expect("production fragment");
         let end = start + object[start..].find("\n}").expect("fragment end") + 2;
         fragments.push_str(&object[start..end].replace("@location(0) ", ""));
@@ -260,13 +266,13 @@ override WORLD_LEFT_PICK:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
 struct PickOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
-    @location(1) st:vec2<f32>,@location(2) @interpolate(flat) record:u32,@location(3) world_pos:vec3<f32>}};
+    @location(1) st:vec2<f32>,@location(2) @interpolate(flat) record:u32,@location(3) world_pos:vec3<f32>,@location(4) surface:vec2<f32>}};
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(t)/255.0);}}
 {fragments}
 @vertex fn vs(@builtin(vertex_index) v:u32,@builtin(instance_index) r:u32)->PickOut {{
     let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0))[v];
-    return PickOut(vec4<f32>(p,0.5,1.0),vec2<f32>(0.5),vec2<f32>(0.5),r,vec3<f32>(0.0));
+    return PickOut(vec4<f32>(p,0.5,1.0),vec2<f32>(0.5),vec2<f32>(0.5),r,vec3<f32>(0.0),vec2<f32>(0.5,2.0));
 }}
 @fragment fn interaction(v:PickOut)->@location(0) vec4<u32> {{frame.soft.w=select(0.0,1.0,WORLD_LEFT_PICK);return fs_pick(v);}}
 @fragment fn visible(v:PickOut)->@location(0) vec4<u32> {{frame.soft.w=select(0.0,1.0,WORLD_LEFT_PICK);return fs_pick_visible(v);}}
@@ -438,6 +444,11 @@ fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(
                 actual, expected,
                 "left={left}, visible={visible}, kind={kind}, tint={tint}, alpha={alpha}"
             );
+            if expected != 0 {
+                // where the surface is, not the depth it was tested at (0.5)
+                let depth = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().expect("depth"));
+                assert_eq!(f32::from_bits(depth), 0.25);
+            }
         }
     }
 }
@@ -493,6 +504,11 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    Some(evaluate_on_adapter(&adapter, source, inputs, texels))
+}
+
+/// The caller holds the GPU lock while selecting and using the adapter.
+pub(crate) fn evaluate_on_adapter(adapter: &wgpu::Adapter, source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 32]>) -> Vec<f32> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("rule GPU device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("production blended rule"),
@@ -501,7 +517,8 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                 "{source}
 @group(0) @binding(0) var<storage,read> inputs:array<vec4<f32>>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<f32>;
-@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3<u32>) {{
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>) {{
+    if (id.x>=arrayLength(&inputs)) {{ return; }}
     outputs[id.x]=rule(inputs[id.x]);
 }}"
             )
@@ -588,14 +605,14 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(inputs.len() as u32, 1, 1);
+        pass.dispatch_workgroups((inputs.len() as u32).div_ceil(64), 1, 1);
     }
     encoder.copy_buffer_to_buffer(&results, 0, &readback, 0, size);
     queue.submit([encoder.finish()]);
     readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("rule readback"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("rule completion");
     let bytes = readback.get_mapped_range(..).expect("rule results");
-    Some(bytemuck::pod_collect_to_vec(&bytes))
+    bytemuck::pod_collect_to_vec(&bytes)
 }
 
 #[test]
@@ -1117,8 +1134,10 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
         .find("label: Some(\"occlusion depth\")")
         .expect("the occlusion's depth pass")..];
     let compact = renderer.split_whitespace().collect::<String>().replace(",)", ")");
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
-    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);"));
+    assert!(compact.contains("draw_sided_list(pass,[pipes;2],rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
+    assert!(
+        compact.contains("draw_sided_list(pass,[pipes;2],rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);")
+    );
     let first_draw = pass.find("draw_receivers(&mut pass, pipeline);").expect("the blended depth draw");
     let setup = &pass[..first_draw];
     assert!(setup.contains("match (self.targets.solid_depth.is_some(), normals.is_some())"));
@@ -1465,8 +1484,12 @@ fn blended_faces_take_the_screen_terms_by_their_opacity_without_a_step_on_gpu() 
     // both terms of a blended face go through it
     let shade = &object[object.find("fn shade_material(").expect("shade_material")..];
     let shade = &shade[..shade.find("\n}").expect("shade_material end")];
-    assert!(shade.contains("let coverage = receiver_coverage(rec, in.uv, m.color.a);"));
-    assert!(shade.contains("blend_screen_share(coverage)"), "the shares of a blended fragment");
+    let (_, coverage) = shade.split_once("var coverage = m.color.a;").expect("the material's alpha");
+    let (guard, shares) = coverage
+        .split_once("coverage = receiver_coverage(rec, in.uv, coverage);")
+        .expect("the guide can reduce the coverage");
+    assert!(guard.contains("coverage >= SCREEN_BLEND_ALPHA || (TRACE_PATH && coverage >= 0.5)"));
+    assert!(shares.contains("blend_screen_share(coverage)"), "the shares of a blended fragment");
     assert!(!shade.contains("m.color.a >="), "no step on the opacity");
     // the opacity from which fs_depth_occlusion writes the face into that
     // depth
@@ -1572,11 +1595,13 @@ fn an_impostor_picture_keeps_each_blended_texel_once_and_lights_only_those_gpu()
         let text = shader_function(&object, name, &[])
             .replace("@builtin(front_facing) ", "")
             .replace("@location(0) ", "")
-            .replace("discard;", "return vec4<f32>(-1.0);");
+            .replace("discard;", "return vec4<f32>(-1.0);")
+            // (the faint ones', whose blend adds nothing of a zero)
+            .replace("return vec4<f32>(0.0);", "return vec4<f32>(-1.0);");
         assert_eq!(
             text.matches("return vec4<f32>(-1.0);").count(),
-            4,
-            "{name}: the tests before and after the lighting"
+            2,
+            "{name}: the back of a face, then once after the lighting"
         );
         text
     };
@@ -1592,7 +1617,7 @@ struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
-fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{
     lit+=1.0;
     return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));
@@ -1982,7 +2007,7 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     // then lies)
     for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
         assert!(
-            body(&object, stage).contains("out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);"),
+            body(&object, stage).contains("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);"),
             "{stage} feeds a pass that reads the face's normal"
         );
     }
@@ -2022,4 +2047,53 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     );
     assert!(renderer.contains("main.light_sets.mode[3] |= 0x8000;"));
     assert!(renderer.contains("if crate::rt_shadows::ab_lying_off() {"));
+}
+
+/// AMD's compiler removes the wrong fragments at a `discard` whose test
+/// comes after another has parted them and was worked out before it
+/// (object.wgsl `BLEND_WRITES_DEPTH`): one empty texel took the 8 x 8 pixels
+/// around it (#6891, #7017, #6964). So once they have their material, the
+/// passes over the blended faces have one way out, tested at the top level.
+#[test]
+fn blended_passes_leave_once_after_their_material() {
+    // (the comments left out: one of them quotes the refused form)
+    let object: String = crate::object_wgsl()
+        .lines()
+        .map(|line| format!("{}\n", line.split("//").next().unwrap_or_default().trim_end()))
+        .collect::<String>()
+        .replace("\n\n", "\n");
+    let by_depth = "        if (BLEND_WRITES_DEPTH) {\n            discard;\n        }\n        return vec4<f32>(0.0);\n    }\n";
+    for (name, way_out) in [
+        ("fs_blend", by_depth),
+        ("fs_reflect_blend", by_depth),
+        (
+            "fs_impostor_capture_blend",
+            "    if (c.a < IMPOSTOR_SOLID_ALPHA) {\n        discard;\n    }\n",
+        ),
+        ("fs_impostor_capture_faint", "        return vec4<f32>(0.0);\n    }\n"),
+    ] {
+        let start = object.find(&format!("fn {name}(")).expect("the pass");
+        let text = &object[start..start + object[start..].find("\n}\n").expect("its end")];
+        let after = &text[text.find("eval_material(").expect("its material")..];
+        assert_eq!(after.matches(way_out).count(), 1, "{name}: its one way out");
+        let left = after.replacen(way_out, "", 1);
+        assert!(
+            !left.contains("discard;") && !left.contains("return vec4<f32>(0.0)"),
+            "{name}: another way out"
+        );
+    }
+    // Exact never writes depth. The material and water tests can return
+    // without discarding other lanes of the wave.
+    let once = shader_function(&object, "fs_blend_once", &[]);
+    let (_, after_face) = once.split_once("let portal =").expect("start of the material tests");
+    assert!(
+        !after_face.contains("discard;") && !after_face.contains("water_clip("),
+        "a late discard in Exact"
+    );
+    // (never under the test that asks whether an empty texel may glare,
+    // wherever it is written)
+    for (at, _) in object.match_indices("legacy_may_glare(") {
+        let block = object[at..].split('}').next().expect("the text after it");
+        assert!(!block.contains("discard;"), "a `discard` under legacy_may_glare: {block}");
+    }
 }

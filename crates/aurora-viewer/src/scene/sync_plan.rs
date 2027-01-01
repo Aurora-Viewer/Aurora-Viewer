@@ -94,6 +94,8 @@ pub(super) struct MoveSync {
     pub(super) model: [[f32; 4]; 4],
     pub(super) center: Vec3,
     pub(super) radius: f32,
+    /// `Placement::bounded`.
+    pub(super) bounded: bool,
     pub(super) owner_avatar: Option<usize>,
     pub(super) mirror: bool,
     /// Placed by the GPU: `model` is relative to this anchor (a rigged
@@ -105,9 +107,9 @@ pub(super) struct MoveSync {
     pub(super) changed: bool,
     /// Updated (`needs_records`): the flag is cleared once applied.
     pub(super) clear_flags: bool,
-    /// (radius, distance) its detail level was checked with (a HUD
-    /// attachment: no size, it never changes level); None when it was not.
-    pub(super) lod: Option<(f32, f32)>,
+    /// What its detail level was checked with (a HUD attachment: no size,
+    /// it never changes level); None when it was not.
+    pub(super) lod: Option<LodFrame>,
 }
 
 /// Model matrix and culling bounds of an object on its bound geometry.
@@ -117,6 +119,11 @@ pub(super) struct Placement {
     /// World bounds.
     pub(super) center: Vec3,
     pub(super) radius: f32,
+    /// They hold every vertex drawn: not where the shape moves on its own
+    /// (flexible prims, plants) nor where the model shears it (a mesh made
+    /// for a skeleton, rezzed), and a rigged mesh's are its skeleton's or its
+    /// pose's (`posed_rest`).
+    pub(super) bounded: bool,
     pub(super) rigged: bool,
     pub(super) skeleton_owner: Option<(Uuid, usize)>,
     /// Placed by the GPU (anchors.rs): a worn object from its attachment
@@ -206,22 +213,29 @@ impl SyncState for FrameState<'_> {
             // texture is missing; anything else is asked for
             None => match key {
                 GeomKey::Sculpt { hash, lod } => {
+                    let asked = |k| matches!(self.geoms.get(&k).map(|e| &e.state), Some(GeomState::Pending | GeomState::Failed));
                     let due = g.sculpt_wait.is_some_and(|t| {
                         self.textures.sculpt_map(&t).is_some()
-                            || self.textures.is_unavailable(&t) && {
-                                let placeholder = GeomKey::SculptPlaceholder { hash, lod };
-                                g.geom != Some(placeholder)
-                                    && !matches!(
-                                        self.geoms.get(&placeholder).map(|e| &e.state),
-                                        Some(GeomState::Pending) | Some(GeomState::Failed)
-                                    )
-                            }
+                            || self.textures.sculpt_unavailable(&t)
+                                && sculpt_stand_in(self.textures, &t, (hash, lod), g.geom).is_some_and(|k| !asked(k))
                     });
                     if due { PendingGeom::Due } else { PendingGeom::Later }
                 }
                 _ => PendingGeom::Due,
             },
         }
+    }
+}
+
+/// What is to stand in for a sculpt (its hash, its level) while its `map` does
+/// not come: the shape of what came of it, or the sphere. None while what is
+/// `shown` does: it is that one, or was made of a part that is held no more.
+pub(super) fn sculpt_stand_in(textures: &TextureStreamer, map: &Uuid, sculpt: (u64, u8), shown: Option<GeomKey>) -> Option<GeomKey> {
+    let (hash, lod) = sculpt;
+    let part = textures.sculpt_part_number(map);
+    match shown {
+        Some(GeomKey::SculptPlaceholder { hash: h, lod: l, part: p }) if (h, l) == sculpt && (p == part || part == 0) => None,
+        _ => Some(GeomKey::SculptPlaceholder { hash, lod, part }),
     }
 }
 
@@ -284,6 +298,9 @@ pub(super) struct LodFrame {
     pub radius: f32,
     pub level_distance: f32,
     pub worn_at: Option<f32>,
+    /// The sphere the second camera was asked about, when it did not see
+    /// it: the level is chosen again once it does (`LodWatch::enter`).
+    pub outside: Option<(Vec3, f32)>,
 }
 
 impl LodFrame {
@@ -292,6 +309,7 @@ impl LodFrame {
             radius,
             level_distance: distance,
             worn_at: None,
+            outside: None,
         }
     }
 
@@ -300,6 +318,8 @@ impl LodFrame {
             radius: AVATAR_LOD_RADIUS,
             level_distance: super::geometry_budget::outfit_distance(distance, focused),
             worn_at: Some(distance),
+            // (its parts are checked in turn: sync_sets.rs)
+            outside: None,
         }
     }
 
@@ -337,6 +357,9 @@ pub(super) struct SyncCtx<'a> {
     xf: &'a XfCache,
     now: Instant,
     eye: Vec3,
+    /// The second camera: what it sees closer takes its detail from it
+    /// (`scene::detail_distance`).
+    second: Option<super::SecondView>,
     lod_factor: f32,
     tree_lod_factor: f32,
     fov_y: f32,
@@ -380,9 +403,18 @@ impl SyncCtx<'_> {
     /// screen for the lighter variants of that level.
     pub(super) fn lod_frame(&self, idx: usize, o: &Object, pos: Vec3) -> LodFrame {
         let world = self.world;
-        let eye = self.eye;
+        let distance = |c: Vec3, r: f32| super::detail_distance(self.eye, self.second.as_ref(), c, r);
+        // (`c`, `r`: the sphere `distance` was asked about)
+        let object = |radius: f32, distance: f32, c: Vec3, r: f32| LodFrame {
+            outside: self
+                .second
+                .as_ref()
+                .filter(|s| !super::sphere_inside(&s.planes, c, r))
+                .map(|_| (c, r)),
+            ..LodFrame::object(radius, distance)
+        };
         if let Some(radius) = super::plants::tree_lod_radius(o) {
-            return LodFrame::object(radius, pos.distance(eye));
+            return object(radius, distance(pos, radius), pos, radius);
         }
         if o.visual_volume().is_mesh() {
             // Resolve the wearer even for a rigid accessory, a mesh whose
@@ -402,23 +434,28 @@ impl SyncCtx<'_> {
                 if !ow.is_avatar()
                     && let Some(b) = self.anim_boxes.get(&owner_id)
                 {
-                    let (radius, distance) = b.lod_metrics(eye);
-                    return LodFrame::object(radius, detail_distance(distance));
+                    let (radius, centre) = b.lod_sphere();
+                    return object(radius, detail_distance(distance(centre, radius)), centre, radius);
                 }
                 // avatars: diagonal of the animated extents
-                let distance = op.distance(eye);
                 if ow.is_avatar() {
-                    return LodFrame::worn(distance, focused);
+                    let posed = self.gpu.get(owner).and_then(|g| g.posed_sphere);
+                    return LodFrame::worn(super::worn_distance(self.eye, self.second.as_ref(), op, posed), focused);
                 }
-                return LodFrame::object((ow.visual_scale_at(self.now).length() * 0.5).max(0.5), detail_distance(distance));
+                let radius = (ow.visual_scale_at(self.now).length() * 0.5).max(0.5);
+                return object(radius, detail_distance(distance(op, radius)), op, radius);
             }
-            let distance = detail_distance(pos.distance(eye));
-            return LodFrame::object((o.visual_scale_at(self.now) * 0.5).length(), distance);
+            let radius = (o.visual_scale_at(self.now) * 0.5).length();
+            return object(radius, detail_distance(distance(pos, radius)), pos, radius);
         }
-        LodFrame::object(
-            (lod_scale_bias(&o.visual_volume()) * o.visual_scale_at(self.now)).length(),
-            pos.distance(eye),
-        )
+        // (the second camera's view is tested on the prim's enclosing
+        // sphere: the biased radius leaves out a cylinder's height, and a
+        // tall one whose top the second camera sees kept the main
+        // camera's level)
+        let scale = o.visual_scale_at(self.now);
+        let radius = (lod_scale_bias(&o.visual_volume()) * scale).length();
+        let bound = radius.max((scale * 0.5).length());
+        object(radius, distance(pos, bound), pos, bound)
     }
 
     /// The detail level of object `idx` at this size and distance
@@ -610,6 +647,7 @@ impl SyncCtx<'_> {
             model,
             center,
             radius,
+            bounded: geom_key.keeps_its_shape() && !skinned,
             rigged,
             skeleton_owner,
             anchor: skeleton_anchor.or(point_anchor.map(|a| a.0)),
@@ -737,6 +775,7 @@ impl SyncCtx<'_> {
             model,
             center: p.center,
             radius: p.radius,
+            bounded: p.bounded,
             owner_avatar: Scene::wearer_avatar(world, idx).map(|(_, i)| i),
             // reflection probe with the box and mirror flags (LLReflectionProbeParams)
             mirror: o.extra.reflection_probe.is_some_and(|p| p.flags & 0x4 != 0 && p.flags & 0x1 != 0),
@@ -745,7 +784,7 @@ impl SyncCtx<'_> {
             posed_rest: p.posed_rest,
             changed,
             clear_flags: o.render.needs_records,
-            lod: Some((metrics.radius, metrics.level_distance)),
+            lod: Some(metrics),
         })
     }
 
@@ -801,6 +840,7 @@ impl SyncCtx<'_> {
             model,
             center: p.center,
             radius: p.radius,
+            bounded: p.bounded,
             owner_avatar: Scene::wearer_avatar(self.world, idx).map(|(_, i)| i),
             mirror: g.mirror,
             anchor: p.anchor,
@@ -848,20 +888,38 @@ impl Scene {
         }
     }
 
+    /// `check_worn_band` of an avatar in view, from the distance that
+    /// `lod_frame` picks the levels of its outfit by: its position, not where
+    /// an animation draws its body. The second camera counts for what it sees.
+    pub(super) fn check_seen_worn_band(&mut self, owner: usize, eye: Vec3, second: Option<&super::SecondView>) {
+        let avatar = &self.gpu[owner];
+        let distance = super::worn_distance(eye, second, avatar.center, avatar.posed_sphere);
+        self.check_worn_band(owner, distance);
+    }
+
     /// Check the camera target before the sync so even the first frame
-    /// of a close-up can already use the full mesh.
-    pub(super) fn check_focus_band(&mut self, world: &World, eye: Vec3, now: Instant) {
+    /// of a close-up can already use the full mesh. The second camera
+    /// counts for what it sees, as in `SyncCtx::lod_frame`.
+    pub(super) fn check_focus_band(&mut self, world: &World, eye: Vec3, second: Option<&super::SecondView>, now: Instant) {
         if self.lod_lighten
             && let Some(owner) = self.impostors.focus
             && let Some((pos, _, _)) = Self::object_transform(world, owner, now, 0)
         {
-            self.check_worn_band(owner, pos.distance(eye));
+            let posed = self.gpu.get(owner).and_then(|g| g.posed_sphere);
+            self.check_worn_band(owner, super::worn_distance(eye, second, pos, posed));
         }
     }
 
     /// Read-only view of what placing an object needs: shared by the
     /// parallel planning of the frame's objects and the full sync.
-    pub(super) fn sync_ctx<'a>(&'a self, world: &'a World, records: &'a RecordStore, eye: Vec3, now: Instant) -> SyncCtx<'a> {
+    pub(super) fn sync_ctx<'a>(
+        &'a self,
+        world: &'a World,
+        records: &'a RecordStore,
+        eye: Vec3,
+        second: Option<super::SecondView>,
+        now: Instant,
+    ) -> SyncCtx<'a> {
         SyncCtx {
             world,
             meshes: &self.meshes,
@@ -876,6 +934,7 @@ impl Scene {
             xf: &self.xf_cache,
             now,
             eye,
+            second,
             lod_factor: self.lod_factor,
             tree_lod_factor: self.tree_lod_factor,
             fov_y: self.fov_y,
@@ -898,7 +957,7 @@ impl Scene {
     /// The detail levels of the objects within `range` of `eye`, for the
     /// debug overlay.
     pub fn lod_infos(&self, world: &World, records: &RecordStore, eye: Vec3, now: Instant, range: f32) -> Vec<LodInfo> {
-        let ctx = self.sync_ctx(world, records, eye, now);
+        let ctx = self.sync_ctx(world, records, eye, self.last_cull.and_then(|v| v.second), now);
         (0..self.gpu.len())
             .filter(|&idx| self.gpu[idx].center.distance(eye) - self.gpu[idx].radius < range)
             .filter_map(|idx| ctx.lod_info(idx))
@@ -1004,7 +1063,11 @@ mod tests {
             let o = world.objects.get_mut_untracked(idx).unwrap();
             (o.shape_dirty, o.material_dirty) = (false, false);
             let o = world.objects.get(idx).unwrap();
-            let key = scene.sync_ctx(&world, &records, eye, now).wanted_now(idx, o).unwrap().unwrap();
+            let key = scene
+                .sync_ctx(&world, &records, eye, None, now)
+                .wanted_now(idx, o)
+                .unwrap()
+                .unwrap();
             let entry = GeomEntry {
                 refs: 1,
                 zero_since: 0,
@@ -1015,7 +1078,7 @@ mod tests {
             (g.geom, g.wanted_geom, g.built_faces) = (Some(key), Some(key), 1);
             g.faces = faces.clone();
         }
-        let full = |scene: &Scene, idx| matches!(scene.sync_ctx(&world, &records, eye, now).plan(idx), Plan::Full { .. });
+        let full = |scene: &Scene, idx| matches!(scene.sync_ctx(&world, &records, eye, None, now).plan(idx), Plan::Full { .. });
 
         assert_eq!(all.map(|idx| full(&scene, idx)), [false; 5], "all at rest");
         scene.hidden_types = Hidden {
@@ -1125,7 +1188,7 @@ mod tests {
             scene.list_index.set(idx, &scene.gpu[idx]);
         }
         let mut check = |distance| {
-            scene.check_focus_band(&world, pos + Vec3::X * distance, now);
+            scene.check_focus_band(&world, pos + Vec3::X * distance, None, now);
             std::mem::take(&mut scene.sets.outfit_checks)
         };
         assert!(check(6.4).is_empty());
@@ -1134,6 +1197,39 @@ mod tests {
         assert!(check(2.1).is_empty());
         assert_eq!(check(6.4), [a]);
         assert!(check(6.4).is_empty());
+    }
+
+    /// #6890: the outfit's band follows the second camera's close-up too,
+    /// not the main camera's distance alone.
+    #[test]
+    fn the_second_camera_counts_for_the_focused_wearers_band() {
+        let (world, mut scene, a, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let now = Instant::now();
+        let owner = world.objects.index_of_uuid(&crate::demo::DEMO_LOUP).unwrap();
+        let (pos, _, _) = Scene::object_transform(&world, owner, now, 0).unwrap();
+        scene.impostors.focus = Some(owner);
+        scene.skeleton_of(&world, crate::demo::DEMO_LOUP, owner, now);
+        scene.skeletons.get_mut(&crate::demo::DEMO_LOUP).unwrap().members.push(a);
+        scene.lod_lighten = true;
+        scene.fov_y = 60_f32.to_radians();
+        scene.geometry_pressure = 2;
+        scene.gpu[a].owner_avatar = Some(owner);
+        scene.gpu[a].rigged = true;
+        // the fixture's second camera, moved with its target to the avatar
+        let mut second = super::super::tests::far_main_with_close_second().second.unwrap();
+        let shift = pos - Vec3::new(0.0, 0.0, 1.6);
+        second.eye += shift;
+        for p in &mut second.planes {
+            p.w -= p.truncate().dot(shift);
+        }
+        let main = pos + Vec3::X * 40.0;
+        scene.check_focus_band(&world, main, None, now);
+        assert!(scene.sets.outfit_checks.is_empty());
+        // its window opens, then closes: the outfit is checked each time
+        scene.check_focus_band(&world, main, Some(&second), now);
+        assert_eq!(std::mem::take(&mut scene.sets.outfit_checks), [a]);
+        scene.check_focus_band(&world, main, None, now);
+        assert_eq!(std::mem::take(&mut scene.sets.outfit_checks), [a]);
     }
 
     #[test]
@@ -1168,6 +1264,26 @@ mod tests {
     }
 
     #[test]
+    fn a_dancers_outfit_is_checked_from_the_distance_that_picks_its_levels() {
+        let (world, mut scene, a, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let id = crate::demo::DEMO_LOUP;
+        let owner = world.objects.index_of_uuid(&id).unwrap();
+        scene.skeleton_of(&world, id, owner, Instant::now());
+        scene.skeletons.get_mut(&id).unwrap().members.push(a);
+        scene.fov_y = 60_f32.to_radians();
+        scene.gpu[a].owner_avatar = Some(owner);
+        scene.gpu[a].rigged = true;
+        // seated 6.4 m from the eye, drawn 2.1 m from it
+        scene.gpu[owner].center = Vec3::X * 6.4;
+        scene.gpu[owner].posed_sphere = Some((Vec3::X * 2.1, 1.1));
+        scene.check_seen_worn_band(owner, Vec3::ZERO, None);
+        assert!(scene.sets.outfit_checks.is_empty());
+        // (the seat crosses a band, the body stays in the nearest one)
+        scene.check_seen_worn_band(owner, Vec3::X * 1.6, None);
+        assert_eq!(scene.sets.outfit_checks, [a]);
+    }
+
+    #[test]
     fn worn_meshes_rank_as_their_avatar() {
         assert_eq!(rank_radius(0.12, true), AVATAR_LOD_RADIUS);
         assert_eq!(rank_radius(4.0, true), 4.0);
@@ -1186,7 +1302,13 @@ mod tests {
         // Keep a mesh at the frustum edge if either bound touches it.
         assert_eq!(rank(&view, Vec3::X * 4., 1., false), center);
         assert_eq!(rank(&view, outside, 7., false), center);
-        view.second = Some(crate::scene::CullView::frustum_planes(Mat4::from_translation(-outside)));
+        view = view.with_second(
+            Mat4::from_translation(-outside),
+            Mat4::IDENTITY,
+            outside,
+            std::f32::consts::FRAC_PI_2,
+            [900, 900],
+        );
         assert_eq!(rank(&view, outside, 1., false), center);
     }
 
@@ -1195,7 +1317,9 @@ mod tests {
     #[test]
     fn a_sculpt_with_a_missing_map_waits_for_its_placeholder() {
         let map = Uuid::from_u128(7);
-        let (sculpt, placeholder) = (GeomKey::Sculpt { hash: 1, lod: 2 }, GeomKey::SculptPlaceholder { hash: 1, lod: 2 });
+        let sculpt = GeomKey::Sculpt { hash: 1, lod: 2 };
+        let stands_in = |part| GeomKey::SculptPlaceholder { hash: 1, lod: 2, part };
+        let placeholder = stands_in(0);
         let mut gpu = vec![ObjGpu {
             wanted_geom: Some(sculpt),
             sculpt_wait: Some(map),
@@ -1219,6 +1343,11 @@ mod tests {
         // still loading: nothing to build, as there (no event for the
         // texture: not parked)
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        // (its rest alone, whatever the card shows of it, or all of it)
+        textures.test_used(map, 1, Some(3));
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        assert!(textures.demo_missing(&map));
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         textures.test_missing(map);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         let entry = |state| GeomEntry {
@@ -1233,7 +1362,26 @@ mod tests {
         geoms.remove(&placeholder);
         gpu[0].geom = Some(placeholder);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
-        // the map decoded: the sculpt replaces the sphere
+        // some of it comes once the sphere is shown, then more of it: each time
+        // another shape stands in
+        for part in 1..=2 {
+            textures.test_sculpt_part(map);
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
+            geoms.insert(stands_in(part), entry(GeomState::Pending));
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+            geoms.remove(&stands_in(part));
+            gpu[0].geom = Some(stands_in(part));
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        }
+        // held no more (its entry left, and another one knows only that the map is
+        // missing): the shape made of it stays
+        textures.test_missing(map);
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        textures.test_sculpt_part(map);
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
+        let coarser = sculpt_stand_in(&textures, &map, (1, 1), gpu[0].geom);
+        assert_eq!(coarser, Some(GeomKey::SculptPlaceholder { hash: 1, lod: 1, part: 3 }));
+        // the map decoded: the sculpt replaces what stands in for it
         textures.test_sculpt_map(map);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         // being built: parked for it, until it is ready

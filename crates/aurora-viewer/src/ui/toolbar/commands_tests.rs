@@ -47,8 +47,8 @@ fn open_block_settings(bench: &mut Bench, bar: Bar, command: &str) {
     }
     assert!(!ToolbarUi::dragging(&bench.ctx), "the right click must not start a drag");
     // its section's heading, in capitals
-    let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
-    assert!(bench.text.iter().any(|(text, _)| text.to_uppercase() == heading));
+    let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-block-settings"));
+    assert!(bench.text.iter().any(|(text, _)| aurora_i18n::upper(text) == heading));
 }
 
 /// The grip of the block of `command` in `bar`, which shows with the
@@ -518,7 +518,10 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                     ] {
                         let label = aurora_i18n::text(key);
                         assert!(
-                            !bench.text.iter().any(|(text, _)| text == label || *text == label.to_uppercase()),
+                            !bench
+                                .text
+                                .iter()
+                                .any(|(text, _)| text == label || *text == aurora_i18n::upper(label)),
                             "{command}, classic={classic}: {key} hidden while locked"
                         );
                     }
@@ -529,7 +532,7 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                 // every right click has the same sections (human request,
                 // 2026-11-26): a button's "Edit button…", no display choice
                 // nor icon row of its own
-                let heading = aurora_i18n::tr!("toolbar-button-settings").to_uppercase();
+                let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-button-settings"));
                 let button_heading = menu_point(&bench, &heading);
                 for key in ["toolbar-button-text", "toolbar-icon-change"] {
                     assert!(
@@ -561,7 +564,7 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                     .filter(|key| bench.text.iter().any(|(text, _)| text == aurora_i18n::text(key)))
                     .map(|key| menu_point(&bench, aurora_i18n::text(key)))
                     .collect();
-                    let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
+                    let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-block-settings"));
                     if bench.text.iter().any(|(text, _)| *text == heading) {
                         let block = menu_point(&bench, &heading);
                         assert!(kinds.len() >= 2, "its type and another: {command}, classic={classic}");
@@ -897,8 +900,8 @@ fn block_settings_remove_only_the_selected_block_and_respect_locks() {
                         .center();
                     right_click_at(&mut bench, point);
                     menu_point(&bench, aurora_i18n::tr!("toolbar-interface-lock"));
-                    let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
-                    assert!(!bench.text.iter().any(|(text, _)| text.to_uppercase() == heading));
+                    let heading = aurora_i18n::upper(aurora_i18n::tr!("toolbar-block-settings"));
+                    assert!(!bench.text.iter().any(|(text, _)| aurora_i18n::upper(text) == heading));
                     assert!(!bench.text.iter().any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove")));
                     assert_eq!(bench.settings, before);
                     continue;
@@ -3618,15 +3621,17 @@ fn compact_drawer_settings_stay_above_the_panel_and_edit_name_and_inherited_disp
     bench.frame(vec![egui::Event::Text("Tools".into())]);
     assert_eq!(bench.settings.left[0].tooltip, "Tools");
     let mode_label = super::mode_rows()[1].2;
-    scroll_window_to(&mut bench, mode_label);
-    let contents = menu_point(&bench, aurora_i18n::tr!("toolbar-drawer-default-mode"));
+    scroll_window_to(&mut bench, aurora_i18n::tr!("toolbar-drawer-default-mode"));
+    // the last choice of that name above the next heading: the block's own
+    // button has one of the same name in Japanese
+    let next = scroll_window_to(&mut bench, aurora_i18n::tr!("toolbar-block-fixed-options"));
     let choice = bench
         .text
         .iter()
-        .find(|(text, rect)| text == mode_label && rect.center().y > contents.y)
-        .expect("icon-only radio")
-        .1
-        .center();
+        .filter(|(text, rect)| text == mode_label && rect.center().y < next.y)
+        .map(|(_, rect)| rect.center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("icon-only radio");
     bench.pointer(choice, Some(true));
     bench.pointer(choice, Some(false));
     assert_eq!(bench.settings.drawers[&id].mode, ButtonMode::IconsOnly);
@@ -4504,8 +4509,9 @@ fn native_aurora_menu_drags_append_beyond_existing_top_buttons() {
                 .read_response(bars::tool_button_id("location_bar"))
                 .expect("existing top button")
                 .rect;
+            // right of the open menu, as wide as its longest entry
             let target = if classic {
-                bar.center()
+                bar.lerp_inside(Vec2::new(0.75, 0.5))
             } else {
                 egui::pos2(bar.right() + 24.0, bar.center().y)
             };
@@ -4692,6 +4698,100 @@ fn a_real_menu_drag_can_return_an_entry_to_another_submenu() {
         .position(|entry| entry.button.command == IMPORT)
         .expect("moved Import");
     assert_eq!(children[inserted + 1].button.command, "menu:common-build/poser-title");
+}
+
+/// While the menu is searched, its closest entry stands above the others: a
+/// drop beside any other row goes where that row is, and none beside this one.
+#[test]
+fn a_command_dropped_in_the_searched_menu_goes_beside_the_row_under_it() {
+    let entry = |id: &str, parent: &str, name: &str| commands::Entry {
+        button: ToolButton {
+            command: format!("menu:{id}"),
+            icon: String::new(),
+            tooltip: name.to_owned(),
+        },
+        parent: parent.to_owned(),
+        group: parent.is_empty(),
+        info: false,
+        separator: false,
+        enabled: true,
+        checked: None,
+        keys: String::new(),
+    };
+    let entries = [
+        entry("one", "", "One"),
+        entry("one/hidden", "menu:one", "Other"),
+        entry("one/blog", "menu:one", "Blog"),
+        entry("two", "", "Two"),
+        entry("two/analog", "menu:two", "Analog"),
+        entry("two/log", "menu:two", "Log x"),
+        entry("three", "", "Three"),
+        entry("three/catalog", "menu:three", "Catalog"),
+    ];
+    let dropped = |beside: &str| {
+        let (ctx, p) = (egui::Context::default(), crate::theme::Theme::default().palette());
+        let (settings, mut state, mut time) = (ToolbarSettings::default(), ToolbarUi::default(), 0.0);
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let catalogue = commands::Catalogue {
+                    entries: entries.to_vec(),
+                    unnamed: Vec::new(),
+                };
+                commands::publish(ui.ctx(), catalogue);
+                state.prepare(ui.ctx(), &settings);
+                menu::popup_at(ui.ctx(), Id::unique("searched"), egui::pos2(40.0, 40.0), &mut true, &p, |ui| {
+                    menu::searchable(ui, &p, |ui| commands::show(ui, &p, &mut state, &settings, ""));
+                });
+            });
+            output.textures_delta.clear();
+            state.pending.take()
+        };
+        let row = |id: &str| {
+            ctx.data(|data| data.get_temp::<Rect>(Id::unique(("main_menu_entry", format!("menu:{id}").as_str()))))
+                .expect("a row of the menu")
+        };
+        let moved = egui::Event::PointerMoved;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for _ in 0..3 {
+            frame(Vec::new());
+        }
+        frame(vec![egui::Event::Text("log".into())]);
+        for _ in 0..3 {
+            frame(Vec::new());
+        }
+        assert!(row("two/log").bottom() < row("one/blog").top(), "the closest stands on top");
+        let from = row("three/catalog").center();
+        frame(vec![moved(from), button(from, true)]);
+        for _ in 0..3 {
+            frame(vec![moved(from + Vec2::new(12.0, 0.0))]);
+        }
+        assert!(ToolbarUi::dragging(&ctx));
+        let to = row(beside).center_top() + Vec2::new(0.0, 3.0);
+        for _ in 0..3 {
+            frame(vec![moved(to)]);
+        }
+        match frame(vec![button(to, false)]) {
+            Some(Edit::MenuInsert(parent, command, rank)) => Some((parent, command, rank)),
+            Some(_) => panic!("another edit beside {beside}"),
+            None => None,
+        }
+    };
+    let catalog = "menu:three/catalog".to_owned();
+    assert_eq!(dropped("one/blog"), Some(("menu:one".into(), catalog.clone(), 1)));
+    assert_eq!(dropped("two/analog"), Some(("menu:two".into(), catalog, 0)));
+    assert_eq!(dropped("two/log"), None);
 }
 
 #[test]
@@ -5657,12 +5757,12 @@ fn an_interfaces_shortcut_applies_it_from_its_right_click_even_closed() {
 fn a_right_click_shows_the_button_its_block_and_the_parent_block_edited_or_not() {
     let headings = |bench: &Bench| {
         ["toolbar-button-settings", "toolbar-block-settings", "toolbar-parent-block-settings"].map(|key| {
-            let heading = aurora_i18n::text(key).to_uppercase();
+            let heading = aurora_i18n::upper(aurora_i18n::text(key));
             bench
                 .text
                 .iter()
                 .rev()
-                .find(|(text, _)| text.to_uppercase() == heading)
+                .find(|(text, _)| aurora_i18n::upper(text) == heading)
                 .map(|(_, rect)| rect.center().y)
         })
     };
@@ -6288,4 +6388,174 @@ fn undo_keeps_the_lock_and_takes_back_bars_replaced_while_editing() {
     }
     assert_eq!(bench.settings.left, after.left, "redone");
     assert_eq!(bench.settings.locked, !before.locked, "the lock still stays");
+}
+
+/// How many places to drop ("Drop here") the torn-off window of World shows
+/// during the drag `carry` starts.
+fn drops_in_a_torn_off_window(carry: impl Fn(&egui::Context)) -> usize {
+    fn count(shape: &egui::Shape, text: &str) -> usize {
+        match shape {
+            egui::Shape::Text(shape) => usize::from(shape.galley.text() == text),
+            egui::Shape::Vec(shapes) => shapes.iter().map(|shape| count(shape, text)).sum(),
+            _ => 0,
+        }
+    }
+    let mut bench = Bench {
+        menu_open: false,
+        ..Default::default()
+    };
+    bench.settings.locked = false;
+    for _ in 0..3 {
+        bench.frame(Vec::new());
+    }
+    let p = crate::theme::Theme::default().palette();
+    let target = [aurora_i18n::tr!("common-world").to_string()];
+    let mut found = false;
+    // (tall enough for the whole menu: a label past the screen is not drawn)
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 4000.0))),
+        ..Default::default()
+    };
+    let output = crate::ui::login::test_output(bench.ctx.clone().run_ui(input, |ui| {
+        carry(ui.ctx());
+        assert!(ToolbarUi::dragging(ui.ctx()));
+        found = crate::ui::menu::scoped(ui, &p, &target, |ui| commands::show(ui, &p, &mut bench.state, &bench.settings, ""));
+    }));
+    assert!(found, "World is not in the menu");
+    let label = aurora_i18n::tr!("toolbar-drop-here");
+    output.shapes.iter().map(|clipped| count(&clipped.shape, label)).sum()
+}
+
+/// A torn-off window walks through the menus above its own to reach it: a
+/// drag finds one place to drop in it, its own menu, never one of those.
+#[test]
+fn a_torn_off_window_takes_drops_in_its_own_menu_only() {
+    let drops = drops_in_a_torn_off_window(|ctx| {
+        egui::DragAndDrop::set_payload(
+            ctx,
+            Drag {
+                button: tests::button("inventory"),
+                from: None,
+                members: Vec::new(),
+            },
+        );
+    });
+    assert_eq!(drops, 1, "the window's own menu alone takes the drop");
+}
+
+/// An inventory item makes a button of the bars, never an entry of the menu:
+/// the menu offers it no place it would then refuse.
+#[test]
+fn the_menu_offers_no_drop_to_an_inventory_item() {
+    let drops = drops_in_a_torn_off_window(|ctx| items::carry(ctx, tests::button("inventory")));
+    assert_eq!(drops, 0, "the menu takes no inventory item");
+}
+
+/// A torn-off window and the pop-up of a toolbar button show the same menu
+/// at once: each has its own place to drop, on its own layer (egui refuses
+/// one id on two layers, with a panic under debug assertions).
+#[test]
+fn a_menu_shown_twice_has_a_place_to_drop_in_each() {
+    const WORLD: &str = "menu:common-world";
+    let mut bench = Bench {
+        menu_open: false,
+        ..Default::default()
+    };
+    bench.settings.locked = false;
+    for _ in 0..3 {
+        bench.frame(Vec::new());
+    }
+    let p = crate::theme::Theme::default().palette();
+    let ctx = bench.ctx.clone();
+    let target = [aurora_i18n::tr!("common-world").to_string()];
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 4000.0))),
+        ..Default::default()
+    };
+    let mut layers = Vec::new();
+    let _output = crate::ui::login::test_output(ctx.clone().run_ui(input, |ui| {
+        layers.clear();
+        egui::DragAndDrop::set_payload(
+            ui.ctx(),
+            Drag {
+                button: tests::button("inventory"),
+                from: None,
+                members: Vec::new(),
+            },
+        );
+        let area = |name: &'static str, x: f32| egui::Area::new(Id::unique(name)).fixed_pos(egui::pos2(x, 0.0));
+        area("torn", 0.0).show(ui.ctx(), |ui| {
+            layers.push(ui.layer_id());
+            assert!(crate::ui::menu::scoped(ui, &p, &target, |ui| {
+                commands::show(ui, &p, &mut bench.state, &bench.settings, "");
+            }));
+        });
+        area("popup", 800.0).show(ui.ctx(), |ui| {
+            layers.push(ui.layer_id());
+            commands::show(ui, &p, &mut bench.state, &bench.settings, WORLD);
+        });
+    }));
+    assert_eq!(layers.len(), 2);
+    for layer in layers {
+        let zone = ctx.read_response(commands::drop_zone_id(layer, WORLD)).expect("a place to drop");
+        assert_eq!(zone.layer_id, layer);
+    }
+}
+
+/// A button of a bar dragged over a torn-off menu is not about to be
+/// removed, whatever the bars' scale; beside the window, it is.
+#[test]
+fn a_torn_off_window_is_no_place_to_remove_a_button() {
+    for scale in [1.0, 1.5] {
+        let mut bench = Bench {
+            menu_open: false,
+            ..Default::default()
+        };
+        bench.settings.locked = false;
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        let p = crate::theme::Theme::default().palette();
+        let ctx = bench.ctx.clone();
+        crate::ui::bar_scale::set_ratio(&ctx, scale);
+        let path = vec![aurora_i18n::tr!("common-world").to_string()];
+        let window = Id::unique(crate::ui::menu::torn_window_id(&path));
+        let row = Rect::from_min_size(egui::pos2(600.0, 300.0), Vec2::new(220.0, 10.0) * scale);
+        crate::ui::menu::ask_tear_off(&ctx, crate::ui::menu::TearRequest { path, rect: row });
+        let mut torn = bars::torn::TornMenus::default();
+        let drag = Drag {
+            button: tests::button("inventory"),
+            from: Some(Bar::Bottom),
+            members: Vec::new(),
+        };
+        let mut time = 100.0;
+        let mut removing = |pos: Pos2| {
+            let mut removing = false;
+            for _ in 0..4 {
+                time += 0.1;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 4000.0))),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                };
+                let _output = crate::ui::login::test_output(ctx.clone().run_ui(input, |ui| {
+                    egui::DragAndDrop::set_payload(ui.ctx(), drag.clone());
+                    // (the app's order)
+                    bench.state.prepare(ui.ctx(), &bench.settings);
+                    bars::torn::show(ui.ctx(), &p, &mut torn, &mut bench.state, &bench.settings);
+                    removing = crate::ui::bar_scale::scope(ui.ctx(), || drop_preview::removal(ui.ctx(), &drag, &bench.settings));
+                }));
+                crate::ui::bar_scale::end_frame(&ctx);
+            }
+            removing
+        };
+        assert!(removing(egui::pos2(300.0, 2000.0)), "over the world, at {scale}");
+        let shown = ctx.memory(|m| m.area_rect(window)).expect("the torn-off window");
+        assert!(!removing(shown.center()), "over the torn-off menu, at {scale}");
+        assert!(
+            removing(egui::pos2(shown.right() + 60.0, shown.center().y)),
+            "beside it, at {scale}"
+        );
+    }
 }

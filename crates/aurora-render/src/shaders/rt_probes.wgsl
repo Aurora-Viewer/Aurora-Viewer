@@ -65,8 +65,16 @@ struct ProbeSet {
 
 // What the probes give at `pos` along `dir`: their radiance at mip `lod`,
 // or with `irradiance` their irradiance, each probe's mixed with `amblit`
-// by its ambiance. w 0 when no probe covers `pos`.
-fn probes_along(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, amblit: vec3<f32>) -> vec4<f32> {
+// by its ambiance. `covered` false when no probe covers `pos`.
+struct ProbeLight {
+    rgb: vec3<f32>,
+    // the part of an irradiance that comes from what is lit in the place
+    // (common.wgsl `irradiance_lit`)
+    lit: vec3<f32>,
+    covered: bool,
+};
+
+fn probes_along(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, amblit: vec3<f32>) -> ProbeLight {
     let count = min(probe_set.count, MAX_PROBES);
     // never let automatic probes encroach on box probes
     var sample_automatic = true;
@@ -80,6 +88,8 @@ fn probes_along(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, ambl
     }
     var col0 = vec3<f32>(0.0);
     var col1 = vec3<f32>(0.0);
+    var lit0 = vec3<f32>(0.0);
+    var lit1 = vec3<f32>(0.0);
     var w0 = 0.0;
     var w1 = 0.0;
     var dw1 = 0.0;
@@ -136,45 +146,71 @@ fn probes_along(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, ambl
         }
         let slot = i32(probe_set.probes[i].slot.x);
         var refcol: vec3<f32>;
+        var lit = vec3<f32>(0.0);
         if (irradiance) {
-            let irr = textureSampleLevel(probe_irr_tex, probe_sampler, v, slot, 0.0).rgb * scale.x;
-            refcol = mix(amblit, irr, min(scale.x, 1.0));
+            let texel = textureSampleLevel(probe_irr_tex, probe_sampler, v, slot, 0.0);
+            refcol = mix(amblit, texel.rgb * scale.x, min(scale.x, 1.0));
+            let share = clamp(texel.a / max(dot(texel.rgb, LUMA), 1e-6), 0.0, 1.0);
+            lit = texel.rgb * share * scale.x * min(scale.x, 1.0);
         } else {
             refcol = textureSampleLevel(probe_tex, probe_sampler, v, slot, lod).rgb * scale.y;
         }
         if (manual) {
             col1 += refcol * w;
+            lit1 += lit * w;
             w1 += w;
             dw1 += dw;
         } else {
             col0 += refcol * w;
+            lit0 += lit * w;
             w0 += w;
         }
     }
     // mix automatic and manual probes
     if (sample_automatic && w0 > 0.0) {
         col0 /= w0;
+        lit0 /= w0;
         if (w1 > 0.0) {
             col1 = mix(col0, col1 / w1, min(dw1, 1.0));
+            lit1 = mix(lit0, lit1 / w1, min(dw1, 1.0));
             col0 = vec3<f32>(0.0);
+            lit0 = vec3<f32>(0.0);
         }
     } else if (w1 > 0.0) {
         col1 /= w1;
+        lit1 /= w1;
         col0 = vec3<f32>(0.0);
+        lit0 = vec3<f32>(0.0);
     }
-    return vec4<f32>(col0 + col1, select(0.0, 1.0, w0 + w1 > 0.0));
+    return ProbeLight(col0 + col1, lit0 + lit1, w0 + w1 > 0.0);
 }
 
 // The ambient a surface at `p` takes along its normal `n`: the probes'
-// where one covers it (`shade_pbr`'s `amb`), the sky's hemisphere without
-// probes.
-fn ambient_at(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let sky = hemisphere(lit, n);
+// where one covers it (`shade_pbr`'s `amb` and `lit`), the sky's hemisphere
+// without probes.
+fn ambient_at(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> ProbeLight {
+    let sky = ProbeLight(hemisphere(lit, n), vec3<f32>(0.0), false);
     if (probe_set.enabled == 0u) {
         return sky;
     }
-    let s = probes_along(p, n, 0.0, true, sky);
-    return select(sky, s.rgb, s.w > 0.0);
+    let s = probes_along(p, n, 0.0, true, sky.rgb);
+    if (!s.covered) {
+        return sky;
+    }
+    return s;
+}
+
+// common.wgsl `larger_of`, word for word but for the luminance's name.
+fn larger_of(p: vec3<f32>, t: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let shown = dot(base, LUMA);
+    let sent = select(vec3<f32>(1.0), base / max(shown, 1e-6), shown > 1e-6);
+    let lp = dot(p * sent, LUMA);
+    let lt = dot(t * sent, LUMA);
+    if (lt <= 0.0) { return p; }
+    let d = max(lt - lp, 0.0);
+    let k = max(0.1 * lp, 1e-6);
+    let f = select(d - 0.5 * k, d * d / (2.0 * k), d < k);
+    return (p + t) * ((lp + f) / (lp + lt));
 }
 
 // What a surface of this roughness at `p` mirrors along `r` without a ray:
@@ -186,5 +222,5 @@ fn mirrored_at(lit: HitLight, p: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec
         return sky;
     }
     let s = probes_along(p, r, clamp(roughness, 0.0, 1.0) * probe_set.max_lod, false, vec3<f32>(0.0));
-    return select(sky, s.rgb, s.w > 0.0);
+    return select(sky, s.rgb, s.covered);
 }

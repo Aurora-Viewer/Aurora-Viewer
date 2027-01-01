@@ -168,7 +168,14 @@ pub struct JointBounds {
     pub max: Vec3,
 }
 
-pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option<Mat4>) -> Option<(Vec3, f32)> {
+/// The sphere around the joint boxes as `matrix` poses them.
+pub fn posed_bounds(bounds: &[JointBounds], matrix: impl FnMut(u8) -> Option<Mat4>) -> Option<(Vec3, f32)> {
+    let (min, max) = posed_box(bounds, matrix)?;
+    Some(((min + max) * 0.5, ((max - min) * 0.5).length().max(0.05)))
+}
+
+/// The box around them.
+pub fn posed_box(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option<Mat4>) -> Option<(Vec3, Vec3)> {
     let (mut min, mut max) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
     let mut any = false;
     for b in bounds {
@@ -193,8 +200,7 @@ pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option
             }
         }
     }
-    let (min, max) = (Vec3::from(min), Vec3::from(max));
-    any.then(|| ((min + max) * 0.5, ((max - min) * 0.5).length().max(0.05)))
+    any.then(|| (min.into(), max.into()))
 }
 
 /// AURORA_DEMO_HAIR_CARDS: one face of `n` strand cards hanging around the
@@ -601,34 +607,36 @@ impl super::Scene {
         // the mesh weighs what an avatar of the grid does
         let mut dense = Vec::new();
         if let Some(&j) = rig.names.get("mChest") {
-            const SIDE: usize = 150;
+            // (45,000 triangles a tube, a single lighter one for less)
+            let wanted = crate::demo::animesh_dense_triangles();
+            let side = (wanted / 2).isqrt().clamp(1, 150);
             let center = rest[j].w_axis.truncate();
-            for k in 0..crate::demo::animesh_dense_triangles().div_ceil(2 * SIDE * SIDE).min(7) {
+            for k in 0..wanted.div_ceil(2 * 150 * 150).min(7) {
                 let mut tube = FaceGeom {
-                    vertices: Vec::with_capacity((SIDE + 1) * (SIDE + 1)),
-                    indices: Vec::with_capacity(6 * SIDE * SIDE),
+                    vertices: Vec::with_capacity((side + 1) * (side + 1)),
+                    indices: Vec::with_capacity(6 * side * side),
                     skin: Some(vec![
                         SkinVertex {
                             joints: [j as u8, 0, 0, 0],
                             weights: [u16::MAX, 0, 0, 0],
                         };
-                        (SIDE + 1) * (SIDE + 1)
+                        (side + 1) * (side + 1)
                     ]),
                 };
                 let radius = 0.2 + 0.015 * k as f32;
-                for ring in 0..=SIDE {
-                    for seg in 0..=SIDE {
-                        let (u, v) = (seg as f32 / SIDE as f32, ring as f32 / SIDE as f32);
+                for ring in 0..=side {
+                    for seg in 0..=side {
+                        let (u, v) = (seg as f32 / side as f32, ring as f32 / side as f32);
                         let (sin, cos) = (u * std::f32::consts::TAU).sin_cos();
                         let p = center + Vec3::new(cos * radius, sin * radius, (v - 0.5) * 0.5);
                         tube.vertices
                             .push(aurora_render::Vertex::new(p.to_array(), [cos, sin, 0.0], [u, v]));
                     }
                 }
-                for ring in 0..SIDE {
-                    for seg in 0..SIDE {
-                        let a = (ring * (SIDE + 1) + seg) as u16;
-                        let b = a + SIDE as u16 + 1;
+                for ring in 0..side {
+                    for seg in 0..side {
+                        let a = (ring * (side + 1) + seg) as u16;
+                        let b = a + side as u16 + 1;
                         tube.indices.extend([a, a + 1, b, a + 1, b + 1, b]);
                     }
                 }
@@ -864,6 +872,62 @@ impl super::Scene {
                     alt: 0,
                 },
                 super::jobs::PreparedGeom::new(faces, Vec3::splat(-2.0), Vec3::splat(2.0), true, None),
+            );
+        }
+    }
+
+    /// AURORA_DEMO_COUPLE_DANCE=<m>,wings: a panel out to each side, rigged to
+    /// the third joint of its wing.
+    pub fn install_demo_wings(&mut self, renderer: &mut aurora_render::Renderer) {
+        use crate::demo::couple_dance::{WING, WINGS_MESH};
+        let rig = self.avatar_lib.rig.clone();
+        let (size, out) = WING;
+        let cube = aurora_prim::generate_volume(&aurora_prim::VolumeParams::default(), 1.0);
+        let (mut names, mut inverse_bind, mut faces) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for (name, side) in [("mWing3Left", 1.0), ("mWing3Right", -1.0)] {
+            let Some(&j) = rig.names.get(name) else { return };
+            let rest = rig.default_world_inv[j].inverse();
+            let panel = Mat4::from_scale_rotation_translation(
+                size,
+                glam::Quat::IDENTITY,
+                rest.w_axis.truncate() + Vec3::new(0.0, side * (out - 0.3), 0.0),
+            );
+            let (wing, _, _) = super::jobs::volume_to_faces(&cube);
+            for mut face in wing.into_iter().flatten() {
+                for v in &mut face.vertices {
+                    let p = panel.transform_point3(Vec3::from(v.pos));
+                    (min, max) = (min.min(p), max.max(p));
+                    v.pos = p.to_array();
+                }
+                let skin = aurora_render::SkinVertex {
+                    joints: [names.len() as u8, 0, 0, 0],
+                    weights: [u16::MAX, 0, 0, 0],
+                };
+                face.skin = Some(vec![skin; face.vertices.len()]);
+                faces.push(Some(face));
+            }
+            names.push(name.to_string());
+            inverse_bind.push(rest.inverse());
+        }
+        self.meshes.insert_demo_skin(
+            WINGS_MESH,
+            aurora_assets::SkinInfo {
+                joint_names: names,
+                inverse_bind,
+                ..Default::default()
+            },
+        );
+        for lod in 0..4 {
+            let key = super::GeomKey::Mesh {
+                id: WINGS_MESH,
+                lod,
+                alt: 0,
+            };
+            self.upload_geom(
+                renderer,
+                key,
+                super::jobs::PreparedGeom::mesh(copy_demo_faces(&faces), min, max, None),
             );
         }
     }

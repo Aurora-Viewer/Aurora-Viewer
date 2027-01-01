@@ -48,7 +48,7 @@ use super::icons::Icons;
 use super::widgets::{Floater, keycap};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use aurora_i18n::UiUpper;
 use cx::{Counts, Cx, Mode};
 use egui::{Rect, RichText, Sense, Vec2, pos2, vec2};
@@ -355,6 +355,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
+        "dlss-fg-frames" => row(Page::Graphics, 4, tr!("ui-options-dlss-fg-frames")),
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
         "metalfx-fg" => row(Page::Graphics, 4, tr!("ui-options-metalfx-fg")),
         // the software renderer's note above the choice (#3740)
@@ -533,6 +534,8 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// What the search under way says of each row (`Cx::hit`).
+    answers: cx::Answers,
     /// The next page of the round that counts one page at a time
     /// (`Counting::Next`), an index of `Page::ALL`.
     count_next: usize,
@@ -565,6 +568,17 @@ pub struct OptionsUi {
     pub reveal: Option<(Page, usize, &'static str)>,
     /// The defaults the rows compare with.
     defaults: Option<Box<Settings>>,
+    /// What the rows the command palette drew ask of the app: the next
+    /// result of `show` starts from it.
+    from_palette: Option<Box<OptionsResult>>,
+    /// What a click on a row that is only a button does (`cx::Cx::press`).
+    press: cx::Press,
+    /// The row of the palette's last question, and what it was about
+    /// (`cx::Cx::about`).
+    asked_about: Option<(egui::Id, cx::About)>,
+    /// Set in a test, no such button acts: the names of those pressed.
+    #[cfg(test)]
+    pub(crate) stand_in: Option<Vec<String>>,
     undo: Option<Undo>,
     /// Reset the page shown at the next frame (`AURORA_DEMO_OPTIONS=…:reset`).
     pub demo_reset: bool,
@@ -579,6 +593,8 @@ pub struct OptionsUi {
     /// The account's content ceiling and the rating it wants, while logged
     /// in (set by the app).
     pub maturity: Option<aurora_net::search::AgentAccess>,
+    /// Nobody is logged in (set by the app).
+    pub logged_out: bool,
     /// The account settings the grid keeps (Privacy), while logged in (set
     /// by the app).
     pub account: Option<privacy::Account>,
@@ -611,6 +627,9 @@ pub struct OptionsUi {
     pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
+    /// It is put aside while the video memory is full
+    /// (`RenderStats::ray_tracing_aside`), set by the app at each frame.
+    pub ray_tracing_aside: bool,
     /// Until when one more GPU loss closes the viewer, after a recovery on
     /// the safe graphics (app/gpu_recovery.rs `close_risk_until`): raising
     /// the graphics level asks first (#6169).
@@ -624,6 +643,12 @@ pub struct OptionsUi {
     /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
     /// later); set by the app with the GPUs.
     pub metalfx_fg: aurora_render::MetalFxSupport,
+    /// Whether direct presentation is offered on this card; set by the app
+    /// with the GPUs.
+    pub direct_present: bool,
+    /// The rate the system reports for the window's screen (Hz), None while
+    /// it gives none; set by the app each frame.
+    pub screen_hz: Option<f32>,
     /// The frame rate power saving holds now (Low Power Mode, a hot
     /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,
@@ -830,6 +855,29 @@ impl OptionsUi {
         self.cancel_capture();
     }
 
+    /// Opens the page of a row the command palette found, the row lit and
+    /// the cogs it is behind open.
+    pub(crate) fn open_row(&mut self, row: &cx::SettingRow) {
+        self.open(row.page, row.tab);
+        // the page of a game-control mode shows that mode's rows alone
+        // (`open_setting`); chosen here by the resident, as with its list
+        if let Some((_, link)) = row.key.split_once(':')
+            && let Some(mode) = pages::game_controls::mode_of_link(link)
+            && self.game_control_mode != Some(mode)
+        {
+            self.game_control_mode = Some(mode);
+            self.game_control_capture = None;
+        }
+        self.go_to = Some((row.page, row.tab, Some(RowFlash::GoTo(row.id))));
+        self.open_parent.clone_from(&row.cogs);
+    }
+
+    /// The name of what the palette's question on `row` is about.
+    pub(crate) fn question_about(&self, row: egui::Id) -> Option<&str> {
+        let (asked, about) = self.asked_about.as_ref()?;
+        (*asked == row && !about.name.is_empty()).then_some(about.name.as_str())
+    }
+
     /// Follow a shareable link without changing any of the resident's settings.
     /// The count pass locates the row, tab and folded parent by a stable path.
     pub fn open_setting(&mut self, path: String) {
@@ -902,6 +950,33 @@ impl OptionsUi {
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
+    /// Opens Preferences › Graphics › Light on the nearby lights, their
+    /// shadows under them (the studio lights' page).
+    pub fn open_lights(&mut self) {
+        self.open(Page::Graphics, 1);
+        self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
+    }
+
+    /// Opens Preferences › Graphics on a setting that makes room in the video
+    /// memory (the notice that ray tracing is paused), under the name its row
+    /// has now.
+    pub fn open_room_setting(&mut self, setting: crate::room_setting::RoomSetting, s: &Settings) {
+        use crate::room_setting::RoomSetting as Room;
+        let setting = setting.shown(self.dlss_mode_shown(s));
+        let tab = match setting {
+            Room::TextureMemory => pages::graphics::QUALITY_TAB,
+            Room::DlssMode | Room::FsrMode => pages::graphics::IMAGE_TAB,
+            Room::RenderScale => pages::graphics::SMOOTHNESS_TAB,
+        };
+        self.open(Page::Graphics, tab);
+        self.reveal = Some((Page::Graphics, tab, setting.name()));
+    }
+
+    /// Whether the mode that sizes the world is named DLSS's in Preferences.
+    pub fn dlss_mode_shown(&self, s: &Settings) -> bool {
+        pages::graphics::dlss_mode_shown(self.dlss, s)
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);
@@ -969,6 +1044,8 @@ pub struct OptionsResult {
     pub restart_for_dlss: bool,
     pub setting_unavailable: bool,
     pub toggle_flycam: bool,
+    /// What Command Search counted as used often is forgotten.
+    pub clear_command_search: bool,
     pub reset_anti_spam: bool,
     pub unblock_anti_spam: Option<(crate::world::anti_spam::Queue, uuid::Uuid)>,
     /// The environment saved for this parcel (region UUID, local id) is
@@ -1208,9 +1285,9 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label) in choices {
-                changed |= ui.selectable_value(value, *v, *label).changed();
+                changed |= super::widgets::choice_value(ui, value, *v, *label).changed();
             }
         });
     changed
@@ -1225,10 +1302,10 @@ fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
-                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
                     .inner;
                 match blocked {
                     Some(why) => {
@@ -1251,10 +1328,10 @@ pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: 
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
-                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
                     .inner;
                 match blocked {
                     Some(why) => {
@@ -1331,7 +1408,7 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("ui-maturity")
             .selected_text(label(access.preferred))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (m, name) in &choices {
                     // the badges of the navigation bar, as the Legacy
                     // Viewer's rating icons, before each choice
@@ -1339,7 +1416,7 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
                         ui.add_sized(Vec2::new(54.0, 16.0), |ui: &mut egui::Ui| {
                             ui.horizontal(|ui| super::widgets::maturity_badges_up_to(ui, p, *m, 14.0)).response
                         });
-                        if ui.selectable_label(picked == *m, *name).clicked() {
+                        if super::widgets::choice_label(ui, picked == *m, *name).clicked() {
                             picked = *m;
                         }
                     });
@@ -1356,19 +1433,13 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
 /// precision comes back as it was left when the exact order is chosen again.
 fn blend_order_choice(ui: &mut egui::Ui, p: &Palette, order: &mut u8) -> bool {
     use crate::graphics_presets::BlendMethod;
-    use aurora_i18n::tr;
     let before = *order;
     let kept = egui::Id::unique("preferences blend order precision");
     let mut method = BlendMethod::of(*order);
     if method == BlendMethod::Exact {
         ui.data_mut(|d| d.insert_temp(kept, *order));
     }
-    let methods = [
-        (BlendMethod::Standard, tr!("ui-options-blend-order-standard")),
-        (BlendMethod::Exact, tr!("ui-options-blend-order-exact")),
-        (BlendMethod::Stochastic, tr!("ui-options-blend-order-stochastic")),
-    ];
-    if combo(ui, &mut method, &methods) {
+    if combo(ui, &mut method, &blend_methods()) {
         let precision = ui.data(|d| d.get_temp::<u8>(kept)).unwrap_or(0);
         *order = method.order(precision);
     }
@@ -1376,6 +1447,18 @@ fn blend_order_choice(ui: &mut egui::Ui, p: &Palette, order: &mut u8) -> bool {
         segmented(ui, p, order, &blend_precisions().map(|(v, label)| (v, label, true)));
     }
     *order != before
+}
+
+/// The methods of the order of the transparent surfaces, here and in the
+/// photo window.
+pub(super) fn blend_methods() -> [(crate::graphics_presets::BlendMethod, &'static str); 3] {
+    use crate::graphics_presets::BlendMethod;
+    use aurora_i18n::tr;
+    [
+        (BlendMethod::Standard, tr!("ui-options-blend-order-standard")),
+        (BlendMethod::Exact, tr!("ui-options-blend-order-exact")),
+        (BlendMethod::Stochastic, tr!("ui-options-blend-order-stochastic")),
+    ]
 }
 
 /// The precisions of the exact order, lightest first.
@@ -1398,6 +1481,7 @@ fn preset_choice(
     s: &mut Settings,
     rt: aurora_render::RayTracingSupport,
     close_risk: Option<std::time::Instant>,
+    room: f32,
 ) -> bool {
     use crate::graphics_presets::Preset;
     let current = Preset::matching(s);
@@ -1407,9 +1491,14 @@ fn preset_choice(
     let traced = deluxe_rt_blocked(rt);
     let disabled: Vec<Option<&str>> = Preset::ALL.iter().map(|l| traced.filter(|_| *l == Preset::Deluxe)).collect();
     let mut selected = current.and_then(|c| Preset::ALL.iter().position(|l| *l == c)).unwrap_or(usize::MAX);
-    let changed = super::widgets::segmented_with_disabled(ui, p, &mut selected, &options, &disabled);
-    if current.is_none() && !changed {
-        ui.label(RichText::new(preset_label(s)).size(12.0).color(p.violet_pale));
+    let custom = current.is_none().then(|| {
+        ui.painter()
+            .layout_no_wrap(preset_label(s).to_owned(), egui::FontId::proportional(12.0), p.violet_pale)
+    });
+    let beside = custom.as_ref().map_or(0.0, |label| label.size().x + ui.spacing().item_spacing.x);
+    let changed = super::widgets::segmented_in_room(ui, p, &mut selected, &options, &disabled, room - beside);
+    if let Some(label) = custom.filter(|_| !changed) {
+        ui.label(label);
     }
     let warning = egui::Id::unique("options_deluxe_rt_warning");
     let resets = egui::Id::unique("options_gpu_resets_warning");
@@ -1453,15 +1542,44 @@ fn gpu_resets_warning(
     deluxe: egui::Id,
     close_risk: Option<std::time::Instant>,
 ) -> bool {
-    use super::widgets::{ActionKind, action_button};
     use crate::graphics_presets::Preset;
-    use aurora_i18n::tr;
     let Some(level) = ui.data(|d| d.get_temp::<Preset>(id)) else {
         return false;
     };
+    let answer = gpu_resets_ask(ui.ctx(), p, "options_gpu_resets_warning_modal");
+    if answer.is_some() {
+        ui.data_mut(|d| d.remove::<Preset>(id));
+    }
+    if answer != Some(true) {
+        return false;
+    }
+    if level == Preset::Deluxe && !s.deluxe_rt_warned {
+        // answered for this recovery: Deluxe (RT)'s warning does not ask
+        // this one again, unless another recovery comes meanwhile
+        ui.data_mut(|d| {
+            d.insert_temp(deluxe, true);
+            match close_risk {
+                Some(until) => {
+                    d.insert_temp(resets_answered(id), until);
+                }
+                None => d.remove::<std::time::Instant>(resets_answered(id)),
+            }
+        });
+        return false;
+    }
+    level.apply(s);
+    true
+}
+
+/// That warning's window, also Photo quality's (app/snapshot.rs
+/// `QualityAsk::Resets`): Some(true) for "Raise anyway", Some(false) for
+/// "Keep the safe graphics" or closed.
+pub(crate) fn gpu_resets_ask(ctx: &egui::Context, p: &Palette, id: &str) -> Option<bool> {
+    use super::widgets::{ActionKind, action_button};
+    use aurora_i18n::tr;
     let mut raise = false;
     let mut keep = false;
-    let modal = super::widgets::Modal::new(egui::Id::unique("options_gpu_resets_warning_modal")).show(ui.ctx(), |ui| {
+    let modal = super::widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(
             RichText::new(tr!("ui-options-gpu-resets-warning-title"))
@@ -1503,28 +1621,7 @@ fn gpu_resets_warning(
             }
         });
     });
-    if raise || keep || modal.should_close() {
-        ui.data_mut(|d| d.remove::<Preset>(id));
-    }
-    if !raise {
-        return false;
-    }
-    if level == Preset::Deluxe && !s.deluxe_rt_warned {
-        // answered for this recovery: Deluxe (RT)'s warning does not ask
-        // this one again, unless another recovery comes meanwhile
-        ui.data_mut(|d| {
-            d.insert_temp(deluxe, true);
-            match close_risk {
-                Some(until) => {
-                    d.insert_temp(resets_answered(id), until);
-                }
-                None => d.remove::<std::time::Instant>(resets_answered(id)),
-            }
-        });
-        return false;
-    }
-    level.apply(s);
-    true
+    (raise || keep || modal.should_close()).then_some(raise)
 }
 
 /// Set while Deluxe (RT)'s warning follows an answered `gpu_resets_warning`:
@@ -1679,10 +1776,10 @@ fn choice_combo(
         .width(width)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
-            changed |= ui.selectable_value(value, String::new(), default_label).changed();
+        .show_choices(ui, |ui| {
+            changed |= super::widgets::choice_value(ui, value, String::new(), default_label).changed();
             for d in devices {
-                changed |= ui.selectable_value(value, d.clone(), d).changed();
+                changed |= super::widgets::choice_value(ui, value, d.clone(), d).changed();
             }
             if listing {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-options-listing-devices")).size(12.0).weak());
@@ -1744,7 +1841,9 @@ fn binding_cell(
         .as_ref()
         .map(|b| kb.rivals(a, b).into_iter().map(crate::keybinds::label).collect())
         .unwrap_or_default();
-    let tip = if capturing {
+    let tip = if capturing && a == crate::keybinds::Action::CommandSearch {
+        aurora_i18n::tr!("common-press-a-key").to_owned()
+    } else if capturing {
         aurora_i18n::tr!("ui-options-key-combination-ctrl-shift-alt-or-mouse-button-wheel").to_owned()
     } else if others.is_empty() {
         aurora_i18n::tr!("ui-options-click-change-right-click-clear").to_owned()
@@ -1789,9 +1888,10 @@ fn run_page(cx: &mut Cx, page: Page, tab: Option<usize>) {
 }
 
 /// What Preferences says of each setting, in the interface's language: its
-/// path (`camera.fov`, with no space), the row's label and its hint. For the
-/// Debug Settings window, whose list is the settings themselves.
-pub fn describe_settings() -> Vec<(String, String, String)> {
+/// path (`camera.fov`, with no space), the row's label, its hint and the
+/// label's other names (lower case). For the Debug Settings window, whose
+/// list is the settings themselves.
+pub fn describe_settings() -> Vec<(String, String, String, Vec<String>)> {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut s = Settings::default();
@@ -1806,7 +1906,7 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
         }
         out = std::mem::take(&mut cx.described)
             .into_iter()
-            .map(|(path, label, hint)| (path.replace(' ', ""), label, hint))
+            .map(|(path, label, hint, keywords)| (path.replace(' ', ""), label, hint, keywords))
             .collect();
     });
     out
@@ -1859,8 +1959,9 @@ type SettingLabels = HashMap<String, Option<LinkDest>>;
 /// destination only (`Cx::link_as`, or the paths of its settings). Logged
 /// out and in: the account rows of Privacy show only while logged in, and
 /// their links must lead there then. A row seen in both counts once.
+#[cfg(test)]
 fn collect_links() -> Vec<(String, String, bool)> {
-    collect_link_rows().0
+    collect_rows().0
 }
 
 /// A row and the links it can take (see [`Cx::link_rows`]).
@@ -1868,7 +1969,14 @@ type LinkRow = (Page, String, Vec<(String, bool)>);
 
 /// The catalogue's passes: every link with its row, and every row that
 /// shows its label with the links it can take.
+#[cfg(test)]
 fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
+    let (links, rows, _) = collect_rows();
+    (links, rows)
+}
+
+/// `collect_link_rows`, with every row as the command palette lists them.
+fn collect_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>, Vec<cx::SettingRow>) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let d = Settings::default();
@@ -1876,6 +1984,8 @@ fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
     let mut seen = HashSet::new();
     let mut rows: Vec<LinkRow> = Vec::new();
     let mut seen_rows = HashSet::new();
+    let mut settings: Vec<cx::SettingRow> = Vec::new();
+    let mut seen_settings = HashSet::new();
     // logged out, then logged in with every state that adds rows (a
     // maturity, a controller, SOCKS with a user name): a row a resident can
     // reach has a link even when the default state hides it. A Collect pass
@@ -1914,9 +2024,61 @@ fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
                     rows.push(row);
                 }
             }
+            for row in std::mem::take(&mut cx.rows) {
+                if seen_settings.insert((row.page, row.tab, row.id)) {
+                    settings.push(row);
+                }
+            }
         });
     }
-    (out, rows)
+    // the same rows under other names, and the ones that come, in the other
+    // states of the Graphics page: for the palette only, since a link leads
+    // to one name
+    for (state, mut s, mut st) in graphics_states() {
+        let mut r = OptionsResult::default();
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+            run_page(&mut cx, Page::Graphics, None);
+            for mut row in std::mem::take(&mut cx.rows) {
+                if seen_settings.insert((row.page, row.tab, row.id)) {
+                    // (its own: what is used often in this state is this row)
+                    row.key = format!("{}#{state}", row.key);
+                    settings.push(row);
+                }
+            }
+        });
+    }
+    (out, rows, settings)
+}
+
+/// The states of the graphics card and of the anti-aliasing under which the
+/// Graphics page has rows, or names for them, that a new OptionsUi has not:
+/// DLSS drawing in place of FSR, its files missing, its library refusing it,
+/// and a Mac with MetalFX. Which of them are there is asked of the page as it
+/// is (`list::List::is_there`).
+fn graphics_states() -> [(&'static str, Settings, OptionsUi); 4] {
+    use aurora_render::{DlssSupport, MetalFxSupport};
+    let upscaled = |dlss| Settings {
+        antialiasing: 7,
+        dlss,
+        dlss_rr: dlss,
+        ..Settings::default()
+    };
+    let dlss = |dlss| OptionsUi {
+        dlss,
+        ..OptionsUi::default()
+    };
+    let metalfx = OptionsUi {
+        metalfx: MetalFxSupport::Ready,
+        metalfx_fg: MetalFxSupport::Ready,
+        ..OptionsUi::default()
+    };
+    [
+        ("dlss", upscaled(true), dlss(DlssSupport::Ready)),
+        ("dlss-missing", upscaled(true), dlss(DlssSupport::NoFiles)),
+        ("dlss-refused", upscaled(true), dlss(DlssSupport::Failed)),
+        ("metalfx", upscaled(false), metalfx),
+    ]
 }
 
 /// The link tables built, by what their labels are written with
@@ -1926,6 +2088,9 @@ struct LinkTables {
     /// The last table kept: what a frame reads while the table of a new
     /// language or money is being built.
     latest: Option<std::sync::Arc<SettingLabels>>,
+    /// The rows met by the same passes, for the command palette, kept with
+    /// the table of the same key.
+    rows: Vec<(LabelsKey, std::sync::Arc<[PaletteRow]>)>,
     /// The background thread runs ([`spawn_setting_links`]).
     worker: bool,
 }
@@ -1939,6 +2104,7 @@ fn link_tables() -> std::sync::MutexGuard<'static, LinkTables> {
     static TABLES: std::sync::Mutex<LinkTables> = std::sync::Mutex::new(LinkTables {
         built: Vec::new(),
         latest: None,
+        rows: Vec::new(),
         worker: false,
     });
     TABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1974,9 +2140,11 @@ fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool)
     let changes = aurora_i18n::changes();
     let current = LabelsKey::now() == key;
     let mut rows: HashMap<String, Vec<(String, bool)>> = HashMap::new();
-    for (id, label, sole) in collect_links() {
+    let (links, _, settings) = collect_rows();
+    for (id, label, sole) in links {
         rows.entry(id).or_default().push((label, sole));
     }
+    let settings: std::sync::Arc<[PaletteRow]> = settings.into_iter().map(PaletteRow::new).collect();
     let table: std::sync::Arc<SettingLabels> =
         std::sync::Arc::new(rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect());
     // the key, then the count: a change is counted before it shows, so a
@@ -1986,8 +2154,10 @@ fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool)
         let mut tables = link_tables();
         if tables.built.len() >= KEPT_TABLES {
             tables.built.remove(0);
+            tables.rows.remove(0);
         }
         tables.built.push((key, table.clone()));
+        tables.rows.push((key, settings));
         tables.latest = Some(table.clone());
     }
     (table, keep)
@@ -2008,6 +2178,42 @@ fn frame_setting_labels(key: LabelsKey) -> Option<(std::sync::Arc<SettingLabels>
     };
     prepare_setting_links();
     Some((latest, false))
+}
+
+/// A row of Preferences the command palette can find.
+#[derive(Debug)]
+pub(crate) struct PaletteRow {
+    pub row: cx::SettingRow,
+    pub text: super::command_search::rank::Text,
+}
+
+impl PaletteRow {
+    fn new(row: cx::SettingRow) -> Self {
+        // ("Preferences" is where every one of them lives: it is read with
+        // the help, or it would find them all as places)
+        let more = format!("{}\n{}\n{}", aurora_i18n::tr!("common-preferences"), row.hint, row.keywords);
+        let text = super::command_search::rank::Text::new(&row.label, &row.place.join("\n"), &more).also(row.other_names.clone());
+        Self { row, text }
+    }
+}
+
+/// Every row of Preferences, in the interface's language and money: built
+/// with the link table, by the same thread. `None` until it is there (the
+/// first moments after the start or a change of language).
+pub(crate) fn palette_index() -> Option<std::sync::Arc<[PaletteRow]>> {
+    let key = LabelsKey::now();
+    if cfg!(test) {
+        build_setting_labels(key);
+    }
+    let kept = link_tables()
+        .rows
+        .iter()
+        .find(|(built, _)| *built == key)
+        .map(|(_, rows)| rows.clone());
+    if kept.is_none() {
+        prepare_setting_links();
+    }
+    kept
 }
 
 /// What the link table's labels are written with: the interface's
@@ -2154,7 +2360,8 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
-    let counts = std::mem::take(&mut cx.counts);
+    let mut counts = std::mem::take(&mut cx.counts);
+    counts.forgive_typos();
     st.counts = counts;
     if held.is_some() {
         st.pending_setting = held;
@@ -2325,6 +2532,43 @@ pub fn phototools_section(
     r
 }
 
+/// The rows the command palette shows: each control of `slots` drawn in its
+/// place in `ui` by its own page, and what each row says of itself. Runs
+/// through `tabs`; the rows met there replace those `met` held for them.
+/// What a row asks of the app is handled like Preferences' own result
+/// (`OptionsUi::from_palette`). True when a setting changed.
+pub(crate) fn palette_rows(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    st: &mut OptionsUi,
+    tabs: &[(Page, usize)],
+    slots: &mut [cx::Slot],
+    met: &mut HashMap<(Page, usize), HashSet<egui::Id>>,
+) -> bool {
+    let d = st.defaults.take().unwrap_or_else(|| Box::new(Settings::default()));
+    let mut r = st.from_palette.take().unwrap_or_default();
+    let mut changed = false;
+    for &(page, tab) in tabs {
+        let mut rows = HashSet::new();
+        let mut cx = Cx::new(ui, *p, s, &d, st, &mut r, Mode::Search, "");
+        cx.slots = Some(cx::Slots {
+            wanted: &mut *slots,
+            met: &mut rows,
+        });
+        run_page(&mut cx, page, Some(tab));
+        changed |= cx.changed;
+        drop(cx);
+        met.insert((page, tab), rows);
+    }
+    r.changed |= changed;
+    // the counts of an open Preferences window
+    st.count_stale |= changed;
+    st.from_palette = Some(r);
+    st.defaults = Some(d);
+    changed
+}
+
 /// Puts the rows of `page` (every page: `None`) back to their defaults.
 fn reset_rows(
     ui: &mut egui::Ui,
@@ -2342,6 +2586,9 @@ fn reset_rows(
                 run_page(&mut cx, each, None);
             }
         }
+        if page.is_none_or(|only| only == Page::Graphics) {
+            crate::settings::autotune::Hold::chosen(s);
+        }
     });
 }
 
@@ -2358,7 +2605,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
         capture.hide();
     }
     st.focus_search = *open && (st.focus_search || !st.was_open);
-    let mut r = OptionsResult::default();
+    let mut r = st.from_palette.take().map_or_else(OptionsResult::default, |r| *r);
     let d = st.defaults.take().unwrap_or_else(|| Box::new(Settings::default()));
     let now = ctx.input(|i| i.time);
     if st.undo.as_ref().is_some_and(|u| now - u.shown > UNDO_SECONDS) {
@@ -2400,6 +2647,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     cache_move_modal(ctx, p, st, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
     pages::proxy::frame(ctx, p, s, st, *open);
+    pages::spelling::frame(ctx, p, st, *open);
     clear_conversation_log_modal(ctx, p, st, &mut r, *open);
     reset_modal(ctx, p, st, *open);
     chat_import_modal(ctx, p, st, &mut r, *open);

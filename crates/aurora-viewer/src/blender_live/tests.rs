@@ -1518,7 +1518,8 @@ fn blender_live_exit_waits_for_the_listener_thread() {
             }
             if before == "logged out" {
                 live.reset();
-                assert!(!live.closing.is_empty(), "the thread is still waited for");
+                let ended = Arc::strong_count(&shared) == 1;
+                assert!(ended || !live.closing.is_empty(), "the thread is still waited for");
             }
             assert!(
                 live.close_for_exit(Duration::from_secs(10)),
@@ -1529,6 +1530,67 @@ fn blender_live_exit_waits_for_the_listener_thread() {
             assert!(live.close_for_exit(Duration::ZERO), "nothing left to wait for");
         }
     }
+}
+
+/// Stopped while the add-on does not read a large reply: the listener ends
+/// at once, and its port is free for the next start.
+#[test]
+fn stopping_ends_a_reply_the_addon_does_not_read() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+    )
+    .expect("server");
+    let mut live = Live {
+        server: Some(Server {
+            shared: shared.clone(),
+            thread: Some(thread),
+            _token: None,
+        }),
+        ..Default::default()
+    };
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    stream.write_all(&greeting()).expect("magic");
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().expect("reader"))
+        .read_line(&mut line)
+        .expect("hello");
+    // (the hello is here before the connection's state is set back)
+    let greeted = std::time::Instant::now();
+    while !shared.status.lock().connected {
+        assert!(greeted.elapsed() < Duration::from_secs(5), "connected");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    shared.status.lock().shape_capable = true;
+    *shared.shape.lock() = Some(shape::Outgoing {
+        id: Uuid::from_u128(1),
+        data: Arc::new(serde_json::json!({ "points": "0".repeat(64 << 20) })),
+    });
+    stream.write_all(&0u32.to_le_bytes()).expect("heartbeat");
+    let asked = std::time::Instant::now();
+    while shared.shape.lock().is_some() {
+        assert!(asked.elapsed() < Duration::from_secs(5), "the reply is taken");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // the start of the points is here: they are being written, and they are
+    // far larger than what the two sockets hold, so the reply cannot end
+    let mut start = [0; 4096];
+    while stream.peek(&mut start).expect("the reply starts") < start.len() {
+        assert!(asked.elapsed() < Duration::from_secs(5), "the points are on their way");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    live.stop();
+    // (the reply alone would still wait for the add-on: `REPLY_IDLE`)
+    assert!(live.close_for_exit(Duration::from_secs(1)));
+    // (another end, that limit's included, would have left its error)
+    assert!(shared.status.lock().error.is_none(), "ended by the stop");
 }
 
 /// A listener that does not end (a large snapshot, a blocked reply) holds
@@ -2270,14 +2332,19 @@ fn blender_live_narrow_layouts_hold_steady() {
     live.tab = Tab::Avatar;
     let (out, _) = frames.settle(&mut live, egui::vec2(360.0, 1150.0));
     // the narrowest text that reads as the title: a button that repeated it
-    // would be found too
-    let title = text_rects(&out)
-        .into_iter()
-        .filter(|(text, _)| text == aurora_i18n::tr!("livemesh-shape-create-title"))
-        .map(|(_, rect)| rect)
-        .min_by(|a, b| a.width().total_cmp(&b.width()))
+    // would be found too; its room, which a short title does not fill
+    let title = out
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("livemesh-shape-create-title") => {
+                Some(text.galley.job.wrap.max_width)
+            }
+            _ => None,
+        })
+        .min_by(f32::total_cmp)
         .expect("the shape row's title");
-    assert!(title.width() >= 150.0, "the title is squeezed to {} px", title.width());
+    assert!((150.0..360.0).contains(&title), "the title is squeezed to {title} px");
 }
 
 /// A row's button too wide for the room under its text (a long translation

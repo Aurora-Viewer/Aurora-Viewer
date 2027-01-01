@@ -18,6 +18,8 @@ pub const SOLE_HEIGHT: f32 = 0.06;
 // Numerical separation only: no avatar-framing zoom limit.
 const MIN_DISTANCE: f32 = 0.001;
 const RESPONSE: f32 = 0.09;
+/// What is left of the sky's light on the stage without its daylight.
+const DARK_STAGE: f32 = 0.25;
 
 const FADE_OUT: f32 = 0.12;
 const FADE_IN: f32 = 0.18;
@@ -83,6 +85,40 @@ impl PhotoSession {
         agent.yaw = self.yaw;
         agent.pitch = self.pitch;
     }
+}
+
+/// The sky that lights the stage under the Studio's own lighting (the aurora
+/// is drawn over it): a daylight which turns with the view, as the stage's
+/// lamps do. Without `daylight` ("Only studio lights") the sun is out, and
+/// what is left of the sky keeps the avatar from pure black.
+pub fn sky(yaw: f32, daylight: bool) -> crate::world::eep::SkyFrame {
+    use crate::world::eep::SkyFrame;
+    let sky = SkyFrame::with_sun(Quat::from_rotation_z(yaw) * Vec3::new(0.3, -0.4, 0.86).normalize());
+    if daylight {
+        return sky;
+    }
+    SkyFrame {
+        sunlight: Vec3::ZERO,
+        ambient: sky.ambient * DARK_STAGE,
+        blue_horizon: sky.blue_horizon * DARK_STAGE,
+        haze_horizon: sky.haze_horizon * DARK_STAGE,
+        // (it adds to the ambient: `world::env::sky_tmp_ambient`)
+        cloud_shadow: 0.0,
+        ..sky
+    }
+}
+
+/// Whether a frame of the stage draws shadow maps, where shadows are `wanted`: for
+/// the user's own spots and softboxes lit in it (`spots`), and for the painted
+/// torches, `torches` of them at a time. The stage's own light casts none.
+pub fn casts_shadows(wanted: bool, spots: bool, torches: u8) -> bool {
+    wanted && (spots || torches > 0)
+}
+
+/// The seconds the aurora's curtains are at, `clock` being the frame's: a frozen
+/// world and the parts of a photo hold it. `still`: Reduce motion.
+pub fn curtains(clock: f32, still: bool) -> f32 {
+    if still { 0.0 } else { clock }
 }
 
 #[derive(Default)]
@@ -372,6 +408,43 @@ mod tests {
         }
         assert!((studio.display_partner_hover_height - 0.8).abs() < 1e-4, "B's own hover");
         assert!((studio.display_hover_height - 0.3).abs() < 1e-4, "the user's stays");
+    }
+
+    /// "Only studio lights": no sun on the stage, and a little of the sky.
+    #[test]
+    fn the_dark_stage_has_no_sun_and_a_faint_glow() {
+        use crate::world::eep::{SkyFrame, WaterFrame};
+        use crate::world::env::Environment;
+        let light = |sky: &SkyFrame| Environment::from_eep(sky, &WaterFrame::default(), Vec2::ZERO, 64.0);
+        for yaw in [0.0, 2.4] {
+            let (day, dark) = (light(&sky(yaw, true)), light(&sky(yaw, false)));
+            assert!(day.sun_color.min_element() > 0.5, "{}", day.sun_color);
+            assert_eq!(dark.sun_color, Vec3::ZERO);
+            for (day, dark) in [(day.zenith, dark.zenith), (day.horizon, dark.horizon), (day.ground, dark.ground)] {
+                assert!(
+                    dark.min_element() > 0.0 && dark.max_element() < 0.1 * day.max_element(),
+                    "{dark} of {day}"
+                );
+            }
+        }
+    }
+
+    /// The frames of a painting are compared, and drawn with the first one's
+    /// parameters, where no torch is lit yet: the maps are for all of them or none.
+    #[test]
+    fn a_torch_casts_its_shadow_in_every_frame_of_a_painting() {
+        for lit in [false, true] {
+            assert!(casts_shadows(true, lit, 8));
+            assert!(!casts_shadows(false, lit, 8), "shadows are off");
+        }
+        assert!(casts_shadows(true, true, 0));
+        assert!(!casts_shadows(true, false, 0), "the stage's own lamps cast none");
+    }
+
+    /// Two frames of one picture show the same sky.
+    #[test]
+    fn the_curtains_hold_with_the_clock() {
+        assert_eq!([curtains(12.5, false), curtains(12.5, true)], [12.5, 0.0]);
     }
 
     #[test]

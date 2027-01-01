@@ -40,6 +40,7 @@ pub mod bidi;
 pub mod blacklist;
 pub mod board;
 pub mod bumps;
+pub(crate) mod command_search;
 pub mod sound_explorer;
 pub mod voice_controls;
 // Bug report form (disabled, see main.rs):
@@ -71,6 +72,7 @@ pub mod director_capture;
 pub mod director_drag;
 pub mod director_key_rows;
 pub mod director_library;
+pub mod director_lights;
 pub mod director_look;
 pub mod director_output;
 pub mod director_ruler;
@@ -90,8 +92,9 @@ pub mod follow;
 pub mod fonts;
 #[cfg(test)]
 mod frame_output_guard;
-pub mod friend_prompt;
+pub mod friend_moment;
 pub mod gestures;
+pub mod gift_moment;
 pub(crate) mod give_drop;
 pub mod grid_status;
 pub mod grids;
@@ -113,6 +116,7 @@ pub mod loading;
 pub mod login;
 pub mod lookat_targets;
 pub mod looks_editor;
+pub mod map_surveys;
 pub mod map_tiles;
 pub mod marketplace;
 pub mod marketplace_listings;
@@ -121,6 +125,7 @@ pub mod media_filter;
 pub mod media_pack;
 pub mod menu;
 pub mod minimap;
+pub mod moment;
 pub mod money_tracker;
 pub mod monitor;
 pub mod mouselook_combat;
@@ -167,6 +172,7 @@ pub mod script_queue;
 pub mod scripts;
 pub mod scroll_area;
 pub mod search;
+pub mod search_words;
 pub mod second_camera;
 pub mod shader_notice;
 pub mod shape;
@@ -184,6 +190,7 @@ pub mod staff;
 pub mod stand_fly;
 pub mod stream_title;
 pub mod surface_opacity;
+pub mod teleport_moment;
 pub(crate) mod text_menu;
 pub mod texture_library;
 pub mod texture_picker;
@@ -305,6 +312,10 @@ pub struct Panels {
     /// The second camera (View › Second camera, toolbar `second_camera`):
     /// our avatar seen by a camera of its own (ui/second_camera.rs).
     pub second_camera: bool,
+    /// The window of the studio lights (toolbar `studio_lights`), in the world
+    /// or in the Avatar Studio, whichever is on screen; the photo mode has a
+    /// page for them.
+    pub studio_lights: bool,
     /// "Voice controls" (toolbar): who is in the voice channel and who speaks.
     pub voice_controls: bool,
     /// The pose stand (toolbar `pose_stand`).
@@ -384,11 +395,10 @@ impl Panels {
             ao_mini: false,
             people_tab: settings.people_tab.min(1),
             // FSFloaterContacts::onOpen: torn off, Contacts is its own window
-            // (ContactsTornOff). Closing that window puts the flag back to
-            // false (contacts.rs), so the flag alone says the window was
-            // open: keeping it while always starting closed left a torn-off
-            // Contacts with no way back to its tab.
-            contacts: settings.contacts.torn_off,
+            // (ContactsTornOff). Closing that window keeps the flag: whether
+            // it was open at the end of the session is kept apart
+            // (`window_closed`).
+            contacts: settings.contacts.window_at_start(),
             about_land: false,
             region_estate: false,
             about_land_classic: settings.classic_about_land,
@@ -413,6 +423,7 @@ impl Panels {
             quick_prefs: false,
             director: false,
             second_camera: false,
+            studio_lights: false,
             voice_controls: false,
             pose_stand: false,
             omnifilter: false,
@@ -528,6 +539,26 @@ mod tests {
         settings.contacts.torn_off = true;
         let panels = Panels::from_settings(&settings);
         assert!(panels.contacts, "the torn-off Contacts window is open");
+        // closed at the last exit, it stays closed, still torn off (#6938)
+        let restart = |settings: &Settings| -> Settings {
+            let saved = serde_json::to_string(settings).expect("settings");
+            serde_json::from_str(&saved).expect("the settings read back")
+        };
+        settings.contacts.remember_window(false);
+        settings = restart(&settings);
+        assert!(settings.contacts.torn_off && !Panels::from_settings(&settings).contacts);
+        // opened again
+        settings.contacts.remember_window(true);
+        settings = restart(&settings);
+        assert!(settings.contacts.torn_off && Panels::from_settings(&settings).contacts);
+        // docked, then detached: nothing is left of an earlier close
+        settings.contacts.remember_window(false);
+        settings.contacts.torn_off = false;
+        settings.contacts.remember_window(false);
+        assert!(!settings.contacts.window_closed);
+        // a file from before that state: its window opens, as it did
+        let old: Settings = serde_json::from_str(r#"{"contacts": {"torn_off": true}}"#).expect("an older file");
+        assert!(old.contacts.torn_off && Panels::from_settings(&old).contacts);
         settings.contacts.torn_off = false;
         assert!(!Panels::from_settings(&settings).contacts);
     }

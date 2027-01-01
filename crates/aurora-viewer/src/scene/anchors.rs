@@ -614,6 +614,15 @@ impl Anchors {
         self.refs.get(idx).copied().flatten()
     }
 
+    /// Tests without a sync: object `idx` is placed from `anchor`.
+    #[cfg(test)]
+    pub(super) fn bind(&mut self, idx: usize, anchor: AnchorRef) {
+        if self.refs.len() <= idx {
+            self.refs.resize(idx + 1, None);
+        }
+        self.refs[idx] = Some(anchor);
+    }
+
     /// The geometry is unavailable. Leave removal from `members` to the
     /// centre scan to preserve its swap order for detail level checks.
     pub(super) fn unbound(&mut self, idx: usize) {
@@ -983,7 +992,13 @@ impl Scene {
             if let Some(motions) = self.motions.get(id) {
                 driven.extend_from_slice(motions.live_morphs());
             }
-            let weights = self.live_morphs.weights(id, now, &driven);
+            let mut weights = self.live_morphs.weights(id, now, &driven);
+            // (a moment of a strobe's recording has the face it had)
+            if let Some(kept) = self.replay.as_ref().and_then(|replay| replay.skeleton(id)) {
+                for (weight, kept) in weights.iter_mut().zip(&kept.weights) {
+                    *weight = *kept;
+                }
+            }
             let range = index..index + weights.len();
             if let Some(previous) = self.palettes.get_mut(range.clone())
                 && *previous != weights

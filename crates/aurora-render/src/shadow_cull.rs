@@ -138,6 +138,9 @@ pub const SHADOW_PLANES: usize = 12;
 const PLANE_ALL: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// Caster planes that keep every caster of the cascade.
 pub const CASTER_PLANES_ALL: [[f32; 4]; SHADOW_PLANES] = [PLANE_ALL; SHADOW_PLANES];
+/// A cascade with no caster at all: its map stays empty and shadows nothing
+/// (`FrameParams::projector_shadows_only`).
+pub const CASTER_PLANES_NONE: [[f32; 4]; SHADOW_PLANES] = [[0.0, 0.0, 0.0, -1.0e9]; SHADOW_PLANES];
 
 /// Corners of a view frustum slice, as `caster_planes` takes them: the four
 /// of the near side then the four of the far side, each (-x, -y), (+x, -y),
@@ -241,10 +244,23 @@ pub fn casts_into(planes: &[[f32; 4]; SHADOW_PLANES], c: Vec3, r: f32) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub struct ReceiverView {
     pub inv_view: Mat4,
-    /// Tangents of the half angles of its projection.
+    /// Tangents of the half angles of its projection, the wider side's.
     pub tan_x: f32,
     pub tan_y: f32,
     pub near: f32,
+}
+
+impl ReceiverView {
+    /// What `view` sees through `proj`, the whole image's. (A point of a true lens looks
+    /// aside, and sees farther on one side.)
+    pub fn new(view: Mat4, proj: Mat4, near: f32) -> Self {
+        Self {
+            inv_view: view.inverse(),
+            tan_x: (1.0 + proj.z_axis.x.abs()) / proj.x_axis.x.abs().max(1e-6),
+            tan_y: (1.0 + proj.z_axis.y.abs()) / proj.y_axis.y.abs().max(1e-6),
+            near,
+        }
+    }
 }
 
 /// Distances from the camera between which `shadow_factor` (common.wgsl)
@@ -364,7 +380,7 @@ pub const MERGE_TEXELS: f32 = 2.0;
 pub const SLOPE_BIAS: f32 = 2.0;
 /// Most the merge follows the slope read from the map, in metres: at a
 /// silhouette it is not that of a surface.
-const MERGE_BIAS_MAX: f32 = 0.3;
+pub(crate) const MERGE_BIAS_MAX: f32 = 0.3;
 
 /// How far the faces with alpha are drawn behind their place in cascade `k`,
 /// as a depth, where they face the light (object.wgsl `layer_push`): the
@@ -604,6 +620,45 @@ mod tests {
         }
     }
 
+    /// A point of a true lens looks aside: its image goes farther on one side than its
+    /// width says. The casters of what it sees there cast into the shadow maps too.
+    #[test]
+    fn a_lens_keeps_the_casters_beside_the_view() {
+        let eye = Vec3::new(120.0, 130.0, 25.0);
+        let middle = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(1.0, 0.2, -0.1), Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(0.6, 1.8, 0.1);
+        let light = Vec3::new(0.3, -0.2, -0.8).normalize();
+        let texel = [0.007, 0.025, 0.08];
+        let (near, far) = cascade_reach([7.68, 28.8, 96.0], true);
+        // f/1.4 or so, focused at 2 m
+        let (radius, focus) = (0.1, 2.0);
+        for k in 0..32 {
+            let by = glam::Vec2::from_angle(k as f32 * 0.7) * radius;
+            // (aurora-viewer, snapshot/true_lens.rs `aim`)
+            let view = Mat4::from_translation(-by.extend(0.0)) * middle;
+            let mut seen = proj;
+            seen.z_axis.x -= proj.x_axis.x * by.x / focus;
+            seen.z_axis.y -= proj.y_axis.y * by.y / focus;
+            let planes = cascade_caster_planes(&ReceiverView::new(view, seen, 0.1), light, near, far, texel, 0.0);
+            for (c, planes) in planes.iter().enumerate() {
+                for (x, y) in [
+                    (1.0, 0.0),
+                    (-1.0, 0.0),
+                    (0.0, 1.0),
+                    (0.0, -1.0),
+                    (1.0, 1.0),
+                    (-1.0, 1.0),
+                    (1.0, -1.0),
+                    (-1.0, -1.0),
+                ] {
+                    let through = seen.inverse().project_point3(Vec3::new(x, y, 0.5)).normalize();
+                    let p = view.inverse().transform_point3(through * far[c] * 0.95);
+                    assert!(casts_into(planes, p, 0.0), "cascade {c} by {by}, at the side {x} {y}: {p}");
+                }
+            }
+        }
+    }
+
     /// Cascades as the renderer builds them: squares of `radius` around
     /// `center`, seen along `light`.
     fn cascades_along(light: Vec3, squares: [(Vec3, f32); 3]) -> [Mat4; 3] {
@@ -742,6 +797,21 @@ mod tests {
         assert_eq!(merge_of(&turned, 1, 2048, 1024, 0.0), None);
         assert_eq!(merge_of(&cascades, 1, 2048, 256, 0.0), None);
         assert_eq!(merge_of(&cascades, 1, 2048, 1024, 0.0).map(|m| m.size), Some([512, 512]));
+    }
+
+    /// The projectors' shadows alone: the sun's maps take no caster, however
+    /// large and wherever it stands, on the CPU and by the shader's same test.
+    #[test]
+    fn a_cascade_without_casters_keeps_none() {
+        for (c, r) in [
+            (Vec3::ZERO, 0.0),
+            (Vec3::new(255.0, -255.0, 4096.0), 200.0),
+            (Vec3::splat(-1.0e6), 1.0e5),
+        ] {
+            assert!(casts_into(&CASTER_PLANES_ALL, c, r), "{c} {r}");
+            assert!(!casts_into(&CASTER_PLANES_NONE, c, r), "{c} {r}");
+        }
+        assert!(include_str!("shaders/cull.wgsl").contains("if (dot(p.xyz, c) + p.w < -r) {"));
     }
 
     /// The margin moves the planes outwards; without a light, or with flat

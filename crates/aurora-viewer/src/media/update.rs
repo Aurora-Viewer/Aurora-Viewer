@@ -110,7 +110,7 @@ impl MediaManager {
         self.reconcile_prims(world, f);
         self.update_parcel(world, f);
         self.apply_filter(world, f);
-        self.compute_interest(world, scene, f);
+        self.compute_interest(scene, f);
         self.assign_priorities(f);
         let navs = self.drive_plugins(f, now);
         self.send_navigates(world, f, navs);
@@ -133,7 +133,7 @@ impl MediaManager {
                     } else {
                         "not loaded".into()
                     },
-                    m.failed.as_ref().map(|e| format!(", failed: {e}")).unwrap_or_default()
+                    m.failed.as_ref().map(|e| format!(", failed: {}", e.why)).unwrap_or_default()
                 );
             }
         }
@@ -236,7 +236,7 @@ impl MediaManager {
     fn note_shown(&mut self, now: Instant) {
         for m in &self.impls {
             if let MediaKey::Prim { object, .. } = m.key
-                && m.interest > 0.0
+                && m.shown > 0.0
             {
                 self.recently_shown.insert(object, now);
             }
@@ -346,6 +346,11 @@ impl MediaManager {
         // instead of asking again at once and keeping the simulator's rate
         // limit full for every other screen
         let version = entry::media_version(&o.media_url);
+        // an object of the object cache: its page waits for the region to
+        // send it (objcache/visit.rs)
+        if world.objects.is_saved(idx) {
+            return;
+        }
         let need = match (e.fetched_version, version) {
             (None, _) => true,
             (Some(have), Some(v)) => v > have,
@@ -382,11 +387,7 @@ impl MediaManager {
             }
             Some(match scene.gpu.get(om.idx).filter(|g| g.radius > 0.0) {
                 Some(g) => {
-                    let px = if f.view.sphere_visible(g.center, g.radius) {
-                        f.view.pixel_size(g.center, g.radius)
-                    } else {
-                        0.0
-                    };
+                    let px = f.view.main_pixel_size(g.center, g.radius).unwrap_or(0.0);
                     (px * px, g.center.distance(f.camera))
                 }
                 None => (0.0, f32::MAX),
@@ -399,7 +400,8 @@ impl MediaManager {
             match got.data {
                 Ok(d) => {
                     // only newer data (updateObjectMediaData)
-                    if e.fetched_version.is_none_or(|v| d.version >= v) {
+                    if e.fetched_version.is_none_or(|v| d.version >= v) && e.local_version.is_none_or(|v| d.version >= v) {
+                        e.local_version = None;
                         log::debug!(
                             "media: {} has media on {} face(s) (version {})",
                             got.object,
@@ -432,7 +434,7 @@ impl MediaManager {
             let Some(data) = om.data.as_ref() else {
                 continue;
             };
-            if !allowed || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
+            if !allowed || world.objects.is_saved(om.idx) || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
                 continue;
             }
             let from_self = om.changed_by == world.agent_id && !om.changed_by.is_nil();
@@ -518,9 +520,9 @@ impl MediaManager {
     /// The media filter (filterMediaUrl), before any plugin or type request
     /// reaches the site: a wanted media whose site has no answer yet waits
     /// unloaded, a refused one is no longer wanted. Media on items we wear
-    /// (whoever made them) is not asked about (`filter_trust_own_worn`). A
-    /// script, a file of this computer or a browser page never loads, with
-    /// the filter off too (`filter::refused_scheme`).
+    /// (whoever made them) is not asked about (`filter_trust_own_worn`). Only
+    /// the web loads: a script, a file or a browser page never does, with the
+    /// filter off too (`filter::refused_scheme`).
     fn apply_filter(&mut self, world: &mut World, f: &MediaFrame) {
         let objects = &self.objects;
         for m in &mut self.impls {
@@ -557,7 +559,7 @@ impl MediaManager {
 
     /// Interest (pixels on screen, LLViewerMediaImpl::calculateInterest),
     /// distance to the camera and to the ear.
-    fn compute_interest(&mut self, world: &World, scene: &Scene, f: &MediaFrame) {
+    fn compute_interest(&mut self, scene: &Scene, f: &MediaFrame) {
         self.parcel_bounds.clear();
         for &idx in self.parcel_objects.as_slice() {
             if let Some(g) = scene.gpu.get(idx)
@@ -567,21 +569,25 @@ impl MediaManager {
                 self.parcel_bounds.push((g.center, g.radius));
             }
         }
-        let parcel_interest = self.parcel_interest(f.view, world);
+        let either = |c, r| f.view.sphere_visible(c, r).then(|| f.view.pixel_size(c, r));
+        let parcel_interest = self.parcel_interest(|c, r| f.view.main_pixel_size(c, r));
+        let parcel_shown = self.parcel_interest(either);
         for m in &mut self.impls {
             match m.key {
                 MediaKey::Parcel => {
                     m.interest = parcel_interest;
+                    m.shown = parcel_shown;
                     m.distance = 0.0;
                     m.ear_distance = 0.0;
                 }
                 MediaKey::Prim { object, .. } => {
                     let Some(om) = self.objects.get(&object) else {
-                        m.interest = 0.0;
+                        (m.interest, m.shown) = (0.0, 0.0);
                         continue;
                     };
                     if om.hud {
                         m.interest = 512.0 * 512.0;
+                        m.shown = m.interest;
                         m.distance = 0.0;
                         m.ear_distance = 0.0;
                         continue;
@@ -590,14 +596,10 @@ impl MediaManager {
                         Some(g) => {
                             m.distance = g.center.distance(f.camera);
                             m.ear_distance = g.center.distance(f.ear);
-                            m.interest = if f.view.sphere_visible(g.center, g.radius) {
-                                let px = f.view.pixel_size(g.center, g.radius);
-                                px * px
-                            } else {
-                                0.0
-                            };
+                            m.interest = f.view.main_pixel_size(g.center, g.radius).map_or(0.0, |px| px * px);
+                            m.shown = either(g.center, g.radius).map_or(0.0, |px| px * px);
                         }
-                        None => m.interest = 0.0,
+                        None => (m.interest, m.shown) = (0.0, 0.0),
                     }
                 }
             }
@@ -632,7 +634,7 @@ impl MediaManager {
             };
             let mut p = if !m.wanted || m.filter_hold || m.failed.is_some() || !f.settings.enabled || total >= max_instances {
                 Priority::Unloaded
-            } else if !is_parcel && m.interest <= 0.0 && Some(m.key) != focus {
+            } else if !is_parcel && m.shown <= 0.0 && Some(m.key) != focus {
                 // not visible
                 Priority::Hidden
             } else if Some(m.key) == focus {
@@ -673,6 +675,7 @@ impl MediaManager {
         let mut navs = Vec::new();
         let mut messages = Vec::new();
         let mut links = Vec::new();
+        let mut no_pages = None;
         let paths = self.paths.clone();
         let browser = browser_settings(f.cache_dir, f.language, f.settings);
         for m in &mut self.impls {
@@ -692,7 +695,8 @@ impl MediaManager {
                         Some(t) => m.mime = t,
                         None => match f.net.as_ref() {
                             Some((rt, http)) => m.probe = Some(probe_mime(rt, http.clone(), m.url.clone())),
-                            None => m.mime = "text/html".into(),
+                            // the demo asks no server
+                            None => m.mime = crate::demo::media_type(&m.url).into(),
                         },
                     }
                 }
@@ -711,32 +715,38 @@ impl MediaManager {
                     }
                 }
             }
-            let plugin_name = aurora_media::plugin_for_mime(&m.mime);
-            if m.plugin.as_ref().is_some_and(|p| p.plugin_name != plugin_name) {
+            let host = aurora_media::host_for_mime(&m.mime);
+            if m.plugin.as_ref().is_some_and(|p| !p.is_for(host)) {
                 // another kind of media: another plugin
                 m.plugin = None;
                 m.texture.ready = false;
                 m.nav_pending = true;
             }
             if m.plugin.is_none() {
-                if m.failed.is_some() || now.duration_since(self.last_create) < CREATE_DELAY {
+                if m.failed.is_some() || !m.may_start(self.focus) || now.duration_since(self.last_create) < CREATE_DELAY {
                     continue;
                 }
                 let Some(paths) = paths.as_ref() else {
                     continue;
                 };
                 self.last_create = now;
-                match MediaPlugin::launch_in_world(paths, plugin_name, m.width, m.height, &browser, "") {
+                match MediaPlugin::launch(paths, host, m.width, m.height, &browser, "") {
                     Ok(mut p) => {
                         p.set_auto_scale(m.auto_scale);
                         p.set_loop(m.looping);
                         m.plugin = Some(p);
                         m.nav_pending = true;
-                        log::info!("media: {plugin_name} for {} ({})", sanitize(&m.url), m.mime);
+                        let does = match host {
+                            aurora_media::MediaHost::Browser => "opens",
+                            aurora_media::MediaHost::Player => "plays",
+                        };
+                        log::info!("media: the browser {does} {} ({})", sanitize(&m.url), m.mime);
                     }
                     Err(e) => {
-                        log::warn!("media: cannot start {plugin_name}: {e}");
-                        m.failed = Some(e.to_string());
+                        log::warn!("media: cannot start the browser: {e}");
+                        let stop = page_stop(&e);
+                        no_pages = stop.or(no_pages);
+                        m.failed = Some(stop.map_or_else(|| e.to_string().into(), Failure::from));
                         continue;
                     }
                 }
@@ -748,29 +758,38 @@ impl MediaManager {
             if m.nav_pending {
                 m.nav_pending = false;
                 m.status = MediaStatus::Loading;
-                p.load_uri(&m.url);
+                p.load_uri(&super::filter::address(&m.url));
                 if m.paused {
                     p.pause();
                 }
             }
             p.set_priority(m.priority);
             if matches!(m.priority, Priority::Low | Priority::Slideshow) {
-                p.set_low_priority_size_limit(m.interest.sqrt() as i32);
+                p.set_low_priority_size_limit(m.shown.sqrt() as i32);
             }
             p.set_volume(volume);
             p.idle();
             let mut close = false;
             for ev in p.take_events() {
                 if let Some(url) = ev.clicked_url() {
-                    links.push(url.to_owned());
+                    let object = match m.key {
+                        MediaKey::Prim { object, .. } => Some(object),
+                        _ => None,
+                    };
+                    links.push(super::PageLink {
+                        object,
+                        page: m.location.clone(),
+                        url: url.to_owned(),
+                    });
                 }
                 let complete = matches!(ev, MediaEvent::NavigateComplete { .. });
                 match ev {
                     MediaEvent::StatusChanged(s) => m.status = s,
                     MediaEvent::NameChanged(t) => m.title = t,
                     MediaEvent::NavigateComplete { uri, .. } | MediaEvent::LocationChanged(uri) => {
-                        // the browser plugin reports no "loaded" status
-                        if complete && m.status == MediaStatus::Loading && p.plugin_name == "media_plugin_cef" {
+                        // the browser plugin reports no "loaded" status for
+                        // a page; a video says its own
+                        if complete && m.status == MediaStatus::Loading && !p.is_time_media() {
                             m.status = MediaStatus::Loaded;
                         }
                         if uri.is_empty() || uri == m.location {
@@ -813,7 +832,28 @@ impl MediaManager {
                     MediaEvent::CursorChanged(c) => m.cursor = c,
                     MediaEvent::PluginFailed(e) => {
                         log::warn!("media: plugin failed for {}: {e}", sanitize(&m.url));
-                        m.failed = Some(e);
+                        m.failed = Some(e.into());
+                    }
+                    MediaEvent::PageStopped(PageStop::NoSandbox) if p.plugins_too_old() => {
+                        let failure = Failure::ended(p, PageStop::NoSandbox);
+                        log::warn!("media: {} ended: the media plugins switch the sandbox off", sanitize(&m.url));
+                        if !std::mem::replace(&mut self.old_plugins_told, true) {
+                            messages.push(failure.why.clone());
+                        }
+                        m.failed = Some(failure);
+                    }
+                    MediaEvent::PageStopped(stop) => {
+                        log::warn!("media: {} ended: {stop}", sanitize(&m.url));
+                        m.failed = Some(stop.into());
+                        match stop {
+                            PageStop::NoSandbox | PageStop::Administrator | PageStop::OtherPlugins | PageStop::NotStarted => {
+                                no_pages = Some(stop)
+                            }
+                            // nothing on a prim or a HUD says it
+                            PageStop::Memory => {
+                                messages.push(aurora_i18n::tr!("media-page-memory-in-world", page = sanitize(&m.url)));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -829,6 +869,11 @@ impl MediaManager {
             if close {
                 m.wanted = false;
             }
+        }
+        if let Some(stop) = no_pages
+            && !std::mem::replace(&mut self.no_pages_told, true)
+        {
+            messages.push(page_stop_text(stop));
         }
         self.messages.extend(messages);
         self.links.extend(links);
@@ -1109,7 +1154,7 @@ fn attachment_avatar(world: &World, mut idx: usize) -> Option<Uuid> {
 /// up to ';', "text/html" when absent or on failure.
 fn probe_mime(rt: &tokio::runtime::Handle, http: reqwest::Client, url: String) -> crossbeam_channel::Receiver<String> {
     let (tx, rx) = crossbeam_channel::bounded(1);
-    let url = if url.contains("://") { url } else { format!("http://{url}") };
+    let url = super::filter::address(&url);
     rt.spawn(async move {
         let t = match http.head(&url).timeout(Duration::from_secs(15)).send().await {
             Ok(resp) => resp
@@ -1130,6 +1175,15 @@ fn probe_mime(rt: &tokio::runtime::Handle, http: reqwest::Client, url: String) -
 }
 
 impl MediaImpl {
+    /// Whether its plugin may start now: a face nobody has seen yet (behind
+    /// the camera, on another floor) starts none, unlike in the Second Life
+    /// viewer, where every page in range costs a browser. Once started, a
+    /// page keeps running out of sight: it may be playing a sound. The
+    /// parcel's media is started by the resident or by its texture in view.
+    fn may_start(&self, focus: Option<MediaKey>) -> bool {
+        self.key == MediaKey::Parcel || self.interest > 0.0 || focus == Some(self.key)
+    }
+
     /// LLViewerMediaImpl::updateVolume: retain per-source mute, volume and
     /// distance attenuation when the global audio override changes.
     fn output_volume(&self, channel_volume: f32) -> f32 {
@@ -1199,6 +1253,22 @@ mod tests {
     }
 
     #[test]
+    fn a_face_nobody_sees_starts_no_browser() {
+        let key = MediaKey::Prim {
+            object: Uuid::from_u128(1),
+            face: 0,
+        };
+        let mut prim = MediaImpl::new(key, "https://example.invalid/".into(), "text/html".into());
+        assert!(!prim.may_start(None), "behind the camera");
+        assert!(prim.may_start(Some(key)), "clicked");
+        assert!(!prim.may_start(Some(MediaKey::Parcel)));
+        prim.interest = 40.0;
+        assert!(prim.may_start(None), "in view, or on a HUD");
+        let parcel = MediaImpl::new(MediaKey::Parcel, "https://example.invalid/".into(), "text/html".into());
+        assert!(parcel.may_start(None), "started from the top bar, whatever shows it");
+    }
+
+    #[test]
     fn custom_scheme_links_in_media_act_only_on_a_click() {
         let link = |nav_type: &str| MediaEvent::ClickLinkNoFollow {
             url: "secondlife:///app/chat/824619/hello".into(),
@@ -1262,26 +1332,81 @@ mod tests {
         m.track_objects(w, &|_| false, m.last_refresh);
     }
 
+    fn frame<'a>(view: &'a CullView, settings: &'a MediaSettings) -> MediaFrame<'a> {
+        MediaFrame {
+            view,
+            camera: Vec3::ZERO,
+            ear: Vec3::ZERO,
+            settings,
+            autoplay: true,
+            channel_volume: 1.0,
+            agent_speed: 0.0,
+            window_focused: true,
+            gaming_mode: false,
+            net: None,
+            cache_dir: std::path::Path::new(""),
+            language: "en",
+        }
+    }
+
     fn reconcile(m: &mut MediaManager, w: &World) {
         let view = CullView::new(Mat4::IDENTITY, Vec3::ZERO, 720.0, 1.0);
-        let settings = MediaSettings::default();
-        m.reconcile_prims(
-            w,
-            &MediaFrame {
-                view: &view,
-                camera: Vec3::ZERO,
-                ear: Vec3::ZERO,
-                settings: &settings,
-                autoplay: true,
-                channel_volume: 1.0,
-                agent_speed: 0.0,
-                window_focused: true,
-                gaming_mode: false,
-                net: None,
-                cache_dir: std::path::Path::new(""),
-                language: "en",
-            },
-        );
+        m.reconcile_prims(w, &frame(&view, &MediaSettings::default()));
+    }
+
+    /// The second camera's window neither starts the parcel's media nor
+    /// takes the place of what the main camera shows; what it alone sees is
+    /// drawn, at the size of its picture.
+    #[test]
+    fn the_second_camera_shows_media_without_starting_or_ranking_them() {
+        let (_, mut scene, near, behind) = crate::scene::picking::tests::scene_with_two_objects();
+        let look = |eye: Vec3, forward: Vec3| glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.05);
+        let main = CullView::new(proj * look(Vec3::ZERO, Vec3::X), Vec3::ZERO, 720.0, 1.0);
+        // one screen far ahead of the main camera, one behind it, close to
+        // the second camera
+        for (idx, center) in [(near, Vec3::X * 60.0), (behind, Vec3::X * -20.0)] {
+            (scene.gpu[idx].center, scene.gpu[idx].radius) = (center, 1.0);
+            scene.gpu[idx].hud = false;
+        }
+        let eye = Vec3::X * -17.0;
+        let both = main.with_second(look(eye, Vec3::NEG_X), proj, eye, 1.0, [720, 720]);
+        let mut m = MediaManager::default();
+        for idx in [behind, near] {
+            let object = Uuid::from_u128(idx as u128 + 1);
+            m.objects.insert(object, ObjMedia { idx, ..Default::default() });
+            let mut media = MediaImpl::new(
+                MediaKey::Prim { object, face: 0 },
+                "https://example.invalid".into(),
+                "text/html".into(),
+            );
+            media.wanted = true;
+            m.impls.push(media);
+        }
+        m.parcel_objects.insert(behind);
+        let mut settings = MediaSettings {
+            enabled: true,
+            max_instances: 8,
+            ..Default::default()
+        };
+        let mut priorities = |view: &CullView, most| {
+            settings.max_instances = most;
+            m.compute_interest(&scene, &frame(view, &settings));
+            m.assign_priorities(&frame(view, &settings));
+            let parcel = m.parcel_interest(|c, r| view.main_pixel_size(c, r));
+            (m.impls[0].priority, m.impls[1].priority, m.impls[0].shown, parcel)
+        };
+        // the window closed: the one behind is out of sight
+        let (hidden, _, shown, _) = priorities(&main, 8);
+        assert_eq!((hidden, shown), (Priority::Hidden, 0.0));
+        // open: drawn, at the size of the second picture
+        let (drawn, _, shown, parcel) = priorities(&both, 8);
+        assert!(drawn > Priority::Hidden && shown > 200.0 * 200.0, "{drawn:?} {shown}");
+        assert_eq!(parcel, 0.0, "the parcel's media does not start");
+        // room for one: the main camera's, though far smaller
+        let (dropped, kept, ..) = priorities(&both, 1);
+        assert_eq!(dropped, Priority::Unloaded);
+        assert!(kept > Priority::Hidden, "{kept:?}");
     }
 
     #[test]
@@ -1469,6 +1594,35 @@ mod tests {
         assert!(m.client.is_queued(&screen), "newer version: fetched");
     }
 
+    /// A refused change of ours gives way to what the object has, also with
+    /// an older version; one already followed by another stays.
+    #[test]
+    fn a_refused_change_is_given_up_for_the_objects_own_media() {
+        let (mut w, screen) = world();
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        m.client.clear();
+        let data = |version| ObjectMediaData {
+            version,
+            faces: Vec::new(),
+        };
+        if let Some(e) = m.objects.get_mut(&screen) {
+            e.fetched_version = Some(5);
+        }
+        m.set_object_media(screen, data(6), false);
+        m.set_object_media(screen, data(7), false);
+        m.change_refused(&screen, 6);
+        track(&mut m, &mut w);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(7));
+        assert!(!m.client.is_queued(&screen));
+        m.change_refused(&screen, 7);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(0), "out of date");
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
+        let e = &m.objects[&screen];
+        assert!(e.fetched_version.is_none() && e.local_version.is_none(), "any version is taken");
+    }
+
     #[test]
     fn visibility_expiry_demotes_an_already_queued_refresh_below_a_hud_load() {
         let (mut w, screen) = world();
@@ -1486,12 +1640,12 @@ mod tests {
             "https://example.invalid".into(),
             String::new(),
         );
-        media.interest = 10.0;
+        media.shown = 10.0;
         m.impls.push(media);
         m.note_shown(shown_at);
         m.visit(&w, idx, &|_| false, shown_at);
         assert_eq!(m.client.queued_priority(&screen), Some(entry::SHOWN));
-        m.impls[0].interest = 0.0;
+        m.impls[0].shown = 0.0;
 
         // A new scan expires history once, then visiting demotes the existing
         // request even though its version was already asked.
@@ -1715,6 +1869,30 @@ mod tests {
         Arc::make_mut(w.parcel.as_mut().expect("demo parcel")).media.media_id = other;
         track(&mut m, &mut w);
         assert_eq!(listed(&m), users(&w, other));
+    }
+
+    /// The page of an object of the object cache waits for the region to send
+    /// the object.
+    #[test]
+    fn the_page_of_a_saved_object_waits_for_the_region() {
+        let (mut w, screen) = world();
+        let (aurora_net::NetEvent::ObjectUpdates { handle, objects }, ..) = crate::demo::media_screen() else {
+            panic!("object update");
+        };
+        w.objects.remove_idx(w.objects.index_of_uuid(&screen).expect("screen"));
+        w.apply(aurora_net::NetEvent::SavedObjects {
+            handle,
+            objects: objects.clone(),
+        });
+        let saved = |w: &World| w.objects.index_of_uuid(&screen).and_then(|i| w.objects.get(i)).map(|o| o.saved);
+        assert_eq!(saved(&w), Some(true));
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        assert!(!m.client.is_queued(&screen));
+        w.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
+        assert_eq!(saved(&w), Some(false));
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
     }
 
     #[test]

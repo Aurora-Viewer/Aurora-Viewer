@@ -334,7 +334,21 @@ impl AvatarName {
     pub fn has_user_name(&self, name: &str) -> bool {
         let name = name.trim();
         let bare = name.strip_suffix(" Resident").unwrap_or(name);
-        !name.is_empty() && self.user_name().eq_ignore_ascii_case(bare)
+        if name.is_empty() {
+            return false;
+        }
+        // `user_name`, compared without building it: a transcript's senders
+        // are looked for among every cached name
+        let (f, l) = (&self.legacy_first, &self.legacy_last);
+        if l.is_empty() || l == "Resident" {
+            let user = if f.is_empty() { &self.display_name } else { f };
+            return user.eq_ignore_ascii_case(bare);
+        }
+        let (bare, f, l) = (bare.as_bytes(), f.as_bytes(), l.as_bytes());
+        bare.len() == f.len() + 1 + l.len()
+            && bare[f.len()] == b' '
+            && bare[..f.len()].eq_ignore_ascii_case(f)
+            && bare[f.len() + 1..].eq_ignore_ascii_case(l)
     }
 
     /// LLAvatarName::getLegacyName: "Firstname Lastname" with the last name
@@ -477,6 +491,10 @@ pub struct AvatarNames {
     /// (LLWorld::getAvatars), for the scopes that hide only those.
     rlva_nearby: HashSet<Uuid>,
     cache: HashMap<Uuid, AvatarName>,
+    /// Names erased from `cache` this session (expired, replaced or
+    /// refetched), kept until logout: a J3 / L3 warning can still name a
+    /// resident by an old name after the cache forgot it (#5837).
+    forgotten: HashMap<Uuid, Vec<AvatarName>>,
     /// Names looked up while missing or expired: requested at the next poll.
     ask: Mutex<HashSet<Uuid>>,
     /// Requests in flight (sent at, unix time).
@@ -521,6 +539,12 @@ fn with_alias(n: &AvatarName, alias: &str) -> AvatarName {
     a
 }
 
+/// The name fields a copy can show: an updated expiry alone is not a new
+/// name to keep in `forgotten`.
+fn same_name(a: &AvatarName, b: &AvatarName) -> bool {
+    a.username == b.username && a.display_name == b.display_name && a.legacy_first == b.legacy_first && a.legacy_last == b.legacy_last
+}
+
 impl AvatarNames {
     pub fn set_rlva_privacy(&mut self, private: bool, allowed: HashSet<Uuid>) {
         if self.rlva_private != private || self.rlva_allowed != allowed {
@@ -542,15 +566,19 @@ impl AvatarNames {
     /// `@shownames`, its exceptions, the residents around), for the views
     /// that keep names a while (the inventory's creator column).
     pub fn privacy_key(&self) -> u64 {
-        use std::hash::{BuildHasher, BuildHasherDefault};
         if !self.rlva_private {
             return 0;
         }
-        let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
-        // order-free: the sum of each id's hash
-        let sum = |ids: &HashSet<Uuid>| ids.iter().fold(0u64, |sum, id| sum.wrapping_add(hasher.hash_one(id)));
-        1u64.wrapping_add(sum(&self.rlva_allowed))
-            .wrapping_add(sum(&self.rlva_nearby).rotate_left(29))
+        self.hidden_key().wrapping_add(sum_of(&self.rlva_nearby).rotate_left(29))
+    }
+
+    /// The same without who is around: `@shownames` and its exceptions, all
+    /// that `NameScope::World` reads. 0 while no name is hidden.
+    pub fn hidden_key(&self) -> u64 {
+        if !self.rlva_private {
+            return 0;
+        }
+        1u64.wrapping_add(sum_of(&self.rlva_allowed))
     }
 
     /// `scope` shows the real name of `id` (see `NameScope`).
@@ -574,6 +602,26 @@ impl AvatarNames {
     /// Canonical data for privacy filtering; never a display accessor.
     pub fn raw(&self, id: &Uuid) -> Option<&AvatarName> {
         self.cache.get(id)
+    }
+
+    /// Every name the cache holds or forgot this session, expired ones
+    /// included and in no order: the residents a text written by the viewer
+    /// may name, for the privacy filters that rewrite it before it leaves
+    /// the viewer (the Dev Toolbox's copies). Never a display accessor, and
+    /// it queues nothing: `@shownames` hides a name on screen, but a copy
+    /// must not carry it.
+    pub fn known(&self) -> impl Iterator<Item = (Uuid, &AvatarName)> + '_ {
+        let cached = self.cache.iter().map(|(id, n)| (*id, n));
+        let forgotten = self.forgotten.iter().flat_map(|(id, names)| names.iter().map(move |n| (*id, n)));
+        cached.chain(forgotten)
+    }
+
+    /// Keep a name the copy may still meet after it leaves the cache.
+    fn forget(&mut self, id: Uuid, name: AvatarName) {
+        let kept = self.forgotten.entry(id).or_default();
+        if !kept.iter().any(|n| same_name(n, &name)) {
+            kept.push(name);
+        }
     }
     /// The display name RlvUtil::filterNames (indra/newview/rlvcommon.cpp)
     /// replaces for `id`: the one LLAvatarNameCache::get gives with the
@@ -666,6 +714,18 @@ impl AvatarNames {
         self.cache.iter().find(|(_, n)| n.has_user_name(name)).map(|(id, _)| *id)
     }
 
+    /// `find_id_by_name` among `ids` only: the names a reply has just
+    /// cached (`World::resolve_history_senders`), without going through the
+    /// whole cache. Queues nothing either.
+    pub fn find_id_by_name_among(&self, name: &str, ids: &[Uuid]) -> Option<Uuid> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        ids.iter()
+            .copied()
+            .find(|id| self.cache.get(id).is_some_and(|n| n.has_user_name(name)))
+    }
+
     /// `from`, given as `id`'s complete name ("Jane Doe (janedoe)"),
     /// without its username: the display name alone, as chat shows it while
     /// Preferences › Chat hides usernames (`World::chat_name`). None when
@@ -711,6 +771,11 @@ impl AvatarNames {
         self.pending.remove(&id);
         self.generation += 1;
         let old = self.cache.insert(id, name);
+        if let Some(old) = old.clone()
+            && self.cache.get(&id).is_some_and(|new| !same_name(&old, new))
+        {
+            self.forget(id, old.clone());
+        }
         self.realias(&id);
         old
     }
@@ -783,7 +848,9 @@ impl AvatarNames {
 
     /// Forget a name (our own, refused as out of date) and ask it again.
     pub fn refetch(&mut self, id: &Uuid) {
-        self.cache.remove(id);
+        if let Some(old) = self.cache.remove(id) {
+            self.forget(*id, old);
+        }
         self.aliased.remove(id);
         self.pending.remove(id);
         self.generation += 1;
@@ -796,15 +863,23 @@ impl AvatarNames {
         let max_unrefreshed = t - MAX_UNREFRESHED_TIME;
         if self.last_expire_check == 0.0 || self.last_expire_check < max_unrefreshed {
             self.last_expire_check = t;
-            let before = self.cache.len();
-            self.cache.retain(|_, n| n.expires >= max_unrefreshed);
+            let expired: Vec<Uuid> = self
+                .cache
+                .iter()
+                .filter(|(_, n)| n.expires < max_unrefreshed)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &expired {
+                if let Some(name) = self.cache.remove(id) {
+                    self.forget(*id, name);
+                }
+            }
             let cache = &self.cache;
             self.aliased.retain(|id, _| cache.contains_key(id));
-            let expired = before - self.cache.len();
-            if expired > 0 {
+            if !expired.is_empty() {
                 self.generation += 1;
             }
-            log::info!("avatar names: {expired} expired, {} cached", self.cache.len());
+            log::info!("avatar names: {} expired, {} cached", expired.len(), self.cache.len());
         }
     }
 
@@ -863,6 +938,13 @@ impl AvatarNames {
     }
 }
 
+/// A number for a set, whatever its order: the sum of each id's hash.
+fn sum_of(ids: &HashSet<Uuid>) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+    ids.iter().fold(0u64, |sum, id| sum.wrapping_add(hasher.hash_one(id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,6 +975,52 @@ mod tests {
     }
 
     #[test]
+    fn every_cached_name_is_known_even_expired_and_without_asking() {
+        let mut names = AvatarNames::default();
+        let (jane, bob) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut expired = named("Jane Doe", "janedoe", "janedoe", "Resident", false);
+        expired.expires = 1.0;
+        names.cache.insert(jane, expired);
+        names.cache.insert(bob, named("Bob", "bob.smith", "Bob", "Smith", false));
+        let mut known: Vec<(Uuid, String)> = names.known().map(|(id, n)| (id, n.display_name.clone())).collect();
+        known.sort();
+        assert_eq!(known, [(jane, "Jane Doe".to_owned()), (bob, "Bob".to_owned())]);
+        // a copy never asks the grid for a name, and an expired one is kept
+        assert!(names.take_asks().is_empty());
+    }
+
+    #[test]
+    fn a_name_the_cache_forgets_stays_known_for_the_session() {
+        let mut names = AvatarNames::default();
+        let (jane, bob) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut expired = named("Jane Doe", "janedoe", "janedoe", "Resident", false);
+        expired.expires = 1.0;
+        names.cache.insert(jane, expired);
+        names.idle();
+        assert!(names.raw(&jane).is_none(), "the cache erased Jane");
+        // an old name replaced by a new one stays too
+        names.cache.insert(bob, named("Bob Old", "bob.smith", "Bob", "Smith", false));
+        names.process(bob, named("Bob New", "bob.smith", "Bob", "Smith", false));
+        // and a name dropped for a refetch
+        let eve = Uuid::from_u128(4);
+        names
+            .cache
+            .insert(eve, named("Eve Example", "eve.example", "Eve", "Example", false));
+        names.refetch(&eve);
+        let mut known: Vec<(Uuid, String)> = names.known().map(|(id, n)| (id, n.display_name.clone())).collect();
+        known.sort();
+        assert_eq!(
+            known,
+            [
+                (jane, "Jane Doe".to_owned()),
+                (bob, "Bob New".to_owned()),
+                (bob, "Bob Old".to_owned()),
+                (eve, "Eve Example".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn an_avatar_is_found_by_its_user_name() {
         let mut names = AvatarNames::default();
         let (jane, bob) = (Uuid::from_u128(2), Uuid::from_u128(3));
@@ -908,6 +1036,46 @@ mod tests {
         // a transcript's complete name, through its legacy name
         assert_eq!(names.find_id_by_name(&build_legacy_name("Bob (bob.smith)", true)), Some(bob));
         assert_eq!(names.find_id_by_name(&build_legacy_name("Jane Doe (janedoe)", false)), Some(jane));
+    }
+
+    /// `has_user_name` answers as a comparison with `user_name` would.
+    #[test]
+    fn a_user_name_is_compared_as_it_is_written() {
+        let residents = [
+            named("Bob", "bob.smith", "Bob", "Smith", false),
+            named("Jane", "janedoe", "janedoe", "Resident", false),
+            named("Zoé", "zoe", "Zoé", "Été", false),
+            named("Lone", "lone", "", "", false),
+            named("Odd", "odd", "", "Smith", false),
+        ];
+        let written = [
+            "Bob Smith",
+            "BOB SMITH",
+            "BobS mith",
+            "Bob  Smit",
+            "Bob",
+            "Smith",
+            "Bob Smith Resident",
+            "janedoe",
+            "JaneDoe Resident",
+            "Zoé Été",
+            "zoé Été",
+            "Zoe Ete",
+            "Lone",
+            "Resident",
+        ];
+        for r in &residents {
+            for name in written {
+                let bare = name.strip_suffix(" Resident").unwrap_or(name);
+                assert_eq!(
+                    r.has_user_name(name),
+                    r.user_name().eq_ignore_ascii_case(bare),
+                    "{name:?} for {r:?}"
+                );
+            }
+        }
+        assert!(residents[0].has_user_name("BOB SMITH") && !residents[0].has_user_name("BobS mith"));
+        assert!(residents[2].has_user_name("zoé Été") && !residents[2].has_user_name("Zoe Ete"));
     }
 
     #[test]

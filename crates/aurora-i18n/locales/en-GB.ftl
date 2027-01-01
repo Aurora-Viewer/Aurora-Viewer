@@ -319,8 +319,6 @@ ui-chat-gif-no-favorites = No favourite yet: hover a GIF and click its star.
 
 ui-land-options-prevents-scripts-from-pushing-people-useful-for-preventing-abusive = Prevents scripts from pushing people. Useful for preventing abusive behaviour on your land.
 
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Let other residents know your favourite places in Second Life.
-
 ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add it to your Favourites.
 
 common-favorites = Favourites
@@ -338,6 +336,12 @@ ui-options-interface-colors = Interface colours
 ui-options-interface-colors-high-contrast = High contrast is on: it keeps its own colours. These come back when it is disabled.
 
 ui-options-accent-color = Accent colour
+
+ui-options-teal-color = Highlight colour
+
+ui-options-teal-color-help = The skin’s teal: the tags of what is worn or active, the group titles in name tags, the notification icons, the tags in menus and the end of the progress bars. Links in chat have their own colours, on the Colours tab.
+
+ui-options-interface-colors-teal-adjusted = The highlight colour was adjusted to stay readable on this background (a 4.5:1 contrast at least).
 
 ui-options-all-interface-colors = Every interface colour
 
@@ -426,8 +430,6 @@ ui-options-below-the-name-from-green-to-red-based-on-2 = Below the name, from gr
 
 ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Each object’s tested sphere: green drawn, red outside view, orange too far, grey too small
 
-ui-profile-delete-this-favorite = Delete this favourite?
-
 common-remove-from-favorites = Remove from favourites
 
 ui-emoji-favorites = Favourites
@@ -464,11 +466,23 @@ ui-options-color-vision = Colour vision
 
 session-object-actions-inventory-transfer-canceled-by-the-simulator = Inventory transfer cancelled by the server.
 
-login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
+login-camera-limits-stays-above-ground-again = The camera stays above ground and a little away from objects again, and stops in front of walls. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
 
 build-ui-floaters-unit-meters = Unit (metres)
 
 demo-teleport-access-neighbour = Adult neighbour (demo)
+
+photo-placed-color = Colour
+
+photo-placed-color-tip = Choose any colour
+
+photo-placed-shade-color-tip = Below 0%, a light takes away every colour alike.
+
+photo-placed-cloud-mix = Colour mix
+
+photo-placed-cloud-mix-tip = How far the points’ colours may be from the light’s own. At 0% they are all of that colour, at 100% of every colour.
+
+studio-lights-warmth-tip = From warm to cool. Moving it replaces a colour you chose.
 
 photo-look-colors-1970 = 1970s colours
 
@@ -604,8 +618,6 @@ script-color-hint = Possible colour: click to open the colour picker.
 radar-opt-color-names = Colour names by distance
 
 ui-options-reset-windows-text = Every window is reset to its default place and size, and a minimised window opens expanded. Your settings are kept. You can still undo for a few seconds.
-
-ui-options-aurora-profiles-help = A header with an image, badges and actions, with content in cards, or Legacy Viewer-style windows with tabs such as Second Life, Feed and Favourites. Both styles apply to avatars and groups.
 
 ui-options-aurora-rez-effect-help = An object or avatar appearing while you watch: a glowing grid while it loads, then a line of light that reveals it. Or grey until it has loaded, like the Legacy Viewer. Off with Reduce animations.
 
@@ -813,9 +825,11 @@ inventory-favorites-show-parent-folders-help = Show favourites in their original
 
 inventory-folder-colors = Folder colours
 
-inventory-folder-colors-help = Add “Folder colour…” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
+inventory-folder-colors-help = Add “Folder colour” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
 
-inventory-folder-color = Folder colour…
+inventory-folder-colors-inherit = New folders take their parent's colour
+
+inventory-folder-colors-inherit-help = A folder you create inside a coloured folder gets the same colour.
 
 inventory-folder-color-title = Folder colour
 
@@ -824,6 +838,8 @@ inventory-folder-color-custom = Custom colour
 inventory-folder-color-private = Only you see these colours.
 
 inventory-folder-color-none = Select a folder to colour it.
+
+inventory-folder-color-subfolders = Also colour subfolders ({ $count })
 
 ui-weather-northern-lights-colours = Colours
 
@@ -906,10 +922,10 @@ notecard-lsl-demo =
 
 toolbar-title = Customise interface
 favorites-access-row = Favourites bar below the top bar
-ui-options-dlss-fg-help = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. The screen paces the frames: the viewer draws at half its refresh rate and shows every refresh, with vertical synchronisation on and the frame rate limit set aside while it runs. Adds a little input latency. Experimental, off by default.
+ui-options-dlss-fg-help-screen = DLSS makes frames between each two the viewer draws and shows them, for smoother motion at the same cost of drawing. The screen paces the frames, with vertical synchronisation on: at 2x the viewer draws at half its refresh rate at most, and less under a lower frame rate limit, which counts the frames shown. Adds a little input latency. Experimental, off by default.
 ui-options-flash-unread-hint = Flash a conversation’s entry softly in violet when it receives a message while you read another one, then keep it coloured until it is read.
 graphics-saved-help = Select a preset to apply it. Save updates that preset; Save as… stores the current rendering quality under another name. Frame rate limits, vertical synchronisation, hardware and environment stay unchanged.
-ui-options-dlss-fg-help-windows = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. NVIDIA’s library presents the frames itself, with Reflex to keep input latency down; vertical synchronisation is not applied while it runs. Turning it on takes effect after a restart; turning it off stops it at once, and NVIDIA’s library lets go of the window at the next restart. Needs Windows 10 (20H1) or later with hardware-accelerated GPU scheduling on. Experimental, off by default.
+ui-options-dlss-fg-help-library = DLSS makes frames between each two the viewer draws and shows them, for smoother motion at the same cost of drawing. NVIDIA’s library presents the frames itself, with Reflex to keep input latency down; vertical synchronisation is not applied while it runs. Turning it on takes effect after a restart; turning it off stops it at once, and NVIDIA’s library lets go of the window at the next restart. Needs Windows 10 (20H1) or later with hardware-accelerated GPU scheduling on. Experimental, off by default.
 ui-options-dlss-reflex-help = Enable NVIDIA Reflex to shorten the time between your input and the screen by keeping the graphics card from queueing up frames. On + Boost also keeps the card’s clocks up while the processor holds it back, using more power. Frame generation keeps Reflex at least On, as NVIDIA requires. On Windows, restart the viewer to apply the change when you enable Reflex from Off, unless frame generation was on at the start. On Linux, sl-ngx’s presenter runs it on a swapchain of its own, which presents under vertical synchronisation whatever that setting, with a copy of each frame. Experimental, off by default.
 ui-options-plates-friend-tint = Colour friends’ plate backgrounds
 ui-options-spelling-extra-hint = Words in these dictionaries are also recognised as correctly spelled.
@@ -934,3 +950,30 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+
+ui-options-camera-ots-height-tip = How far above your avatar's centre the camera sits when you look straight ahead. It turns with your aim.
+ui-options-prompts-gifts-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
+ui-options-prompts-colors = Match item colours
+ui-options-prompts-colors-hint = The effect uses the colours of the item’s picture.
+ui-options-prompts-teleports-hint = Teleport offers appear in the centre of the screen, with a picture of the place, instead of as a toast.
+ui-options-prompts-requests-hint = Requests to join you appear in the centre of the screen instead of as a toast.
+ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
+
+object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
+
+command-search-asks-colors = Press Enter again to reset all colours
+command-search-asks-interface-colors = Press Enter again to reset all interface colours
+
+# (a measuring device is a meter here too)
+menu-keywords-perf = lag, fps, frame rate, framerate, slow, improve performance, complexity, show fps, fps counter, lag meter, statistics, stats, ping, benchmark
+menu-keywords-toolbar-interface-edit = toolbars, customise toolbar, edit toolbar
+menu-keywords-ui-bars-reset-camera-esc = camera stuck, recentre camera, camera behind avatar
+menu-keywords-world-land-owners = land owner colours, owned land overlay, who owns this land
+prefs-keywords-ui-options-accent-color = theme, ui colour, colour theme
+prefs-keywords-ui-options-color-vision = colour blind, colourblind, deuteranopia, protanopia, tritanopia
+menu-keywords-common-places = landmarks, favourites, favourites
+menu-keywords-avatar-health-menu = stuck avatar, bent avatar, broken avatar, fix avatar, cloud, ruth, grey avatar, grey avatar
+menu-keywords-ui-context-rebake = rebake, bake textures, blurry avatar, grey avatar, grey avatar, cloud
+prefs-keywords-ui-options-maximum-avatar-complexity = jelly dolls, jellydoll, arc, avatar render cost, complexity limit, grey avatars, grey avatars
+prefs-keywords-ui-options-mute-when-minimized = mute when hidden, sound when minimised
+prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures
