@@ -88,14 +88,27 @@ const FEW: usize = 8;
 /// Answers to such requests that make a baseline.
 const IDLE_ANSWERS: usize = 16;
 /// How long the limit is held back before the baseline is measured again,
-/// and the longest a measurement keeps the requests to `FEW`.
+/// the longest a measurement keeps the requests to `FEW`, and the longest it
+/// waits before that for the downloads already under way to end: on a slow
+/// link their bodies can take more than `MEASURE_MOST`, and nothing leaves
+/// an idle link until they are down to `FEW`.
 const MEASURE_EVERY: Duration = Duration::from_secs(10);
 const MEASURE_MOST: Duration = Duration::from_secs(5);
+const DRAIN_MOST: Duration = Duration::from_secs(10);
 
 /// Whether a request that leaves with `others` under way tells how fast the
 /// hosts answer when idle.
 pub fn leaves_idle(others: usize) -> bool {
     others < FEW
+}
+
+/// A measurement of the baseline under way.
+#[derive(Debug, Clone, Copy)]
+struct Measuring {
+    /// When it is given up.
+    until: Instant,
+    /// The downloads under way when it started are down to `FEW`.
+    drained: bool,
 }
 
 /// What one answer tells the pace.
@@ -117,10 +130,9 @@ pub struct Pace {
     baseline: Option<f32>,
     /// The answers, in ms, that make the next baseline.
     idle: Vec<f32>,
-    /// When the baseline was last measured, or a measurement last started.
+    /// When the baseline was last measured, or a measurement given up.
     measured: Instant,
-    /// A measurement under way, and when it is given up.
-    measuring: Option<Instant>,
+    measuring: Option<Measuring>,
     window: Vec<f32>,
     refused: bool,
     /// The limit was reached with requests waiting during the window.
@@ -155,13 +167,19 @@ impl Pace {
         if self.measuring.is_some() { FEW } else { self.limit as usize }
     }
 
-    /// The limit at `now`, and when it is to be read again even if no
-    /// answer comes: a measurement whose requests all stall is given up.
-    pub fn limit_at(&mut self, now: Instant) -> (usize, Option<Instant>) {
-        if self.measuring.is_some_and(|until| until <= now) {
-            self.end_measuring(now);
+    /// The limit at `now` with `under_way` requests, and when it is to be
+    /// read again even if no answer comes: a measurement whose requests all
+    /// stall is given up. Its time starts once its first request can leave.
+    pub fn limit_at(&mut self, now: Instant, under_way: usize) -> (usize, Option<Instant>) {
+        if let Some(m) = &mut self.measuring {
+            if !m.drained && leaves_idle(under_way) {
+                m.drained = true;
+                m.until = now + MEASURE_MOST;
+            } else if m.until <= now {
+                self.end_measuring(now);
+            }
         }
-        (self.limit(), self.measuring)
+        (self.limit(), self.measuring.map(|m| m.until))
     }
 
     /// The fetcher had requests waiting and no room under the limit.
@@ -181,7 +199,9 @@ impl Pace {
             }
             Answer::Refused => {
                 self.refused = true;
-                self.measuring = None;
+                if self.measuring.take().is_some() {
+                    self.measured = now;
+                }
             }
         }
         if self.idle.len() >= IDLE_ANSWERS {
@@ -228,8 +248,10 @@ impl Pace {
         let changed = self.limit() != before;
         // (not while it still goes down: the link empties by itself)
         if held_back && !changed && self.min < self.max && now.duration_since(self.measured) >= MEASURE_EVERY {
-            self.measured = now;
-            self.measuring = Some(now + MEASURE_MOST);
+            self.measuring = Some(Measuring {
+                until: now + DRAIN_MOST,
+                drained: false,
+            });
             self.idle.clear();
         }
         self.new_window(now);
@@ -238,6 +260,7 @@ impl Pace {
 
     fn end_measuring(&mut self, now: Instant) {
         self.measuring = None;
+        self.measured = now;
         self.new_window(now);
     }
 
@@ -463,16 +486,51 @@ mod tests {
     fn a_measurement_is_given_up_when_nothing_answers_or_on_a_refusal() {
         let mut now = Instant::now();
         let mut p = measuring(&mut now);
-        let (limit, until) = p.limit_at(now);
+        let (limit, until) = p.limit_at(now, FEW - 1);
         assert_eq!(limit, FEW);
         let until = until.expect("read again later");
         assert!(until <= now + MEASURE_MOST);
-        assert_eq!(p.limit_at(until), (MIN, None));
+        assert_eq!(p.limit_at(until, FEW), (MIN, None));
         assert_eq!(p.baseline_ms(), Some(50.0));
 
         let mut p = measuring(&mut now);
         p.answer(Answer::Refused, now);
-        assert_eq!(p.limit_at(now), (MIN, None));
+        assert_eq!(p.limit_at(now, FEW), (MIN, None));
+    }
+
+    /// On a slow link the downloads under way when it starts take longer to
+    /// end than a measurement may last: none of its requests has left yet.
+    #[test]
+    fn a_measurement_waits_for_the_downloads_under_way() {
+        let mut now = Instant::now();
+        let mut p = measuring(&mut now);
+        assert_eq!(p.limit_at(now, MIN).0, FEW);
+        now += MEASURE_MOST + Duration::from_secs(1);
+        assert_eq!(p.limit_at(now, FEW).0, FEW);
+        // the first of its requests can leave: its time starts
+        assert_eq!(p.limit_at(now, FEW - 1), (FEW, Some(now + MEASURE_MOST)));
+        now += MEASURE_MOST / 2;
+        assert_eq!(p.limit_at(now, FEW).0, FEW);
+        for _ in 0..IDLE_ANSWERS {
+            p.answer(headers(280.0, FEW), now);
+        }
+        assert_eq!(p.baseline_ms(), Some(280.0));
+    }
+
+    #[test]
+    fn downloads_that_do_not_end_give_the_measurement_up() {
+        let mut now = Instant::now();
+        let mut p = measuring(&mut now);
+        let (_, until) = p.limit_at(now, MIN);
+        let until = until.expect("read again later");
+        assert!(until <= now + DRAIN_MOST);
+        now = until;
+        assert_eq!(p.limit_at(now, MIN), (MIN, None));
+        // the next one only after as long as after any other
+        for _ in 0..4 {
+            window(&mut p, &mut now, 300, true);
+        }
+        assert_eq!(p.limit_at(now, MIN), (MIN, None));
     }
 
     #[test]
@@ -493,6 +551,6 @@ mod tests {
         link.under_way = 64;
         window(&mut p, &mut now, 50, true);
         load(&mut p, &mut now, &mut link, 60);
-        assert_eq!(p.limit_at(now), (64, None));
+        assert_eq!(p.limit_at(now, 64), (64, None));
     }
 }

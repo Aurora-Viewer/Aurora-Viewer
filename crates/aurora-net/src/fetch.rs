@@ -70,6 +70,8 @@ pub static ON_REPLY: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
 /// its limit was last logged.
 struct Paced {
     pace: parking_lot::Mutex<Pace>,
+    /// An answer raised the limit: the dispatcher has room again.
+    more: tokio::sync::Notify,
     logged: parking_lot::Mutex<(Instant, usize)>,
 }
 
@@ -83,13 +85,14 @@ impl Paced {
         let limit = pace.limit();
         Paced {
             pace: parking_lot::Mutex::new(pace),
+            more: tokio::sync::Notify::new(),
             logged: parking_lot::Mutex::new((Instant::now(), limit)),
         }
     }
 
     /// The pace of another mode, from its start.
     fn restart(&self, mode: AssetConnections) {
-        let Paced { pace, logged } = Paced::new(mode);
+        let Paced { pace, logged, .. } = Paced::new(mode);
         *self.pace.lock() = pace.into_inner();
         *self.logged.lock() = logged.into_inner();
     }
@@ -97,7 +100,12 @@ impl Paced {
     fn answer(&self, a: Answer) {
         let now = Instant::now();
         let mut pace = self.pace.lock();
-        if !pace.answer(a, now) {
+        let before = pace.limit();
+        let changed = pace.answer(a, now);
+        if pace.limit() > before {
+            self.more.notify_one();
+        }
+        if !changed {
             return;
         }
         // (the limit as it moves, every 2 s at most)
@@ -891,7 +899,7 @@ async fn dispatcher(
         probe::http_queue(queue.len());
         let interrupted = *link.borrow();
         let ready = queue.next().is_some() && !interrupted && !link.has_changed().unwrap_or(false);
-        let (limit, again) = paced.pace.lock().limit_at(Instant::now());
+        let (limit, again) = paced.pace.lock().limit_at(Instant::now(), jobs.len());
         let full = jobs.len() >= limit;
         if ready && full {
             paced.pace.lock().note_saturated();
@@ -930,6 +938,7 @@ async fn dispatcher(
                         replies.send(result);
                     }
                 }
+                () = paced.more.notified() => {}
                 _=async {if let Some(at)=wake{tokio::time::sleep_until(at).await;}},if wake.is_some()=>{}
             }
             continue;
@@ -961,11 +970,11 @@ async fn dispatcher(
         let (key, priority) = (req.key, req.priority);
         let stats = stats.clone();
         let paced = paced.clone();
-        let idle = fetch_pace::leaves_idle(jobs.len());
         let tap = replies.tap.clone();
         let worker = jobs.spawn(async move {
             let (_bake, _place) = (bake, place);
-            let _active = InFlight::start(&stats);
+            let active = InFlight::start(&stats);
+            let idle = fetch_pace::leaves_idle(active.others as usize);
             let timed = kind.and_then(probe::HttpRequest::start);
             let result = match attempt(
                 &http,
@@ -1293,16 +1302,20 @@ async fn read_body(mut resp: reqwest::Response, key: u64, offset: u64, tap: Opti
 }
 
 // Dropping the dispatcher aborts its workers, including active requests.
-struct InFlight<'a>(&'a NetStats);
+struct InFlight<'a> {
+    stats: &'a NetStats,
+    /// How many others were under way when this one started.
+    others: u32,
+}
 impl<'a> InFlight<'a> {
     fn start(stats: &'a NetStats) -> Self {
-        stats.http_in_flight.fetch_add(1, Ordering::Relaxed);
-        Self(stats)
+        let others = stats.http_in_flight.fetch_add(1, Ordering::Relaxed);
+        Self { stats, others }
     }
 }
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        self.0.http_in_flight.fetch_sub(1, Ordering::Relaxed);
+        self.stats.http_in_flight.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1771,6 +1784,34 @@ mod tests {
         }
     }
 
+    /// The dispatcher sleeps while the limit is reached: an answer that
+    /// raises it wakes it, without waiting for a download to end.
+    #[tokio::test]
+    async fn a_higher_limit_wakes_the_dispatcher() {
+        let paced = Paced::new(AssetConnections::Adaptive);
+        let before = paced.pace.lock().limit();
+        paced.pace.lock().note_saturated();
+        while paced.pace.lock().limit() == before {
+            paced.answer(Answer::Headers {
+                after: Duration::from_millis(50),
+                idle: false,
+            });
+        }
+        tokio::time::timeout(Duration::from_secs(5), paced.more.notified())
+            .await
+            .expect("the dispatcher is told");
+    }
+
+    #[test]
+    fn a_request_knows_how_many_others_are_under_way_as_it_leaves() {
+        let stats = NetStats::default();
+        let first = InFlight::start(&stats);
+        let second = InFlight::start(&stats);
+        assert_eq!((first.others, second.others), (0, 1));
+        drop(first);
+        assert_eq!(InFlight::start(&stats).others, 1);
+    }
+
     /// A full connection: the answers leave one after the other, so each
     /// download under way makes the next one wait longer. What the limit
     /// must not do is take that wait for the hosts' own (`fetch_pace.rs`).
@@ -1787,12 +1828,20 @@ mod tests {
             });
         }
         let mut each = tokio::time::interval(Duration::from_millis(3));
-        let mut answers = 0;
-        while answers < ANSWERS {
-            each.tick().await;
-            gate.add_permits(1);
-            answers += rx.try_iter().filter(|r| r.data.is_ok()).count() as u64;
-        }
+        let all = async {
+            let mut answers = 0;
+            while answers < ANSWERS {
+                each.tick().await;
+                gate.add_permits(1);
+                for r in rx.try_iter() {
+                    assert!(r.data.is_ok(), "download {}: {:?}", r.key, r.data.err());
+                    answers += 1;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), all)
+            .await
+            .expect("every download is answered");
         let most = counts.busy_peak.load(Ordering::SeqCst);
         assert!((fetch_pace::MIN..=64).contains(&most), "{most} downloads at once");
     }
