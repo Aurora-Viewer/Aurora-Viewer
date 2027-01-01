@@ -16,7 +16,10 @@
 //! the interface outside the viewer's (outside.rs) does not end it: one
 //! answers a message on another screen while the game keeps the card. The
 //! world stays paused, and the loop runs at `OUTSIDE_FPS` while such a
-//! window has the focus, for the typing. A headset that
+//! window has the focus, for the typing. The same rate is used while the
+//! pointer is on the interface, a field has the keyboard, or a drag of a
+//! window is under way, so moving and typing in the viewer stay smooth
+//! without drawing the world again. A headset that
 //! presents ends it too: the OpenXR frame waiter paces VR, and a world that
 //! stops drawing in front of the eyes is not a pause (busy_pause.rs leaves
 //! VR alone the same way). A live recording of the Director is let finish:
@@ -32,7 +35,7 @@
 //! `RELEASE_AFTER` into it the decoded sounds nothing plays, the pages the
 //! allocator holds free and the process's working set (`release_memory`).
 //! Everything comes back from the disk cache once it ends, the textures
-//! sharpening over a few seconds. Not in the Legacy Viewer.
+//! sharpening over a few seconds. Not in the Second Life viewer.
 
 use super::*;
 use crate::scene::texture_budget::Film;
@@ -44,9 +47,10 @@ const VISIBLE_FPS: f32 = 5.0;
 /// news and raise the notifications, nothing is seen.
 const HIDDEN_FPS: f32 = 2.0;
 /// Frames per second while a window of the interface outside the viewer's
-/// has the focus: what one types there shows as it is typed. Nothing of
-/// the world is drawn: these frames are the interface's alone.
-const OUTSIDE_FPS: f32 = 30.0;
+/// has the focus, or while the user is on the interface in the viewer:
+/// what one types or moves there shows as it happens. Nothing of the world
+/// is drawn: these frames are the interface's alone.
+pub(super) const OUTSIDE_FPS: f32 = 30.0;
 /// Time a frame may spend applying the network's events (8 ms otherwise,
 /// `App::pump_network_events`). At `HIDDEN_FPS` that is 120 ms a second,
 /// what the 15 fps background cap gives at 8 ms a frame: a busy region's
@@ -86,12 +90,13 @@ fn focus_click(left: Option<Instant>, now: Instant) -> bool {
 
 /// The frame limiter's cap (0 = none) under gaming mode: `hidden` the
 /// window is minimised or covered, `outside` a window of the interface
-/// outside the viewer's has the focus.
-pub(super) fn cap(cap: f32, on: bool, hidden: bool, outside: bool) -> f32 {
+/// outside the viewer's has the focus, `ui` the user is on the interface
+/// in the viewer (pointer, typing or a drag).
+pub(super) fn cap(cap: f32, on: bool, hidden: bool, outside: bool, ui: bool) -> f32 {
     if !on {
         return cap;
     }
-    let low = if outside {
+    let low = if outside || ui {
         OUTSIDE_FPS
     } else if hidden {
         HIDDEN_FPS
@@ -305,9 +310,10 @@ mod tests {
 
     #[test]
     fn off_leaves_the_cap_as_it_was() {
-        assert_eq!(cap(0.0, false, true, false), 0.0);
-        assert_eq!(cap(15.0, false, false, false), 15.0);
-        assert_eq!(cap(120.0, false, false, true), 120.0);
+        assert_eq!(cap(0.0, false, true, false, false), 0.0);
+        assert_eq!(cap(15.0, false, false, false, false), 15.0);
+        assert_eq!(cap(120.0, false, false, true, false), 120.0);
+        assert_eq!(cap(15.0, false, false, false, true), 15.0, "ui alone does not change an off cap");
     }
 
     /// Answering a message in a window outside the viewer's, on another
@@ -315,21 +321,35 @@ mod tests {
     /// the typing, whether the viewer's own window is in sight or not.
     #[test]
     fn a_window_outside_with_the_focus_is_typed_in_smoothly() {
-        assert_eq!(cap(0.0, true, false, true), OUTSIDE_FPS);
-        assert_eq!(cap(120.0, true, true, true), OUTSIDE_FPS);
-        assert_eq!(cap(10.0, true, false, true), 10.0, "a lower cap of the user stays");
+        assert_eq!(cap(0.0, true, false, true, false), OUTSIDE_FPS);
+        assert_eq!(cap(120.0, true, true, true, false), OUTSIDE_FPS);
+        assert_eq!(cap(10.0, true, false, true, false), 10.0, "a lower cap of the user stays");
         // short frames then, as outside gaming mode
         assert_eq!(event_budget(true, true), event_budget(false, false));
         let per_second = |budget: Duration, fps: f32| budget.as_secs_f32() * fps;
         assert!(per_second(event_budget(true, true), OUTSIDE_FPS) >= per_second(event_budget(false, false), 15.0));
     }
 
+    /// Moving or typing in the viewer's own interface while gaming mode is
+    /// on uses the same rate as a window outside: the world stays paused.
+    #[test]
+    fn the_interface_in_the_viewer_is_moved_smoothly() {
+        assert_eq!(cap(0.0, true, false, false, true), OUTSIDE_FPS);
+        assert_eq!(cap(120.0, true, true, false, true), OUTSIDE_FPS, "ui wins over hidden");
+        assert_eq!(cap(10.0, true, false, false, true), 10.0, "a lower cap of the user stays");
+        assert_eq!(cap(120.0, true, false, false, false), VISIBLE_FPS, "idle stays slow");
+    }
+
     #[test]
     fn on_crawls_and_slower_out_of_sight() {
-        assert_eq!(cap(0.0, true, false, false), VISIBLE_FPS, "no cap at all becomes the visible one");
-        assert_eq!(cap(120.0, true, false, false), VISIBLE_FPS);
-        assert_eq!(cap(120.0, true, true, false), HIDDEN_FPS);
-        assert_eq!(cap(1.0, true, false, false), 1.0, "a lower cap of the user stays");
+        assert_eq!(
+            cap(0.0, true, false, false, false),
+            VISIBLE_FPS,
+            "no cap at all becomes the visible one"
+        );
+        assert_eq!(cap(120.0, true, false, false, false), VISIBLE_FPS);
+        assert_eq!(cap(120.0, true, true, false, false), HIDDEN_FPS);
+        assert_eq!(cap(1.0, true, false, false, false), 1.0, "a lower cap of the user stays");
     }
 
     #[test]
