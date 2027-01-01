@@ -4467,6 +4467,7 @@ mod imp {
             let counted = setup.counted();
             let started = self::start(lib, device);
             drop(setup);
+            crate::dlss_start::asked();
             log::info!(
                 "DLSS: start took {:.1} ms{}",
                 begun.elapsed().as_secs_f64() * 1000.0,

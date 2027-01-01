@@ -4934,6 +4934,10 @@ fn rr_wanted(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, exter
     if !s.rr_guides() || untraced {
         return false;
     }
+    // (the library's first start waits for Preferences' line, dlss_start.rs)
+    if !external && crate::dlss_start::waits() {
+        return false;
+    }
     crate::dlss::rr_probe(device, lost);
     crate::dlss::rr_ready_on(device)
 }
@@ -12544,6 +12548,9 @@ impl Backend {
         if self.dlss_due.get().is_none_or(|due| Instant::now() < due) {
             return;
         }
+        if !self.external && self.dlss_wanted() && crate::dlss_start::waits() {
+            return;
+        }
         self.dlss_due.set(None);
         if self.snapshot_window.is_some()
             || self.targets_shrunk
@@ -12578,6 +12585,9 @@ impl Backend {
             let group = self.post_taa_group(dlss.output());
             Some((dlss, group))
         });
+        if !self.external {
+            crate::dlss_start::asked();
+        }
         // refused: FSR keeps drawing, the DLSS made is let go (its
         // feature released once its frames are done, Dlss::retire); the
         // next remake of the targets tries again
@@ -14302,7 +14312,12 @@ impl Backend {
                     }
                     // a resize in progress: nothing of DLSS until the size
                     // holds (`dlss_after_resize`)
-                    None if !snapshot && let Some(due) = crate::dlss::resizing(display, &self.dlss_last) => {
+                    // (nor of its first start while the viewer runs, until
+                    // Preferences has said so: dlss_start.rs)
+                    None if !snapshot
+                        && let Some(due) = crate::dlss::resizing(display, &self.dlss_last)
+                            .or_else(|| (!self.external && crate::dlss_start::waits()).then(Instant::now)) =>
+                    {
                         self.dlss_due.set(Some(due));
                         None
                     }
@@ -17046,6 +17061,9 @@ impl Backend {
         self.follow_st_build();
         self.retry_dlss_if_asked();
         self.dlss_after_resize();
+        if !self.external && self.snapshot_window.is_none() {
+            crate::dlss_start::frame(self.dlss_wanted());
+        }
         self.follow_metalfx();
         // the start is over: made, and its settings applied, with nothing
         // refused

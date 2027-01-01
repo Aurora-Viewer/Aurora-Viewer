@@ -586,6 +586,11 @@ fn anti_aliasing(cx: &mut Cx) {
     if install.get() {
         cx.st.dlss_install.ask();
     }
+    // chosen while the viewer runs, NVIDIA's library holds the window as it
+    // starts: said before it does
+    if cx.st.dlss == aurora_render::DlssSupport::Ready && aurora_render::dlss_starting() {
+        cx.note(tr!("ui-options-dlss-starting"));
+    }
     // (DLSS saved but kept out by `AURORA_DLSS=0`: the list shows FSR, which
     // draws, and the note still says why)
     if let Some(why) = &blocked

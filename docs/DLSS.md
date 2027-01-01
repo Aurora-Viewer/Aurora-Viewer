@@ -169,6 +169,8 @@ viewer again with DLSS chosen.
    `libvulkan-dev`). Already have the SDK? `./dlss-setup.sh --sdk <its folder>`.
 2. Start the viewer (restart it if it was running).
 3. Preferences › Graphics › Image › Anti-aliasing: choose **NVIDIA DLSS**.
+   The first time in a run, NVIDIA's library holds the window while it
+   starts, seconds at times; a line under the choice says so.
    Its group below, **NVIDIA DLSS** (there only while NVIDIA DLSS is
    chosen; FSR's group stands in its place otherwise), chooses the mode:
    how much smaller the world is drawn before DLSS rebuilds it at the
