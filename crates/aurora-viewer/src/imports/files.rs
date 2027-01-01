@@ -1753,6 +1753,20 @@ mod tests {
         assert!(counts.iter().sum::<usize>() > 0, "no supported fixture files");
     }
 
+    /// Sets when `path` was last saved: whether a file settled before a read
+    /// must not depend on how long the test took to get there.
+    fn saved_at(path: &std::path::Path, time: std::time::SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(time))
+            .expect("set the time of a save");
+    }
+
+    /// Polls, 5 ms apart, before a test gives up on a reload: at least a
+    /// minute, so that only a hang fails it, not a busy computer.
+    const RELOAD_POLLS: u32 = 12_000;
+
     struct Files(PathBuf);
     impl Files {
         fn new() -> Self {
@@ -1880,7 +1894,7 @@ mod tests {
                 .send(Worker::Watch(id, super::super::local::stamp(&paths)))
                 .expect("send");
             imports.poll(&ctx, &jobs, &world, &Default::default());
-            for _ in 0..1000 {
+            for _ in 0..RELOAD_POLLS {
                 if !imports.entries[0].reloading {
                     break;
                 }
@@ -1958,7 +1972,7 @@ mod tests {
         };
         let settle = |imports: &mut Imports| {
             imports.poll(&ctx, &jobs, &world, &Default::default());
-            for _ in 0..1000 {
+            for _ in 0..RELOAD_POLLS {
                 if !imports.entries[0].reloading {
                     break;
                 }
@@ -2022,7 +2036,7 @@ mod tests {
             };
             assert!(imports.reload(id, &jobs, &ctx), "reload starts");
             imports.poll(&ctx, &jobs, &world, &Default::default());
-            for _ in 0..1000 {
+            for _ in 0..RELOAD_POLLS {
                 if !imports.entries[0].reloading {
                     break;
                 }
@@ -2064,7 +2078,7 @@ mod tests {
         let gone = files.0.join("gone-hull.dae");
         let wait = |imports: &mut Imports| {
             imports.poll(&ctx, &jobs, &world, &Default::default());
-            for _ in 0..1000 {
+            for _ in 0..RELOAD_POLLS {
                 if !imports.entries[0].reloading {
                     break;
                 }
@@ -2160,7 +2174,7 @@ mod tests {
         }
         assert!(imports.reset(id, &jobs, &ctx), "it starts");
         imports.poll(&ctx, &jobs, &world, &Default::default());
-        for _ in 0..1000 {
+        for _ in 0..RELOAD_POLLS {
             if !imports.entries[0].reloading {
                 break;
             }
@@ -2219,7 +2233,7 @@ mod tests {
         };
         assert!(imports.reload(id, &jobs, &ctx), "it starts");
         imports.poll(&ctx, &jobs, &world, &Default::default());
-        for _ in 0..1000 {
+        for _ in 0..RELOAD_POLLS {
             if !imports.entries[0].reloading {
                 break;
             }
@@ -2287,6 +2301,8 @@ mod tests {
         let mut reloaded = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
         let map = files.0.join("map.png");
         std::fs::copy(files.0.join("texture-demo.png"), &map).expect("a new map");
+        // (a copy keeps the source's time on Windows)
+        saved_at(&map, std::time::SystemTime::now());
         reloaded.dependencies = vec![map.clone()];
         // as the reload's worker stamps it: the files watched then before
         // the read, the map found while reading after it (saved just now:
@@ -2309,12 +2325,14 @@ mod tests {
         std::fs::copy(files.0.join("texture-demo.png"), &old).expect("old");
         std::fs::copy(files.0.join("texture-demo.png"), &fresh).expect("fresh");
         let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        std::fs::File::options()
-            .write(true)
-            .open(&old)
-            .and_then(|file| file.set_modified(hour_ago))
-            .expect("saved an hour ago");
-        let started = std::time::SystemTime::now();
+        saved_at(&old, hour_ago);
+        saved_at(&fresh, std::time::SystemTime::now());
+        // the read starts shortly after the save as the file system recorded
+        // it, some of which round down to seconds: inside the settling time
+        let saved = std::fs::metadata(&fresh)
+            .and_then(|file| file.modified())
+            .expect("the recorded save");
+        let started = saved + std::time::Duration::from_secs(1);
         let stamps = local::stamp_since(&[old.clone(), fresh.clone()], started);
         assert!(stamps[0].1.is_some(), "saved before the read: the version read");
         assert_eq!(stamps[1].1, None, "saved just now: loaded again");
@@ -2610,7 +2628,7 @@ mod tests {
         };
         assert!(imports.reload(id, &jobs, &ctx), "reload starts");
         imports.poll(&ctx, &jobs, &world, &Default::default());
-        for _ in 0..1000 {
+        for _ in 0..RELOAD_POLLS {
             if !imports.entries[0].reloading {
                 break;
             }
@@ -2664,7 +2682,7 @@ mod tests {
         };
         assert!(imports.reload(id, &jobs, &ctx), "reload starts");
         imports.poll(&ctx, &jobs, &world, &Default::default());
-        for _ in 0..1000 {
+        for _ in 0..RELOAD_POLLS {
             if !imports.entries[0].reloading {
                 break;
             }

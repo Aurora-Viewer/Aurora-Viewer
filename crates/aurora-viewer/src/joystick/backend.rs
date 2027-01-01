@@ -676,7 +676,7 @@ mod tests {
             settings.flycam.feather = 0.0;
             let mut snapshot = Snapshot {
                 devices: vec![Device::new("test".into(), "Trigger".into(), 1)],
-                updated: Some(Instant::now()),
+                updated: crate::joystick::test_stamp(),
                 ..Default::default()
             };
             let mut controller = Controller::default();

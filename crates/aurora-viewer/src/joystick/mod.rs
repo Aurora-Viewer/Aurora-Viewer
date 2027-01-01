@@ -796,6 +796,10 @@ pub struct Controller {
     avatar_camera_armed: [bool; 6],
     flycam_speed_owner: Option<usize>,
     zoom_reset: zoom::ResetGesture,
+    /// Tests stop the reset gesture clock here, so a paused test run cannot
+    /// turn a tap into a hold.
+    #[cfg(test)]
+    gesture_clock: Option<Instant>,
 }
 
 fn finite(value: f32, fallback: f32) -> f32 {
@@ -1117,9 +1121,10 @@ impl Controller {
                     false,
                 ),
             };
-            let (reset, suppress) = self
-                .zoom_reset
-                .sample(value, press, chord, s.zoom_mode != ZoomMode::Buttons, Instant::now());
+            let now = Instant::now();
+            #[cfg(test)]
+            let now = self.gesture_clock.unwrap_or(now);
+            let (reset, suppress) = self.zoom_reset.sample(value, press, chord, s.zoom_mode != ZoomMode::Buttons, now);
             reset_zoom = reset;
             if suppress {
                 target[6] = 0.0;
@@ -1208,6 +1213,15 @@ impl Controller {
     }
 }
 
+/// A snapshot stamp for tests that stays fresh however long they take: a
+/// snapshot older than 250 ms is ignored, and a busy computer can pause a test
+/// that long between stamping one and reading it. (`elapsed` of a time still to
+/// come is zero.)
+#[cfg(test)]
+pub(crate) fn test_stamp() -> Option<Instant> {
+    Some(Instant::now() + std::time::Duration::from_secs(3600))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1226,7 +1240,7 @@ mod tests {
     fn fixture() -> (Snapshot, Settings, Controller) {
         let snapshot = Snapshot {
             devices: vec![Device::new("test".into(), "Test joystick".into(), AXES)],
-            updated: Some(Instant::now()),
+            updated: test_stamp(),
             ..Default::default()
         };
         let settings = Settings {
@@ -1303,6 +1317,7 @@ mod tests {
         for mode in [ZoomMode::Axis, ZoomMode::Buttons, ZoomMode::HoldAxis] {
             for trigger in [false, true] {
                 let (mut snap, mut s, mut controller) = fixture();
+                controller.gesture_clock = Some(Instant::now());
                 s.zoom_mode = mode;
                 s.auto_level = false;
                 s.mapping[6] = 6;
@@ -1395,7 +1410,7 @@ mod tests {
                 1 => {
                     snap.updated = Some(Instant::now() - std::time::Duration::from_secs(1));
                     controller.sample(&snap, &s, true, true, 0.1);
-                    snap.updated = Some(Instant::now());
+                    snap.updated = test_stamp();
                 }
                 2 => snap.devices[0].id = "replacement".into(),
                 3 => s.flycam.gain[6] = 0.7,
