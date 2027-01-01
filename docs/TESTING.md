@@ -17747,6 +17747,7 @@ What the inventory must show with these scenarios:
 | `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
+| `AURORA_FSR_STILL=0` | What that mask marks loses its history in FSR even where nothing moves, as before: still foliage trembles |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
 | `AURORA_FSR_CARDS_MOTION=0` | FSR, DLSS super resolution and MetalFX without the depth and the cleared motion of the impostor cards, as before |
 | `AURORA_FSR_COMPOSITION=0` | FSR without its transparency and composition mask (running texture animations) |
@@ -19125,6 +19126,18 @@ What the inventory must show with these scenarios:
     reflections of its opaque faces and the wet ground (fsr.rs
     `before_blend`): the mask leaves those to FSR's history
     (`AURORA_RT_AB=mask` shows it marking them, as it did).
+  - `AURORA_FSR_STILL=0` drops the history of all the mask marks, as the SDK
+    does and as before: blended leaves and glass that stand still then
+    tremble with each frame's sub-pixel offset, most before a bright sky
+    (#4855). By default a marked pixel keeps its history where nothing
+    moves, and loses it once what it showed has left the pixels around it
+    (`shaders/fsr/reactivity.wgsl` `marked_still`). Scene:
+    `AURORA_DEMO_ALPHA_MASK_AB=marsh:200:blend`, `AURORA_DEMO_POS=70,128`,
+    `AURORA_DEMO_SKY=midday`, `AURORA_DEMO_CAMERA=none`, 18 consecutive
+    frames from 900 (`AURORA_CAPTURE_FRAMES`): the edges of the grass hold
+    still, where with `0` they move at each frame. For the trails:
+    `AURORA_DEMO_PARTICLES=aura` and `smoke`, the lagoon's water, and
+    `AURORA_DEMO_RT_WALK=1` behind `AURORA_DEMO_ALPHA_PLANES=1,0.3`.
   - `AURORA_FSR_BLEND_MOTION=0` drops the depth and motion the blended
     faces covered from 10 % give FSR: the edges of a glass panel turn
     jagged. DLSS frame generation with Ray Reconstruction reads the same

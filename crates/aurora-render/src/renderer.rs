@@ -1465,7 +1465,7 @@ fn eye_relative_enabled() -> bool {
 }
 
 /// Halton(2,3) jitter sequence in [-0.5, 0.5].
-fn halton(i: u64, base: u64) -> f32 {
+pub(crate) fn halton(i: u64, base: u64) -> f32 {
     let mut f = 1.0f32;
     let mut r = 0.0f32;
     let mut i = i;
@@ -24378,6 +24378,7 @@ impl Backend {
                             sharpness: self.settings.fsr_sharpness,
                             sharpen_step: f.photo_reduced,
                             before_blend: fsr_before_blend,
+                            keep_still: crate::fsr::keep_still(),
                         },
                     );
                 }
