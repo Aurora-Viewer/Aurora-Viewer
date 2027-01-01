@@ -187,6 +187,74 @@ impl Scene {
         }
     }
 
+    /// Short proximity raycast for soft-tissue contact; starts `back_offset` m behind `origin` to catch touching surfaces.
+    pub(super) fn soft_tissue_world_hit(
+        &self,
+        world: &World,
+        origin: Vec3,
+        dir: Vec3,
+        back_offset: f32,
+        reach: f32,
+        now: Instant,
+        rays: &hover::SupportRays<'_>,
+    ) -> Option<(Vec3, Vec3, Vec3)> {
+        let dir = dir.normalize_or_zero();
+        if dir.length_squared() < 0.5 || !origin.is_finite() {
+            return None;
+        }
+        let start = origin - dir * back_offset;
+        let max_t = back_offset + reach;
+        let ray = (start, dir);
+        let mut candidates = Vec::new();
+        rays.candidates(ray, &mut candidates);
+
+        let mut best: Option<(f32, Vec3, Vec3, Vec3)> = None;
+        for &idx in &candidates {
+            let Some(object) = world.objects.get(idx) else {
+                continue;
+            };
+            let Some(gpu) = self.gpu.get(idx) else {
+                continue;
+            };
+            if !Self::foot_support_candidate(gpu, object) {
+                continue;
+            }
+            let Some(hit) = self.support_hit(world, idx, ray, now) else {
+                continue;
+            };
+            if !hit.t.is_finite() || !(0.0..=max_t).contains(&hit.t) || !hit.normal.is_finite() {
+                continue;
+            }
+            let n = hit.normal.normalize_or_zero();
+            if n.dot(dir) >= -0.15 {
+                continue;
+            }
+            let vel = if object.velocity.is_finite() {
+                object.velocity.clamp_length_max(8.0)
+            } else {
+                Vec3::ZERO
+            };
+            if best.is_none_or(|(bt, ..)| hit.t < bt) {
+                best = Some((hit.t, start + dir * hit.t, n, vel));
+            }
+        }
+
+        if dir.z < -0.35
+            && let Some(gz) = world.ground_height(origin).filter(|z| z.is_finite())
+        {
+            let dz = origin.z - gz;
+            if dz <= reach && dz >= -back_offset {
+                let tn = terrain_normal(world, origin).normalize_or(Vec3::Z);
+                let t_terr = back_offset + dz / (-dir.z).max(0.35);
+                if best.is_none_or(|(bt, ..)| t_terr < bt) {
+                    best = Some((t_terr, origin.with_z(gz), tn, Vec3::ZERO));
+                }
+            }
+        }
+
+        best.map(|(_, p, n, v)| (p, n, v))
+    }
+
     pub(super) fn ground_surface(
         &self,
         world: &World,

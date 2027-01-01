@@ -233,6 +233,122 @@ impl App {
         }
     }
 
+    pub(super) fn soft_tissue_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        if !self.soft_tissue_open {
+            return;
+        }
+        let (changed, preview_ring) = ui::soft_tissue::show(
+            ctx,
+            p,
+            &mut self.soft_tissue_open,
+            &mut self.settings.soft_tissue,
+            self.settings.avatar_physics,
+        );
+        if changed {
+            self.settings.save();
+        }
+        if let Some(target) = preview_ring {
+            self.draw_soft_tissue_preview_rings(ctx, p, target);
+        }
+    }
+
+    fn draw_soft_tissue_preview_rings(
+        &self,
+        ctx: &egui::Context,
+        p: &crate::theme::Palette,
+        target: crate::scene::soft_tissue::RingPreviewTarget,
+    ) {
+        let rings = self.scene.soft_tissue_preview_rings(&self.world, target, std::time::Instant::now());
+        if rings.is_empty() {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::unique("soft-tissue-preview-rings"),
+        ));
+        let cam_pos = self.camera.position;
+        let stroke_main = egui::Stroke::new(2.0, p.violet);
+        let stroke_eq = egui::Stroke::new(1.25, p.violet.gamma_multiply(0.65));
+        let fill = p.violet.gamma_multiply(0.12);
+        const SEGS: usize = 36;
+
+        for ring in rings {
+            if let Some(end) = ring.end {
+                let axis = (end - ring.center).normalize_or_zero();
+                if axis.length_squared() < 0.5 {
+                    continue;
+                }
+                let ref_v = if axis.z.abs() < 0.92 { Vec3::Z } else { Vec3::X };
+                let u = ref_v.cross(axis).normalize_or_zero();
+                let v = axis.cross(u).normalize_or_zero();
+
+                for (idx, t) in [0.15_f32, 0.50, 0.85].into_iter().enumerate() {
+                    let c = ring.center.lerp(end, t);
+                    let mut pts = Vec::with_capacity(SEGS);
+                    for k in 0..SEGS {
+                        let a = (k as f32) * std::f32::consts::TAU / (SEGS as f32);
+                        let world_p = c + (u * a.cos() + v * a.sin()) * ring.radius;
+                        if let Some(sp) = self.build.cam.project(world_p) {
+                            pts.push(sp);
+                        }
+                    }
+                    if pts.len() >= 12 {
+                        let st_use = if idx == 1 { stroke_main } else { stroke_eq };
+                        painter.add(egui::Shape::closed_line(pts, st_use));
+                    }
+                }
+
+                let mid = ring.center.lerp(end, 0.5);
+                let side = (cam_pos - mid).cross(axis).normalize_or_zero();
+                if side.length_squared() > 0.5 {
+                    for sgn in [-1.0_f32, 1.0_f32] {
+                        let p0 = ring.center.lerp(end, 0.15) + side * (sgn * ring.radius);
+                        let p1 = ring.center.lerp(end, 0.85) + side * (sgn * ring.radius);
+                        if let (Some(s0), Some(s1)) = (self.build.cam.project(p0), self.build.cam.project(p1)) {
+                            painter.line_segment([s0, s1], stroke_eq);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let to_cam = (cam_pos - ring.center).normalize_or_zero();
+            if to_cam.length_squared() < 0.5 {
+                continue;
+            }
+            let up_ref = if to_cam.z.abs() < 0.92 { Vec3::Z } else { Vec3::Y };
+            let right = up_ref.cross(to_cam).normalize_or_zero();
+            let up = to_cam.cross(right).normalize_or_zero();
+
+            let mut pts = Vec::with_capacity(SEGS);
+            for k in 0..SEGS {
+                let a = (k as f32) * std::f32::consts::TAU / (SEGS as f32);
+                let world_p = ring.center + (right * a.cos() + up * a.sin()) * ring.radius;
+                if let Some(sp) = self.build.cam.project(world_p) {
+                    pts.push(sp);
+                }
+            }
+            if pts.len() >= 12 {
+                if !ring.is_core {
+                    painter.add(egui::Shape::convex_polygon(pts.clone(), fill, egui::Stroke::NONE));
+                }
+                painter.add(egui::Shape::closed_line(pts, stroke_main));
+            }
+
+            let mut eq = Vec::with_capacity(SEGS);
+            for k in 0..SEGS {
+                let a = (k as f32) * std::f32::consts::TAU / (SEGS as f32);
+                let world_p = ring.center + Vec3::new(a.cos(), a.sin(), 0.0) * ring.radius;
+                if let Some(sp) = self.build.cam.project(world_p) {
+                    eq.push(sp);
+                }
+            }
+            if eq.len() >= 12 {
+                painter.add(egui::Shape::closed_line(eq, stroke_eq));
+            }
+        }
+    }
+
     /// AURORA_DEMO_PHYSICS_EDIT: `1` edits a worn physics layer (the lively
     /// one of AURORA_DEMO_PHYSICS); `new` runs "New physics" (created, worn,
     /// edited, nothing moves); `drag`: `new`, then every slider moves to the

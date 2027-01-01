@@ -4741,3 +4741,26 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+#[test]
+fn poser_volume_bones_stay_unlocked_until_manually_edited() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let pec = rig.names["LEFT_PEC"];
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    let mut captured = (*session.pose).clone();
+    captured.positions[pec] += Vec3::new(0.012, 0.0, -0.008);
+    captured.scales[pec] *= Vec3::new(1.18, 1.12, 1.15);
+    let captured = Arc::new(captured);
+    session.base = captured.clone();
+    session.pose = captured;
+
+    assert!(
+        editor.poser_edited_soft_tissue_zones(rig).is_empty(),
+        "captured shape/physics offsets on volume bones must not lock soft-tissue physics"
+    );
+
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    Arc::make_mut(&mut session.pose).rotations[pec] = (session.pose.rotations[pec] * Quat::from_rotation_y(0.25)).normalize();
+    let masks = editor.poser_edited_soft_tissue_zones(rig);
+    assert_eq!(masks.get(&world.agent_id).copied(), Some(1u32 << 0));
+}

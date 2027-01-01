@@ -1691,6 +1691,7 @@ pub struct App {
     shape_ui: crate::shape_editor::State,
     shape_camera: Option<Camera>,
     physics_ui: crate::physics_editor::State,
+    soft_tissue_open: bool,
     wearable_ui: crate::wearable_editor::State,
     /// Our own bakes on a grid that does not bake (local_bakes.rs).
     local_bakes: crate::local_bakes::LocalBakes,
@@ -3204,6 +3205,7 @@ impl App {
             shape_ui: Default::default(),
             shape_camera: None,
             physics_ui: Default::default(),
+            soft_tissue_open: false,
             wearable_ui: Default::default(),
             local_bakes: Default::default(),
             avatar_health: Default::default(),
@@ -4863,6 +4865,7 @@ impl App {
         self.shape_ui = Default::default();
         self.shape_camera = None;
         self.physics_ui = Default::default();
+        self.soft_tissue_open = false;
         self.wearable_ui = Default::default();
         self.local_bakes.end_session(&mut self.scene);
         self.reset_avatar_health();
@@ -6370,6 +6373,7 @@ impl App {
         if let Some(click) = &mut self.own_plate_click {
             click.motion(dx, dy, self.egui_ctx.pixels_per_point());
         }
+
         let s = self.settings.mouse_sensitivity;
         if self.camera.mouselook() {
             // Alt held: the grab tool has the free cursor, the view stays
@@ -7374,6 +7378,17 @@ impl App {
         // (kept until the depth is in hand: the press is run again then)
         let double = std::mem::take(&mut self.double_press);
         let (ray, depth) = (picked.ray, picked.depth);
+        // Pass-through skin tap (does not consume the click).
+        if self.settings.soft_tissue.active()
+            && self.settings.soft_tissue.mouse_tap_enabled
+            && !self.alt
+            && !self.object_view
+            && !self.ctrl
+            && !self.build.open
+            && !self.clicks.scripted()
+        {
+            let _ = self.scene.soft_tissue_tap(&self.world, ray, depth, Instant::now());
+        }
         // someone else's plate with a click action takes the press; on our
         // own plate the press is our avatar's, its action waits for the
         // release (own_plate_press, below)
@@ -7528,6 +7543,7 @@ impl App {
         if world_press_stops_for_poser_subject(self.ik_editor.posing_self(&self.world), alt, self.build.open, on_own_body) {
             return;
         }
+
         if alt {
             // Alt+click (LLToolCamera): lock the camera on the clicked point
             // (our avatar too, to look at a part of it closely); keep holding
@@ -14427,6 +14443,7 @@ impl App {
                 detail: self.settings.avatar_physics_detail,
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
+            self.scene.soft_tissue = self.settings.soft_tissue.clone();
             self.scene.lod_factor = self.settings.lod_factor;
             self.scene.set_pbr_enabled(&mut self.world, self.settings.pbr_enabled);
             let (repair, lighten) = self.lod_options();
@@ -14599,6 +14616,7 @@ impl App {
                 .ik_editor
                 .pose_layers_with_base(&self.world, |id| self.scene.skeleton_base(&id));
             self.scene.poser = poser;
+            self.scene.poser_locked_zones = self.ik_editor.poser_edited_soft_tissue_zones(&self.world.avatar_lib.rig);
             self.outfit_portrait_pose();
             self.ik_editor.tick_pose_storage(&self.scene.jobs, &self.egui_ctx, &self.world);
             if !self.scene.poser.is_empty() {
@@ -22131,6 +22149,9 @@ impl App {
         if res.open_world_look {
             ui::widgets::open_floater(&self.egui_ctx, ui::world_look::WINDOW, &mut self.panels.world_look);
         }
+        if res.open_soft_tissue {
+            ui::widgets::open_floater(&self.egui_ctx, ui::soft_tissue::WINDOW, &mut self.soft_tissue_open);
+        }
         if res.open_far_regions {
             self.far_regions_ui.listing.refresh();
             ui::widgets::open_floater(&self.egui_ctx, ui::far_regions::WINDOW, &mut self.panels.far_regions);
@@ -24911,6 +24932,7 @@ impl App {
                     self.camera = camera;
                 }
                 timed!("physics_window", self.physics_window(&ctx, &p));
+                timed!("soft_tissue_window", self.soft_tissue_window(&ctx, &p));
                 timed!("wearable_window", self.wearable_window(&ctx, &p));
                 timed!("ao_window", self.ao_window(&ctx, &p));
                 t = self.ui_parts.lap(Part::UiInventory, t);

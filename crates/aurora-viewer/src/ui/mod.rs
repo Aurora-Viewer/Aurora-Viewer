@@ -183,6 +183,7 @@ pub mod skin;
 pub mod sky_beacons;
 pub mod snap;
 pub mod snapshot;
+pub mod soft_tissue;
 pub mod sound_cues;
 pub(crate) mod spelling;
 pub mod spinning_cat;
