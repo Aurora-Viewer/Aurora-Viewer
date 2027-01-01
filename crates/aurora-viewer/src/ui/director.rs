@@ -214,6 +214,7 @@ pub struct Record<'a> {
 pub struct IsolateView<'a> {
     pub isolation: &'a Isolation,
     pub rows: &'a [IsolateRow],
+    pub capturing_photo: bool,
     pub out: &'a mut Vec<Isolate>,
 }
 
@@ -321,12 +322,15 @@ pub fn window(
                     tab = Tab::ALL[index.min(Tab::ALL.len() - 1)];
                     set_tab(ui.ctx(), tab);
                 }
-                if tab != Tab::Look {
+                let clear_isolate_hover = |ui: &mut egui::Ui, out: &mut Vec<Isolate>| {
                     let prev_id = egui::Id::unique("director_isolate_list_hover");
                     if ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten().is_some() {
                         ui.data_mut(|d| d.insert_temp(prev_id, None::<uuid::Uuid>));
-                        isolate.out.push(Isolate::ListHover(None));
+                        out.push(Isolate::ListHover(None));
                     }
+                };
+                if tab != Tab::Look {
+                    clear_isolate_hover(ui, isolate.out);
                 }
                 match tab {
                     Tab::Track => {
@@ -391,9 +395,22 @@ pub fn window(
                         widgets::collapsing(ui, p, "director_titles", aurora_i18n::tr!("director-titles"), false, |ui| {
                             super::director_look::titles_section(ui, p, &mut d.finish, duration);
                         });
+                        let mut isolate_list_shown = false;
                         widgets::collapsing(ui, p, "director_isolate", aurora_i18n::tr!("photo-show-hide"), false, |ui| {
-                            isolate_section(ui, p, isolate.isolation, isolate.rows, isolate.out, &mut d.key_color);
+                            isolate_list_shown = isolate.isolation.mode.uses_list();
+                            isolate_section(
+                                ui,
+                                p,
+                                isolate.isolation,
+                                isolate.rows,
+                                isolate.capturing_photo,
+                                isolate.out,
+                                &mut d.key_color,
+                            );
                         });
+                        if !isolate_list_shown {
+                            clear_isolate_hover(ui, isolate.out);
+                        }
                         let Env {
                             ui: lists,
                             view,
@@ -820,6 +837,7 @@ fn isolate_section(
     p: &Palette,
     iso: &Isolation,
     rows: &[IsolateRow],
+    capturing_photo: bool,
     out: &mut Vec<Isolate>,
     key: &mut Option<[u8; 3]>,
 ) {
@@ -902,12 +920,14 @@ fn isolate_section(
     }
     if iso.mode == Shown::Excluded {
         let mut hide_own = iso.hide_own;
-        if widgets::switch_labeled(ui, p, &mut hide_own, aurora_i18n::tr!("photo-isolate-hide-own"))
-            .on_hover_text(aurora_i18n::tr!("photo-isolate-hide-own-tip"))
-            .changed()
-        {
-            out.push(Isolate::HideOwn(hide_own));
-        }
+        ui.add_enabled_ui(!capturing_photo, |ui| {
+            if widgets::switch_labeled(ui, p, &mut hide_own, aurora_i18n::tr!("photo-isolate-hide-own"))
+                .on_hover_text(aurora_i18n::tr!("photo-isolate-hide-own-tip"))
+                .changed()
+            {
+                out.push(Isolate::HideOwn(hide_own));
+            }
+        });
     } else if iso.mode != Shown::Off {
         let mut empty = iso.transparent;
         if widgets::checkbox(ui, p, &mut empty, aurora_i18n::tr!("director-isolate-empty"))

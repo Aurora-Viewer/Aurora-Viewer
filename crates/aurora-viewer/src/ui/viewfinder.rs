@@ -216,6 +216,7 @@ pub struct Frame<'a> {
     pub isolation: &'a crate::snapshot::isolate::Isolation,
     pub isolate_rows: &'a [IsolateRow],
     pub isolate_hover: Option<(String, bool)>,
+    pub capturing_photo: bool,
     /// The camera presets, and the name of the object an object anchor
     /// would hold.
     pub presets: &'a [crate::camera::CameraShot],

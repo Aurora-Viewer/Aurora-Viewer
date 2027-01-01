@@ -427,7 +427,8 @@ impl App {
 
     /// What the viewfinder's panel asks (`ppp`: pixels per point).
     pub(super) fn photo_isolate_out(&mut self, o: Isolate, ppp: f32) {
-        let busy = self.director_filming() || self.snapshots.capturing_photo() || self.capture_360.capturing();
+        let capturing_photo = self.snapshots.capturing_photo() || self.capture_360.capturing();
+        let busy = self.director_filming() || capturing_photo;
         let suppress_hover = self.director_filming() || self.snapshots.has_job() || self.capture_360.capturing();
         // (the HUDs are the photo mode's: the Director shows none of them)
         let photo = self.panels.snapshot;
@@ -459,7 +460,11 @@ impl App {
                 }
             }
             Isolate::Transparent(on) => iso.set_transparent(on),
-            Isolate::HideOwn(on) => iso.set_hide_own(on),
+            Isolate::HideOwn(on) => {
+                if !capturing_photo {
+                    iso.set_hide_own(on);
+                }
+            }
             Isolate::Click(at) => {
                 self.snapshots.isolate_point = Some(((at.x * ppp, at.y * ppp), Pick::Toggle(iso.mode, self.snapshots.isolate_gen)));
             }

@@ -1316,6 +1316,7 @@ impl App {
             isolation: &self.world.photo_isolation,
             isolate_rows: &isolate_rows,
             isolate_hover,
+            capturing_photo: self.snapshots.capturing_photo() || self.capture_360.capturing(),
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),

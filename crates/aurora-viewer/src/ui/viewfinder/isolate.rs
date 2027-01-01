@@ -159,9 +159,11 @@ impl Viewfinder {
                 if iso.mode == Mode::Excluded {
                     ui.add_space(8.0);
                     let mut on = iso.hide_own;
-                    if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-hide-own")).changed() {
-                        out.push(Out::Isolate(Isolate::HideOwn(on)));
-                    }
+                    ui.add_enabled_ui(!f.capturing_photo, |ui| {
+                        if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-hide-own")).changed() {
+                            out.push(Out::Isolate(Isolate::HideOwn(on)));
+                        }
+                    });
                 } else if iso.mode != Mode::Off {
                     ui.add_space(8.0);
                     let mut on = iso.transparent;

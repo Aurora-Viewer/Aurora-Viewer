@@ -1079,6 +1079,7 @@ impl App {
             ui::director::IsolateView {
                 isolation: &self.world.photo_isolation,
                 rows: &rows,
+                capturing_photo: self.snapshots.capturing_photo() || self.capture_360.capturing(),
                 out: &mut isolate,
             },
             ui::director::Record {
