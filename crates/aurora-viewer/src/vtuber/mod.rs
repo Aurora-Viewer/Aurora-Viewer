@@ -323,6 +323,10 @@ pub struct Vtuber {
     /// The port to listen on, and whether to the network, once `vmc_closing` is done: a restart on the same
     /// port would find it still taken.
     vmc_waiting: Option<(u16, bool)>,
+    /// The port and the network choice of the last start.
+    vmc_asked: (u16, bool),
+    /// The port's field is being typed in or dragged: not chosen yet.
+    vmc_editing: bool,
     /// Why the VMC port could not be opened.
     pub vmc_error: Option<String>,
     smoother: sources::Smoother,
@@ -392,6 +396,15 @@ impl Vtuber {
         self.tracker.is_some() || self.vmc.is_some() || self.vmc_waiting.is_some()
     }
 
+    /// The receiver listens where the settings no longer say: it is to start
+    /// again, once the port is chosen.
+    fn vmc_moved(&self, settings: &Settings) -> bool {
+        (self.vmc.is_some() || self.vmc_waiting.is_some())
+            && !self.vmc_editing
+            && self.source(settings) == TrackingSource::Vmc
+            && self.vmc_asked != (settings.vmc_port, settings.vmc_network)
+    }
+
     /// The VMC app's state: listening on which port, and when it last sent.
     pub fn vmc_state(&self) -> Option<(u16, std::sync::Arc<vmc::State>)> {
         self.vmc.as_ref().map(|r| (r.port, r.latest()))
@@ -425,7 +438,8 @@ impl Vtuber {
         self.vmc_error = None;
         let chosen = self.source(settings);
         if chosen == TrackingSource::Vmc {
-            self.vmc_waiting = Some((settings.vmc_port, settings.vmc_network));
+            self.vmc_asked = (settings.vmc_port, settings.vmc_network);
+            self.vmc_waiting = Some(self.vmc_asked);
             self.open_vmc();
             // the app's neutral is its own: nothing to recenter
             self.recenter_at = None;

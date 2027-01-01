@@ -105,6 +105,7 @@ pub fn show(
             &mut false,
         );
         v.page = page;
+        v.vmc_editing = false;
         // (each page scrolls on its own)
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("vtuber page", page as u8))
@@ -115,6 +116,10 @@ pub fn show(
                 Page::Stream => stream_page(v, settings, restore_keys, ui, p, &mut actions),
             });
     });
+    // (whatever page is shown: the port's field may have gone with its own)
+    if v.vmc_moved(settings) && !actions.contains(&Action::Stop) {
+        actions.push(Action::Restart);
+    }
     actions
 }
 
@@ -267,11 +272,7 @@ fn camera_page(
             p,
             "device-mobile-filled",
             aurora_i18n::tr!("vtuber-vmc-connection"),
-            &mut |ui| {
-                if vmc(settings, ui, p) && v.running() {
-                    actions.push(Action::Restart);
-                }
-            },
+            &mut |ui| v.vmc_editing = vmc(settings, ui, p),
         );
         return;
     }
@@ -817,15 +818,14 @@ fn teach(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ui: &mut egu
 }
 
 /// The VMC source: the port, who may send, and how to point an app at it.
-/// True when a running receiver is to start again.
+/// True while the port is being typed or dragged.
 fn vmc(settings: &mut Settings, ui: &mut egui::Ui, p: &Palette) -> bool {
-    let mut changed = false;
+    let mut editing = false;
     row(ui, aurora_i18n::tr!("vtuber-vmc-port"), None, &mut |ui| {
         let port = ui.add(egui::DragValue::new(&mut settings.vmc_port).range(1024..=65535));
-        // (once chosen, not at each step of a drag)
-        changed |= port.drag_stopped() || port.lost_focus();
+        editing = port.dragged() || port.has_focus();
     });
-    changed |= switch(
+    switch(
         ui,
         p,
         &mut settings.vmc_network,
@@ -839,7 +839,7 @@ fn vmc(settings: &mut Settings, ui: &mut egui::Ui, p: &Palette) -> bool {
         note(ui, p, aurora_i18n::tr!("vtuber-vmc-help-local", port = port));
     }
     note(ui, p, aurora_i18n::tr!("vtuber-vmc-bones"));
-    changed
+    editing
 }
 
 /// The webcam: a list, and a button that looks for them again.
@@ -1053,6 +1053,69 @@ fn preview(v: &mut Vtuber, tracked: &Tracked, ui: &mut egui::Ui, p: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_vmc_port_restarts_the_receiver_once_chosen_on_any_page() {
+        let palette = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut settings = Settings {
+            source: TrackingSource::Vmc,
+            ..Default::default()
+        };
+        let mut v = Vtuber {
+            // (no search for webcams)
+            video: Some("none.mp4".into()),
+            vmc_asked: (settings.vmc_port, settings.vmc_network),
+            vmc_waiting: Some((settings.vmc_port, settings.vmc_network)),
+            ..Default::default()
+        };
+        let frame = |v: &mut Vtuber, settings: &mut Settings, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 1400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut restart = false;
+            let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let actions = show(v, settings, "", None, ui.ctx(), &palette, &mut true);
+                restart = actions.contains(&Action::Restart);
+            }));
+            (restart, output)
+        };
+        let mut port_field = None;
+        for _ in 0..4 {
+            let (restart, output) = frame(&mut v, &mut settings, Vec::new());
+            assert!(!restart, "nothing changed");
+            port_field = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == settings.vmc_port.to_string() => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            });
+        }
+        let pos = port_field.expect("the port's field");
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut v, &mut settings, vec![egui::Event::PointerMoved(pos), press(true)]);
+        frame(&mut v, &mut settings, vec![press(false)]);
+        frame(&mut v, &mut settings, Vec::new());
+        assert!(v.vmc_editing);
+        // each value typed is in the settings at once: not chosen yet
+        settings.vmc_port += 1;
+        assert!(!frame(&mut v, &mut settings, Vec::new()).0);
+        // another page: its field is gone, and the port is chosen
+        v.page = Page::Tracking;
+        assert!(frame(&mut v, &mut settings, Vec::new()).0);
+        v.vmc_asked = (settings.vmc_port, settings.vmc_network);
+        assert!(!frame(&mut v, &mut settings, Vec::new()).0);
+        // stopped, nothing starts by itself
+        settings.vmc_port += 1;
+        v.vmc_waiting = None;
+        assert!(!frame(&mut v, &mut settings, Vec::new()).0);
+    }
 
     #[test]
     fn the_voice_can_be_taught_whatever_moves_the_mouth() {
