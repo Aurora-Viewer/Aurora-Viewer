@@ -434,10 +434,18 @@ pub(super) fn editor(
         galley_pos: Some(output.galley_pos),
         ..Default::default()
     };
+    // A second or third press already expands the selection to a word or
+    // line inside TextEdit; that must not become a pending move, or the
+    // release path collapses the multi-click selection to a caret.
+    let multi_click_press = pressed && !previous_selection.is_empty() && {
+        let current = selected_range(ui.ctx(), id, text);
+        !current.is_empty() && current != previous_selection
+    };
     if move_enabled
         && !cancelled
         && unmodified
         && pressed
+        && !multi_click_press
         && !previous_selection.is_empty()
         && !result.changed
         && output.response.is_pointer_button_down_on()
@@ -453,6 +461,7 @@ pub(super) fn editor(
             started: false,
             frame,
         });
+        super::drag::arm_press(ui);
     }
     if let Some(drag) = &mut moving {
         drag.begin(ui, id, &output.response, &mut result);
@@ -537,6 +546,7 @@ pub(super) fn editor(
                         started: false,
                         frame,
                     });
+                    super::drag::arm_press(ui);
                 }
                 if let Some(drag) = &mut moving {
                     drag.begin(ui, id, &response, &mut result);
@@ -614,6 +624,7 @@ pub(super) fn editor(
                         editing::select(ui.ctx(), id, drag.range.clone(), true);
                     } else if released
                         && !output.response.double_clicked()
+                        && !output.response.triple_clicked()
                         && let Some(pos) = destination
                     {
                         let cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
@@ -929,6 +940,74 @@ mod tests {
         assert_eq!(selected_range(&ctx, id, &text), 4..8);
         editing::undo(&ctx, id, &mut text, false);
         assert_eq!(text, original);
+    }
+
+    #[test]
+    fn dragging_selected_text_still_moves_when_motion_and_release_share_a_frame() {
+        let ctx = egui::Context::default();
+        let (mut source, _) = fixture();
+        let mut text = "a🦊\u{100000}b\nend".to_owned();
+        let original = text.clone();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+        }
+        editing::select(&ctx, id, 0..4, true);
+        let shown = frame(&ctx, &mut source, &mut text, true, vec![]);
+        let galley = shown.galley.expect("galley");
+        let origin = shown.galley_pos.expect("galley origin");
+        let start = galley.pos_from_cursor(CCursor::new(0));
+        let next = galley.pos_from_cursor(CCursor::new(1));
+        let from = origin + egui::vec2((start.left() + next.left()) * 0.5, start.center().y);
+        let to = ctx
+            .data_mut(|d| d.get_temp::<egui::Rect>(id.with("demo_rect")))
+            .expect("editor")
+            .center();
+        frame(&ctx, &mut source, &mut text, true, click(from, egui::PointerButton::Primary, true));
+        // One frame carries both the threshold crossing and the release; the
+        // press deferral gives the move one pass with the button still down.
+        frame(
+            &ctx,
+            &mut source,
+            &mut text,
+            true,
+            vec![
+                egui::Event::PointerMoved(to),
+                egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        let dropped = frame(&ctx, &mut source, &mut text, true, vec![]);
+        assert!(dropped.changed, "batched motion and release must still move the span");
+        assert_eq!(text, "\nenda🦊\u{100000}b");
+        assert_eq!(selected_range(&ctx, id, &text), 4..8);
+        assert_ne!(text, original);
+    }
+
+    #[test]
+    fn a_triple_click_keeps_the_line_selection() {
+        let ctx = egui::Context::default();
+        let (mut source, _) = fixture();
+        let mut text = "alpha beta\ngamma".to_owned();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+        }
+        let shown = frame(&ctx, &mut source, &mut text, true, vec![]);
+        let galley = shown.galley.expect("galley");
+        let origin = shown.galley_pos.expect("galley origin");
+        let word = galley.pos_from_cursor(CCursor::new(1));
+        let at = origin + word.center().to_vec2();
+        for _ in 0..3 {
+            frame(&ctx, &mut source, &mut text, true, click(at, egui::PointerButton::Primary, true));
+            frame(&ctx, &mut source, &mut text, true, click(at, egui::PointerButton::Primary, false));
+        }
+        assert_eq!(selected_range(&ctx, id, &text), 0..10, "triple click selects the line");
+        assert_eq!(text, "alpha beta\ngamma");
     }
 
     #[test]
