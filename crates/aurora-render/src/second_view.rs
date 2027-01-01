@@ -16,11 +16,18 @@
 //! atlas). The picture lands in a texture of its own that egui shows
 //! through a paint callback (`paint`), with no readback and no wait: the
 //! window shows the picture drawn after the frame before.
+//!
+//! That renderer is made on a worker ([`Making`]) the first time the window
+//! asks for a picture: with ray tracing on, its pipelines are not the
+//! window's (it traces nothing), and compiling them held the render thread
+//! for 10 s and more, the graphics card taken for stuck (#6856, #7076).
 
 use crate::packet::{FramePacket, SurfaceState};
 use crate::types::{DrawCmd, DrawLists};
 use glam::{Mat4, Vec3};
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SendError, TryRecvError, sync_channel};
+use std::sync::{Arc, Weak};
+use std::time::Instant;
 
 /// What the viewer asks the second camera to draw this frame: where it
 /// looks from, its projection (reverse-Z infinite, as the window's) and
@@ -294,6 +301,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             height,
             presentation: main.surface.presentation,
             fg_allowed: main.surface.fg_allowed,
+            fg_rate: main.surface.fg_rate,
             // a texture shown in the interface, never a swapchain: never
             // minimised (and never 0 x 0 here, `second_view_packet`)
             minimised: false,
@@ -330,9 +338,34 @@ pub(crate) struct Target {
     pub texture: wgpu::Texture,
     pub id: egui::TextureId,
     pub size: [u32; 2],
+    /// It holds a picture of the view ([`holds_picture`]).
+    pub drawn: bool,
+}
+
+/// Whether the picture's texture holds a picture after a frame, `held` one
+/// before it: not when the renderer was without its targets (`cleared`: it
+/// only cleared the texture), and one the device did not take (`drew` false)
+/// left the texture as it was.
+pub(crate) fn holds_picture(held: bool, cleared: bool, drew: bool) -> bool {
+    !cleared && (held || drew)
+}
+
+/// Whether the second camera's window still waits for a picture: it asks
+/// for one (`wanted`), its renderer is there or can be made (`possible`:
+/// refused by the video memory, it is tried again), and the window's frame
+/// had none to show (`shown`). True between two tries as well, and while the
+/// renderer is there but the memory refuses the picture's own texture or
+/// targets.
+pub(crate) fn still_to_come(wanted: bool, possible: bool, shown: bool) -> bool {
+    wanted && possible && !shown
 }
 
 impl Target {
+    /// What egui shows of it: nothing until the view is drawn into it.
+    pub fn shown(&self) -> Option<egui::TextureId> {
+        self.drawn.then_some(self.id)
+    }
+
     /// A texture of the renderer's output `format` that the second backend
     /// draws into, shown by egui through its plain view, as the previews
     /// are (preview.rs): the post pass writes display-encoded values, which
@@ -365,18 +398,230 @@ impl Target {
         let bytes = u64::from(size[0]) * u64::from(size[1]) * u64::from(format.block_copy_size(None).unwrap_or(4));
         let (texture, view) = crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false)?;
         let id = egui.register_native_texture(device, &view, wgpu::FilterMode::Linear);
-        Ok(Target { texture, id, size })
+        Ok(Target {
+            texture,
+            id,
+            size,
+            drawn: false,
+        })
     }
 }
 
-/// Frames without a request after which the second backend is let go
+/// Frames without a request after which the second backend is let go, or
+/// given up while it is made
 /// (its targets and shadow atlas): a window closed, not one that skipped a
 /// frame (a photo, a minimised window).
 pub(crate) const IDLE_FRAMES: u32 = 120;
 
+/// The second view's renderer (`T`) while a worker makes it: the frames go
+/// on, and each looks whether it is there ([`Making::take`]). One nobody
+/// waits for any more is given up ([`Making::withdraw`]): what its worker
+/// still hands over is dropped by the frame that takes it, on the thread
+/// that draws.
+pub(crate) struct Making<T> {
+    /// The worker goes on as long as this is held: None once given up.
+    ticket: Option<Arc<()>>,
+    done: Receiver<T>,
+    pub started: Instant,
+}
+
+/// What [`Making::take`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Made<T> {
+    /// The worker is not through yet.
+    NotYet,
+    Ready(T),
+    /// The worker ended with nothing: it panicked.
+    Nothing,
+}
+
+impl<T: Send + 'static> Making<T> {
+    /// Starts `make` on a worker with a stack of `stack` bytes. It is given
+    /// what tells it that nobody waits for it any more (no strong count
+    /// left). `unwanted` takes what it made when this is gone by then (the
+    /// window's renderer went first, on a lost device).
+    pub fn start(
+        stack: usize,
+        make: impl FnOnce(&Weak<()>) -> T + Send + 'static,
+        unwanted: fn(T),
+    ) -> std::io::Result<(Self, std::thread::JoinHandle<()>)> {
+        let ticket = Arc::new(());
+        let waiting = Arc::downgrade(&ticket);
+        let (tx, done) = sync_channel(1);
+        let worker = std::thread::Builder::new()
+            .name("aurora-second-view".into())
+            .stack_size(stack)
+            .spawn(move || {
+                if let Err(SendError(made)) = tx.send(make(&waiting)) {
+                    unwanted(made);
+                }
+            })?;
+        let making = Self {
+            ticket: Some(ticket),
+            done,
+            started: Instant::now(),
+        };
+        Ok((making, worker))
+    }
+
+    /// Nobody waits for it any more: the worker stops at the next pipeline
+    /// (one the driver is compiling is not interrupted).
+    pub fn withdraw(&mut self) {
+        self.ticket = None;
+    }
+
+    pub fn withdrawn(&self) -> bool {
+        self.ticket.is_none()
+    }
+
+    pub fn take(&mut self) -> Made<T> {
+        match self.done.try_recv() {
+            Ok(made) => Made::Ready(made),
+            Err(TryRecvError::Empty) => Made::NotYet,
+            Err(TryRecvError::Disconnected) => Made::Nothing,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    /// Until the worker is through: what it handed over.
+    fn waited<T: Send + 'static>(making: &mut Making<T>) -> Made<T> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match making.take() {
+                Made::NotYet if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+                made => return made,
+            }
+        }
+    }
+
+    /// The frames find nothing while the worker is at it, and never wait for
+    /// it; then what it made, once.
+    #[test]
+    fn a_frame_never_waits_for_the_renderer_being_made() {
+        let (go, held) = sync_channel::<()>(1);
+        let (mut making, worker) = Making::start(
+            1 << 20,
+            move |_| {
+                let _ = held.recv();
+                std::thread::current().id()
+            },
+            |_| {},
+        )
+        .expect("worker");
+        // (a `take` that waited would never return: the worker is held)
+        for _ in 0..3 {
+            assert_eq!(making.take(), Made::NotYet);
+        }
+        assert!(!making.withdrawn());
+        go.send(()).expect("worker held");
+        let Made::Ready(made_on) = waited(&mut making) else {
+            panic!("nothing made");
+        };
+        assert_ne!(made_on, std::thread::current().id(), "made on the thread that draws");
+        worker.join().expect("worker");
+        assert_eq!(making.take(), Made::Nothing);
+    }
+
+    /// Given up, the worker learns it and stops early, and what it had made
+    /// all the same comes back to the thread that draws, not to `unwanted`.
+    #[test]
+    fn a_renderer_given_up_stops_its_worker_and_is_handed_back() {
+        static UNWANTED: AtomicU32 = AtomicU32::new(0);
+        let (mut making, worker) = Making::start(
+            1 << 20,
+            |waiting| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while waiting.strong_count() > 0 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                waiting.strong_count()
+            },
+            |_| {
+                UNWANTED.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .expect("worker");
+        assert_eq!(making.take(), Made::NotYet);
+        making.withdraw();
+        assert!(making.withdrawn());
+        assert_eq!(waited(&mut making), Made::Ready(0), "the worker went on");
+        worker.join().expect("worker");
+        assert_eq!(UNWANTED.load(Ordering::Relaxed), 0);
+    }
+
+    /// The window's renderer gone first (a lost device): the worker learns
+    /// it as well, and `unwanted` takes what it made.
+    #[test]
+    fn a_renderer_nobody_takes_goes_to_unwanted() {
+        static UNWANTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        let (go, held) = sync_channel::<()>(1);
+        let (making, worker) = Making::start(
+            1 << 20,
+            move |waiting| {
+                let _ = held.recv();
+                waiting.strong_count()
+            },
+            |made| UNWANTED.lock().expect("lock").push(made),
+        )
+        .expect("worker");
+        drop(making);
+        go.send(()).expect("worker held");
+        worker.join().expect("worker");
+        assert_eq!(*UNWANTED.lock().expect("lock"), [0]);
+    }
+
+    /// A worker that panics leaves no renderer, and is told from one still
+    /// at work: the window does not wait for ever.
+    #[test]
+    fn a_worker_that_panics_is_not_waited_for() {
+        let (mut making, worker) = Making::<u32>::start(1 << 20, |_| std::panic::resume_unwind(Box::new("down")), |_| {}).expect("worker");
+        assert!(worker.join().is_err());
+        assert_eq!(making.take(), Made::Nothing);
+    }
+
+    /// #7076: the window waits from its first request until a picture is
+    /// there, whatever holds it up: the worker, the time between two tries
+    /// with the video memory full, the picture's own texture refused.
+    #[test]
+    fn a_picture_is_still_to_come_until_one_can_be_shown() {
+        assert!(still_to_come(true, true, false));
+        assert!(!still_to_come(true, true, true), "it is there");
+        assert!(!still_to_come(true, false, false), "it never comes: the renderer cannot be made");
+        assert!(!still_to_come(false, true, false), "the window is closed or paused");
+    }
+
+    /// A first draw the device rejects leaves the texture empty: the picture
+    /// is still to come. A later one leaves the picture before it.
+    #[test]
+    fn a_rejected_draw_makes_no_picture_and_takes_none_away() {
+        assert!(!holds_picture(false, false, false), "nothing was ever drawn into it");
+        assert!(holds_picture(false, false, true));
+        assert!(holds_picture(true, false, false), "the picture before is still there");
+        assert!(!holds_picture(true, true, false), "the texture was cleared");
+    }
+
+    /// The picture's texture is there before anything is drawn into it: the
+    /// window shows none of it until then.
+    #[test]
+    fn a_picture_not_drawn_yet_is_not_shown() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut egui = egui_wgpu::Renderer::new(&device, format, Default::default());
+        let mut target = Target::new(&device, &mut egui, format, [8, 8]).expect("texture");
+        assert_eq!(target.shown(), None);
+        target.drawn = true;
+        assert_eq!(target.shown(), Some(target.id));
+    }
 
     fn cmd(record: u32, x: f32, radius: f32) -> DrawCmd {
         DrawCmd {

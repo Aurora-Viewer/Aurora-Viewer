@@ -265,7 +265,7 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
     loop {
         let i = next_light(&w);
         if (i < 0) { break; }
-        let lt = frame.lights[i];
+        let lt = frame_light(i);
         let to = lt.pos_radius.xyz - p;
         let d = length(to);
         if (d >= lt.pos_radius.w || d < 1e-3) { continue; }
@@ -282,11 +282,11 @@ fn fog_local_light(p: vec3<f32>, dir: vec3<f32>, frag: vec2<f32>, g: f32) -> vec
     loop {
         let i = next_light(&pw);
         if (i < 0) { break; }
-        let lt = frame.lights[i];
+        let lt = frame_light(i);
         let to = lt.pos_radius.xyz - p;
         let d = length(to);
         if (d >= lt.pos_radius.w || d < 1e-3) { continue; }
-        let tc = frame.projectors[i].matrix * vec4<f32>(p, 1.0);
+        let tc = frame_projector(i).matrix * vec4<f32>(p, 1.0);
         if (tc.z < 0.0 || tc.w <= 0.0) { continue; }
         let uv = tc.xy / tc.w;
         let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));

@@ -227,7 +227,7 @@ pub(super) fn scene_tiles(s: &Settings, panel: &SnapshotUi, given: &Given) -> Ve
             tr!("photo-quality"),
             s.quality,
             flat,
-            Some(tr!("photo-quality-hint")),
+            Some(tr!("photo-quality-help")),
         ),
         (Flip::Dof, tr!("photo-section-dof"), s.dof.enabled, flat, None),
         (Flip::Huds, tr!("photo-huds"), s.huds, flat, None),

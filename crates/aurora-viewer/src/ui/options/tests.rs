@@ -1831,6 +1831,40 @@ fn the_conversations_choice_switches_the_style() {
     }
 }
 
+/// The button under frame generation's line: the limit goes to the number
+/// it names, and stays on.
+#[test]
+fn the_frame_generation_button_sets_the_limit_it_names() {
+    let mut frames = Frames::new();
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let (p, d) = (crate::theme::Theme::default().palette(), Settings::default());
+    assert_eq!((s.fps_cap, s.fps_limit), (true, 60));
+    let label = aurora_i18n::tr!("ui-options-dlss-fg-limit-button", fps = 240);
+    assert!(label.contains("240"), "{label}");
+    let mut frame = |events, s: &mut Settings| {
+        let texts = frames.run(events, |ui| {
+            ui.set_width(700.0);
+            let mut cx = Cx::new(ui, p, s, &d, &mut st, &mut r, Mode::Show, "");
+            cx.group("NVIDIA DLSS", |cx| pages::graphics::fg_limit_row(cx, 240));
+            let changed = cx.changed;
+            drop(cx);
+            r.changed |= changed;
+        });
+        (texts, r.changed)
+    };
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(Vec::new(), &mut s).0;
+    }
+    let at = texts.iter().find(|t| t.source == label).expect("the button").rect.center();
+    let mut changed = false;
+    for events in click(at) {
+        changed = frame(events, &mut s).1;
+    }
+    assert_eq!((s.fps_cap, s.fps_limit), (true, 240));
+    assert!(changed, "saved");
+}
+
 #[test]
 fn the_dot_of_a_modified_row_puts_it_back() {
     let mut frames = Frames::new();
@@ -4371,4 +4405,50 @@ fn preferences_search_follows_the_language_file_and_the_money() {
     assert_eq!(hits("linden dollars"), balance, "{}", aurora_i18n::tr!("ui-options-show-balance"));
     aurora_i18n::set_currency("");
     aurora_i18n::select("default", None);
+}
+
+/// The page of game controls draws the rows of one mode: Quick Find opens it
+/// on the mode of the row it found, whatever was edited or waited for before.
+#[test]
+fn a_row_of_another_game_control_mode_shows_its_mode() {
+    use crate::game_control::Mode as Gc;
+    let index = palette_index().expect("built at once in a test");
+    let rows = index.iter().map(|r| &r.row).filter(|r| r.page == Page::GameControls && r.tab == 0);
+    let mut modes = HashSet::new();
+    for row in rows {
+        let mode = row
+            .key
+            .split_once(':')
+            .and_then(|(_, link)| pages::game_controls::mode_of_link(link));
+        let edited = if mode == Some(Gc::Captive) { Gc::Avatar } else { Gc::Captive };
+        let mut st = OptionsUi {
+            game_control_mode: Some(edited),
+            game_control_capture: Some(pages::game_controls::Capture {
+                mode: edited,
+                axis: false,
+                action: crate::game_control::mappings::button_choices(edited)[0],
+            }),
+            ..Default::default()
+        };
+        st.open_row(row);
+        assert_eq!(st.game_control_mode, Some(mode.unwrap_or(edited)), "{}", row.key);
+        assert_eq!(st.game_control_capture.is_some(), mode.is_none(), "{}", row.key);
+        modes.extend(mode.map(|mode| mode as u8));
+    }
+    assert_eq!(modes.len(), Gc::ALL.len(), "a row of each mode");
+
+    // on the page itself
+    let row = index
+        .iter()
+        .map(|r| &r.row)
+        .find(|r| r.key.ends_with(":game_control.flycam_allow_roll"));
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Avatar),
+        ..Default::default()
+    };
+    st.open_row(row.expect("the row"));
+    let (mut s, mut r) = (Settings::default(), OptionsResult::default());
+    let texts = page_frame(&mut Frames::new(), &mut s, &mut st, &mut r, Page::GameControls, 0, Vec::new());
+    let label = aurora_i18n::tr!("game-control-allow-roll");
+    assert!(texts.iter().any(|t| t.source == label), "the page shows it");
 }
