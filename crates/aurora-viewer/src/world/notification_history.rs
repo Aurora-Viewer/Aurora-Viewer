@@ -1,7 +1,7 @@
 //! History of the notification center: every notification read, answered or
 //! closed, with what became of it, so that one acknowledged by mistake can be
 //! found again. Kept per account between sessions (`notification_history.json`
-//! in the account folder, 30 days and 500 entries at most), read and written
+//! in the account folder, 30 days, 500 entries and 100 songs at most), read and written
 //! on a worker thread with the forward-compatible reading of `tolerant`, never
 //! sent anywhere. Aurora's own: Firestorm's notification well forgets what was
 //! closed.
@@ -17,6 +17,8 @@ use uuid::Uuid;
 pub const FILE: &str = "notification_history.json";
 /// Entries kept: the newest 500, none older than 30 days.
 pub const MAX_ENTRIES: usize = 500;
+/// Songs of the radio kept beside them: the newest 100.
+pub const MAX_SONGS: usize = 100;
 pub const MAX_AGE_SECS: u64 = 30 * 24 * 3600;
 
 /// What the card looked like (its icon and accent in the list).
@@ -308,10 +310,23 @@ impl History {
         self.early.is_empty() && self.entries.is_empty()
     }
 
-    /// 500 entries at most, none older than 30 days.
+    /// 500 entries at most and 100 songs beside them, none older than 30
+    /// days. The songs have their own limit: a radio left on would push
+    /// every other notice out of a shared one (#7765).
     fn prune(&mut self, now: u64) {
-        self.entries.retain(|e| now.saturating_sub(e.time) <= MAX_AGE_SECS);
-        self.entries.truncate(MAX_ENTRIES);
+        let (mut songs, mut others) = (0, 0);
+        self.entries.retain(|e| {
+            if now.saturating_sub(e.time) > MAX_AGE_SECS {
+                return false;
+            }
+            let (kept, max) = if e.song {
+                (&mut songs, MAX_SONGS)
+            } else {
+                (&mut others, MAX_ENTRIES)
+            };
+            *kept += 1;
+            *kept <= max
+        });
     }
 
     fn save(&self) {
@@ -503,6 +518,27 @@ mod tests {
             h.entries().next().map(|e| e.title.as_str()),
             Some(format!("n{}", MAX_ENTRIES + 19).as_str())
         );
+    }
+
+    /// A radio left on for days never pushes another notice out of the
+    /// history, and the notices never push the songs out (#7765).
+    #[test]
+    fn songs_never_cost_another_entry() {
+        let mut h = History::default();
+        let now = now_secs();
+        for i in 0..MAX_ENTRIES {
+            h.add(entry(now, &format!("n{i}")));
+        }
+        for i in 0..(MAX_ENTRIES + 20) {
+            h.add(song(now, &format!("s{i}")));
+        }
+        let count = |h: &History, song: bool| h.entries().filter(|e| e.song == song).count();
+        assert_eq!((count(&h, false), count(&h, true)), (MAX_ENTRIES, MAX_SONGS));
+        assert!(h.entries().any(|e| e.title == "n0"), "the oldest notice is still there");
+        assert_eq!(h.entries().next().map(|e| e.body.clone()), Some(format!("s{}", MAX_ENTRIES + 19)));
+        h.add(entry(now, "one more"));
+        assert_eq!((count(&h, false), count(&h, true)), (MAX_ENTRIES, MAX_SONGS));
+        assert!(!h.entries().any(|e| e.title == "n0"), "only another notice takes its place");
     }
 
     #[test]

@@ -921,7 +921,11 @@ impl Notifications {
             quiet: false,
             maturity: 0,
         });
-        if self.list.len() > MAX {
+        // the song of the radio has a place of its own beside them: it takes
+        // no other notice's, and none takes it (#7765)
+        let song = |n: &Notification| matches!(n.data, Data::Song);
+        let max = MAX + usize::from(self.list.iter().any(song));
+        if self.list.len() > max {
             // the oldest that needs no answer goes, then the oldest question
             // of a script: an offer, an alert are not lost to objects that
             // ask without end. Nothing but offers left, news that need no
@@ -929,16 +933,17 @@ impl Notifications {
             // a script's question go themselves, and only another offer takes
             // the oldest one's place. The first three go before a script's
             // question too, which an alert does replace
-            let (older, new) = self.list.split_at(MAX);
-            let news = |n: &Notification| !n.interactive() || matches!(n.data, Data::Complexity { .. });
+            let (older, new) = self.list.split_at(max);
+            let news = |n: &Notification| !song(n) && (!n.interactive() || matches!(n.data, Data::Complexity { .. }));
             let script = |n: &Notification| matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. } | Data::Url { .. });
             let passing = |n: &Notification| matches!(n.data, Data::Presence { .. } | Data::Message { .. } | Data::Complexity { .. });
             let i = older
                 .iter()
                 .position(news)
-                .or_else(|| new.iter().all(passing).then_some(MAX))
+                .or_else(|| new.iter().all(passing).then_some(max))
                 .or_else(|| older.iter().position(script))
-                .unwrap_or(if new.iter().all(|n| news(n) || script(n)) { MAX } else { 0 });
+                .or_else(|| new.iter().all(|n| news(n) || script(n)).then_some(max))
+                .unwrap_or_else(|| older.iter().position(|n| !song(n)).unwrap_or(0));
             self.list.remove(i);
         }
         self.next
@@ -1661,6 +1666,43 @@ mod tests {
         let last = offer(&mut n, 200);
         assert_eq!(n.list.len(), MAX);
         assert!(n.list[0].id != first && n.list[MAX - 1].id == last);
+    }
+
+    /// A full list loses nothing to the radio, whatever it is full of, and
+    /// the song that plays stays when something else arrives (#7765).
+    #[test]
+    fn a_song_never_costs_another_notice() {
+        let news = |_: u128| Data::None;
+        let menu = |_: u128| Data::Url("https://example.com".into());
+        let offer = |i: u128| Data::RlvaQuery {
+            from: Uuid::from_u128(i),
+            exceptions: false,
+        };
+        let kinds: [&dyn Fn(u128) -> Data; 3] = [&news, &menu, &offer];
+        for data in kinds {
+            let mut n = Notifications::default();
+            let songs = |n: &Notifications| n.list.iter().filter(|e| matches!(e.data, Data::Song)).count();
+            // the song first, so that it is the oldest of the full list
+            n.play_song("Now playing", "Low Tide - Lanterns");
+            let ids: Vec<u64> = (1..=MAX as u128).map(|i| n.push(Kind::Info, "Notice", "", data(i))).collect();
+            let others = |n: &Notifications| {
+                n.list
+                    .iter()
+                    .filter(|e| !matches!(e.data, Data::Song))
+                    .map(|e| e.id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!((others(&n), songs(&n)), (ids.clone(), 1));
+            n.push(Kind::Info, "One more", "", data(500));
+            assert_eq!((others(&n).len(), songs(&n)), (MAX, 1), "one of the others went, not the song");
+            let ids = others(&n);
+            for i in 0..5 {
+                n.play_song("Now playing", format!("Song {i}"));
+                assert_eq!((others(&n), songs(&n)), (ids.clone(), 1));
+            }
+            n.end_song();
+            assert_eq!((others(&n), songs(&n)), (ids, 0));
+        }
     }
 
     #[test]

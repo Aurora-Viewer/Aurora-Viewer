@@ -488,6 +488,63 @@ fn an_offer_is_told_to_the_system_as_one_and_an_alert_notice_or_answer_as_a_noti
     }
 }
 
+/// The radio played for days, its songs changed, stopped and started again:
+/// every other notice is where it was, in "To do" as in the history, one
+/// that reads like a song included (#7765).
+#[test]
+fn songs_leave_every_other_notice_alone() {
+    let mut w = world();
+    // read: in the history
+    let read = ["Group notice", "Lune paid you L$50", "Low Tide - Lanterns"];
+    for body in read {
+        w.notifications.push(Kind::Info, "Notice", body, Data::None);
+    }
+    w.record_notification_history();
+    w.notifications.read_all();
+    w.record_notification_history();
+    // waiting: in "To do"
+    w.notifications.push(Kind::Info, "Notice", "Kite Season - Open Skies", Data::None);
+    w.notifications
+        .push(Kind::Url, "Page", "A page", Data::Url("https://example.com".into()));
+    let offer = Data::RlvaQuery {
+        from: Uuid::from_u128(0x7A21),
+        exceptions: false,
+    };
+    w.notifications.push(Kind::Friendship, "Jane Doe", "An offer", offer);
+    let waiting = |w: &World| {
+        w.notifications
+            .listed()
+            .filter(|n| !matches!(n.data, Data::Song))
+            .map(|n| (n.id, n.body.clone(), n.read))
+            .collect::<Vec<_>>()
+    };
+    let past = |w: &World| {
+        w.notification_history
+            .entries()
+            .filter(|e| !e.song)
+            .map(|e| e.body.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = (waiting(&w), past(&w), w.notifications.unread());
+    assert_eq!((before.0.len(), before.1.len(), before.2), (3, 3, 3));
+    for i in 0..700 {
+        let song = match i % 3 {
+            0 => "Low Tide - Lanterns".to_owned(),
+            1 => "Kite Season - Open Skies".to_owned(),
+            _ => format!("Song {i}"),
+        };
+        // half the time within one frame, half with the music stopped between
+        w.play_song(&song);
+        if i % 2 == 0 {
+            w.record_notification_history();
+            w.notifications.end_song();
+            w.record_notification_history();
+            w.play_song(&song);
+        }
+        assert_eq!((waiting(&w), past(&w), w.notifications.unread()), before, "after {i} songs");
+    }
+}
+
 /// The music stopped and started over and over leaves one entry in the
 /// history, none while the song plays; the song that comes back after
 /// another one keeps both (#7765).
