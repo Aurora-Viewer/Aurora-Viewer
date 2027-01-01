@@ -416,11 +416,12 @@ function Open-Alone([string]$Path) {
     Test-Is 'an open viewer does not keep a scene waiting' "$($run.Code) $(Get-Lines 'beside.txt') $((& $runs $dir) - $before) $(@(([IO.File]::ReadAllText("$dir/session.json") | ConvertFrom-Json).runs | Select-Object -Last 2 | ForEach-Object { $_.kind }))" '0 0 2 demo window'
 
     # two scenes at once, which use the same folder
+    $before = & $runs $dir
     Set-Meanwhile 'A viewer window opens and closes by itself*' 'demo -Step 2'
     $run = Invoke-Qa 'demo' @{ Step = 2 }
     [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000); $global:QaTest.Meanwhile = $null
     $two = @(([IO.File]::ReadAllText("$dir/session.json") | ConvertFrom-Json).runs | Select-Object -Last 2 | ForEach-Object { $_.picture })
-    Test-Is 'two scenes at once do not share a picture' "$($run.Code) $(@($two | Select-Object -Unique).Count) $(@($two | Where-Object { Test-Path -LiteralPath "$dir/report/$_" }).Count)" '0 2 2'
+    Test-Is 'two scenes at once do not share a picture' "$($run.Code) $((& $runs $dir) - $before) $(@($two | Select-Object -Unique).Count) $(@($two | Where-Object { $_ -and (Test-Path -LiteralPath "$dir/report/$_" -PathType Leaf) }).Count)" '0 2 2 2'
 
     # cleaning up at the moment the viewer has closed
     $env:QA_STAND_IN = 'late crash'
