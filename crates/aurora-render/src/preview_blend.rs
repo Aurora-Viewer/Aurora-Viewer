@@ -206,9 +206,9 @@ impl Exact {
 
     /// The pool of the lists as the last picture asked for it.
     pub fn follow(&mut self, device: &wgpu::Device) {
-        self.lists.after_submit();
+        self.lists.after_submit(device);
         let Some(pages) = self.lists.pool_wanted(device) else { return };
-        let (lists, refused) = crate::gpu_alloc::scoped(device, || Lists::with_pool(device, (self.size[0], self.size[1]), DEPTH, pages));
+        let (lists, refused) = crate::gpu_alloc::scoped(device, || self.lists.resized_pool(device, pages));
         match lists.filter(|_| !refused) {
             Some(lists) => self.lists = lists,
             None => self.lists.pool_refused(),
@@ -217,7 +217,7 @@ impl Exact {
 
     /// A larger pool is on its way: the picture is worth drawing again.
     pub fn short(&self, device: &wgpu::Device) -> bool {
-        self.lists.after_submit();
+        self.lists.after_submit(device);
         self.lists.pool_wanted(device).is_some()
     }
 

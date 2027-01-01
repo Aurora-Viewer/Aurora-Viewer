@@ -265,6 +265,13 @@ pub fn show(ui: &mut Ui, p: &Palette, toolbar: &mut ToolbarUi, settings: &Toolba
     show_children(ui, p, toolbar, settings, &catalogue, parent, &mut HashSet::new());
 }
 
+/// The place to drop of the menu `parent` drawn on `layer`: a torn-off
+/// window and the pop-up of a toolbar button can show the same menu in one
+/// frame, and egui takes an id on one layer only.
+pub(super) fn drop_zone_id(layer: egui::LayerId, parent: &str) -> Id {
+    Id::unique(("main_menu_drop", layer, parent))
+}
+
 fn show_children(
     ui: &mut Ui,
     p: &Palette,
@@ -313,7 +320,10 @@ fn show_children(
                 menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked, &entry.keys)
             }
         });
-        if response.rect.is_positive() {
+        if menu::out_of_place(response.rect) {
+            // what is beside it is not beside it in its menu: no drop there
+            super::drop_preview::protect(ui.ctx(), response.rect, ui.layer_id());
+        } else if response.rect.is_positive() {
             rects.push(response.rect);
             ranks.push(rank);
         }
@@ -332,10 +342,13 @@ fn show_children(
             ui.close();
         }
     }
-    if !settings.locked && ToolbarUi::dragging(ui.ctx()) {
+    // (not in the menus above a torn-off window's own, which it only walks
+    // through: a drop would land in a menu it does not show; nor for an
+    // inventory item, which makes a button of the bars, never an entry here)
+    if !settings.locked && egui::DragAndDrop::has_payload_of_type::<Drag>(ui.ctx()) && menu::tear_drawn() {
         let end = ui.add(egui::Label::new(aurora_i18n::tr!("toolbar-drop-here")).sense(egui::Sense::hover()));
         let rect = rects.iter().copied().fold(end.rect, egui::Rect::union);
-        let zone = ui.interact(rect, Id::unique(("main_menu_drop", parent)), egui::Sense::hover());
+        let zone = ui.interact(rect, drop_zone_id(ui.layer_id(), parent), egui::Sense::hover());
         super::drop_preview::protect(ui.ctx(), rect, ui.layer_id());
         if zone.dnd_hover_payload::<Drag>().is_some()
             && let Some(pos) = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())

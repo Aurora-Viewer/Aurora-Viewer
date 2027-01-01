@@ -7,7 +7,9 @@
 //! (`ui/debug_settings.rs`, Preferences' names) look an entry's other names
 //! up as `<prefix>-<key>` (`menu-keywords-world-property-lines`,
 //! `prefs-keywords-ui-options-draw-distance`), and try a typo only once
-//! nothing is found as typed.
+//! nothing is found as typed. Quick Find (`ui/command_search`) reads both
+//! and the names of the pages (`page-keywords-ui-options-shortcuts`), as
+//! typed.
 
 /// The other names of the entry `key` under `prefix` (comma separated in
 /// the catalogue), lower case, in the interface's language and in English:
@@ -23,6 +25,12 @@ pub fn keywords(prefix: &str, key: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// [`keywords`] of what is labelled `label`, by the key of its text: none
+/// for a label not taken from the catalogue as it is.
+pub fn label_keywords(prefix: &str, label: &str) -> Vec<String> {
+    aurora_i18n::key_of(label).map_or_else(Vec::new, |key| keywords(prefix, key))
 }
 
 /// The shortest query word a typo is forgiven in: below it, one letter off

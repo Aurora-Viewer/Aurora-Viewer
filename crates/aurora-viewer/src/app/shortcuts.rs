@@ -76,6 +76,7 @@ impl App {
     pub(super) fn reveal_contacts(&mut self) {
         match crate::ui::contacts::placement(self.settings.contacts.torn_off) {
             crate::ui::contacts::Placement::TornOff => {
+                crate::ui::widgets::drop_close(&self.egui_ctx, "contacts");
                 crate::ui::widgets::open_floater(&self.egui_ctx, "contacts", &mut self.panels.contacts);
             }
             crate::ui::contacts::Placement::Docked => {
@@ -84,7 +85,7 @@ impl App {
                 // addFloater(this, true): docked into Conversations, selected
                 self.settings.contacts.torn_off = false;
                 self.panels.contacts = false;
-                crate::ui::widgets::open_floater(&self.egui_ctx, "conversations", &mut self.panels.chat);
+                self.chat_ui.open_asked(&self.egui_ctx, &mut self.panels.chat);
                 self.chat_ui.contacts = true;
             }
         }
@@ -92,7 +93,7 @@ impl App {
 
     /// Preferences › Chat › Show the Contacts tab turned on: a torn-off
     /// Contacts goes back into Conversations (LLMultiFloater::addFloater),
-    /// its window left as it is, as closing the torn-off one does.
+    /// the Conversations window left as it is.
     pub(super) fn dock_contacts(&mut self) {
         // LLMultiFloater::addFloater(this, true): docked into Conversations,
         // selected

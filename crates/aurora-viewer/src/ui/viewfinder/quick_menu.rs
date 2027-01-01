@@ -175,7 +175,10 @@ pub(super) fn photo_rows(s: &Settings, panel: &SnapshotUi) -> Vec<Row> {
         .into_iter()
         .map(|a| choice(aspect_label(a), s.aspect == a && !panel.pano, Pick::Format(a)))
         .collect();
-    formats.push(choice(tr!("photo-format-360"), panel.pano, Pick::Pano));
+    formats.push(Choice {
+        off: panel.exposed().filter(|_| !panel.pano),
+        ..choice(tr!("photo-format-360"), panel.pano, Pick::Pano)
+    });
     // (a postcard needs its e-mail, written in All settings: it is there only
     // once chosen)
     let places = [Destination::Disk, Destination::Inventory, Destination::Profile, Destination::Email]

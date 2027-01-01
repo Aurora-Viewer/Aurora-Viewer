@@ -174,7 +174,8 @@ impl ChatStyle {
 }
 
 /// Nearby chat belongs to the layout, unlike account-specific IM sessions.
-/// Hidden keeps its detached window available to the nearby-chat button.
+/// Hidden: detached, its window closed or put away; each way to the nearby
+/// chat shows that window again.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NearbyChatWindow {
     #[default]
@@ -1815,6 +1816,9 @@ pub struct Settings {
     /// Its menus stand under the empty field, to browse them; off by
     /// default, it opens as the field alone. The toggle in the field.
     pub command_search_menus: bool,
+    /// What is used often in Command Search comes first there
+    /// (`ui/command_search/usage.rs`, kept in a file of its own).
+    pub command_search_usage: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2168,10 +2172,9 @@ pub struct Settings {
     pub others_attached_lights: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). 0 to the 4096 the renderer holds, where the
+    /// Legacy Viewer's slider goes to 8192 with 256 by default. 8 in Potato,
+    /// as the Legacy Viewer's Low, and 64 in every other level.
     pub local_light_count: u32,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
@@ -2236,6 +2239,11 @@ pub struct Settings {
     /// next start; `AURORA_DLSS_FG` overrides it for a run). Like `dlss`,
     /// this computer's.
     pub dlss_fg: bool,
+    /// How many frames it makes for each one drawn, 1 to 5 (2x to 6x): the
+    /// most, fewer where the card, its library or the rate shown does not
+    /// carry it (aurora-render fg_count.rs; `AURORA_DLSS_FG_FRAMES`
+    /// overrides it for a run). Like `dlss`, this computer's.
+    pub dlss_fg_frames: u8,
     /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
     /// (`aurora_render::DlssReflex`; off by default; frame generation runs
     /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
@@ -2707,7 +2715,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 61;
+const SETTINGS_VERSION: u32 = 62;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3456,6 +3464,7 @@ impl Default for Settings {
             classic_bars: false,
             command_search: true,
             command_search_menus: false,
+            command_search_usage: true,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -3591,6 +3600,7 @@ impl Default for Settings {
             dlss_model: 0,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: 0,
             dlss_rr_model: 0,
             fsr_fg: false,
@@ -4643,6 +4653,7 @@ impl Settings {
             // never had them, so it takes the new default
             self.conversation_options.plain_text = false;
         }
+        // version 62 (`command_search_usage`) migrates nothing, as version 60
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4662,7 +4673,7 @@ impl Settings {
         self.max_particles = self.max_particles.min(8192);
         self.max_avatars = self.max_avatars.clamp(1, 100);
         self.autotune.sanitize();
-        self.local_light_count = self.local_light_count.min(crate::scene::lights::MAX_LIGHTS as u32);
+        self.local_light_count = self.local_light_count.min(crate::scene::lights::LIST as u32);
         self.complexity_mode = self.complexity_mode.min(2);
         self.avatar_physics_detail = if self.avatar_physics_detail.is_finite() {
             self.avatar_physics_detail.clamp(0.0, 1.0)
@@ -5476,6 +5487,7 @@ impl Settings {
             metalfx_reactive: self.metalfx_reactive,
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
+            dlss_fg_frames: u32::from(self.dlss_fg_frames).clamp(1, aurora_render::DLSS_FG_FRAMES_MOST),
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
             dlss_model: match self.dlss_model {
                 1 => aurora_render::DlssModel::K,
@@ -5522,7 +5534,7 @@ impl Settings {
             specular_aa: self.specular_aa,
             water_reflection_scale: Self::reflection_scale(self.water_reflections),
             mirror_scale: Self::reflection_scale(self.mirrors),
-            probe_slots: self.probe_count.clamp(8, 256),
+            probe_slots: crate::scene::probes::request(self.reflection_probes, self.probe_count).1,
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
@@ -7759,6 +7771,8 @@ mod tests {
         // version 58 build would read this file as its own and drop the
         // palette's values on save
         const _: () = assert!(SETTINGS_VERSION > 58);
+        // 61 is the last without `command_search_usage`
+        const _: () = assert!(SETTINGS_VERSION > 61);
         use crate::keybinds::Action::ShowHuds;
         let mut saved = Settings {
             settings_version: 58,
@@ -8696,12 +8710,12 @@ mod tests {
         Preset::Potato.apply(&mut chosen);
         chosen.local_light_count = all;
         assert_eq!(chosen.sanitized().local_light_count, all);
-        // more than the renderer holds: its 64
+        // more than the renderer holds: its 4096
         let odd = Settings {
-            local_light_count: 500,
+            local_light_count: 5000,
             ..Settings::default()
         };
-        assert_eq!(odd.sanitized().local_light_count, all);
+        assert_eq!(odd.sanitized().local_light_count, 4096);
     }
 
     #[test]

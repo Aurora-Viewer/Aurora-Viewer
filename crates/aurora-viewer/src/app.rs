@@ -296,6 +296,7 @@ mod egui_shadow;
 mod env_apply;
 mod env_day_editor;
 mod env_editor;
+mod exposure;
 mod external_links;
 mod follow;
 mod friend_moment;
@@ -354,6 +355,7 @@ mod outfit_hd;
 mod outfit_portrait;
 mod outside;
 mod own_motion;
+mod painting;
 mod pay;
 mod photo_inventory;
 mod photo_isolate;
@@ -394,6 +396,7 @@ mod spinning_cat;
 mod stand_fidget;
 mod stand_fly;
 mod stream_list;
+pub(crate) mod strobe;
 mod suggest_demo;
 mod task_notecards;
 mod teleport_lookup;
@@ -401,8 +404,10 @@ mod teleport_moment;
 mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
+mod timers;
 mod toolbar_items;
 mod toolbar_notecards;
+pub(crate) mod true_lens;
 mod ui_image_cache;
 mod ui_refine;
 mod uninstall;
@@ -960,6 +965,8 @@ pub struct App {
     stand_fidget: stand_fidget::Fidget,
     follow_ui: ui::follow::FollowUi,
     portal_ui: ui::portals::PortalUi,
+    /// The wolf menu's sub-menus torn off this session (`ui/bars/torn.rs`).
+    torn_menus: ui::bars::torn::TornMenus,
     /// Build › Edit particles (ParticleEditor).
     object_export: crate::build::ui::export::ExportWindow,
     object_export_job: object_export::Job,
@@ -1718,6 +1725,8 @@ pub struct App {
     /// AURORA_CAPTURE: file, frames to capture (several: one file each,
     /// `<name>-<frame>.png`), quit after the last one.
     capture: Option<(Vec<(u64, std::path::PathBuf)>, bool)>,
+    /// Its wait for the second camera's picture.
+    capture_second_camera: second_camera::CaptureWait,
     /// The camera of a sky scenario (AURORA_DEMO_CLOUDS, _SKY_OPTICS,
     /// _NIGHT_SKY) in an automated capture, held until its last frame
     /// (`hold_demo_sky_view`): eye and target.
@@ -2210,7 +2219,7 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.max_avatars = v;
     }
     if let Some(v) = std::env::var("AURORA_LOCAL_LIGHTS").ok().and_then(|v| v.parse::<u32>().ok()) {
-        settings.local_light_count = v.min(crate::scene::lights::MAX_LIGHTS as u32);
+        settings.local_light_count = v.min(crate::scene::lights::LIST as u32);
     }
     shadow_overrides(
         settings,
@@ -2253,8 +2262,16 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_HDR") {
         settings.hdr_emissive = v != "0";
     }
+    match std::env::var("AURORA_PBR").as_deref() {
+        Ok("0") => settings.pbr_enabled = false,
+        Ok("1") => settings.pbr_enabled = true,
+        _ => {}
+    }
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
+    }
+    if let Some(v) = std::env::var("AURORA_MIRRORS").ok().and_then(|v| v.trim().parse::<u8>().ok()) {
+        settings.mirrors = v.min(4);
     }
     // a view from under the ground (the soles of an avatar, the underside
     // of what stands on the land) needs the camera's limits lifted
@@ -2704,6 +2721,7 @@ impl App {
             render_info: Default::default(),
             startup_windows: ui::StartupWindows::new(&panels),
             panels,
+            // (a demo neither reads nor writes what the user uses often)
             command_search: Default::default(),
             chat_ui,
             toolbar_ui: Default::default(),
@@ -2948,6 +2966,7 @@ impl App {
             first_arrival_done: false,
             follow_ui: Default::default(),
             portal_ui: Default::default(),
+            torn_menus: Default::default(),
             object_export: Default::default(),
             object_export_job: Default::default(),
             particle_editor: Default::default(),
@@ -3219,6 +3238,7 @@ impl App {
                     std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
                 )
             }),
+            capture_second_camera: Default::default(),
             demo_sky_view: None,
         }))
     }
@@ -3667,6 +3687,9 @@ impl App {
                         .map(|f| f.info.version + 1);
                     log::info!("demo IncrementCOFVersion: {version:?}");
                     let _ = self.world.apply(NetEvent::CofVersionIncremented(version));
+                }
+                NetCommand::RequestServerAppearance { cof_version } => {
+                    log::info!("demo UpdateAvatarAppearance: COF version {cof_version}")
                 }
                 _ => {}
             }
@@ -4623,10 +4646,12 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.command_search.close();
+        self.command_search.account(None);
         self.vf_end_session();
         self.director.session_ended();
         self.attention.title.set_account(None);
         self.placed_end_session();
+        self.painting_forget();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -4652,7 +4677,7 @@ impl App {
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
-        self.chat_ui.remember_layout(&mut self.settings);
+        self.remember_chat_windows();
         self.settings.show_camera_controls = self.panels.camera_controls;
         self.settings.show_movement_controls = self.panels.movement_controls;
         self.settings.save();
@@ -4716,6 +4741,8 @@ impl App {
         self.pay_ui.session_over();
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
+        // torn-off menus last for the session (`ui/bars/torn.rs`)
+        self.torn_menus.clear(&self.egui_ctx);
         // A preview can already own large buffered downloads.
         self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
         self.object_export = Default::default();
@@ -4851,7 +4878,7 @@ impl App {
         // and the conversation log's filter and selection
         self.conversation_log_ui = Default::default();
         self.chat_import_closed();
-        self.chat_ui = ChatUi::from_settings(&self.settings);
+        self.chat_ui.end_session(&self.egui_ctx, &self.settings);
         self.ao_agent = uuid::Uuid::nil();
         self.appearance_ui = Default::default();
         self.shape_ui = Default::default();
@@ -5764,6 +5791,8 @@ impl App {
                 } else {
                     ui::emoji::recent::Recent::load(crate::settings::account_dir(&l.agent_id))
                 };
+                let folder = crate::settings::account_dir(&l.agent_id);
+                self.command_search.account((!self.demo).then_some(folder.as_path()));
                 // the bars drawn before this frame's copy of the choice
                 // find it already (no arrow flashing in or out at login)
                 self.chat_ui.recent_emojis.control = self.recent_emojis_control();
@@ -6672,8 +6701,9 @@ impl App {
     /// while the boom is still easing out of mouselook towards it —
     /// Escape leaves the transition to finish rather than restarting
     /// it: the pose is already the reset pose in every other respect
-    /// (`settled_except_animation`), and once it lands and the boom has
-    /// reached its distance the next Escape cancels the pilot.
+    /// (`settled_except_animation`), and once it lands (after mouselook,
+    /// once the boom has reached its distance) the next Escape cancels
+    /// the pilot.
     /// Restarting it on every press would prolong exactly the state
     /// that blocks cancellation.
     fn escape_reset_camera_view(&mut self) {
@@ -6994,6 +7024,10 @@ impl App {
         }
         // a studio light's handle let go: it goes back where it was
         if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.placed_escape() {
+            return;
+        }
+        // light painting: the stroke in the hand goes, then Paint
+        if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.painting_escape() {
             return;
         }
         // the Director's playback (or a held playhead) ends on Escape,
@@ -9214,12 +9248,37 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::snapshot::kept_lights::save_before_exit();
         crate::autoreplace::save_before_exit();
+        crate::ui::command_search::usage::save_before_exit();
         crate::tolerant::save_before_exit();
         // once everything is saved: an encoder may need a while, and a quit
         // over a stalled graphics card ends the process after 10 s
         // (`close_while_gpu_stalled`)
         self.director_finish_before_exit(Duration::from_secs(20));
         event_loop.exit();
+    }
+
+    /// A conversation opens in a window of its own (`conversations_own_windows`).
+    fn conversations_own_windows(&self) -> bool {
+        self.settings.conversations_own_windows || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option))
+    }
+
+    /// Keeps the nearby chat's and Contacts' own windows as they are now.
+    fn remember_chat_windows(&mut self) {
+        let contacts_tab = self.settings.show_contacts_tab && !self.settings.contacts.torn_off;
+        // (the chat may not have been drawn yet, where this is set)
+        let own_windows = self.conversations_own_windows();
+        self.chat_ui
+            .answer_asked_open(&self.egui_ctx, &mut self.world, self.panels.chat, contacts_tab, own_windows);
+        self.chat_ui.remember_layout(&mut self.settings);
+        // a window outside closed while the interface is not drawn: its
+        // code, which records it, has not run yet
+        let closing = |id: &str| ui::widgets::close_waits(&self.egui_ctx, id);
+        if closing(&ui::chat::popout::floater_id(None)) && self.settings.nearby_chat_window == crate::settings::NearbyChatWindow::Detached {
+            self.settings.nearby_chat_window = crate::settings::NearbyChatWindow::Hidden;
+        }
+        // (nor may the next session open it again: the panels outlive a logout)
+        self.panels.contacts &= !closing("contacts");
+        self.settings.contacts.remember_window(self.panels.contacts);
     }
 
     /// Hide as soon as Quit is confirmed. A hidden native window may lose its
@@ -9229,6 +9288,11 @@ impl App {
             return;
         }
         self.exit_windows_hidden = true;
+        // opened or closed by a shortcut or their own windows while the
+        // interface was not drawn (after a logout, `back_to_login` did it)
+        if self.in_world() {
+            self.remember_chat_windows();
+        }
         if let Some(window) = self.current_window.upgrade() {
             // (a capture's window is not the user's either: opened neither
             // maximized nor where they left theirs)
@@ -10075,7 +10139,7 @@ impl App {
         // a new call shows its conversation (started, accepted, answered by text)
         let call = self.world.calls.active.as_ref().map(|c| c.initial_session);
         if call.is_some() && call != self.call_shown {
-            ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
+            self.chat_ui.open_unasked(&self.egui_ctx, &mut self.panels.chat);
         }
         self.call_shown = call;
         // the microphone a call wants when it connects or ends (toggle mode)
@@ -10298,6 +10362,7 @@ impl App {
         self.demo_editor_sync_steps();
         self.demo_script_recovery_steps();
         self.world_click_demo_steps();
+        self.painting_hand_demo();
         self.object_menu_demo_steps();
         self.object_export_demo_steps();
         self.release_keys_demo_steps();
@@ -10978,6 +11043,10 @@ impl App {
     }
 
     fn on_left_release(&mut self) {
+        // (the press was a stroke's: the world has none to end)
+        if self.painting_release() {
+            return;
+        }
         let release = self.mouse_release();
         if self.clicks.waiting() {
             // after the press it ends, which still waits for its depth
@@ -11008,6 +11077,11 @@ impl App {
     }
 
     fn apply_left_release(&mut self, release: click_pick::MouseRelease) {
+        // (a press that waited behind a click began the stroke after its
+        // button was let go)
+        if self.painting_release() {
+            return;
+        }
         if self.left_down && self.texture_pipette() {
             if !self.egui_ctx.is_pointer_over_egui() {
                 self.sample_texture();
@@ -11801,17 +11875,26 @@ impl App {
             || i.down
             || self.joystick.motion.player_movement_input()
             || (self.mouse_mode == MouseMode::Steer && self.right_drag);
+        let crouch_key = i.down;
+        let sitting = self.world.agent.is_sitting();
         i.down |= self.joystick.motion.crouch;
         i.down = self.crouch_toggle.apply(
             self.settings.crouch_toggle,
             // A swimmer descends with the key, as in flight (crouch_toggle.rs).
             self.world.agent.flying || self.movement_runtime.state.swimming(),
-            self.world.agent.is_sitting(),
+            sitting,
             i.down,
             i.up || joystick_up,
         );
+        // Scripts get the keyboard's crouch only: the gamepad's joins once
+        // their flags are recorded. A latched one outlasts its button, when
+        // the motion may already be another joystick's.
+        let crouch = i.down;
+        i.down = self.crouch_toggle.keyboard_down(crouch_key, crouch, sitting);
+        let keys = i;
         self.joystick_avatar(&mut i);
-        self.game_control_keyboard(&i);
+        self.game_control_keyboard(&keys, &i);
+        i.down |= crouch;
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();
@@ -12208,7 +12291,7 @@ impl App {
                     self.settings.contacts.torn_off = true;
                 } else {
                     ui::contacts::dock_back(&self.egui_ctx, &mut self.settings.contacts);
-                    ui::widgets::open_floater(&self.egui_ctx, "conversations", &mut self.panels.chat);
+                    self.chat_ui.open_asked(&self.egui_ctx, &mut self.panels.chat);
                 }
             }
         }
@@ -13292,6 +13375,7 @@ impl App {
         {
             self.set_mouselook_grab(true);
         }
+        self.photo_closing();
         // a photo drawn in several frames: from its second part on, the
         // world keeps the instant of the first, time does not step and the
         // network's events wait (snapshot::Hold, rawSnapshot's single call)
@@ -13314,7 +13398,15 @@ impl App {
         let frozen = self.photo_world_frozen();
         let world_dt = if frozen { 0.0 } else { dt };
         // the rez effects and the loading of what the camera finds go on
-        let effects_now = move || if frozen { Instant::now() } else { world_now() };
+        // (but between the frames of a light painting's photo)
+        let effects_at = self.photo_effects_at(still);
+        let effects_now = move || {
+            if frozen {
+                effects_at.unwrap_or_else(Instant::now)
+            } else {
+                world_now()
+            }
+        };
         self.last_frame = now;
         if let Some(t) = self.quit_at
             && now >= t
@@ -13425,9 +13517,13 @@ impl App {
             self.inventory_ui.expand_all = Some(true);
         }
         self.sync_chat_log();
+        let held_back = self.world.status.dnd;
         if !still {
             self.pump_network_events(t_ev);
         }
+        // (after the events: a logout among them takes the notices it finds,
+        // and do not disturb with them)
+        self.end_timers(now, held_back);
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
         self.world.inventory.material_variants.poll();
@@ -13704,6 +13800,21 @@ impl App {
                 for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
                     self.world.apply(event);
                 }
+                // AURORA_DEMO_CHATLOG=restore:senders: the member speaks (#6539)
+                let transcripts = self.world.chat_log.dir();
+                if let Some(event) = crate::demo::chatlog::restore_senders_event(self.frame_count, self.world.agent_id, transcripts) {
+                    self.world.apply(event);
+                }
+                // restore:senders:history: its History window, once the group
+                // has the name its file is under
+                if self.world.groups.group(&crate::demo::DEMO_GROUP2).is_some() && crate::demo::chatlog::restore_senders_history_due() {
+                    let (title, source) = self.world.transcript_of(Some(crate::demo::DEMO_GROUP2));
+                    ui::widgets::place_floater(&self.egui_ctx, "chat_history", egui::pos2(680.0, 44.0), egui::vec2(560.0, 560.0));
+                    self.open_history(None, title, source);
+                    if crate::demo::chatlog::restore_senders_alone() {
+                        self.panels.chat = false;
+                    }
+                }
             }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
             if self.demo
@@ -13891,6 +14002,7 @@ impl App {
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
         let photo = self.photo_frame(&mut gfx.renderer);
+        self.photo_isolation_lent();
         let window_aspect = w as f32 / h.max(1) as f32;
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
@@ -14305,6 +14417,10 @@ impl App {
             self.release_cursor(false);
             gfx.renderer.cut_motion_history();
         }
+        // a strobe: what the avatars recorded look like in this frame, and the
+        // camera it is drawn from
+        self.strobe_begin(&gfx.renderer);
+        self.true_lens_begin(&gfx.renderer);
         let studio_view = self.studio_view(aspect);
         // (both follow `view` when the late camera update rebuilds it, below)
         let mut render_eye = studio_view.map_or(self.camera.position, |v| v.eye);
@@ -14341,7 +14457,12 @@ impl App {
         // what the second camera sees is listed too (its terrain, water and
         // blended faces: our avatar's hair seen from the front)
         self.second_camera_frame(now, dt);
-        cull.second = self.second_camera_planes();
+        cull = self.with_second_camera(cull);
+        // (and what a point of a lens sees beside the view)
+        let through = self.true_lens_reach();
+        if let Some((radius, focus)) = through {
+            cull = cull.through_lens(radius, focus);
+        }
         // The experimental XR worker can look in any direction after these
         // CPU lists are prepared; per-eye GPU culling still uses the real frusta.
         if gfx.renderer.vr_engaged() || (self.demo && std::env::var_os("AURORA_DEMO_XR_WORLD").is_some()) {
@@ -14517,6 +14638,7 @@ impl App {
                 self.ik_editor.stop_editing();
             }
             self.ik_editor.tick_animations(&mut self.scene.anims, &mut self.world.inventory);
+            self.ik_editor.hold_clip(frozen || still);
             self.ik_editor.tick_clip(&self.scene.jobs, &self.egui_ctx, &self.world);
             let partner = self.ik_editor.couple_partner();
             self.world.set_couple_partner(partner);
@@ -14802,6 +14924,9 @@ impl App {
             self.flush_build();
             let camera_changed = late_camera_frame.is_some() || panned;
             if let Some(mut frame) = late_camera_frame {
+                // (a picture of several frames is drawn from one place: the camera in
+                // the hand goes on, which the next one is from)
+                let drawn_from = self.camera_in_hand();
                 let camera_settings = late_camera_settings.unwrap_or_else(|| self.settings.camera.clone());
                 frame.eye_offset = self.scene.eyes_offset(&self.world, &self.world.agent_id);
                 frame.eye_midpoint = self.scene.eyes_midpoint_offset(&self.world, &self.world.agent_id);
@@ -14833,6 +14958,7 @@ impl App {
                         ..current
                     });
                 }
+                self.camera_drawn(drawn_from);
             }
             if keep_photo_view && studio_view.is_none() {
                 self.vf_keep_view();
@@ -14867,7 +14993,10 @@ impl App {
                     texture_aspect,
                     camera_fast,
                 );
-                cull.second = self.second_camera_planes();
+                cull = self.with_second_camera(cull);
+                if let Some((radius, focus)) = through {
+                    cull = cull.through_lens(radius, focus);
+                }
                 if self.settings.debug.freeze_culling {
                     cull = *self.frozen_cull.get_or_insert(cull);
                 }
@@ -14894,6 +15023,8 @@ impl App {
                 self.world.shape_tweens.step(Instant::now());
             }
             self.scene.sync(&mut gfx.renderer, &mut self.world, &cull);
+            self.strobe_record(world_frame);
+            self.strobe_places_aside();
             self.frame_profile.lap(Lap::Sync);
             {
                 // web pages and videos on faces (LLViewerMedia::updateMedia)
@@ -14913,7 +15044,10 @@ impl App {
                     cache_dir: &cache_dir,
                     language: aurora_i18n::grid_language(),
                 };
-                self.media.update(&mut self.world, &mut self.scene, &mut gfx.renderer, &frame);
+                // (as below, for the assets)
+                if !self.painting_waits() {
+                    self.media.update(&mut self.world, &mut self.scene, &mut gfx.renderer, &frame);
+                }
                 for link in std::mem::take(&mut self.media.links) {
                     use ui::context::CtxAction;
                     let act = match ui::web_view::page_action(&link.url, &link.page) {
@@ -15239,12 +15373,16 @@ impl App {
             }
             self.finish_describe(&gfx.renderer);
             let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
-            self.scene
-                .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget, frame_time);
-            if let Some(wants) = self.scene.textures.take_host_wants() {
-                self.send(NetCommand::SyncHostImages(wants));
+            // (a light painting's frames are compared: what is loaded in
+            // between would be left on the picture as many times)
+            if !self.painting_waits() {
+                self.scene
+                    .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget, frame_time);
+                if let Some(wants) = self.scene.textures.take_host_wants() {
+                    self.send(NetCommand::SyncHostImages(wants));
+                }
+                texture_frame = Some(frame_time);
             }
-            texture_frame = Some(frame_time);
         } else {
             let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
             self.scene.rest(&mut gfx.renderer, texture_budget);
@@ -15502,6 +15640,7 @@ impl App {
             env.sun_dir = sun;
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
+        self.options_ui.screen_hz = self.screen_rate.reported_hz();
         // DLSS that Streamline refused after the device opened for it: FSR draws,
         // and Preferences says so (the other states are fixed at the start)
         if matches!(
@@ -15721,41 +15860,64 @@ impl App {
         } else {
             Vec::new()
         };
+        let (shadow_maps, painted_maps) = self.projector_maps(gfx.renderer.max_texture_dimension());
+        // the light painting's part of the frame: its lamps after the studio
+        // lights, and never in a reflection
+        let painted = if in_world && !scene_paused {
+            self.painting_frame(&mut gfx.renderer, view, proj, shadow_maps)
+        } else {
+            self.painting_none()
+        };
+        let adding_up = self.snapshots.canvas.exposing;
         let light_view = in_world.then(|| crate::scene::lights::LightView {
             eye: self.camera.position,
             forward: self.camera.forward(),
-            // the frame's own view, even when the culling is frozen
-            frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+            // the frame's own view, even when the culling is frozen, and
+            // the second camera's: the lights it sees light its picture (a
+            // photo's part draws none: its lights are the photo's alone)
+            frustum: {
+                let main = CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y);
+                if self.snapshots.capturing.is_some() {
+                    main
+                } else {
+                    self.with_second_camera(main)
+                }
+            },
             range: self.settings.draw_distance,
             dt,
             projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
-            projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
-                Settings::shadow_params_of(self.photo_shadow_quality()).0,
-                crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
-                gfx.renderer.max_texture_dimension(),
-            ),
+            projector_shadow_limit: shadow_maps,
+            painted_maps,
             placed_shadows: self.placed_shadows(),
             // (the Avatar Studio shows none of the world: none of its lights)
             world_lights: studio_view.is_none() && !self.placed_only(),
             others_attached_lights: self.settings.others_attached_lights,
             max_lights: self.settings.local_light_count as usize,
             photo: self.snapshots.capturing.is_some(),
+            steady: painted.steady,
         });
-        let (lights, spot_shadows) = match &light_view {
-            Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),
-            _ => (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS]),
+        self.strobe_places_back();
+        let (lights, spot_shadows, mut lights_merged) = match &light_view {
+            Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &painted.lit(&placed)),
+            _ => (
+                Vec::new(),
+                [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS],
+                Vec::new(),
+            ),
         };
-        // (nor do the moments light the Studio's own stage)
-        let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
+        self.world.replayed.clear();
+        // (nor do the moments light the Studio's own stage, nor a frame of a
+        // light painting's sum, which must not differ by them)
+        let own_stage = studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio;
+        let (lights, spot_shadows) = if own_stage || painted.steady {
             (lights, spot_shadows)
         } else {
-            self.with_moment_light(lights, spot_shadows)
+            self.with_moment_light(lights, spot_shadows, &mut lights_merged)
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
-            let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
-            // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
-            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
+            let (level, requested) = crate::scene::probes::request(self.settings.reflection_probes, self.settings.probe_count);
+            let slots = gfx.renderer.probe_slots_held(requested);
             self.probes.follow(slots, level, gfx.renderer.probe_set());
             self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
             self.probes.refresh_per_sec = crate::scene::probes::refresh_rate(self.settings.probe_refresh);
@@ -15772,11 +15934,12 @@ impl App {
             // (its fades go on in the photo mode's frozen world, as the rez
             // effects do, and hold between a photo's parts and a 360°
             // snapshot's faces, which must match)
-            let fade_now = if still || self.capture_360.capturing() {
+            let fade_now = if still || self.capture_360.capturing() || adding_up {
                 world_now()
             } else {
                 effects_now()
             };
+            self.probes.held = adding_up;
             let mut probes = self.probes.update(
                 &self.scene,
                 &self.world,
@@ -15835,7 +15998,8 @@ impl App {
         // (as the renderer's footprint map: in clear weather or with the
         // Weather window's main switch off, no avatar skeleton, prim scan or
         // ground ray)
-        if self.in_world() && !scene_paused && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
+        // (nor by the poses of a strobe, which are not there)
+        if self.in_world() && !scene_paused && !painted.steady && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
             let reach = self.weather_now.footprints_reach() * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
@@ -16011,7 +16175,9 @@ impl App {
             fog_color: env.fog_color,
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
-            exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
+            // (nor does the picture darken as light is painted in it)
+            // (nor for the frames of a strobe, which the avatars leave)
+            exposure_lock: self.viewfinder_on() && (self.snapshots.vf.ae_lock || self.painting_exposure_held()) || painted.steady,
             tonemap_mix: self.settings.tonemap_mix,
             sharpen: self.settings.sharpen,
             glow: self.settings.glow,
@@ -16032,7 +16198,9 @@ impl App {
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
             shadow_intensity: photo_shadows.1,
-            lights,
+            lights: std::sync::Arc::new(lights),
+            lights_merged: std::sync::Arc::new(lights_merged),
+            lights_long: self.settings.local_light_count as usize > crate::scene::lights::MAX_LIGHTS,
             spot_shadows,
             clear_color: Vec4::new(env.fog_color.x, env.fog_color.y, env.fog_color.z, 1.0),
             sky: aurora_render::SkyParams {
@@ -16064,6 +16232,11 @@ impl App {
                 self.dof_frame(&mut gfx.renderer, dt, view)
             },
             motion_blur: self.motion_blur_frame(dt),
+            sum: painted.sum,
+            strobe: painted.strobe,
+            trails: painted.trails,
+            // (once all of it is known: `true_lens_frame`)
+            lens: None,
             // the photo's isolation, "show only" on an empty background
             cutout: self.world.photo_isolation.empty_background(),
             // (the Director's green screen, in place of the checkerboard)
@@ -16181,7 +16354,7 @@ impl App {
         // the Director's fades and titles, drawn into the picture
         fp.rlva_overlays.extend(self.director_finish_overlays((w, h)));
         if let Some(view) = studio_view {
-            self.studio_render(&mut gfx.renderer, &mut fp, view);
+            self.studio_render(&mut gfx.renderer, &mut fp, view, world_clock());
         } else {
             // the lightning, lighting the world (not the avatar studio's
             // stage, which has its own lighting; nor while the 3D drawing is
@@ -16202,6 +16375,9 @@ impl App {
             fp.debris = None;
             fp.rain_look.aurora = [0.0; 4];
         }
+        // the lens, and the point of a true one the frame is seen from: last, the camera
+        // goes there for the drawing alone
+        self.true_lens_frame(&mut fp, painted.lens, lod_height);
         // a photo's look, or the live view's in the photo mode
         let focus = fp.dof.as_ref().map(|d| d.focus);
         self.snapshots.look_focus = focus;
@@ -16222,6 +16398,8 @@ impl App {
         self.scene.parts.lap(Part::ParamsProbes, t_part);
 
         self.frame_profile.lap(Lap::Params);
+        self.strobe_end();
+        self.photo_isolation_back(true);
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
@@ -16687,6 +16865,7 @@ impl App {
             // last: the room egui's own pointer test reads (#6657)
             ui::widgets::record_root_room(ui);
         });
+        self.photo_isolation_back(false);
         // the layers of tooltips and popups no longer shown, a capture's too
         self.layout_autosave.prune_layers(&ctx);
         // a capture leaves the user's layout as it is (as at exit)
@@ -17016,7 +17195,8 @@ impl App {
         // not (Loading, interface hidden), and the cross of their window
         // outside while their code does not run (`outside::keep`)
         let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
-        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
+        let palette_changed = self.command_search.take_unsaved();
+        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) || palette_changed {
             self.settings.save();
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
@@ -17261,6 +17441,11 @@ impl App {
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
         }
+        // (as the scene is now, which tells the view's lens to begin again)
+        self.snapshots.lens.drawn(&fp);
+        // (a frame of a light painting's sum: the first one's, but for the lamps)
+        let fp = self.snapshots.canvas.params(fp);
+        self.snapshots.strobe.drawn(&fp);
         // (the frame's own decision, `fp.scene_paused`, not the pause as it
         // is now: the lists were not built for a frame that began paused,
         // and the pause may end during it, the button pressed in the
@@ -17280,7 +17465,8 @@ impl App {
             gfx.renderer.set_rain_surfaces(raining);
         }
         // the second camera's view, drawn after this frame
-        gfx.renderer.second_view = self.second_camera_job;
+        // (it has no part in a strobe: it would show one pose after the other)
+        gfx.renderer.second_view = self.second_camera_job.filter(|_| painted.strobe.is_none() || !painted.steady);
         // HUD and UI demand are now known. A skipped frame leaves the
         // reductions in the streamer for a fresh eligibility check.
         let textures = &mut self.scene.textures;
@@ -17289,6 +17475,7 @@ impl App {
                 textures.reduce_for_render(renderer, frame);
             }
         };
+        let frames_built = gfx.renderer.frames_built();
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
             gfx.renderer.capture_world_with_texture_update(fp, lists, &mut reduce_textures)
         } else {
@@ -17301,6 +17488,16 @@ impl App {
         self.picture_order_frame(standard_order, part, film_frame);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
+        let built = gfx.renderer.frames_built() != frames_built;
+        self.snapshots.canvas.built(built);
+        self.snapshots.canvas.told(stats.picture_sum, Instant::now());
+        // (a pose changed in the frozen world, by a handle, a key or a value typed: the
+        // palettes, sent every frame, do not tell it)
+        let posing = self.ik_editor.open && self.ik_editor.posing();
+        let poses = posing && (self.ik_editor.poses_changed() || self.egui_ctx.input(|i| i.pointer.any_down()));
+        self.snapshots.canvas.busy = stats.records_uploaded > 0 || poses;
+        self.strobe_told(built, stats.strobe, stats.records_uploaded > 0 || poses);
+        self.true_lens_told(built, &stats, stats.records_uploaded > 0 || poses);
         self.last_render = stats;
         self.busy_pause_frame(gfx.renderer.vr_engaged());
         gfx.renderer.ray_tracing_held = self.director.recording.is_some();
@@ -17367,15 +17564,17 @@ impl App {
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
         // the Director's render is not held to the user's limit while the
-        // film has a frame to draw
-        let rendering = self.director.films.frame_due(Instant::now());
+        // film has a frame to draw, nor a photo made of several: a lens has a
+        // hundred pictures, none of them for the eye
+        let exposing = self.photo_exposing().is_some();
+        let rendering = self.director.films.frame_due(Instant::now()) || exposing;
         let cap = frame_limits(rendering)(
             &self.settings,
             self.in_front(),
             gfx.renderer.vr_engaged(),
             self.in_world(),
             monitor_hz,
-            timed || self.director_filming(),
+            timed || self.director_filming() || exposing,
             crate::cli::get().fps_limit,
         );
         // another viewer in front on this card: a window behind draws slowly
@@ -17386,7 +17585,7 @@ impl App {
             self.seen_in_front(),
             self.instances.peers().in_front() || (self.demo && crate::instances::demo_peer_front()),
             timed,
-            self.director_filming(),
+            self.director_filming() || exposing,
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
@@ -17403,6 +17602,11 @@ impl App {
         // (after it: frame generation rests while it holds the rate)
         gfx.renderer
             .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
+        // (DLSS makes no more frames than leave enough drawn under the cap
+        // and the screen's rate: the one the system reports, never the 60 Hz
+        // the limiter takes for one it does not)
+        gfx.renderer
+            .set_frame_generation_rate(cap, self.screen_rate.reported_hz().unwrap_or(0.0));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
         // not the frames shown, so it paces the loop only when the drawn
@@ -17817,6 +18021,13 @@ impl App {
                 log::info!("demo freeze world: teleport to {to:.1?}, frozen {}", self.photo_world_frozen());
             }
         }
+        if self.demo
+            && let Some(away) = crate::demo::couple_dance::away()
+        {
+            for event in crate::demo::couple_dance::events(self.frame_count, away) {
+                self.world.apply(event);
+            }
+        }
         if self.demo && crate::demo::seat_kill::on() {
             for event in crate::demo::seat_kill::events(self.frame_count) {
                 self.world.apply(event);
@@ -18100,6 +18311,7 @@ impl App {
             }
         }
         if let Some((files, exit)) = &mut self.capture {
+            self.capture_second_camera.frame(gfx.renderer.second_view_preparing());
             if !self.inventory_images.auto_capture_pending
                 && files.iter().any(|(at, _)| *at <= self.frame_count)
                 && self.inventory_images.capturing.is_none()
@@ -18109,21 +18321,31 @@ impl App {
                 // asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
                 && !gfx.renderer.order_pending()
+                // (nor a second camera's window still without its picture)
+                && self
+                    .capture_second_camera
+                    .over(gfx.renderer.second_view_preparing(), Instant::now())
             {
                 gfx.renderer.capture_request = true;
                 self.inventory_images.auto_capture_pending = true;
             }
             // the picture of the earliest pending capture (its own frame may
-            // have been the first to want the stochastic order: then dropped
-            // here, and asked again above once the order is drawn)
+            // have been the first to want the stochastic order, or the second
+            // camera's picture: then dropped here, and asked again above once
+            // that is drawn)
             let picture = gfx.renderer.captured.take();
             if picture.is_some() {
                 self.inventory_images.auto_capture_pending = false;
             }
-            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.captured_order_pending())
-                && !files.is_empty()
+            let second_missing = gfx.renderer.captured_second_preparing();
+            if let Some((w, h, px)) = picture.filter(|_| {
+                !gfx.renderer.captured_order_pending() && (!second_missing || self.capture_second_camera.given_up(Instant::now()))
+            }) && !files.is_empty()
             {
                 let (at, file) = files.remove(0);
+                if second_missing {
+                    log::warn!("frame {at} captured without the second camera's picture: it did not come in time");
+                }
                 match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
                     Err(e) => log::warn!("capture failed: {e}"),
@@ -18702,6 +18924,15 @@ impl App {
             && let Some((eye, target)) = crate::demo::lamp_rows::view(self.frame_count)
         {
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
+        if self.demo
+            && let Some((eye, target, angle)) = crate::demo::still_view::view(self.frame_count)
+        {
+            let at = self.world.agent.position;
+            self.camera
+                .set_view(at + eye, at + target, &mut self.world.agent, &self.settings.camera);
+            self.camera.fov_y = angle.unwrap_or(self.camera.fov_y);
             self.camera.snap();
         }
         // AURORA_DEMO_LAMP_BLINK: a lamp switched off and on
@@ -20468,6 +20699,7 @@ impl App {
                     self.photo_window_toggled_off();
                 } else {
                     self.panels.snapshot = true;
+                    self.snapshots.mode_stays();
                     if self.snapshots.ui.set_pano(true) {
                         self.photo_release_freeze();
                     }
@@ -21919,10 +22151,13 @@ impl App {
             }
         }
         self.options_ui.maturity = self.world.login.is_some().then(|| self.world.agent_access());
-        // the account settings the grid keeps, asked at each opening
+        // the account settings the grid keeps, asked at each opening, and
+        // when the command palette lists one of them
         // (AURORA_DEMO_USERINFO=opensim: another grid's)
         let second_life = self.second_life();
-        self.world.follow_preferences(self.panels.settings, second_life);
+        let looked_at = self.panels.settings || self.command_search.shows_account();
+        self.world.follow_preferences(looked_at, second_life);
+        self.options_ui.logged_out = self.world.login.is_none();
         self.options_ui.account = self.world.login.is_some().then(|| ui::options::privacy::Account {
             info: self.world.user_info.info.clone(),
             show_in_search: self.world.show_in_search(),
@@ -22021,6 +22256,9 @@ impl App {
                 res.changed = true;
                 log::info!("demo text size: frame={} scale={scale:.1}", self.frame_count);
             }
+        }
+        if res.clear_command_search {
+            self.command_search.forget_usage();
         }
         if res.reset_anti_spam {
             self.world.anti_spam.reset();
@@ -23173,6 +23411,7 @@ impl App {
                     chrome.bottom = true;
                 }
                 if self.toolbar_ui.needs_commands(&ctx, self.settings.toolbar.as_ref())
+                    || self.torn_menus.any()
                     || (self.demo && std::env::var_os("AURORA_DEMO_TOOLBAR").is_some())
                 {
                     ui::bars::collect_menu(ui, &p, &mut self.panels, &status);
@@ -23196,7 +23435,22 @@ impl App {
                         generation: self.world.inventory.generation,
                         menus: self.settings.command_search_menus,
                     };
-                    let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
+                    let time_of_day = self.settings.time_of_day;
+                    // (`draw_options` comes later in the frame)
+                    self.options_ui.rlva_camera_preset_locked = self.world.rlva.camera_preset_locked(uuid::Uuid::nil());
+                    self.options_ui.rlva_sendim_locked = self.world.rlva.has("sendim");
+                    // the palette draws controls of Preferences: what
+                    // `draw_options` does around its window for the settings
+                    // another place holds too
+                    let (bar, action) = command_search::edit_as_preferences(&mut self.settings, &mut self.world.rlva, |settings| {
+                        let state = &mut self.options_ui;
+                        let preferences = ui::command_search::Preferences { settings, state };
+                        self.command_search
+                            .show_with(&ctx, &p, &mut self.panels, &status, sources, Some(preferences))
+                    });
+                    if self.settings.time_of_day != time_of_day {
+                        self.panels.time_of_day = self.settings.time_of_day;
+                    }
                     if !self.command_search.is_open() {
                         self.command_search.mark_closed(self.frame_count);
                     }
@@ -23205,6 +23459,7 @@ impl App {
                     }
                     a.command_search = action;
                 }
+                ui::command_search::said(&ctx, &p);
                 self.toolbar_ui.command_search_active = self.command_search.is_open();
                 // the chat bar it was opened from, which "Shown when typing"
                 // puts away while it has no keyboard, takes the keyboard back
@@ -23412,6 +23667,15 @@ impl App {
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
+                // the torn-off menus: windows, shown and hidden with the
+                // others, also while the top bar is not drawn; their
+                // entries ask for their command, run by `dispatch_menu`
+                // (after the lock is set aside: edited as the menu itself; and
+                // after `prepare`, which forgets the last frame's drops)
+                if self.demo {
+                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
+                }
+                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 tb = crate::frame_profile::step("bars_items", tb);
                 // the bars at their own scale (`ui::bar_scale`): laid out in
                 // their own points, what they leave given back on the screen
@@ -23838,7 +24102,7 @@ impl App {
                 {
                     match choice {
                         ui::chat::ButtonMenu::Open => {
-                            ui::widgets::open_floater(ui.ctx(), "conversations", &mut self.panels.chat);
+                            self.chat_ui.open_asked(ui.ctx(), &mut self.panels.chat);
                         }
                         ui::chat::ButtonMenu::CloseAll => {
                             self.chat_ui.request_close_all(&mut self.world, self.settings.confirm_close_all_ims)
@@ -24209,7 +24473,7 @@ impl App {
                 self.chat_ui.plain_text = ui::chat::conversation_options::plain_text_override().unwrap_or(conversation_options.plain_text);
                 // FSOpenIMContainerOnOfflineMessage
                 if std::mem::take(&mut self.world.social.offline_ims) && conversation_options.open_on_offline {
-                    crate::ui::notifications::open_conversations(&ctx, &mut open);
+                    self.chat_ui.open_unasked(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
                 self.chat_ui.unread_mark = self
@@ -24218,8 +24482,7 @@ impl App {
                     .flatten()
                     .unwrap_or(self.settings.conversation_unread_mark);
                 self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
-                self.chat_ui.own_windows = self.settings.conversations_own_windows
-                    || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option));
+                self.chat_ui.own_windows = self.conversations_own_windows();
                 // AURORA_DEMO_CONV_POPOUT: at frame 640, the friend's IM and
                 // the group popped out, or the group opened with the option
                 // on, their windows at the left of the Conversations window
@@ -24239,15 +24502,30 @@ impl App {
                             self.world.social.focus_im = group;
                             ui::chat::demo_place_window(&ctx, group, egui::pos2(40.0, 60.0), size);
                         }
-                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut => {
+                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut | crate::demo::Popout::NearbyClosed => {
                             self.world.social.ims.clear();
                             self.world.social.focus_im = None;
                             self.chat_ui.selected = None;
                             self.chat_ui.contacts = false;
-                            if mode == crate::demo::Popout::NearbyOut {
+                            if mode == crate::demo::Popout::NearbyClosed {
+                                // nothing is left for Conversations to show
+                                // (as AURORA_DEMO_CONTACTS=hidden does)
+                                self.settings.show_contacts_tab = false;
+                            }
+                            if mode != crate::demo::Popout::Nearby {
                                 self.chat_ui.demo_pop_out(&ctx, None, egui::pos2(40.0, 60.0), size);
                             }
                         }
+                    }
+                }
+                if self.demo
+                    && matches!(self.frame_count, 760 | 900)
+                    && crate::demo::popout_scenario() == Some(crate::demo::Popout::NearbyClosed)
+                {
+                    if self.frame_count == 760 {
+                        self.chat_ui.demo_close_nearby(&ctx);
+                    } else {
+                        ui::widgets::toggle_floater(&ctx, "conversations", &mut open);
                     }
                 }
                 // the cards under links, their videos played by the media
@@ -24591,6 +24869,7 @@ impl App {
                     &self.avatar_pics,
                     &self.world,
                     &mut self.chat_ui.wanted_names,
+                    &mut self.chat_ui.wanted_pics,
                 ) && let Err(e) = crate::logging::open_directory(&dir)
                 {
                     log::warn!("cannot open the transcripts folder: {e}");
@@ -25383,7 +25662,7 @@ impl App {
                 self.camera_position_window(&ctx, &p);
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
-                self.second_camera_window(&ctx, &p);
+                self.second_camera_window(&ctx, &p, renderer.second_view_preparing());
                 // (over the Avatar Studio's stage, `studio_overlay` draws them)
                 if !self.avatar_studio.active {
                     self.studio_lights(&ctx, projector);
@@ -26056,7 +26335,7 @@ impl App {
                 crate::frame_profile::step("env_windows", t);
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
-                self.chat_ui.remember_layout(&mut self.settings);
+                self.remember_chat_windows();
                 self.settings.show_camera_controls = self.panels.camera_controls;
                 self.settings.show_movement_controls = self.panels.movement_controls;
                 self.settings.audio.stream_title_window = self.panels.stream_title;
@@ -26794,6 +27073,13 @@ impl ApplicationHandler for App {
                     crate::demo::avatar_cache::WORN_MOTION,
                     Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::typing_animation(), &rig)),
                 );
+            }
+            if let Some(away) = crate::demo::couple_dance::away() {
+                for (id, anim) in crate::demo::couple_dance::animations(away) {
+                    self.scene
+                        .anims
+                        .insert(id, Arc::new(crate::scene::anim::BoundAnim::bind(anim, &rig)));
+                }
             }
             if crate::demo::pose_stand::mode().is_some() {
                 for (id, anim) in crate::demo::pose_stand::animations() {
@@ -28229,7 +28515,10 @@ impl ApplicationHandler for App {
                 match mode {
                     Mode::Restore => {
                         if let Some(dir) = self.world.chat_log.dir() {
-                            chatlog::clear_restore_echo(dir, self.world.agent_id);
+                            chatlog::clear_restore_group(dir, self.world.agent_id);
+                            if let Err(e) = chatlog::seed_restore_senders(dir, self.world.agent_id, &self.world.own_name()) {
+                                log::warn!("demo transcripts not written: {e}");
+                            }
                         }
                         chatlog::seed_restore(&mut self.world);
                         self.world.restore_open_ims(true);
@@ -29533,9 +29822,9 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            // AURORA_DEMO_LIGHTS=<n>: small local lights among the crowd
-            if let Some(n) = crate::demo::lights_count() {
-                for ev in crate::demo::lights_events(n) {
+            // AURORA_DEMO_LIGHTS=<n>[,<layout>]: small local lights among the crowd, or as the layout says
+            if let Some((n, layout)) = crate::demo::lights_count() {
+                for ev in crate::demo::lights_events(n, layout) {
                     self.world.apply(ev);
                 }
             }
@@ -29548,6 +29837,12 @@ impl ApplicationHandler for App {
                 for ev in crate::demo::hair_events(hair, crate::demo::crowd_count().unwrap_or(0)) {
                     self.world.apply(ev);
                 }
+            }
+            // AURORA_DEMO_COUPLE_DANCE=<m>,wings: the mesh one of them wears
+            if crate::demo::couple_dance::wings()
+                && let Some(g) = &mut self.gfx
+            {
+                self.scene.install_demo_wings(&mut g.renderer);
             }
             // AURORA_DEMO_PHYSICS: a physics layer and balls on the body of
             // our avatar and of the one in front of it
@@ -30406,12 +30701,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                // back where it was opened from, as Escape leaves it: egui
-                // keeps the focus while the window is away; left open with
-                // the interface hidden (`command_search_input`), no focus to
-                // give back until it shows again
+                // the palette stays as it is; one left open with the
+                // interface hidden (`command_search_input`) does not come
+                // back with it
                 if self.windows_drawn() {
-                    self.command_search.dismiss(&self.egui_ctx);
+                    self.command_search.window_left(&self.egui_ctx);
                 } else {
                     self.command_search.close();
                 }
@@ -30483,11 +30777,14 @@ impl ApplicationHandler for App {
                     // The color dialog and an emoji picker own Escape before
                     // camera shortcuts. egui already received the event above.
                     // The palette, drawn over them all, closes first: it
-                    // gives the focus back (`command_search_input` below).
+                    // gives the focus back (`command_search_input` below). Open
+                    // while the keys come from a window outside, it leaves
+                    // them alone.
+                    let palette_hears = self.command_search.is_open() && !from_outside;
                     let eyedropper = ui::widgets::color::pipette::armed(&self.egui_ctx);
                     if pressed
                         && code == KeyCode::Escape
-                        && !self.command_search.is_open()
+                        && !palette_hears
                         && (self.build.ui.color_picker.is_open()
                             || self.script_editors.color_open()
                             || eyedropper
@@ -30501,9 +30798,7 @@ impl ApplicationHandler for App {
                     }
                     // Escape ends the spinning cat's show, and nothing else;
                     // the palette over it closes first, giving the focus back.
-                    if pressed
-                        && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), self.command_search.is_open())
-                    {
+                    if pressed && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), palette_hears) {
                         self.oiia.stop();
                         return;
                     }
@@ -30558,13 +30853,13 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
-                    if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
-                        // the Escape that dismissed the palette is not also the
-                        // window's below it on the next frame (the shape
-                        // editor would close, or ask to)
+                    if palette_hears && self.command_search_input(code, ke, mods) {
+                        // the palette's Escape, whether it closed it or only
+                        // took a step back in it, is not also the window's
+                        // below it on the next frame (the shape editor would
+                        // close, or ask to)
                         if pressed
-                            && code == KeyCode::Escape
-                            && !self.command_search.is_open()
+                            && command_search::dismisses(code, &ke.logical_key)
                             && let Some(g) = self.gfx.as_mut()
                         {
                             g.egui_state.egui_input_mut().events.truncate(first_event);
@@ -30910,7 +31205,7 @@ impl ApplicationHandler for App {
                 if self.studio_scroll(steps) {
                     return;
                 }
-                if self.on_build_scroll(steps) || self.on_hud_scroll(steps) || self.viewfinder_wheel(steps) {
+                if self.painting_wheel(steps) || self.on_build_scroll(steps) || self.on_hud_scroll(steps) || self.viewfinder_wheel(steps) {
                     return;
                 }
                 let mods = aurora_media::Modifiers {
@@ -31112,7 +31407,7 @@ fn shared_card_cap(cap: f32, s: &Settings, focused: bool, shared: bool, timed: b
 }
 
 /// The limits of this frame: [`frame_cap`], or [`render_cap`] while a film
-/// the Director renders has a frame to draw.
+/// the Director renders has a frame to draw, or a photo is made of several.
 fn frame_limits(rendering: bool) -> fn(&Settings, bool, bool, bool, f32, bool, Option<u32>) -> f32 {
     if rendering { render_cap } else { frame_cap }
 }
@@ -31180,10 +31475,10 @@ fn frame_generation_allowed(in_front: bool, timed: bool, power_held: bool) -> bo
 
 /// Frames shown per frame drawn: 1 without frame generation, 2 with one
 /// generated for each real frame (DLSS's or FSR's), more with DLSS's
-/// multi-frame generation. As measured over the last second
-/// (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a whole
-/// number of frames for each one drawn. (The first second of a start is not
-/// measured yet: the frames drawn then are not divided.)
+/// multi-frame generation. DLSS's count, or FSR's as measured over the last
+/// second (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a
+/// whole number of frames for each one drawn. (FSR's first second of a start
+/// is not measured yet: the frames drawn then are not divided.)
 fn shown_per_drawn(measured: Option<f32>) -> f32 {
     measured.filter(|r| r.is_finite()).map_or(1.0, |r| r.round().clamp(1.0, 8.0))
 }

@@ -110,11 +110,174 @@ impl Limits {
     }
 }
 
+/// One opportunity as a scene fills. Before the pass asks for the
+/// images, keep them for at most 15 seconds of loading, and
+/// six seconds near the limit, plus the confirmation already under
+/// way. A refusal or a competing allocation takes priority immediately.
+#[derive(Default)]
+pub(crate) enum Reservation {
+    #[default]
+    Available,
+    Waiting {
+        since: Instant,
+        tight_since: Option<(Instant, u64)>,
+    },
+    Done,
+    Sparse(Instant),
+    Upload(Instant),
+}
+
+impl Reservation {
+    /// A busy scene can follow a quiet one at the same window size.
+    /// Require a full idle interval below the preparation threshold
+    /// before trying again, even if a reservation failed or was returned.
+    pub(crate) fn follow(&mut self, choice: &Choice, now: Instant) {
+        match *self {
+            Self::Done if !choice.gathering => *self = Self::Sparse(now),
+            Self::Sparse(since) if now.saturating_duration_since(since) >= KEPT_UNUSED => *self = Self::Available,
+            Self::Sparse(_) if choice.gathering => *self = Self::Done,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        matches!(self, Self::Waiting { .. })
+    }
+
+    pub(crate) fn rebuilt(&self, same_order: bool) -> Self {
+        match *self {
+            Self::Upload(at) => Self::Upload(at),
+            Self::Available => Self::Available,
+            Self::Sparse(at) if same_order => Self::Sparse(at),
+            _ if same_order => Self::Done,
+            _ => Self::Available,
+        }
+    }
+
+    fn upload_grace() -> Duration {
+        crate::gpu_alloc::Backoff::FIRST + Duration::from_secs(1)
+    }
+
+    /// Only for the original refusal. Tickets from a retry are outside
+    /// the interval, even if several frames still report this release.
+    pub(crate) fn retry_window(
+        (released, until): (Instant, Instant),
+        now: Instant,
+        last_full: impl FnOnce() -> Option<Instant>,
+    ) -> Option<(Instant, Instant)> {
+        if now < until || now >= released + Self::upload_grace() {
+            return None;
+        }
+        let full = last_full()?;
+        (full <= released).then_some((full, until))
+    }
+
+    /// A growth can be refused just as the pass asks for the images.
+    /// Leave room through the first growth backoff (two seconds, plus
+    /// a second to submit). Mesh tickets have their own, longer delay.
+    /// Do not delay the other optional effects.
+    pub(crate) fn yield_to_upload(&mut self, now: Instant, full: Option<Instant>) -> bool {
+        match *self {
+            Self::Waiting { since, .. } => {
+                let Some(at) = full.filter(|at| *at >= since) else {
+                    return false;
+                };
+                // A worker can report the refusal after the frame took
+                // its timestamp. The release cannot precede that refusal.
+                *self = Self::Upload(now.max(at));
+                true
+            }
+            Self::Upload(at) if now.saturating_duration_since(at) < Self::upload_grace() => true,
+            Self::Upload(_) => {
+                *self = Self::Done;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Keep room for another pair when loading first enters the last
+    /// tenth of the budget. A sudden shortage gives the images back.
+    /// Only gradual growth at a stable or rising budget can finish the
+    /// wait. Small changes in the estimate (seen up to 384 KiB plus a few
+    /// bytes) can interrupt loading. Allow 512 KiB below the high, only
+    /// when keeping images we already have and the other limits allow it.
+    pub(crate) fn fits(&self, room: crate::vram::AheadRoom, bytes: u64) -> bool {
+        const DRIFT: u64 = 512 << 10;
+        match self {
+            Self::Available => room.allowance >= bytes,
+            Self::Waiting { tight_since, .. } => {
+                room.free >= bytes
+                    || (room.tight && room.can_wait && tight_since.is_some_and(|(_, budget)| budget.saturating_sub(room.budget) <= DRIFT))
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn made(&mut self, early: bool, now: Instant) {
+        *self = if early {
+            Self::Waiting {
+                since: now,
+                tight_since: None,
+            }
+        } else {
+            Self::Done
+        };
+    }
+
+    /// Stop reserving the images, without changing how the pass uses
+    /// images it would have made on demand.
+    /// A pause or a request for other targets can precede the usual
+    /// pressure check. Keep the same grace on a quick return.
+    pub(crate) fn interrupt(&mut self, now: Instant, full: Option<Instant>) {
+        if self.waiting() && !self.yield_to_upload(now, full) {
+            self.cancel();
+        }
+    }
+
+    fn cancel(&mut self) -> bool {
+        if !self.waiting() {
+            return false;
+        }
+        *self = Self::Done;
+        true
+    }
+
+    pub(crate) fn release(&mut self, now: Instant, needed: bool, room: Option<crate::vram::AheadRoom>, choice: &Choice) -> bool {
+        let Self::Waiting { since, tight_since } = self else { return false };
+        if needed {
+            *self = Self::Done;
+            return false;
+        }
+        if let Some(room) = room
+            && now.saturating_duration_since(*since) < Duration::from_secs(15)
+        {
+            if !room.tight {
+                *tight_since = None;
+                return false;
+            }
+            // The last frame may already have crossed the threshold.
+            // Finish that confirmation instead of discarding the images
+            // only to allocate them again in the very next frames.
+            let grace = Duration::from_secs(6) + if choice.changing.is_some() { HOLD } else { Duration::ZERO };
+            let (start, high) = tight_since.get_or_insert((now, room.budget));
+            *high = (*high).max(room.budget);
+            if now.saturating_duration_since(*start) < grace {
+                return false;
+            }
+        }
+        self.cancel()
+    }
+}
+
 /// The pass of the frames, from one to the next.
 #[derive(Default)]
 pub(crate) struct Choice {
     /// The scene has the triangles for it.
     dense: bool,
+    /// Enough opaque work to consider reserving the targets while the
+    /// scene is still loading. This never selects a different pass.
+    gathering: bool,
     /// Since when it is on the other side.
     changing: Option<Instant>,
     /// The last frame was one it can light (`Limits`), so that its targets
@@ -131,6 +294,7 @@ impl Choice {
     /// the `pixels` of the world.
     pub(crate) fn follow(&mut self, triangles: u64, pixels: u64, now: Instant) {
         let density = triangles as f64 / pixels.max(1) as f64;
+        self.gathering = density >= LEFT_UNDER / 2.0;
         let dense = density >= if self.dense { LEFT_UNDER } else { TAKEN_FROM };
         if dense == self.dense {
             self.changing = None;
@@ -151,6 +315,12 @@ impl Choice {
                 now.map_or(0, |t| t.as_secs()) / seconds % 2 == 1
             }
         }
+    }
+
+    /// Reserve during loading, before the one second confirmation. The
+    /// actual draw still goes through wanted() and the current frame's limits.
+    pub(crate) fn may_prepare(&self, mode: Mode) -> bool {
+        mode == Mode::Scene && self.fits && self.gathering && !self.dense
     }
 
     /// Whether to make its targets, when they are missing.
@@ -359,6 +529,329 @@ mod tests {
         assert!(choice.makes_targets(Mode::On), "a photo changes nothing");
         choice.takes(Mode::On, msaa);
         assert!(!choice.makes_targets(Mode::On));
+    }
+
+    #[test]
+    fn loading_can_prepare_images_without_switching_the_pass() {
+        let now = Instant::now();
+        let mut choice = Choice::default();
+        choice.follow(triangles(0.25), PIXELS, now);
+        assert!(!choice.may_prepare(Mode::Scene), "no previous frame");
+        assert!(!choice.takes(Mode::Scene, Limits::default()));
+        assert!(choice.may_prepare(Mode::Scene));
+        assert!(!choice.makes_targets(Mode::Scene));
+        for mode in [Mode::Off, Mode::On, Mode::Alternate(5)] {
+            assert!(!choice.may_prepare(mode));
+        }
+        choice.takes(
+            Mode::Scene,
+            Limits {
+                multisampled: true,
+                ..Default::default()
+            },
+        );
+        assert!(!choice.may_prepare(Mode::Scene));
+        choice.takes(Mode::Scene, Limits::default());
+        choice.follow(triangles(0.1), PIXELS, now);
+        assert!(!choice.may_prepare(Mode::Scene));
+        choice.follow(PIXELS, PIXELS, now);
+        assert!(choice.may_prepare(Mode::Scene));
+        assert!(!choice.makes_targets(Mode::Scene));
+        choice.follow(PIXELS, PIXELS, now + HOLD);
+        assert!(!choice.may_prepare(Mode::Scene));
+        assert!(choice.makes_targets(Mode::Scene));
+    }
+
+    #[test]
+    fn a_reservation_is_tried_once_and_gives_way_to_the_view() {
+        use Reservation::*;
+        let start = Instant::now();
+        let mut slot = Reservation::default();
+        assert!(matches!(slot, Available));
+        assert!(!slot.cancel());
+        slot.made(false, start);
+        assert!(matches!(slot, Done), "no retry of a failed reservation");
+        slot.made(true, start);
+        assert!(slot.waiting());
+        assert!(slot.release(start, false, None, &Choice::default()), "Exact needs room");
+        assert!(matches!(slot, Done));
+        assert!(!slot.cancel());
+        slot.made(true, start);
+        assert!(!slot.release(start + HOLD, true, None, &Choice::default()));
+        assert!(matches!(slot, Done), "needed by the ordinary pass");
+        assert!(!slot.cancel(), "ordinary targets keep their idle interval");
+    }
+
+    #[test]
+    fn the_same_exact_pool_does_not_buy_a_second_attempt() {
+        use Reservation::*;
+        let at = Instant::now();
+        let mut slot = Reservation::default();
+        assert!(matches!(slot.rebuilt(true), Available));
+        slot.made(true, at);
+        assert!(matches!(slot.rebuilt(true), Done));
+        slot.interrupt(at, None);
+        assert!(matches!(slot.rebuilt(true), Done));
+        assert!(matches!(slot.rebuilt(false), Available));
+        assert!(matches!(Sparse(at).rebuilt(true),Sparse(t) if t==at));
+        for same in [false, true] {
+            assert!(matches!(Upload(at).rebuilt(same),Upload(t) if t==at));
+        }
+    }
+
+    #[test]
+    fn a_refusal_before_first_use_leaves_room_for_the_next_growth() {
+        let start = Instant::now();
+        let mut slot = Reservation::default();
+        slot.made(true, start + HOLD);
+        assert!(!slot.yield_to_upload(start + HOLD, Some(start)));
+        let refused = start + HOLD * 2;
+        assert!(slot.yield_to_upload(refused, Some(refused)));
+        assert!(!slot.waiting());
+        assert!(slot.yield_to_upload(refused + Duration::from_secs(2), None));
+        assert!(!slot.yield_to_upload(refused + Duration::from_secs(3), None));
+        assert!(!slot.yield_to_upload(refused + Duration::from_secs(4), Some(refused)));
+        assert!(matches!(slot, Reservation::Done));
+    }
+
+    #[test]
+    fn a_refusal_racing_the_clock_still_gets_one_retry_window() {
+        let start = Instant::now();
+        let now = start + HOLD;
+        let refused = now + Duration::from_micros(10);
+        let mut slot = Reservation::default();
+        slot.made(true, start);
+        assert!(slot.yield_to_upload(now, Some(refused)));
+        let Reservation::Upload(at) = slot else { unreachable!() };
+        let retry = refused + crate::gpu_alloc::Backoff::FIRST;
+        assert_eq!(
+            Reservation::retry_window((at, retry), retry, || Some(refused)),
+            Some((refused, retry))
+        );
+        assert!(Reservation::retry_window((at, retry), retry, || Some(refused + HOLD)).is_none());
+    }
+
+    #[test]
+    fn only_a_current_release_can_advance_retries_after_the_growth_backoff() {
+        let full = Instant::now();
+        let released = full + Duration::from_millis(4);
+        let retry = released + crate::gpu_alloc::Backoff::FIRST;
+        let window = |now| Reservation::retry_window((released, retry), now, || Some(full));
+        assert!(window(retry - Duration::from_millis(1)).is_none());
+        assert_eq!(window(retry), Some((full, retry)));
+        assert_eq!(window(retry + Duration::from_millis(999)), Some((full, retry)));
+        assert!(window(retry + Duration::from_secs(1)).is_none());
+        assert!(Reservation::retry_window((released, retry), retry, || Some(released + Duration::from_millis(1))).is_none());
+    }
+
+    #[test]
+    fn early_growth_excludes_the_tickets_it_issues() {
+        let full = Instant::now();
+        let released = full + Duration::from_millis(5);
+        let ready = full + Duration::from_millis(140);
+        let window = |now, since| Reservation::retry_window((released, ready), now, || Some(since));
+        assert!(window(released, full).is_none());
+        assert_eq!(window(ready, full), Some((full, ready)));
+        assert_eq!(window(ready + HOLD, full), Some((full, ready)));
+        assert!(window(ready + HOLD, ready).is_none());
+        assert!(window(released + Reservation::upload_grace(), full).is_none());
+        assert!(Reservation::retry_window((released, ready), released + Reservation::upload_grace(), || panic!("inactive")).is_none());
+    }
+
+    #[test]
+    fn a_pause_during_a_refusal_keeps_the_grace_for_the_allocator() {
+        let start = Instant::now();
+        let mut slot = Reservation::default();
+        slot.interrupt(start, Some(start));
+        assert!(matches!(slot, Reservation::Available));
+        slot.made(true, start + HOLD);
+        slot.interrupt(start + HOLD, Some(start));
+        assert!(matches!(slot, Reservation::Done));
+        slot.made(true, start + HOLD);
+        let refused = start + HOLD * 2;
+        slot.interrupt(refused, Some(refused));
+        assert!(!slot.waiting());
+        slot.interrupt(refused + HOLD, None);
+        assert!(slot.yield_to_upload(refused + Duration::from_secs(2), None));
+        assert!(!slot.yield_to_upload(refused + Duration::from_secs(3), None));
+    }
+
+    #[test]
+    fn small_changes_in_the_memory_estimate_do_not_restart_the_wait() {
+        let start = Instant::now();
+        let mut slot = Reservation::default();
+        slot.made(true, start);
+        // Two consecutive samples from the same scene differed by 8 bytes.
+        let room = crate::vram::AheadRoom {
+            allowance: 0,
+            free: 70 << 20,
+            tight: true,
+            budget: 1_645_697_432,
+            can_wait: true,
+        };
+        let images = 1920 * 1017 * 32;
+        assert!(!slot.release(start, false, Some(room), &Choice::default()));
+        let mut close = crate::vram::AheadRoom { free: 0, ..room };
+        close.budget -= 8;
+        assert!(slot.fits(close, images));
+        // The budget changed by 384 KiB plus two bytes during
+        // a real upload. Completed images still have room to wait.
+        close.budget = room.budget - (384 << 10) - 2;
+        assert!(slot.fits(close, images));
+        close.budget = room.budget + (1 << 20);
+        assert!(slot.fits(close, images));
+        // Compare with the high reading. Small drops must not add
+        // up to unlimited headroom or extend the grace.
+        for n in 1..=16 {
+            close.budget = room.budget - (n << 15);
+            assert!(slot.fits(close, images));
+            assert!(!slot.release(start + Duration::from_millis(n * 200), false, Some(close), &Choice::default()));
+        }
+        close.budget -= 1;
+        assert!(!slot.fits(close, images));
+        assert!(!slot.release(start + Duration::from_millis(5999), false, Some(room), &Choice::default()));
+        assert!(slot.release(start + Duration::from_secs(6), false, Some(room), &Choice::default()));
+    }
+
+    #[test]
+    fn falling_back_to_the_initial_budget_can_still_be_a_drop() {
+        let start = Instant::now();
+        let mut slot = Reservation::default();
+        slot.made(true, start);
+        let room = crate::vram::AheadRoom {
+            allowance: 0,
+            free: 70 << 20,
+            tight: true,
+            budget: 1550 << 20,
+            can_wait: true,
+        };
+        let images = 60 << 20;
+        assert!(!slot.release(start, false, Some(room), &Choice::default()));
+        let higher = crate::vram::AheadRoom {
+            budget: 1600 << 20,
+            free: 20 << 20,
+            ..room
+        };
+        assert!(slot.fits(higher, images));
+        assert!(!slot.release(start + HOLD, false, Some(higher), &Choice::default()));
+        assert!(!slot.fits(crate::vram::AheadRoom { free: 20 << 20, ..room }, images));
+        assert!(slot.release(start + HOLD * 6, false, Some(higher), &Choice::default()));
+    }
+
+    #[test]
+    fn only_a_gradual_rise_at_a_stable_budget_can_keep_the_reservation() {
+        let start = Instant::now();
+        let mut slot = Reservation::default();
+        let mut room = crate::vram::AheadRoom {
+            allowance: 0,
+            free: 80,
+            tight: true,
+            budget: 1500 << 20,
+            can_wait: true,
+        };
+        assert!(!slot.fits(room, 60));
+        slot.made(true, start);
+        assert!(slot.fits(room, 60));
+        let tight = crate::vram::AheadRoom { free: 20, ..room };
+        assert!(!slot.fits(tight, 60), "a sudden shortage gives priority to the meshes");
+        assert!(!slot.release(start, false, Some(room), &Choice::default()));
+        assert!(slot.fits(tight, 60));
+        assert!(!slot.fits(
+            crate::vram::AheadRoom {
+                budget: 1499 << 20,
+                ..tight
+            },
+            60
+        ));
+        // The budget changes while a second pair would still fit.
+        // A later shortage must not get a fresh grace at the new budget.
+        let changed = crate::vram::AheadRoom {
+            budget: 1499 << 20,
+            free: 70,
+            ..room
+        };
+        assert!(slot.fits(changed, 60));
+        assert!(!slot.release(start + HOLD, false, Some(changed), &Choice::default()));
+        assert!(!slot.fits(crate::vram::AheadRoom { free: 20, ..changed }, 60));
+        assert!(!slot.fits(crate::vram::AheadRoom { can_wait: false, ..tight }, 60));
+        room.tight = false;
+        assert!(!slot.release(start + HOLD, false, Some(room), &Choice::default()));
+        assert!(!slot.fits(tight, 60), "a new rise needs its own headroom");
+    }
+
+    #[test]
+    fn unused_reservations_age_faster_when_memory_stays_tight() {
+        let room = |tight| {
+            Some(crate::vram::AheadRoom {
+                allowance: 0,
+                free: 80,
+                tight,
+                budget: 1500,
+                can_wait: true,
+            })
+        };
+        let start = Instant::now();
+        let mut slot = Reservation::default();
+        slot.made(true, start);
+        assert!(!slot.release(start, false, room(true), &Choice::default()));
+        assert!(!slot.release(start + HOLD * 2, false, room(false), &Choice::default()));
+        assert!(!slot.release(start + HOLD * 3, false, room(true), &Choice::default()));
+        assert!(!slot.release(start + HOLD * 8, false, room(true), &Choice::default()));
+        assert!(slot.release(start + HOLD * 9, false, room(true), &Choice::default()));
+        assert!(!slot.waiting());
+        slot.made(true, start);
+        assert!(!slot.release(start + Duration::from_secs(14), false, room(false), &Choice::default()));
+        assert!(slot.release(start + Duration::from_secs(15), false, room(false), &Choice::default()));
+        assert!(!slot.waiting());
+    }
+
+    #[test]
+    fn tight_memory_allows_one_last_confirmation_but_not_another_wait() {
+        let start = Instant::now();
+        let tight = Some(crate::vram::AheadRoom {
+            allowance: 0,
+            free: 80,
+            tight: true,
+            budget: 1500,
+            can_wait: true,
+        });
+        let mut slot = Reservation::default();
+        let mut choice = Choice::default();
+        slot.made(true, start);
+        assert!(!slot.release(start, false, tight, &choice));
+        let near = start + Duration::from_millis(5900);
+        choice.follow(PIXELS, PIXELS, near);
+        assert!(!slot.release(near + HOLD / 2, false, tight, &choice));
+        assert!(slot.release(near + HOLD / 2, false, None, &choice), "Exact still goes first");
+        slot.made(true, start);
+        assert!(!slot.release(start, false, tight, &choice));
+        assert!(slot.release(start + Duration::from_secs(6) + HOLD, false, tight, &choice));
+        slot.made(true, start);
+        assert!(!slot.release(start + Duration::from_secs(13), false, tight, &choice));
+        assert!(slot.release(start + Duration::from_secs(15), false, tight, &choice));
+    }
+
+    #[test]
+    fn only_a_sustained_quiet_view_rearms_a_reservation() {
+        let start = Instant::now();
+        let mut slot = Reservation::Done;
+        let mut choice = Choice::default();
+        choice.follow(PIXELS / 4, PIXELS, start);
+        slot.follow(&choice, start + KEPT_UNUSED);
+        assert!(matches!(slot, Reservation::Done));
+        let quiet = start + KEPT_UNUSED;
+        choice.follow(0, PIXELS, quiet);
+        slot.follow(&choice, quiet);
+        let back = quiet + KEPT_UNUSED / 2;
+        choice.follow(PIXELS / 4, PIXELS, back);
+        slot.follow(&choice, back);
+        assert!(matches!(slot, Reservation::Done));
+        choice.follow(0, PIXELS, back);
+        slot.follow(&choice, back);
+        slot.follow(&choice, quiet + KEPT_UNUSED);
+        assert!(!matches!(slot, Reservation::Available));
+        slot.follow(&choice, back + KEPT_UNUSED);
+        assert!(matches!(slot, Reservation::Available));
     }
 
     #[test]

@@ -510,6 +510,12 @@ impl Autofocus {
         self.target = target;
     }
 
+    /// The same towards where it was going: the subject is not to be measured in
+    /// this frame.
+    pub fn go_on(&mut self, now: f64) {
+        self.follow(self.target, now);
+    }
+
     /// Follow `target` without a hunt (AF-C; the lens's own transition
     /// smooths it).
     pub fn track(&mut self, target: f32, now: f64) {
@@ -1075,6 +1081,23 @@ mod tests {
         af.idle();
         af.follow(2.0, t + 0.1);
         assert!((af.distance() - 6.0).abs() < 0.1);
+    }
+
+    /// A strobe shows other poses of the subject for a while.
+    #[test]
+    fn a_lens_goes_on_to_where_it_was_going() {
+        let mut af = Autofocus::default();
+        af.manual(20.0);
+        af.hunt(4.0, 0.0);
+        run(&mut af, 0.0, 1.0);
+        af.follow(6.0, 1.0);
+        for k in 1..180 {
+            af.go_on(1.0 + f64::from(k) / 60.0);
+        }
+        assert!((af.distance() - 6.0).abs() < 1e-3, "{}", af.distance());
+        let there = af.distance();
+        af.go_on(9.0);
+        assert!((af.distance() - there).abs() < 1e-5);
     }
 
     #[test]

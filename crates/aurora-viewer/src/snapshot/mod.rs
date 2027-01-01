@@ -38,12 +38,16 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod lut_packs;
 pub mod luts;
+pub mod painting;
 pub mod placed_lights;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
 pub mod reel;
 pub mod save;
+pub mod strobe;
+pub mod sum_plan;
+pub mod true_lens;
 pub mod viewfinder;
 
 use glam::{Mat4, Vec4};
@@ -322,6 +326,10 @@ pub struct Settings {
     /// The looks starred in the filters catalogue, by id, in the order they
     /// were starred (`looks::favorites_first`, the ★ list).
     pub look_favorites: Vec<String>,
+    /// The light in the hand of a light painting (`painting`).
+    pub brush: painting::Brush,
+    /// How a strobe's poses are shown (`strobe`).
+    pub strobe: strobe::Look,
     /// The 360° snapshot window's (`capture_360`).
     pub capture_360: capture_360::Settings,
 }
@@ -361,6 +369,8 @@ impl Default for Settings {
             looks: Vec::new(),
             look_settings: Default::default(),
             look_favorites: Vec::new(),
+            brush: Default::default(),
+            strobe: Default::default(),
             capture_360: Default::default(),
         }
     }
@@ -379,6 +389,8 @@ impl Settings {
         }
         // FSRememberSnapshotPathSessions off: the folder lasts one session
         self.dof.sanitize();
+        self.brush.sanitize();
+        self.strobe.sanitize();
         if !self.remember_folder {
             self.folder = None;
         }
@@ -525,6 +537,14 @@ pub struct Tile {
 pub struct TilePass {
     pub keep: Tile,
     pub draw: Tile,
+}
+
+/// The pixels `parts` draw in all, their guard bands included.
+pub fn drawn_pixels(parts: &[TilePass]) -> u64 {
+    parts
+        .iter()
+        .map(|part| u64::from(part.draw.width) * u64::from(part.draw.height))
+        .sum()
 }
 
 /// Photo pixels drawn around a tile on each side it shares with another
@@ -891,6 +911,15 @@ pub fn stitch(photo: &mut [u8], photo_width: u32, pass: TilePass, pixels: &[u8])
         let start = ((keep.y as usize + y) * photo_width as usize + keep.x as usize) * 4;
         photo[start..start + row].copy_from_slice(&pixels[from..from + row]);
     }
+}
+
+/// Which effect of the open shutter the photo has: the one whose page is chosen,
+/// never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Effect {
+    #[default]
+    Painting,
+    Strobe,
 }
 
 /// The instant a photo drawn in several frames shows, kept from its first

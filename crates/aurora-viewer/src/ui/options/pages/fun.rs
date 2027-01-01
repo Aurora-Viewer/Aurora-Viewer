@@ -31,6 +31,7 @@ pub fn page(cx: &mut Cx) {
         );
         cx.link_as("fun.try_it")
             .wide()
+            .at_once()
             .row(tr!("ui-options-fun-try"), tr!("ui-options-fun-try-help"), &Nothing, |ui, s| {
                 crate::ui::nameplate::playground::show(ui, &p, s.plates_jiggle, s.plates_click_combo, s.reduce_motion);
                 false
