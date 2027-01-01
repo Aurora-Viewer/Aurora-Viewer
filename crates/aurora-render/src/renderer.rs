@@ -1328,16 +1328,6 @@ impl BlendMotionReader {
         self == BlendMotionReader::FrameGen
     }
 
-    /// The cards' and the blended faces' passes are drawn once the traced
-    /// reflections have read the normals: frame interpolation reads them
-    /// at the frame's end only, and the reflections of the opaque surface
-    /// behind a blended face or a card then find that surface's own
-    /// normal, as with the interpolation off. Under TAA and FSR the passes
-    /// keep their place, before the scene.
-    fn after_reflections(self) -> bool {
-        self == BlendMotionReader::FrameGen
-    }
-
     /// The pass draws over a depth of the reader's own, a copy of the
     /// prepass (`Backend::fg_depth`): frame generation's, where the
     /// targets have no occlusion depth to draw over (`Targets::ao_depth`,
@@ -1345,6 +1335,28 @@ impl BlendMotionReader {
     /// and TAA only).
     fn own_depth(self, occlusion_depth: bool) -> bool {
         self == BlendMotionReader::FrameGen && !occlusion_depth
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlendMotionPass {
+    BeforeScene,
+    AfterSceneA,
+    AfterReflections,
+}
+
+fn blend_motion_pass(reader: Option<BlendMotionReader>, writes_receiver_depth: bool) -> BlendMotionPass {
+    // Frame interpolation alone can wait until the traced reflections
+    // have read the opaque surface's own normal behind the cards and glass.
+    if reader == Some(BlendMotionReader::FrameGen) {
+        BlendMotionPass::AfterReflections
+    } else if writes_receiver_depth {
+        // A faint pane contributes motion but does not own the traced mask.
+        // Keep the receiver's depth until water_caustics has checked it in
+        // scene A. TAA and FSR still write normals before traced reflections.
+        BlendMotionPass::AfterSceneA
+    } else {
+        BlendMotionPass::BeforeScene
     }
 }
 
@@ -23153,7 +23165,7 @@ impl Backend {
         // for TAA and FSR (a tile refreshed in this frame is the one scene
         // pass A draws, and a texel it cleared keeps the motion of what
         // shows through), and after the traced reflections for frame
-        // interpolation alone (`BlendMotionReader::after_reflections`). The
+        // interpolation alone (`blend_motion_pass`). The
         // copy of the prepass above is made here in every case: without
         // MSAA, scene pass A draws into that depth
         let draw_blend_motion = |encoder: &mut wgpu::CommandEncoder| {
@@ -23203,7 +23215,7 @@ impl Backend {
             // and moving hair or glass smeared in the frames it made. Nothing
             // else reads that depth then, and the pass is drawn after the
             // traced reflections, which find the opaque surface's own normal
-            // and motion (`after_reflections`); the motion blur reads the
+            // and motion (`blend_motion_pass`); the motion blur reads the
             // motion as it does under TAA.
             // The normal goes with the motion: the upscalers and the frame
             // interpolation take a pixel for drawn by it (dlss_motion.wgsl
@@ -23223,7 +23235,7 @@ impl Backend {
                 draw_under(&mut pass, pipe, rg.blend_under);
             }
         };
-        let blend_motion_late = blend_motion.is_some_and(BlendMotionReader::after_reflections);
+        let motion_pass = blend_motion_pass(blend_motion, motion_depth == Some(rt_mask_depth));
         self.water_effects.encode(&mut encoder);
         // ---- the water reflection's gate (water_gate.rs): shut, then
         // opened by the first fragment of the main view's water that the
@@ -23535,7 +23547,7 @@ impl Backend {
         mark(&mut encoder, MARK_REFL_END);
         // the cards' and the blended faces' depth and motion, for TAA and
         // FSR (`draw_blend_motion`, above)
-        if !blend_motion_late {
+        if motion_pass == BlendMotionPass::BeforeScene {
             draw_blend_motion(&mut encoder);
         }
 
@@ -24190,6 +24202,9 @@ impl Backend {
             }
         }
         mark(&mut encoder, MARK_SNOW_END);
+        if motion_pass == BlendMotionPass::AfterSceneA {
+            draw_blend_motion(&mut encoder);
+        }
         // Ray Reconstruction's depth: the surface scene pass A drew into the
         // G-buffer, the impostor cards included, before the blended passes
         // write theirs; then the blended faces opaque to the eye over it,
@@ -24444,7 +24459,7 @@ impl Backend {
 
         // (the cards' and the blended faces' depth and motion for frame
         // interpolation alone: the reflections have read the normals)
-        if blend_motion_late {
+        if motion_pass == BlendMotionPass::AfterReflections {
             draw_blend_motion(&mut encoder);
         }
         mark(&mut encoder, MARK_COPY_END);
@@ -29985,10 +30000,21 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn frame_interpolation_alone_draws_its_motion_after_the_traced_reflections() {
-        assert!(BlendMotionReader::FrameGen.after_reflections());
-        // TAA and FSR: the order `main` has
-        assert!(!BlendMotionReader::Taa.after_reflections());
-        assert!(!BlendMotionReader::Fsr.after_reflections());
+        for shared in [false, true] {
+            assert_eq!(
+                blend_motion_pass(Some(BlendMotionReader::FrameGen), shared),
+                BlendMotionPass::AfterReflections
+            );
+        }
+    }
+
+    #[test]
+    fn motion_preserves_traced_receiver_depth_until_scene_a_has_shaded_caustics() {
+        // Upscaler cards can still write depth with blended face motion off.
+        for reader in [Some(BlendMotionReader::Taa), Some(BlendMotionReader::Fsr), None] {
+            assert_eq!(blend_motion_pass(reader, true), BlendMotionPass::AfterSceneA);
+            assert_eq!(blend_motion_pass(reader, false), BlendMotionPass::BeforeScene);
+        }
     }
 
     #[test]
