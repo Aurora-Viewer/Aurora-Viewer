@@ -3018,12 +3018,23 @@ impl Scene {
         self.collect_preview_meshes(renderer);
         let now = Instant::now();
         let room = renderer.geometry.retry_room(now);
-        self.collect_geometry(now, room, |face| renderer.free_mesh(face));
+        let grant = if room.is_some() {
+            None
+        } else if self.idle_geometry.waiting_for_block() {
+            // A timed-out face can only use its own block, even just
+            // after a reservation made room for other uploads.
+            renderer.geometry.late_mesh_grant().map(geometry_cache::Retry::Late)
+        } else {
+            renderer
+                .upload_retry_window(now)
+                .map(|(from, until)| geometry_cache::Retry::Returned(from, until))
+        };
+        self.collect_geometry(now, room, grant, |face| renderer.free_mesh(face));
     }
 
     #[cfg(test)]
     fn collect_unused_geometry(&mut self, free: impl FnMut(MeshAlloc)) {
-        self.collect_geometry(Instant::now(), None, free);
+        self.collect_geometry(Instant::now(), None, None, free);
     }
 
     fn remove_unused_geometry(&mut self, key: GeomKey, mut free: impl FnMut(MeshAlloc)) {
@@ -3046,9 +3057,21 @@ impl Scene {
 
     /// Both queues share the work limit. A teleport can release the
     /// previous region's geometries in a single frame.
-    fn collect_geometry(&mut self, now: Instant, mut room: Option<MeshSpace>, mut free: impl FnMut(MeshAlloc)) {
+    fn collect_geometry(
+        &mut self,
+        now: Instant,
+        mut room: Option<MeshSpace>,
+        grant: Option<geometry_cache::Retry>,
+        mut free: impl FnMut(MeshAlloc),
+    ) {
+        let mut grant = grant;
         for _ in 0..self.idle_geometry.remaining_checks() {
-            let retry = (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms);
+            let retry = (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms, grant);
+            // Cleaning up unused geometry cannot add a ticket to this
+            // release window. Avoid searching it again for every removal.
+            if retry.is_none() {
+                grant = None;
+            }
             let Some((key, since)) = retry
                 .or_else(|| {
                     self.geom_zero
@@ -3356,8 +3379,34 @@ impl Scene {
             // its previous level, return the ranges acquired so far and
             // retry from the mesh cache without pinning a staging chunk.
             let space = MeshSpace::from_faces(geom.faces.iter().flatten().map(jobs::FaceUpload::counts));
-            self.refuse_mesh(key, gfaces, space, |face| renderer.cancel_mesh_upload(face));
+            let wait = if streamed && renderer.info.small_discrete() {
+                renderer.geometry.take_missed_mesh_wait()
+            } else {
+                None
+            };
+            self.refuse_mesh(key, gfaces, space, wait, |face| renderer.cancel_mesh_upload(face));
             return;
+        }
+        // A refused level contributes neither tables nor counts. A job that ran
+        // before device selection still has the final streams in CPU memory.
+        if matches!(key, GeomKey::Mesh { .. }) && renderer.geometry.skin_slots_enabled() {
+            let deferred = geom.skin_slots.is_none();
+            let mut ready = geom.skin_slots.unwrap_or_default().into_vec().into_iter().peekable();
+            for (i, (face, allocation)) in geom.faces.iter().zip(&gfaces).enumerate() {
+                let table = ready.next_if(|(at, _)| *at == i).map(|(_, t)| t);
+                let Some(mesh) = *allocation else { continue };
+                let input = match face {
+                    Some(jobs::FaceUpload::Staged(s)) if s.skinned => None,
+                    Some(jobs::FaceUpload::Memory(g)) => {
+                        let Some(skin) = g.skin.as_deref().filter(|s| s.len() == g.vertices.len()) else {
+                            continue;
+                        };
+                        deferred.then_some((skin, g.indices.as_slice()))
+                    }
+                    _ => continue,
+                };
+                renderer.geometry.remember_skin_slots(mesh, table, input);
+            }
         }
         let g = Arc::new(GpuGeom {
             faces: gfaces,
@@ -8432,9 +8481,7 @@ impl Scene {
             }),
         );
         self.lists.blend_depth = blend_order::sort(&mut self.blend_tmp, blend_order::rigged_apart());
-        self.lists.blend_depth_mode = blend_order::depth_mode();
-        self.lists.blend_exact_held = blend_order::exact_held();
-        self.lists.blend_precision = blend_order::precision();
+        blend_order::set_order(&mut self.lists);
         if self.lists.blend_depth_mode == aurora_render::RiggedBlendDepth::Exact {
             blend_order::nearest_first(&mut self.blend_tmp, self.lists.blend_depth);
         }
