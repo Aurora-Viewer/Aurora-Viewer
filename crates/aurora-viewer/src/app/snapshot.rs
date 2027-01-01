@@ -3629,7 +3629,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel]
+    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel[=<left>]]
     /// [:open][:menu][:replace][:folded][:favorites]
     /// [:tab=legacy|aurora|luts][:search=<text>][:set=<n>,<v>,…], with
     /// AURORA_DEMO_SNAPSHOT: the looks stacked in that order (`Sepia`,
@@ -3688,6 +3688,12 @@ impl App {
                     };
                 }
                 Some(("search", text)) => ui.query = text.to_owned(),
+                Some(("panel", left)) => {
+                    self.snapshots.vf.looks = true;
+                    self.snapshots.vf.hinted = true;
+                    self.snapshots.vf.looks_from = left.parse::<f32>().ok().map(|left| [left / 100.0, 0.2]);
+                    ui.reveal = true;
+                }
                 Some(("set", values)) => {
                     if let Some(layer) = s.looks.last() {
                         let values: Vec<f32> = values.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -4216,6 +4222,11 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.photo_edit_asks() {
+            return true;
+        }
+        // a link's question over the picture reads it from egui (not with the
+        // interface off: it is not drawn)
+        if self.photo_full_frame() && self.url_confirm.is_some() && !self.interface.ui_off {
             return true;
         }
         if self.viewfinder_on() {

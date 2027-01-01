@@ -372,8 +372,13 @@ impl World {
         }
     }
 
-    /// Links a rule asked to open ("Go to page"), for the app.
-    pub fn take_omnifilter_urls(&mut self) -> Vec<String> {
+    /// Links a rule asked to open ("Go to page"), for the app. `held`: the
+    /// photo mode is on, and they wait for its end as they come unasked, in
+    /// the middle of a shot.
+    pub fn take_omnifilter_urls(&mut self, held: bool) -> Vec<String> {
+        if held {
+            return Vec::new();
+        }
         std::mem::take(&mut self.omnifilter_urls)
     }
 }

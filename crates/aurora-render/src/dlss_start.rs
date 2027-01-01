@@ -1,6 +1,6 @@
 //! DLSS's first start while the viewer runs (chosen in Preferences). Through
 //! sl-ngx, NVIDIA's library starts only then and holds the render thread
-//! meanwhile (0.2 to 0.8 s with an RTX 5090, about 13 s after a driver
+//! meanwhile (0.6 to 0.9 s with an RTX 5090, about 13 s after a driver
 //! update, the feature's making included: setup_work.rs), and the window with
 //! it. So that Preferences can say so first (`crate::dlss_starting`), the
 //! choice waits for a few frames, drawn as before it. The line then stays

@@ -170,7 +170,7 @@ viewer again with DLSS chosen.
 2. Start the viewer (restart it if it was running).
 3. Preferences › Graphics › Image › Anti-aliasing: choose **NVIDIA DLSS**.
    On Linux, the first time in a run, NVIDIA's library starts only now,
-   and the window does not respond meanwhile (up to 0.8 s seen with an
+   and the window does not respond meanwhile (0.6 to 0.9 s seen with an
    RTX 5090, about 13 s after a driver update); a line under the choice
    says so until DLSS is ready.
    Its group below, **NVIDIA DLSS** (there only while NVIDIA DLSS is
@@ -479,12 +479,20 @@ sl-ngx's presenter runs on Wayland; on X11 frame generation presents the
 fallback way, and Preferences says why.
 
 DLSS makes the frame from the drawn one before
-the interface; the interface on the generated frame is the drawn frame's,
-laid over it wherever the interface drew, except the world labels (name
-tags, floating texts): those are drawn again on each generated frame, each
-moved back toward where the last drawn frame drew it, as far as that frame
-stands between the two (half way at 2x), so that they move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
-drawn frame's over it, as before). While it runs the window presents under Fifo,
+the interface; the interface on the generated frame is the drawn frame's.
+The world labels (name tags, floating texts) are drawn again on each
+generated frame, each moved back toward where the last drawn frame drew it,
+as far as that frame stands between the two (half way at 2x), so that they
+move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the drawn
+frame's over it, as before). The alpha of the
+window's image, which nothing shows, keeps how much of each pixel the HUD
+attachments and the windows cover, and the generated frame is laid under them
+with that transparency, so that the world seen through a window's shadow and
+edge is that frame's; a window being dragged, with those glued to it, is
+drawn again where that frame's moment has it, between the last two
+drawn frames (`fg_interface.rs`; `AURORA_FG_INTERFACE=0` takes the drawn
+frame's pixel wherever the interface drew, as before). What scrolls inside a
+window moves at the rate of the frames drawn. While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
 test: *For a test*, below). The frame rate limit of Preferences counts the
 frames shown, as the top bar does: at 2x the viewer draws half of it (the
@@ -602,7 +610,7 @@ Windows.
   before the interface (a copy of it, in the window's format), and the
   interface alone (Streamline's "UI colour and alpha": the frame as shown
   where it differs from the image before the interface, opaque, transparent
-  elsewhere, as the Linux frames mix them), all four tagged valid until the
+  elsewhere), all four tagged valid until the
   present, so Streamline copies none of them. With the interface given,
   Streamline's interface recomposition is on: the scene and the interface
   are interpolated apart and the interface laid over the generated frame,
