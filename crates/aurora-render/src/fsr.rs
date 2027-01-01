@@ -1617,50 +1617,65 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     /// What passed behind a still pane leaves nothing of its own behind it
-    /// where the ground has two tones, one darker and one brighter: what is
-    /// there then is the same after a dark disc and after a grey one.
+    /// where the ground has two tones, one darker and one brighter than it:
+    /// what is there then is the same whatever passed.
     #[test]
     fn what_passes_before_two_tones_leaves_no_grey() {
         const START: u32 = 72;
+        // the frames from one crossing to the next, and the crossings
+        const LAP: u32 = 53;
+        const LAPS: u32 = 3;
+        // the row of the image where the two tones meet
+        const LINE: u32 = Stand::DISPLAY / 2;
         let _gpu = crate::test_gpu::lock();
-        let centre = |frame: u32| Vec2::new(frame as f32 - START as f32 - 6.0, 16.0);
-        // the image through the pane after a disc of this grey
-        let images = |grey: f32, keep_still: bool| {
+        let centre = |frame: u32| {
+            let since = (frame + LAP - START % LAP) % LAP;
+            Vec2::new(since as f32 - 6.0, 16.0)
+        };
+        // the images through the pane as discs of this grey pass behind it
+        let images = |grey: f32| {
             let shade = |at: Vec2, frame: u32| {
                 let ground = if at.y < 16.0 { 0.6 } else { 6.0 };
                 let scene = if at.distance(centre(frame)) < 4.0 { grey } else { ground };
                 (scene, scene * 0.3)
             };
             let mut stand = Stand::new()?;
-            let drawn: Vec<Vec<f32>> = (0..START + 36).map(|_| stand.draw(shade, keep_still)).collect();
+            let drawn: Vec<Vec<f32>> = (0..START + LAP * LAPS).map(|_| stand.draw(shade, true)).collect();
             Some(drawn)
         };
-        // how far apart the two are 6 to 14 pixels behind the disc, over the
-        // dark tone and over the bright one
-        let left = |keep_still: bool| {
-            let (dark, grey) = (images(0.2, keep_still)?, images(2.5, keep_still)?);
-            let mut apart = [(0.0f32, 0u32); 2];
-            for frame in START + 1..START + 36 {
-                let pairs = dark[frame as usize].iter().zip(&grey[frame as usize]);
-                for (i, (a, b)) in pairs.enumerate() {
-                    let i = i as u32;
-                    let at = Vec2::new((i % Stand::DISPLAY) as f32, (i / Stand::DISPLAY) as f32) + 0.5;
-                    let at = at * (Stand::RENDER as f32 / Stand::DISPLAY as f32);
-                    let behind = centre(frame) - at;
-                    if behind.y.abs() < 3.0 && (6.0..14.0).contains(&behind.x) {
-                        let tone = &mut apart[usize::from(at.y > 16.0)];
-                        tone.0 += b - a;
-                        tone.1 += 1;
+        let Some(dark) = images(0.2) else {
+            return;
+        };
+        let (grey, bright) = (images(2.5).expect("the same device"), images(9.0).expect("the same device"));
+        // how far from the image after a dark disc, 6 to 14 pixels behind: the
+        // mean of each row, with its sign and without
+        let apart = |other: &[Vec<f32>], row: u32| {
+            let (mut signed, mut size, mut count) = (0.0f32, 0.0f32, 0);
+            for frame in START + 1..START + LAP * LAPS {
+                for x in 0..Stand::DISPLAY {
+                    let at = (x as f32 + 0.5) * (Stand::RENDER as f32 / Stand::DISPLAY as f32);
+                    if (6.0..14.0).contains(&(centre(frame).x - at)) {
+                        let (frame, i) = (frame as usize, (row * Stand::DISPLAY + x) as usize);
+                        signed += other[frame][i] - dark[frame][i];
+                        size += (other[frame][i] - dark[frame][i]).abs();
+                        count += 1;
                     }
                 }
             }
-            Some(apart.map(|(sum, count)| (sum / count as f32).abs()))
+            (signed.abs() / count as f32, size / count as f32)
         };
-        let Some(before) = left(false) else {
-            return;
-        };
-        let now = left(true).expect("the same device");
-        assert!(now.iter().all(|v| *v < 0.01), "left by the grey: {now:?}, before {before:?}");
+        for row in LINE - 5..LINE + 5 {
+            // a bright disc and a dark one leave the same image
+            let (_, size) = apart(&bright, row);
+            assert!(size < 0.005, "row {row}, a bright disc: {size}");
+            // After a grey one the line between the tones settles again from
+            // another frame: it goes to one side of its colour and to the
+            // other, which a grey left there does not. Beside the line there
+            // is nothing to settle.
+            let (tint, size) = apart(&grey, row);
+            assert!(tint < 0.03, "row {row}, a grey disc: {tint}");
+            assert!(size < 0.02 || row.abs_diff(LINE) < 2, "row {row}, a grey disc: {size}");
+        }
     }
 
     /// A photo drawn at twice its size and then reduced is as sharp as an
