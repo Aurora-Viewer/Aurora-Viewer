@@ -82,6 +82,9 @@ pub struct Peek {
     /// it stays out until answered, like the Legacy Viewer's script
     /// floaters (no time left, no fold).
     pub pinned: bool,
+    /// The bell rings when it folds in (`Notification::counts`: not for a
+    /// song of the radio).
+    pub counts: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -177,7 +180,7 @@ fn card(n: &Notification) -> bool {
 /// The count on the bell: what waits in "To do", without the cards still
 /// rolled out (they are counted when they fold in).
 pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
-    list.listed().filter(|n| !n.read && !c.peek.iter().any(|p| p.id == n.id)).count()
+    list.listed().filter(|n| n.counts() && !c.peek.iter().any(|p| p.id == n.id)).count()
 }
 
 /// Advance the cards: new arrivals unroll (unless the bell is paused, a
@@ -214,6 +217,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 left: total,
                 folding: None,
                 pinned: false,
+                counts: n.counts(),
             });
         }
     }
@@ -253,6 +257,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 left: SHOW_ANSWER,
                 folding: None,
                 pinned: true,
+                counts: true,
             });
             back = true;
         }
@@ -271,9 +276,9 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
             }
         }
     }
-    let before = c.peek.len();
-    c.peek.retain(|p| p.folding.is_none_or(|t| m.now - t < FOLD));
-    let folded = before != c.peek.len();
+    let out = |p: &Peek| p.folding.is_none_or(|t| m.now - t < FOLD);
+    let folded = c.peek.iter().any(|p| p.counts && !out(p));
+    c.peek.retain(out);
     // the friends' toasts, once the cards of this frame are known
     if m.held {
         presence::hold(&mut c.presence, dt);
@@ -979,7 +984,7 @@ pub(super) fn history_list(
         });
 }
 
-/// A card of the center; unread, it has the violet edge.
+/// A card of the center; counted on the bell, it has the violet edge.
 fn center_card(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -999,7 +1004,7 @@ fn center_card(
     {
         return super::region_restart::bell_card(ui, p, info);
     }
-    let read = n.read;
+    let counts = n.counts();
     let inner = ui.scope(|ui| {
         if matches!(n.data, Data::Message { .. }) {
             cards::person_card(ui, p, icons, world, env, wanted, n, false)
@@ -1013,7 +1018,7 @@ fn center_card(
     // a new version of Aurora: the aurora's edge, read or not
     if matches!(n.data, Data::Update { .. }) {
         aurora::paint_edge(ui, p, inner.response.rect);
-    } else if !read {
+    } else if counts {
         let r = inner.response.rect;
         ui.painter().rect_filled(
             Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),

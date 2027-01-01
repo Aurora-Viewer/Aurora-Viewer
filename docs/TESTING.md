@@ -16970,7 +16970,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_MEDIA_PACK=consent`, `declined`, `downloading`, `installing` or `failed` | The download's consent card, or a fixed state of the media plugins download |
 | `AURORA_MEDIA_PACK_FEED=http://127.0.0.1:<port>/` | Media plugins pack taken from a local test server |
 | `AURORA_DEMO_MUSIC=<url>`, `1` or `fade` | Music of the demo parcel |
-| `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
+| `AURORA_DEMO_STREAM_TITLE=[window\|history\|text\|notice][,stop]` | Stream title window with changing titles and their history, or the titles as notifications |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
 | `AURORA_DEMO_SOUND=1`, `ui`, `hud`, `wolf` or `parcel-open\|parcel-local\|parcel-source` | World/HUD/worn chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
 | `AURORA_DEMO_AUDIO_SYSTEM=stuck`, `no-mic` or `no-output`, then `:<seconds>` | The PC's audio system answering nothing, without a microphone or without an output, for 20 s from the start or that long (see Details) |
@@ -17514,7 +17514,7 @@ What the inventory must show with these scenarios:
   motion as an Animation row, held in memory only. Grid validation still
   needs real pose balls, HUDs and a relog for the saved blacklist.
 
-- **`AURORA_DEMO_STREAM_TITLE=[window|history|text][,stop]`**: the demo
+- **`AURORA_DEMO_STREAM_TITLE=[window|history|text|notice][,stop]`**: the demo
   parcel's radio changes title every 6 seconds, one title too long for the
   window (it slides to show its end, waits, comes back), after five titles
   played during the loading, so the history is filled. At frame 600
@@ -17523,7 +17523,14 @@ What the inventory must show with these scenarios:
   Clear, Maximum entries, Copy), or the title alone over the
   world (`text`: drag it anywhere, right click for the history, the copy
   and the window). `stop` ends the stream after the last title: "No
-  stream playing", the history kept. No sound is played.
+  stream playing", the history kept. `notice` opens no window: each title
+  comes as a notification, as with Preferences › Sound › Music title on
+  "Notification". To do holds the song playing now only, the earlier ones
+  are in History, and the bell neither counts them nor rings; `notice,stop`
+  leaves To do without a song at the end. With `AURORA_DEMO_NOTIFS=list`
+  or `history` (Aurora's bell), `legacy-list` or `legacy-history` (the
+  Legacy one), the list opens with other notices around the song. No sound
+  is played.
 - **`AURORA_DEMO_SOUND=1|ui|hud|wolf|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
   sounds; `ui`: the interface sounds alone, with no chime in the world (in a development build, taken from the sound cache of grid
   sessions if it holds them; otherwise, and in a `--release` build, a brief

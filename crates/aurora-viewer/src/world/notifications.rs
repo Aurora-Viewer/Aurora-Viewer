@@ -374,6 +374,9 @@ pub enum Data {
     Complexity {
         seconds: u32,
     },
+    /// The song the parcel's radio plays now (Preferences › Sound › Music
+    /// title on "Notification", `Notifications::play_song`).
+    Song,
 }
 
 /// What the question of an experience shows besides the permissions.
@@ -555,10 +558,18 @@ impl Notification {
             | Data::Message { .. }
             | Data::Delivery { .. }
             | Data::GraphicsRoom(_)
-            | Data::RegionMessage { .. } => false,
+            | Data::RegionMessage { .. }
+            | Data::Song => false,
             Data::GroupNotice { .. } => self.offered_attachment().is_some(),
             _ => true,
         }
+    }
+
+    /// Raises the number on the bell, in both styles: unread, and not a song
+    /// of the radio, which would raise it every few minutes for nothing to
+    /// do (#7765).
+    pub fn counts(&self) -> bool {
+        !self.read && !matches!(self.data, Data::Song)
     }
 
     /// A group notice's attachment still offered (neither saved nor declined).
@@ -655,7 +666,8 @@ impl Notification {
             | Data::CallingCard { .. }
             | Data::Permissions { .. }
             | Data::GraphicsRoom(_)
-            | Data::Delivery { .. } => false,
+            | Data::Delivery { .. }
+            | Data::Song => false,
             Data::Inventory { object, .. } => object.is_nil(),
             // closing the notice's toast declines its attachment
             // (LLToastGroupNotifyPanel::close, IOR_DECLINE)
@@ -1017,6 +1029,28 @@ impl Notifications {
         Some(id)
     }
 
+    /// Announce the song the radio plays now: it takes the place in "To do"
+    /// of the one before, which leaves for the history (#7765).
+    ///
+    /// Firestorm shows a title as a passing tip, neither counted nor kept
+    /// (StreamMetadata, a notifytip of notifications.xml). Keeping the song
+    /// that plays in "To do" and the earlier ones in the history is Aurora's
+    /// own addition.
+    pub fn play_song(&mut self, label: impl Into<String>, song: impl Into<String>) -> u64 {
+        self.end_song();
+        self.push(Kind::Info, label, song, Data::Song)
+    }
+
+    /// The song of "To do" is over (the next one, the music stopped, its
+    /// title no longer shown as a notification): it leaves for the history.
+    pub fn end_song(&mut self) {
+        let song = |n: &Notification| matches!(n.data, Data::Song);
+        if self.list.iter().any(song) {
+            self.snapshot_fresh(song);
+            self.list.retain(|n| !song(n));
+        }
+    }
+
     /// A message of a conversation out of sight: it replaces the entry of
     /// that conversation still waiting (a new toast, the count of messages
     /// since it was last read), so that a chatty friend fills one card.
@@ -1070,7 +1104,7 @@ impl Notifications {
     }
 
     pub fn unread(&self) -> usize {
-        self.listed().filter(|n| !n.read).count()
+        self.listed().filter(|n| n.counts()).count()
     }
 
     pub fn mark_all_read(&mut self) {
@@ -1106,17 +1140,22 @@ impl Notifications {
     /// unanswered (the history says "Ignored"). What `kept_by_clear_all`
     /// names stays, and a toast-only question too.
     pub fn clear_all(&mut self) {
-        // a notice that arrived in this frame is not in `seen` yet, and
-        // take_departures only collects what it has seen: snapshot it now
-        // so it still reaches the history
+        self.snapshot_fresh(|n| !n.kept_by_clear_all() && !leaves_no_history(&n.data));
+        self.list.retain(|n| n.kept_by_clear_all() || (n.transient && n.interactive()));
+    }
+
+    /// Before the notices that `leaves` picks leave the list: one that
+    /// arrived in this frame is not in `seen` yet, and `take_departures`
+    /// only collects what it has seen. Snapshot it now, so that it still
+    /// reaches the history.
+    fn snapshot_fresh(&mut self, leaves: impl Fn(&Notification) -> bool) {
         let fresh: Vec<_> = self
             .listed()
-            .filter(|n| !n.kept_by_clear_all() && !leaves_no_history(&n.data))
+            .filter(|n| leaves(n))
             .filter(|n| !self.seen.iter().any(|(seen, _)| *seen == n.id))
             .map(|n| (n.id, self.departure_entry(n)))
             .collect();
         self.seen.extend(fresh);
-        self.list.retain(|n| n.kept_by_clear_all() || (n.transient && n.interactive()));
     }
 
     /// Something in "To do" that "Clear all" would remove (its button is
@@ -2081,6 +2120,41 @@ mod tests {
         }
         let older: Entry = serde_json::from_str(r#"{"time":1,"title":"Paused","follow":"restore"}"#).expect("entry");
         assert_eq!(older.room, None);
+    }
+
+    /// One song at a time in "To do", never counted: the one before is in
+    /// the history, and so is the last one once the music stops (#7765).
+    #[test]
+    fn a_song_takes_the_place_of_the_one_before() {
+        let songs = |n: &Notifications| n.listed().map(|x| x.body.clone()).collect::<Vec<_>>();
+        let bodies = |gone: Vec<Entry>| gone.into_iter().map(|e| e.body).collect::<Vec<_>>();
+        let mut n = Notifications::default();
+        n.play_song("Now playing", "Low Tide - Lanterns");
+        assert_eq!((songs(&n), n.unread()), (vec!["Low Tide - Lanterns".to_owned()], 0));
+        assert!(n.take_departures().is_empty());
+        n.play_song("Now playing", "Kite Season - Open Skies");
+        assert_eq!((songs(&n), n.unread()), (vec!["Kite Season - Open Skies".to_owned()], 0));
+        let gone = n.take_departures();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].body, "Low Tide - Lanterns");
+        // over: read, and not to be put back in "To do"
+        assert_eq!((gone[0].outcome, &gone[0].follow), (Outcome::Read, &Follow::None));
+        // what is not a song still counts, and a song leaves it alone
+        let paid = n.push(Kind::Info, "Lune paid you L$50", "", Data::None);
+        assert_eq!(n.unread(), 1);
+        n.take_departures();
+        // two songs before the next look: the first is not lost
+        n.play_song("Now playing", "Velvet Static - Night Drive");
+        n.play_song("Now playing", "The Quiet Harbour - Paper Boats");
+        assert_eq!(
+            bodies(n.take_departures()),
+            vec!["Kite Season - Open Skies".to_owned(), "Velvet Static - Night Drive".to_owned()]
+        );
+        n.end_song();
+        assert_eq!(bodies(n.take_departures()), vec!["The Quiet Harbour - Paper Boats".to_owned()]);
+        assert_eq!(n.listed().map(|x| x.id).collect::<Vec<_>>(), vec![paid]);
+        n.end_song();
+        assert!(n.take_departures().is_empty());
     }
 
     /// What leaves the list goes to the history with its outcome; a

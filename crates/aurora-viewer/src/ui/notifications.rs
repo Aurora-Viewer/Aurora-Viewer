@@ -712,7 +712,8 @@ pub(super) fn card(
                 | Data::Message { .. }
                 | Data::RegionRestart
                 | Data::RegionMessage { .. }
-                | Data::Complexity { .. } => {}
+                | Data::Complexity { .. }
+                | Data::Song => {}
                 // the attachment as in the group's Notices tab, saved from
                 // here (LLToastGroupNotifyPanel::onClickAttachment)
                 Data::GroupNotice { attachment: Some(a), .. } => {
@@ -2950,6 +2951,20 @@ mod tests {
         assert!(nui.toasts.is_empty());
         assert_eq!(list.list.iter().map(|n| n.id).collect::<Vec<_>>(), vec![message]);
         assert_eq!(list.unread(), 1);
+    }
+
+    /// The next song's toast takes the place of the one before, and neither
+    /// counts.
+    #[test]
+    fn a_song_s_toast_replaces_the_one_before() {
+        let mut list = Notifications::default();
+        let mut nui = NotifUi::default();
+        for song in ["Low Tide - Lanterns", "Kite Season - Open Skies"] {
+            let id = list.play_song("Now playing", song);
+            update_toasts(&mut list, &mut nui, 0.0, 30.0, TOAST_TIP, false, false);
+            assert_eq!(nui.toasts.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![id]);
+            assert_eq!((list.listed().count(), list.unread()), (1, 0));
+        }
     }
 
     /// The friend's toast lasts NotificationTipToastLifeTime, whatever the
