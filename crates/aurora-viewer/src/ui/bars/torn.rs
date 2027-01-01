@@ -111,6 +111,9 @@ fn window(ctx: &egui::Context, p: &Palette, w: &mut Torn, scale: f32, entries: &
     let mut found = true;
     let mut missing = None;
     let title = w.path.last().cloned().unwrap_or_default();
+    // the widest a floater is drawn: its body never gets more than that,
+    // less its margins
+    let widest = crate::ui::layout::work_area(ctx).width();
     widgets::Floater::new(&w.id, title, Pos2::new(200.0, 120.0), Vec2::new(w.width * scale, 120.0))
         .auto_height()
         .no_minimize()
@@ -119,12 +122,13 @@ fn window(ctx: &egui::Context, p: &Palette, w: &mut Torn, scale: f32, entries: &
         .stays_inside()
         .show(ctx, p, &mut open, |ui| {
             let room = ui.available_width();
-            let drawn = ui.scope(|ui| entries(ui, &w.path));
+            let most = room + (widest - w.width * scale).max(0.0);
+            let drawn = menu::at_most(ui, most, |ui| entries(ui, &w.path));
             found = drawn.inner;
             missing = widen(room, drawn.response.rect.width());
         });
     if let Some(missing) = missing {
-        w.width += missing / scale;
+        w.width = (w.width + missing / scale).min(widest / scale);
     }
     open && found
 }
@@ -310,6 +314,51 @@ mod tests {
             assert!(room + 0.5 >= entry, "{room} for an entry of {entry} at {scale}");
             assert!(room < entry + 4.0, "{room} is too wide for {entry} at {scale}");
             assert_eq!(menus.windows[0].width, width, "still widening at {scale}");
+        }
+    }
+
+    /// An entry longer than the viewer's window: its label is cut to what the
+    /// window's body can have, and the width stops there, whatever the
+    /// margins take at the bars' scale.
+    #[test]
+    fn a_window_settles_with_an_entry_longer_than_the_room() {
+        let p = crate::theme::Theme::default().palette();
+        let long = "A label that never ends ".repeat(20);
+        let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+        for scale in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            let mut menus = TornMenus::default();
+            menus.toggle(path(&["World"]), row(), scale);
+            let (mut room, mut drawn) = (0.0, 0.0);
+            let mut widths = Vec::new();
+            for _ in 0..10 {
+                let input = egui::RawInput {
+                    screen_rect: Some(work),
+                    ..Default::default()
+                };
+                let _output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    crate::ui::layout::set_work_area(ui.ctx(), work);
+                    assert!(window(ui.ctx(), &p, &mut menus.windows[0], scale, &mut |ui, path| {
+                        room = ui.available_width();
+                        let rows = ui.scope(|ui| {
+                            menu::scoped(ui, &p, path, |ui| {
+                                menu::submenu(ui, &p, "world", "World", true, |ui| {
+                                    menu::item(ui, &p, "map", &long);
+                                });
+                            })
+                        });
+                        drawn = rows.response.rect.width();
+                        rows.inner
+                    }));
+                }));
+                widths.push(menus.windows[0].width);
+            }
+            assert_eq!(widths[5], widths[9], "still widening at {scale}: {widths:?}");
+            assert!(
+                widths[9] * scale <= work.width() + 0.5,
+                "wider than the room at {scale}: {widths:?}"
+            );
+            assert!(drawn <= room + 0.5, "a row of {drawn} past a body of {room} at {scale}");
         }
     }
 

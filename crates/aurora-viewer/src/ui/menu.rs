@@ -303,17 +303,33 @@ pub fn fixed_width<R>(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui) -> R) 
     .inner
 }
 
+/// Tag of the `Ui` of a menu drawn in a window ([`at_most`]): the widest its
+/// rows can be.
+const MOST_WIDTH_TAG: &str = "aurora_menu_most_width";
+
+/// `body` in a window whose own margins leave its rows `most` points at the
+/// widest: a longer row's label is cut there ([`row_room`]). The sub-menus
+/// that open from it have their window's room, as any other.
+pub(crate) fn at_most<R>(ui: &mut Ui, most: f32, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let info = egui::UiStackInfo::default().with_tag_value(MOST_WIDTH_TAG, most);
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), body)
+}
+
 /// `ui` is in a menu of a set width ([`fixed_width`]).
 fn has_fixed_width(ui: &Ui) -> bool {
     ui.stack().iter().any(|level| level.tags().contains(FIXED_WIDTH_TAG))
 }
 
-/// The room a row has: its window's ([`window_room`]), and in a menu of a
+/// The room a row has: its window's ([`window_room`]), less in a torn-off
+/// menu, whose window has margins ([`at_most`]), and in a menu of a
 /// set width ([`fixed_width`]) what its `Ui` has left, whose width is the
 /// menu's there (elsewhere it is the menu's last size, which a longer row
 /// is free to widen).
 fn row_room(ui: &Ui) -> f32 {
-    let window = window_room(ui.ctx()).x;
+    let mut window = window_room(ui.ctx()).x;
+    if let Some(most) = ui.stack().iter().find_map(|level| level.tags().get_downcast::<f32>(MOST_WIDTH_TAG)) {
+        window = window.min(*most).max(MIN_FIT_W);
+    }
     if has_fixed_width(ui) {
         ui.available_width().clamp(MIN_FIT_W, window)
     } else {
