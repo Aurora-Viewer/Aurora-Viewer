@@ -4114,6 +4114,9 @@ LUT_3D_SIZE {n}
         } else {
             self.snapshots.reel.quick.close();
         }
+        // a pick photo waiting for its parcel can be asked again even if the
+        // reel was closed; the apply itself runs from photo_reel_update
+        self.photo_reel_pick_wait_form(ctx, p);
         // (its "Show item" and "Show profile" close the mode too)
         self.photo_closing();
         if !self.panels.snapshot {

@@ -856,6 +856,18 @@ impl ProfileUi {
         }
     }
 
+    /// A pick's picture was set from outside the window (the photo reel):
+    /// keep an open draft in step so Save does not put the old one back.
+    pub fn set_pick_snapshot(&mut self, owner: Uuid, pick: Uuid, snapshot: Uuid) {
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == owner) else {
+            return;
+        };
+        if let Some((edit, base)) = w.pick_edit.as_mut().filter(|(e, _)| e.id == pick) {
+            edit.snapshot = snapshot;
+            base.snapshot = snapshot;
+        }
+    }
+
     /// Our profile is open on its Picks tab (Avatar.IsPicksTabOpen,
     /// LLAvatarActions::myPicksTabVisible).
     pub fn picks_shown(&self, me: Uuid) -> bool {

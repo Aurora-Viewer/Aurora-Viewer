@@ -1,8 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
-//   newview/llpanelsnapshotinventory.cpp
-//     Copyright (C) 2011-2022, Linden Research, Inc.
+//   [Second Life viewer] newview/llpanelprofile.cpp, newview/llpanelprofile.h
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelsnapshotinventory.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelprofilepicks.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelprofilepicks.h
+//     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -17,8 +25,10 @@
 //! photo window's (`photo_busy`). Sent again, a photo of the reel is read
 //! back on a worker and held like a freeze frame: the destination's own
 //! flow sends it (the inventory's price, the profile's caption, the
-//! e-mail's recipient). Deleted, its files go to the Recycle Bin and its
-//! Photo Album item to the inventory's Trash.
+//! e-mail's recipient). An uploaded photo can also become a pick's picture
+//! (`PickInfoUpdate`, as `LLPanelProfilePick::sendUpdate`). Deleted, its
+//! files go to the Recycle Bin and its Photo Album item to the inventory's
+//! Trash.
 
 use super::App;
 use crate::snapshot::reel::{self, Place, Reel};
@@ -82,6 +92,14 @@ pub(super) struct ReelState {
     pub mail: Option<u64>,
     /// The photo the prompt to make it our profile picture is for.
     pub apply: Option<u64>,
+    /// The photo the "Use as Pick photo" prompt is for.
+    pub pick_apply: Option<u64>,
+    /// The pick chosen in that prompt, while it is open.
+    pub pick_sel: Option<uuid::Uuid>,
+    /// Apply waits for this pick's details or a known parcel (`PickInfoRequest`).
+    pub pick_pending: Option<(u64, uuid::Uuid)>,
+    /// The location-wait notice was already shown for `pick_pending`.
+    pick_wait_told: bool,
     /// The quick view was opened in photo mode (it closes with it), not
     /// from the toolbar's Photo roll without it.
     pub in_photo_mode: bool,
@@ -113,10 +131,35 @@ impl Default for ReelState {
             pending: None,
             mail: None,
             apply: None,
+            pick_apply: None,
+            pick_sel: None,
+            pick_pending: None,
+            pick_wait_told: false,
             in_photo_mode: false,
             card: None,
             demo: None,
         }
+    }
+}
+
+/// A pick saved with a new snapshot id, every other field kept.
+pub(crate) fn pick_with_snapshot(pick: &aurora_net::PickInfo, snapshot: uuid::Uuid) -> aurora_net::PickInfo {
+    aurora_net::PickInfo { snapshot, ..pick.clone() }
+}
+
+/// A photo-only `PickUpdate` needs a known parcel: a nil `ParcelID` makes the
+/// simulator take the agent's current parcel (`pick_save_waits` in the profile
+/// editor).
+pub(crate) fn pick_photo_ready(pick: &aurora_net::PickInfo) -> bool {
+    !pick.parcel.is_nil()
+}
+
+/// Whether a confirmed apply may replace the unfinished one. A second pair is
+/// refused while another still waits for details or a parcel.
+pub(crate) fn pick_apply_may_start(pending: Option<(u64, uuid::Uuid)>, photo: u64, pick: uuid::Uuid) -> bool {
+    match pending {
+        None => true,
+        Some(same) => same == (photo, pick),
     }
 }
 
@@ -166,6 +209,7 @@ impl ReelState {
             can_send,
             time,
             arriving: false,
+            pick_busy: self.pick_pending.is_some(),
         }
     }
 
@@ -305,8 +349,9 @@ impl ReelState {
 
 impl App {
     /// Every frame: the workers' thumbnails, copies, pictures and photos
-    /// read back.
+    /// read back, and a pick photo still waiting for its details or parcel.
     pub(super) fn photo_reel_update(&mut self) {
+        self.photo_reel_pick_pending();
         while let Ok(done) = self.snapshots.reel.rx.try_recv() {
             let r = &mut self.snapshots.reel;
             match done {
@@ -413,6 +458,7 @@ impl App {
         let mut quick = std::mem::take(&mut self.snapshots.reel.quick);
         quick.blocked = self.snapshots.reel.mail.is_some()
             || self.snapshots.reel.apply.is_some()
+            || self.snapshots.reel.pick_apply.is_some()
             || self.snapshots.confirm.is_some()
             || self.snapshots.short.is_some();
         let mut out = Vec::new();
@@ -428,6 +474,7 @@ impl App {
         }
         self.photo_reel_mail_form(ctx, p, window);
         self.photo_reel_apply_form(ctx, p);
+        self.photo_reel_pick_form(ctx, p);
     }
 
     /// The toolbar's Photo roll: the quick view on the newest photo shown
@@ -439,6 +486,8 @@ impl App {
             r.quick.close();
             r.mail = None;
             r.apply = None;
+            r.pick_apply = None;
+            r.pick_sel = None;
             return;
         }
         let Some(id) = r.view(&[], &|_| String::new()).photos.first().map(|p| p.id) else {
@@ -454,6 +503,8 @@ impl App {
         self.snapshots.reel.quick.close();
         self.snapshots.reel.mail = None;
         self.snapshots.reel.apply = None;
+        self.snapshots.reel.pick_apply = None;
+        self.snapshots.reel.pick_sel = None;
         self.panels.snapshot = false;
         self.profile_ui.open_main(&mut self.world);
     }
@@ -469,12 +520,26 @@ impl App {
                 self.snapshots.reel.quick.close();
                 self.snapshots.reel.mail = None;
                 self.snapshots.reel.apply = None;
+                self.snapshots.reel.pick_apply = None;
+                self.snapshots.reel.pick_sel = None;
             }
             // an e-mail asks its recipients first, over the quick view
             ReelAction::Send(id, Destination::Email) => self.snapshots.reel.mail = Some(id),
             // the profile picture is accepted first
             ReelAction::Send(id, Destination::Profile) => self.snapshots.reel.apply = Some(id),
             ReelAction::Send(id, destination) => self.photo_reel_send(id, destination, renderer.size()),
+            ReelAction::ApplyPick(id) => {
+                // one confirmed apply at a time: the button is also disabled
+                if self.snapshots.reel.pick_pending.is_some() {
+                    return;
+                }
+                self.snapshots.reel.pick_sel = None;
+                self.snapshots.reel.pick_apply = Some(id);
+                // the list of our picks: AgentProfile / AvatarPicksReply,
+                // asked again so a pick made since the last read is listed
+                let me = self.world.agent_id;
+                self.send(aurora_net::NetCommand::RequestProfile(me));
+            }
             ReelAction::Reveal(id) => {
                 if let Some(path) = self.snapshots.reel.reel.get(id).and_then(|p| p.on_disk()) {
                     let folder = path.parent().map(PathBuf::from).unwrap_or_default();
@@ -487,6 +552,8 @@ impl App {
                     // photo mode left too: the inventory takes over
                     self.snapshots.reel.mail = None;
                     self.snapshots.reel.apply = None;
+                    self.snapshots.reel.pick_apply = None;
+                    self.snapshots.reel.pick_sel = None;
                     self.panels.snapshot = false;
                     crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                     self.inventory_ui.show_original(&self.world.inventory, item);
@@ -670,6 +737,239 @@ impl App {
         self.photo_reel_action_show_profile();
     }
 
+    /// "Use this photo as a Pick photo?": list our picks, or a short notice
+    /// when we have none. Same uploaded texture as the profile picture path.
+    fn photo_reel_pick_form(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        let Some(id) = self.snapshots.reel.pick_apply else {
+            return;
+        };
+        if self.snapshots.reel.reel.get(id).is_none() {
+            self.snapshots.reel.pick_apply = None;
+            self.snapshots.reel.pick_sel = None;
+            return;
+        }
+        let me = self.world.agent_id;
+        let profile = self.world.profiles.get(&me);
+        let picks: Vec<(uuid::Uuid, String)> = profile.map(|pr| pr.picks.clone()).unwrap_or_default();
+        let known = profile.is_some();
+        let mut chosen = self.snapshots.reel.pick_sel;
+        let mut close = false;
+        let mut apply = false;
+        let modal = crate::ui::widgets::Modal::new(egui::Id::unique("photo_reel_pick")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!("photo-reel-pick-title"))
+                    .strong()
+                    .size(15.0)
+                    .color(p.ink),
+            );
+            ui.add_space(6.0);
+            if !known {
+                ui.add(egui::Label::new(egui::RichText::new(aurora_i18n::tr!("photo-reel-pick-waiting")).color(p.muted)).wrap());
+            } else if picks.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(aurora_i18n::tr!("photo-reel-pick-empty")).color(p.ink)).wrap());
+            } else {
+                ui.add(egui::Label::new(egui::RichText::new(aurora_i18n::tr!("photo-reel-pick-text")).color(p.ink)).wrap());
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for (pick_id, name) in &picks {
+                        let label = if name.is_empty() {
+                            aurora_i18n::tr!("photo-reel-pick-unnamed").to_owned()
+                        } else {
+                            name.clone()
+                        };
+                        crate::ui::widgets::radio_value(ui, p, &mut chosen, Some(*pick_id), label);
+                    }
+                });
+            }
+            ui.add_space(10.0);
+            let can_apply = known && chosen.is_some();
+            crate::ui::widgets::dialog_buttons(
+                ui,
+                p,
+                &[
+                    crate::ui::widgets::DialogButton {
+                        icon: "",
+                        label: aurora_i18n::tr!("common-cancel"),
+                        kind: crate::ui::widgets::ActionKind::Flat,
+                        enabled: true,
+                    },
+                    crate::ui::widgets::DialogButton {
+                        icon: "map-pin-filled",
+                        label: aurora_i18n::tr!("photo-reel-pick-ok"),
+                        kind: crate::ui::widgets::ActionKind::Primary,
+                        enabled: can_apply,
+                    },
+                ],
+                32.0,
+            )
+        });
+        self.snapshots.reel.pick_sel = chosen;
+        ctx.move_to_top(modal.backdrop_response.layer_id);
+        ctx.move_to_top(modal.response.layer_id);
+        match modal.inner {
+            Some(1) if chosen.is_some() => apply = true,
+            Some(_) => close = true,
+            None if modal.should_close() => close = true,
+            None => {}
+        }
+        if apply {
+            if let Some(pick) = chosen {
+                self.snapshots.reel.pick_apply = None;
+                self.snapshots.reel.pick_sel = None;
+                self.photo_reel_apply_pick(id, pick);
+            }
+        } else if close {
+            self.snapshots.reel.pick_apply = None;
+            self.snapshots.reel.pick_sel = None;
+        }
+    }
+
+    /// The pick's details and parcel arrived: finish a waiting apply.
+    /// Gated on a known parcel so a nil one is not re-requested every frame.
+    pub(super) fn photo_reel_pick_pending(&mut self) {
+        let Some((photo_id, pick_id)) = self.snapshots.reel.pick_pending else {
+            return;
+        };
+        let Some(info) = self.world.profiles.picks.get(&pick_id) else {
+            return;
+        };
+        if !pick_photo_ready(info) {
+            return;
+        }
+        self.snapshots.reel.pick_pending = None;
+        self.snapshots.reel.pick_wait_told = false;
+        self.photo_reel_apply_pick(photo_id, pick_id);
+    }
+
+    /// Notice and Retry while a photo-only apply waits for the pick's parcel
+    /// (same case as the profile editor's `pick_save_waits`).
+    pub(super) fn photo_reel_pick_wait_form(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        let Some((_, pick_id)) = self.snapshots.reel.pick_pending else {
+            return;
+        };
+        let me = self.world.agent_id;
+        let waiting_location = self.world.profiles.picks.get(&pick_id).is_some_and(|info| !pick_photo_ready(info));
+        if !waiting_location {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let retry_in = self.world.profiles.pick_retry_in(me, pick_id, now);
+        let mut retry = false;
+        let modal = crate::ui::widgets::Modal::new(egui::Id::unique("photo_reel_pick_wait")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!("photo-reel-pick-location-pending"))
+                    .strong()
+                    .size(15.0)
+                    .color(p.ink),
+            );
+            ui.add_space(10.0);
+            let can_retry = retry_in.is_none_or(|wait| wait.is_zero());
+            if let Some(wait) = retry_in.filter(|w| !w.is_zero()) {
+                ui.ctx().request_repaint_after(wait);
+            }
+            crate::ui::widgets::dialog_buttons(
+                ui,
+                p,
+                &[crate::ui::widgets::DialogButton {
+                    icon: "refresh",
+                    label: aurora_i18n::tr!("script-retry"),
+                    kind: crate::ui::widgets::ActionKind::Primary,
+                    enabled: can_retry,
+                }],
+                32.0,
+            )
+        });
+        ctx.move_to_top(modal.backdrop_response.layer_id);
+        ctx.move_to_top(modal.response.layer_id);
+        if matches!(modal.inner, Some(0)) {
+            retry = true;
+        }
+        if retry {
+            self.photo_reel_request_pick_info(pick_id);
+        }
+    }
+
+    /// Ask for the pick's details. `App::send` applies the same Retry cooldown
+    /// as the profile editor when the location is still unresolved.
+    fn photo_reel_request_pick_info(&mut self, pick_id: uuid::Uuid) {
+        let me = self.world.agent_id;
+        log::info!("photo reel: requesting pick {pick_id}");
+        self.send(aurora_net::NetCommand::PickInfoRequest {
+            creator: me,
+            pick: pick_id,
+        });
+    }
+
+    /// Hold a confirmed apply until the pick is ready; never replace another.
+    fn photo_reel_hold_pick(&mut self, id: u64, pick_id: uuid::Uuid, location: bool) {
+        if !pick_apply_may_start(self.snapshots.reel.pick_pending, id, pick_id) {
+            log::info!("photo reel: pick apply already pending; leaving {pick_id} for photo {id}");
+            return;
+        }
+        let first = self.snapshots.reel.pick_pending != Some((id, pick_id));
+        self.snapshots.reel.pick_pending = Some((id, pick_id));
+        if location && !self.snapshots.reel.pick_wait_told {
+            self.snapshots.reel.pick_wait_told = true;
+            self.photo_reel_say(aurora_i18n::tr!("photo-reel-pick-location-pending").to_owned(), false);
+        }
+        if first {
+            self.photo_reel_request_pick_info(pick_id);
+        }
+    }
+
+    /// The photo's uploaded texture becomes a pick's picture (`PickInfoUpdate`).
+    pub(super) fn photo_reel_apply_pick(&mut self, id: u64, pick_id: uuid::Uuid) {
+        if !pick_apply_may_start(self.snapshots.reel.pick_pending, id, pick_id) {
+            log::info!("photo reel: refusing to replace a pending pick apply with {pick_id}");
+            return;
+        }
+        let asset = self
+            .snapshots
+            .reel
+            .reel
+            .get(id)
+            .and_then(|photo| photo.item())
+            .and_then(|item| self.world.inventory.items.get(&item))
+            .map(|item| item.asset_id)
+            .filter(|asset| !asset.is_nil());
+        let Some(asset) = asset else {
+            log::warn!("photo reel: photo {id} has no uploaded texture for a pick");
+            self.snapshots.reel.pick_pending = None;
+            self.snapshots.reel.pick_wait_told = false;
+            self.photo_reel_say(aurora_i18n::tr!("photo-reel-pick-failed").to_owned(), true);
+            return;
+        };
+        let me = self.world.agent_id;
+        let Some(info) = self.world.profiles.picks.get(&pick_id).cloned() else {
+            // details not here yet: ask once, apply when PickInfo arrives
+            log::info!("photo reel: holding photo {id} until pick {pick_id} details arrive");
+            self.photo_reel_hold_pick(id, pick_id, false);
+            return;
+        };
+        if !pick_photo_ready(&info) {
+            // a nil parcel would move the pick to the agent's current parcel
+            log::info!("photo reel: holding photo {id} until pick {pick_id} has its parcel");
+            self.photo_reel_hold_pick(id, pick_id, true);
+            return;
+        }
+        self.snapshots.reel.pick_pending = None;
+        self.snapshots.reel.pick_wait_told = false;
+        let pick = pick_with_snapshot(&info, asset);
+        log::info!("photo reel: photo {id} applied as pick {pick_id}");
+        if self.demo
+            && let Some(thumb) = self.snapshots.reel.thumbs.get(&id)
+        {
+            self.avatar_pic_images.insert(asset, thumb.clone());
+        }
+        self.world.profiles.pick_saved(me, pick.clone());
+        self.profile_ui.set_pick_snapshot(me, pick_id, asset);
+        self.send(aurora_net::NetCommand::PickUpdate(Box::new(pick)));
+        self.snapshots.reel.reel.sent(id, Place::Pick);
+        self.photo_reel_say(aurora_i18n::tr!("photo-reel-pick-done").to_owned(), false);
+    }
+
     /// The postcard's form over the quick view, for a photo of the reel:
     /// the photo window's own fields (kept between them), sent with the
     /// recipients checked (PromptRecipientEmail), or cancelled.
@@ -810,6 +1110,10 @@ impl App {
         r.pending = None;
         r.mail = None;
         r.apply = None;
+        r.pick_apply = None;
+        r.pick_sel = None;
+        r.pick_pending = None;
+        r.pick_wait_told = false;
         r.holding = None;
         r.loading.clear();
         // (dropped: its folder is deleted)
@@ -820,6 +1124,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_net::PickInfo;
+    use uuid::Uuid;
 
     #[test]
     fn a_photo_not_read_is_tried_again_at_the_next_opening() {
@@ -835,5 +1141,58 @@ mod tests {
         // the first opening's read ends late
         r.read_failed(1, first);
         assert!(r.unread.is_empty());
+    }
+
+    #[test]
+    fn pick_with_snapshot_keeps_the_rest() {
+        let pick = PickInfo {
+            id: Uuid::from_u128(1),
+            creator: Uuid::from_u128(2),
+            parcel: Uuid::from_u128(3),
+            name: "Home".into(),
+            desc: "Mine".into(),
+            snapshot: Uuid::from_u128(4),
+            sim_name: "Plaza".into(),
+            pos_global: glam::DVec3::new(1.0, 2.0, 3.0),
+            sort_order: 0,
+            enabled: true,
+        };
+        let next = Uuid::from_u128(9);
+        let saved = pick_with_snapshot(&pick, next);
+        assert_eq!(saved.snapshot, next);
+        assert_eq!(saved.id, pick.id);
+        assert_eq!(saved.name, pick.name);
+        assert_eq!(saved.desc, pick.desc);
+        assert_eq!(saved.parcel, pick.parcel);
+        assert_eq!(saved.pos_global, pick.pos_global);
+    }
+
+    #[test]
+    fn pick_photo_waits_for_a_known_parcel() {
+        let mut pick = PickInfo {
+            id: Uuid::from_u128(1),
+            creator: Uuid::from_u128(2),
+            parcel: Uuid::nil(),
+            name: "Home".into(),
+            desc: String::new(),
+            snapshot: Uuid::from_u128(4),
+            sim_name: String::new(),
+            pos_global: glam::DVec3::ZERO,
+            sort_order: 0,
+            enabled: true,
+        };
+        assert!(!pick_photo_ready(&pick));
+        pick.parcel = Uuid::from_u128(3);
+        assert!(pick_photo_ready(&pick));
+    }
+
+    #[test]
+    fn a_second_pick_apply_does_not_replace_a_pending_one() {
+        let first = (1_u64, Uuid::from_u128(10));
+        let other_pick = Uuid::from_u128(11);
+        assert!(pick_apply_may_start(None, first.0, first.1));
+        assert!(pick_apply_may_start(Some(first), first.0, first.1));
+        assert!(!pick_apply_may_start(Some(first), 2, first.1));
+        assert!(!pick_apply_may_start(Some(first), first.0, other_pick));
     }
 }

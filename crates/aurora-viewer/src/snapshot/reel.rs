@@ -23,6 +23,8 @@ pub enum Place {
     /// The Photo Album item it became.
     Inventory(Uuid),
     Profile,
+    /// One of our picks used this photo as its picture.
+    Pick,
     Email,
 }
 
@@ -225,7 +227,7 @@ pub fn deletion(photo: &Photo) -> Deletion {
                     d.trash.push(*id);
                 }
             }
-            Place::Profile | Place::Email => d.sent = true,
+            Place::Profile | Place::Pick | Place::Email => d.sent = true,
         }
     }
     d
