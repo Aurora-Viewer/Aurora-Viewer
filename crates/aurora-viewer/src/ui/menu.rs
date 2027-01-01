@@ -2329,6 +2329,8 @@ struct Filter {
     query: Query,
     /// The row drawn above the others, and its place there until it is drawn.
     top: Option<(RowKey, egui::Rect)>,
+    /// That place, once it is drawn too.
+    top_place: Option<egui::Rect>,
     /// The best row found as typed, and the best guess.
     best: [Option<Best>; 2],
     /// A row was found as typed, and one by a guess.
@@ -2931,6 +2933,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         new: query_changed,
         query: Query::new(&state.query),
         top: None,
+        top_place: None,
         best: [None, None],
         any: [false; 2],
         as_typed: 0,
@@ -3014,6 +3017,15 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     }
 }
 
+/// Whether the row drawn at `rect` is the closest one, above the others and
+/// not where its menu has it.
+pub(crate) fn out_of_place(rect: egui::Rect) -> bool {
+    FILTER.with_borrow(|f| {
+        let place = f.as_ref().and_then(|f| f.top_place);
+        place.is_some_and(|place| place.contains(rect.center()))
+    })
+}
+
 /// Keeps a place above the other rows for `row`, the best one, under its
 /// path; it is drawn there when its menu comes to it.
 fn best_place(ui: &mut Ui, p: &Palette, row: &RowKey) {
@@ -3025,6 +3037,7 @@ fn best_place(ui: &mut Ui, p: &Palette, row: &RowKey) {
     FILTER.with_borrow_mut(|f| {
         if let Some(f) = f.as_mut() {
             f.top = Some((row.clone(), place));
+            f.top_place = Some(place);
             f.shown = Some(row.path.clone());
             f.selectable = 1;
         }

@@ -313,7 +313,10 @@ fn show_children(
                 menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked, &entry.keys)
             }
         });
-        if response.rect.is_positive() {
+        if menu::out_of_place(response.rect) {
+            // what is beside it is not beside it in its menu: no drop there
+            super::drop_preview::protect(ui.ctx(), response.rect, ui.layer_id());
+        } else if response.rect.is_positive() {
             rects.push(response.rect);
             ranks.push(rank);
         }
