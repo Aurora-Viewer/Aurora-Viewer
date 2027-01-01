@@ -1678,8 +1678,34 @@ mod tests {
         );
     }
 
+    /// Rust twin of common.wgsl `water_reflection_pass` / `mirrored_pass`.
+    fn is_water_reflection_pass(misc_w: f32) -> bool {
+        misc_w > 2.5
+    }
+
+    fn is_mirrored_pass(misc_w: f32) -> bool {
+        misc_w > 1.5
+    }
+
     #[test]
-    fn weather_fog_leaves_the_planar_water_reflection_to_the_water_surface() {
+    fn water_reflection_pass_matches_misc_w_not_the_clip_plane() {
+        assert!(is_water_reflection_pass(3.0), "planar water sets misc.w to 3");
+        assert!(!is_water_reflection_pass(2.0), "hero mirrors stay at misc.w 2");
+        assert!(
+            is_mirrored_pass(2.0) && is_mirrored_pass(3.0),
+            "water and mirrors are both mirrored views"
+        );
+        assert!(!is_water_reflection_pass(1.0), "non-mirrored reflection is not water");
+        assert!(!is_water_reflection_pass(0.0), "main view is not water");
+        // An upward-facing hero mirror shares the water's clip plane shape:
+        // misc.w, not the plane, must decide.
+        let horizontal_mirror_clip = [0.0_f32, 0.0, 1.0, 12.0];
+        assert!(horizontal_mirror_clip[2] > 0.9 && horizontal_mirror_clip[0].abs() + horizontal_mirror_clip[1].abs() < 0.05);
+        assert!(!is_water_reflection_pass(2.0), "horizontal hero mirrors must keep fog (misc.w 2)");
+    }
+
+    #[test]
+    fn weather_fog_keeps_mirrored_water_path_and_water_pixel_avoids_double_fog() {
         let common = crate::common_wgsl();
         let weather = {
             let start = common.find("fn weather_fog(").expect("weather_fog");
@@ -1688,16 +1714,35 @@ mod tests {
             &common[start..start + 1 + end]
         };
         assert!(
-            weather.contains("water_reflection_pass()"),
-            "weather fog must skip the planar water reflection so water_pixel fogs once"
+            !weather.contains("water_reflection_pass()"),
+            "weather fog must run on the planar water reflection so distant hits stay fogged"
+        );
+        let detector = {
+            let start = common.find("fn water_reflection_pass(").expect("water_reflection_pass");
+            let rest = &common[start + 1..];
+            let end = rest.find("\nfn ").expect("function after water_reflection_pass");
+            &common[start..start + 1 + end]
+        };
+        assert!(
+            detector.contains("frame_misc().w > 2.5"),
+            "water pass is misc.w 3, not a horizontal clip heuristic"
         );
         assert!(
-            crate::common_wgsl().contains("fn water_reflection_pass()"),
-            "detector for the water reflection's horizontal clip plane"
+            !detector.contains("clip_plane"),
+            "clip plane shape must not classify hero mirrors as water"
+        );
+        let env = crate::env_wgsl();
+        assert!(
+            env.contains("lit_fb = weather_fog(fb, surface_fog_pos)"),
+            "water_pixel fogs refraction at the water point"
         );
         assert!(
-            crate::env_wgsl().contains("weather_fog(color, vec3<f32>(in.world_pos.xy, in.level))"),
-            "the water surface still applies weather fog once"
+            env.contains("mix(lit_fb, radiance, reflectance)"),
+            "reflection radiance is mixed in after its own fog, not fogged again"
+        );
+        assert!(
+            !env.contains("weather_fog(color, vec3<f32>(in.world_pos.xy, in.level))"),
+            "the mixed surface colour must not take a second weather fog pass"
         );
     }
 }
