@@ -18911,6 +18911,30 @@ command-search-enable = Enable Quick Find
 command-search-enable-hint = Its shortcut opens Quick Find. A Quick Find button placed on a toolbar still opens it when this is off.
 command-search-menus = Show the menus while nothing is typed
 command-search-often-used = Used often
+command-search-help = What Quick Find does, with examples
+command-search-help-about = Quick Find finds commands, settings and saved places by a few letters. Choose an example to see what it brings: it only goes into the field.
+command-search-help-find = Find
+command-search-help-setting = A setting, changed right in its row
+command-search-help-command = A command: Enter runs it
+command-search-help-place = A saved place: Enter teleports there
+# Letters of "Draw distance" in their order, typed as an example: they must
+# still find that setting.
+command-search-help-letters = drdist
+command-search-help-letters-hint = A few letters in their order are enough: { $name }
+command-search-help-calculate = Calculate
+command-search-help-result = Its result: Enter copies it
+command-search-help-functions = Functions and parentheses work too
+command-search-help-timers = Timers
+command-search-help-timer = Enter starts a timer: { $time }
+# The name of a timer in an example, typed after its time: t 5m tea
+command-search-help-timer-name = tea
+command-search-help-timer-named = { $time }, with a name
+command-search-help-timers-running = The timers that run: Enter stops one
+command-search-help-keys = Keys
+command-search-help-enter = Runs the highlighted row, or changes its setting
+command-search-help-page = Shows the setting in Preferences
+command-search-help-arrows = Highlight another row
+command-search-help-escape = Closes this help, then Quick Find
 command-search-calc-copy = Press Enter to copy the result
 command-search-copied = Copied: { $text }
 command-search-timer-start = Start a timer: { $time }

@@ -520,7 +520,9 @@ simulator's physics.
   lists those that run with their time left, and Enter stops one. A timer ends
   with a sound, a notice under the bell and, when the viewer is in the
   background, your system's notification if Preferences allow those
-  (Windows and Linux). Closing the viewer ends its timers. Change
+  (Windows and Linux). Closing the viewer ends its timers. The `?` in its
+  field, or `?` typed alone, shows examples of all of this to try, and its keys.
+  Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
   its field shows the menus under it, to browse them. Without a keyboard

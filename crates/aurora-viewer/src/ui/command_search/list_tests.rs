@@ -9,6 +9,7 @@ use aurora_i18n::UiUpper;
 use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, pos2};
 
 mod answers;
+mod help;
 mod timers;
 
 struct Bench {
