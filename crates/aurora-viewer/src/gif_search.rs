@@ -93,7 +93,7 @@ impl Rating {
         }
     }
 
-    /// The strictest filter an account may ask for (issue #5835): the lower
+    /// The most open filter an account may ask for (issue #5835): the lower
     /// of its content ceiling and the maturity preference it holds, which
     /// `AgentAccess` already keeps within `max`. A General account stays at
     /// `Strict`: the Second Life Terms of Service (2.1, 2.2) restrict an
@@ -272,6 +272,31 @@ impl Settings {
             kept += 1;
             kept <= MAX_RECENT
         });
+    }
+
+    /// The filter stored with a favourite, when it is one.
+    pub fn favorite_rating(&self, provider: Provider, id: &str) -> Option<Rating> {
+        self.favorites
+            .iter()
+            .find(|f| f.provider == provider && f.id == id)
+            .map(|f| f.rating)
+    }
+
+    /// The filter stored with a recent GIF, when it is one.
+    pub fn recent_rating(&self, provider: Provider, id: &str) -> Option<Rating> {
+        self.recent.iter().find(|r| r.provider == provider && r.id == id).map(|r| r.rating)
+    }
+
+    /// Whether some favourite of `provider` is kept above `cap`, and so
+    /// hidden from an account holding it.
+    pub fn has_hidden_favorites(&self, provider: Provider, cap: Rating) -> bool {
+        self.favorites.iter().any(|f| f.provider == provider && f.rating > cap)
+    }
+
+    /// Whether some recent GIF of `provider` is kept above `cap`, and so
+    /// hidden from an account holding it.
+    pub fn has_hidden_recent(&self, provider: Provider, cap: Rating) -> bool {
+        self.recent.iter().any(|r| r.provider == provider && r.rating > cap)
     }
 
     /// The ids of `provider`'s recent GIFs, newest first, those kept under
