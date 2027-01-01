@@ -1199,6 +1199,7 @@ struct Bench {
     /// Our avatar sits, for the bars' Row.
     seated: bool,
     screen: Vec2,
+    favorites: bars::favorites::View,
 }
 
 #[test]
@@ -1319,6 +1320,7 @@ impl Default for Bench {
             islands: false,
             seated: false,
             screen: Vec2::new(900.0, 650.0),
+            favorites: Default::default(),
         }
     }
 }
@@ -1369,10 +1371,9 @@ impl Bench {
                     false,
                     self.islands,
                     None,
-                    &bars::favorites::View::default(),
+                    &self.favorites,
                 );
                 self.action = action;
-                let favorites = bars::favorites::View::default();
                 let row = bars::Row {
                     unread: 0,
                     latest_unread: None,
@@ -1382,7 +1383,7 @@ impl Bench {
                     mouselook: false,
                     ao_active: false,
                     locked: self.settings.locked,
-                    favorites: &favorites,
+                    favorites: &self.favorites,
                     bar: Bar::Bottom,
                     style: Style::default(),
                     editing: self.state.open,

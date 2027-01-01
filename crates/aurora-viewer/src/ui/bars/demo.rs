@@ -12,7 +12,11 @@
 //! (the twelve without item thumbnails: their parcels' snapshots), and where
 //! they live: `row` (the row under the islands, `folded`: folded to its
 //! tab, `rowdrag`: a pill dragged at frame 650), `dock` (the dock's
-//! button; `favorites` then opens its grid); `chatname`: a resident's name
+//! button; `favorites` then opens its grid); `favdrop`: a landmark of the
+//! inventory carried from the middle of the view (frame 700) between the
+//! second and the third favourite of the row, or of the place island's menu,
+//! which opens under it (720), and let go of there (780);
+//! `chatname`: a resident's name
 //! of the chat pills clicked at frame 700. The balance: `nobalance` (hidden,
 //! with either bars), `balancemenu` (the account island's right click).
 //! The system island: `systip`
@@ -91,6 +95,8 @@ pub struct DemoBars {
     pub access: Option<crate::settings::FavoritesAccess>,
     pub folded: Option<bool>,
     pub row_drag: bool,
+    /// A landmark of the inventory dropped among the favourites.
+    pub favorite_drop: bool,
     /// A resident's name of the chat pills clicked at frame 700.
     pub click_name: bool,
     /// The system island's detailed tooltip shown.
@@ -255,6 +261,7 @@ pub fn parse(value: &str) -> DemoBars {
                 d.access = Some(crate::settings::FavoritesAccess::Row);
                 d.row_drag = true;
             }
+            "favdrop" => d.favorite_drop = true,
             "autohide" => d.chat_bar = Some(crate::settings::ChatBar::WhenTyping),
             "chatstart" => {
                 d.chat_bar = Some(crate::settings::ChatBar::WhenTyping);
@@ -281,6 +288,7 @@ pub fn parse(value: &str) -> DemoBars {
         || d.read
         || d.favorites.is_some()
         || d.access.is_some()
+        || d.favorite_drop
         || d.click_name
         || d.tip
         || d.net_stats.is_some()
@@ -355,6 +363,8 @@ mod tests {
         assert_eq!(parse("windowenter").window_enter, Some(WindowEnter::Closed));
         let peek = parse("peekleft");
         assert!(peek.peek_left && peek.hidden == Some(false) && peek.classic == Some(false));
+        let dropped = parse("fav12,row,favdrop");
+        assert!(dropped.favorite_drop && !dropped.row_drag && dropped.classic == Some(false));
         let reshown = parse("legacy,reshown");
         assert!(reshown.reshown && reshown.classic == Some(true) && reshown.hidden.is_none());
         assert_eq!(parse("reshown").classic, None, "with either bars");
