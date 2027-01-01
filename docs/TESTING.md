@@ -7331,6 +7331,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
+| `AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,still][,shuttle][,bench]` | Sixteen ceiling projectors over a plate with n spheres standing still and six boxes spinning (none with `still`); with `seconds`, a crate changes size that often; `shuttle` adds a box going to and fro; `bench` exits after 50 seconds |
 | `AURORA_DEMO_LAMP_ROWS=1` or `walk` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
@@ -8465,6 +8466,31 @@ both open states and the selection count. Capture at frame 620.
   off), a capture a few frames after `stop` must show the light the wall bounces
   where one taken 600 frames later does, not a trail of where the beam was
   (rt_gi.wgsl `lamp_step`).
+- **`AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,still][,shuttle][,bench]`**
+  (`demo_kept_lamps.rs`): from 4 m to 18 m ahead of the start view and 16 m
+  up, a pale plate under sixteen projectors in a 4 × 4 grid 3 m apart, 4 m above it and
+  shining down, `n` small spheres standing still in their beams (1500 with
+  `1`, 20,000 at most) and six blue boxes that spin between the projectors.
+  For the projectors' kept shadow maps (`AURORA_KEPT_LAMPS`): at night
+  (`AURORA_DEMO_TOD=4`), with `AURORA_PROJECTOR_SHADOW_LIMIT=16` so that all
+  sixteen cast. The spheres' shadows must stand as still as with
+  `AURORA_KEPT_LAMPS=0`, and the boxes' shadows must turn with them, never
+  behind. With `seconds`, an orange crate above the spheres changes
+  size that often, as an object edited in place: its shadow is the new
+  size in the same frame, and `AURORA_KEPT_LAMPS=check` counts the maps of
+  the beams it stands in as whole for half a second, then their layers
+  drawn again. In a run that captures a frame (`AURORA_CAPTURE`) the
+  seconds are counted in frames, 60 to a second, so that the same frame
+  shows the same crate. `still`: no box spins, so that a
+  capture of the same frame (`AURORA_CAPTURE`) is the same picture with
+  `AURORA_KEPT_LAMPS=0` and without. `shuttle`: a green box goes to and fro
+  under four of the projectors in eight seconds, placed again at each frame
+  as a script steps an object, and at that frame's place in a run that
+  captures one: with `still`, the same comparison for what moves, but for
+  the one frame in which a map's layer is drawn again (every four seconds),
+  where that map shows the box a frame late. `bench`: the viewer exits after 50
+  seconds; compare seconds 15 to 45 of the profile. The view is held from
+  above the avatar; `AURORA_DEMO_CAM` replaces it.
 - **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
   ahead of the start view, a pale plate level whatever the terrain, seven
   low walls (1.2 m high, 1 m apart) running away from the camera, and 64
@@ -17565,6 +17591,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ALLOCATOR=system` | The system's memory allocator instead of mimalloc, as before |
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
+| `AURORA_KEPT_LAMPS=0` or `check` | The projectors' shadow maps drawn whole at each frame, as before, or kept and how each stands logged once a second |
 | `AURORA_SHADOW_OCCLUSION=0`, `alt`, `alt,1` or `check` | The sun's cascades draw the casters no light reaches too, by turns, or once more over the finished maps, the texels that this changes counted in the log |
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
@@ -21740,6 +21767,35 @@ What the inventory must show with these scenarios:
   view. To be seen with `AURORA_DEMO_ALTITUDE=2085` and
   `AURORA_DEMO_CAMERA=drift,690,420,84` on consecutive screenshots (frames
   800 to 899): the edge of the panel drifts steadily, or jitters with `0`.
+- **`AURORA_KEPT_LAMPS=0|check`**: with the GPU culling, a projector's
+  shadow map is kept from frame to frame
+  (`aurora-render/src/held_projectors.rs`). Once its light has stood still
+  for half a second with nothing changed in its beam, the casters that stand
+  still are drawn once into a layer kept aside; each frame then lays that
+  layer over the map and draws over it only what moves: avatars and what
+  they wear, rigged and physical objects, what spins or travels, an object
+  a script or an edit moved in the last seconds, flexible prims, masked or
+  blended faces with an animated texture. A caster that
+  comes, goes, moves or changes in the beam, a light that moves, or a beam
+  the camera's reach no longer holds whole (the shadow distance, the fade at
+  the draw distance) has the map drawn whole again in that same frame; a
+  kept layer is drawn again every four seconds whatever was told. The maps
+  are the same to the bit as drawn whole, but for two things: on the one
+  frame a layer is drawn, that one map shows what moves a frame late; and
+  what stands still casts in the projectors' maps whatever its size on
+  screen, where the camera's small object culling left it out. `0` draws
+  every map whole at each frame, as before. `check` keeps them and logs
+  `kept lamps: whole=W held=H captures=C changes=N lost=L` once a second:
+  the maps drawn whole, laid from their layer, and the layers drawn, each
+  counted once a frame, the still casters told changed, and how often the
+  changes were too many to follow (more than 1024 in a frame, as while a
+  region arrives). Compare `g_shadows_depth`
+  and `g_shadow2` of the profile with `0` and without, in
+  `AURORA_DEMO_KEPT_LAMPS=4000,bench` with
+  `AURORA_PROJECTOR_SHADOW_LIMIT=16`. Each layer is a map's size (4 MiB at
+  the High preset's 1024 texels), one per map of the budget and a spare
+  one. Where the lists are the CPU's (`AURORA_CPU_CULL`, or a device without
+  indirect draws by count) the maps are drawn whole.
 - **`AURORA_SHADOW_OCCLUSION=0|alt|alt,1|check`**: with the GPU culling, the
   sun's cascades leave out the objects that others hide from the light: under
   a roof, behind a wall (`aurora-render/src/shadow_occlusion.rs`). The maps are

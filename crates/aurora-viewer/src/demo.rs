@@ -258,6 +258,10 @@ pub mod im_announce;
 /// Violet Wolf's outfit for Inspect (AURORA_DEMO_INSPECT).
 #[path = "demo_inspect.rs"]
 pub mod inspect;
+/// Sixteen ceiling projectors over what stands still and what moves
+/// (AURORA_DEMO_KEPT_LAMPS).
+#[path = "demo_kept_lamps.rs"]
+pub mod kept_lamps;
 /// Keyword alerts on lines of every kind (AURORA_DEMO_KEYWORDS).
 #[path = "demo_keywords.rs"]
 pub mod keywords;
@@ -8499,6 +8503,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_shadows::events());
     ev.extend(contact_shadows::events());
     ev.extend(lamp_rows::events());
+    ev.extend(kept_lamps::events());
     ev.extend(reflect_edge::events());
     ev.extend(snow_traced::events());
     ev.extend(thin_shadows::events());

@@ -113,6 +113,9 @@ const OBJ_UNSEEN: u32 = 512u;
 // its bounds hold every vertex drawn
 const OBJ_BOUNDED: u32 = 1024u;
 const FACE_FIRST_PERSON_HIDDEN: u32 = 16u;
+// a masked or blended face whose texture animation moves what its shadow
+// lets through (`stands_still`)
+const FACE_ANIMATED: u32 = 64u;
 
 // a skeleton's own anchor, from the first joint of its palette (common.wgsl)
 const SKELETON_ANCHOR: u32 = 208u;
@@ -234,6 +237,10 @@ struct CullFrame {
     // Minimum receiver distances for cascades 1 and 2 (zero disables
     // the extra rejection), then their lookup margins in metres.
     shadow_reach: vec4<f32>,
+    // the projectors' kept shadow maps (held_projectors.rs), a bit per map:
+    // x those that take only what stands still this frame, y those that take
+    // only the rest; z: 1 while the maps can be kept
+    held: vec4<u32>,
 }
 
 struct OcclParams {
@@ -699,6 +706,14 @@ fn edge_fade(was: u32, reach: f32) -> u32 {
 // What `face_mask` found besides the bins.
 var<private> face_edge: u32 = 0u;
 
+// Whether a caster is one a kept projector map holds from frame to frame
+// (gpu_cull.rs `stands_still`): it keeps its shape and its place until its
+// entry changes. `bits`: its face's; `n`: how many objects there are.
+fn stands_still(o: CullObject, bits: u32, n: u32) -> bool {
+    return (o.flags & (OBJ_AVATAR | OBJ_RIGGED | OBJ_PHYSICAL | OBJ_POSED | OBJ_BOUNDED)) == OBJ_BOUNDED
+        && o.avatar >= n && o.anchor == 0u && (bits & FACE_ANIMATED) == 0u;
+}
+
 // Bins of face `i` this frame (0: not drawn anywhere).
 fn face_mask(i: u32) -> u32 {
     face_edge = 0u;
@@ -773,7 +788,10 @@ fn face_mask(i: u32) -> u32 {
     }
     // tiny objects far away (small object culling)
     let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || is_avatar;
-    if (!large && !captured && !probe_caster) {
+    let sized = large || captured || probe_caster;
+    // (not in a kept projector map, which outlives the camera's place)
+    let still = frame.held.z != 0u && stands_still(o, f.bits, n);
+    if (!sized && !(still && shadow_reach)) {
         return 0u;
     }
     let in_view = viewed && large && gone < EDGE_GONE;
@@ -827,7 +845,8 @@ fn face_mask(i: u32) -> u32 {
     // casters of the projectors' shadow maps, all drawn with the alpha test
     // (the shelter map takes blended faces too: a glass roof keeps the rain
     // off as well as a tiled one)
-    if (caster || shelters) {
+    let spot_caster = caster || (still && shadow_reach && (fp != PASS_BLEND || (fl & F_BLEND_CASTS) != 0u));
+    if (spot_caster || shelters) {
         // the rain's shelter map (projector map groups.w): what stands still
         // overhead only (an avatar, a rigged mesh, a rolling ball leave no
         // dry patch)
@@ -836,8 +855,13 @@ fn face_mask(i: u32) -> u32 {
         let moves = (o.flags & (OBJ_AVATAR | OBJ_RIGGED | OBJ_PHYSICAL)) != 0u || o.avatar < n;
         for (var k = 0u; k < 16u; k++) {
             let shelter = k == shelter_map && (fl & F_SPOT_SHELTER) != 0u;
-            let takes = caster || shelter;
-            if (takes && (fl & (F_SPOT << k)) != 0u && spot_in(k, c, r) && !(shelter && moves)) {
+            // (the shelter map takes what the camera's culling leaves, as
+            // it did)
+            let takes = select(spot_caster, sized, shelter);
+            // a kept map: what stands still alone while it is drawn to be
+            // kept, then the rest alone, over it
+            let left_out = !shelter && ((((frame.held.x >> k) & 1u) != 0u && !still) || (((frame.held.y >> k) & 1u) != 0u && still));
+            if (takes && (fl & (F_SPOT << k)) != 0u && spot_in(k, c, r) && !(shelter && moves) && !left_out) {
                 m |= 1u << (BIN_SPOT + k);
             }
         }

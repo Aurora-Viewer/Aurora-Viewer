@@ -72,6 +72,10 @@ pub const FACE_FIRST_PERSON_HIDDEN: u32 = 16;
 /// A face of the level an object is fading out of: the object's sphere is
 /// that of its new level already.
 pub const FACE_OLD_LEVEL: u32 = 32;
+/// A masked or blended face whose texture animation moves what its shadow
+/// lets through: drawn in a kept projector map with what moves
+/// ([`stands_still`]).
+pub const FACE_ANIMATED: u32 = 64;
 
 /// `CullObject::flags`.
 pub mod object_flags {
@@ -666,6 +670,43 @@ pub struct CullFrame {
     /// Minimum receiver distances for cascades 1 and 2, then their lookup
     /// margins in metres. A zero distance disables the extra rejection.
     pub shadow_reach: [f32; 4],
+    /// The projectors' kept shadow maps (held_projectors.rs), a bit per
+    /// map: x those that take only what stands still this frame
+    /// ([`stands_still`]), y those that take only the rest; z: 1 while the
+    /// maps can be kept, and what stands still then casts in them whatever
+    /// its size on screen (a kept map outlives the camera's place).
+    pub held: [u32; 4],
+}
+
+/// Whether a caster is one a kept projector map holds from frame to frame
+/// (held_projectors.rs): one that keeps its shape and its place until its
+/// entry in the tables changes, which the renderer is told
+/// (`GpuTable::watch_bounds`). Not an avatar nor what one wears, a rigged or
+/// physical object, what an anchor moves (a spin, a velocity the simulator
+/// reported: scene/anchors.rs), what moves its own vertices (a flexible
+/// prim, `BOUNDED`), nor a face whose texture animation changes what its
+/// shadow lets through (`bits`: the face's). `n`: how many objects there are.
+pub fn stands_still(o: &CullObject, bits: u32, n: u32) -> bool {
+    use object_flags::{AVATAR, BOUNDED, PHYSICAL, POSED, RIGGED};
+    o.flags & (AVATAR | RIGGED | PHYSICAL | POSED | BOUNDED) == BOUNDED && o.avatar >= n && o.anchor == 0 && bits & FACE_ANIMATED == 0
+}
+
+/// What a change of an object's entry leaves to draw again in the kept
+/// projector maps (`GpuTable::watch_bounds`): where it stood and where it
+/// stands, when it is of what those maps hold. Nothing when what its
+/// shadows depend on is as it was: an object fading in casts from the
+/// moment any of it shows (cull.wgsl `arriving`), and its entry changes at
+/// each frame of the fade.
+pub fn still_bounds(was: &CullObject, is: &CullObject, into: &mut Vec<[f32; 4]>) {
+    let casting = |o: &CullObject| (o.sphere, o.flags, o.avatar, o.anchor, o.arrive >= EDGE_GONE);
+    if casting(was) == casting(is) {
+        return;
+    }
+    for o in [was, is] {
+        if o.flags & object_flags::ACTIVE != 0 && stands_still(o, 0, NO_OBJECT) {
+            into.push(o.sphere);
+        }
+    }
 }
 
 impl CullFrame {
@@ -720,6 +761,7 @@ impl CullFrame {
             edge: [view.edge[0], view.edge[1], 0.0, 0.0],
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
+            held: [0; 4],
         }
     }
 }
@@ -977,7 +1019,10 @@ pub fn face_bins_from(
     }
     // small object culling is the camera's too
     let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
-    if !large && !captured && !probe_caster {
+    let sized = large || captured || probe_caster;
+    // (not in a kept projector map, which outlives the camera's place)
+    let still = frame.held[2] != 0 && stands_still(&o, f.bits, n);
+    if !sized && !(still && shadow_reach) {
         return (0, false);
     }
     let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
@@ -1012,11 +1057,18 @@ pub fn face_bins_from(
             }
         }
     }
-    if caster || shelters {
+    let spot_caster = caster || (still && shadow_reach && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0));
+    if spot_caster || shelters {
         let moves = o.flags & (object_flags::AVATAR | object_flags::RIGGED | object_flags::PHYSICAL) != 0 || o.avatar < n;
         for (k, planes) in frame.spots.iter().enumerate() {
             let shelter = k == shelter_map && fl & frame_flags::SPOT_SHELTER != 0;
-            if (caster || shelter) && fl & (frame_flags::SPOT << k) != 0 && sphere_in(planes, c, r) && !(shelter && moves) {
+            // a kept map: what stands still alone while it is drawn to be
+            // kept, then the rest alone, over it
+            let left_out = !shelter && ((frame.held[0] >> k & 1 != 0 && !still) || (frame.held[1] >> k & 1 != 0 && still));
+            // (the shelter map takes what the camera's culling leaves, as
+            // it did)
+            let takes = if shelter { sized } else { spot_caster };
+            if takes && fl & (frame_flags::SPOT << k) != 0 && sphere_in(planes, c, r) && !(shelter && moves) && !left_out {
                 m |= 1 << (BIN_SPOT + k);
             }
         }
@@ -1255,6 +1307,9 @@ pub struct GpuTable<T: Pod + PartialEq> {
     /// The entries whose change `differs` tells, for `take_touched`.
     touched: Touched,
     differs: Option<fn(&T, &T) -> bool>,
+    /// What `bounds` told of the entries that changed, for `take_bounds`.
+    bounds: Option<fn(&T, &T, &mut Vec<[f32; 4]>)>,
+    changed_bounds: Vec<[f32; 4]>,
     /// Bumped when the buffer is reallocated (bind groups must follow).
     pub generation: u64,
     /// Bytes sent by the last `flush`.
@@ -1273,6 +1328,8 @@ impl<T: Pod + PartialEq> GpuTable<T> {
             dirty: DirtyChunks::default(),
             touched: Touched::default(),
             differs: None,
+            bounds: None,
+            changed_bounds: Vec::new(),
             generation: 0,
             uploaded: 0,
             backoff: Backoff::default(),
@@ -1296,6 +1353,24 @@ impl<T: Pod + PartialEq> GpuTable<T> {
     /// Adds the entries that changed since the last call to `into`.
     pub(crate) fn take_touched(&mut self, into: &mut Vec<u32>) {
         self.touched.take(into);
+    }
+
+    /// Follows, for `take_bounds`, what `bounds` adds for each entry that
+    /// changes (from what it was to what it is): whether it already did. A
+    /// second follower beside `watch`, which only one can read.
+    pub(crate) fn watch_bounds(&mut self, bounds: fn(&T, &T, &mut Vec<[f32; 4]>)) -> bool {
+        self.bounds.replace(bounds).is_some()
+    }
+
+    /// Moves what the changes since the last call left to `into`: false
+    /// when there were more than `most`, and none is given.
+    pub(crate) fn take_bounds(&mut self, into: &mut Vec<[f32; 4]>, most: usize) -> bool {
+        let fits = self.changed_bounds.len() <= most;
+        if fits {
+            into.append(&mut self.changed_bounds);
+        }
+        self.changed_bounds.clear();
+        fits
     }
 
     fn desc(label: &str, cap: usize) -> wgpu::BufferDescriptor<'_> {
@@ -1350,6 +1425,9 @@ impl<T: Pod + PartialEq> GpuTable<T> {
             if self.differs.is_some_and(|differs| differs(&self.mirror[i], &v)) {
                 self.touched.mark(i);
             }
+            if let Some(bounds) = self.bounds {
+                bounds(&self.mirror[i], &v, &mut self.changed_bounds);
+            }
             self.mirror[i] = v;
             self.dirty.mark(i);
         }
@@ -1387,6 +1465,9 @@ impl<T: Pod + PartialEq> GpuTable<T> {
             if self.mirror[i] != fill {
                 if self.differs.is_some_and(|differs| differs(&self.mirror[i], &fill)) {
                     self.touched.mark(i);
+                }
+                if let Some(bounds) = self.bounds {
+                    bounds(&self.mirror[i], &fill, &mut self.changed_bounds);
                 }
                 self.mirror[i] = fill;
                 self.dirty.mark(i);
@@ -2224,10 +2305,10 @@ mod tests {
         assert!(src.contains(&format!("const POSED_RADIUS_MAX: f32 = {POSED_RADIUS_MAX:?};")));
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
         // Main, water reflection/exterior, mirror, probe and spot frusta;
-        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 10 vectors.
+        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 11 vectors.
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 10 * 16
+            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 11 * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -2248,7 +2329,8 @@ mod tests {
                 "groups",
                 "edge",
                 "shadow_cone",
-                "shadow_reach"
+                "shadow_reach",
+                "held"
             ]
         );
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
@@ -2356,7 +2438,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 62] = [
+        let pairs: [(&str, u32); 63] = [
             ("COUNT_WEATHER_TRIS", COUNT_WEATHER_TRIS as u32),
             ("BIN_WEATHER", BIN_WEATHER as u32),
             ("OBJ_BOUNDED", object_flags::BOUNDED),
@@ -2370,6 +2452,7 @@ mod tests {
             ("F_SHOW_SELF", frame_flags::SHOW_SELF),
             ("OBJ_FIRST_PERSON_HIDDEN", object_flags::FIRST_PERSON_HIDDEN),
             ("FACE_FIRST_PERSON_HIDDEN", FACE_FIRST_PERSON_HIDDEN),
+            ("FACE_ANIMATED", FACE_ANIMATED),
             ("PASS_WATER_EXCLUSION", pass::WATER_EXCLUSION),
             ("BIN_WATER_EXCLUSION", BIN_WATER_EXCLUSION as u32),
             ("BIN_SHADOW_ALPHA", BIN_SHADOW_ALPHA as u32),
@@ -2664,6 +2747,162 @@ mod tests {
         assert_eq!(shown(0.0, dry_line, wet(0)), [false, true, false, true, false]);
     }
 
+    #[test]
+    fn what_stands_still_is_told_by_its_entry() {
+        let still = CullObject {
+            sphere: [1.0, 2.0, 3.0, 4.0],
+            flags: object_flags::ACTIVE | object_flags::BOUNDED,
+            ..CullObject::NONE
+        };
+        assert!(stands_still(&still, pass::MASK | FACE_FIRST, 100));
+        // a face whose animated texture moves what its shadow lets through
+        assert!(!stands_still(&still, pass::MASK | FACE_ANIMATED, 100));
+        for moves in [
+            CullObject {
+                flags: object_flags::ACTIVE,
+                ..still
+            },
+            CullObject {
+                flags: still.flags | object_flags::AVATAR,
+                ..still
+            },
+            CullObject {
+                flags: still.flags | object_flags::RIGGED,
+                ..still
+            },
+            CullObject {
+                flags: still.flags | object_flags::PHYSICAL,
+                ..still
+            },
+            CullObject {
+                flags: still.flags | object_flags::POSED,
+                ..still
+            },
+            // worn, and what an anchor moves
+            CullObject { avatar: 7, ..still },
+            CullObject { anchor: 1, ..still },
+        ] {
+            assert!(!stands_still(&moves, pass::OPAQUE, 100), "{moves:?}");
+        }
+        // its changes: where it was and where it is, when it is of the kept
+        let mut told = Vec::new();
+        let moved = CullObject {
+            sphere: [9.0, 2.0, 3.0, 4.0],
+            ..still
+        };
+        still_bounds(&still, &moved, &mut told);
+        assert_eq!(told, [still.sphere, moved.sphere]);
+        told.clear();
+        still_bounds(&CullObject::NONE, &still, &mut told);
+        still_bounds(&still, &CullObject::NONE, &mut told);
+        assert_eq!(told, [still.sphere, still.sphere]);
+        // it starts to spin: where it stood is drawn again
+        told.clear();
+        still_bounds(&still, &CullObject { anchor: 1, ..still }, &mut told);
+        assert_eq!(told, [still.sphere]);
+        told.clear();
+        let avatar = CullObject {
+            flags: object_flags::ACTIVE | object_flags::AVATAR,
+            ..still
+        };
+        still_bounds(
+            &avatar,
+            &CullObject {
+                sphere: moved.sphere,
+                ..avatar
+            },
+            &mut told,
+        );
+        assert!(told.is_empty());
+        // fading in: told when the first of it shows, not at each step of
+        // the fade after it
+        let coming = |arrive| CullObject { arrive, ..still };
+        still_bounds(&coming(EDGE_GONE), &coming(EDGE_GONE - 900), &mut told);
+        assert_eq!(told, [still.sphere, still.sphere]);
+        told.clear();
+        still_bounds(&coming(EDGE_GONE - 900), &coming(EDGE_GONE - 1800), &mut told);
+        still_bounds(&coming(40), &coming(0), &mut told);
+        still_bounds(&still, &still, &mut told);
+        assert!(told.is_empty());
+    }
+
+    #[test]
+    fn a_kept_projector_map_takes_what_stands_still_and_what_moves_apart() {
+        let mut frame = frame_for_tests();
+        for k in 0..SPOT_SHADOWS {
+            frame.sizes[3] |= frame_flags::SPOT << k;
+        }
+        frame.sizes[3] |= frame_flags::BLEND_CASTS;
+        let at = |x: f32, r: f32, flags: u32| CullObject {
+            sphere: [x, 0.0, 0.0, r],
+            flags: object_flags::ACTIVE | flags,
+            ..CullObject::NONE
+        };
+        let objects = [
+            at(10.0, 1.0, object_flags::BOUNDED),
+            // a flexible prim, which moves its own vertices
+            at(12.0, 1.0, 0),
+            // too small on screen for the camera's own culling
+            at(40.0, 0.01, object_flags::BOUNDED),
+            at(40.0, 0.01, 0),
+        ];
+        let face = |object: u32, bits: u32| CullFace {
+            index_count: 30,
+            object,
+            bits,
+            ..CullFace::NONE
+        };
+        let faces = [
+            face(0, pass::OPAQUE | FACE_FIRST),
+            face(0, pass::MASK | FACE_ANIMATED),
+            face(0, pass::BLEND),
+            face(1, pass::OPAQUE | FACE_FIRST),
+            face(2, pass::OPAQUE | FACE_FIRST),
+            face(3, pass::OPAQUE | FACE_FIRST),
+        ];
+        let spheres = world_spheres(&objects, &[], &[], &[]);
+        let spots = |frame: &CullFrame, i: usize| (face_bins(frame, &faces, &objects, &spheres, i).0 >> BIN_SPOT) & 0xffff;
+        // without keeping: every caster the camera's culling leaves
+        assert_eq!(
+            (0..6).map(|i| spots(&frame, i)).collect::<Vec<_>>(),
+            [0xffff, 0xffff, 0xffff, 0xffff, 0, 0]
+        );
+        // keeping: map 2 is drawn to be kept, map 5 is kept, the others whole
+        frame.held = [1 << 2, 1 << 5, 1, 0];
+        let (kept_only, moving_only) = (0xffff & !(1 << 5), 0xffff & !(1 << 2));
+        assert_eq!(
+            (0..6).map(|i| spots(&frame, i)).collect::<Vec<_>>(),
+            // (what stands still casts there whatever its size on screen)
+            [kept_only, moving_only, kept_only, moving_only, kept_only, 0]
+        );
+        // a map drawn whole holds what the two halves of a kept one hold,
+        // and no face is in both
+        for i in 0..6 {
+            let whole = spots(&frame, i) & 1;
+            let mut halves = frame;
+            halves.held = [1, 0, 1, 0];
+            let still = spots(&halves, i) & 1;
+            halves.held = [0, 1, 1, 0];
+            let moving = spots(&halves, i) & 1;
+            assert_eq!((whole, still & moving), (still | moving, 0), "face {i}");
+        }
+        // the other bins are the same with and without keeping
+        let others = |frame: &CullFrame, i: usize| face_bins(frame, &faces, &objects, &spheres, i).0 & !(0xffff << BIN_SPOT);
+        let mut plain = frame;
+        plain.held = [0; 4];
+        for i in [0, 1, 2, 3, 5] {
+            assert_eq!(others(&frame, i), others(&plain, i), "face {i}");
+        }
+        // the rain's shelter map is never kept: it takes what it took
+        frame.sizes[3] |= frame_flags::SPOT_SHELTER;
+        frame.groups[3] = 2;
+        plain.sizes[3] = frame.sizes[3];
+        plain.groups[3] = 2;
+        for i in 0..6 {
+            assert_eq!(spots(&frame, i) >> 2 & 1, spots(&plain, i) >> 2 & 1, "face {i}");
+        }
+    }
+
     fn frame_for_tests() -> CullFrame {
         let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
@@ -2688,6 +2927,7 @@ mod tests {
             edge: [0.0; 4],
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
+            held: [0; 4],
         }
     }
 
@@ -3712,6 +3952,11 @@ mod tests {
             bits: pass::OPAQUE | FACE_FIRST,
             ..CullFace::NONE
         };
+        // (some faces whose animated texture keeps them out of what a kept
+        // projector map holds)
+        for f in faces.iter_mut().step_by(5).filter(|f| f.object != NO_OBJECT) {
+            f.bits |= FACE_ANIMATED;
+        }
         let mut table = GpuTable::new(&device, "faces", 16, CullFace::NONE);
         for (i, f) in faces.iter().enumerate() {
             table.set(i, *f);
@@ -3750,6 +3995,8 @@ mod tests {
         for k in 0..SPOT_SHADOWS {
             frame.sizes[3] |= frame_flags::SPOT << k;
         }
+        // kept projector maps: four drawn to be kept, four kept, the rest whole
+        frame.held = [0x00f0, 0x0f00, 1, 0];
         // caster volumes: the east half in the second cascade, a slanted slab in the third
         frame.shadow_planes[1][0] = [-1.0, 0.0, 0.0, 5.0];
         frame.shadow_planes[2][3] = [0.6, 0.0, 0.8, 10.0];

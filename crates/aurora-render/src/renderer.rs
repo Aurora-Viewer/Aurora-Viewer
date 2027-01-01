@@ -3801,6 +3801,9 @@ pub(crate) struct Backend {
     shelter_centre: Option<Vec3>,
     /// Opaque casters shared between the cascades (shadow_merge.rs).
     shadow_merge: crate::shadow_merge::ShadowMerge,
+    /// The projectors' shadow maps kept from frame to frame
+    /// (held_projectors.rs).
+    held_projectors: crate::held_projectors::HeldProjectors,
     /// Casters the light does not reach (shadow_occlusion.rs), where the
     /// lists are the GPU's.
     shadow_occlusion: Option<crate::shadow_occlusion::ShadowOcclusion>,
@@ -8214,6 +8217,8 @@ impl Backend {
         let shadow_view = Self::make_shadow_atlas(&device, shadow_size, crate::projector_shadows::atlas_maps(2, 2));
         let probe_shadow_view = Self::make_shadow_atlas(&device, crate::probes::SHADOW_SIZE, 0);
         let shadow_merge = crate::shadow_merge::ShadowMerge::new(&device, &shadow_view, shadow_size, SHADOW_FORMAT);
+        let mut held_projectors = crate::held_projectors::HeldProjectors::new(&device, SHADOW_FORMAT);
+        held_projectors.for_atlas(&device, &shadow_view, SHADOW_FORMAT, shadow_size, 2);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -8771,6 +8776,7 @@ impl Backend {
             snow_base_drawn: None,
             shelter_centre: None,
             shadow_merge,
+            held_projectors,
             shadow_occlusion,
             post_buffer,
             post_sampler,
@@ -12460,6 +12466,8 @@ impl Backend {
         self.shelter_slot = shelter;
         self.shelter_drawn = None;
         self.shadow_merge.atlas_changed(for_merge);
+        self.held_projectors
+            .for_atlas(&device, &self.shadow_view, SHADOW_FORMAT, res, count as usize);
         if let Some(o) = &mut self.shadow_occlusion {
             o.atlas_changed();
         }
@@ -16098,6 +16106,7 @@ impl Backend {
             memory_reported: None,
             rt_sooner: false,
             rt_held: false,
+            still: Default::default(),
             equirect: None,
             histogram: None,
             thumbnail: None,
@@ -16793,6 +16802,7 @@ impl Backend {
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
             let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             self.shadow_merge.atlas_changed(for_merge);
+            self.held_projectors.shed();
             if let Some(o) = &mut self.shadow_occlusion {
                 o.shed();
             }
@@ -16887,6 +16897,7 @@ impl Backend {
             memory_reported,
             rt_sooner,
             rt_held,
+            still,
             // (taken by `render` before the frame)
             equirect: _,
             histogram,
@@ -16900,6 +16911,9 @@ impl Backend {
             input_at,
             rt: rt_faces,
         } = packet;
+        // (kept until a frame draws the projectors' maps, which may not be
+        // this one)
+        self.held_projectors.pending.join(still);
         let external_output = output.is_some();
         // (a sub-frame before its shutter's last carries no film frame:
         // only the last is read back, shutter.rs)
@@ -19404,6 +19418,57 @@ impl Backend {
             spot_lists[k].extend(casters.iter().filter(inside).map(|c| c.cmd));
             spot_terrain_lists[k].extend(lists.terrain_shadow_casters.iter().filter(inside).map(|c| c.cmd));
         }
+        // ---- the projectors' kept maps (held_projectors.rs): what each
+        // map takes this frame. Where the lists are the GPU's, which tell
+        // what stands still from what moves (cull.wgsl `stands_still`).
+        let mut spot_steps: [Option<crate::held_projectors::Step>; SPOT_SHADOWS] = [None; SPOT_SHADOWS];
+        let keeping = gpu.as_ref().filter(|_| f.shadows && crate::held_projectors::enabled());
+        {
+            let now = Instant::now();
+            let changes = std::mem::take(&mut self.held_projectors.pending);
+            let told = changes.bounds.len();
+            let held = &mut self.held_projectors;
+            match keeping {
+                Some(g) => {
+                    // (what every map depends on beside its own beam)
+                    let key = u64::from(self.shadow_size)
+                        | (u64::from(self.shadow_count) << 32)
+                        | (u64::from(shadow_sides) << 40)
+                        | (u64::from(crate::shadow_cull::blend_casts()) << 41)
+                        | ((self.shelter_slot as u64) << 48);
+                    held.maps.begin(changes.lost, key);
+                    for (k, vp) in spot_vp.iter().enumerate() {
+                        let shelter = shelter_map.is_some_and(|(s, _)| s == k);
+                        let Some(vp) = vp.filter(|_| !shelter && held.keeps(k)) else {
+                            held.maps.idle(k);
+                            continue;
+                        };
+                        let planes = crate::gpu_cull::view_planes(vp).map(|p| p.to_array());
+                        let beam = crate::held_projectors::Beam {
+                            slot: k,
+                            vp,
+                            side: self.shadow_size / 2,
+                            reached: crate::held_projectors::within_reach(
+                                crate::held_projectors::beam_sphere(vp),
+                                g.eye,
+                                g.shadow_distance,
+                                g.draw_distance,
+                                g.edge[0],
+                            ),
+                            touched: crate::held_projectors::touched(&planes, &changes.bounds),
+                            terrain: crate::held_projectors::terrain_key(
+                                spot_terrain_lists[k]
+                                    .iter()
+                                    .map(|c| [c.index_count, c.first_index, c.base_vertex as u32, c.record]),
+                            ),
+                        };
+                        spot_steps[k] = Some(held.maps.plan(&beam, true, now));
+                    }
+                }
+                None => held.maps.forget(),
+            }
+            held.log(now, told);
+        }
 
         // ---- indirect args
         self.indirect_cpu.clear();
@@ -19521,6 +19586,17 @@ impl Backend {
                 flags,
             );
             frame.groups[3] = self.shelter_slot as u32;
+            if keeping.is_some() {
+                let bits = |of: fn(crate::held_projectors::Step) -> bool| {
+                    (0..SPOT_SHADOWS).fold(0u32, |m, k| m | (u32::from(spot_steps[k].is_some_and(of)) << k))
+                };
+                frame.held = [
+                    bits(crate::held_projectors::Step::still_only),
+                    bits(crate::held_projectors::Step::moving_only),
+                    1,
+                    0,
+                ];
+            }
             frame.edge[2] = match apart {
                 pipeline_fold::Apart::No => 0.0,
                 pipeline_fold::Apart::Yes => 1.0,
@@ -20269,6 +20345,37 @@ impl Backend {
             } else {
                 &self.pipelines.shadow_exact
             };
+            // A projector's map drawn to be kept (held_projectors.rs): its
+            // still casters, which are all its bin holds this frame, and the
+            // terrain's, in its own tile, as a frame that draws it whole
+            // does (another place in the atlas rounds the edges of their
+            // triangles otherwise); the tile is then copied to its layer.
+            // The atlas is cleared here, then: the passes below load it.
+            use crate::held_projectors::{Source, Step as HeldStep};
+            let mut atlas_cleared = false;
+            for (k, _) in spot_steps.iter().enumerate().filter(|(_, s)| **s == Some(HeldStep::Capture)) {
+                let load = if atlas_cleared {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(1.0)
+                };
+                atlas_cleared = true;
+                let mut pass = begin_pass(&mut encoder, "held projector map", load, None);
+                let (x, y) = crate::projector_shadows::map_origin(size, k);
+                pass.set_viewport(x as f32, y as f32, half as f32, half as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, half, half);
+                pass.set_bind_group(3, &self.shadow_bind_groups[CASCADES + k], &[]);
+                draw(&mut pass, &self.pipelines.shadow_terrain, rg.spot_terrain[k]);
+                draw_bin(&mut pass, Some(&self.pipelines.shadow), BIN_SPOT + k, BIN_SPOT + k);
+                drop(pass);
+                self.held_projectors.copy_tile(&mut encoder, k, Source::Kept);
+                calls.set(calls.get() + 1);
+            }
+            let atlas_load = if atlas_cleared {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(1.0)
+            };
             // The casters the light saw last frame, then which of the others
             // are not behind them (shadow_occlusion.rs): the passes below add
             // those in place of the whole bins.
@@ -20277,7 +20384,7 @@ impl Backend {
             if let Some(o) = occluded {
                 let casters = cull.casters(&scene.faces, &scene.objects);
                 o.encode_first(&self.device, &mut encoder, casters);
-                let mut pass = begin_pass(&mut encoder, "shadow first", wgpu::LoadOp::Clear(1.0), None);
+                let mut pass = begin_pass(&mut encoder, "shadow first", atlas_load, None);
                 pass.set_pipeline(opaque_pipe);
                 for ci in 0..CASCADES {
                     set_cascade(&mut pass, ci);
@@ -20290,7 +20397,7 @@ impl Backend {
             for (i, steps) in passes.iter().enumerate() {
                 let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
                 let load = if i == 0 && occluded.is_none() {
-                    wgpu::LoadOp::Clear(1.0)
+                    atlas_load
                 } else {
                     wgpu::LoadOp::Load
                 };
@@ -20367,7 +20474,22 @@ impl Backend {
                                 } else {
                                     (&self.pipelines.shadow, &self.pipelines.shadow_terrain)
                                 };
-                                draw(&mut pass, terrain, rg.spot_terrain[k]);
+                                // a kept map (held_projectors.rs): while its
+                                // still casters are drawn to be kept, its
+                                // tile of the frame before; then its kept
+                                // layer, and what moves drawn over it
+                                match spot_steps[k] {
+                                    Some(HeldStep::Capture) => {
+                                        self.held_projectors.lay(&mut pass, k, Source::Spare);
+                                        calls.set(calls.get() + 1);
+                                        continue;
+                                    }
+                                    Some(HeldStep::Held { .. }) => {
+                                        self.held_projectors.lay(&mut pass, k, Source::Kept);
+                                        calls.set(calls.get() + 1);
+                                    }
+                                    _ => draw(&mut pass, terrain, rg.spot_terrain[k]),
+                                }
                                 let (off, count) = rg.spot[k];
                                 if count == 0 && !gpu_on {
                                     continue;
@@ -20396,6 +20518,12 @@ impl Backend {
                 {
                     self.shadow_merge.extract(&mut encoder, i, &merges[i]);
                 }
+            }
+            // a projector's finished tile, for the frame that draws its
+            // still casters to be kept (held_projectors.rs)
+            for (k, _) in spot_steps.iter().enumerate().filter(|(_, s)| s.is_some_and(HeldStep::saves)) {
+                self.held_projectors.copy_tile(&mut encoder, k, Source::Spare);
+                calls.set(calls.get() + 1);
             }
             // AURORA_SHADOW_OCCLUSION=check: every caster over the finished
             // cascades, which must not change a texel

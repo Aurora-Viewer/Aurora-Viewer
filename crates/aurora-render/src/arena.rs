@@ -1144,6 +1144,11 @@ pub struct RecordStore {
     dirty: DirtyChunks,
     /// The records that changed, for `take_changed`.
     touched: Touched,
+    /// The objects whose faces or records changed in a way that can change
+    /// the shadow they cast ([`casts_alike`]), for `take_casters`: the kept
+    /// projector maps draw them again (held_projectors.rs). Apart from
+    /// `touched`, which only one can read.
+    casters: Touched,
     live: u32,
     /// Set when the buffer was reallocated (bind group must be rebuilt).
     pub generation: u64,
@@ -1153,6 +1158,25 @@ pub struct RecordStore {
     pub grown: u64,
     /// The buffer could not grow (video memory full): when to try again.
     backoff: Backoff,
+}
+
+/// Whether two states of a record cast the same shadow from the same
+/// geometry: all that the shadow passes read of it is equal (object.wgsl
+/// `vs_shadow`, `fs_shadow`: its place, what its alpha lets through and how
+/// that moves, its fade between two levels), whatever its colour, its
+/// shine, its glow and its other maps became. A light that blinks in a
+/// projector's beam then leaves that projector's kept map alone.
+pub(crate) fn casts_alike(a: &DrawRecord, b: &DrawRecord) -> bool {
+    a.model == b.model
+        && a.base_color[3] == b.base_color[3]
+        && a.uv_st == b.uv_st
+        && a.params == b.params
+        && a.tex[0] == b.tex[0]
+        && a.flags == b.flags
+        && a.anim == b.anim
+        && a.anim_xf == b.anim_xf
+        && a.portal_clip == b.portal_clip
+        && a.identity[3] == b.identity[3]
 }
 
 impl RecordStore {
@@ -1169,6 +1193,7 @@ impl RecordStore {
             free: Vec::new(),
             dirty: DirtyChunks::default(),
             touched: Touched::default(),
+            casters: Touched::default(),
             live: 0,
             generation: 0,
             uploaded: 0,
@@ -1260,7 +1285,7 @@ impl RecordStore {
         self.live += 1;
         if let Some(id) = self.free.pop() {
             self.set(id, rec);
-            self.faces.set(id as usize, CullFace::NONE);
+            self.put_face(id as usize, CullFace::NONE);
             self.fresh.push(id);
             return id;
         }
@@ -1289,7 +1314,7 @@ impl RecordStore {
         self.skin_products.detach(slot);
         rec.identity[2] &= DrawRecord::MARKS;
         self.set(id, rec);
-        self.faces.set(id as usize, CullFace::NONE);
+        self.put_face(id as usize, CullFace::NONE);
         if !placed_as_before {
             self.fresh.push(id);
         }
@@ -1299,8 +1324,69 @@ impl RecordStore {
     }
 
     fn mark(&mut self, idx: usize) {
+        self.mark_as(idx, true);
+    }
+
+    /// `casts`: the change can change the shadow the record's face casts.
+    fn mark_as(&mut self, idx: usize, casts: bool) {
         self.dirty.mark(idx);
         self.touched.mark(idx);
+        if !casts {
+            return;
+        }
+        let Some(&face) = self.faces.get(idx) else {
+            return;
+        };
+        self.mark_caster(face.object);
+        // (its record may have become one whose shadow moves, or stopped)
+        let told = self.animated(idx, face);
+        if told != face {
+            self.faces.set(idx, told);
+        }
+    }
+
+    /// `face` with `FACE_ANIMATED` as the record it is drawn with says: a
+    /// masked or blended face whose texture animation moves what its shadow
+    /// lets through (`gpu_cull::stands_still`).
+    fn animated(&self, id: usize, mut face: CullFace) -> CullFace {
+        use crate::types::flags::{ALPHA_BLEND, ALPHA_MASK, TEX_ANIM};
+        let moves = face.object != crate::gpu_cull::NO_OBJECT
+            && self
+                .mirror
+                .get(id)
+                .is_some_and(|rec| rec.flags[0] & TEX_ANIM != 0 && rec.flags[0] & (ALPHA_MASK | ALPHA_BLEND) != 0);
+        face.bits = (face.bits & !crate::gpu_cull::FACE_ANIMATED) | if moves { crate::gpu_cull::FACE_ANIMATED } else { 0 };
+        face
+    }
+
+    fn mark_caster(&mut self, object: u32) {
+        if object != crate::gpu_cull::NO_OBJECT {
+            self.casters.mark(object as usize);
+        }
+    }
+
+    /// The face of record `id`, the objects it was and is drawn with marked
+    /// for the kept projector maps.
+    fn put_face(&mut self, id: usize, face: CullFace) {
+        let face = self.animated(id, face);
+        let was = self.faces.get(id).copied().unwrap_or(CullFace::NONE);
+        if was != face {
+            self.mark_caster(was.object);
+            self.mark_caster(face.object);
+        }
+        self.faces.set(id, face);
+    }
+
+    /// Follows the objects whose cast shadow can have changed, for
+    /// `take_casters`: whether it already did.
+    pub(crate) fn watch_casters(&mut self) -> bool {
+        self.casters.watch()
+    }
+
+    /// Adds to `into` the objects whose faces or records changed since the
+    /// last call in a way that can change their shadow.
+    pub(crate) fn take_casters(&mut self, into: &mut Vec<u32>) {
+        self.casters.take(into);
     }
 
     /// Follows the records and the faces that change, for `take_changed`:
@@ -1329,8 +1415,9 @@ impl RecordStore {
             }
             rec.identity[2] = (slot.identity[2] & !DrawRecord::MARKS) | (rec.identity[2] & DrawRecord::MARKS);
             self.coverage[id as usize] = RiggedCoverage::of(&rec);
+            let alike = casts_alike(slot, &rec);
             *slot = rec;
-            self.mark(id as usize);
+            self.mark_as(id as usize, !alike);
         }
     }
 
@@ -1378,7 +1465,8 @@ impl RecordStore {
             && slot.rez != rez
         {
             slot.rez = rez;
-            self.mark(id as usize);
+            // (the shadow passes do not read it)
+            self.mark_as(id as usize, false);
         }
     }
 
@@ -1410,7 +1498,7 @@ impl RecordStore {
     /// The face drawn with record `id` (GPU draw lists).
     pub fn set_face(&mut self, id: u32, face: CullFace) {
         if (id as usize) < self.mirror.len() {
-            self.faces.set(id as usize, face);
+            self.put_face(id as usize, face);
         }
     }
 
@@ -1428,7 +1516,7 @@ impl RecordStore {
             self.coverage[id as usize] = RiggedCoverage::Opaque;
             self.live = self.live.saturating_sub(1);
             self.free.push(id);
-            self.faces.set(id as usize, CullFace::NONE);
+            self.put_face(id as usize, CullFace::NONE);
         }
     }
 
@@ -1556,6 +1644,100 @@ impl RecordStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_casts_alike_until_what_its_shadow_reads_changes() {
+        let rec = DrawRecord {
+            base_color: [0.5, 0.5, 0.5, 0.8],
+            tex: [3, 4, 5, 6],
+            ..Default::default()
+        };
+        // its colour, its glow, its shine and its other maps: the same shadow
+        let mut lit = rec;
+        lit.base_color = [1.0, 0.0, 0.0, 0.8];
+        lit.emissive = [4.0; 4];
+        lit.spec_color = [0.2; 4];
+        lit.tex = [3, 9, 9, 9];
+        lit.rez = [1, 2, 3, 4];
+        assert!(casts_alike(&rec, &lit));
+        let changes: [fn(&mut DrawRecord); 8] = [
+            |r| r.model[3][0] = 1.0,
+            |r| r.base_color[3] = 0.2,
+            |r| r.tex[0] = 8,
+            |r| r.uv_st[0] = 2.0,
+            |r| r.params[3] = 0.7,
+            |r| r.flags[0] |= crate::types::flags::ALPHA_MASK,
+            |r| r.anim[0] = 1,
+            |r| r.identity[3] = 5,
+        ];
+        for change in changes {
+            let mut other = rec;
+            change(&mut other);
+            assert!(!casts_alike(&rec, &other));
+        }
+    }
+
+    /// GPU: `cargo test --workspace the_store_tells_the_casters -- --ignored`.
+    #[test]
+    #[ignore]
+    fn the_store_tells_the_casters_whose_shadow_changed() {
+        use crate::gpu_cull::{FACE_ANIMATED, pass};
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _)) = crate::test_gpu::device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut store = RecordStore::new(&device);
+        assert!(!store.watch_casters());
+        let face = |object: u32, bits: u32| CullFace {
+            index_count: 3,
+            object,
+            bits,
+            ..CullFace::NONE
+        };
+        let taken = |store: &mut RecordStore| {
+            let mut ids = Vec::new();
+            store.take_casters(&mut ids);
+            ids.sort_unstable();
+            ids
+        };
+        let a = store.alloc(DrawRecord::default());
+        let b = store.alloc(DrawRecord::default());
+        store.set_face(a, face(7, pass::OPAQUE));
+        store.set_face(b, face(9, pass::MASK));
+        assert_eq!(taken(&mut store), [7, 9]);
+        // the same face again, a colour, the rez effect: no shadow changed
+        store.set_face(a, face(7, pass::OPAQUE));
+        let mut red = *store.get(a).expect("record");
+        red.base_color = [1.0, 0.0, 0.0, 1.0];
+        store.set(a, red);
+        store.set_rez(a, [1, 2, 3, 4]);
+        assert!(taken(&mut store).is_empty());
+        // moved, handed to another object, freed
+        store.set_placement(a, glam::Mat4::from_translation(glam::Vec3::X).to_cols_array_2d(), None);
+        assert_eq!(taken(&mut store), [7]);
+        store.set_face(a, face(8, pass::OPAQUE));
+        assert_eq!(taken(&mut store), [7, 8]);
+        store.free(a);
+        assert_eq!(taken(&mut store), [8]);
+        // a masked face whose texture animation starts, then stops
+        let mut animated = *store.get(b).expect("record");
+        animated.flags[0] |= crate::types::flags::TEX_ANIM | crate::types::flags::ALPHA_MASK;
+        store.set(b, animated);
+        assert_eq!(store.faces.get(b as usize).map(|f| f.bits & FACE_ANIMATED), Some(FACE_ANIMATED));
+        assert_eq!(taken(&mut store), [9]);
+        store.set_face(b, face(9, pass::MASK));
+        assert_eq!(store.faces.get(b as usize).map(|f| f.bits & FACE_ANIMATED), Some(FACE_ANIMATED));
+        animated.flags[0] &= !crate::types::flags::TEX_ANIM;
+        store.set(b, animated);
+        assert_eq!(store.faces.get(b as usize).map(|f| f.bits & FACE_ANIMATED), Some(0));
+        // an opaque one: its shadow is its shape
+        let mut opaque = DrawRecord::default();
+        opaque.flags[0] = crate::types::flags::TEX_ANIM;
+        let c = store.alloc(opaque);
+        store.set_face(c, face(3, pass::OPAQUE));
+        assert_eq!(store.faces.get(c as usize).map(|f| f.bits & FACE_ANIMATED), Some(0));
+    }
 
     #[test]
     fn blocks_grow_without_moving_and_give_contiguous_runs() {

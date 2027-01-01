@@ -449,6 +449,11 @@ pub struct Renderer {
     /// 0 without one), and the one the faces were last gathered for.
     rt_made: u32,
     rt_followed: u32,
+    /// Counts the frames whose changes of still casters were not told one by
+    /// one (`StillChanges::lost`).
+    still_lost: u64,
+    /// The objects whose cast shadow changed, emptied at each frame.
+    still_casters: Vec<u32>,
     /// Palette bytes written since the last frame (AURORA_PROFILE).
     palettes_uploaded: u64,
     /// Bytes of vertices deformed in place this frame (profile).
@@ -1202,6 +1207,8 @@ impl Renderer {
             rt_gathered: false,
             rt_made: 0,
             rt_followed: 0,
+            still_lost: 0,
+            still_casters: Vec::new(),
             palettes_uploaded: 0,
             rt_palettes: Vec::new(),
             avatar_weather: AvatarWeather::default(),
@@ -1303,6 +1310,37 @@ impl Renderer {
     }
 
     /// The scene's buffers as they are now, for a frame packet.
+    /// What changed among the casters that stand still since the last frame
+    /// handed over, for the projectors' kept shadow maps
+    /// (held_projectors.rs): where each one that came, went or moved was and
+    /// is, and where each one whose faces or records changed stands.
+    fn still_changes(&mut self) -> crate::held_projectors::StillChanges {
+        use crate::gpu_cull::{NO_OBJECT, object_flags, stands_still, still_bounds};
+        if !crate::held_projectors::enabled() {
+            return Default::default();
+        }
+        // (followed from the first frame on: what changed before is not known)
+        let followed = self.cull.objects.watch_bounds(still_bounds) & self.records.watch_casters();
+        let mut bounds = Vec::new();
+        let told = self.cull.objects.take_bounds(&mut bounds, crate::held_projectors::MOST_CHANGES);
+        self.still_casters.clear();
+        self.records.take_casters(&mut self.still_casters);
+        if !followed || !told || self.still_casters.len() > crate::held_projectors::MOST_CHANGES {
+            self.still_lost += 1;
+            bounds.clear();
+        } else {
+            let objects = &self.cull.objects;
+            bounds.extend(self.still_casters.iter().filter_map(|&id| {
+                let o = objects.get(id as usize)?;
+                (o.flags & object_flags::ACTIVE != 0 && stands_still(o, 0, NO_OBJECT)).then_some(o.sphere)
+            }));
+        }
+        crate::held_projectors::StillChanges {
+            lost: self.still_lost,
+            bounds,
+        }
+    }
+
     fn scene_gpu(&self) -> SceneGpu {
         scene_gpu(
             &self.records,
@@ -2538,6 +2576,7 @@ impl Renderer {
         }
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
+        let still = self.still_changes();
         let index = self.frames;
         if crate::renderer::profile() {
             if self.recent_work.len() == 3 {
@@ -2601,6 +2640,7 @@ impl Renderer {
             memory_reported,
             rt_sooner: std::mem::take(&mut self.rt_sooner),
             rt_held: self.ray_tracing_held,
+            still,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),

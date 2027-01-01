@@ -13073,7 +13073,7 @@ impl App {
         if self.demo {
             self.demo_uri_restore();
         }
-        if self.demo && crate::demo::projector_bench_done() {
+        if self.demo && (crate::demo::projector_bench_done() || crate::demo::kept_lamps::bench_done()) {
             log::info!("projector benchmark end");
             self.shutdown(event_loop);
             return;
@@ -13572,6 +13572,14 @@ impl App {
             // (not between two tiles of a photo)
             if !still && let Some(e) = crate::demo::hall::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
+            }
+            // AURORA_DEMO_KEPT_LAMPS=<n>,<seconds>: its crate changes size
+            // and its shuttle is placed again
+            let seconds = crate::demo::kept_lamps::clock(self.capture.is_some().then_some(self.frame_count));
+            for ev in [crate::demo::kept_lamps::tick(seconds), crate::demo::kept_lamps::shuttle(seconds)] {
+                if !still && let Some(e) = ev.and_then(|ev| self.world.apply(ev)) {
+                    self.on_app_event(e);
+                }
             }
             // AURORA_DEMO_SHAPE_MORPH: the Wolf and the crowd change shape
             for ev in crate::demo::shape_morph::tick(self.frame_count, &self.world.avatar_lib.shape_params) {
@@ -28480,6 +28488,13 @@ impl ApplicationHandler for App {
             // AURORA_DEMO_LAMP_ROWS: down the walls, at the floor the lamps
             // light between them
             if let Some((eye, target)) = crate::demo::lamp_rows::view(0)
+                && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                self.demo_sky_view = Some((eye, target));
+            }
+            // AURORA_DEMO_KEPT_LAMPS: down at the plate under its projectors
+            if let Some((eye, target)) = crate::demo::kept_lamps::view()
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
