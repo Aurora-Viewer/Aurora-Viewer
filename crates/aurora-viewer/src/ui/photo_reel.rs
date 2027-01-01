@@ -47,6 +47,8 @@ pub struct ReelView<'a> {
     /// The newest photo is flying from the card to the stack: the stack
     /// shows the one under it meanwhile.
     pub arriving: bool,
+    /// A confirmed pick apply is still waiting for details or a parcel.
+    pub pick_busy: bool,
 }
 
 /// The part of a picture that covers a frame of proportions `want` (width
@@ -703,18 +705,18 @@ impl QuickView {
                     out.push(ReelAction::Send(photo.id, d));
                 }
             }
-            // same uploaded texture as Apply to profile; logged in like inventory
+            // same uploaded inventory texture as Apply to profile; no local file
             if offers_pick(photo) {
                 let can_pick = view
                     .can_send
                     .iter()
                     .any(|d| matches!(d, Destination::Inventory | Destination::Profile));
-                let enabled = ready && can_pick;
+                let enabled = can_pick && !view.pick_busy;
                 let resp = button(ui, "map-pin-filled", aurora_i18n::tr!("photo-reel-pick"), ActionKind::Flat, enabled);
-                let resp = if ready {
-                    resp
+                let resp = if view.pick_busy {
+                    resp.on_hover_text(aurora_i18n::tr!("photo-reel-pick-busy"))
                 } else {
-                    resp.on_hover_text(aurora_i18n::tr!("photo-reel-preparing"))
+                    resp
                 };
                 if resp.clicked() && enabled {
                     out.push(ReelAction::ApplyPick(photo.id));
@@ -857,6 +859,10 @@ mod tests {
         let uploaded = photo(vec![Place::Disk("a.png".into()), Place::Inventory(Uuid::nil())]);
         assert_eq!(destinations(&uploaded), [Destination::Profile, Destination::Email]);
         assert!(offers_pick(&uploaded));
+        // the inventory item is enough: a missing local file still offers Pick
+        let mut no_file = uploaded.clone();
+        no_file.file = None;
+        assert!(offers_pick(&no_file));
         let sent = photo(vec![
             Place::Disk("a.png".into()),
             Place::Inventory(Uuid::nil()),
@@ -867,6 +873,16 @@ mod tests {
         // the e-mail always: to someone else; a pick stays offered
         assert_eq!(destinations(&sent), [Destination::Email]);
         assert!(offers_pick(&sent));
+    }
+
+    #[test]
+    fn pick_stays_offered_while_busy_without_needing_a_file() {
+        // enablement uses can_send and pick_busy, not photo.file
+        let uploaded = photo(vec![Place::Inventory(Uuid::nil())]);
+        assert!(offers_pick(&uploaded));
+        let mut missing_file = uploaded;
+        missing_file.file = None;
+        assert!(offers_pick(&missing_file));
     }
 
     #[test]
@@ -945,6 +961,7 @@ mod tests {
             can_send: &[],
             time: &time,
             arriving: false,
+            pick_busy: false,
         };
         let mut out = Vec::new();
         let mut dragged = false;
