@@ -6230,6 +6230,12 @@ tests do not establish that this report uses an invalid joint or index.
   `AURORA_CAPTURE_FRAMES=620`. With `AURORA_MAX_AVATARS=1` and
   `AURORA_DEMO_VIEW=0.8,0,0.5,5,-0.5,0.3,50` both are cards, which must be
   whole and stand where they dance.
+  `wings`: each also has wings 7 m across, two pink prims for the first, a
+  teal mesh rigged to the wing joints for the second. With
+  `AURORA_DEMO_COUPLE_DANCE=0,wings`, the same crowd, limit and place, and
+  `AURORA_DEMO_VIEW=2.2,3.7,0.5,6,4.95,0.4,50`, the crowd is in the picture
+  and the couple is not, only a wing of each on the right: both must be
+  drawn (AV-5715). `AURORA_WORN_REACH=0` shows them missing, as before.
 
 Concurrent object editing: `build-edit` opens the real Build menu while IK
 is active, `build-before` reopens IK while preserving a selected linked prim,
