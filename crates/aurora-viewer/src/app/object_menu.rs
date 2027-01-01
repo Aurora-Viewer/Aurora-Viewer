@@ -73,6 +73,9 @@ pub(super) struct ObjectMenu {
     /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
     pub near: Option<ObjKey>,
     pub near_take_surface: Option<crate::build::TakeNearSurface>,
+    /// Demo (`recompile`): the saves' answers, each with the frame it comes
+    /// at, so that the window is seen at work.
+    pub(super) demo_saves: Vec<(u64, NetEvent)>,
 }
 
 impl ObjectMenu {

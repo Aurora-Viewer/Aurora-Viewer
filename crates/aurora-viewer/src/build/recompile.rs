@@ -153,6 +153,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// The item's flags: their low byte is the script's language.
+    pub fn flags(&self) -> u32 {
+        self.flags
+    }
+
     /// The row as plain text, for the clipboard: the script, then its
     /// result, then each error or warning on a line of its own.
     pub fn text(&self) -> String {

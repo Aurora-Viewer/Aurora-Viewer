@@ -1114,7 +1114,16 @@ impl App {
             } => {
                 // A named marker simulates a server diagnostic in demo mode;
                 // this is deliberately not a local LSL compiler.
-                let compiled = !source.contains("AURORA_DEMO_SYNTAX_ERROR");
+                // The message after the marker is the one given, if any.
+                let error = source.split_once("AURORA_DEMO_SYNTAX_ERROR").map(|(_, rest)| {
+                    let message = rest.lines().next().unwrap_or_default().trim();
+                    if message.starts_with('(') {
+                        message.to_owned()
+                    } else {
+                        "(5, 9) : ERROR : Syntax error".into()
+                    }
+                });
+                let compiled = error.is_none();
                 log::info!("demo scripts: saved {} for target {}", target.item, options.compile.name());
                 let asset = Uuid::new_v4();
                 self.demo_script_sources.insert(*target, source.clone());
@@ -1125,17 +1134,18 @@ impl App {
                     asset,
                     compiled,
                     checked: true,
-                    errors: if compiled {
-                        vec![]
-                    } else {
-                        vec!["(5, 9) : ERROR : Syntax error".into()]
-                    },
+                    errors: error.into_iter().collect(),
                 });
-                self.on_app_event(NetEvent::ScriptSaved {
+                let answer = NetEvent::ScriptSaved {
                     request: *request,
                     target: *target,
                     result,
-                });
+                };
+                if crate::demo::object_menu::mode() == Some("recompile") {
+                    self.object_menu.demo_saves.push((self.frame_count + 45, answer));
+                } else {
+                    self.on_app_event(answer);
+                }
             }
             _ => return false,
         }

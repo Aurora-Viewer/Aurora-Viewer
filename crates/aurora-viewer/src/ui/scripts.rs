@@ -18,6 +18,7 @@ use super::widgets::{Floater, flat_button};
 use crate::theme::Palette;
 use aurora_net::scripts::{CompileTarget, MAX_SOURCE, ScriptOptions, ScriptSaved, ScriptTarget};
 use egui::Vec2;
+use std::time::Instant;
 use uuid::Uuid;
 
 pub mod backup;
@@ -113,6 +114,8 @@ pub struct Editor {
     requested_running: Option<bool>,
     running_confirmation_retry: bool,
     run_intent_revision: u64,
+    /// When the user last chose Run or Stop here.
+    run_intent_at: Option<Instant>,
     // Keep the requested state when the simulator stops a failed compile.
     resume_running: bool,
     recovery_choice_explicit: bool,
@@ -189,6 +192,7 @@ impl Editor {
 
     fn request_running(&mut self, running: bool) {
         self.run_intent_revision = self.run_intent_revision.wrapping_add(1);
+        self.run_intent_at = Some(Instant::now());
         self.requested_running = Some(running);
         self.running_confirmation_retry = true;
         self.recovery_in_flight = None;
@@ -222,6 +226,7 @@ impl Editor {
 
     fn set_resume_running(&mut self, running: bool) {
         self.run_intent_revision = self.run_intent_revision.wrapping_add(1);
+        self.run_intent_at = Some(Instant::now());
         self.requested_running = None;
         self.running_confirmation_retry = false;
         self.resume_running = running;
@@ -417,9 +422,11 @@ impl Editors {
     }
 
     /// The running state the editor of `target` is to give it, when the
-    /// simulator has not confirmed it ([`Editor::running_intent`]).
-    pub fn running_intent(&self, target: ScriptTarget) -> Option<bool> {
-        self.documents.iter().find(|e| e.target == target)?.running_intent()
+    /// simulator has not confirmed it ([`Editor::running_intent`]), and when
+    /// the user last chose one in it.
+    pub fn running_intent(&self, target: ScriptTarget) -> Option<(bool, Option<Instant>)> {
+        let editor = self.documents.iter().find(|e| e.target == target)?;
+        editor.running_intent().map(|on| (on, editor.run_intent_at))
     }
 
     pub fn running_refused(&mut self, target: ScriptTarget, running: bool) {
@@ -776,6 +783,7 @@ impl Editors {
             requested_running: None,
             running_confirmation_retry: false,
             run_intent_revision: 0,
+            run_intent_at: None,
             resume_running: false,
             recovery_choice_explicit: false,
             compile_failure_stop_pending: false,
@@ -2523,7 +2531,7 @@ print(\"bye\")"
         editors.running(target, true, Some(CompileTarget::Mono));
         assert_eq!(editors.running_intent(target), None, "as the simulator says");
         editors.request_running(target, false);
-        assert_eq!(editors.running_intent(target), Some(false));
+        assert!(matches!(editors.running_intent(target), Some((false, Some(_)))));
         editors.running(target, false, None);
         assert_eq!(editors.running_intent(target), None);
     }

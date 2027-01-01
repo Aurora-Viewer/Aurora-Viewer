@@ -27,12 +27,16 @@
 //! when one of its scripts fails. A linkset is one object of the tree,
 //! named for its root: its prims with scripts hang under it, each with
 //! its scripts (the root's own scripts straight under it when no other
-//! prim has any); its prims without scripts are not shown.
+//! prim has any); its prims without scripts are not shown. Objects and
+//! scripts have the inventory's icons before their names (an Aurora
+//! addition), a linkset of several prims the one of several objects.
 
 use super::widgets;
+use crate::build::contents::AT_LSL_TEXT;
 use crate::build::recompile::{Listing, Object, Outcome, Recompile, Step, outcome_label};
 use crate::build::script_queue::ScriptQueue;
 use crate::theme::Palette;
+use crate::ui::inventory::{OBJECT_HAS_MULTIPLE_ITEMS, item_icon, item_icon_color};
 use aurora_net::scripts::CompileTarget;
 use egui::{RichText, Vec2};
 
@@ -447,6 +451,7 @@ struct Buttons<'a> {
 fn node(
     ui: &mut egui::Ui,
     p: &Palette,
+    icon: &str,
     name: String,
     t: &Tally,
     buttons: Option<Buttons>,
@@ -474,7 +479,10 @@ fn node(
             } else {
                 text
             };
-            name_rest(ui, |ui| ui.add(egui::Label::new(text).truncate()));
+            name_rest(ui, |ui| {
+                type_icon(ui, icon, item_icon_color(AT_OBJECT, AT_OBJECT, p));
+                ui.add(egui::Label::new(text).truncate())
+            });
         });
     });
     header.body(|ui| body(ui, events));
@@ -557,6 +565,7 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
     node(
         ui,
         p,
+        item_icon(AT_OBJECT, AT_OBJECT, 0),
         titled(r, &o.name, o.compile),
         &t,
         Some(buttons),
@@ -595,6 +604,7 @@ fn linkset(ui: &mut egui::Ui, p: &Palette, r: &Recompile, prims: &[&Object], lua
     node(
         ui,
         p,
+        item_icon(AT_OBJECT, AT_OBJECT, OBJECT_HAS_MULTIPLE_ITEMS),
         titled(r, &name, compile),
         &t,
         Some(buttons),
@@ -615,6 +625,7 @@ fn linkset(ui: &mut egui::Ui, p: &Palette, r: &Recompile, prims: &[&Object], lua
                         node(
                             ui,
                             p,
+                            item_icon(AT_OBJECT, AT_OBJECT, 0),
                             titled(r, &o.name, o.compile),
                             &t,
                             Some(buttons),
@@ -649,8 +660,13 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
             if widgets::icon_button(ui, p, "copy-filled", aurora_i18n::tr!("script-queue-copy"), copy) {
                 ui.ctx().copy_text(row.text());
             }
+            // Copy is narrower than the object's Recompile above it: the
+            // statuses stand in one column all the same
+            ui.add_space(widgets::split_action_button_fit(ui, "") - ICON_BUTTON);
             draw_badge(ui, p, &script_badge(row.outcome.as_ref(), r.step_of(i))).on_hover_text(status);
             let name = name_rest(ui, |ui| {
+                let script = i32::from(AT_LSL_TEXT);
+                type_icon(ui, item_icon(script, script, row.flags()), item_icon_color(script, script, p));
                 ui.add(
                     egui::Label::new(RichText::new(&row.script).size(12.5).color(p.ink))
                         .truncate()
@@ -670,25 +686,33 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
         _ => (&[], &[]),
     };
     let note = row_note(row.outcome.as_ref(), row.compile);
-    if let Some((text, t)) = &note {
-        ui.add(
-            egui::Label::new(RichText::new(text).size(12.0).color(tone(p, *t)))
-                .selectable(true)
-                .wrap(),
-        );
+    if note.is_none() && errors.is_empty() && warnings.is_empty() {
+        return;
     }
-    for (lines, color) in [(errors, p.danger), (warnings, p.amber)] {
-        for line in lines {
+    // under the name, past the icon
+    let margin = egui::Margin {
+        left: (TYPE_ICON + TYPE_ICON_GAP) as i8,
+        bottom: 4,
+        ..egui::Margin::ZERO
+    };
+    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+        if let Some((text, t)) = &note {
             ui.add(
-                egui::Label::new(RichText::new(line).monospace().size(12.0).color(color))
+                egui::Label::new(RichText::new(text).size(12.0).color(tone(p, *t)))
                     .selectable(true)
                     .wrap(),
             );
         }
-    }
-    if note.is_some() || !errors.is_empty() || !warnings.is_empty() {
-        ui.add_space(4.0);
-    }
+        for (lines, color) in [(errors, p.danger), (warnings, p.amber)] {
+            for line in lines {
+                ui.add(
+                    egui::Label::new(RichText::new(line).monospace().size(12.0).color(color))
+                        .selectable(true)
+                        .wrap(),
+                );
+            }
+        }
+    });
 }
 
 /// What a script's badge cannot say, written under its row: why it was not
@@ -768,14 +792,14 @@ fn tone(p: &Palette, tone: Tone) -> egui::Color32 {
 fn draw_badge(ui: &mut egui::Ui, p: &Palette, badge: &Badge) -> egui::Response {
     const SIDE: f32 = 16.0;
     match badge {
-        Badge::Icon(icon, t) => status_icon(ui, icon, tone(p, *t), SIDE),
+        Badge::Icon(icon, t) => badge_icon(ui, p, icon, tone(p, *t), SIDE),
         Badge::Count(text, t) => ui.label(RichText::new(text).size(12.0).color(tone(p, *t))),
         Badge::Failed(n) => {
             let color = p.danger;
-            // right to left: the number, then the cross before it
-            let resp = ui.label(RichText::new(n.to_string()).size(12.0).color(color));
-            let icon = status_icon(ui, "circle-x-filled", color, SIDE);
-            resp.union(icon)
+            // right to left: the cross in the column of the statuses, the
+            // number before it
+            let icon = badge_icon(ui, p, "circle-x-filled", color, SIDE);
+            icon.union(ui.label(RichText::new(n.to_string()).size(12.0).color(color)))
         }
         Badge::Spinner => {
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIDE), egui::Sense::hover());
@@ -791,6 +815,48 @@ fn name_rest(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Respons
     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add).inner
 }
 
+/// The icon of an object or a script before its name, as the inventory
+/// draws it.
+fn type_icon(ui: &mut egui::Ui, icon: &str, color: egui::Color32) {
+    ui.spacing_mut().item_spacing.x = TYPE_ICON_GAP;
+    status_icon(ui, icon, color, TYPE_ICON);
+}
+
+/// The lines of a badge's mark, from the middle of its circle in points.
+type Mark = &'static [&'static [(f32, f32)]];
+
+/// The marks of the two results, larger than those cut out of their icons,
+/// which are hard to tell at this size.
+fn mark(icon: &str) -> Option<Mark> {
+    match icon {
+        "circle-x-filled" => Some(&[&[(-2.6, -2.6), (2.6, 2.6)], &[(2.6, -2.6), (-2.6, 2.6)]]),
+        "circle-check-filled" => Some(&[&[(-3.4, 0.2), (-1.1, 2.5), (3.4, -2.3)]]),
+        _ => None,
+    }
+}
+
+/// The circle of Tabler's filled icons, 10 of their 24 units.
+const CIRCLE: f32 = 10.0 / 24.0;
+/// The width of a mark's lines.
+const MARK_WIDTH: f32 = 1.8;
+
+/// A status: its circle with its mark, or the icon as it is.
+fn badge_icon(ui: &mut egui::Ui, p: &Palette, icon: &str, color: egui::Color32, side: f32) -> egui::Response {
+    let Some(lines) = mark(icon) else {
+        return status_icon(ui, icon, color, side);
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.circle_filled(rect.center(), side * CIRCLE, color);
+    // the window's own colour, as if cut out
+    let stroke = egui::Stroke::new(MARK_WIDTH, p.panel.to_opaque());
+    for line in lines {
+        let points = line.iter().map(|&(x, y)| rect.center() + Vec2::new(x, y)).collect();
+        painter.add(egui::Shape::line(points, stroke));
+    }
+    resp
+}
+
 /// A status as its icon alone, tinted with its colour.
 fn status_icon(ui: &mut egui::Ui, icon: &str, color: egui::Color32, side: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
@@ -804,6 +870,18 @@ fn status_icon(ui: &mut egui::Ui, icon: &str, color: egui::Color32, side: f32) -
 /// The height of a row of the tree, an object's header or one of its
 /// scripts: the header's 22 px split button with a point above and below.
 const TREE_ROW: f32 = 24.0;
+
+/// The side of `widgets::icon_button`.
+const ICON_BUTTON: f32 = 20.0;
+
+/// The side of an object's or a script's icon, as in the Contents tab.
+const TYPE_ICON: f32 = 16.0;
+
+/// Between that icon and the name.
+const TYPE_ICON_GAP: f32 = 6.0;
+
+/// AT_OBJECT, and IT_OBJECT: the kind whose icon and colour objects have.
+const AT_OBJECT: i32 = 6;
 
 /// Between one object (its scripts included) and the next.
 const OBJECT_GAP: f32 = 6.0;
@@ -1101,6 +1179,19 @@ mod tests {
     /// An object's first script sits as far under its header as the next
     /// script sits under it (the opened door: its header, script 0, script 1).
     #[test]
+    fn the_marks_fill_their_circle_and_stay_inside() {
+        for icon in ["circle-x-filled", "circle-check-filled"] {
+            let points: Vec<_> = mark(icon).expect("drawn").iter().flat_map(|line| line.iter()).collect();
+            let far = points.iter().map(|(x, y)| x.hypot(*y)).fold(0.0, f32::max);
+            assert!(far + MARK_WIDTH / 2.0 < 16.0 * CIRCLE - 0.5, "{icon}: {far}");
+            // the icon's own mark is 4 points wide
+            let wide = points.iter().map(|(x, _)| x.abs()).fold(0.0, f32::max) * 2.0;
+            assert!(wide > 5.0, "{icon}: {wide}");
+        }
+        assert!(mark("clock-filled").is_none());
+    }
+
+    #[test]
     fn an_object_and_its_scripts_share_one_pitch() {
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
@@ -1129,6 +1220,38 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// The errors start under the script's name, not under its icon.
+    #[test]
+    fn errors_stand_under_the_name_of_their_script() {
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+            "script_queue",
+            &[Vec2::new(540.0, 460.0)],
+            &[(1.0, 1.0), (1.0, 1.4)],
+            recompile,
+            |(queue, r), ctx, p| {
+                show(ctx, p, 0, queue, Some(r), true);
+            },
+            |_, _, case, _, texts| {
+                let left = |text: &str| texts.iter().find(|t| t.source == text).expect("drawn").rect.left();
+                let (name, error) = (left("script 1.lsl"), left("(12, 4) : ERROR : Syntax error"));
+                assert!((name - error).abs() < 1.5, "{case}: name at {name}, its error at {error}");
+            },
+        );
+    }
+
+    #[test]
+    fn the_trees_icons_are_the_inventorys() {
+        let script = i32::from(AT_LSL_TEXT);
+        for name in [
+            item_icon(AT_OBJECT, AT_OBJECT, 0),
+            item_icon(AT_OBJECT, AT_OBJECT, OBJECT_HAS_MULTIPLE_ITEMS),
+            item_icon(script, script, 0),
+            item_icon(script, script, 1),
+        ] {
+            assert_ne!(name, "Inv_Invalid");
+        }
     }
 
     /// Every state of a script has its own badge, its words in the tooltip.

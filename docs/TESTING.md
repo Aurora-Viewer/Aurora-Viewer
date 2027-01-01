@@ -5005,23 +5005,30 @@ parser and reply correlation as the live capabilities, reveal the bell and show
 its selected details. Search, select, refresh, Profile, Inspect, Zoom and Copy UUID
 are available; these lists are read-only. `menu-export` opens the seven-profile
 notecard naming dialog; `menu-load` opens the shared searchable COPY-aware picker.
-`recompile` recompiles the bell's scripts for Mono, its question answered yes:
-four more scripts join its Door, so that the window shows each result (Door and
-Greeter compile, Visit counter fails with a syntax error, Vendor is skipped for
-its missing copy right, Lua greeter for its language). Check that the errors can
-be selected and copied, that Copy and Copy report put plain text on the
-clipboard, that a row's name or its open button opens the script with its
-error listed (a click on it goes to the line), that the split button reads
-Recompile failed and runs the failure again once Close is enabled, and that
-choosing LSL Legacy in its menu turns it into Recompile (Legacy), which lists
-the bell again and runs every script for LSL2 (Lua greeter skipped again; the
-Lua targets are not listed in the demo's region). The scripts hang under their
-object, which opens by itself once Visit counter fails: check that it folds,
-that its own refresh button recompiles only its failure, that picking LSL
-on Mono in its own chevron menu (the window's target being Legacy by then)
-recompiles all of it at once and shows "· Mono" beside its name, that right-click › Recompile on the bell again adds
-nothing new but lists it again, and that its ✕ closes the window, the last
-object gone. `reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
+`recompile` recompiles three objects for Mono into one window, their questions
+answered yes, the parts of one product: a vending machine (with a screen and a
+payment terminal), its update server (with a delivery box) and its back end
+(with a web relay), each a linkset with scripts in several prims. A save is answered after 45 frames, so that the window is
+seen at work: at frame 1190 some scripts are done, one compiles and the others
+wait; at frame 1560 all are done. Price list fails on a name that is not
+defined and Package sender on a missing semicolon, Slideshow is skipped for its missing
+copy right and Touch menu for its language; the others compile. Check that the
+linksets with a failure open by themselves, down to the prim it is in, and fold;
+that the linksets have the icon of several objects, their prims that of one,
+scripts theirs (Touch menu the Luau mark), and that the statuses of objects and
+scripts stand in one column. Check that the errors can be selected and copied,
+that Copy and Copy report put plain text on the clipboard, that a row's name or
+its open button opens the script with its error listed (a click on it goes to
+the line), that the split button reads Recompile failed and runs the two
+failures again once all is done, and that choosing LSL Legacy in its menu turns
+it into Recompile (Legacy), which lists every object again and runs every script
+for LSL2 (Touch menu skipped again; the Lua targets are not listed in the demo's
+region). An object's own refresh button recompiles only its failures; LSL on
+Mono in its own chevron menu (the window's target being Legacy by then)
+recompiles all of it at once and shows "· Mono" beside its name; right-click ›
+Recompile on it again adds nothing new but lists it again; its ✕ takes it out,
+and the last one closes the window. Close the window while a script compiles:
+the answer to its save is logged. `reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
 windows at frame 860. On the grid, the human should save menus of several types,
 alter their arrangements, import the notecard and confirm all seven restore,
 locked; an inventory-menu notecard must be rejected without changing scene menus.

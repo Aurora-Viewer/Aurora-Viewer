@@ -111,7 +111,9 @@ pub struct Contents {
     /// Objects a recompile still works on: kept when the listings are
     /// trimmed, as its saves read their scripts' rights from them.
     pub pinned: Vec<Uuid>,
-    pending_running_confirmation: HashMap<(Uuid, Uuid), (bool, bool)>,
+    /// A Run or Stop asked and not confirmed yet: the state asked, whether
+    /// it may be asked about once more, and when it was asked.
+    pending_running_confirmation: HashMap<(Uuid, Uuid), (bool, bool, Instant)>,
     /// Saves by an editor answered so far, per object and script name (a
     /// save gives the script another item id; an empty name: the script was
     /// not listed, so any of the object's).
@@ -128,6 +130,13 @@ impl Contents {
             .and_then(|inv| inv.items.iter().find(|it| it.item_id == item))
             .map_or_else(String::new, |it| it.name.clone());
         *self.editor_saves.entry((object, name)).or_default() += 1;
+    }
+
+    /// A script was renamed here: its count goes with it, so that the new
+    /// name alone does not look like another save.
+    fn editor_renamed(&mut self, object: Uuid, from: &str, to: &str) {
+        let saves = self.editor_saves.get(&(object, from.to_owned())).copied().unwrap_or(0);
+        self.editor_saves.insert((object, to.to_owned()), saves);
     }
 
     /// How many editor saves may have been of the script of that name.
@@ -549,8 +558,11 @@ impl BuildTool {
         if item.name == name {
             return;
         }
-        item.name = name;
+        let before = std::mem::replace(&mut item.name, name);
         let item = Box::new(item.clone());
+        if item.asset_type == AT_LSL_TEXT {
+            self.contents.editor_renamed(object_id, &before, &item.name);
+        }
         self.send(BuildCmd::UpdateTaskInventory { handle, local_id, item });
         self.contents_changed(object_id);
     }
@@ -640,8 +652,16 @@ impl BuildTool {
         self.contents
             .pending_running_confirmation
             .get(&key)
-            .map(|(running, _)| *running)
+            .map(|(running, ..)| *running)
             .or_else(|| self.contents.running.get(&key).map(|(running, _)| *running))
+    }
+
+    /// A Run or Stop asked from here and not confirmed yet, and when.
+    pub fn script_running_asked(&self, object_id: Uuid, item_id: Uuid) -> Option<(bool, Instant)> {
+        self.contents
+            .pending_running_confirmation
+            .get(&(object_id, item_id))
+            .map(|&(running, _, asked)| (running, asked))
     }
 
     pub fn set_script_running(&mut self, world: &World, idx: usize, item_id: Uuid, running: bool) {
@@ -649,7 +669,7 @@ impl BuildTool {
         let (handle, object_id) = (o.key.region, o.full_id);
         self.contents
             .pending_running_confirmation
-            .insert((object_id, item_id), (running, true));
+            .insert((object_id, item_id), (running, true, Instant::now()));
         self.send(BuildCmd::SetScriptRunning {
             handle,
             object_id,
@@ -665,14 +685,14 @@ impl BuildTool {
 
     pub fn take_running_confirmation_retry(&mut self, object_id: Uuid, item_id: Uuid, running: bool) -> bool {
         let key = (object_id, item_id);
-        let Some((expected, can_retry)) = self.contents.pending_running_confirmation.get(&key).copied() else {
+        let Some((expected, can_retry, asked)) = self.contents.pending_running_confirmation.get(&key).copied() else {
             return false;
         };
         if running == expected {
             self.contents.pending_running_confirmation.remove(&key);
             false
         } else if can_retry {
-            self.contents.pending_running_confirmation.insert(key, (expected, false));
+            self.contents.pending_running_confirmation.insert(key, (expected, false, asked));
             true
         } else {
             self.contents.pending_running_confirmation.remove(&key);
@@ -686,7 +706,7 @@ impl BuildTool {
             .contents
             .pending_running_confirmation
             .get(&key)
-            .is_some_and(|(expected, _)| *expected == running)
+            .is_some_and(|(expected, ..)| *expected == running)
         {
             self.contents.pending_running_confirmation.remove(&key);
         }
@@ -723,8 +743,6 @@ impl BuildTool {
 mod tests {
     use super::*;
 
-    /// Our own change (a rename, a removal, a new item) moves the generation,
-    /// so the Contents list rebuilds its cached order.
     #[test]
     fn editor_saves_are_counted_by_the_scripts_name() {
         let (object, item) = (Uuid::from_u128(1), Uuid::from_u128(2));
@@ -746,8 +764,15 @@ mod tests {
             (2, 1)
         );
         assert_eq!(contents.editor_saves(Uuid::from_u128(4), "Door"), 0);
+        // its new name keeps the count, whatever that name had
+        contents.editor_renamed(object, "Door", "Lamp");
+        assert_eq!(contents.editor_saves(object, "Lamp"), 2);
+        contents.editor_renamed(object, "Chair", "Lamp");
+        assert_eq!(contents.editor_saves(object, "Lamp"), 1);
     }
 
+    /// Our own change (a rename, a removal, a new item) moves the generation,
+    /// so the Contents list rebuilds its cached order.
     #[test]
     fn our_own_change_bumps_the_listing_generation() {
         let mut tool = BuildTool::default();

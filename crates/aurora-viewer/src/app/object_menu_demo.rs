@@ -22,6 +22,10 @@ impl App {
                 .and_then(|i| app.world.objects.get(i))
                 .map(|o| o.full_id)
         };
+        let due = self.object_menu.demo_saves.extract_if(.., |(at, _)| *at <= self.frame_count);
+        for (_, answer) in due.collect::<Vec<_>>() {
+            self.on_app_event(answer);
+        }
         match self.frame_count {
             // saved panels must not cover the objects
             580 => {
@@ -154,19 +158,10 @@ impl App {
                         id,
                         action: crate::build::script_queue::QueueKind::Reset,
                     }),
-                    "recompile" => bell.map(|id| {
-                        // the demo fails a save whose text holds its marker
-                        let broken = aurora_net::scripts::ScriptTarget {
-                            object: id,
-                            item: crate::build::demo_sim::recompile_broken(id),
-                        };
-                        let source = format!("{}// AURORA_DEMO_SYNTAX_ERROR\n", aurora_net::scripts::DEFAULT_SOURCE);
-                        self.demo_script_sources.insert(broken, source);
-                        CtxAction::Scripts {
-                            id,
-                            action: crate::build::script_queue::QueueKind::Compile(aurora_net::scripts::CompileTarget::Mono),
-                        }
-                    }),
+                    "recompile" => {
+                        self.recompile_demo();
+                        None
+                    }
                     "return" | "return-yes" => bell.map(CtxAction::Return),
                     "take-locked" | "take-locked-yes" | "take-other" => bell.map(CtxAction::Take),
                     "take-separate" | "take-separate-yes" => bell.map(|id| CtxAction::TakeSeparate { id, copy: false }),
@@ -199,7 +194,7 @@ impl App {
                 }
                 // the question answered yes, without touching the saved
                 // "ignore" choices
-                if matches!(mode, "scripts-run" | "return-yes" | "recompile") {
+                if matches!(mode, "scripts-run" | "return-yes") {
                     self.object_menu_answer_yes();
                 }
             }
@@ -238,6 +233,28 @@ impl App {
         for ev in fixture::events(center, side) {
             self.world.apply(ev);
         }
+        if fixture::mode() == Some("recompile") {
+            for ev in fixture::recompile_events(center, side) {
+                self.world.apply(ev);
+            }
+        }
         log::info!("demo object menu: objects around {center:?}");
+    }
+
+    /// Every object of the scenario recompiled for Mono, one after the other
+    /// into the same window, as from its right-click menu, the question
+    /// answered yes.
+    fn recompile_demo(&mut self) {
+        self.context_menu = None;
+        self.demo_script_sources.extend(crate::build::demo_sim::recompile_sources());
+        for local in fixture::recompiled_roots() {
+            self.on_ctx_action(CtxAction::Scripts {
+                id: crate::demo::action_id(local),
+                action: crate::build::script_queue::QueueKind::Compile(aurora_net::scripts::CompileTarget::Mono),
+            });
+            self.object_menu_answer_yes();
+        }
+        // tall enough for all three, as an owner would drag it
+        ui::widgets::size_floater(&self.egui_ctx, "script_queue", egui::vec2(540.0, 600.0));
     }
 }

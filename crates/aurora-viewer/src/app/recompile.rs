@@ -243,12 +243,12 @@ impl App {
                         }
                         // started or stopped since it was asked (a Run or
                         // Stop not confirmed yet included, its editor's or
-                        // the contents')
-                        if let Some(on) = self
-                            .script_editors
-                            .running_intent(target)
-                            .or_else(|| self.build.script_running_wanted(target.object, target.item))
-                        {
+                        // the contents', whichever was asked last)
+                        let asked = latest_running(
+                            self.script_editors.running_intent(target),
+                            self.build.script_running_asked(target.object, target.item),
+                        );
+                        if let Some(on) = asked.or_else(|| self.build.script_running_wanted(target.object, target.item)) {
                             options.running = on;
                         }
                         log::info!(
@@ -697,6 +697,16 @@ impl App {
     }
 }
 
+/// The running state asked last, of the editor's (without a time when it is
+/// only the state from before a failed compile) and the contents'.
+fn latest_running(editor: Option<(bool, Option<Instant>)>, contents: Option<(bool, Instant)>) -> Option<bool> {
+    match (editor, contents) {
+        (Some((_, at)), Some((on, asked))) if at.is_none_or(|at| at < asked) => Some(on),
+        (Some((on, _)), _) => Some(on),
+        (None, contents) => contents.map(|(on, _)| on),
+    }
+}
+
 /// How long Open waits for an object's contents before opening the script
 /// as listed before.
 const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -717,4 +727,22 @@ pub(super) struct Opening {
     /// That listing failed and was asked for once more.
     retried: bool,
     since: Instant,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run in one window and Stop in the other, in either order.
+    #[test]
+    fn the_run_or_stop_asked_last_is_kept() {
+        let first = Instant::now();
+        let then = first + std::time::Duration::from_secs(1);
+        assert_eq!(latest_running(Some((true, Some(first))), Some((false, then))), Some(false));
+        assert_eq!(latest_running(Some((true, Some(then))), Some((false, first))), Some(true));
+        assert_eq!(latest_running(Some((true, None)), Some((false, first))), Some(false));
+        assert_eq!(latest_running(Some((true, None)), None), Some(true));
+        assert_eq!(latest_running(None, Some((false, first))), Some(false));
+        assert_eq!(latest_running(None, None), None);
+    }
 }

@@ -139,26 +139,46 @@ fn owner_of(world: &World, id: Uuid) -> Uuid {
         .unwrap_or(crate::demo::DEMO_AGENT)
 }
 
-/// The scripts the recompile scenario adds to an object: one that
-/// compiles, one whose text the demo fails (`recompile_broken`), one
-/// without copy and an SLua one.
-fn recompile_items(object: Uuid) -> Vec<TaskItem> {
-    let mut no_copy = demo_item(object, 7, aurora_i18n::tr!("demo-recompile-vendor"), 10, 10);
-    no_copy.owner_mask &= !perm::COPY;
-    let mut lua = demo_item(object, 8, aurora_i18n::tr!("demo-recompile-lua"), 10, 10);
-    // SST_LUA in the low byte of the flags
-    lua.flags = 1;
-    vec![
-        demo_item(object, 5, aurora_i18n::tr!("demo-recompile-greeter"), 10, 10),
-        demo_item(object, 6, aurora_i18n::tr!("demo-recompile-counter"), 10, 10),
-        no_copy,
-        lua,
-    ]
+/// The scripts of a prim of the recompile scenario
+/// (`demo::object_menu::recompiled`), in its order.
+fn recompile_items(object: Uuid) -> Option<Vec<TaskItem>> {
+    use crate::demo::object_menu::{Compiles, recompiled};
+    let prim = recompiled().into_iter().find(|o| crate::demo::action_id(o.local_id) == object)?;
+    let items = prim.scripts.into_iter().enumerate().map(|(n, (name, compiles))| {
+        let mut item = demo_item(object, recompile_item(n), name, 10, 10);
+        match compiles {
+            Compiles::NoCopy => item.owner_mask &= !perm::COPY,
+            // SST_LUA in the low byte of the flags
+            Compiles::Luau => item.flags = 1,
+            Compiles::Yes | Compiles::No(..) => {}
+        }
+        item
+    });
+    Some(items.collect())
 }
 
-/// The script of [`recompile_items`] whose save the demo fails.
-pub fn recompile_broken(object: Uuid) -> Uuid {
-    demo_item(object, 6, "", 10, 10).item_id
+/// The number of the scenario's `n`th script in its prim: past those whose
+/// rights `demo_item` narrows.
+fn recompile_item(n: usize) -> u128 {
+    10 + n as u128
+}
+
+/// The texts of the recompile scenario's scripts that do not compile, with
+/// the marker the demo answers with their error.
+pub fn recompile_sources() -> Vec<(aurora_net::scripts::ScriptTarget, String)> {
+    use crate::demo::object_menu::{Compiles, recompiled};
+    let mut out = Vec::new();
+    for prim in recompiled() {
+        let object = crate::demo::action_id(prim.local_id);
+        for (n, (_, compiles)) in prim.scripts.into_iter().enumerate() {
+            if let Compiles::No(source, error) = compiles {
+                let item = demo_item(object, recompile_item(n), "", 10, 10).item_id;
+                let text = format!("{source}// AURORA_DEMO_SYNTAX_ERROR {error}\n");
+                out.push((aurora_net::scripts::ScriptTarget { object, item }, text));
+            }
+        }
+    }
+    out
 }
 
 fn demo_item(object: Uuid, n: u128, name: &str, asset_type: i8, inv_type: i8) -> TaskItem {
@@ -353,6 +373,12 @@ impl DemoSim {
                     },
                 );
             }
+            // AURORA_DEMO_OBJECT_MENU=recompile: only its scripts
+            if crate::demo::object_menu::mode() == Some("recompile")
+                && let Some(items) = recompile_items(id)
+            {
+                return (1, items);
+            }
             // A large listing for the Contents list's profiling scenario.
             if let Some(n) = contents_many() {
                 return (1, demo_contents_many(id, n));
@@ -364,11 +390,6 @@ impl DemoSim {
                 // an object to drag out onto the land (rez from contents)
                 demo_item(id, 4, aurora_i18n::tr!("build-demo-sim-chair"), 6, 6),
             ];
-            // AURORA_DEMO_OBJECT_MENU=recompile: one script of each result
-            // (compiled, failed, no copy, the other language)
-            if crate::demo::object_menu::mode().is_some_and(|m| m.starts_with("recompile")) {
-                items.extend(recompile_items(id));
-            }
             if std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| v.starts_with("contents-move-plain,")) {
                 items.retain(|i| i.asset_type != 10);
             }
