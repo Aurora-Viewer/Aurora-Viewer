@@ -30538,6 +30538,7 @@ impl ApplicationHandler for App {
                         && code == KeyCode::Escape
                         && !palette_hears
                         && (self.build.ui.color_picker.is_open()
+                            || self.wearable_ui.color_picker.is_open()
                             || self.script_editors.color_open()
                             || eyedropper
                             || self.texture_pipette()

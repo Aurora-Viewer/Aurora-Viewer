@@ -24,6 +24,7 @@ impl App {
         if !self.wearable_ui.open {
             return true;
         }
+        self.wearable_ui.cancel_color_picker(&mut self.world);
         self.wearable_ui.dismiss_picker();
         if self
             .wearable_ui
@@ -309,10 +310,19 @@ impl App {
         let Ok(mode) = std::env::var("AURORA_DEMO_WEARABLE") else { return };
         let Some((_, variant)) = mode
             .split_once(':')
-            .filter(|(_, variant)| variant.starts_with("local") || variant.starts_with("picker-"))
+            .filter(|(_, variant)| variant.starts_with("local") || variant.starts_with("picker-") || *variant == "color")
         else {
             return;
         };
+        if variant == "color" {
+            if (500..=700).contains(&self.frame_count)
+                && !self.wearable_ui.color_picker.is_open()
+                && let Some(rgb) = self.wearable_ui.draft.as_ref().and_then(crate::wearable_editor::tint_rgb)
+            {
+                self.wearable_ui.toggle_color_picker(&mut self.world, rgb);
+            }
+            return;
+        }
         if variant.starts_with("picker-") {
             if (500..700).contains(&self.frame_count)
                 && self.wearable_ui.picker_slot.is_none()

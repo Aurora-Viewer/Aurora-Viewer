@@ -424,6 +424,35 @@ fn saving_a_copy_replaces_only_the_edited_layer_and_preserves_layer_order() {
 }
 
 #[test]
+fn full_color_picker_writes_tint_on_every_preview_and_restores_on_cancel() {
+    // Kinds 1-3 have no tint; kinds 4-16 do.
+    let (_, skin_state, _) = fixture(1);
+    assert!(tint_rgb(skin_state.draft.as_ref().unwrap()).is_none());
+    let (mut world, mut state, _) = fixture(4);
+    let rgb = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    assert_eq!(rgb, [1.0, 1.0, 1.0]);
+    state.toggle_color_picker(&mut world, [0.25, 0.5, 0.75]);
+    assert!(state.color_picker.is_open());
+    state.color_event(&mut world, crate::ui::color_picker::Event::Preview([0.1, 0.2, 0.3]));
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(draft.edited.params[&803], 0.1);
+    assert_eq!(draft.edited.params[&804], 0.2);
+    assert_eq!(draft.edited.params[&805], 0.3);
+    assert!(draft.dirty());
+    // Accept keeps the value and closes the session.
+    state.color_event(&mut world, crate::ui::color_picker::Event::Accept([0.4, 0.5, 0.6]));
+    assert!(!state.color_picker.is_open());
+    assert_eq!(state.draft.as_ref().unwrap().edited.params[&803], 0.4);
+    // A second open captures the new tint as the original; Cancel restores it.
+    let current = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    state.toggle_color_picker(&mut world, current);
+    state.color_event(&mut world, crate::ui::color_picker::Event::Preview([0.0, 0.0, 0.0]));
+    state.color_event(&mut world, crate::ui::color_picker::Event::Cancel);
+    assert!(!state.color_picker.is_open());
+    assert_eq!(state.draft.as_ref().unwrap().edited.params[&803], 0.4);
+}
+
+#[test]
 fn blank_and_transparent_textures_are_allowed_on_tattoo_skin_and_universal_layers() {
     for kind in [1, 14, 16] {
         for texture in [aurora_prim::te::BLANK_TEXTURE, aurora_prim::te::TRANSPARENT_TEXTURE] {

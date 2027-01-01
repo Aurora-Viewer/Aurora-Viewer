@@ -114,6 +114,7 @@ pub fn show(
     let mut cancel = false;
     let mut choose = None;
     let mut dropped = None;
+    let mut tint_click: Option<crate::ui::color_picker::Rgb> = None;
     let mut import = false;
     let mut export = false;
     let modify = st.draft.as_ref().is_some_and(|draft| draft.can_modify(world));
@@ -143,7 +144,7 @@ pub fn show(
             return;
         };
         let busy = draft.pending.is_some();
-        let picking = st.picker.open;
+        let picking = st.picker.open || st.color_picker.is_open();
         let modify = draft.can_modify(world);
         let local = editor::has_local_textures(world, draft);
         let copy = draft.can_copy(world) && (modify || !draft.dirty()) && !picking;
@@ -228,18 +229,20 @@ pub fn show(
             .auto_shrink([false, false])
             .show(&mut controls, |ui| {
                 ui.add_enabled_ui(modify && !busy, |ui| {
-                    if let Some(channels) = editor::color_params(draft.edited.kind) {
-                        let mut color: [u8; 4] = [0, 0, 0, 255];
-                        for (value, id) in color.iter_mut().zip(channels) {
-                            *value = (draft.edited.params.get(&id).copied().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        }
+                    // Full color picker, like the build editor's swatch
+                    // (LLColorSwatchCtrl / LLFloaterColorPicker): the swatch
+                    // opens it, and `State::color_event` writes the three
+                    // `color_params` channels on every Preview. Read-only
+                    // layers are kept out by the `add_enabled_ui` guard.
+                    if let Some(rgb) = editor::tint_rgb(draft) {
                         ui.horizontal(|ui| {
                             ui.label(aurora_i18n::tr!("wearable-tint"));
-                            if widgets::color_button(ui, p, "wearable_tint", &mut color, false).changed() {
-                                for (value, id) in color.into_iter().zip(channels) {
-                                    draft.edited.params.insert(id, f32::from(value) / 255.0);
-                                }
-                                changed = true;
+                            let response = crate::build::ui::common::color_swatch(ui, p, rgb, "", 32.0, true);
+                            if st.color_picker.is_open() {
+                                st.color_picker.set_origin(response.rect);
+                            }
+                            if response.clicked() {
+                                tint_click = Some(rgb);
                             }
                         });
                     }
@@ -371,6 +374,12 @@ pub fn show(
         if let Err(message) = st.xml_export.start(ctx, draft, allowed, &world.avatar_lib.shape_params) {
             st.message = message;
         }
+    }
+    if let Some(rgb) = tint_click {
+        st.toggle_color_picker(world, rgb);
+    }
+    if let Some(event) = st.color_picker.show(ctx, p, &mut st.color_picker_prefs) {
+        st.color_event(world, event);
     }
     if let Some(slot) = choose {
         st.open_picker(world, slot);

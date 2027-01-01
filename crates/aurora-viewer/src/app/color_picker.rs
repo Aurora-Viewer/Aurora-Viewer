@@ -18,7 +18,10 @@ impl App {
     /// An eyedropper is armed: the one of the palette dialog (construction,
     /// script editors) or the one the compact pickers share.
     pub(super) fn color_pipette(&self) -> bool {
-        self.build.ui.color_picker.pipette || self.script_editors.color_pipette() || shared::armed(&self.egui_ctx)
+        self.build.ui.color_picker.pipette
+            || self.script_editors.color_pipette()
+            || self.wearable_ui.color_picker.pipette
+            || shared::armed(&self.egui_ctx)
     }
 
     /// The mouse button that sampled is released: the eyedropper is put down.
@@ -33,6 +36,9 @@ impl App {
     }
 
     pub(super) fn active_color_picker(&mut self) -> &mut crate::ui::color_picker::ColorPicker {
+        if self.wearable_ui.color_picker.is_open() {
+            return &mut self.wearable_ui.color_picker;
+        }
         if self.script_editors.color_pipette()
             && let Some(picker) = self.script_editors.color_picker()
         {
