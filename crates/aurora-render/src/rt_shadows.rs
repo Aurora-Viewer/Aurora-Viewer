@@ -1789,12 +1789,27 @@ impl Skeleton {
     /// wide rather than short: a ray lets the old pose by as far as this
     /// says (rt_common.wgsl `late_lets_by`), and one that falls short leaves
     /// the old pose's shadow on the skin. [`LATE_MOST`] for a level whose
-    /// pose cannot be compared (other joints, other faces).
+    /// pose cannot be compared (other joints, other faces, a value that is
+    /// not a number).
     fn late(&self, joints: &[[[f32; 4]; 4]]) -> f32 {
         if self.joints.len() != joints.len() || self.built_models.len() != self.models.len() {
             return LATE_MOST;
         }
         let [bones, morphs] = self.posing(joints.len());
+        // (a value that is not a number cannot be compared, and `max`
+        // drops it: as far as can be)
+        let morphed = if self.morphed { morphs.clone() } else { 0..0 };
+        let compared = [
+            &self.built_models[..],
+            &self.models[..],
+            &self.joints[bones.clone()],
+            &joints[bones.clone()],
+            &self.joints[morphed.clone()],
+            &joints[morphed],
+        ];
+        if !compared.iter().flat_map(|m| m.iter().flatten().flatten()).all(|x| x.is_finite()) {
+            return LATE_MOST;
+        }
         let mut most = self
             .built_models
             .iter()
@@ -1813,8 +1828,7 @@ impl Skeleton {
                 .zip(&joints[morphs])
                 .fold(most, |d, (a, b)| d.max(morph_drift(a, b)));
         }
-        // (a joint that is not a number: as far as can be)
-        if most.is_nan() { LATE_MOST } else { most.min(LATE_MOST) }
+        most.min(LATE_MOST)
     }
 
     /// How far it stands from where its level puts it (m): its level built,
@@ -12981,6 +12995,16 @@ fn rule(v: vec4<f32>) -> f32 {{
         walked[crate::types::SKELETON_ANCHOR as usize] = (glam::Mat4::from_translation(glam::Vec3::X) * anchor).to_cols_array_2d();
         let (_, late) = round(&walked, 0);
         assert!((late - turned).abs() < 1e-4, "{late} {turned}");
+        // a joint that is not a number cannot be compared: as far as can
+        // be, where it went as in what it turned
+        for (column, row) in [(3, 1), (0, 0)] {
+            let mut broken = palettes.clone();
+            broken[7][column][row] = f32::NAN;
+            assert_eq!(round(&broken, 0), (false, LATE_MOST), "column {column}");
+        }
+        let mut endless = palettes.clone();
+        endless[7][3][1] = f32::INFINITY;
+        assert_eq!(round(&endless, 0), (false, LATE_MOST));
         // never past what any level of an avatar can stand off by
         palettes[9][3][2] = 40.0;
         assert_eq!(round(&palettes, 0), (false, LATE_MOST));
