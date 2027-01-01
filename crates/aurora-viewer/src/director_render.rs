@@ -346,6 +346,8 @@ pub struct RenderJob {
     /// The first frame waits for its titles, until then at the latest
     /// (`wait_for_titles`).
     titles_until: Option<Instant>,
+    /// And for the animations of its track (`wait_for_animations`).
+    animations_until: Option<Instant>,
     /// This frame's step (`plan`).
     pub step: Option<Step>,
     /// The track time of the last film frame asked.
@@ -386,6 +388,7 @@ impl RenderJob {
             last_window: now,
             window_drawn: false,
             titles_until: None,
+            animations_until: None,
             step: None,
             shown: 0.0,
             stepped: 0.0,
@@ -406,6 +409,29 @@ impl RenderJob {
     pub fn titles_drawn(&mut self) -> Option<Duration> {
         self.titles_until.take()?;
         self.step.map(|_| self.started.elapsed())
+    }
+
+    /// The animations the track starts are still to be loaded: no frame of
+    /// the film is asked before `animations_loaded`, for `limit` at the most.
+    /// Each then starts at its keyframe in every film of the track.
+    pub fn wait_for_animations(&mut self, limit: Duration) {
+        self.animations_until = Some(self.started + limit);
+    }
+
+    /// The film still waits for them.
+    pub fn awaits_animations(&self) -> bool {
+        self.animations_until.is_some()
+    }
+
+    /// They are loaded: how long the film waited for them, `None` when it
+    /// did not.
+    pub fn animations_loaded(&mut self) -> Option<Duration> {
+        self.animations_until.take().map(|_| self.started.elapsed())
+    }
+
+    /// The first frame waits for nothing any more.
+    fn ready(&self) -> bool {
+        self.titles_until.is_none() && self.animations_until.is_none()
     }
 
     /// Each frame drawn as `count` sub-frames over the `open` seconds its
@@ -435,17 +461,21 @@ impl RenderJob {
     /// (few enough in flight, the writer keeping up, the window drawn
     /// lately, and never ahead of the real clock: the world's events then
     /// come in its past), else a frame of the window. Its first frame waits
-    /// for its titles (`wait_for_titles`).
+    /// for its titles and animations (`wait_for_titles`, `wait_for_animations`).
     pub fn plan(&mut self, now: Instant) -> Step {
         if self.titles_until.is_some_and(|until| now >= until) {
             log::warn!("director: a title could not be drawn in time, the render goes on with those it has");
             self.titles_until = None;
         }
+        if self.animations_until.is_some_and(|until| now >= until) {
+            log::warn!("director: an animation could not be loaded in time, the render goes on without it");
+            self.animations_until = None;
+        }
         let time = self.film_time(self.next, self.sub);
         let at = self.base.0 + Duration::from_secs_f32(time);
         // (never two window frames running for the interface: on a slow card,
         // where one takes this long by itself, the film would stand still)
-        let film = self.titles_until.is_none()
+        let film = self.ready()
             && self.next < self.schedule.count()
             // (a frame begun is drawn whole: the renderer lets go of the sum
             // of its sub-frames when none comes for a while)
@@ -469,6 +499,20 @@ impl RenderJob {
         step
     }
 
+    /// The film has a frame to draw at `now`: titles and animations there, not at its end,
+    /// not waiting for video memory or the 3D view (`waits`), the writer
+    /// keeping up, and not ahead of the real clock. Only then the user's frame
+    /// rate limit leaves the render alone (app.rs `render_cap`): the frames in
+    /// between are the window's. With enough frames in flight it still does:
+    /// the window's frames are what brings those back.
+    pub fn frame_due(&self, now: Instant) -> bool {
+        self.ready()
+            && self.next < self.schedule.count()
+            && (!self.waits || self.sub > 0)
+            && self.backlog.is_empty()
+            && self.base.0 + Duration::from_secs_f32(self.film_time(self.next, self.sub)) <= now
+    }
+
     /// The world's instant and clock, and whether it holds still, for this
     /// frame (`snapshot::Hold`). The network's events wait between two film
     /// frames, but not while the render itself waits (`waits`), which may be
@@ -485,6 +529,15 @@ impl RenderJob {
             at: self.base.0 + Duration::from_secs_f32(time),
             clock: self.base.1 + time,
             later,
+        }
+    }
+
+    /// The track's time this frame shows: the film frame's, or the last
+    /// one's in a frame of the window.
+    pub fn time(&self) -> f32 {
+        match self.step {
+            Some(Step::Film { time, .. } | Step::Window { time }) => time,
+            None => 0.0,
         }
     }
 
@@ -690,6 +743,9 @@ mod tests {
         assert!((job.dt() - 0.1).abs() < 1e-6);
         assert!((job.hold().clock - 10.1).abs() < 1e-5);
         job.asked(1);
+        // no step is left once it is asked: what eases by the film's time
+        // reads it before
+        assert_eq!(job.dt(), 0.0);
         // two in flight: the window's frame, the world held at the last
         let Step::Window { time } = job.plan(late) else {
             panic!("a window frame");
@@ -722,6 +778,60 @@ mod tests {
         let image = image::open(root.join("f_00001.png")).expect("a PNG").to_rgba8();
         assert_eq!((image.width(), image.height()), (2, 2));
         assert!(image.pixels().all(|p| p.0 == [2, 2, 2, 2]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_s_frame_is_due_only_until_it_has_caught_up() {
+        let root = std::env::temp_dir().join(format!("aurora-render-due-{}", std::process::id()));
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        // 11 pictures, one each 0.1 s, of two sub-frames: 0.0125 s and
+        // 0.0375 s after its instant
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 2);
+        assert!(!job.frame_due(at(10)));
+        assert!(job.frame_due(at(15)));
+        // (whatever this frame is: the window's turn, too)
+        job.last_window = base;
+        assert!(matches!(job.plan(at(300)), Step::Window { .. }));
+        assert!(job.frame_due(at(300)));
+        // it caught up: the next sub-frame, then the next picture, not due yet
+        job.asked(0);
+        assert!(!job.frame_due(at(30)));
+        assert!(job.frame_due(at(40)));
+        job.asked(0);
+        assert!(!job.frame_due(at(100)));
+        assert!(job.frame_due(at(120)));
+        // waiting for its titles, and once its last picture is asked
+        job.wait_for_titles(Duration::from_secs(5));
+        assert!(!job.frame_due(at(120)));
+        job.titles_drawn();
+        assert!(job.frame_due(at(120)));
+        job.next = job.schedule.count();
+        assert!(!job.frame_due(at(60_000)));
+        drop(job);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_whose_writer_is_behind_keeps_the_user_s_limit() {
+        let root = std::env::temp_dir().join(format!("aurora-render-behind-{}", std::process::id()));
+        let base = Instant::now();
+        let late = base + Duration::from_millis(500);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        // its frames in flight come back with the window's: no limit
+        job.asked(0);
+        job.asked(1);
+        assert!(job.frame_due(late));
+        // one came back that the writer has no room for: nothing to draw
+        job.asked.pop_front();
+        job.backlog.push_back((0, vec![0; 16]));
+        assert!(!job.frame_due(late));
+        assert!(matches!(job.plan(late), Step::Window { .. }));
+        // the writer took it
+        job.backlog.clear();
+        assert!(job.frame_due(late));
+        drop(job);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -780,6 +890,109 @@ mod tests {
         assert_eq!(plain.shutter, None);
         let plain = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(f32::NAN, 8);
         assert_eq!(plain.shutter, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_plays_the_keyframes_animations() {
+        use crate::camera::track::Pose;
+        use crate::director_anim::{Cue, Schedule as Animations};
+        use crate::director_keys::{AnimRef, KeyExtra};
+        use glam::Vec3;
+        let dance = AnimRef::new(uuid::Uuid::from_u128(1), "Dance");
+        let mut d = crate::director::Director::default();
+        for x in 0..3 {
+            d.add_key(Pose::from_view(Vec3::new(x as f32, 0.0, 20.0), Vec3::X, Vec3::Z, 1.0));
+        }
+        d.track.set_duration(1.0);
+        // the first keyframe starts it, the second (0.5 s) stops it
+        d.track.set_extra(
+            0,
+            KeyExtra {
+                start: Some(dance),
+                ..Default::default()
+            },
+        );
+        crate::director_anim::set_stop(&mut d.track, 0, Some(1));
+        let root = std::env::temp_dir().join(format!("aurora-render-anims-{}", std::process::id()));
+        // the animations' cues of a render of the track, one frame of the app
+        // each `pace`, with the film's time each came at
+        let render = |shutter: Option<(f32, u32)>, pace: Duration| {
+            let mut now = Instant::now();
+            let mut job = png_job(&root, Schedule::new(1.0, 10), now);
+            if let Some((open, count)) = shutter {
+                job = job.with_shutter(open, count);
+            }
+            job.wait_for_animations(Duration::from_secs(5));
+            let mut d = d.clone();
+            let mut animations = Animations::default();
+            let mut cues = Vec::new();
+            let mut again = true;
+            while job.next < job.schedule.count() {
+                let step = job.plan(now);
+                job.animations_loaded();
+                cues.extend(animations.update(&d, Some(job.time())).into_iter().map(|cue| (cue, job.time())));
+                d.scrub(job.time());
+                if let Step::Film { n, .. } = step {
+                    job.asked(n);
+                }
+                // one frame begun is drawn again from its first sub-frame
+                if job.next == 3 && job.sub == 2 && std::mem::take(&mut again) {
+                    job.draw_again();
+                }
+                job.asked.clear();
+                now += pace;
+            }
+            // the render over, or cancelled there: nothing plays on
+            assert!(animations.update(&d, None).is_empty());
+            cues
+        };
+        // without motion blur, and with a shutter open for two frames: each
+        // frame then begins before the one before it ends
+        for shutter in [None, Some((0.2, 4))] {
+            let quick = render(shutter, Duration::from_millis(5));
+            let [(Cue::Start(started), start), (Cue::Stop(stopped), stop)] = quick[..] else {
+                panic!("once each, shutter {shutter:?}: {quick:?}");
+            };
+            assert_eq!((started, stopped), (dance.item, dance.item));
+            assert_eq!(start, 0.0);
+            assert!((0.5..0.6).contains(&stop), "stopped at {stop} s, shutter {shutter:?}");
+            // a picture takes seconds: the same film
+            assert_eq!(render(shutter, Duration::from_secs(3)), quick, "shutter {shutter:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_first_frame_waits_for_its_animations_but_not_for_good() {
+        let root = std::env::temp_dir().join(format!("aurora-render-anims-wait-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let limit = Duration::from_secs(5);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        assert!(!job.awaits_animations());
+        assert_eq!(job.animations_loaded(), None);
+        job.wait_for_animations(limit);
+        // the window's frames meanwhile, the film's clock at its start
+        let late = job.started + Duration::from_secs(1);
+        assert!(!job.frame_due(late));
+        assert_eq!(job.plan(late), Step::Window { time: 0.0 });
+        assert_eq!((job.time(), job.hold().at), (0.0, base));
+        // loaded: the film begins, however long it took
+        assert!(job.animations_loaded().is_some());
+        assert!(!job.awaits_animations());
+        assert!(job.frame_due(late));
+        assert!(matches!(job.plan(late), Step::Film { n: 0, time: 0.0, .. }));
+        // the titles still to be drawn: it waits for both
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        job.wait_for_titles(limit);
+        job.wait_for_animations(limit);
+        job.animations_loaded();
+        assert!(matches!(job.plan(late), Step::Window { .. }));
+        // never loaded: the film begins at the limit
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        job.wait_for_animations(limit);
+        assert!(matches!(job.plan(job.started + limit / 2), Step::Window { .. }));
+        assert!(matches!(job.plan(job.started + limit), Step::Film { n: 0, .. }));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -846,6 +1059,25 @@ mod tests {
             job.asked(0);
         }
         assert!(matches!(job.plan(late), Step::Window { .. }), "no other frame is begun");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_that_waits_has_no_frame_due() {
+        let root = std::env::temp_dir().join(format!("aurora-render-wait-due-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 2);
+        let late = job.started;
+        assert!(job.frame_due(late));
+        job.asked(0);
+        // the frame begun is drawn whole, then the user's limit holds the
+        // window's frames until the wait is over
+        job.waits = true;
+        assert!(job.frame_due(late));
+        job.asked(0);
+        assert!(!job.frame_due(late));
+        job.waits = false;
+        assert!(job.frame_due(late));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -74,6 +74,14 @@
 //   [Alchemy] newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (default build preferences of new objects)
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//     with changes by Beq Janus (FIRE-29279, a region's own prim sizes)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -382,6 +390,11 @@ pub struct BuildSettings {
     pub land_brush_force: f32,
     /// Actual-root pivot: primary linkset root, or primary prim in linked editing.
     pub actual_root: bool,
+    /// SelectInvisibleObjects (on, saved; Build › Options): with the build
+    /// floater open, every pick takes invisible faces and texture holes too,
+    /// the selection clicks and the other tools' picks
+    /// (`Scene::set_pick_transparent`, #6696).
+    pub select_invisible: bool,
     /// SelectReflectionProbes: off at each start (settings.xml, Persist=0).
     #[serde(skip)]
     pub select_probes: bool,
@@ -718,6 +731,32 @@ pub fn passes_select_filters(world: &World, s: &BuildSettings, idx: usize) -> bo
         && !(s.select_copyable_only && flags & OBJECT_COPY == 0)
 }
 
+/// Those of `idxs` that one selection takes: what can be selected and the
+/// filters let through, of the kind of the first of them (world, worn, HUD),
+/// as LLSelectMgr keeps the kinds in separate selections.
+pub fn selected_together(world: &World, s: &BuildSettings, idxs: &[usize]) -> Vec<usize> {
+    let mut taken: Vec<usize> = idxs
+        .iter()
+        .copied()
+        .filter(|&i| selectable(world, i) && passes_select_filters(world, s, i))
+        .collect();
+    if let Some(kind) = taken.first().map(|&i| select_type(world, i)) {
+        taken.retain(|&i| select_type(world, i) == kind);
+    }
+    taken
+}
+
+/// What a Delete of these objects, whole linksets, asks about as they are now
+/// (LLSelectMgr::selectDelete); None: it goes on at once.
+pub fn delete_asks(world: &World, ids: &[Uuid]) -> Option<crate::ui::context::DeleteWarning> {
+    let flags = ids
+        .iter()
+        .filter_map(|id| world.objects.index_of_uuid(id))
+        .flat_map(|idx| family(world, root_of(world, idx)))
+        .filter_map(|i| world.objects.get(i).map(|o| o.update_flags));
+    crate::ui::context::DeleteWarning::from_flags(flags)
+}
+
 /// The switches of Build > Options (menu_viewer.xml), as the menu shows and
 /// sets them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -726,6 +765,7 @@ pub struct MenuOptions {
     pub movable_only: bool,
     pub locked_only: bool,
     pub copyable_only: bool,
+    pub invisible: bool,
     pub probes: bool,
     pub surrounding: bool,
     pub group_owned: bool,
@@ -742,6 +782,7 @@ impl MenuOptions {
             movable_only: s.select_movable_only,
             locked_only: s.select_locked_only,
             copyable_only: s.select_copyable_only,
+            invisible: s.select_invisible,
             probes: s.select_probes,
             surrounding: s.select_surrounding,
             group_owned: s.select_group_owned,
@@ -757,6 +798,7 @@ impl MenuOptions {
         s.select_movable_only = self.movable_only;
         s.select_locked_only = self.locked_only;
         s.select_copyable_only = self.copyable_only;
+        s.select_invisible = self.invisible;
         s.select_probes = self.probes;
         s.select_surrounding = self.surrounding;
         s.select_group_owned = self.group_owned;
@@ -1162,6 +1204,7 @@ impl Default for BuildSettings {
             land_brush_size: 2.0,
             land_brush_force: 1.0,
             actual_root: false,
+            select_invisible: true,
             select_probes: false,
             select_owned_only: false,
             select_movable_only: false,
@@ -1736,7 +1779,7 @@ pub fn worn_by_other(world: &World, mut idx: usize) -> bool {
 }
 
 /// An object of a kind that can be selected: a prim or a tree, in the world
-/// or worn by an avatar.
+/// or worn by an avatar, whose whole chain of parents is known.
 fn selectable_kind(world: &World, idx: usize) -> bool {
     let mut i = idx;
     for _ in 0..64 {
@@ -1766,7 +1809,10 @@ fn selectable_kind(world: &World, idx: usize) -> bool {
                 }
                 i = p;
             }
-            None => return true,
+            // an orphan: its parent (a linkset's root, or the avatar that
+            // wears it) has not arrived ("Can't select orphans" in
+            // LLSelectMgr::canSelectObject, LLViewerObject::isOrphaned)
+            None => return false,
         }
     }
     false
@@ -2155,22 +2201,27 @@ impl BuildTool {
 
     /// Several objects selected at once, replacing the selection: the
     /// Area Search menu's selectObjectAndFamily on each row, the first one
-    /// primary. Objects of another kind than the first (worn, HUD) are left
-    /// out, as LLSelectMgr keeps them in separate selections.
-    pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) {
+    /// primary. Whole linksets, "Edit linked" on or not: the caller turns it
+    /// off, as LLSelectMgr leaves the component mode. Only those that go
+    /// together (`selected_together`). False, and nothing changes, when
+    /// none can be taken or while Replace holds the selection: it is still
+    /// the object being replaced, and what was asked for `idxs` must not be
+    /// done to it.
+    pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) -> bool {
         if self.replacement_active() {
-            return;
+            return false;
         }
-        self.deselect_all(world);
-        self.selection_linked = s.edit_linked;
-        let kind = idxs.first().map(|&i| select_type(world, i));
         let mut seen = std::collections::HashSet::new();
-        let units: Vec<ObjKey> = idxs
-            .iter()
-            .filter(|&&i| Some(select_type(world, i)) == kind && passes_select_filters(world, s, i))
-            .filter_map(|&i| Self::unit_of(world, i, s.edit_linked))
+        let units: Vec<ObjKey> = selected_together(world, s, idxs)
+            .into_iter()
+            .filter_map(|i| Self::unit_of(world, i, false))
             .filter(|u| seen.insert(*u))
             .collect();
+        if units.is_empty() {
+            return false;
+        }
+        self.deselect_all(world);
+        self.selection_linked = false;
         for id in units
             .iter()
             .filter_map(|key| world.objects.index_of(key))
@@ -2189,6 +2240,7 @@ impl BuildTool {
             self.send(BuildCmd::Select { handle, local_ids: ids });
         }
         self.selection = units;
+        true
     }
 
     /// Right click on an object: select it like a click while the menu is
@@ -2256,6 +2308,26 @@ impl BuildTool {
     /// (`World::rlva_allows_command`).
     pub fn select_for_action(&mut self, world: &mut World, s: &BuildSettings, idx: usize) -> bool {
         self.select_for_menu_near(world, s, idx, false, true)
+    }
+
+    /// The objects [`Self::select_for_action`] would act on for this one:
+    /// the whole selection when it is part of it, else it alone (always with
+    /// "Edit linked", which drops the other parts: `click_select_unit`).
+    pub fn action_objects(&self, world: &World, s: &BuildSettings, id: Uuid) -> Vec<Uuid> {
+        let in_selection = !self.selection_linked
+            && !s.edit_linked
+            && world
+                .objects
+                .index_of_uuid(&id)
+                .and_then(|idx| world.objects.get(root_of(world, idx)))
+                .is_some_and(|o| self.is_selected(&o.key));
+        if !in_selection {
+            return vec![id];
+        }
+        self.roots(world)
+            .into_iter()
+            .filter_map(|r| world.objects.get(r).map(|o| o.full_id))
+            .collect()
     }
 
     /// The right-click menu closed: drop its selection unless the build
@@ -3432,6 +3504,10 @@ impl BuildTool {
         self.advance_bulk_permissions(world, now);
         self.advance_deep_permissions(world, now);
         self.advance_link(world, now);
+        if let Some(scene) = scene {
+            self.follow_new_pictures(world, scene);
+            self.follow_color_materials(world, scene);
+        }
         self.update_material_preview(world, s);
         // "Place on surface" lives in the Edit tool of the open tools
         if !self.open || self.replacement_active() || self.tool != Tool::Edit {
@@ -3885,6 +3961,10 @@ impl BuildTool {
         let Some(point) = hit else {
             return;
         };
+        if place::on_attachment(world, target) {
+            world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
+            return;
+        }
         if s.select_limit().is_some_and(|max| point.distance(world.agent.position) > max) || !world.rlva_can_place_at(point) {
             self.status = aurora_i18n::tr!("build-mod-too-far-away-to-create-an-object-here").into();
             return;
@@ -4419,9 +4499,12 @@ impl BuildTool {
                 o.scale = sc;
             }
             o.velocity = Vec3::ZERO;
+            o.acceleration = Vec3::ZERO;
             o.angular_velocity = Vec3::ZERO;
             o.render.needs_records = true;
         }
+        // (a value dragged shows in the photo mode's frozen world too)
+        world.objects.show_local_edit(idx);
         if !commit {
             return;
         }

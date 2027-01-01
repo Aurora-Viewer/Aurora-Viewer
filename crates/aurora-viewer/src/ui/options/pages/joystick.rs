@@ -12,7 +12,7 @@
 //! LLFloaterJoystick settings, with native axis and button monitoring.
 
 use super::super::cx::{Custom, Cx, F, Many, Nothing, field};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use std::time::Instant;
 
 pub(in crate::ui::options) enum JoystickCapture {
@@ -407,7 +407,7 @@ fn axis_row(cx: &mut Cx, n: usize, label: &str, hint: &str) {
 fn zoom_settings(cx: &mut Cx) {
     use crate::joystick::ZoomMode;
     use aurora_i18n::tr;
-    cx.group(tr!("joystick-zoom-controls"), |cx| {
+    cx.series().group(tr!("joystick-zoom-controls"), |cx| {
         if cx.wide().combo(
             tr!("joystick-zoom-mode"),
             tr!("joystick-zoom-mode-hint"),
@@ -479,7 +479,7 @@ fn zoom_settings(cx: &mut Cx) {
 pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
-    cx.group(tr!("joystick-title"), |cx| {
+    cx.series().group(tr!("joystick-title"), |cx| {
         cx.toggle(tr!("joystick-enabled"), tr!("joystick-enable-hint"), &field!(joystick.enabled));
         device_dropdown(cx, false);
         cx.link_as("joystick.live_input")
@@ -563,7 +563,7 @@ pub fn page(cx: &mut Cx) {
         button(cx, tr!("joystick-jump-button"), field!(joystick.jump_button));
         cx.slider(tr!("joystick-run-threshold"), "", &field!(joystick.run_threshold), 0.1..=1.0, "");
     });
-    cx.group(tr!("joystick-tuning"), |cx| {
+    cx.series().group(tr!("joystick-tuning"), |cx| {
         cx.toggle(
             tr!("joystick-mouselook-yaw"),
             tr!("joystick-mouselook-yaw-hint"),
@@ -587,7 +587,7 @@ pub fn page(cx: &mut Cx) {
         );
         cx.toggle(tr!("joystick-auto-level"), "", &field!(joystick.auto_level));
     });
-    cx.group(tr!("joystick-axes"), |cx| {
+    cx.series().group(tr!("joystick-axes"), |cx| {
         let names = [
             tr!("joystick-forward"),
             tr!("joystick-slide"),
@@ -625,12 +625,10 @@ fn device_dropdown(cx: &mut Cx, gamepad: bool) {
         let mut changed = false;
         egui::ComboBox::from_id_salt("joystick-device")
             .selected_text(name)
-            .show_ui(ui, |ui| {
-                changed |= ui
-                    .selectable_value(&mut profile.device, String::new(), tr!("joystick-first-device"))
-                    .changed();
+            .show_choices(ui, |ui| {
+                changed |= widgets::choice_value(ui, &mut profile.device, String::new(), tr!("joystick-first-device")).changed();
                 for d in st.joystick.devices.iter().filter(|device| device.is_gamepad == gamepad) {
-                    changed |= ui.selectable_value(&mut profile.device, d.id.clone(), &d.name).changed();
+                    changed |= widgets::choice_value(ui, &mut profile.device, d.id.clone(), &d.name).changed();
                 }
             });
         changed
@@ -747,7 +745,7 @@ fn gamepad_button_binding(cx: &mut Cx, label: &str, field: F<i8>) {
 fn gamepad_button_binding_with_fallback(cx: &mut Cx, label: &str, field: F<i8>, inherited: Option<F<i8>>) {
     use aurora_i18n::tr;
     let hint = tr!("joystick-control-mapping-hint");
-    cx.row_with(label, hint, &field, |ui, s, st, _| {
+    cx.series().row_with(label, hint, &field, |ui, s, st, _| {
         let device = st.joystick.selected_gamepad(&s.gamepad);
         let style = effective_gamepad_style(s.gamepad.gamepad_style, device);
         let buttons = device.map_or_else(
@@ -802,12 +800,14 @@ fn gamepad_button_binding_with_fallback(cx: &mut Cx, label: &str, field: F<i8>, 
             .or_else(|| device.is_none().then(|| automatic_binding_label(effective, style)).flatten())
             .unwrap_or_else(|| tr!("common-none").to_owned());
         let mut changed = false;
-        egui::ComboBox::from_id_salt(field.path).selected_text(selected).show_ui(ui, |ui| {
-            changed |= ui.selectable_value(&mut value, -1, tr!("common-none")).changed();
-            for (binding, label) in &choices {
-                changed |= ui.selectable_value(&mut value, *binding, label).changed();
-            }
-        });
+        egui::ComboBox::from_id_salt(field.path)
+            .selected_text(selected)
+            .show_choices(ui, |ui| {
+                changed |= widgets::choice_value(ui, &mut value, -1, tr!("common-none")).changed();
+                for (binding, label) in &choices {
+                    changed |= widgets::choice_value(ui, &mut value, *binding, label).changed();
+                }
+            });
         if changed {
             let stored = if device.is_none() {
                 usize::try_from(value)
@@ -858,7 +858,7 @@ fn gamepad_stick_binding(cx: &mut Cx, label: &str, field: F<crate::joystick::Gam
             }
         },
     };
-    cx.row_with(label, "", &track, |ui, s, st, _| {
+    cx.series().row_with(label, "", &track, |ui, s, st, _| {
         let mut value = *(field.get)(s);
         let mut changed = false;
         egui::ComboBox::from_id_salt(field.path)
@@ -868,13 +868,13 @@ fn gamepad_stick_binding(cx: &mut Cx, label: &str, field: F<crate::joystick::Gam
                 S::None => tr!("common-none"),
                 S::Custom => tr!("joystick-custom-mapping"),
             })
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (choice, label) in [
                     (S::None, tr!("common-none")),
                     (S::Left, tr!("joystick-left-stick")),
                     (S::Right, tr!("joystick-right-stick")),
                 ] {
-                    changed |= ui.selectable_value(&mut value, choice, label).changed();
+                    changed |= widgets::choice_value(ui, &mut value, choice, label).changed();
                 }
             });
         if changed {
@@ -1051,13 +1051,13 @@ fn gamepad_style_selector(cx: &mut Cx) {
                     GamepadLayout::Positional => tr!("joystick-layout-positional"),
                     GamepadLayout::Xinput => tr!("joystick-layout-xinput"),
                 })
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for (value, label) in [
                         (GamepadLayout::Auto, tr!("joystick-layout-auto")),
                         (GamepadLayout::Positional, tr!("joystick-layout-positional")),
                         (GamepadLayout::Xinput, tr!("joystick-layout-xinput")),
                     ] {
-                        changed |= ui.selectable_value(&mut s.gamepad.gamepad_layout, value, label).changed();
+                        changed |= widgets::choice_value(ui, &mut s.gamepad.gamepad_layout, value, label).changed();
                     }
                 });
             changed

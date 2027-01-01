@@ -1,13 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentbenefits.cpp,
-//   newview/llagentbenefits.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llagent.cpp, newview/llagent.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/lltoolselect.cpp, newview/lltoolselect.h,
 //   newview/llviewermenu.cpp, newview/llviewerparcelmgr.cpp,
 //   newview/llviewerparcelmgr.h, newview/llviewerwindow.cpp,
 //   newview/llviewerwindow.h, newview/llvoavatarself.cpp,
 //   newview/llvoavatarself.h
-//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, delete, edit and fartouch checks)
 //   newview/character/avatar_lad.xml,
@@ -42,8 +42,6 @@ use uuid::Uuid;
 const ATTACHMENT_ADD: u8 = 0x80;
 /// LL_PCODE_VOLUME: only prims are worn (object_selected_and_point_valid).
 const PCODE_VOLUME: u8 = 9;
-/// The attachment limit when the account benefits do not give one.
-const DEFAULT_ATTACHMENT_LIMIT: usize = 38;
 
 /// What the object menus wait for between frames.
 #[derive(Default)]
@@ -346,7 +344,7 @@ impl App {
             && r & flags::AFFECTS_NAVMESH == 0
             && !seated_on
             && !f.stand
-            && w.worn_attachment_points().len() < self.attachment_limit()
+            && w.worn_attachment_points().len() < w.attachment_limit()
             // attaching takes the object from the world (@rez); the locks on
             // the points grey their entries (`rlva_can_attach_object`)
             && !w.rlva.has("rez")
@@ -368,16 +366,6 @@ impl App {
             .then(|| crate::scene::animesh::owner(&w.objects, idx))
             .flatten()
             .map(|(id, _)| id);
-    }
-
-    /// LLAgentBenefits::getAttachmentLimit, from the login's account benefits.
-    fn attachment_limit(&self) -> usize {
-        self.world
-            .login
-            .as_ref()
-            .map(|l| l.raw["account_level_benefits"]["attachment_limit"].as_i32())
-            .filter(|n| *n > 0)
-            .map_or(DEFAULT_ATTACHMENT_LIMIT, |n| n as usize)
     }
 
     /// allowAgentBuild on the parcel we stand on.
@@ -463,9 +451,10 @@ impl App {
 
     /// "Return" of the Area Search menu: every selected row together.
     pub(super) fn ask_return_objects(&mut self, ids: &[Uuid]) {
-        let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
-        self.ask_return_selection();
+        // (none of them taken: what was selected before is not returned)
+        if self.select_objects(ids) {
+            self.ask_return_selection();
+        }
     }
 
     fn ask_return_selection(&mut self) {

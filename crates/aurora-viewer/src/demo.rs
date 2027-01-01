@@ -26,7 +26,7 @@ use aurora_net::{LoginResponse, NetEvent, RegionInfo, SunInfo};
 use aurora_prim::params::*;
 use aurora_prim::te::{BLANK_TEXTURE, TextureEntry};
 use aurora_prim::{ExtraParams, LightParams, RawShape};
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -69,6 +69,9 @@ pub mod edge_fade;
 /// Land past the draw distance (AURORA_DEMO_FAR_TERRAIN).
 #[path = "demo_far_terrain.rs"]
 pub mod far_terrain;
+/// A closed hall around the crowd (AURORA_DEMO_HALL).
+#[path = "demo_hall.rs"]
+pub mod hall;
 
 pub(crate) const HANDLE: u64 = (256000u64 << 32) | 256000;
 
@@ -149,6 +152,10 @@ pub mod conference;
 /// Place details of place links (AURORA_DEMO_PLACE).
 #[path = "demo_contact_markers.rs"]
 pub mod contact_markers;
+/// Paws, thin things and a belted ball on a plate, close up, for the
+/// contact shadows (AURORA_DEMO_CONTACT_SHADOWS).
+#[path = "demo_contact_shadows.rs"]
+pub mod contact_shadows;
 /// The Conversations button flashing (AURORA_DEMO_CONV_BUTTON).
 #[path = "demo_conv_button.rs"]
 pub mod conv_button;
@@ -273,6 +280,10 @@ pub mod legacy_bump;
 /// A Legacy Viewer's lists to import (AURORA_DEMO_LEGACY_LISTS).
 #[path = "demo_legacy_lists.rs"]
 pub mod legacy_lists;
+/// AURORA_DEMO_LIGHT_PILLARS: Aurora Weather's light pillars over a street
+/// under a fixed sky.
+#[path = "demo_light_pillars.rs"]
+pub mod light_pillars;
 #[path = "demo_link.rs"]
 pub mod link;
 /// Shapes that change their level of detail as our avatar walks back and
@@ -473,6 +484,10 @@ pub mod sound_reverb;
 /// The files the scenarios take from a folder, and which ones a build reads.
 #[path = "demo_source.rs"]
 pub mod source;
+/// A script moving its texture over an animation left on at rate 0
+/// (AURORA_DEMO_TEXANIM).
+#[path = "demo_sprite.rs"]
+pub mod sprite;
 /// The Aurora team's marks on demo residents (AURORA_DEMO_STAFF).
 #[path = "demo_staff.rs"]
 pub mod staff;
@@ -657,6 +672,35 @@ fn steep_hill(x: f32, y: f32) -> f32 {
     10.0 * (-((x - 160.0).powi(2) + (y - 152.0).powi(2)) / 50.0).exp()
 }
 
+/// The demo region's land not sent yet (`late_land`).
+static LATE_LAND: std::sync::Mutex<Vec<TerrainPatch>> = std::sync::Mutex::new(Vec::new());
+
+/// `AURORA_DEMO_LATE_LAND=<s>`: the region's land comes that long after the
+/// first frames in it, over a second or so, as after a teleport.
+fn late_land_wait() -> Option<f32> {
+    static WAIT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let wait = std::env::var("AURORA_DEMO_LATE_LAND").ok()?.trim().parse::<f32>().ok()?;
+        wait.is_finite().then(|| wait.clamp(0.0, 60.0))
+    })
+}
+
+/// The patches of the late land due now.
+pub fn late_land() -> Option<NetEvent> {
+    let wait = late_land_wait()?;
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    if START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() < wait {
+        return None;
+    }
+    let mut left = LATE_LAND.lock().unwrap_or_else(|e| e.into_inner());
+    let n = left.len().min(4);
+    let patches: Vec<TerrainPatch> = left.drain(..n).collect();
+    if left.is_empty() && n > 0 {
+        log::info!("demo: the last of the late land sent");
+    }
+    (n > 0).then_some(NetEvent::Terrain { handle: HANDLE, patches })
+}
+
 /// The water demo's sea modes (`AURORA_DEMO_WATER=…sea…`): a small island
 /// in the lagoon, its top 2 m above the water on a sloping shelf, for the
 /// swell refracting round it and its shadow.
@@ -706,6 +750,27 @@ fn glass_patch_spec(value: Option<&str>) -> Option<(f32, f32)> {
     let alpha = parts.next().and_then(number).unwrap_or(0.5).clamp(0.02, 1.0);
     Some((percent, alpha))
 }
+
+/// `AURORA_DEMO_POND=<percent>[,metal]`: the pond's opacity (30 % by
+/// default, from 1 to 100) and whether it is grey blended metal (a glTF
+/// material, metallic 1, roughness 1), or `None` without the variable.
+fn pond_spec(value: Option<&str>) -> Option<(f32, bool)> {
+    let mut parts = value?.split(',');
+    let percent = parts
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('%')
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(30.0);
+    let metal = parts.any(|p| p.trim().eq_ignore_ascii_case("metal"));
+    Some((percent.clamp(1.0, 100.0) / 100.0, metal))
+}
+
+/// The demo pond's material when it is metal (`pond_spec`).
+const MAT_PBR_POND: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0080);
 
 fn te(color: [f32; 4], shiny: u8, fullbright: bool, glow: f32) -> Arc<TextureEntry> {
     let mut t = TextureEntry::default();
@@ -5867,7 +5932,7 @@ pub fn events() -> Vec<NetEvent> {
             // AURORA_DEMO_REGION: the avatar may own the estate or manage it;
             // AURORA_DEMO_ENV_EDITOR=region: the avatar manages the estate
             owner: region::estate_owner(),
-            is_estate_manager: region::is_manager() || env::estate_manager() || sim_extras::estate_manager(),
+            is_estate_manager: region::is_manager() || env::estate_manager() || sim_extras::estate_manager() || land::estate_manager(),
             product_name: "Estate / Full Region".into(),
             billable_factor: 1.0,
         })),
@@ -5917,7 +5982,11 @@ pub fn events() -> Vec<NetEvent> {
             });
         }
     }
-    ev.push(NetEvent::Terrain { handle: HANDLE, patches });
+    if late_land_wait().is_some() {
+        *LATE_LAND.lock().unwrap_or_else(|e| e.into_inner()) = patches;
+    } else {
+        ev.push(NetEvent::Terrain { handle: HANDLE, patches });
+    }
 
     // prims
     let g = |x: f32, y: f32| height(x, y);
@@ -6041,7 +6110,7 @@ pub fn events() -> Vec<NetEvent> {
     // Keep the manual click-action targets unobstructed. Reserve the same
     // ids so other demo objects and replies retain their identities.
     // AURORA_DEMO_TEXANIM puts its own panels there.
-    let texanim = std::env::var_os("AURORA_DEMO_TEXANIM").is_some();
+    let texanim = sprite::active();
     if !std::env::var("AURORA_DEMO_ACTIONS").is_ok_and(|m| m == "1") && std::env::var_os("AURORA_DEMO_WORLD_CLICKS").is_none() && !texanim {
         let yaw = 0.4f32.atan2(0.8);
         let across = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
@@ -6158,9 +6227,13 @@ pub fn events() -> Vec<NetEvent> {
     for o in fog::objects() {
         add(o);
     }
-    // AURORA_DEMO_PLACED_LIGHTS=texture…: a pale wall behind our avatar, seen
+    // AURORA_DEMO_LIGHT_PILLARS: the street (demo_light_pillars.rs)
+    for o in light_pillars::objects() {
+        add(o);
+    }
+    // AURORA_DEMO_PLACED_LIGHTS=texture… or gobo…: a pale wall behind our avatar, seen
     // from the photo mode's camera, for a studio spot's texture to be seen on
-    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture")) {
+    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture") || v.starts_with("gobo")) {
         add(prim(
             9719,
             Vec3::new(134.65, 127.32, height(cx, cy) + 2.6),
@@ -6478,6 +6551,19 @@ pub fn events() -> Vec<NetEvent> {
                 id += 1;
             }
         }
+    }
+    // AURORA_DEMO_HALL: a closed hall around the crowd
+    for (local_id, pos, scale) in hall::boxes(floor_at) {
+        add(prim(
+            local_id,
+            pos,
+            Quat::IDENTITY,
+            scale,
+            boxp,
+            te([0.62, 0.6, 0.56, 1.0], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
     }
     // AURORA_DEMO_EDGE_FADE: objects of every kind from near to far
     for (pos, scale, kind) in edge_fade::objects(height) {
@@ -7195,6 +7281,14 @@ pub fn events() -> Vec<NetEvent> {
             add(o);
             id += 1;
         }
+        // a fifth in the lower row: a script's own frames
+        let p = center + across * (2.5 * 1.75);
+        add(sprite::panel(
+            Vec3::new(p.x, p.y, floor + 0.95),
+            Quat::from_rotation_z(yaw),
+            Vec3::new(0.06, 1.5, 1.5),
+            boxp,
+        ));
     }
     // Scripted wind / smoke in front of a dark panel for a visible comparison.
     let particles_mode = std::env::var("AURORA_DEMO_PARTICLES").unwrap_or_default();
@@ -7886,6 +7980,37 @@ pub fn events() -> Vec<NetEvent> {
         ));
         id += 1;
     }
+    // AURORA_DEMO_POND=<percent>[,metal]: a flat blue pane lying 0.3 m over
+    // the land north-east of the start position, that much opaque (30 by
+    // default, from 1 to 100), or with `metal` a grey blended glTF metal: a
+    // lake's water made of an object, for the maps' pictures (far_survey.rs's
+    // see-through faces)
+    if let Some((alpha, metal)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
+        let (px, py) = (146.0, 140.0);
+        // (over the highest land under it: flat, it would dip under a slope)
+        let top = (0..=16)
+            .flat_map(|i| (0..=12).map(move |j| (px - 8.0 + i as f32, py - 6.0 + j as f32)))
+            .map(|(x, y)| g(x, y))
+            .fold(g(px, py), f32::max);
+        add(prim(
+            id,
+            Vec3::new(px, py, top + 0.3),
+            Quat::IDENTITY,
+            Vec3::new(16.0, 12.0, 0.1),
+            boxp,
+            te([0.15, 0.35, 0.8, alpha], 0, false, 0.0),
+            ExtraParams {
+                render_materials: if metal {
+                    (0..6).map(|f| (f, MAT_PBR_POND)).collect()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            },
+            "",
+        ));
+        id += 1;
+    }
     // AURORA_DEMO_BLEND_AO: a face ahead of the start position, its left
     // and right halves alike but one blended (alpha 0.99, opaque to the
     // eye), with a nose across the middle, under a wide hat brim and
@@ -8365,6 +8490,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
+    ev.extend(contact_shadows::events());
     ev.extend(lamp_rows::events());
     ev.extend(reflect_edge::events());
     ev.extend(snow_traced::events());
@@ -8790,7 +8916,7 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
     if source::reads_cache_files()
         && let Some(real) = demo_cache.parent()
         && let Ok(data) = crate::cache::read(
-            real.join(crate::settings::ASSET_STORE)
+            crate::cache::sound_store(&real.join(crate::settings::ASSET_STORE))
                 .join("sound")
                 .join(format!("{}.ogg", crate::cache::keyed_name(&id))),
         )
@@ -8815,6 +8941,36 @@ pub fn ui_sound(id: Uuid) -> aurora_audio::SoundClip {
 /// (clicks) and a text field (keyboard).
 pub fn demo_media_page() -> &'static str {
     aurora_i18n::tr!("demo-media-page")
+}
+
+/// The type of a media of the demo, which asks no server: read from the end
+/// of its address, a web page unless it is a film's or a sound's.
+pub fn media_type(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let ending = path.rsplit('/').next().and_then(|name| name.rsplit_once('.'));
+    match ending.map(|(_, ending)| ending.to_ascii_lowercase()).as_deref() {
+        _ if url.starts_with("data:") => "text/html",
+        Some("mp4" | "m4v" | "mov" | "mkv" | "webm") => "video/mp4",
+        Some("m3u8") => "application/vnd.apple.mpegurl",
+        Some("mp3" | "aac" | "m4a" | "ogg" | "opus" | "wav" | "flac") => "audio/mpeg",
+        _ => "text/html",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_demo_knows_a_film_by_its_address() {
+    for (url, mime) in [
+        ("https://a.example/films/one.MP4?x=1", "video/mp4"),
+        ("https://a.example/live.m3u8", "application/vnd.apple.mpegurl"),
+        ("https://a.example/song.ogg#t=3", "audio/mpeg"),
+        ("https://a.example/", "text/html"),
+        ("https://mp4", "text/html"),
+        ("https://a.example/v1.mp4/page", "text/html"),
+        ("data:text/html,one.mp4", "text/html"),
+    ] {
+        assert_eq!(media_type(url), mime, "{url}");
+    }
 }
 
 /// `AURORA_DEMO_MEDIA=links`: the reproduction page of a `secondlife://`
@@ -8918,6 +9074,20 @@ pub fn sound_events(chime: Uuid) -> Vec<NetEvent> {
             gain: 0.8,
         },
     ]
+}
+
+/// AURORA_DEMO_SOUND=wolf: Violet Wolf's hat loops the chime by an
+/// AttachedSound packet alone, as a resident's worn music player does: the
+/// hat's own update names no owner, the packet names the wolf (`wolf`), so
+/// Block worn sounds on the wolf silences it (issue #6689).
+pub fn wolf_sound_events(chime: Uuid, wolf: Uuid) -> Vec<NetEvent> {
+    vec![NetEvent::AttachedSound {
+        object: wolf_hat(),
+        sound: chime,
+        owner: wolf,
+        gain: 0.6,
+        flags: 1,
+    }]
 }
 
 pub fn idle_animation() -> aurora_assets::Animation {
@@ -10202,50 +10372,297 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
     events
 }
 
-/// AURORA_DEMO_LIGHTS=<n>: `n` small local lights (64 for any value that is
-/// not a number) over the crowd's place and around it, 1.6 m apart at head
-/// height, as the face lights avatars wear and the lamps of a club. The
-/// renderer takes 64, those that reach the view first (#1032).
-pub fn lights_count() -> Option<u32> {
-    let v = std::env::var("AURORA_DEMO_LIGHTS").ok()?;
-    Some(v.trim().parse().unwrap_or(64).min(256))
+/// The most lights AURORA_DEMO_LIGHTS makes.
+const DEMO_LIGHTS_MAX: u32 = 4096;
+
+/// Where AURORA_DEMO_LIGHTS puts its lights.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LightsLayout {
+    /// The crowd's place first (256 of them, 1.6 m apart), then a disc of
+    /// 2 m spacing around it.
+    #[default]
+    Spread,
+    /// All within a metre of one spot of the crowd's place: every one of
+    /// them reaches every surface near it (the worst case).
+    Stack,
+    /// Lamps on both sides of parallel streets, one in eight a projector
+    /// turned down.
+    Street,
+    /// All at one point, as lamps rezzed again and again in one place.
+    Same,
+    /// The same, each a few millimetres from the next: no two alike.
+    Near,
+    /// In front of a high wall, most of them too far from it to light it:
+    /// what looking at each lamp costs where few of them give light.
+    Wall,
+    /// The bulbs of one chandelier: many small lamps in
+    /// one place, as a builder makes them.
+    Chandelier,
+}
+
+/// AURORA_DEMO_LIGHTS=<n>[,stack|,street|,same|,near|,wall|,chandelier]: `n`
+/// small local lights (64 for any value that is not a number, 4096 at most),
+/// over the crowd's place and around it, as the face lights avatars wear and
+/// the lamps of a club, at one spot, along streets, before a wall or in a
+/// chandelier ([`LightsLayout`]). The renderer takes those that reach the
+/// view first (#1032).
+pub fn lights_count() -> Option<(u32, LightsLayout)> {
+    Some(lights_asked(&std::env::var("AURORA_DEMO_LIGHTS").ok()?))
+}
+
+fn lights_asked(v: &str) -> (u32, LightsLayout) {
+    let mut parts = v.split(',').map(str::trim);
+    let n = parts.next().and_then(|n| n.parse().ok()).unwrap_or(64).min(DEMO_LIGHTS_MAX);
+    let layout = match parts.next() {
+        Some("stack") => LightsLayout::Stack,
+        Some("street") => LightsLayout::Street,
+        Some("same") => LightsLayout::Same,
+        Some("near") => LightsLayout::Near,
+        Some("wall") => LightsLayout::Wall,
+        Some("chandelier") => LightsLayout::Chandelier,
+        _ => LightsLayout::Spread,
+    };
+    (n, layout)
+}
+
+/// Where light `k` of a [`LightsLayout::Spread`] stands.
+fn spread_light_at(k: u32) -> (f32, f32) {
+    if k < 256 {
+        return (138.8 + (k % 10) as f32 * 1.6, 132.8 + (k / 10) as f32 * 1.6);
+    }
+    // a sunflower's seeds: 4 square metres each, whatever their number
+    let j = (k - 256) as f32 + 0.5;
+    let (r, a) = ((j * 4.0 / std::f32::consts::PI).sqrt(), j * 2.399_963_2);
+    (146.0 + r * a.cos(), 152.0 + r * a.sin())
 }
 
 /// The lights of [`lights_count`]: small glowing spheres, each a light of
-/// 3 m (4.5 m once extended as Firestorm's deferred lights are).
-pub fn lights_events(n: u32) -> Vec<NetEvent> {
+/// 3 m (4.5 m once extended as Firestorm's deferred lights are), the lamps
+/// of the streets of 6 m (9 m) and 3 m up, each before a house front, the
+/// bulbs of the chandelier of 5 m (7.5 m).
+pub fn lights_events(n: u32, layout: LightsLayout) -> Vec<NetEvent> {
     let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
     let objects = (0..n)
         .map(|k| {
-            let (x, y) = (138.8 + (k % 10) as f32 * 1.6, 132.8 + (k / 10) as f32 * 1.6);
             let hue = k as f32 * 0.37;
-            let color = [
+            let mut color = [
                 0.6 + 0.4 * hue.sin(),
                 0.6 + 0.4 * (hue + 2.1).sin(),
                 0.6 + 0.4 * (hue + 4.2).sin(),
                 1.0,
             ];
+            let (mut up, mut radius, mut intensity, mut projector) = (1.9, 3.0, 0.6, false);
+            let (x, y) = match layout {
+                LightsLayout::Spread => spread_light_at(k),
+                LightsLayout::Stack => {
+                    // (dim: thousands of them add up at one spot)
+                    intensity = 0.06;
+                    let (r, a) = (((k as f32 + 0.5) / n as f32).sqrt(), k as f32 * 2.399_963_2);
+                    up = 1.4 + (k % 11) as f32 * 0.1;
+                    (146.0 + r * a.cos(), 143.0 + r * a.sin())
+                }
+                LightsLayout::Street => {
+                    color = if projector_lamp(k) {
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        [1.0, 0.78, 0.5, 1.0]
+                    };
+                    (up, radius, intensity, projector) = (3.0, 6.0, 1.0, projector_lamp(k));
+                    street_at(k, 0.0)
+                }
+                LightsLayout::Same | LightsLayout::Near => {
+                    intensity = 0.06;
+                    if layout == LightsLayout::Same {
+                        // (one lamp rezzed again and again: of one hue)
+                        color = [1.0, 0.78, 0.5, 1.0];
+                    }
+                    // (a lattice of 16 x 16 x 16, 5 mm apart)
+                    let step = if layout == LightsLayout::Near { 0.005 } else { 0.0 };
+                    up += (k / 256) as f32 * step;
+                    (146.0 + (k % 16) as f32 * step, 143.0 + (k / 16 % 16) as f32 * step)
+                }
+                LightsLayout::Wall => {
+                    let at = wall_light_at(k, n);
+                    (up, intensity) = (at.z, 1.0);
+                    (at.x, at.y)
+                }
+                LightsLayout::Chandelier => {
+                    // (warm, and dim: a hundred of them light the floor)
+                    color = [1.0, 0.8, 0.55, 1.0];
+                    (radius, intensity) = (5.0, 0.05);
+                    let at = bulb_at(k, n);
+                    up = at.z;
+                    (CHANDELIER.x + at.x, CHANDELIER.y + at.y)
+                }
+            };
+            // the wall and the chandelier are level, whatever the ground does
+            let ground = match layout {
+                LightsLayout::Wall | LightsLayout::Chandelier => floor_at(96.0, 84.0),
+                _ => floor_at(x, y),
+            };
             prim(
                 300_000 + k,
-                Vec3::new(x, y, floor_at(x, y) + 1.9),
+                Vec3::new(x, y, ground + up),
                 Quat::IDENTITY,
-                Vec3::splat(0.06),
+                Vec3::splat(if layout == LightsLayout::Street { 0.25 } else { 0.06 }),
                 sphere,
                 te(color, 0, true, 0.3),
                 ExtraParams {
                     light: Some(LightParams {
-                        color: [color[0], color[1], color[2], 0.6],
-                        radius: 3.0,
+                        color: [color[0], color[1], color[2], intensity],
+                        radius,
                         cutoff: 0.0,
                         falloff: 0.75,
+                    }),
+                    light_image: projector.then_some(aurora_prim::extra::LightImageParams {
+                        texture: TEX_PROJECTED,
+                        params: Vec3::new(2.0, 0.0, 0.0),
                     }),
                     ..Default::default()
                 },
                 "",
             )
         })
+        .chain((0..if layout == LightsLayout::Street { n } else { 0 }).map(street_front))
+        .chain((layout == LightsLayout::Wall).then(wall_front))
+        .chain(lights_floor())
         .collect();
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+}
+
+/// The direction of the streets: the start view's.
+const STREET: Vec3 = Vec3::new(0.894_427_2, 0.447_213_6, 0.0);
+
+/// Where lamp `k` of the streets stands, or a point `back` metres behind it.
+/// Eight streets 16 m apart, a lamp every 7 m on each side, the nearest to
+/// (96, 84) first: the middle of a street.
+fn street_at(k: u32, back: f32) -> (f32, f32) {
+    let (street, side, along) = ((k / 2 + 4) % 8, k % 2, k / 16);
+    let out = along.div_ceil(2) as f32 * if along % 2 == 0 { 7.0 } else { -7.0 };
+    let across = (street as f32 - 4.0) * 16.0 + if side == 0 { -4.0 - back } else { 4.0 + back };
+    let at = Vec3::new(96.0, 84.0, 0.0) + STREET * out + Vec3::Z.cross(STREET) * across;
+    (at.x, at.y)
+}
+
+/// The house front behind lamp `k` of the streets, pale, so that its light
+/// shows.
+fn street_front(k: u32) -> ObjectUpdate {
+    let (x, y) = street_at(k, 1.6);
+    prim(
+        310_000 + k,
+        Vec3::new(x, y, floor_at(x, y) + 2.0),
+        Quat::from_rotation_arc(Vec3::X, STREET),
+        Vec3::new(6.0, 0.4, 5.0),
+        shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+        te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0),
+        ExtraParams::default(),
+        "",
+    )
+}
+
+/// Metres from (96, 84) to the wall of [`LightsLayout::Wall`], along the
+/// start view's direction, and its width and height.
+const WALL: (f32, f32, f32) = (22.0, 44.0, 14.0);
+
+/// Where light `k` of `n` before the wall stands (z: over the ground there):
+/// spread evenly over it, 4.6 to 5.6 m before it, out of reach (4.5 m), one
+/// in sixteen of them 3 m before it.
+fn wall_light_at(k: u32, n: u32) -> Vec3 {
+    // (the golden ratio's steps: even at any number)
+    let across = (k as f32 * 0.618_034).fract() - 0.5;
+    let up = (k as f32 + 0.5) / n as f32;
+    let before = if k % 16 == 7 { 3.0 } else { 4.6 + (k % 11) as f32 * 0.1 };
+    Vec3::new(96.0, 84.0, 0.0) + STREET * (WALL.0 - before) + Vec3::Z.cross(STREET) * (across * WALL.1) + Vec3::Z * (up * WALL.2)
+}
+
+/// The wall itself, pale as the house fronts.
+fn wall_front() -> ObjectUpdate {
+    let at = Vec3::new(96.0, 84.0, floor_at(96.0, 84.0) + WALL.2 * 0.5) + STREET * (WALL.0 + 0.2);
+    prim(
+        310_000,
+        at,
+        Quat::from_rotation_arc(Vec3::X, STREET),
+        Vec3::new(0.4, WALL.1, WALL.2),
+        shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+        te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0),
+        ExtraParams::default(),
+        "",
+    )
+}
+
+/// Under the chandelier: 7 m ahead of (96, 84), along the start view.
+const CHANDELIER: Vec2 = Vec2::new(102.26, 87.13);
+
+/// Where bulb `k` of `n` hangs (from [`CHANDELIER`]; z: over the ground):
+/// three rings, the widest and lowest with half of the bulbs, the next with
+/// a third, the top one with the others.
+fn bulb_at(k: u32, n: u32) -> Vec3 {
+    let (low, middle) = (n.div_ceil(2), n.div_ceil(3));
+    let (first, bulbs, r, up) = if k < low {
+        (0, low, 1.2, 3.2)
+    } else if k < low + middle {
+        (low, middle, 0.8, 3.5)
+    } else {
+        (low + middle, n - low - middle, 0.4, 3.8)
+    };
+    let a = (k - first) as f32 / bulbs as f32 * std::f32::consts::TAU;
+    Vec3::new(r * a.cos(), r * a.sin(), up)
+}
+
+/// AURORA_DEMO_LIGHTS_FLOOR=1: a floor in front of (147, 144) that shows
+/// every light above it, four strips side by side: white metal from polished
+/// to rough (AURORA_DEMO_PBR_METAL's), and Blinn-Phong at high shininess.
+fn lights_floor() -> Vec<ObjectUpdate> {
+    if std::env::var_os("AURORA_DEMO_LIGHTS_FLOOR").is_none() {
+        return Vec::new();
+    }
+    lights_floor_strips()
+}
+
+fn lights_floor_strips() -> Vec<ObjectUpdate> {
+    // one plane for the four, as steep as the hill they lie on, just over the
+    // ground everywhere: level, their far ends were inside it
+    const CENTRE: Vec2 = Vec2::new(148.0, 144.5);
+    let across = Vec3::Z.cross(STREET);
+    let ground = |along: f32, side: f32| {
+        let at = CENTRE + STREET.truncate() * along + across.truncate() * side;
+        floor_at(at.x, at.y)
+    };
+    let slope = Vec2::new(
+        (ground(8.0, 0.0) - ground(-8.0, 0.0)) / 16.0,
+        (ground(0.0, 6.0) - ground(0.0, -6.0)) / 12.0,
+    );
+    let points = (-32..=32).flat_map(|a| (-24..=24).map(move |s| (a as f32 * 0.25, s as f32 * 0.25)));
+    let height = points
+        .map(|(a, s)| ground(a, s) - slope.dot(Vec2::new(a, s)))
+        .fold(f32::MIN, f32::max);
+    let along = (STREET + Vec3::Z * slope.x).normalize();
+    let up = (Vec3::Z - STREET * slope.x - across * slope.y).normalize();
+    let turn = Quat::from_mat3(&glam::Mat3::from_cols(along, up.cross(along), up));
+    let start = CENTRE.extend(height + 0.06);
+    (0..4usize)
+        .map(|k| {
+            let metal = MAT_PBR_METAL.get(k);
+            prim(
+                320_000 + k as u32,
+                start + turn * Vec3::Y * (k as f32 - 1.5) * 3.0,
+                turn,
+                Vec3::new(16.0, 3.0, 0.1),
+                shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+                te([0.7, 0.7, 0.7, 1.0], if metal.is_some() { 0 } else { 3 }, false, 0.0),
+                ExtraParams {
+                    render_materials: metal.map_or_else(Default::default, |mat| (0..6).map(|f| (f, *mat)).collect()),
+                    ..Default::default()
+                },
+                "",
+            )
+        })
+        .collect()
+}
+
+/// Whether lamp `k` of the streets is a projector.
+fn projector_lamp(k: u32) -> bool {
+    k % 8 == 5
 }
 
 /// AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty %>[,<period>]]]: the load
@@ -10606,7 +11023,7 @@ pub fn sun_override() -> Option<Vec3> {
     static SUN: std::sync::OnceLock<Option<Vec3>> = std::sync::OnceLock::new();
     *SUN.get_or_init(|| match std::env::var("AURORA_DEMO_SUN").ok() {
         Some(v) => parse_sun(&v),
-        None => fog::sun().or_else(soft_shadows::sun),
+        None => fog::sun().or_else(light_pillars::sun).or_else(soft_shadows::sun),
     })
 }
 
@@ -10827,8 +11244,9 @@ pub fn projector_bench_done() -> bool {
 
 /// Fixed framing of the #1494 offline fixture, or a repeatable camera sweep.
 pub fn projector_camera(frame: u64) -> Option<(Vec3, Vec3)> {
-    // (AURORA_DEMO_FOG's camera, placed the same way)
-    if let Some(view) = fog::camera_at(frame) {
+    // (AURORA_DEMO_FOG's camera and AURORA_DEMO_LIGHT_PILLARS's, placed the
+    // same way)
+    if let Some(view) = fog::camera_at(frame).or_else(light_pillars::camera) {
         return Some(view);
     }
     let mode = std::env::var("AURORA_DEMO_PROJECTOR").ok()?;
@@ -10892,6 +11310,17 @@ mod sun_tests {
         // fully transparent, at most 2 m apart
         assert_eq!(alpha_planes_spec(Some("on")), Some((8, 0.3, 0.25)));
         assert_eq!(alpha_planes_spec(Some("500,0,9")), Some((64, 0.02, 2.0)));
+    }
+
+    #[test]
+    fn the_pond_reads_its_opacity() {
+        assert_eq!(pond_spec(None), None);
+        assert_eq!(pond_spec(Some("on")), Some((0.3, false)));
+        assert_eq!(pond_spec(Some("45%")), Some((0.45, false)));
+        assert_eq!(pond_spec(Some("0")), Some((0.01, false)));
+        assert_eq!(pond_spec(Some("nan")), Some((0.3, false)));
+        assert_eq!(pond_spec(Some("70, Metal")), Some((0.7, true)));
+        assert_eq!(pond_spec(Some("metal")), Some((0.3, false)));
     }
 
     #[test]
@@ -10985,7 +11414,109 @@ mod hair_tests {
         assert!(objects.iter().all(|o| o.volume.is_mesh()));
         let ids: std::collections::HashSet<u32> = objects.iter().map(|o| o.local_id).collect();
         assert_eq!(ids.len(), objects.len());
-        assert_eq!(lights_events(70).len(), 1);
+        assert_eq!(lights_events(70, LightsLayout::Spread).len(), 1);
+    }
+
+    #[test]
+    fn the_lights_asked_for_are_laid_out_as_asked() {
+        assert_eq!(lights_asked("150"), (150, LightsLayout::Spread));
+        assert_eq!(lights_asked("yes"), (64, LightsLayout::Spread));
+        assert_eq!(lights_asked("9000, stack"), (4096, LightsLayout::Stack));
+        for layout in [LightsLayout::Spread, LightsLayout::Stack, LightsLayout::Street] {
+            let [NetEvent::ObjectUpdates { objects, .. }] = &lights_events(4096, layout)[..] else {
+                panic!("one update");
+            };
+            let objects: Vec<_> = objects.iter().filter(|o| o.extra.light.is_some()).collect();
+            let places: std::collections::HashSet<[u32; 3]> = objects.iter().map(|o| o.position.to_array().map(f32::to_bits)).collect();
+            assert_eq!(places.len(), 4096, "{layout:?}: two lights at one place");
+            if layout == LightsLayout::Spread {
+                assert!(
+                    objects
+                        .iter()
+                        .all(|o| (1.0..255.0).contains(&o.position.x) && (1.0..255.0).contains(&o.position.y))
+                );
+            }
+            let projectors = objects.iter().filter(|o| o.extra.light_image.is_some()).count();
+            assert_eq!(projectors, if layout == LightsLayout::Street { 512 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn lights_stand_at_one_point_a_few_millimetres_apart_or_before_a_wall() {
+        let places = |layout: LightsLayout| -> Vec<Vec3> {
+            let [NetEvent::ObjectUpdates { objects, .. }] = &lights_events(4096, layout)[..] else {
+                panic!("one update");
+            };
+            objects.iter().filter(|o| o.extra.light.is_some()).map(|o| o.position).collect()
+        };
+        assert_eq!(lights_asked("4096,same"), (4096, LightsLayout::Same));
+        let same = places(LightsLayout::Same);
+        assert_eq!(same.len(), 4096);
+        assert!(same.iter().all(|p| *p == same[0]));
+
+        assert_eq!(lights_asked("4096,near"), (4096, LightsLayout::Near));
+        let near = places(LightsLayout::Near);
+        let distinct: std::collections::HashSet<[u32; 3]> = near.iter().map(|p| p.to_array().map(f32::to_bits)).collect();
+        assert_eq!(distinct.len(), 4096);
+        // (13 cm from corner to corner, and the slope of the ground)
+        assert!(near.iter().all(|p| p.distance(near[0]) < 0.25));
+
+        // a light reaches 4.5 m: one in sixteen lights the wall
+        assert_eq!(lights_asked("4096,wall"), (4096, LightsLayout::Wall));
+        let wall = places(LightsLayout::Wall);
+        let before = |p: &Vec3| WALL.0 - (*p - Vec3::new(96.0, 84.0, p.z)).dot(STREET);
+        assert_eq!(wall.iter().filter(|p| before(p) < 4.5).count(), 256);
+        assert!(wall.iter().all(|p| before(p) < 5.7));
+    }
+
+    #[test]
+    fn the_bulbs_of_a_chandelier_hang_in_three_rings() {
+        assert_eq!(lights_asked("100,chandelier"), (100, LightsLayout::Chandelier));
+        for n in [1, 2, 7, 100] {
+            let [NetEvent::ObjectUpdates { objects, .. }] = &lights_events(n, LightsLayout::Chandelier)[..] else {
+                panic!("one update");
+            };
+            let bulbs: Vec<Vec3> = objects.iter().filter(|o| o.extra.light.is_some()).map(|o| o.position).collect();
+            assert_eq!((bulbs.len(), objects.len()), (n as usize, n as usize));
+            let places: std::collections::HashSet<[u32; 3]> = bulbs.iter().map(|p| p.to_array().map(f32::to_bits)).collect();
+            assert_eq!(places.len(), bulbs.len());
+            assert!(bulbs.iter().all(|p| p.truncate().distance(CHANDELIER) < 1.21));
+        }
+    }
+
+    #[test]
+    fn the_lights_floor_has_three_metals_and_a_blinn_phong_strip() {
+        let strips = lights_floor_strips();
+        let materials: Vec<Option<Uuid>> = strips.iter().map(|o| o.extra.render_materials.first().map(|m| m.1)).collect();
+        assert_eq!(
+            materials,
+            [Some(MAT_PBR_METAL[0]), Some(MAT_PBR_METAL[1]), Some(MAT_PBR_METAL[2]), None]
+        );
+    }
+
+    /// The strips lie over the ground from end to end, and under the lamps.
+    #[test]
+    fn the_lights_floor_is_over_the_ground_and_under_the_lamps() {
+        let strips = lights_floor_strips();
+        let over = |strip: &ObjectUpdate, p: Vec3| {
+            let local = strip.rotation.inverse() * (p - strip.position);
+            (local.x.abs() <= 8.0 && local.y.abs() <= 1.5).then_some(local.z - 0.05)
+        };
+        for strip in &strips {
+            for along in -80..=80 {
+                for side in -15..=15 {
+                    let top = strip.position + strip.rotation * Vec3::new(along as f32 * 0.1, side as f32 * 0.1, 0.05);
+                    let ground = floor_at(top.x, top.y);
+                    assert!(top.z > ground && top.z < ground + 1.5, "{top}, the ground at {ground}");
+                }
+            }
+        }
+        let lamps = (0..150).map(|k| {
+            let (x, y) = spread_light_at(k);
+            Vec3::new(x, y, floor_at(x, y) + 1.9)
+        });
+        let above: Vec<f32> = lamps.filter_map(|p| strips.iter().find_map(|s| over(s, p))).collect();
+        assert!(above.len() > 40 && above.iter().all(|&h| h > 0.3), "{above:?}");
     }
 }
 
@@ -11819,8 +12350,10 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     }
     list.extend(neon_room::materials());
     list.extend(neon_room::glitter_materials());
+    list.push(neon_room::mirror_material());
     list.extend(deck::materials());
     list.extend(dome::materials());
+    list.extend(contact_shadows::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {
@@ -11897,6 +12430,18 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     ));
     if bom_rezzed::pbr() {
         list.push((bom_rezzed::MATERIAL, bom_rezzed::material()));
+    }
+    if let Some((alpha, true)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
+        list.push((
+            MAT_PBR_POND,
+            aurora_assets::PbrMaterial {
+                base_color_factor: [0.32, 0.3, 0.27, alpha],
+                metallic_factor: 1.0,
+                roughness_factor: 1.0,
+                alpha_mode: aurora_assets::AlphaMode::Blend,
+                ..Default::default()
+            },
+        ));
     }
     list
 }

@@ -279,7 +279,8 @@ pub(super) fn combination(
         // the whole room is the tiles': the list's keyboard and focus too
         return in_rect(ui, top_rect, "aurora_inventory_gallery_room", |ui| {
             clipboard::list_focus(ui, st, top);
-            pane(
+            let offset = st.tab_place.take();
+            let out = pane(
                 ui,
                 p,
                 icons,
@@ -291,10 +292,12 @@ pub(super) fn combination(
                 actions,
                 top,
                 root,
-                None,
+                offset,
                 true,
                 Style::Picture,
-            )
+            );
+            record_list_shown(ui, st, &out);
+            out
         });
     }
     if tiles > 0 {

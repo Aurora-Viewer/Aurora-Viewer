@@ -90,6 +90,9 @@ static CUSTOM: AtomicBool = AtomicBool::new(false);
 /// and symbol: a symbol changes at login or on entering a region, so these
 /// few strings live for the process like the catalogs.
 static WRAPPED: LazyLock<RwLock<HashMap<(usize, &'static str), &'static str>>> = LazyLock::new(Default::default);
+/// The catalog's message of each text of `WRAPPED`, by the text's address
+/// and length (`key_of`).
+static UNWRAPPED: LazyLock<RwLock<HashMap<(usize, usize), &'static str>>> = LazyLock::new(Default::default);
 static SYMBOLS: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
 /// The changes of the catalog in use and of the money symbol (`changes`).
 static CHANGES: AtomicU64 = AtomicU64::new(0);
@@ -360,8 +363,20 @@ pub fn resolve_language<'a>(preference: &str, system: &str, available: &'a [&str
     language_index(requested, available.iter().copied()).map_or("en", |index| available[index])
 }
 
+/// The language of the system, which the interface follows until the user
+/// chooses one. `AURORA_SYSTEM_LANGUAGE` stands in for it, for one launch: the
+/// tests run in the system's language, and the merge queue, whose systems are
+/// in English, runs the viewer's in French with it (docs/TESTING.md).
 pub fn system_language() -> &'static str {
-    SYSTEM.get_or_init(|| sys_locale::get_locale().unwrap_or_else(|| "en".to_owned()))
+    SYSTEM.get_or_init(|| system_code(std::env::var("AURORA_SYSTEM_LANGUAGE").ok(), sys_locale::get_locale))
+}
+
+/// The code asked for, else the system's, else English.
+fn system_code(asked: Option<String>, system: impl FnOnce() -> Option<String>) -> String {
+    asked
+        .filter(|code| !code.trim().is_empty())
+        .or_else(system)
+        .unwrap_or_else(|| "en".to_owned())
 }
 
 /// The process override is for captures/tests and never changes preferences.
@@ -495,10 +510,17 @@ pub fn lookup(key: &str) -> Option<&'static str> {
     plain_message(current(), key).map(wrap)
 }
 
+/// [`lookup`] in an explicit locale (English for a key it lacks).
+pub fn lookup_in(language: &str, key: &str) -> Option<&'static str> {
+    plain_message(catalog_for(language), key).map(wrap)
+}
+
 /// Recover the key of a borrowed plain label for command metadata. Exact string
 /// addresses disambiguate equal translations belonging to different messages.
-/// Index each catalog lazily as its labels are needed.
+/// Index each catalog lazily as its labels are needed. A label written with
+/// a grid's own money symbol has the key of the message it was written from.
 pub fn key_of(text: &str) -> Option<&'static str> {
+    let text = unwrapped(text);
     let address = (text.as_ptr() as usize, text.len());
     plain_catalogs(current()).find_map(|catalog| {
         catalog
@@ -577,8 +599,20 @@ fn wrap(text: &'static str) -> &'static str {
         return wrapped;
     }
     let wrapped: &'static str = Box::leak(text.replace(LINDEN, symbol).into_boxed_str());
+    let address = (wrapped.as_ptr() as usize, wrapped.len());
+    UNWRAPPED.write().unwrap_or_else(|e| e.into_inner()).insert(address, text);
     WRAPPED.write().unwrap_or_else(|e| e.into_inner()).insert(key, wrapped);
     wrapped
+}
+
+/// The catalog's message `wrap` wrote `text` from; any other text as it is.
+fn unwrapped(text: &str) -> &str {
+    if !CUSTOM.load(Ordering::Acquire) {
+        return text;
+    }
+    let address = (text.as_ptr() as usize, text.len());
+    let messages = UNWRAPPED.read().unwrap_or_else(|e| e.into_inner());
+    messages.get(&address).copied().unwrap_or(text)
 }
 
 /// Tea::wrapCurrency for a formatted message.
@@ -733,6 +767,15 @@ mod tests {
             plain: HashMap::new(),
             plain_keys: OnceLock::new(),
         }
+    }
+
+    #[test]
+    fn a_language_asked_for_stands_in_for_the_systems() {
+        let system = || Some("ja-JP".to_owned());
+        assert_eq!(system_code(Some("fr".into()), system), "fr");
+        assert_eq!(system_code(None, system), "ja-JP");
+        assert_eq!(system_code(Some(" ".into()), system), "ja-JP", "empty: not asked for");
+        assert_eq!(system_code(None, || None), "en");
     }
 
     #[test]

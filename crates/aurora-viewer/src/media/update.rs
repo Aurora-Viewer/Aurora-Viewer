@@ -133,7 +133,7 @@ impl MediaManager {
                     } else {
                         "not loaded".into()
                     },
-                    m.failed.as_ref().map(|e| format!(", failed: {e}")).unwrap_or_default()
+                    m.failed.as_ref().map(|e| format!(", failed: {}", e.why)).unwrap_or_default()
                 );
             }
         }
@@ -524,9 +524,9 @@ impl MediaManager {
     /// The media filter (filterMediaUrl), before any plugin or type request
     /// reaches the site: a wanted media whose site has no answer yet waits
     /// unloaded, a refused one is no longer wanted. Media on items we wear
-    /// (whoever made them) is not asked about (`filter_trust_own_worn`). A
-    /// script, a file of this computer or a browser page never loads, with
-    /// the filter off too (`filter::refused_scheme`).
+    /// (whoever made them) is not asked about (`filter_trust_own_worn`). Only
+    /// the web loads: a script, a file or a browser page never does, with the
+    /// filter off too (`filter::refused_scheme`).
     fn apply_filter(&mut self, world: &mut World, f: &MediaFrame) {
         let objects = &self.objects;
         for m in &mut self.impls {
@@ -679,6 +679,7 @@ impl MediaManager {
         let mut navs = Vec::new();
         let mut messages = Vec::new();
         let mut links = Vec::new();
+        let mut no_pages = None;
         let paths = self.paths.clone();
         let browser = browser_settings(f.cache_dir, f.language, f.settings);
         for m in &mut self.impls {
@@ -698,7 +699,8 @@ impl MediaManager {
                         Some(t) => m.mime = t,
                         None => match f.net.as_ref() {
                             Some((rt, http)) => m.probe = Some(probe_mime(rt, http.clone(), m.url.clone())),
-                            None => m.mime = "text/html".into(),
+                            // the demo asks no server
+                            None => m.mime = crate::demo::media_type(&m.url).into(),
                         },
                     }
                 }
@@ -717,32 +719,38 @@ impl MediaManager {
                     }
                 }
             }
-            let plugin_name = aurora_media::plugin_for_mime(&m.mime);
-            if m.plugin.as_ref().is_some_and(|p| p.plugin_name != plugin_name) {
+            let host = aurora_media::host_for_mime(&m.mime);
+            if m.plugin.as_ref().is_some_and(|p| !p.is_for(host)) {
                 // another kind of media: another plugin
                 m.plugin = None;
                 m.texture.ready = false;
                 m.nav_pending = true;
             }
             if m.plugin.is_none() {
-                if m.failed.is_some() || now.duration_since(self.last_create) < CREATE_DELAY {
+                if m.failed.is_some() || !m.may_start(self.focus) || now.duration_since(self.last_create) < CREATE_DELAY {
                     continue;
                 }
                 let Some(paths) = paths.as_ref() else {
                     continue;
                 };
                 self.last_create = now;
-                match MediaPlugin::launch_in_world(paths, plugin_name, m.width, m.height, &browser, "") {
+                match MediaPlugin::launch(paths, host, m.width, m.height, &browser, "") {
                     Ok(mut p) => {
                         p.set_auto_scale(m.auto_scale);
                         p.set_loop(m.looping);
                         m.plugin = Some(p);
                         m.nav_pending = true;
-                        log::info!("media: {plugin_name} for {} ({})", sanitize(&m.url), m.mime);
+                        let does = match host {
+                            aurora_media::MediaHost::Browser => "opens",
+                            aurora_media::MediaHost::Player => "plays",
+                        };
+                        log::info!("media: the browser {does} {} ({})", sanitize(&m.url), m.mime);
                     }
                     Err(e) => {
-                        log::warn!("media: cannot start {plugin_name}: {e}");
-                        m.failed = Some(e.to_string());
+                        log::warn!("media: cannot start the browser: {e}");
+                        let stop = page_stop(&e);
+                        no_pages = stop.or(no_pages);
+                        m.failed = Some(stop.map_or_else(|| e.to_string().into(), Failure::from));
                         continue;
                     }
                 }
@@ -754,7 +762,7 @@ impl MediaManager {
             if m.nav_pending {
                 m.nav_pending = false;
                 m.status = MediaStatus::Loading;
-                p.load_uri(&m.url);
+                p.load_uri(&super::filter::address(&m.url));
                 if m.paused {
                     p.pause();
                 }
@@ -783,8 +791,9 @@ impl MediaManager {
                     MediaEvent::StatusChanged(s) => m.status = s,
                     MediaEvent::NameChanged(t) => m.title = t,
                     MediaEvent::NavigateComplete { uri, .. } | MediaEvent::LocationChanged(uri) => {
-                        // the browser plugin reports no "loaded" status
-                        if complete && m.status == MediaStatus::Loading && p.plugin_name == "media_plugin_cef" {
+                        // the browser plugin reports no "loaded" status for
+                        // a page; a video says its own
+                        if complete && m.status == MediaStatus::Loading && !p.is_time_media() {
                             m.status = MediaStatus::Loaded;
                         }
                         if uri.is_empty() || uri == m.location {
@@ -827,7 +836,28 @@ impl MediaManager {
                     MediaEvent::CursorChanged(c) => m.cursor = c,
                     MediaEvent::PluginFailed(e) => {
                         log::warn!("media: plugin failed for {}: {e}", sanitize(&m.url));
-                        m.failed = Some(e);
+                        m.failed = Some(e.into());
+                    }
+                    MediaEvent::PageStopped(PageStop::NoSandbox) if p.plugins_too_old() => {
+                        let failure = Failure::ended(p, PageStop::NoSandbox);
+                        log::warn!("media: {} ended: the media plugins switch the sandbox off", sanitize(&m.url));
+                        if !std::mem::replace(&mut self.old_plugins_told, true) {
+                            messages.push(failure.why.clone());
+                        }
+                        m.failed = Some(failure);
+                    }
+                    MediaEvent::PageStopped(stop) => {
+                        log::warn!("media: {} ended: {stop}", sanitize(&m.url));
+                        m.failed = Some(stop.into());
+                        match stop {
+                            PageStop::NoSandbox | PageStop::Administrator | PageStop::OtherPlugins | PageStop::NotStarted => {
+                                no_pages = Some(stop)
+                            }
+                            // nothing on a prim or a HUD says it
+                            PageStop::Memory => {
+                                messages.push(aurora_i18n::tr!("media-page-memory-in-world", page = sanitize(&m.url)));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -843,6 +873,11 @@ impl MediaManager {
             if close {
                 m.wanted = false;
             }
+        }
+        if let Some(stop) = no_pages
+            && !std::mem::replace(&mut self.no_pages_told, true)
+        {
+            messages.push(page_stop_text(stop));
         }
         self.messages.extend(messages);
         self.links.extend(links);
@@ -1123,7 +1158,7 @@ fn attachment_avatar(world: &World, mut idx: usize) -> Option<Uuid> {
 /// up to ';', "text/html" when absent or on failure.
 fn probe_mime(rt: &tokio::runtime::Handle, http: reqwest::Client, url: String) -> crossbeam_channel::Receiver<String> {
     let (tx, rx) = crossbeam_channel::bounded(1);
-    let url = if url.contains("://") { url } else { format!("http://{url}") };
+    let url = super::filter::address(&url);
     rt.spawn(async move {
         let t = match http.head(&url).timeout(Duration::from_secs(15)).send().await {
             Ok(resp) => resp
@@ -1144,6 +1179,15 @@ fn probe_mime(rt: &tokio::runtime::Handle, http: reqwest::Client, url: String) -
 }
 
 impl MediaImpl {
+    /// Whether its plugin may start now: a face nobody has seen yet (behind
+    /// the camera, on another floor) starts none, unlike in the Second Life
+    /// viewer, where every page in range costs a browser. Once started, a
+    /// page keeps running out of sight: it may be playing a sound. The
+    /// parcel's media is started by the resident or by its texture in view.
+    fn may_start(&self, focus: Option<MediaKey>) -> bool {
+        self.key == MediaKey::Parcel || self.interest > 0.0 || focus == Some(self.key)
+    }
+
     /// LLViewerMediaImpl::updateVolume: retain per-source mute, volume and
     /// distance attenuation when the global audio override changes.
     fn output_volume(&self, channel_volume: f32) -> f32 {
@@ -1210,6 +1254,22 @@ mod tests {
         );
         apply_entry_to_plugin(&mut running, (1024, 512, true, true), &changed);
         assert_eq!(running.calls, 3, "an unchanged entry must not reconfigure the plugin");
+    }
+
+    #[test]
+    fn a_face_nobody_sees_starts_no_browser() {
+        let key = MediaKey::Prim {
+            object: Uuid::from_u128(1),
+            face: 0,
+        };
+        let mut prim = MediaImpl::new(key, "https://example.invalid/".into(), "text/html".into());
+        assert!(!prim.may_start(None), "behind the camera");
+        assert!(prim.may_start(Some(key)), "clicked");
+        assert!(!prim.may_start(Some(MediaKey::Parcel)));
+        prim.interest = 40.0;
+        assert!(prim.may_start(None), "in view, or on a HUD");
+        let parcel = MediaImpl::new(MediaKey::Parcel, "https://example.invalid/".into(), "text/html".into());
+        assert!(parcel.may_start(None), "started from the top bar, whatever shows it");
     }
 
     #[test]

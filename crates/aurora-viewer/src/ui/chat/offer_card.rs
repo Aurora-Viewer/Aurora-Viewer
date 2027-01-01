@@ -260,6 +260,7 @@ mod tests {
                     compact_notices: false,
                     usernames: true,
                     menu: None,
+                    plain: None,
                     bubbles: Some(false),
                     previews: None,
                     moderators: None,
@@ -352,7 +353,9 @@ mod tests {
                 aurora_i18n::tr!("ui-chat-offer-rejected")
             };
             assert!(texts.iter().any(|t| t.source.contains(answer)), "{bubbles}");
-            assert!(!texts.iter().any(|t| t.source == label), "{bubbles}");
+            // (German has one word for "Keep" and "Kept")
+            let named = texts.iter().filter(|t| t.source == label).count();
+            assert_eq!(named, usize::from(answer == label), "{bubbles}");
         }
     }
 

@@ -119,12 +119,18 @@ impl App {
     /// HUDs show (and take clicks): every one of them while they are wanted
     /// (`huds_wanted`), else those RLVa locks, alone (`World::kept_huds`);
     /// in the viewfinder the photo's own choice, so that the screen shows
-    /// what the photo will hold; none while the Director's track plays
-    /// with "Hide HUDs" (a HUD locked by RLVa still shows).
+    /// what the photo will hold: its HUDs switch, or the HUDs its isolation
+    /// keeps, and all of them while they are being chosen
+    /// (`app::photo_isolate`); none while the Director's track plays
+    /// with "Hide HUDs" (a HUD locked by RLVa still shows). A part of a
+    /// photo keeps the answer its photo began with.
     pub(super) fn huds_shown(&self) -> bool {
-        (self.huds_wanted() || self.world.rlva_has_locked_hud())
-            && (!self.viewfinder_on() || self.settings.snapshot.huds)
-            && !self.director_hides_huds()
+        self.snapshots.part_huds().map_or_else(|| self.huds_shown_live(), |huds| huds.shown)
+    }
+
+    pub(super) fn huds_shown_live(&self) -> bool {
+        let shown = (self.huds_wanted() || self.world.rlva_has_locked_hud()) && (!self.viewfinder_on() || self.settings.snapshot.huds);
+        (shown || self.photo_frames_huds()) && !self.director_hides_huds()
     }
 
     /// The user's choice: Show HUDs and, in immersive mode, its button
@@ -288,6 +294,7 @@ impl App {
             v.ae_lock = false;
             v.countdown = None;
             v.pad = Default::default();
+            v.dock_menu = None;
             if v.menu || v.help || v.drawer || v.presets || v.light || v.pressed || v.pick.is_some() {
                 v.menu = false;
                 v.help = false;
@@ -389,7 +396,8 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                let over_ui = self.interface_under_cursor();
+                // (Edit on, the pointer is on what is moved: the focus stays)
+                let over_ui = self.interface_under_cursor() || self.photo_editing();
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)
@@ -695,6 +703,22 @@ impl App {
         }
     }
 
+    /// Whether the viewfinder makes a Ctrl + click an ordinary left click in
+    /// the world (`viewfinder_click`): the cursor then shows that click's
+    /// action, not Ctrl's touch.
+    pub(super) fn viewfinder_passes_ctrl(&self) -> bool {
+        self.ctrl
+            && !self.shift
+            && !self.alt
+            && self.viewfinder_on()
+            && !self.camera.mouselook()
+            && !self.object_view
+            && !self.texture_pipette()
+            && !self.color_pipette()
+            && !self.photo_editing()
+            && !(self.ik_editor.open && self.ik_editor.poser_owns_pointer())
+    }
+
     /// A press of the left button in the world while the viewfinder shows:
     /// the AF point moves there and focuses; a menu open closes instead;
     /// Ctrl alone passes the click to the world; a HUD or a poser handle
@@ -713,21 +737,30 @@ impl App {
         if self.texture_pipette() || self.color_pipette() {
             return false;
         }
-        let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
+        // Edit on: the press is the Build tools' (Ctrl + drag rotates), once
+        // it has closed what covers the picture
+        if self.photo_editing() {
+            let v = &mut self.snapshots.vf;
+            return v.dock_menu.take().is_some() | std::mem::take(&mut v.menu) | std::mem::take(&mut v.help);
+        }
         // not over the part a poser's Ctrl + click opens (nor a handle):
         // passed to the world as a plain click, the press would act on the
         // avatar under it and move the camera; the poser check below keeps it
-        if self.ctrl && !self.shift && !poser_owns {
+        if self.viewfinder_passes_ctrl() {
             // The viewfinder's interaction shortcut acts like an ordinary
             // left click (LLToolPie::handleMouseDown, indra/newview/lltoolpie.cpp).
-            // Object actions and HUDs reject Ctrl, so consume it before the
-            // press; the deferred pick keeps these normalized modifiers.
+            // With Ctrl, objects only touch and HUDs take nothing: consume it
+            // before the press; the deferred pick keeps these normalized
+            // modifiers.
             self.ctrl = false;
             self.on_left_press();
             self.ctrl = true;
             return true;
         }
         let v = &mut self.snapshots.vf;
+        if v.dock_menu.take().is_some() {
+            return true;
+        }
         if v.menu || v.help {
             v.menu = false;
             v.help = false;
@@ -947,13 +980,29 @@ impl App {
         ])
     }
 
-    /// The first person view (mouselook) on or off.
+    /// The viewfinder's first person: mouselook at the eyes. The
+    /// over-the-shoulder view is mouselook too, but its camera is behind
+    /// the avatar, so it is not the photo tool's first person.
+    fn vf_eyes(&self) -> bool {
+        self.camera.mouselook() && !self.camera.shoulder_view()
+    }
+
+    /// The first person view (mouselook at the eyes) on or off. Turned on,
+    /// it enters the first person even with the over-the-shoulder setting,
+    /// and out of the shoulder view (`Camera::change_to_mouselook`), where
+    /// M would enter the shoulder view.
     fn vf_first_person(&mut self, on: bool) {
-        if on != self.camera.mouselook() {
-            if on && self.camera.free().is_some() {
-                self.snapshots.ui.free.on = false;
-                self.photo_free_camera();
-            }
+        if on == self.vf_eyes() {
+            return;
+        }
+        if on && self.camera.free().is_some() {
+            self.snapshots.ui.free.on = false;
+            self.photo_free_camera();
+        }
+        if on && self.vr_mode.is_none() {
+            self.camera.change_to_mouselook(&mut self.world.agent, &self.settings.camera, true);
+            self.set_mouselook_grab(self.camera.mouselook());
+        } else {
             self.toggle_mouselook();
         }
     }
@@ -1077,6 +1126,27 @@ impl App {
         let menu = if q_taken { "Tab".to_owned() } else { "Q / Tab".to_owned() };
         let first = kb.get(Bind::Mouselook)[0].as_ref().map(|b| b.label());
         ("N".to_owned(), menu, first)
+    }
+
+    /// The room of the windows drawn over the picture (the poser's,
+    /// Phototools', Personal Lighting's, the inventory's), one for all: no
+    /// bars here, so the whole window as large as it is now (the bars' room of
+    /// the last frame with them would keep an older window size), but the
+    /// viewfinder's dock (`windows_room`).
+    pub(super) fn photo_windows_room(&self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let room = if self.viewfinder_on() {
+            crate::ui::viewfinder::windows_room(
+                screen,
+                &self.settings.snapshot.viewfinder,
+                self.photo_inventory_facts().button(),
+                self.photo_edit_button(),
+            )
+        } else {
+            screen
+        };
+        crate::ui::layout::set_work_area(ctx, room);
+        crate::ui::layout::set_move_area(ctx, room);
     }
 
     /// The viewfinder over the world (the interface hidden): the overlay,
@@ -1216,7 +1286,8 @@ impl App {
             histogram: renderer.histogram.as_deref(),
             still: self.settings.reduce_motion,
             review: review.as_ref(),
-            first_person: self.camera.mouselook(),
+            first_person: self.vf_eyes(),
+            mouselook: self.camera.mouselook(),
             first_person_allowed: first_allowed,
             base_exposure: self.settings.exposure,
             roll: self.camera.roll.to_degrees(),
@@ -1224,7 +1295,10 @@ impl App {
             keys: Keys {
                 menu: &menu_key,
                 af_mode: &af_key,
-                first_person: first_key.as_deref().filter(|_| first_allowed),
+                first_person: first_key
+                    .as_deref()
+                    // (it opens the over-the-shoulder view with that option)
+                    .filter(|_| first_allowed && !self.settings.camera.over_the_shoulder),
             },
             isolation: &self.world.photo_isolation,
             isolate_rows: &isolate_rows,
@@ -1232,6 +1306,8 @@ impl App {
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
+            inventory: self.photo_inventory_facts().button(),
+            edit: self.photo_edit_button(),
             reel: &reel,
             placed: self.placed_view(),
             placed_texture: self.placed_texture_shown(),
@@ -1299,10 +1375,14 @@ impl App {
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
                 }
+                Out::Inventory => self.photo_inventory_toggle(),
+                Out::Edit => self.photo_edit_toggle(),
+                Out::LightSettings => self.light_settings(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        // (the user's own lights always: the track's shine in no photo)
         self.placed_handles(ctx, p, projector);
         self.placed_texture_window(ctx, p);
     }
@@ -1853,6 +1933,24 @@ mod tests {
         // A later ordinary lens edit must persist normally.
         settings.camera.fov = ordinary * 0.9;
         assert_eq!(settings.to_saved_holding(None).camera.fov, settings.camera.fov);
+    }
+
+    /// Quitting with the Director open keeps the user's own view angle,
+    /// whichever of it and the photo mode was opened first.
+    #[test]
+    fn the_directors_lens_is_never_saved() {
+        let (own, lens, photo) = (1.0, 0.3, 0.5);
+        for photo_before in [None, Some(own), Some(lens)] {
+            let mut settings = crate::settings::Settings {
+                photo_fov_before: photo_before,
+                director_fov_before: Some(own),
+                ..Default::default()
+            };
+            settings.camera.fov = if photo_before.is_some() { photo } else { lens };
+            let saved = settings.to_saved_holding(None);
+            assert_eq!(saved.camera.fov, own);
+            assert!(saved.director_fov_before.is_none());
+        }
     }
 
     /// AV-5096: the photo mode closed while the camera still travels to the

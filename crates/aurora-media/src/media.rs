@@ -30,7 +30,8 @@
 
 use crate::file_picker::FilePicker;
 use crate::message::PluginMessage;
-use crate::process::{PluginPaths, PluginProcess};
+use crate::player::Player;
+use crate::process::{PageStop, PluginPaths, PluginProcess};
 use aurora_llsd::Llsd;
 use std::collections::VecDeque;
 
@@ -164,11 +165,20 @@ pub enum MediaEvent {
     SizeChanged,
     StatusChanged(MediaStatus),
     NavigateBegin(String),
-    NavigateComplete { uri: String, code: i32 },
+    NavigateComplete {
+        uri: String,
+        code: i32,
+    },
     LocationChanged(String),
     NameChanged(String),
-    ClickLinkHref { url: String, target: String },
-    ClickLinkNoFollow { url: String, nav_type: String },
+    ClickLinkHref {
+        url: String,
+        target: String,
+    },
+    ClickLinkNoFollow {
+        url: String,
+        nav_type: String,
+    },
     CloseRequest,
     CursorChanged(String),
     StatusText(String),
@@ -176,6 +186,8 @@ pub enum MediaEvent {
     TimeDurationUpdated,
     NavigateErrorPage(i32),
     PluginFailed(String),
+    /// The viewer ended the web page ([`PageStop`] says why).
+    PageStopped(PageStop),
     DebugMessage(String),
 }
 
@@ -211,7 +223,8 @@ impl Rect {
     }
 }
 
-/// Pixels of the current frame (BGRA, 4 bytes per pixel).
+/// Pixels of the current frame (4 bytes per pixel, blue first: the GL_BGRA
+/// of media_plugin_cef.cpp).
 pub struct Frame<'a> {
     pub media_width: u32,
     pub media_height: u32,
@@ -260,8 +273,6 @@ pub struct BrowserSettings {
     /// Why the web browser plugin may not start (Preferences › Network ›
     /// Proxy: it would connect around the proxy), shown to the user.
     pub browser_refused: Option<String>,
-    /// The same for the video plugins (LibVLC, GStreamer).
-    pub video_refused: Option<String>,
 }
 
 impl Default for BrowserSettings {
@@ -277,7 +288,6 @@ impl Default for BrowserSettings {
             zoom_factor: 1.0,
             proxy: None,
             browser_refused: None,
-            video_refused: None,
         }
     }
 }
@@ -288,7 +298,6 @@ pub struct MediaPlugin {
     queue: VecDeque<PluginMessage>,
     texture_params_received: bool,
     depth: i32,
-    format: u32,
     coords_opengl: bool,
     default_width: i32,
     default_height: i32,
@@ -318,11 +327,12 @@ pub struct MediaPlugin {
     /// Linux: a web page's sound, which the plugin does not set
     /// (stream_volume.rs).
     #[cfg(target_os = "linux")]
-    stream_volume: Option<crate::stream_volume::StreamVolume>,
+    stream_volume: crate::stream_volume::StreamVolume,
     status: MediaStatus,
     events: Vec<MediaEvent>,
     failed: bool,
-    pub plugin_name: String,
+    /// The browser plays a video or a sound in a page of ours (player.rs).
+    player: Option<Player>,
     // media_browser
     pub location: String,
     pub media_name: String,
@@ -342,55 +352,27 @@ pub struct MediaPlugin {
 }
 
 impl MediaPlugin {
-    /// Launch a plugin (`media_plugin_cef` / `media_plugin_libvlc`) sized
-    /// `width` × `height` (0 = plugin default).
+    /// Launch the plugin of `host` sized `width` × `height` (0 = plugin
+    /// default). The caller then gives it a
+    /// volume, whatever it is ([`MediaPlugin::set_volume`]): until then a web
+    /// page is muted on Windows, and on Linux it plays at the volume the sound
+    /// server saved for the last one (stream_volume.rs). On macOS the plugin
+    /// is built with `volume_catcher_null.cpp`, whose `setVolume` does nothing
+    /// (indra/media_plugins/cef/CMakeLists.txt): a video or a sound gets its
+    /// volume in the player's page, silent until then, and a web page has
+    /// none.
     pub fn launch(
         paths: &PluginPaths,
-        plugin: &str,
+        host: MediaHost,
         width: i32,
         height: i32,
         browser: &BrowserSettings,
         target: &str,
     ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, false)
-    }
-
-    /// [`MediaPlugin::launch`] for media on a face or a parcel, whose sound
-    /// follows the viewer's volume. On Linux, only these web pages get their
-    /// own stream name and tag (stream_volume.rs): the sound server keeps a
-    /// volume per stream name, so a web window sharing that name would start
-    /// at the last volume set on a world page (muted, for example), with
-    /// nothing to set it back.
-    pub fn launch_in_world(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-    ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, true)
-    }
-
-    fn launch_with(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-        in_world: bool,
-    ) -> std::io::Result<MediaPlugin> {
-        // any plugin but the browser is a video one: refused with them
-        let refused = if plugin == "media_plugin_cef" {
-            &browser.browser_refused
-        } else {
-            &browser.video_refused
-        };
-        if let Some(why) = refused {
+        if let Some(why) = &browser.browser_refused {
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why.clone()));
         }
-        let file = paths.plugin_file(plugin);
+        let file = paths.plugin_file(WEB_PLUGIN);
         if !file.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -398,19 +380,16 @@ impl MediaPlugin {
             ));
         }
         #[cfg(target_os = "linux")]
-        let stream_volume = (in_world && plugin == "media_plugin_cef").then(crate::stream_volume::StreamVolume::new);
-        #[cfg(not(target_os = "linux"))]
-        let _ = in_world;
+        let stream_volume = crate::stream_volume::StreamVolume::new();
         #[cfg(target_os = "linux")]
-        let env: Vec<(String, String)> = stream_volume.iter().map(crate::stream_volume::StreamVolume::env).collect();
+        let env = [stream_volume.env()];
         #[cfg(not(target_os = "linux"))]
-        let env: Vec<(String, String)> = Vec::new();
+        let env: [(String, String); 0] = [];
         let mut process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
         // a profile folder of its own, gone with this process, not at the
         // next start as in the Second Life viewer (cef_profile.rs)
-        let profile = (plugin == "media_plugin_cef")
-            .then(|| process.pid())
-            .flatten()
+        let profile = process
+            .pid()
             .and_then(|pid| crate::cef_profile::Profile::create(&browser.cache_path, pid));
         let cache_path = profile
             .as_ref()
@@ -418,13 +397,13 @@ impl MediaPlugin {
         if let Some(profile) = profile {
             process.remove_profile_after_exit(profile);
         }
+        let player = (host == MediaHost::Player).then(|| Player::new(cfg!(target_os = "macos")));
         let mut m = MediaPlugin {
             process,
             file_picker: None,
             queue: VecDeque::new(),
             texture_params_received: false,
             depth: 0,
-            format: 0,
             coords_opengl: false,
             default_width: 0,
             default_height: 0,
@@ -456,7 +435,7 @@ impl MediaPlugin {
             status: MediaStatus::None,
             events: Vec::new(),
             failed: false,
-            plugin_name: plugin.to_string(),
+            player,
             location: String::new(),
             media_name: String::new(),
             history_back: false,
@@ -472,6 +451,9 @@ impl MediaPlugin {
             loaded_duration: 0.0,
         };
         m.set_size(width, height);
+        // the player's page is ours, and the only one it shows: the user's
+        // choice about scripts is for the pages of others
+        let javascript = browser.javascript_enabled || m.player.is_some();
         // newSourceFromMediaType: settings first, the media init last
         m.send(
             PluginMessage::new(CLASS_MEDIA, "set_user_data_path")
@@ -482,7 +464,7 @@ impl MediaPlugin {
         );
         m.send(PluginMessage::new(CLASS_MEDIA, "set_language_code").with("language", browser.language.as_str()));
         m.send(PluginMessage::new(CLASS_MEDIA_BROWSER, "cookies_enabled").with("enable", browser.cookies_enabled));
-        m.send(PluginMessage::new(CLASS_MEDIA_BROWSER, "javascript_enabled").with("enable", browser.javascript_enabled));
+        m.send(PluginMessage::new(CLASS_MEDIA_BROWSER, "javascript_enabled").with("enable", javascript));
         m.send(PluginMessage::new(CLASS_MEDIA_BROWSER, "web_security_disabled").with("disabled", false));
         m.send(PluginMessage::new(CLASS_MEDIA_BROWSER, "file_access_from_file_urls").with("enabled", false));
         m.send(PluginMessage::new(CLASS_MEDIA_BROWSER, "plugins_enabled").with("enable", true));
@@ -518,6 +500,12 @@ impl MediaPlugin {
 
     pub fn status(&self) -> MediaStatus {
         self.status
+    }
+
+    /// Whether a page ended with [`PageStop::NoSandbox`] did so because of
+    /// the plugins, not of the system: they are older than Aurora's pack 4.
+    pub fn plugins_too_old(&self) -> bool {
+        self.process.plugins_too_old()
     }
 
     pub fn failed(&self) -> bool {
@@ -573,7 +561,12 @@ impl MediaPlugin {
         if let Some(err) = self.process.error() {
             if !self.failed {
                 self.failed = true;
-                self.events.push(MediaEvent::PluginFailed(err.to_string()));
+                self.events.push(match self.process.stopped() {
+                    Some(stop) => MediaEvent::PageStopped(stop),
+                    // the browser says its texture's format once it runs
+                    None if !self.texture_params_received => MediaEvent::PageStopped(PageStop::NotStarted),
+                    None => MediaEvent::PluginFailed(err.to_string()),
+                });
             }
             return;
         }
@@ -591,6 +584,11 @@ impl MediaPlugin {
         }
         if self.process.is_running() {
             while let Some(m) = self.queue.pop_front() {
+                if m.name == "load_uri" && !self.process.page_allowed() {
+                    // not yet: the browser's sandbox was not seen (Linux)
+                    self.queue.push_front(m);
+                    break;
+                }
                 self.process.send(&m);
             }
         }
@@ -746,11 +744,6 @@ impl MediaPlugin {
         })
     }
 
-    /// Plugin pixel format is BGRA (GL_BGRA / GL_BGRA_EXT).
-    pub fn is_bgra(&self) -> bool {
-        self.format == 0x80E1
-    }
-
     // ---------------------------------------------------------------- input
 
     /// Mouse event; `x`, `y` in media pixels, y from the top.
@@ -877,8 +870,25 @@ impl MediaPlugin {
         );
     }
 
+    /// The page at `uri`, or the video or sound for a player.
     pub fn load_uri(&mut self, uri: &str) {
-        self.send(PluginMessage::new(CLASS_MEDIA, "load_uri").with("uri", uri));
+        let page = self.player.as_mut().map(|player| player.load(uri));
+        if page.is_some() {
+            // the new page's first report is news, whatever it says
+            self.status = MediaStatus::None;
+        }
+        self.send(PluginMessage::new(CLASS_MEDIA, "load_uri").with("uri", page.as_deref().unwrap_or(uri)));
+    }
+
+    /// Time-based media (video and sound), which pauses and has a length,
+    /// not a web page.
+    pub fn is_time_media(&self) -> bool {
+        self.player.is_some()
+    }
+
+    /// Whether this browser shows its media the way `host` asks for.
+    pub fn is_for(&self, host: MediaHost) -> bool {
+        self.player.is_some() == (host == MediaHost::Player)
     }
 
     pub fn browse_stop(&mut self) {
@@ -904,35 +914,48 @@ impl MediaPlugin {
     // ------------------------------------------------------------ media_time
 
     pub fn stop(&mut self) {
-        self.send(PluginMessage::new(CLASS_MEDIA_TIME, "stop"));
+        self.transport(Player::stop);
     }
 
     pub fn start(&mut self, rate: f64) {
-        self.send(PluginMessage::new(CLASS_MEDIA_TIME, "start").with("rate", rate));
+        self.transport(|p| p.start(rate));
     }
 
     pub fn pause(&mut self) {
-        self.send(PluginMessage::new(CLASS_MEDIA_TIME, "pause"));
+        self.transport(Player::pause);
     }
 
     pub fn seek(&mut self, time: f64) {
-        self.send(PluginMessage::new(CLASS_MEDIA_TIME, "seek").with("time", time));
+        self.transport(|p| p.seek(time));
     }
 
     pub fn set_loop(&mut self, looping: bool) {
-        self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_loop").with("loop", looping));
+        self.transport(|p| p.set_loop(looping));
+    }
+
+    /// An order for the player's page. A web page takes none: of the
+    /// `media_time` messages the browser's plugin reads `set_volume` only.
+    fn transport(&mut self, order: impl FnOnce(&mut Player) -> Option<String>) {
+        let script = self.player.as_mut().and_then(order);
+        self.run_script(script);
+    }
+
+    /// Runs a script in the player's page, never in another one.
+    fn run_script(&mut self, script: Option<String>) {
+        if let Some(code) = script.filter(|_| self.player.is_some()) {
+            self.send(PluginMessage::new(CLASS_MEDIA, "execute_javascript").with("code", code));
+        }
     }
 
     /// Volume 0..1 (sent only when it changes: true then).
     pub fn set_volume(&mut self, volume: f32) -> bool {
         #[cfg(target_os = "linux")]
-        if let Some(stream) = self.stream_volume.as_mut() {
-            stream.set(volume);
-        }
+        self.stream_volume.set(volume);
         let changed = volume_changed(self.requested_volume, volume);
         if changed {
             self.requested_volume = volume;
             self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_volume").with("volume", volume as f64));
+            self.transport(|p| p.set_volume(volume));
         }
         changed
     }
@@ -967,7 +990,6 @@ impl MediaPlugin {
         match m.name.as_str() {
             "texture_params" => {
                 self.depth = m.s32("depth");
-                self.format = m.u32_hex("format");
                 self.coords_opengl = m.boolean("coords_opengl");
                 self.default_width = m.s32("default_width");
                 self.default_height = m.s32("default_height");
@@ -1045,6 +1067,21 @@ impl MediaPlugin {
                 self.cursor = m.string("name");
                 self.events.push(MediaEvent::CursorChanged(self.cursor.clone()));
             }
+            "name_text" if self.player.is_some() => {
+                let title = m.string("name");
+                let Some((report, order)) = self.player.as_mut().and_then(|p| p.report(&title)) else {
+                    return;
+                };
+                self.run_script(order);
+                if self.status != report.status {
+                    self.status = report.status;
+                    self.events.push(MediaEvent::StatusChanged(self.status));
+                }
+                self.current_time = report.time;
+                self.duration = report.duration;
+                self.loaded_duration = report.duration;
+                self.events.push(MediaEvent::TimeDurationUpdated);
+            }
             "name_text" => {
                 self.history_back = m.boolean("history_back_available");
                 self.history_forward = m.boolean("history_forward_available");
@@ -1081,7 +1118,13 @@ impl MediaPlugin {
         }
     }
 
-    fn receive_browser(&mut self, m: PluginMessage) {
+    fn receive_browser(&mut self, mut m: PluginMessage) {
+        // the player's own page is no address: the viewer knows the media's
+        if let Some(player) = &self.player
+            && matches!(m.name.as_str(), "navigate_begin" | "navigate_complete" | "location_changed")
+        {
+            m = m.with("uri", player.url());
+        }
         match m.name.as_str() {
             "navigate_begin" => {
                 // the old page's link is gone; the new page's comes with the
@@ -1125,6 +1168,10 @@ impl MediaPlugin {
                 nav_type: m.string("nav_type"),
             }),
             "navigate_error_page" => self.events.push(MediaEvent::NavigateErrorPage(m.s32("status_code"))),
+            // Windows, from Aurora's own pack: without a page process there
+            // is no page; one that ended by itself leaves its last picture
+            "render_process_gone" if m.boolean("could_not_start") => self.process.no_page_process(),
+            "render_process_gone" => log::warn!("media: a page process ended ({:#x})", m.s32("error_code")),
             "close_request" => self.events.push(MediaEvent::CloseRequest),
             "link_hovered" => self.hover_text = m.string("title"),
             _ => {}
@@ -1138,62 +1185,45 @@ impl Drop for MediaPlugin {
     }
 }
 
-/// The plugin of time-based media (video and audio streams): LibVLC, except
-/// on Linux where the Legacy Viewer builds no LibVLC plugin and plays them
-/// through the system's GStreamer (mime_types_linux.xml).
-pub const TIME_MEDIA_PLUGIN: &str = if cfg!(target_os = "linux") {
-    "media_plugin_gstreamer"
-} else {
-    "media_plugin_libvlc"
-};
+/// The plugin that shows every media: the browser.
+const WEB_PLUGIN: &str = "media_plugin_cef";
 
-/// The Legacy Viewer's MIME table of a system: mime_types.xml (Windows),
-/// mime_types_linux.xml, mime_types_mac.xml.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MimeTable {
-    Windows,
-    Linux,
-    Mac,
+/// How the browser shows a media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaHost {
+    /// A web page: it opens the address.
+    Browser,
+    /// A video or a sound: it plays the address in a page of ours
+    /// (player.rs).
+    Player,
 }
 
-const MIME_TABLE: MimeTable = if cfg!(target_os = "linux") {
-    MimeTable::Linux
-} else if cfg!(target_os = "macos") {
-    MimeTable::Mac
-} else {
-    MimeTable::Windows
-};
-
-/// Plugin for a MIME type (LLMIMETypes::implType over the system's
-/// mime_types table): unknown types go to the browser.
-pub fn plugin_for_mime(mime: &str) -> &'static str {
-    plugin_for_mime_on(mime, MIME_TABLE)
-}
-
-fn plugin_for_mime_on(mime: &str, table: MimeTable) -> &'static str {
+/// What shows a MIME type: unknown types are web pages.
+///
+/// Every video and sound of the reference viewers' three tables
+/// (mime_types.xml, mime_types_linux.xml, mime_types_mac.xml), and the
+/// playlists of live streams, which Chromium plays too, go to the player.
+/// Those viewers give most of them to LibVLC, and to the system's GStreamer on
+/// Linux: here one player, kept up to date with the browser, does on every
+/// system, with nothing to install beside it. What Chromium cannot play
+/// (`rtsp:`, Windows Media) does not.
+pub fn host_for_mime(mime: &str) -> MediaHost {
+    const PLAYED: [&str; 4] = [
+        "application/octet-stream",
+        "application/ogg",
+        "application/vnd.apple.mpegurl",
+        "application/x-mpegurl",
+    ];
     let mime = mime.trim().to_ascii_lowercase();
-    let linux = table == MimeTable::Linux;
-    let video = if linux { "media_plugin_gstreamer" } else { "media_plugin_libvlc" };
-    // the Windows table sends these to the browser, the Linux and macOS
-    // ones to their video plugin
-    const CEF_ON_WINDOWS: [&str; 3] = ["application/ogg", "audio/mid", "video/x-ms-wmv"];
-    if mime == "application/smil" || (table == MimeTable::Windows && CEF_ON_WINDOWS.contains(&mime.as_str())) {
-        return "media_plugin_cef";
+    if mime.starts_with("video/") || mime.starts_with("audio/") || PLAYED.contains(&mime.as_str()) {
+        MediaHost::Player
+    } else {
+        MediaHost::Browser
     }
-    if mime.starts_with("video/")
-        || mime.starts_with("audio/")
-        || mime == "application/octet-stream"
-        || mime == "rtsp"
-        || (table != MimeTable::Windows && mime == "application/ogg")
-        || (!linux && mime == "libvlc")
-    {
-        return video;
-    }
-    "media_plugin_cef"
 }
 
 /// Media type from the URL alone (navigateInternal): data / file / about
-/// pages are HTML, other non-HTTP schemes are their own key (rtsp → VLC).
+/// pages are HTML, other non-HTTP schemes are their own key (`rtsp`).
 /// None: an HTTP(S) URL whose type must be discovered (HEAD request).
 pub fn mime_from_scheme(url: &str) -> Option<String> {
     let lower = url.trim().to_ascii_lowercase();
@@ -1297,44 +1327,38 @@ mod tests {
     }
 
     #[test]
-    fn mime_routing() {
-        assert_eq!(plugin_for_mime_on("text/html", MimeTable::Windows), "media_plugin_cef");
-        assert_eq!(plugin_for_mime_on("video/mp4", MimeTable::Windows), "media_plugin_libvlc");
-        assert_eq!(plugin_for_mime_on("audio/mpeg", MimeTable::Windows), "media_plugin_libvlc");
-        assert_eq!(plugin_for_mime_on("video/x-ms-wmv", MimeTable::Windows), "media_plugin_cef");
-        assert_eq!(plugin_for_mime_on("rtsp", MimeTable::Windows), "media_plugin_libvlc");
+    fn video_and_sound_go_to_the_player_and_the_rest_to_a_page() {
+        for mime in [
+            "video/mp4",
+            "Video/WebM ",
+            "video/x-ms-wmv",
+            "audio/mpeg",
+            "audio/mid",
+            "application/ogg",
+            "application/octet-stream",
+            "application/vnd.apple.mpegurl",
+        ] {
+            assert_eq!(host_for_mime(mime), MediaHost::Player, "{mime}");
+        }
+        for mime in [
+            "text/html",
+            "image/png",
+            "application/pdf",
+            "application/smil",
+            "none/none",
+            "rtsp",
+            "",
+        ] {
+            assert_eq!(host_for_mime(mime), MediaHost::Browser, "{mime}");
+        }
+    }
+
+    #[test]
+    fn a_media_type_is_read_from_its_scheme() {
         assert_eq!(mime_from_scheme("rtsp://x/y").as_deref(), Some("rtsp"));
         assert_eq!(mime_from_scheme("https://x/y"), None);
         assert_eq!(mime_from_scheme("www.example.com"), None);
         assert_eq!(mime_from_scheme("data:text/html,hi").as_deref(), Some("text/html"));
-        assert_eq!(plugin_for_mime("video/mp4"), TIME_MEDIA_PLUGIN);
-    }
-
-    #[test]
-    fn mime_routing_on_linux_follows_mime_types_linux_xml() {
-        let linux = |m| plugin_for_mime_on(m, MimeTable::Linux);
-        assert_eq!(linux("text/html"), "media_plugin_cef");
-        assert_eq!(linux("video/mp4"), "media_plugin_gstreamer");
-        assert_eq!(linux("audio/mpeg"), "media_plugin_gstreamer");
-        assert_eq!(linux("video/x-ms-wmv"), "media_plugin_gstreamer");
-        assert_eq!(linux("application/ogg"), "media_plugin_gstreamer");
-        assert_eq!(linux("audio/mid"), "media_plugin_gstreamer");
-        assert_eq!(linux("application/smil"), "media_plugin_cef");
-        assert_eq!(linux("rtsp"), "media_plugin_gstreamer");
-        assert_eq!(linux("libvlc"), "media_plugin_cef");
-    }
-
-    #[test]
-    fn mime_routing_on_macos_follows_mime_types_mac_xml() {
-        let mac = |m| plugin_for_mime_on(m, MimeTable::Mac);
-        assert_eq!(mac("text/html"), "media_plugin_cef");
-        assert_eq!(mac("video/mp4"), "media_plugin_libvlc");
-        // the three types the Windows table gives the browser
-        assert_eq!(mac("video/x-ms-wmv"), "media_plugin_libvlc");
-        assert_eq!(mac("application/ogg"), "media_plugin_libvlc");
-        assert_eq!(mac("audio/mid"), "media_plugin_libvlc");
-        assert_eq!(mac("application/smil"), "media_plugin_cef");
-        assert_eq!(mac("libvlc"), "media_plugin_libvlc");
     }
 
     #[test]

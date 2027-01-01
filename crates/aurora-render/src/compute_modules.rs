@@ -789,8 +789,14 @@ mod tests {
         (
             "shaders/common.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            3,
+            4,
             "`next_light`, as above",
+        ),
+        (
+            "shaders/common.wgsl",
+            "while (bits == 0u && k < end)",
+            1,
+            "`k` goes up by one at each pass, to `end` at most, 128",
         ),
         (
             "shaders/env.wgsl",
@@ -807,13 +813,13 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
-            2,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            2,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
@@ -948,12 +954,6 @@ mod tests {
             "for (; sent < samples; sent++)",
             1,
             "a count upwards whose body only sets `sent` to 2 as it leaves",
-        ),
-        (
-            "shaders/contact_shadows.wgsl",
-            "for (var i = SAMPLE_COUNT - 1; i >= 0; i--)",
-            1,
-            "a signed count down to 0",
         ),
         (
             "shaders/frame_gen.wgsl",

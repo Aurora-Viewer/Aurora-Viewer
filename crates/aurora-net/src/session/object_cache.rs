@@ -24,7 +24,7 @@
 //! sends the same reply right after.
 
 use super::{NetEvent, Session, emit};
-use crate::objcache::{RegionObjectCache, Snapshot, Taken};
+use crate::objcache::{CacheMiss, RegionObjectCache, Snapshot, Taken};
 use crate::objects::{ObjectUpdate, parse_gltf_override};
 use aurora_msg::msgs::RegionHandshakeReply;
 use std::collections::HashMap;
@@ -339,7 +339,11 @@ impl Session<'_> {
     /// the others.
     pub(super) fn show_saved(&mut self, from: SocketAddr, taken: Taken) {
         let Taken {
-            objects, mut ask, refused, ..
+            objects,
+            mut ask,
+            outdated,
+            refused,
+            ..
         } = taken;
         if refused > 0 {
             log::info!("object cache: {refused} saved objects are asked for again");
@@ -350,6 +354,14 @@ impl Session<'_> {
         self.sh.stats.object_cache_misses.fetch_add(ask.len() as u64, Ordering::Relaxed);
         crate::probe::objects(crate::probe::ObjectKind::CacheHit, objects.len());
         crate::probe::objects(crate::probe::ObjectKind::CacheMiss, ask.len());
+        let misses: Vec<_> = ask
+            .iter()
+            .map(|id| (*id, if outdated.contains(id) { CacheMiss::Crc } else { CacheMiss::Total }))
+            .collect();
+        crate::probe::objects(
+            crate::probe::ObjectKind::CacheMissCrc,
+            misses.iter().filter(|(_, miss)| *miss == CacheMiss::Crc).count(),
+        );
         self.trace_read(from, crate::worn_trace::Form::Cached, &objects);
         let handle = self.handle_of(from);
         if crate::worn_trace::enabled() {
@@ -363,6 +375,8 @@ impl Session<'_> {
             .collect();
         let (sent, saved): (Vec<_>, Vec<_>) = objects.into_iter().partition(|o| cache.is_some_and(|c| c.is_sent(o.local_id)));
         if !sent.is_empty() {
+            let local_ids = sent.iter().map(|o| o.local_id).collect();
+            emit(self.sh, NetEvent::ObjectsUnchanged { handle, local_ids });
             emit(self.sh, NetEvent::ObjectUpdates { handle, objects: sent });
         }
         if !saved.is_empty() {
@@ -371,7 +385,7 @@ impl Session<'_> {
         for (local_id, sides) in overrides {
             emit(self.sh, NetEvent::GltfOverrides { handle, local_id, sides });
         }
-        self.request_objects(from, &ask);
+        self.request_objects(from, &misses);
     }
 
     /// Objects the region has just sent, some of them asked for by the last
@@ -537,6 +551,8 @@ mod tests {
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
+            login_tasks: Default::default(),
+            ending: None,
             land: Default::default(),
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
@@ -555,6 +571,7 @@ mod tests {
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
+            images: Default::default(),
         };
         let waiting = |session: &Session, sim: usize| session.sims[&addrs[sim]].circuit.unacked_count();
         let handshake = |region_id: Uuid| {
@@ -737,6 +754,9 @@ mod tests {
             let told = self.received.try_iter().filter_map(|(_, event)| match event {
                 NetEvent::SavedObjects { handle: 10, objects } => Some(("saved", ids(objects))),
                 NetEvent::ObjectUpdates { handle: 10, objects } => Some(("sent", ids(objects))),
+                NetEvent::ObjectsUnchanged { handle: 10, local_ids } => {
+                    Some(("unchanged", local_ids.into_iter().map(u128::from).collect()))
+                }
                 NetEvent::ObjectsAnswered {
                     handle: 10,
                     check: 1,
@@ -826,10 +846,16 @@ mod tests {
         for (id, local_id) in [(12, 200), (13, 300)] {
             assert_eq!(bench.sends(&mut session, id, local_id), [("sent", vec![id])]);
         }
-        assert_eq!(bench.names(&mut session, &[100, 200, 300]), [("sent", vec![11, 12, 13])]);
+        assert_eq!(
+            bench.names(&mut session, &[100, 200, 300]),
+            [("unchanged", vec![100, 200, 300]), ("sent", vec![11, 12, 13])]
+        );
         // one sent in full, which is not saved, is a miss when named again
         assert_eq!(bench.sends_in_full(&mut session, 13, 300), [("sent", vec![13])]);
-        assert_eq!(bench.names(&mut session, &[100, 300]), [("sent", vec![11])]);
+        assert_eq!(
+            bench.names(&mut session, &[100, 300]),
+            [("unchanged", vec![100]), ("sent", vec![11])]
+        );
         assert_eq!(bench.asked().await, [300]);
     }
 
@@ -983,5 +1009,124 @@ mod tests {
         caches.flush().await;
         assert_eq!(RegionObjectCache::load(&dir, other_file).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A prim that can be read and shown, as the simulator sends it.
+    fn prim(local_id: u32, crc: u32) -> Vec<u8> {
+        let mut u = crate::objects::parse_compressed(&[0; 200], 0).expect("a prim with nothing on it");
+        (u.local_id, u.crc, u.pcode) = (local_id, crc, aurora_prim::params::LL_PCODE_VOLUME);
+        // (the agent of these tests is 1)
+        u.full_id = Uuid::from_u128(1000 + u128::from(local_id));
+        crate::objects::encode_compressed(&u)
+    }
+
+    /// The `(CacheMissType, id)` blocks of the next RequestMultipleObjects;
+    /// None when nothing comes.
+    async fn requested(simulator: &UdpSocket) -> Option<Vec<(u8, u32)>> {
+        let mut datagram = [0; 4096];
+        let (size, _) = tokio::time::timeout(Duration::from_millis(300), simulator.recv_from(&mut datagram))
+            .await
+            .ok()?
+            .expect("datagram");
+        let packet = parse_packet(&datagram[..size]).expect("packet");
+        assert_eq!(packet.id, RequestMultipleObjects::ID);
+        let m: RequestMultipleObjects = packet.decode().expect("request");
+        Some(m.object_data.iter().map(|o| (o.cache_miss_type, o.id)).collect())
+    }
+
+    /// #5955: each object is asked for with the type of its miss, as
+    /// LLViewerRegion::probeCache and requestCacheMisses do.
+    #[tokio::test]
+    async fn an_announced_object_is_asked_for_with_the_type_of_its_miss() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let simulator = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour");
+        let addr = simulator.local_addr().expect("address");
+        let neighbour_addr = neighbour.local_addr().expect("address");
+        sock.writable().await.expect("socket ready");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = event_queue_tests::shared(crate::EventSender(events));
+        let mut session = event_queue_tests::two_regions(&sh, sock, addr, neighbour_addr);
+        // only the agent's region has a cache
+        let mut cache = RegionObjectCache::empty(&temp_dir(), Uuid::new_v4());
+        cache.put(1, 10, 0, &prim(1, 10));
+        cache.put(2, 20, 0, &prim(2, 20));
+        cache.put(3, 30, 0, &[1, 2, 3]);
+        session.object_cache.caches.insert(addr, cache);
+        let announce = |session: &mut Session, from: SocketAddr, objects: &[(u32, u32)]| {
+            let m = ObjectUpdateCached {
+                object_data: objects
+                    .iter()
+                    .map(|&(id, crc)| object_update_cached::ObjectData {
+                        id,
+                        crc,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&m, 1, true, false, &[], &mut bytes);
+            session
+                .dispatch(from, &parse_packet(&bytes).expect("packet"))
+                .expect("announcement");
+        };
+
+        // held with the same CRC: shown from the cache, nothing is asked
+        announce(&mut session, addr, &[(1, 10)]);
+        assert_eq!(requested(&simulator).await, None);
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, e)| matches!(e, NetEvent::SavedObjects { objects, .. } if objects.len() == 1 && objects[0].local_id == 1))
+        );
+        // not held
+        announce(&mut session, addr, &[(4, 40)]);
+        assert_eq!(requested(&simulator).await, Some(vec![(0, 4)]));
+        // held with another CRC, and still so until the new data comes
+        for _ in 0..2 {
+            announce(&mut session, addr, &[(2, 21)]);
+            assert_eq!(requested(&simulator).await, Some(vec![(1, 2)]));
+        }
+        // held with the same CRC, but its data cannot be read
+        announce(&mut session, addr, &[(3, 30)]);
+        assert_eq!(requested(&simulator).await, Some(vec![(0, 3)]));
+        // all of them at once: one message, each id once
+        announce(&mut session, addr, &[(4, 40), (2, 21), (1, 10), (3, 31), (5, 0), (2, 21)]);
+        assert_eq!(requested(&simulator).await, Some(vec![(1, 2), (1, 3), (0, 4), (0, 5)]));
+        assert_eq!(requested(&simulator).await, None);
+        // a region without a cache
+        announce(&mut session, neighbour_addr, &[(2, 21)]);
+        assert_eq!(requested(&neighbour).await, Some(vec![(0, 2)]));
+
+        // asked for by id (Reload avatar, Derender…): a total miss, even for
+        // an object the cache holds
+        let handle = session.sims[&addr].handle;
+        session.on_command(NetCommand::RequestObjects {
+            handle,
+            local_ids: vec![1, 2],
+        });
+        assert_eq!(requested(&simulator).await, Some(vec![(0, 1), (0, 2)]));
+    }
+
+    /// The types stay with their objects across messages of 255 blocks.
+    #[tokio::test]
+    async fn a_long_request_keeps_the_type_of_each_object() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let simulator = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let addr = simulator.local_addr().expect("address");
+        sock.writable().await.expect("socket ready");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = event_queue_tests::shared(crate::EventSender(events));
+        let mut session = event_queue_tests::two_regions(&sh, sock, addr, "127.0.0.1:13002".parse().expect("address"));
+        let objects: Vec<_> = (0..300u32)
+            .map(|id| (id, if id % 3 == 0 { CacheMiss::Crc } else { CacheMiss::Total }))
+            .collect();
+        session.request_objects(addr, &objects);
+        let first = requested(&simulator).await.expect("first message");
+        let second = requested(&simulator).await.expect("second message");
+        assert_eq!((first.len(), second.len()), (255, 45));
+        let expected: Vec<_> = (0..300u32).map(|id| (u8::from(id % 3 == 0), id)).collect();
+        assert_eq!([first, second].concat(), expected);
     }
 }

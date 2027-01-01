@@ -62,7 +62,8 @@ const UPDATE_PERIOD: Duration = Duration::from_millis(100);
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
 /// `DISCONNECT_RENEGOTIATE_DELAY` (llwebrtc.cpp).
 const DISCONNECT_RENEGOTIATE_DELAY: Duration = Duration::from_secs(10);
-/// How long to wait for ICE gathering before sending the offer anyway.
+/// How long to wait for ICE gathering before sending the offer that holds the
+/// candidates anyway ([`OfferOrder::CandidatesFirst`]).
 const GATHER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the peer connection may take to come up after the answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -136,11 +137,73 @@ enum Event {
     DataOpen(Arc<dyn DataChannel>),
     DataText(String),
     DataClosed(Arc<dyn DataChannel>),
+    /// The region did not take our candidates ([`OfferOrder::OfferFirst`]).
+    CandidatesRefused,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Shutdown,
     Retry,
+    /// The region answered the offer, but no connection to its voice server
+    /// came up.
+    Unreachable,
+    /// The region did not take our candidates, sent after its answer.
+    Refused,
+}
+
+/// When the voice server learns our network addresses (ICE candidates).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OfferOrder {
+    /// The offer at once and the candidates after its answer, as the Second
+    /// Life viewer and Firestorm do (LLWebRTCPeerConnectionImpl::OnSuccess
+    /// and OnIceCandidate, llwebrtc.cpp). Some voice servers answer none of
+    /// our checks otherwise (issue #3364).
+    OfferFirst,
+    /// The offer once the candidates are gathered, holding them: the only
+    /// order before #3364, kept for a region without a signaling capability
+    /// and as the other try of a connection that does not come up.
+    /// Neither reference viewer has it.
+    CandidatesFirst,
+}
+
+impl OfferOrder {
+    fn other(self) -> Self {
+        match self {
+            Self::OfferFirst => Self::CandidatesFirst,
+            Self::CandidatesFirst => Self::OfferFirst,
+        }
+    }
+
+    /// The order an attempt can really use: without a signaling capability
+    /// the offer is the only way to give our candidates.
+    fn usable(self, signaling_cap_url: Option<&str>) -> Self {
+        match signaling_cap_url {
+            Some(url) if !url.is_empty() => self,
+            _ => Self::CandidatesFirst,
+        }
+    }
+
+    /// The order of the next attempt: the other one when the voice server
+    /// could not be reached, or when the region refused our candidates twice
+    /// in a row (`refused_before`: one failed request is no reason to leave
+    /// an order that works). Not when our own link was `down` meanwhile.
+    fn after(self, outcome: &Outcome, refused_before: bool, down: bool) -> Self {
+        let switch = match outcome {
+            Outcome::Unreachable => true,
+            Outcome::Refused => refused_before,
+            Outcome::Retry | Outcome::Shutdown => false,
+        };
+        if switch && !down { self.other() } else { self }
+    }
+
+    /// For the log.
+    fn name(self) -> &'static str {
+        match self {
+            Self::OfferFirst => "our addresses after the answer",
+            Self::CandidatesFirst => "our addresses in the offer",
+        }
+    }
 }
 
 /// Sub-second clock noise, the only randomness the retry jitter needs.
@@ -177,6 +240,8 @@ pub(crate) async fn run(
     let sink = Arc::new(Mutex::new(sink));
     let mut link = http.link.clone();
     let mut delay = Duration::ZERO;
+    let mut order = OfferOrder::OfferFirst;
+    let mut refused = false;
     loop {
         tokio::select! {
             biased;
@@ -186,8 +251,17 @@ pub(crate) async fn run(
         if !delay.is_zero() {
             crate::transport::retry();
         }
-        if let Outcome::Shutdown = connect_once(&http, &params, &sink, &shared, &mut cmd_rx).await {
+        let used = order.usable(params.signaling_cap_url.as_deref());
+        let outcome = connect_once(&http, &params, &sink, &shared, &mut cmd_rx, used).await;
+        if outcome == Outcome::Shutdown {
             break;
+        }
+        let down = was_down(link.as_ref());
+        order = used.after(&outcome, refused, down);
+        refused = outcome == Outcome::Refused && !down;
+        let next = order.usable(params.signaling_cap_url.as_deref());
+        if next != used {
+            log::warn!("voice: no connection with {}, next try with {}", used.name(), next.name());
         }
         shared.participants.lock().clear();
         if shared.stable.swap(false, Ordering::Relaxed) {
@@ -196,6 +270,12 @@ pub(crate) async fn run(
         delay = (delay + Duration::from_secs_f32(jitter_secs())).min(MAX_RETRY_WAIT);
     }
     shared.set_status(VoiceStatus::Disconnected);
+}
+
+/// Whether our own link is down, or was since [`wait_for_link`] last let an
+/// attempt start: an outage can end before the attempt it broke.
+fn was_down(link: Option<&watch::Receiver<bool>>) -> bool {
+    link.is_some_and(|link| *link.borrow() || link.has_changed().unwrap_or(false))
 }
 
 // A change wakes an existing backoff. Stagger neighbour connections behind
@@ -379,6 +459,9 @@ struct Handler {
     gathered: Notify,
     /// Only feed the local track on a working DTLS/SRTP path.
     connected: Arc<AtomicBool>,
+    /// The connection came up, even if it is lost since.
+    reached: AtomicBool,
+    order: OfferOrder,
     sink: Arc<Mutex<VoiceSink>>,
     shared: Arc<Shared>,
     stats: Arc<LinkStats>,
@@ -414,7 +497,11 @@ impl PeerConnectionEventHandler for Handler {
     }
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
-        self.connected.store(state == RTCPeerConnectionState::Connected, Ordering::Relaxed);
+        let connected = state == RTCPeerConnectionState::Connected;
+        self.connected.store(connected, Ordering::Relaxed);
+        if connected && !self.reached.swap(true, Ordering::Relaxed) {
+            log::info!("voice: connected with {}", self.order.name());
+        }
         let _ = self.events.send(Event::State(state));
     }
 
@@ -488,13 +575,13 @@ async fn post_llsd_here(http: &reqwest::Client, url: &str, body: &Llsd, timeout:
     if !(200..300).contains(&status) {
         return Err(PostError::Status(status));
     }
-    let too_large = || PostError::Transport("reply too large".into());
+    let too_large = || PostError::Reply("reply too large".into());
     if resp.content_length().is_some_and(|n| n > MAX_REPLY_BYTES as u64) {
         return Err(too_large());
     }
     // read piece by piece so that the size is bounded before it is kept
     let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| PostError::Transport(e.without_url().to_string()))? {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| PostError::Reply(e.without_url().to_string()))? {
         if bytes.len() + chunk.len() > MAX_REPLY_BYTES {
             return Err(too_large());
         }
@@ -503,13 +590,15 @@ async fn post_llsd_here(http: &reqwest::Client, url: &str, body: &Llsd, timeout:
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(Llsd::Undef);
     }
-    aurora_llsd::from_xml(&bytes).map_err(|_| PostError::Transport("bad LLSD".into()))
+    aurora_llsd::from_xml(&bytes).map_err(|_| PostError::Reply("bad LLSD".into()))
 }
 
 #[derive(Debug)]
 enum PostError {
     Status(u16),
     Transport(String),
+    /// Accepted, with an answer that could not be read.
+    Reply(String),
 }
 
 fn status_for_provision_error(e: &PostError) -> VoiceStatus {
@@ -518,7 +607,7 @@ fn status_for_provision_error(e: &PostError) -> VoiceStatus {
         PostError::Status(409) => VoiceStatus::ChannelFull,
         PostError::Status(401) => VoiceStatus::ChannelLocked,
         PostError::Status(s) => VoiceStatus::Error(format!("voice provisioning failed: HTTP {s}")),
-        PostError::Transport(t) => VoiceStatus::Error(format!("voice provisioning failed: {t}")),
+        PostError::Transport(t) | PostError::Reply(t) => VoiceStatus::Error(format!("voice provisioning failed: {t}")),
     }
 }
 
@@ -739,6 +828,7 @@ async fn connect_once(
     sink: &Arc<Mutex<VoiceSink>>,
     shared: &Arc<Shared>,
     cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>,
+    order: OfferOrder,
 ) -> Outcome {
     let (stop_tx, stop_rx) = watch::channel(false);
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<Event>();
@@ -749,6 +839,8 @@ async fn connect_once(
         candidates: Mutex::new(Vec::new()),
         gathered: Notify::new(),
         connected: Arc::new(AtomicBool::new(false)),
+        reached: AtomicBool::new(false),
+        order,
         sink: sink.clone(),
         shared: shared.clone(),
         stats: Arc::new(LinkStats::default()),
@@ -840,7 +932,8 @@ async fn negotiate_and_run(
         Err(e) => return fail(format!("cannot add audio track: {e}")),
     };
 
-    // Offer; wait for ICE gathering so the offer carries our candidates.
+    // Offer, at once or after ICE gathering so that it carries our
+    // candidates ([`OfferOrder`]).
     // webrtc-rs refuses a modified local description, so the offer is set
     // as generated and only the copy sent to the server is munged (the
     // munging only expresses what we want to *receive*: 48 kHz stereo).
@@ -848,19 +941,25 @@ async fn negotiate_and_run(
         Ok(o) => o,
         Err(e) => return fail(format!("cannot create offer: {e}")),
     };
+    let bare_offer = (handler.order == OfferOrder::OfferFirst).then(|| offer.sdp.clone());
     if let Err(e) = pc.set_local_description(offer).await {
         return fail(format!("cannot set local description: {e}"));
     }
-    tokio::select! {
-        _=wait_shutdown(cmd_rx)=>return Outcome::Shutdown,
-        _=handler.gathered.notified()=>{},
-        _=tokio::time::sleep(GATHER_TIMEOUT)=>{
-        log::info!("voice: ICE gathering not complete after {GATHER_TIMEOUT:?}, sending offer anyway");
-    }}
-    log::info!("voice: offer with {}", ice_report::offered_kinds(&handler.candidates.lock()));
-    let offer_sdp = match pc.local_description().await {
-        Some(d) => protocol::mangle_offer_sdp(&d.sdp),
-        None => return fail("no local description".into()),
+    let offer_sdp = if let Some(sdp) = bare_offer {
+        log::info!("voice: offer sent without our addresses, which follow the answer");
+        protocol::mangle_offer_sdp(&protocol::trickle_offer(&sdp))
+    } else {
+        tokio::select! {
+            _=wait_shutdown(cmd_rx)=>return Outcome::Shutdown,
+            _=handler.gathered.notified()=>{},
+            _=tokio::time::sleep(GATHER_TIMEOUT)=>{
+            log::info!("voice: ICE gathering not complete after {GATHER_TIMEOUT:?}, sending offer anyway");
+        }}
+        log::info!("voice: offer with {}", ice_report::offered_kinds(&handler.candidates.lock()));
+        match pc.local_description().await {
+            Some(d) => protocol::mangle_offer_sdp(&d.sdp),
+            None => return fail("no local description".into()),
+        }
     };
 
     // ProvisionVoiceAccountRequest with the offer.
@@ -903,10 +1002,15 @@ async fn negotiate_and_run(
         };
 
         // Trickle our candidates through VoiceSignalingRequest, then mark
-        // gathering complete (processIceUpdatesCoro). They are also in the
-        // offer SDP, so failures here are not fatal. A quit gives them up:
-        // the thread must have ended before the process exits.
-        if let Some(url) = params.signaling_cap_url.as_deref().filter(|u| !u.is_empty()) {
+        // gathering complete (processIceUpdatesCoro). When they are also in
+        // the offer SDP, failures here are not fatal. A leave or a quit gives
+        // them up: nothing more is sent for a session that logs out, and the
+        // thread must have ended before the process exits.
+        let signaling_url = params.signaling_cap_url.as_deref().filter(|u| !u.is_empty());
+        let late_url = signaling_url.filter(|_| handler.order == OfferOrder::OfferFirst);
+        if late_url.is_none()
+            && let Some(url) = signaling_url
+        {
             let list = std::mem::take(&mut *handler.candidates.lock());
             let trickle = async {
                 if let Some(body) = protocol::build_ice_request(&list, false, &viewer_session)
@@ -935,7 +1039,14 @@ async fn negotiate_and_run(
             handler.stats.clone(),
             stop_rx.clone(),
         ));
-        session_loop(params, shared, cmd_rx, &mut ev_rx, pc, &handler.stats).await
+        let mut session = std::pin::pin!(session_loop(params, shared, cmd_rx, &mut ev_rx, pc, &handler.stats));
+        if let Some(url) = late_url {
+            tokio::select! {
+                outcome = &mut session => return outcome,
+                _ = send_candidates(http, url, &viewer_session, handler) => {}
+            }
+        }
+        session.await
     }
     .await;
 
@@ -953,7 +1064,48 @@ async fn negotiate_and_run(
             _ = wait_exiting(shared) => {}
         }
     }
-    outcome
+    match outcome {
+        Outcome::Retry if !handler.reached.load(Ordering::Relaxed) => Outcome::Unreachable,
+        // it came up while the refusal was handled: its order works
+        Outcome::Refused if handler.reached.load(Ordering::Relaxed) => Outcome::Retry,
+        outcome => outcome,
+    }
+}
+
+/// [`OfferOrder::OfferFirst`]: our candidates as ICE finds them, once the
+/// offer is answered, then the end of them. Port of
+/// LLVoiceWebRTCConnection::processIceUpdatesCoro (Second Life viewer and
+/// Firestorm, indra/newview/llvoicewebrtc.cpp, originally LGPL 2.1), which
+/// also restarts the session when the region does not take them. A failure to
+/// send their end is only logged: the addresses are there.
+async fn send_candidates(http: &VoiceHttp, url: &str, viewer_session: &Llsd, handler: &Handler) {
+    let mut gathered = std::pin::pin!(handler.gathered.notified());
+    let mut sent = Vec::new();
+    loop {
+        let done = tokio::select! {
+            _ = &mut gathered => true,
+            _ = tokio::time::sleep(UPDATE_PERIOD) => false,
+        };
+        let list = std::mem::take(&mut *handler.candidates.lock());
+        if let Some(body) = protocol::build_ice_request(&list, false, viewer_session)
+            && let Err(e) = post_llsd(http, url, &body, HTTP_TIMEOUT).await
+            && !matches!(e, PostError::Reply(_))
+        {
+            log::warn!("voice: our addresses were not taken: {e:?}");
+            let _ = handler.events.send(Event::CandidatesRefused);
+            return;
+        }
+        sent.extend(list);
+        if done {
+            break;
+        }
+    }
+    log::info!("voice: sent after the answer: {}", ice_report::offered_kinds(&sent));
+    if let Some(body) = protocol::build_ice_request(&[], true, viewer_session)
+        && let Err(e) = post_llsd(http, url, &body, HTTP_TIMEOUT).await
+    {
+        log::debug!("voice: ICE completion failed: {e:?}");
+    }
 }
 
 /// Resolves once the viewer is quitting (`Shared::exiting`), looked at every
@@ -1055,6 +1207,16 @@ async fn session_loop(
                     if data.as_ref().is_some_and(|active|Arc::ptr_eq(active,&dc)){
                         shared.set_status(VoiceStatus::DataChannelClosed);
                         return Outcome::Retry;
+                    }
+                }
+                // Without our addresses the server may never answer: no
+                // wait of 30 s for it. A connection already up did not need
+                // them and goes on, where the reference viewers restart it.
+                Some(Event::CandidatesRefused) => {
+                    if connected_at.is_none() {
+                        log_end(pc, End::Failed, started).await;
+                        shared.set_status(VoiceStatus::Connecting);
+                        return Outcome::Refused;
                     }
                 }
                 Some(Event::DataOpen(dc)) => {

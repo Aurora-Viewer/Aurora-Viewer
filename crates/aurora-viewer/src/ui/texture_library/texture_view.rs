@@ -15,6 +15,7 @@
 //! Image fitting follows LLPreviewTexture::{populateRatioList,adjustAspectRatio}
 //! (indra/newview/llpreviewtexture.cpp). Native pixel display is an extra option.
 use super::*;
+use crate::ui::widgets::ChoiceList as _;
 use std::sync::Arc;
 
 #[derive(Default, Debug, PartialEq)]
@@ -455,11 +456,16 @@ fn ratio_row(ui: &mut egui::Ui, p: &Palette, dimensions: Option<(u32, u32)>, dis
                 };
                 egui::ComboBox::from_id_salt("texture_ratio")
                     .selected_text(current)
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for (index, (label, _)) in RATIOS.iter().enumerate() {
-                            ui.selectable_value(&mut display.ratio, index, if index == 0 { original } else { label });
+                            crate::ui::widgets::choice_value(ui, &mut display.ratio, index, if index == 0 { original } else { label });
                         }
-                        ui.selectable_value(&mut display.ratio, RATIOS.len(), aurora_i18n::tr!("resource-preview-custom-ratio"));
+                        crate::ui::widgets::choice_value(
+                            ui,
+                            &mut display.ratio,
+                            RATIOS.len(),
+                            aurora_i18n::tr!("resource-preview-custom-ratio"),
+                        );
                     });
                 if display.ratio == RATIOS.len() {
                     ui.add(egui::DragValue::new(&mut display.custom_ratio[0]).range(0.001..=2000.0).speed(0.1));

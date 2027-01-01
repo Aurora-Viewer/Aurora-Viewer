@@ -236,6 +236,11 @@ pub struct MiniMap {
     /// per region. The wheel and the buttons change it; the saved zoom,
     /// which every viewer of the PC shares, is left alone.
     pub demo_zoom: Option<f32>,
+    /// AURORA_DEMO_MAP's `show-menu` (true) or `show-menu:no-objects`
+    /// (false): the rows of the menu's Show sub-menu kept open beside the
+    /// map for a capture, drawn from a copy of the options with "Objects"
+    /// that way: nothing of it is saved.
+    pub demo_show: Option<bool>,
 }
 
 /// Where the mark of the collision parcel goes (global metres), and its
@@ -476,6 +481,39 @@ fn names_allowed(world: &World, id: &Uuid) -> bool {
 /// pointer and leaves it out of the entries `@shownames` greys.
 pub(super) fn can_mark(world: &World, id: &Uuid) -> bool {
     on_map(world, id)
+}
+
+/// The avatars under the pointer, the nearest to it first: the rows of the
+/// menu for one avatar are about that one (mClosestAgentRightClick).
+fn nearest_first(mut avs: Vec<Uuid>, nearest: Option<Uuid>) -> Vec<Uuid> {
+    if let Some(at) = nearest.and_then(|nearest| avs.iter().position(|id| *id == nearest)) {
+        avs[..=at].rotate_right(1);
+    }
+    avs
+}
+
+/// The menu's rows on the avatars under the pointer, the nearest first,
+/// after their profiles: "Add to contact set", Zoom and "Look toward avatar".
+fn avatar_rows(ui: &mut egui::Ui, p: &Palette, world: &World, avs: &[Uuid], can_show_names: bool) {
+    let Some(&nearest) = avs.first() else {
+        return;
+    };
+    // LLNetMap::handleAddToContactSet: all of them, greyed under
+    // `@shownames`. The Legacy Viewer has this row for several avatars and
+    // leaves the one of a single avatar to "More Options"; it is here for
+    // one too, a click closer.
+    let named = if can_show_names { avs } else { &[] };
+    context::contact_set_submenu(ui, p, world, named, aurora_i18n::tr!("common-add-to-contact-set"));
+    if menu::item(ui, p, "zoom-in-filled", aurora_i18n::tr!("common-zoom-2")) {
+        context::request(ui.ctx(), CtxAction::ZoomAvatar(nearest));
+    }
+    // the same row as in the avatar's own menu in the world: the camera
+    // turns to them from where it is, so they must be drawn around us (the
+    // Legacy Viewer's "Face towards avatar" turns our avatar instead)
+    let drawn = crate::autopilot::avatar_position(world, nearest).is_some();
+    if menu::item_if(ui, p, "eye-filled", aurora_i18n::tr!("common-look-toward-avatar"), drawn) {
+        context::request(ui.ctx(), CtxAction::LookAtAvatar(nearest));
+    }
 }
 
 /// `id` has a dot: a loaded avatar or a coarse location (LLWorld::getAvatars).
@@ -1592,11 +1630,27 @@ impl MiniMap {
             for (t, gx, gy) in ready {
                 textured_quad(&painter, t.id(), corners(gx as f64 * 256.0, gy as f64 * 256.0, 256.0, 256.0), tint);
             }
+            // the viewer's own pictures over them, where it surveyed
+            for ty in 0..h / 256 {
+                for tx in 0..w / 256 {
+                    let (gx, gy) = (ox / 256 + tx, oy / 256 + ty);
+                    if let Some(t) = tiles.surveys.get((gx, gy)) {
+                        textured_quad(&painter, t, corners(gx as f64 * 256.0, gy as f64 * 256.0, 256.0, 256.0), tint);
+                    }
+                }
+            }
         }
 
         // --- the prims, as the ground they cover ---
         if opts.mini_objects {
-            self.prims.draw(ui, rect, &view, world, opts, now);
+            // as see-through as asked for the map shown: the viewer's own
+            // pictures show the objects themselves (ui/map_surveys.rs)
+            let see_through = marks_see_through_forced().unwrap_or(if tiles.surveys.on() {
+                opts.mini_marks_see_through_pictures
+            } else {
+                opts.mini_marks_see_through
+            });
+            self.prims.draw(ui, rect, &view, world, opts, see_through, now);
         } else {
             self.prims = prims::Prims::default();
         }
@@ -1918,7 +1972,19 @@ impl MiniMap {
         if resp.secondary_clicked()
             && let Some(m) = resp.interact_pointer_pos()
         {
-            self.popup = Some((view.to_global(m), under.clone()));
+            let nearest = closest.map(|(_, id, _, _)| id);
+            self.popup = Some((view.to_global(m), nearest_first(under.clone(), nearest)));
+        }
+        // AURORA_DEMO_MAP's `show-menu`: the Show rows, kept open under the
+        // map's corner (a copy of the options: a capture saves nothing)
+        if let Some(objects) = self.demo_show {
+            let id = egui::Id::unique("minimap_demo_show");
+            egui::Popup::open_id(ui.ctx(), id);
+            let mut shown = MapSettings {
+                mini_objects: objects,
+                ..opts.clone()
+            };
+            menu::context_menu_at(ui, id, rect.left_bottom(), p, |ui| show_rows(ui, p, &mut shown));
         }
         menu::context_menu(&resp, p, |ui| {
             let Some(((px, py), mut avs)) = self.popup.clone() else {
@@ -1952,11 +2018,7 @@ impl MiniMap {
                         },
                     );
                 }
-                menu::todo(ui, p, "users-group", aurora_i18n::tr!("common-add-to-contact-set"));
-                if menu::item(ui, p, "zoom-in-filled", aurora_i18n::tr!("common-zoom-2")) {
-                    context::request(ui.ctx(), CtxAction::ZoomAvatar(first));
-                }
-                menu::todo(ui, p, "eye-filled", aurora_i18n::tr!("common-look-toward-avatar"));
+                avatar_rows(ui, p, world, &avs, can_show_names);
                 // Mark ▸ (Minimap.Mark): the avatars under the pointer
                 super::avatar_marks::submenu(ui, p, world, &avs, AvatarList::MiniMap);
                 // "More…": the radar menu of the nearest avatar
@@ -1996,50 +2058,7 @@ impl MiniMap {
                 }
             });
             menu::submenu(ui, p, "eye-filled", aurora_i18n::tr!("common-show"), true, |ui| {
-                menu::toggle(ui, p, "box", aurora_i18n::tr!("common-objects"), &mut opts.mini_objects);
-                menu::toggle(
-                    ui,
-                    p,
-                    "box",
-                    aurora_i18n::tr!("ui-minimap-physical-objects"),
-                    &mut opts.mini_physical,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "code",
-                    aurora_i18n::tr!("ui-minimap-scripted-objects"),
-                    &mut opts.mini_scripted,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "hourglass-filled",
-                    aurora_i18n::tr!("ui-minimap-temporary-objects"),
-                    &mut opts.mini_temp_on_rez,
-                );
-                menu::separator(ui, p);
-                menu::toggle(
-                    ui,
-                    p,
-                    "layout-grid-filled",
-                    aurora_i18n::tr!("ui-minimap-land-boundaries"),
-                    &mut opts.mini_property_lines,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "tag-filled",
-                    aurora_i18n::tr!("common-land-for-sale"),
-                    &mut opts.mini_for_sale,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "forbid-filled",
-                    aurora_i18n::tr!("ui-minimap-banned-parcels"),
-                    &mut opts.mini_collision,
-                );
+                show_rows(ui, p, opts)
             });
             menu::submenu(ui, p, "id-filled", aurora_i18n::tr!("radar-opt-name-format"), true, |ui| {
                 for (label, icon, choice) in [
@@ -2955,6 +2974,70 @@ mod selection_tests {
 }
 
 #[cfg(test)]
+mod avatar_row_tests {
+    use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+
+    const NEAR: Uuid = Uuid::from_u128(7);
+    const FAR: Uuid = Uuid::from_u128(8);
+
+    #[test]
+    fn the_nearest_avatar_to_the_pointer_comes_first() {
+        let ids: Vec<Uuid> = (1..=4).map(Uuid::from_u128).collect();
+        let order = nearest_first(ids.clone(), Some(ids[2]));
+        assert_eq!(order, [ids[2], ids[0], ids[1], ids[3]]);
+        assert_eq!(nearest_first(ids.clone(), None), ids);
+        assert_eq!(nearest_first(ids.clone(), Some(Uuid::from_u128(9))), ids);
+        assert!(nearest_first(Vec::new(), Some(NEAR)).is_empty());
+    }
+
+    /// The camera turns to an avatar drawn around us, not to a dot alone.
+    #[test]
+    fn the_camera_turns_to_a_drawn_avatar_only() {
+        let world = context::world_with_avatar(NEAR);
+        let p = crate::theme::Theme::default().palette();
+        let click =
+            |avs: &[Uuid], key: &'static str| context::click_row(aurora_i18n::text(key), &mut |ui| avatar_rows(ui, &p, &world, avs, true));
+        let asked = click(&[NEAR, FAR], "common-look-toward-avatar");
+        assert!(matches!(&asked[..], [CtxAction::LookAtAvatar(i)] if *i == NEAR), "{asked:?}");
+        assert!(click(&[FAR, NEAR], "common-look-toward-avatar").is_empty());
+        let asked = click(&[FAR, NEAR], "common-zoom-2");
+        assert!(matches!(&asked[..], [CtxAction::ZoomAvatar(i)] if *i == FAR), "{asked:?}");
+    }
+
+    /// "New contact set…" of the submenu, once it opens on hover.
+    fn new_set(names: bool) -> Option<Vec<CtxAction>> {
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let p = crate::theme::Theme::default().palette();
+        let mut body = |ui: &mut egui::Ui| avatar_rows(ui, &p, &world, &[NEAR, FAR], names);
+        let mut f = Frames::new();
+        f.run(Vec::new(), &mut body);
+        let texts = f.run(Vec::new(), &mut body);
+        let heading = painted(&texts, aurora_i18n::text("common-add-to-contact-set")).rect.center();
+        let entry = aurora_i18n::text("ui-context-new-contact-set");
+        let at = (0..30).find_map(|_| {
+            let texts = f.run(vec![egui::Event::PointerMoved(heading)], &mut body);
+            texts.iter().find(|t| t.source == entry).map(|t| t.rect.center())
+        })?;
+        let _ = context::take_requests(&f.ctx);
+        f.click(at, &mut body);
+        Some(context::take_requests(&f.ctx))
+    }
+
+    /// LLNetMap::handleAddToContactSet: every avatar under the pointer,
+    /// greyed under `@shownames`.
+    #[test]
+    fn a_contact_set_takes_every_avatar_under_the_pointer() {
+        let asked = new_set(true).expect("the submenu opens on hover");
+        assert!(
+            matches!(&asked[..], [CtxAction::NewContactSet(ids)] if *ids == [NEAR, FAR]),
+            "{asked:?}"
+        );
+        assert!(new_set(false).is_none(), "greyed while names are hidden");
+    }
+}
+
+#[cfg(test)]
 mod mark_tests {
     use super::*;
 
@@ -3132,5 +3215,153 @@ mod mark_tests {
             map.draw(ui, &p, &world, &mut tiles, &cam, &mut options, vec2(200.0, 200.0), true);
         });
         assert_eq!((options.mini_scale, map.demo_zoom), (MAP_SCALE_MAX, None));
+    }
+}
+
+/// The rows of the menu's Show sub-menu: the map shown, the object marks
+/// and how see-through they are, then the land's.
+fn show_rows(ui: &mut egui::Ui, p: &Palette, opts: &mut MapSettings) {
+    // AURORA_MAP_SURVEYS set: the switch changes this launch only
+    let forced = super::map_surveys::forced();
+    let mut on = forced.unwrap_or(opts.mini_surveyed);
+    if menu::toggle_tip(
+        ui,
+        p,
+        "satellite-filled",
+        aurora_i18n::tr!("ui-minimap-own-pictures"),
+        &mut on,
+        aurora_i18n::tr!("ui-minimap-own-pictures-tip"),
+    ) {
+        match forced {
+            Some(_) => super::map_surveys::set_forced(on),
+            None => opts.mini_surveyed = on,
+        }
+    }
+    menu::separator(ui, p);
+    menu::toggle(ui, p, "box", aurora_i18n::tr!("common-objects"), &mut opts.mini_objects);
+    menu::toggle(
+        ui,
+        p,
+        "box",
+        aurora_i18n::tr!("ui-minimap-physical-objects"),
+        &mut opts.mini_physical,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "code",
+        aurora_i18n::tr!("ui-minimap-scripted-objects"),
+        &mut opts.mini_scripted,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "hourglass-filled",
+        aurora_i18n::tr!("ui-minimap-temporary-objects"),
+        &mut opts.mini_temp_on_rez,
+    );
+    // how see-through the object marks are, over the map shown, after
+    // the switches of what is marked (greyed out with Objects off);
+    // AURORA_MAP_MARKS_SEE_THROUGH set: this launch's value, the
+    // saved ones untouched
+    let mut launch = marks_see_through_forced();
+    let see_through = match launch.as_mut() {
+        Some(value) => value,
+        None if on => &mut opts.mini_marks_see_through_pictures,
+        None => &mut opts.mini_marks_see_through,
+    };
+    if menu::percent_slider(
+        ui,
+        p,
+        "contrast-filled",
+        // (two values, one slider: its tip says which map's)
+        if on {
+            aurora_i18n::tr!("ui-minimap-marks-see-through-pictures")
+        } else {
+            aurora_i18n::tr!("ui-minimap-marks-see-through-tiles")
+        },
+        see_through,
+        opts.mini_objects,
+    ) && let Some(value) = launch
+    {
+        set_marks_see_through_forced(value);
+    }
+    menu::separator(ui, p);
+    menu::toggle(
+        ui,
+        p,
+        "layout-grid-filled",
+        aurora_i18n::tr!("ui-minimap-land-boundaries"),
+        &mut opts.mini_property_lines,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "tag-filled",
+        aurora_i18n::tr!("common-land-for-sale"),
+        &mut opts.mini_for_sale,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "forbid-filled",
+        aurora_i18n::tr!("ui-minimap-banned-parcels"),
+        &mut opts.mini_collision,
+    );
+}
+
+/// `AURORA_MAP_MARKS_SEE_THROUGH=<0..100>`: how see-through the object marks
+/// are for this launch, over both maps, the saved values untouched (a test
+/// never leaves them changed for the next viewers); the menu's slider then
+/// moves this launch's value.
+fn marks_see_through_forced() -> Option<f32> {
+    *marks_see_through_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The menu's slider while `AURORA_MAP_MARKS_SEE_THROUGH` is set.
+fn set_marks_see_through_forced(value: f32) {
+    *marks_see_through_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+}
+
+fn marks_see_through_slot() -> &'static std::sync::Mutex<Option<f32>> {
+    static FORCED: std::sync::OnceLock<std::sync::Mutex<Option<f32>>> = std::sync::OnceLock::new();
+    FORCED.get_or_init(|| {
+        let parsed = std::env::var("AURORA_MAP_MARKS_SEE_THROUGH").ok().and_then(|value| {
+            let parsed = parse_see_through(&value);
+            if parsed.is_none() {
+                log::warn!("AURORA_MAP_MARKS_SEE_THROUGH={value}: a percentage from 0 to 100, the menu's values kept");
+            }
+            parsed
+        });
+        std::sync::Mutex::new(parsed)
+    })
+}
+
+/// A percentage from 0 to 100 as a fraction.
+fn parse_see_through(value: &str) -> Option<f32> {
+    let percent: f32 = value.trim().trim_end_matches('%').trim().parse().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+}
+
+#[cfg(test)]
+mod see_through_tests {
+    /// Who leaves the detailed map off keeps the marks as Firestorm draws
+    /// them: how solid one is tells what stands overhead already.
+    #[test]
+    fn the_marks_are_solid_until_the_detailed_map_is_on() {
+        let map = crate::settings::MapSettings::default();
+        assert!(!map.mini_surveyed);
+        assert_eq!(map.mini_marks_see_through, 0.0);
+        assert!(map.mini_marks_see_through_pictures > 0.0);
+    }
+
+    #[test]
+    fn the_marks_see_through_of_a_launch_is_a_percentage() {
+        assert_eq!(super::parse_see_through("0"), Some(0.0));
+        assert_eq!(super::parse_see_through(" 50 "), Some(0.5));
+        assert_eq!(super::parse_see_through("100%"), Some(1.0));
+        assert_eq!(super::parse_see_through("101"), None);
+        assert_eq!(super::parse_see_through("-1"), None);
+        assert_eq!(super::parse_see_through("half"), None);
     }
 }

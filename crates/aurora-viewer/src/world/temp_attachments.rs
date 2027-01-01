@@ -7,6 +7,11 @@
 //   newview/llviewerobject.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llagentbenefits.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, the attachment limit of an
+//     OpenSim region)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -125,6 +130,16 @@ impl World {
 
     pub fn outfit_attachment_points(&self) -> HashMap<Uuid, u8> {
         self.outfit_attachments().collect()
+    }
+
+    /// LLAgentBenefits::getAttachmentLimit: the login's account benefit on
+    /// Second Life, otherwise this region's MaxAgentAttachments, else 38.
+    pub fn attachment_limit(&self) -> usize {
+        let benefit = self
+            .login
+            .as_ref()
+            .map_or(0, |l| l.raw["account_level_benefits"]["attachment_limit"].as_i32());
+        super::appearance::attachment_limit_from(benefit, self.main().and_then(|r| r.max_agent_attachments), self.second_life)
     }
 
     /// LLAgentWearables::getTempAttachments, by attachment point.

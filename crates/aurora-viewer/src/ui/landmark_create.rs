@@ -36,7 +36,7 @@
 //! Aurora's star adds a quick menu (Favorites / Landmarks / more options) and
 //! opens a found landmark in this window, in its edit form.
 
-use super::widgets::{self, Floater, flat_button};
+use super::widgets::{self, ChoiceList as _, Floater, flat_button};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::inventory::Inventory;
@@ -434,9 +434,9 @@ impl CreateLandmarkUi {
             egui::ComboBox::from_id_salt("create_landmark_folder")
                 .selected_text(selected)
                 .width(ui.available_width())
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for (id, name) in &list {
-                        ui.selectable_value(&mut self.folder, *id, name);
+                        widgets::choice_value(ui, &mut self.folder, *id, name);
                     }
                 });
             let link = ui.add(
