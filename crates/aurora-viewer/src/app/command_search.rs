@@ -155,16 +155,33 @@ impl App {
         false
     }
 
-    /// A press of Quick Find's key that egui must not get: it takes Space and
-    /// Enter as a click on the control with the keyboard, whatever the
-    /// modifiers. Where the palette cannot open, a question whose button has
-    /// the keyboard would be answered (Delete). Not the press of a focused
-    /// inventory list, which reads its own shortcut of that key there.
-    pub(super) fn quick_find_press(&self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
-        event.state == ElementState::Pressed
-            && clicks_when_given_to_quick_find(&self.settings.keybinds, code, mods)
+    /// Whether `event` is a press of Quick Find's key, or a repeat of one,
+    /// that egui must not get: it takes Space and Enter as a click on the
+    /// control with the keyboard, whatever the modifiers. Where the palette
+    /// cannot open, a question whose button has the keyboard would be
+    /// answered (Delete). Its repeats count until the key is let go of, also
+    /// once Ctrl and Shift are up. Not the press of a focused inventory list,
+    /// which reads its own shortcut of that key there.
+    pub(super) fn keep_quick_find_press(&mut self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        if event.state != ElementState::Pressed {
+            return false;
+        }
+        if self.command_search.toggle_key_repeats(&Input::key(code), event.repeat) {
+            return true;
+        }
+        let keep = clicks_when_given_to_quick_find(&self.settings.keybinds, code, mods)
             && !self.altgr_text_input(event)
-            && !super::inventory_list_keeps(&self.egui_ctx, code, mods, mods.shift, mods.alt, false)
+            && !super::inventory_list_keeps(&self.egui_ctx, code, mods, mods.shift, mods.alt, false);
+        if keep && !event.repeat {
+            self.command_search.toggled_by(Input::key(code));
+        }
+        keep
+    }
+
+    /// A shortcut is being recorded, in the preferences or for a toolbar: it
+    /// takes the next press, Quick Find's key too.
+    pub(super) fn recording_shortcut(&self) -> bool {
+        self.options_ui.capture.is_some() || self.toolbar_ui.shortcut_capturing()
     }
 
     /// Whether the palette may open over what is on screen now, whatever

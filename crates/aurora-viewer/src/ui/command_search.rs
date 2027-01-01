@@ -236,7 +236,7 @@ impl CommandSearch {
     }
 
     /// A key press before anything reads it; true for a repeat of the key
-    /// that just opened or closed the palette. Nothing gets that one: egui
+    /// given to [`toggled_by`](Self::toggled_by). Nothing gets that one: egui
     /// takes Space as a click on the control with the keyboard, whatever
     /// the modifiers, and the palette gives it the keyboard back.
     pub(crate) fn toggle_key_repeats(&mut self, input: &Input, repeat: bool) -> bool {
@@ -246,7 +246,8 @@ impl CommandSearch {
         self.toggle_key.as_ref() == Some(input)
     }
 
-    /// `input` opened or closed it.
+    /// `input` opened or closed it, or was kept from egui where it cannot
+    /// open (`App::keep_quick_find_press`).
     pub(crate) fn toggled_by(&mut self, input: Input) {
         self.toggle_key = Some(input);
     }
