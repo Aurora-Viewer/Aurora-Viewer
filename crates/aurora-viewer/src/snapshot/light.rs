@@ -71,6 +71,9 @@ pub struct PhotoLight {
     /// shadow map: not a choice, the app counts them each frame
     /// (`app::placed_lights`).
     pub placed_spots: u8,
+    /// The torches of a light painting drawn in one frame (`app::painting`):
+    /// a map each, on top of all the others'.
+    pub painted_torches: u8,
 }
 
 impl PhotoLight {
@@ -98,6 +101,7 @@ impl Default for PhotoLight {
             clouds_paused: false,
             attached_lights: true,
             placed_spots: 0,
+            painted_torches: 0,
         }
     }
 }
@@ -168,7 +172,7 @@ pub fn projector_budget(settings: &crate::settings::Settings, light: &PhotoLight
         0
     };
     if drawn_levels(settings, light, open).0 > 0 {
-        own.max(light.placed_spots)
+        (own.max(light.placed_spots) + light.painted_torches).min(aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u8)
     } else {
         own
     }
@@ -333,7 +337,7 @@ mod tests {
 
     #[test]
     fn the_studio_spots_get_their_shadow_maps() {
-        let budget = |on: bool, limit: u8, spots: u8, quality: u8, open: bool| {
+        let with_torches = |on: bool, limit: u8, spots: u8, torches: u8, quality: u8, open: bool| {
             let settings = crate::settings::Settings {
                 projector_shadows: on,
                 projector_shadow_limit: limit,
@@ -342,12 +346,18 @@ mod tests {
             };
             let light = PhotoLight {
                 placed_spots: spots,
+                painted_torches: torches,
                 ..Default::default()
             };
             let given = render_settings(&settings, &light, open, open).projector_shadow_limit;
             assert_eq!(given, projector_budget(&settings, &light, open));
             given
         };
+        let budget = |on, limit, spots, quality, open| with_torches(on, limit, spots, 0, quality, open);
+        assert_eq!(with_torches(true, 2, 4, 8, 3, true), 12, "a painting's come on top");
+        assert_eq!(with_torches(false, 2, 0, 8, 3, true), 8);
+        assert_eq!(with_torches(true, 12, 8, 8, 3, true), 16, "as many as there are");
+        assert_eq!(with_torches(true, 2, 4, 8, 0, true), 2, "none without shadows");
         assert_eq!(budget(true, 2, 0, 3, true), 2, "none: the user's");
         assert_eq!(budget(true, 2, 1, 3, true), 2, "the user's has room for it");
         assert_eq!(budget(true, 2, 4, 3, true), 4);

@@ -300,6 +300,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
+| `AURORA_MIRRORS=0\|1\|2\|3\|4` | Overrides "Mirrors" (Graphics › Reflections): off to ultra |
 | `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
@@ -826,6 +827,9 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
 | `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|bokeh\|bokeh-warm\|bokeh-colors\|bokeh-plain\|bokeh-most\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow\|:shade]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`, taking light away with `shade`; several words after each other |
 | `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>` | Where the demo saves the studio lights kept on, and reads them at the next start (in memory without it) |
+| `AURORA_DEMO_LIGHT_PAINTING=orb\|torch\|torch-side\|around\|behind\|long\|far\|none[:hand][:light-<percent>][:panel][:edit][:second][:undo][:stop][:save-<w>x<h>:<folder>]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: a light painted around our avatar, its panel, the stroke changed or taken back, a photo of it saved or stopped |
+| `AURORA_DEMO_STROBE=solid\|ghosts\|none[:still][:couple][:poses-<n>][:fade][:panel][:move][:thaw][:stop][:save-<w>x<h>:<folder>]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: a dance of our avatar recorded, its poses in the view, its panel, a photo of it saved or stopped |
+| `AURORA_DEMO_TRUE_LENS=1\|<pictures>` | With `AURORA_DEMO_SNAPSHOT`: the photo mode's true lens on, in the view of a frozen world and in the photo, of so many pictures (32 to 256; `1`: as many as the blur asks) |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1220,6 +1224,86 @@ over it and the distance under it,
 the zone kept sharp on the scale and the beep's moment; the hunt is
 between frames 702 and 722. The other scenarios below keep the photo
 panel for the run.
+`AURORA_DEMO_LIGHT_PAINTING`, with one of the `viewfinder` scenarios (light
+painting, `app/painting.rs`): at frame 605 the world is frozen and a stroke is
+drawn as the pointer would: `orb` a wave before our avatar, 3 m long, `torch` a
+beam moved up beside the camera (no trail; the avatar's shadow behind it, soft
+from the light's way), `torch-side` one on
+its left, whose shadow falls on the floor to its right, `around` an orb circling the avatar twice (the body hides
+the trail behind it), `behind` an arc behind it (its outline lit), `long` 24 m,
+the most lamps there are, `far` a stroke 60 m behind the camera, out of reach of
+everything in view: what the picture has more than without the variable is what
+differs between the frames that are compared, and there must be none. `none`
+with `:hand` draws with the pointer's own events instead, from frame 650 to 700,
+the wheel halfway, then a second stroke that Escape ends at 731 and Paint turned
+off by Escape at 740: the log gives the points of each stroke, what is in the
+hand and the depth. `:panel` opens the panel with Paint on, `:edit` turns
+the stroke blue at 760 and chooses it in the list, `:second` turns a studio
+light on at 760 and draws another stroke at 800 (the view and the photo must
+show the same light: each stroke's, and the lamp's once), `:undo` takes it back at 800
+(with `edit`, the blue goes; alone, the stroke does), `:light-<percent>`
+sets the brightness of the light (30, a new one's, without it), `:save-<width>x<height>:<folder>`,
+last, saves a photo of that size at `AURORA_DEMO_SNAPSHOT_FRAME` (900 by
+default), `:stop` stops it as Escape does, 40 frames later (before `save-`).
+Capture at frame 890, with the sun low or under the horizon
+(`AURORA_DEMO_SUN=150,-20`). The view and the photo show the same light, trail
+and shadows, in one part and with `AURORA_DEMO_SNAPSHOT_TILE=1024`; the log gives
+`photo: <w> x <h> drawn in <n> part(s)`. Without the variable no picture
+changes by a pixel.
+With `AURORA_DEMO_AVATAR_STUDIO=1` (or `environment`) as well, all of it is in the
+Avatar Studio's photo mode and 160 frames later, once the Studio is open: the
+stroke at 765, the photo at 1060, a capture at 1050. The podium and the aurora of
+the sky must be as sharp as without a painting. The same goes for
+`AURORA_DEMO_STROBE` below: recorded from 860 to 1100, the photo at 1220, a
+capture at 1215; the podium stays under the avatar while each pose is drawn. With
+`AURORA_DEMO_CAMERA=sit-stay` the avatar sits on a box, which must stay where it is
+too. With `AURORA_DEMO_AVATAR_STUDIO=cycle` the Studio closes at 960: nothing of its
+painting is left in the world (capture at 1500, against `none`).
+`AURORA_DEMO_PLACED_LIGHTS=none:only` leaves the painted light alone on the stage.
+
+`AURORA_DEMO_STROBE`, with one of the `viewfinder` scenarios (strobe,
+`app/strobe.rs`): at frame 600 our avatar puts on a flexible ponytail, a
+see-through veil, a skirt of six flexible panels and a glowing lamp in its hand,
+and dances across two metres of the plaza; it is recorded from 700 to 940 as the
+panel's button would, then the world freezes. `solid` and `ghosts`: how its
+poses are shown, `none` records nothing. `:still`: it stands instead of dancing,
+and must look like one normal avatar, its shadow no darker; `:couple`: another
+avatar dances too and is recorded with it; `:poses-<n>` (5 without it), `:fade`
+(the older ghosts weaker); `:panel` opens the page; `:move` turns the camera from
+1000 to 1100: about ten pictures a second at 60 frames, each from one place (the
+log gives how many were made at 1000, 1050 and 1200: none at rest); `:thaw` lets the world
+go at 1000: the avatar dances on, alone; `:save-<width>x<height>:<folder>`, last,
+saves a photo at `AURORA_DEMO_SNAPSHOT_FRAME` (1060 by default), `:stop` stops it
+4 frames later, and the avatar must stand where it froze (before `save-`).
+Capture at frame 1055, with `viewfinder-hidden-sharp` for the picture alone and
+the sun behind (`AURORA_DEMO_SUN=240,40`) for the shadows. The view and the photo
+show the same poses, in one part and with `AURORA_DEMO_SNAPSHOT_TILE=1024`, but
+for their edges with a temporal anti-aliasing (`AURORA_AA=5`, `7`): each frame of
+the view stands alone. With `AURORA_AA=3` they are the same. The log gives
+`strobe: <n> moments in <s> s`.
+`AURORA_DEMO_TRUE_LENS`, with `AURORA_DEMO_DOF=<f>:<m>:64[:bokeh=<highlights>]`
+for the lens and `AURORA_DEMO_VIEW` for the place (true lens, `app/true_lens.rs`).
+A photo: `AURORA_DEMO_SNAPSHOT=save:2400x1350:png:<folder>`, with and without the
+variable. Side by side: hair in focus before something far
+(`AURORA_DEMO_HAIR_CARDS=60`, `AURORA_DEMO_VIEW=-1.3,-0.7,0.7,0,0,0.55,40`,
+`AURORA_DEMO_DOF=2:1.48:64`) keeps every strand, where the quick blur eats the
+faint ones; hair out of focus (`2:8:64`) lets what is behind it through; a
+reflection (`AURORA_DEMO_MIRROR=1`, `AURORA_MIRRORS=4`,
+`AURORA_DEMO_VIEW=0.6,-0.8,0.7,3.0,0.5,0.3,50`) is sharp focused at 5.2 m and soft at
+2.4 m, the glass's own distance; lamps at night
+(`AURORA_DEMO_LIGHT_PILLARS=walk`, `AURORA_DEMO_POS=200,90`, `:bokeh=60`) are even
+discs, whole behind hair too; trees full of small lights (the same with
+`AURORA_DEMO_TREE_LIGHTS=1`, and `AURORA_WINDOW_SIZE` as large as the photo): every
+light has its disc, down to the foot of the trees, and those of the strings of bulbs, a
+pixel wide, are even. The same in one part and with
+`AURORA_DEMO_SNAPSHOT_TILE=1000`: the parts meet within 3 levels of 255. The log
+gives the time (`photo: <w> x <h> drawn in <n> part(s), <t> ms`).
+The view: `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`, a capture at frame 900 and
+later: it shows what the photo will, and the same from then on; the log at debug
+(`true lens: <n> pictures…`) has two lines, 32 pictures then all of them, and no
+more while nothing moves, with `-afc` (focus on the pointer) too. With
+`viewfinder-drawer-aperture`, its switch and what the panel says of it.
+
 `AURORA_DEMO_PLACED_LIGHTS`, with one of the `viewfinder` scenarios: at
 frame 605, studio lights around our avatar's head: `bulb` a front light on the
 camera's right, `spot` a round beam from higher up (its shadow behind the
@@ -1705,6 +1789,7 @@ when unfocused") is ignored during a screenshot.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_CAM="yaw,pitch,dist"` | Places the camera around the avatar |
+| `AURORA_DEMO_VIEW=<x,y,z>,<x,y,z>[,<degrees>]` | Holds the camera at a place, looking at another (metres from the avatar: east, north, up), at a view angle: two launches see the same |
 | `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
 | `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` | With `AURORA_DEMO_DIRECTOR`, the Director's motion blur on at that shutter angle (1 to 720), its render with a true shutter (see Details) |
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
@@ -4368,7 +4453,8 @@ show too while its interface does: with `AURORA_DEMO_DIALOG=4`,
 left of the viewfinder's dock and under its histogram
 (`viewfinder-essential` too, `AURORA_DEMO_NOTIFS=legacy` as a Legacy
 toast), or left of the panel open beside the dock (`viewfinder-drawer`,
-`viewfinder-light`); with `viewfinder-hidden` the view stays clear, the menu waiting
+`viewfinder-light`, and the Open shutter panel of `AURORA_DEMO_LIGHT_PAINTING=none:panel`);
+with `viewfinder-hidden` the view stays clear, the menu waiting
 until the interface shows again. What else arrives waits for the end of the
 photo mode: with `AURORA_DEMO_TOASTS=click` and
 `AURORA_DEMO_SNAPSHOT=windlight-keep`, which leaves it at frame 960, a capture
@@ -7344,6 +7430,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
+| `AURORA_DEMO_TREE_LIGHTS=1` | Eight trees full of small lights and two strings of bulbs ahead of our avatar, for the discs of a true lens; in the dark with `AURORA_DEMO_LIGHT_PILLARS=walk` and `AURORA_DEMO_POS=200,90` |
 | `AURORA_DEMO_LAMP_ROWS=1` or `walk` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |

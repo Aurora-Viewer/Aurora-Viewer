@@ -483,6 +483,8 @@ pub struct Renderer {
     last_view: Mat4,
     /// Pixel to read the depth of in the next frame, and the last answer.
     hover_request: Option<(u32, u32)>,
+    /// The pixel last asked.
+    hover_asked: Option<(u32, u32)>,
     hover_latest: Option<Vec3>,
     /// The camera and the far terrain last drawn (`past_real_terrain`).
     far_pick: Option<(Vec3, crate::far_terrain::FarFrame)>,
@@ -1227,6 +1229,7 @@ impl Renderer {
             last_inv_vp: Mat4::IDENTITY,
             last_view: Mat4::IDENTITY,
             hover_request: None,
+            hover_asked: None,
             hover_latest: None,
             far_pick: None,
             pick_requests: Vec::new(),
@@ -2205,6 +2208,12 @@ impl Renderer {
         self.render_output(params, lists, ui, None, update)
     }
 
+    /// How many frames were built: one asked while the card still has the frame
+    /// before is not, and this stays.
+    pub fn frames_built(&self) -> u64 {
+        self.frames
+    }
+
     /// A window of the interface outside the viewer's (outside.rs): a
     /// surface on `window`, drawn by this renderer from the next frame on.
     /// `key` names it in the calls below. `sync` synchronizes it with its
@@ -2474,7 +2483,8 @@ impl Renderer {
             Some(_) if self.snapshot_sent => None,
             // a face of a 360° capture is sent and forgotten: nothing comes
             // back for it, the next face can be asked at once
-            Some(s) if s.cube.is_some() => {
+            // (and so is a frame of a photo's sum before its last)
+            Some(s) if s.cube.is_some() || s.more => {
                 self.snapshot_request = None;
                 Some(crate::packet::Capture::Snapshot(s))
             }
@@ -2496,6 +2506,7 @@ impl Renderer {
                         huds: film.huds,
                         photo: (width, height),
                         cube: None,
+                        more: false,
                         id: 0,
                         preview: false,
                     });
@@ -2521,6 +2532,8 @@ impl Renderer {
         // the next frame gathered takes it, a moved world origin included.
         // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
         let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
+        let of_a_point = matches!(params.lens.map(|what| what.step), Some(crate::LensStep::Point(_)));
+        let whole_poses = params.strobe.is_some_and(|what| what.step.compared());
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -2590,7 +2603,7 @@ impl Renderer {
                 minimised: self.minimised,
             },
             settings: self.settings,
-            hover: self.hover_request.take(),
+            hover: hover_due(self.hover_request.take(), &mut self.hover_asked, of_a_point),
             picks: std::mem::take(&mut self.pick_requests),
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
@@ -2622,6 +2635,7 @@ impl Renderer {
                     rt_far,
                     rt_shifted,
                     crate::rt_shadows::posed_ceiling(&self.device.limits()),
+                    whole_poses,
                     &mut self.rt_poses,
                     &mut faces,
                 );
@@ -2662,7 +2676,7 @@ impl Renderer {
                     Err(_) => gone = true,
                 }
                 // (nor a film's frame: its pixels come back with a later frame)
-                let cube_face = matches!(capture, Some(crate::packet::Capture::Snapshot(s)) if s.cube.is_some())
+                let cube_face = matches!(capture, Some(crate::packet::Capture::Snapshot(s)) if s.cube.is_some() || s.more)
                     || matches!(capture, Some(crate::packet::Capture::Film(..)));
                 if capture.is_some() && !cube_face && !gone {
                     // the capture is read right after this call; a GPU that
@@ -3614,6 +3628,14 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
     })
 }
 
+/// The pixel whose depth the frame is asked. A frame seen from a point of a lens is a
+/// hair beside the view: it is not asked for a pointer at rest again, whose answer would
+/// go to and fro, and the focus on it with it.
+fn hover_due(asked: Option<(u32, u32)>, last: &mut Option<(u32, u32)>, of_a_point: bool) -> Option<(u32, u32)> {
+    let again = std::mem::replace(last, asked) == asked;
+    asked.filter(|_| !(of_a_point && again))
+}
+
 /// The teleport's cut for the frame about to be sent, taken from `pending`:
 /// kept past a frame that draws no scene (`FrameParams::scene_paused`), whose
 /// picture is not the new place's, so the local exposure starts from the
@@ -3657,6 +3679,20 @@ mod tests {
             assert_eq!(said(&kept), said(&last));
             assert_eq!(kept.gpu_ms, None, "no new measure");
         }
+    }
+
+    #[test]
+    fn a_pointer_at_rest_is_not_asked_of_the_points_of_a_lens() {
+        let mut last = None;
+        let mut due = |asked, point| hover_due(asked, &mut last, point);
+        // a window's frame reads it, at rest too: what is under it may move
+        assert_eq!(due(Some((5, 5)), false), Some((5, 5)));
+        assert_eq!(due(Some((5, 5)), false), Some((5, 5)));
+        assert_eq!(due(Some((5, 5)), true), None);
+        assert_eq!(due(Some((9, 5)), true), Some((9, 5)), "it moved");
+        assert_eq!(due(Some((9, 5)), true), None);
+        assert_eq!(due(None, true), None);
+        assert_eq!(due(Some((9, 5)), true), Some((9, 5)), "it comes back");
     }
 
     #[test]

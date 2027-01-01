@@ -296,7 +296,7 @@ enum Ask {
 const UNSET: f32 = 18.0;
 
 /// A line under what it tells of.
-fn hint(ui: &mut egui::Ui, p: &Palette, text: &str) {
+pub(in crate::ui) fn hint(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(11.0).color(p.muted)).wrap());
 }
 
@@ -858,22 +858,10 @@ fn shine_rows(
     }
     // (what darkens takes every colour alike: its own waits)
     let colored = !light.darkens();
-    if said_row(ui, p, tr!("photo-placed-color"), said(Side::Color, true), |ui| {
-        let [r, g, b] = placed::tint_srgb(light.tint);
-        let mut color = [r, g, b, 255];
-        let swatch = ui.add_enabled_ui(colored, |ui| widgets::color_button(ui, p, "placed_light_color", &mut color, false));
-        if swatch
-            .inner
-            .on_hover_text(tr!("photo-placed-color-tip"))
-            .on_disabled_hover_text(tr!("photo-placed-shade-color-tip"))
-            .changed()
-        {
-            light.tint = Tint::Rgb([color[0], color[1], color[2]]);
-        }
-    }) {
+    if color_row(ui, p, "placed_light_color", &mut light.tint, colored, said(Side::Color, true)) {
         unset = Some(Side::Color);
     }
-    warmth_row(ui, p, light, said(Side::Color, false));
+    warmth_row(ui, p, &mut light.tint, colored, said(Side::Color, false));
     if track {
         hint(ui, p, tr!("studio-lights-track-whole"));
     }
@@ -914,16 +902,39 @@ fn cloud_rows(ui: &mut egui::Ui, p: &Palette, cloud: &mut cloud::Cloud) {
     }
 }
 
+/// A light's colour, any one or a lamp's (`id`: the button's).
+pub(super) fn color_rows(ui: &mut egui::Ui, p: &Palette, id: &str, tint: &mut Tint) {
+    color_row(ui, p, id, tint, true, None);
+    warmth_row(ui, p, tint, true, None);
+}
+
+/// Any colour, from a swatch; true when a light change is to leave it as it
+/// was. It waits while the light has none (`colored`: one that darkens).
+fn color_row(ui: &mut egui::Ui, p: &Palette, id: &str, tint: &mut Tint, colored: bool, said: Option<Said>) -> bool {
+    said_row(ui, p, tr!("photo-placed-color"), said, |ui| {
+        let [r, g, b] = placed::tint_srgb(*tint);
+        let mut color = [r, g, b, 255];
+        let swatch = ui.add_enabled_ui(colored, |ui| widgets::color_button(ui, p, id, &mut color, false));
+        if swatch
+            .inner
+            .on_hover_text(tr!("photo-placed-color-tip"))
+            .on_disabled_hover_text(tr!("photo-placed-shade-color-tip"))
+            .changed()
+        {
+            *tint = Tint::Rgb([color[0], color[1], color[2]]);
+        }
+    })
+}
+
 /// The colour as a lamp's, from warm to cool, in a row of its own: beside the
 /// swatch it passed for a slider of the colour chosen there. With such a
 /// colour it has no value, and waits in the middle; moved, it takes its place.
-/// It waits where it is while the light darkens, which has no colour.
-fn warmth_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, said: Option<Said>) {
-    let (mut kelvin, own) = match light.tint {
+/// It waits where it is while the light has none (`colored`: one that darkens).
+fn warmth_row(ui: &mut egui::Ui, p: &Palette, tint: &mut Tint, colored: bool, said: Option<Said>) {
+    let (mut kelvin, own) = match *tint {
         Tint::Kelvin(k) => (k, false),
         Tint::Rgb(_) => (placed::DAYLIGHT, true),
     };
-    let colored = !light.darkens();
     said_row(ui, p, tr!("photo-knob-warmth"), said, |ui| {
         slider_room(ui, p);
         let mut slider = egui::Slider::new(&mut kelvin, placed::KELVIN)
@@ -940,7 +951,7 @@ fn warmth_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, said: Opt
             .on_hover_text(tr!("studio-lights-warmth-tip"))
             .on_disabled_hover_text(tr!("photo-placed-shade-color-tip"));
         if moved.changed() {
-            light.tint = Tint::Kelvin(kelvin);
+            *tint = Tint::Kelvin(kelvin);
         }
     });
 }
@@ -1000,7 +1011,15 @@ fn slider_room(ui: &mut egui::Ui, p: &Palette) {
 
 /// A row with a slider and its value; true when it was moved. A value out of
 /// `range` (a light aimed at another subject) shows as it is until then.
-fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut f32, range: RangeInclusive<f32>, unit: &str, decimals: usize) -> bool {
+pub(super) fn slider(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    unit: &str,
+    decimals: usize,
+) -> bool {
     slider_row(ui, p, (label, None), value, range, (unit, decimals))
 }
 
