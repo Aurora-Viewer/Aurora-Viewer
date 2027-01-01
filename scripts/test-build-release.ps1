@@ -3,8 +3,9 @@
     Tests which pull requests build-release.ps1 -Pr builds on a maintainer's
     PC (Get-PrBuildRefusal, common.ps1): building a PR runs its code there, so
     only the PR of a branch of the main repository or of a team member's own
-    fork is built. A table of PRs as GitHub's API describes them: no GitHub
-    call, no fetch, no build.
+    fork is built. A table of PRs as GitHub's API describes them. Then -Commit,
+    with a small repository of its own and stand-ins for GitHub and cargo: no
+    GitHub call, nothing fetched from it, no build.
 #>
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
@@ -67,8 +68,43 @@ try {
     $said = try { & "$PSScriptRoot\build-release.ps1" -Pr 42 -Out $own; 'built' } catch { "$($_.Exception.Message)" }
     if ($said -notlike '*is not a folder this script made*' -or -not (Test-Path -LiteralPath (Join-Path $own 'mine.txt'))) { Write-Host "FAIL -Out on a folder of the user's: got '$said'" -ForegroundColor Red; $failed++ }
 } finally { Remove-Item -LiteralPath $own -Recurse -Force }
-if ($failed) { Write-Host "$failed of $($cases.Count) release build PR case(s) failed." -ForegroundColor Red; exit 1 }
-Write-Host "Release build of a PR: $($cases.Count) cases as expected."
+
+# -Commit: the PR is built at that commit and at no other. What cargo is asked
+# to build is the commit checked out where it runs; then it fails, on purpose.
+$git = { $ErrorActionPreference = 'Continue'; git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null @args 2>&1 | Out-Null; if ($LASTEXITCODE) { throw "git $args failed" } }
+try {
+    $clone = "$own/clone"
+    New-Item -ItemType Directory -Force -Path "$clone/scripts" | Out-Null
+    Copy-Item -LiteralPath "$PSScriptRoot/build-release.ps1", "$PSScriptRoot/common.ps1" -Destination "$clone/scripts"
+    & $git init --quiet --initial-branch=main $clone
+    & $git -C $clone add .
+    & $git -C $clone commit --quiet -m main
+    $first = "$(git -C $clone rev-parse HEAD)".Trim()
+    & $git -C $clone commit --quiet --allow-empty -m pr
+    $second = "$(git -C $clone rev-parse HEAD)".Trim()
+    & $git init --quiet --bare "$own/github"
+    & $git -C $clone remote add origin "$own/github"
+    & $git -C $clone config remote.origin.gh-resolved $main
+    & $git -C $clone push --quiet origin "${first}:refs/heads/main" "${second}:refs/pull/42/head"
+    & $git -C $clone reset --quiet --hard $first
+    $global:AuroraTest = @{ Sha = $second; Built = @() }
+    function global:gh { $global:LASTEXITCODE = 0; @{ sha = $global:AuroraTest.Sha; repo = 'Aurora-Viewer/Aurora-Viewer'; owner = 'Aurora-Viewer'; author = 'member1'; association = 'MEMBER' } | ConvertTo-Json -Compress }
+    function global:cargo { $global:AuroraTest.Built += "$(git rev-parse HEAD)".Trim(); $global:LASTEXITCODE = 1 }
+    foreach ($c in @(
+            @{ Name = 'a commit the PR is not at'; Commit = $first; Says = "PR #42 is at commit $($second.Substring(0, 9)) now, not $($first.Substring(0, 9)): nothing was built."; Built = '' }
+            @{ Name = 'the commit the PR is at'; Commit = $second; Says = 'Failed: cargo build*'; Built = $second }
+        )) {
+        $global:AuroraTest.Built = @()
+        $said = try { & "$clone/scripts/build-release.ps1" -Pr 42 -Commit $c.Commit -Out "$own/out" 6>$null | Out-Null; 'built' } catch { "$($_.Exception.Message)" }
+        if ($said -notlike $c.Says -or "$($global:AuroraTest.Built)" -ne $c.Built) { Write-Host "FAIL -Commit, $($c.Name): built '$($global:AuroraTest.Built)', said '$said'" -ForegroundColor Red; $failed++ }
+    }
+} finally {
+    Remove-Item function:gh, function:cargo -ErrorAction SilentlyContinue
+    Remove-Variable AuroraTest -Scope Global -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $own -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($failed) { Write-Host "$failed of $($cases.Count) release build PR case(s) failed, or a check of -Out or -Commit." -ForegroundColor Red; exit 1 }
+Write-Host "Release build of a PR: $($cases.Count) cases as expected, and -Out and -Commit."
 
 # Invoke-Checked stops the build on a command that is not installed: such a
 # command sets no exit code, and the last one's (0, from the git commands

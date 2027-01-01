@@ -874,15 +874,22 @@ nothing is posted until you say yes. Without Claude:
   that build each time it starts, and the report names the commit and says
   whether newer ones came.
 - **Your settings stay as they are**: the viewer has settings, cache and chat
-  logs of its own, so it starts like a new installation (on Linux without
-  DLSS, which has to be set up per profile). Only the password store of the PC
-  is shared: leave "remember password" off. Say no to an update it offers.
+  logs of its own, so it starts like a new installation. Only the password store
+  of the PC is shared: leave "remember password" off. Say no to an update it
+  offers. On a PC whose AppData folder is set to a fixed place it does not open
+  for a login (the offline scenes still work).
+- **No DLSS**: the viewer is built without it, as by `build-release.bat`. A step
+  that needs DLSS is `skipped`, with that reason.
 - **It needs** what a build needs ([docs/BUILDING.md](docs/BUILDING.md)) and
   GitHub CLI, logged in. The build shares `RELEASE\src` with
   `build-release.bat`; your viewer in `RELEASE\Aurora-Viewer` is not touched.
 - Everything is in `QA\pr\<number>-<commit>\`: `report\` can be shared, its
   steps and notes are in it word for word. The logs of a login name people and
   places: they stay in `profile\` and are in no report.
+- **`clean` also deletes the photos and films** taken in that viewer, which are in
+  its profile: save those you want to keep first. (Where Windows has your
+  Pictures or Videos folder in a fixed place, as OneDrive does, they are in
+  yours, and stay.)
 
 ## Where the files are
 

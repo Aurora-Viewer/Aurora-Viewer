@@ -16,8 +16,9 @@
               offline demo instead, without a login
       result  writes down how a step went
       report  writes the report, and says whether newer commits came
-      clean   deletes the build and the profile (settings, chat logs, cache) of
-              this pull request's tests; the reports stay
+      clean   deletes the build and the profile of this pull request's tests:
+              settings, chat logs, cache, and the photos and films taken there.
+              The reports stay
 
     Building a pull request runs its code on this PC: only a branch of the
     repository, or of the own fork of a member or collaborator, is taken, as in
@@ -144,6 +145,13 @@ function Test-Step($Session) {
     if (@($Session.steps | ForEach-Object { [int]$_.Number }) -notcontains $Step) { throw "-Step must be one of its steps, 1 to $(@($Session.steps).Count)." }
 }
 
+# The variables of a start, as the tester gave them.
+function Get-Given([bool]$Demo) {
+    $doc = Read-Text (Join-Path $PSScriptRoot '../docs/TESTING.md')
+    if ($With -and -not $doc) { throw 'docs/TESTING.md is missing here: it says which variables name a file, and those are not passed on.' }
+    Read-QaVariables $With $Demo $doc
+}
+
 function Write-Report($Session) {
     $report = ConvertTo-QaPrReport $Session (Get-Date -Format 'yyyy-MM-dd HH:mm') (Get-Computer)
     New-Item -ItemType Directory -Force -Path $results | Out-Null
@@ -200,6 +208,9 @@ function Invoke-Build {
     if ($info.sha -cne $session.sha) { throw "Pull request $Pr has a newer commit than the one you were shown. Nothing was built: look at it again first (./scripts/qa-pr.ps1 $Pr)." }
     if ($session.exe) { try { [void](Get-Built $session); Write-Say "Built already: $($session.version)" Green; return } catch { } }
     $out = Join-Path $dir 'viewer'
+    # what a build that was stopped left there: build-release.ps1 only replaces
+    # the folder of one that ended
+    if ((Test-Path -LiteralPath $out) -and -not (Test-Path -LiteralPath (Join-Path $out 'version.txt'))) { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction Stop }
     & "$PSScriptRoot/build-release.ps1" -Pr $Pr -Commit $session.sha -Out $out
     $exe = Find-Viewer $out
     if (-not $exe) { throw 'The build ended without a viewer.' }
@@ -231,7 +242,7 @@ function Invoke-Demo {
     $session = Get-Session -Built
     Test-Step $session
     $exe = Get-Built $session
-    $set = Read-QaVariables $With $true
+    $set = Get-Given $true
     $name = "step-$Step-$(@($session.runs | Where-Object { $_.step -eq $Step }).Count + 1)"
     $script:list = @([pscustomobject]@{ Name = $name; Title = $name; Look = ''; Frames = $Frames; Set = $set; Mac = $false; Traced = $false })
     $run = New-Run 'demo' $set
@@ -257,10 +268,26 @@ function Get-New([string]$Dir, [string[]]$Seen, [string]$Name) {
     Get-ChildItem -LiteralPath $Dir -Recurse -File -Filter $Name -ErrorAction SilentlyContinue | Where-Object { $Seen -notcontains "$($_.LastWriteTimeUtc.Ticks) $($_.Length) $($_.FullName)" }
 }
 
+# Windows keeps the place of the user's folders in the registry. It follows
+# USERPROFILE, unless the PC has a folder set to a fixed place: a viewer would
+# then be on the tester's own settings. Asked of a program that is started as
+# the viewer will be, since a program keeps the first answer it got.
+function Test-Folders($Set) {
+    $ask = 'foreach ($f in ''ApplicationData'', ''LocalApplicationData'', ''MyPictures'', ''MyVideos'') { if (-not [Environment]::GetFolderPath($f, ''DoNotVerify'').StartsWith($env:USERPROFILE + ''\'', ''OrdinalIgnoreCase'')) { $f } }; ''asked'''
+    $own = @{}
+    try {
+        foreach ($name in $Set.Keys) { $own[$name] = [Environment]::GetEnvironmentVariable($name); Set-Env $name $Set[$name] }
+        $fixed = @(powershell -NoProfile -NonInteractive -Command $ask)
+    } finally { foreach ($name in $own.Keys) { Set-Env $name $own[$name] } }
+    if ($fixed -notcontains 'asked') { throw 'Windows did not say where it would put the settings of the viewer. Nothing was started. Tell the team.' }
+    if ($fixed -contains 'ApplicationData' -or $fixed -contains 'LocalApplicationData') { throw 'This PC keeps its AppData folder in a fixed place, so the viewer would be on your own settings. Nothing was started. Use -Offline, or another PC.' }
+    if ($fixed.Count -gt 1) { Write-Say 'This PC keeps its Pictures or Videos folder in a fixed place (OneDrive does that): photos and films you take in this viewer go there, and "clean" leaves them.' Yellow }
+}
+
 function Invoke-Open {
     $session = Get-Session -Built
     $exe = Get-Built $session
-    $set = Read-QaVariables $With ([bool]$Offline)
+    $set = Get-Given ([bool]$Offline)
     $run = New-Run 'window' $set
     Clear-Variables $saved
     $profile_ = Join-Path $dir 'profile'
@@ -278,6 +305,8 @@ function Invoke-Open {
         # a step can ask for a restart
         $all = Get-QaHome $system $profile_
         foreach ($one in $all.Values) { New-Item -ItemType Directory -Force -Path $one -ErrorAction Stop | Out-Null }
+        Test-Known ([pscustomobject]@{ Known = @(if ($set.Count) { Find-Name $exe @($set.Keys) }) }) $set
+        if ($system -eq 'windows') { Test-Folders $all }
         $at = $profile_; $logs = Get-QaLogs $system $profile_; $crashes = Join-Path $logs 'crashes/sessions'
         foreach ($name in $set.Keys) { $all[$name] = $set[$name] }
     }
@@ -351,8 +380,11 @@ function Invoke-Report {
 }
 
 function Invoke-Clean {
-    $left = @()
-    foreach ($one in @(Get-SessionDir)) {
+    $left = @(); $all = @(Get-SessionDir)
+    foreach ($one in $all) { if (Test-InUse $one) { throw "A viewer of this test is still open (in $one), so nothing was deleted. Close it and try again." } }
+    # the one used last goes last, so that it stays the one that goes on
+    [array]::Reverse($all)
+    foreach ($one in $all) {
         foreach ($name in 'viewer', 'work', 'profile') {
             $path = Join-Path $one $name
             Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue

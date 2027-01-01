@@ -163,8 +163,9 @@ that nobody saw.
   own; they log in themselves, best with a test account, and leave "remember
   password" off. Run it in the background: it ends when they close the viewer.
   One window serves several steps; a step that asks for a restart gets a new one.
-- It asks for hardware they do not have, or for a comparison with another
-  version: `skipped`, with the reason.
+- It asks for hardware they do not have, for a comparison with another version,
+  or for DLSS (the viewer is built without it, on every system): `skipped`, with
+  the reason.
 
 Write down each answer at once, in the tester's words, without names of people
 or places:
@@ -190,6 +191,7 @@ it only the lines that matter, with those taken out.
 
 ## 5. Clean up
 
-Once they are done: `<number> clean` deletes the build and that profile, with
-its chat logs. The report stays. Ask first when a step failed: the author may
-want to know more.
+Once they are done, ask before you run `<number> clean`: it deletes the build
+and that profile, with its chat logs **and the photos and films they took in
+it**. The report stays. When a step failed, suggest to wait: the author may want
+to know more.

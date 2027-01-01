@@ -62,16 +62,20 @@ function Read-QaPrText([string]$Body) {
 # values that can name neither a file nor another variable: the pull request's
 # text may have been their source. The routine's own are not to be changed:
 # they keep the run offline and away from the user's settings. $Demo: the
-# start is an offline one.
-function Read-QaVariables([string[]]$Given, [bool]$Demo) {
+# start is an offline one. $Doc: docs/TESTING.md of this copy of the repository,
+# where a variable that takes a file, a folder or an address says so; it can
+# then only be switched on or off (1, 0).
+function Read-QaVariables([string[]]$Given, [bool]$Demo, [string]$Doc) {
     $set = @{}
     $own = @((Get-QaVariables @{ Name = ''; Frames = 1; Set = @{} } '.' '.').Keys | Where-Object { $_ -notin 'AURORA_GRAPHICS_PRESET', 'AURORA_WINDOW_SIZE', 'AURORA_FPS_LIMIT' })
     foreach ($one in @("$($Given -join ';')".Split(';') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
         $name, $value = $one.Split([char[]]'=', 2)
         if ($name -cnotmatch '^AURORA_[A-Z0-9_]+$' -or $null -eq $value) { throw "'$(Format-QaText $one 100)' is not a variable of the viewer: write it as AURORA_NAME=value, with a semicolon between two." }
-        if ($name -in $own -or $name -match '^AURORA_(UPDATE|CAPTURE|PACKAGED|NEWS|MEDIA_PACK|TEST|LOGIN)|_(DIR|FILE|PATHS?|FEED|URL|FFMPEG|PORT)$|CRASH_SEND') { throw "$name is not for this routine: it sets that one itself, or the variable reaches outside the test." }
+        if ($name -in $own -or $name -match '^AURORA_(UPDATE|CAPTURE|PACKAGED|NEWS|MEDIA_PACK|TEST|LOGIN)|_(DIR|FILE|PATHS?|FEED|URL|FFMPEG|PORT|LOADER|LOG_NAME|WEB_BROWSER)$|CRASH_SEND' -or
+            ($value -notin '0', '1' -and $Doc -cmatch "\b$name=<[^<>]*(?i:file|folder|path|url)")) { throw "$name is not for this routine: it sets that one itself, or the variable reaches outside the test." }
         if (-not $Demo -and $name -match '^AURORA_DEMO') { throw "$name belongs to the offline demo: not for a viewer that somebody logs in with." }
-        if ($value -cnotmatch '^[A-Za-z0-9_.,:+=@ -]{1,200}$') { throw "The value of $name has characters this routine does not pass on: '$(Format-QaText $value 100)'." }
+        # a dot only inside a number: no "..", no name of a file or of a site
+        if ($value -cnotmatch '^(?:[A-Za-z0-9_,:+=@ -]|(?<=[0-9])\.(?=[0-9])){1,200}$') { throw "The value of $name has characters this routine does not pass on: '$(Format-QaText $value 100)'." }
         $set[$name] = $value
     }
     $set

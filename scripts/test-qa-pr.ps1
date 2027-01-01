@@ -87,6 +87,9 @@ Test-Is 'a very long text is cut' (Format-QaText ('x' * 5000)).Length 1503
 
 # --- The variables of a start ---
 
+$doc = '| `AURORA_AA=1` | x | `AURORA_ONE=1`, `AURORA_NEW_THING=<a PNG file>` | `AURORA_DEMO_NEW=<folder>[:hide]` | `AURORA_DEMO_TAB=<tab>` |'
+$set = Read-QaVariables @('AURORA_AA=1; AURORA_DEMO_POS=70.5,128', 'AURORA_GRAPHICS_PRESET=low', 'AURORA_NEW_THING=1;AURORA_DEMO_TAB=x') $true $doc
+Test-Is 'a variable that takes a file is switched on, a decimal number passes' "$($set.AURORA_NEW_THING) $($set.AURORA_DEMO_POS) $($set.AURORA_DEMO_TAB)" '1 70.5,128 x'
 $set = Read-QaVariables @('AURORA_AA=1; AURORA_DEMO_POS=70,128', 'AURORA_GRAPHICS_PRESET=low') $true
 Test-Is 'variables, with commas in a value' "$($set.AURORA_AA) $($set.AURORA_DEMO_POS) $($set.AURORA_GRAPHICS_PRESET)" '1 70,128 low'
 Test-Is 'none' (Read-QaVariables $null $true).Count 0
@@ -94,8 +97,15 @@ foreach ($case in @(
         @('PATH=x', 'is not a variable of the viewer'), @('AURORA_AA', 'is not a variable of the viewer'), @('aurora_aa=1', 'is not a variable of the viewer'), @('LD_PRELOAD=x', 'is not a variable of the viewer'),
         @('AURORA_DEMO=0', 'is not for this routine'), @('AURORA_UPDATE_TEST_ROOT=x', 'is not for this routine'), @('AURORA_CAPTURE=x', 'is not for this routine'), @('AURORA_DEMO_CRASH_DIR=x', 'is not for this routine'),
         @('AURORA_DEMO_CRASH_SEND=1', 'is not for this routine'), @('AURORA_DEMO_IMPORT_FILE=x', 'is not for this routine'), @('AURORA_DEMO_LOGIN_NOTHING=C:\x', 'has characters'),
-        @('AURORA_AA=../x', 'has characters'), @('AURORA_AA=$HOME', 'has characters'), @('AURORA_AA=%PATH%', 'has characters'), @('AURORA_AA="1"', 'has characters'), @("AURORA_AA=1`n2", 'has characters'), @('AURORA_AA=', 'has characters')
-    )) { Test-Has "refused: $($case[0])" "$(try { Read-QaVariables $case[0] $true } catch { $_.Exception.Message })" $case[1] }
+        @('AURORA_AA=../x', 'has characters'), @('AURORA_AA=$HOME', 'has characters'), @('AURORA_AA=%PATH%', 'has characters'), @('AURORA_AA="1"', 'has characters'), @("AURORA_AA=1`n2", 'has characters'), @('AURORA_AA=', 'has characters'),
+        @('AURORA_AA=..', 'has characters'), @('AURORA_AA=.', 'has characters'), @('AURORA_AA=libx.dylib', 'has characters'), @('AURORA_AA=1.', 'has characters'),
+        @('AURORA_NEW_THING=x', 'is not for this routine'), @('AURORA_DEMO_NEW=x:hide', 'is not for this routine'), @('AURORA_OPENXR_LOADER=1', 'is not for this routine'), @('AURORA_LOG_NAME=1', 'is not for this routine'), @('AURORA_DEMO_WEB_BROWSER=x', 'is not for this routine')
+    )) { Test-Has "refused: $($case[0])" "$(try { Read-QaVariables $case[0] $true $doc } catch { $_.Exception.Message })" $case[1] }
+# the real list of variables says it of these
+$doc = [IO.File]::ReadAllText("$PSScriptRoot/../docs/TESTING.md")
+foreach ($name in 'TEXTURE_TRACE', 'DLSS_FG_DUMP', 'OPENXR_LOADER', 'EMOJI_FONT', 'SPLASH_CAPTURE', 'CRASH_CAPTURE', 'DEMO_MUSIC', 'DEMO_SNAPSHOT_360', 'DEMO_CACHE_MOVE', 'DEMO_WEAR', 'DEMO_SHAPE_XML_EXPORT') {
+    Test-Has "refused with the real list: AURORA_$name" "$(try { Read-QaVariables "AURORA_$name=x" $true $doc } catch { $_.Exception.Message })" 'is not for this routine'
+}
 Test-Has 'no variable of the demo where somebody logs in' "$(try { Read-QaVariables 'AURORA_DEMO_POS=1' $false } catch { $_.Exception.Message })" 'belongs to the offline demo'
 
 # --- A whole session ---
@@ -130,9 +140,12 @@ if ($fault -eq 'crash') {
 # The build: it leaves the viewer where it is told, or fails.
 $build = @'
 param([int]$Pr, [string]$Commit, [string]$Out)
+if ((Test-Path -LiteralPath $Out) -and -not (Test-Path -LiteralPath "$Out/version.txt")) { throw "$Out is not a folder this script made" }
 [IO.File]::AppendAllText("$PSScriptRoot/../builds.txt", "$Pr $Commit`n")
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Copy-Item -Path "$PSScriptRoot/../viewer/*" -Destination $Out -Recurse -Force
+if ($env:QA_STAND_IN -eq 'stopped') { throw 'stopped while packaging' }
+[IO.File]::WriteAllText("$Out/version.txt", 'built')
 '@
 
 # A program named like the viewer, which a script alone cannot be on Windows.
@@ -168,7 +181,8 @@ function Get-Lines([string]$Name) { , @(if (Test-Path -LiteralPath "$root/$Name"
 $keep = @{}
 foreach ($name in 'QA_STAND_IN', 'QA_SYSTEM', 'QA_PID', 'AURORA_STRAY') { $keep[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
-    New-Item -ItemType Directory -Force -Path "$root/scripts/tools" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$root/scripts/tools", "$root/docs" | Out-Null
+    [IO.File]::WriteAllText("$root/docs/TESTING.md", '`AURORA_NO_SUCH_LIST=<file>`')
     Copy-Item -LiteralPath "$PSScriptRoot/qa-pr.ps1", "$PSScriptRoot/common.ps1" -Destination "$root/scripts"
     foreach ($file in 'nightly', 'qa', 'qa-run', 'pr-description', 'qa-pr') { Copy-Item -LiteralPath "$PSScriptRoot/tools/$file.ps1" -Destination "$root/scripts/tools" }
     [IO.File]::WriteAllText("$root/scripts/build-release.ps1", $build)
@@ -216,13 +230,16 @@ try {
     Test-Has 'rights are asked again before the build' (Invoke-Qa 'build').Said 'nor the own fork of a team member'
     $global:QaTest.Association = 'MEMBER'
     Test-Is 'nothing was built so far' (Get-Lines 'builds.txt').Count 0
+    $env:QA_STAND_IN = 'stopped'
+    Test-Has 'a build that is stopped while it packages' (Invoke-Qa 'build').Said 'stopped while packaging'
+    $env:QA_STAND_IN = ''
     [IO.File]::WriteAllText("$root/version.txt", '0.9.16-beta.20261231.2+3.g999999999')
     Test-Has 'a build of another commit is not tested' (Invoke-Qa 'build').Said 'which is not commit abcdef012'
     [IO.File]::WriteAllText("$root/version.txt", $version)
     $run = Invoke-Qa 'build'
     Test-Is 'the build' "$($run.Code) $((Get-Lines 'builds.txt')[-1])" "0 7 $sha"
     [void](Invoke-Qa 'build')
-    Test-Is 'it is not built twice' (Get-Lines 'builds.txt').Count 2
+    Test-Is 'it is not built twice, and the stopped one was no obstacle' (Get-Lines 'builds.txt').Count 3
 
     # an offline scene
     $run = Invoke-Qa 'demo' @{ Step = 1; With = 'AURORA_AA=1' }
@@ -247,6 +264,19 @@ try {
     Test-Is 'the viewer with a profile of its own' "$($run.Code) $(Test-Path -LiteralPath "$(Get-QaLogs $system "$dir/profile")/aurora-test.log")" '0 True'
     Test-Has 'it opens without the demo and with no word about a login' (Get-Lines 'starts.txt')[-1] 'login AA=1 stray= args=--title QA 7'
     Test-Is "the user's folders are theirs again" "$($homes | ForEach-Object { "$(Test-Path "Env:$_") $([Environment]::GetEnvironmentVariable($_))" })" $before
+    $starts = (Get-Lines 'starts.txt').Count
+    Test-Has 'a name the build does not know, with a login' (Invoke-Qa 'open' @{ With = 'AURORA_NO_SUCH=1' }).Said 'does not know AURORA_NO_SUCH'
+    if ($system -eq 'windows') {
+        # a PC whose folders are set to a fixed place
+        function global:powershell { $global:QaTest.Fixed; 'asked' }
+        $global:QaTest.Fixed = 'LocalApplicationData', 'MyPictures'
+        Test-Has 'a viewer that would be on the settings of the tester' (Invoke-Qa 'open').Said 'This PC keeps its AppData folder in a fixed place'
+        Test-Is 'none of these started the viewer with a login' (Get-Lines 'starts.txt').Count $starts
+        $global:QaTest.Fixed = 'MyPictures'
+        $run = Invoke-Qa 'open'
+        Test-Has 'photos that go to a fixed place' "$($run.Code) $($run.Said)" 'keeps its Pictures or Videos folder in a fixed place'
+        Remove-Item function:powershell
+    } else { Test-Is 'it did not start the viewer with a login' (Get-Lines 'starts.txt').Count $starts }
     Test-Has 'no variable of the demo goes with a login' (Invoke-Qa 'open' @{ With = 'AURORA_DEMO_POS=1' }).Said 'belongs to the offline demo'
     $env:QA_STAND_IN = 'crash'
     $run = Invoke-Qa 'open'
@@ -272,7 +302,7 @@ try {
     $json = [IO.File]::ReadAllText("$dir/report/results.json") | ConvertFrom-Json
     Test-Is 'the results' "$($json.commit) $($json.steps[0].result) $($json.steps[1].result) $($json.version)" "$sha failed not tried $version"
     Test-Is 'the verdict' $json.verdict '2 step(s): 1 failed, 1 not tried. The viewer crashed 2 time(s).'
-    Test-Is 'the starts' "$(@($json.steps[0].runs).Count) $(@($json.windows).Count)" '2 3'
+    Test-Is 'the starts' "$(@($json.steps[0].runs).Count) $(@($json.windows).Count)" "2 $(if ($system -eq 'windows') { 4 } else { 3 })"
     $page = [IO.File]::ReadAllText("$dir/report/report.html")
     Test-Is 'nothing of the text is a script or a picture of the page' "$($page -match '<script|<img src=x') $($page -match 'script-src')" 'False False'
     Test-Has 'it is there as text' $page 'waves &lt;script&gt;alert(1)&lt;/script&gt;'
@@ -298,7 +328,22 @@ try {
     Test-Has 'a pull request without steps' "$($run.Code) $($run.Said)" 'has no steps for a tester'
     New-Item -ItemType Directory -Force -Path "$root/qa/pr/7-mine", "$root/qa/pr/77-abcdef012/viewer" | Out-Null
     [IO.File]::WriteAllText("$root/qa/pr/77-abcdef012/session.json", '{}')
+    # a viewer of the test that is still open: the stand-in itself on Windows,
+    # elsewhere a shell of that name (a script is known by its interpreter)
+    $file = "$root/qa/pr/7-012345678/viewer/aurora-viewer"
+    New-Item -ItemType Directory -Force -Path (Split-Path $file) | Out-Null
+    if ($system -eq 'windows') {
+        Copy-Item -LiteralPath "$root/viewer/aurora-viewer.exe" -Destination "$file.exe"
+        $env:QA_STAND_IN = 'elsewhere'; Remove-Item -LiteralPath $env:QA_PID -ErrorAction SilentlyContinue
+        $open = Start-Process "$file.exe" -WindowStyle Hidden -PassThru
+    } else { Copy-Item -LiteralPath '/bin/sh' -Destination $file; $open = Start-Process $file -ArgumentList '-c', '"sleep 20; :"' -PassThru }
+    for ($i = 0; $i -lt 50 -and -not (Test-InUse "$root/qa/pr/7-012345678"); $i++) { Start-Sleep -Milliseconds 100 }
     $run = Invoke-Qa 'clean'
+    Test-Is 'nothing is deleted while a viewer is open' "$($run.Code) $($run.Said.Contains('is still open')) $(Test-Path -LiteralPath "$dir/viewer")" '2 True True'
+    if ($system -eq 'windows') { taskkill /T /F /PID $open.Id 2>&1 | Out-Null } else { $open.Kill($true) }
+    $open.WaitForExit(); $env:QA_STAND_IN = ''
+    $run = Invoke-Qa 'clean'
+    Test-Is 'the one used last still goes on' (Get-ChildItem -Path "$root/qa/pr/7-*/session.json" | Sort-Object LastWriteTimeUtc)[-1].Directory.Name '7-012345678'
     Test-Is 'cleaning up' "$($run.Code) $(@('viewer', 'work', 'profile', 'report' | ForEach-Object { Test-Path -LiteralPath "$dir/$_" }))" '0 False False False True'
     Test-Is 'what is not of this pull request stays' "$(Test-Path -LiteralPath "$root/qa/pr/7-mine") $(Test-Path -LiteralPath "$root/qa/pr/77-abcdef012/viewer")" 'True True'
 } finally {
