@@ -60,6 +60,17 @@ impl AppearanceQueue {
         Some(request)
     }
 
+    /// The region stepped the outfit version and answered `version`: that is
+    /// its newest, so a higher one sent or held before must not keep it back.
+    pub fn stepped(&mut self, version: i32) {
+        if self.last_sent.is_some_and(|sent| sent > version) {
+            self.last_sent = None;
+        }
+        if self.wanted.as_ref().is_some_and(|held| held.cof_version > version) {
+            self.wanted = None;
+        }
+    }
+
     /// The running request ended: the held one to send next, if any.
     fn finished(&mut self, success: bool) -> Option<Request> {
         if !success {
@@ -132,6 +143,31 @@ mod tests {
         assert_eq!(queue.request(asked(9)), Some(asked(9)));
         assert_eq!(queue.request(asked(10)), None, "running");
         assert_eq!(queue.finished(false), Some(asked(10)), "held through a failure");
+        assert_eq!(queue.finished(true), None);
+    }
+
+    /// A rebake while a higher version is out: the stepped one is still sent,
+    /// also when the higher one then fails.
+    #[test]
+    fn a_stepped_version_is_not_held_back_by_a_higher_one() {
+        for higher_succeeds in [false, true] {
+            let mut queue = AppearanceQueue::default();
+            assert!(queue.request(asked(12)).is_some());
+            assert_eq!(queue.request(asked(13)), None, "held");
+            queue.stepped(10);
+            assert_eq!(queue.request(asked(10)), None, "one at a time");
+            assert_eq!(queue.finished(higher_succeeds), Some(asked(10)));
+            assert_eq!(queue.finished(true), None);
+        }
+    }
+
+    /// Stepping to the version already out does not send it twice.
+    #[test]
+    fn a_stepped_version_already_sent_is_not_sent_again() {
+        let mut queue = AppearanceQueue::default();
+        assert!(queue.request(asked(10)).is_some());
+        queue.stepped(10);
+        assert_eq!(queue.request(asked(10)), None);
         assert_eq!(queue.finished(true), None);
     }
 

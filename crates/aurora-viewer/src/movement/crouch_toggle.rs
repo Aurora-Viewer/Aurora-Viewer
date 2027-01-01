@@ -25,6 +25,8 @@ pub struct CrouchToggle {
     latched: bool,
     /// The Down key was held on the last frame (presses are edges).
     was_down: bool,
+    /// Whether the keyboard's key set the latch, not a gamepad's button.
+    latched_by_key: Option<bool>,
 }
 
 impl CrouchToggle {
@@ -48,6 +50,14 @@ impl CrouchToggle {
             self.latched = !self.latched;
         }
         self.latched
+    }
+
+    /// The keyboard's part of `down`, this frame's result of `apply`: the key
+    /// is held, or it set the latch. A gamepad's crouch is not in it, held or
+    /// latched (GameControlData carries the gamepad's own button).
+    pub fn keyboard_down(&mut self, key: bool, down: bool, sitting: bool) -> bool {
+        self.latched_by_key = self.latched.then(|| self.latched_by_key.unwrap_or(key));
+        down && (key || (self.latched_by_key == Some(true) && !sitting))
     }
 }
 
@@ -133,6 +143,38 @@ mod tests {
         assert!(c.apply(true, false, false, false, false));
         assert!(!c.apply(true, true, false, false, false));
         assert!(!c.apply(true, false, false, false, false), "back on land, still let go");
+    }
+
+    #[test]
+    fn a_gamepads_crouch_is_not_the_keyboards() {
+        let mut c = CrouchToggle::default();
+        // one frame: (avatar crouches, crouch counts as the keyboard's)
+        let mut frame = |on: bool, sitting: bool, key: bool, pad: bool| {
+            let down = c.apply(on, false, sitting, key || pad, false);
+            (down, c.keyboard_down(key, down, sitting))
+        };
+        // toggle off: as held
+        assert_eq!(frame(false, false, false, true), (true, false));
+        assert_eq!(frame(false, false, true, true), (true, true));
+        assert_eq!(frame(false, false, false, true), (true, false), "key released, button still held");
+        assert_eq!(frame(false, false, false, false), (false, false));
+        // latched by the gamepad, let go by the key
+        assert_eq!(frame(true, false, false, true), (true, false));
+        assert_eq!(frame(true, false, false, false), (true, false), "button released: still crouched");
+        assert_eq!(frame(true, false, true, false), (false, false));
+        assert_eq!(frame(true, false, false, false), (false, false));
+        // latched by the key, let go by the gamepad
+        assert_eq!(frame(true, false, true, false), (true, true));
+        assert_eq!(frame(true, false, false, false), (true, true));
+        assert_eq!(frame(true, true, false, true), (true, false), "seated, the latch is ignored");
+        assert_eq!(frame(true, true, false, false), (false, false));
+        assert_eq!(frame(true, false, false, true), (false, false));
+        assert_eq!(frame(true, false, false, false), (false, false));
+        // the next latch of the gamepad is its own again, whatever the key
+        // does before the button is released
+        assert_eq!(frame(true, false, false, true), (true, false));
+        assert_eq!(frame(true, false, true, true), (true, true));
+        assert_eq!(frame(true, false, false, false), (true, false));
     }
 
     #[test]

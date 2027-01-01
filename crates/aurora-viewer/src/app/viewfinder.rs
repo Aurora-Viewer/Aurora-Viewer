@@ -119,12 +119,18 @@ impl App {
     /// HUDs show (and take clicks): every one of them while they are wanted
     /// (`huds_wanted`), else those RLVa locks, alone (`World::kept_huds`);
     /// in the viewfinder the photo's own choice, so that the screen shows
-    /// what the photo will hold; none while the Director's track plays
-    /// with "Hide HUDs" (a HUD locked by RLVa still shows).
+    /// what the photo will hold: its HUDs switch, or the HUDs its isolation
+    /// keeps, and all of them while they are being chosen
+    /// (`app::photo_isolate`); none while the Director's track plays
+    /// with "Hide HUDs" (a HUD locked by RLVa still shows). A part of a
+    /// photo keeps the answer its photo began with.
     pub(super) fn huds_shown(&self) -> bool {
-        (self.huds_wanted() || self.world.rlva_has_locked_hud())
-            && (!self.viewfinder_on() || self.settings.snapshot.huds)
-            && !self.director_hides_huds()
+        self.snapshots.part_huds().map_or_else(|| self.huds_shown_live(), |huds| huds.shown)
+    }
+
+    pub(super) fn huds_shown_live(&self) -> bool {
+        let shown = (self.huds_wanted() || self.world.rlva_has_locked_hud()) && (!self.viewfinder_on() || self.settings.snapshot.huds);
+        (shown || self.photo_frames_huds()) && !self.director_hides_huds()
     }
 
     /// The user's choice: Show HUDs and, in immersive mode, its button
@@ -289,6 +295,7 @@ impl App {
             v.countdown = None;
             v.pad = Default::default();
             v.dock_menu = None;
+            v.open_shutter = false;
             if v.menu || v.help || v.drawer || v.presets || v.light || v.pressed || v.pick.is_some() {
                 v.menu = false;
                 v.help = false;
@@ -375,14 +382,19 @@ impl App {
         // locked on avatars: the lens stays on their heads as they (or the
         // camera) move, like a camera's subject tracking; a group's zone
         // follows its nearest and farthest subjects
-        self.snapshots.vf.zone = None;
-        if self.settings.snapshot.dof.focus == PhotoFocus::Click && !self.snapshots.vf.subjects.is_empty() {
+        let locked = self.settings.snapshot.dof.focus == PhotoFocus::Click && !self.snapshots.vf.subjects.is_empty();
+        if locked && self.strobe_poses_head() {
+            // (the group's zone stays too)
+            self.snapshots.vf.af.go_on(now);
+        } else if locked {
             let distances = self.vf_subject_distances(eye, at);
             let zone = vf::group_zone(&distances);
             self.snapshots.vf.zone = zone;
             if let Some(target) = zone.map(|z| z.middle).or(distances.first().copied()) {
                 self.snapshots.vf.af.follow(target, now);
             }
+        } else {
+            self.snapshots.vf.zone = None;
         }
         match self.settings.snapshot.dof.focus {
             PhotoFocus::Manual => {
@@ -390,8 +402,9 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                // (Edit on, the pointer is on what is moved: the focus stays)
-                let over_ui = self.interface_under_cursor() || self.photo_editing();
+                // (Edit on, the pointer is on what is moved, and with Paint on it
+                // is the light: the focus stays)
+                let over_ui = self.interface_under_cursor() || self.photo_editing() || self.snapshots.ui.paint;
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)
@@ -730,6 +743,12 @@ impl App {
         // clicked: the focus stays where it is
         if self.texture_pipette() || self.color_pipette() {
             return false;
+        }
+        // Paint on: a stroke begins, once the press has closed what covers the
+        // picture (app::painting)
+        if self.snapshots.ui.paint && self.painting_able() && !self.ctrl {
+            let v = &mut self.snapshots.vf;
+            return v.dock_menu.take().is_some() | std::mem::take(&mut v.menu) | std::mem::take(&mut v.help) || self.painting_press();
         }
         // Edit on: the press is the Build tools' (Ctrl + drag rotates), once
         // it has closed what covers the picture
@@ -1304,6 +1323,7 @@ impl App {
             edit: self.photo_edit_button(),
             reel: &reel,
             placed: self.placed_view(),
+            painting: self.painting_here(),
             placed_texture: self.placed_texture_shown(),
             images: &self.ui_images,
         };

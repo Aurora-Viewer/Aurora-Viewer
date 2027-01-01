@@ -38,12 +38,16 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod lut_packs;
 pub mod luts;
+pub mod painting;
 pub mod placed_lights;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
 pub mod reel;
 pub mod save;
+pub mod strobe;
+pub mod sum_plan;
+pub mod true_lens;
 pub mod viewfinder;
 
 use glam::{Mat4, Vec4};
@@ -322,6 +326,10 @@ pub struct Settings {
     /// The looks starred in the filters catalogue, by id, in the order they
     /// were starred (`looks::favorites_first`, the ★ list).
     pub look_favorites: Vec<String>,
+    /// The light in the hand of a light painting (`painting`).
+    pub brush: painting::Brush,
+    /// How a strobe's poses are shown (`strobe`).
+    pub strobe: strobe::Look,
     /// The 360° snapshot window's (`capture_360`).
     pub capture_360: capture_360::Settings,
 }
@@ -361,6 +369,8 @@ impl Default for Settings {
             looks: Vec::new(),
             look_settings: Default::default(),
             look_favorites: Vec::new(),
+            brush: Default::default(),
+            strobe: Default::default(),
             capture_360: Default::default(),
         }
     }
@@ -379,6 +389,8 @@ impl Settings {
         }
         // FSRememberSnapshotPathSessions off: the folder lasts one session
         self.dof.sanitize();
+        self.brush.sanitize();
+        self.strobe.sanitize();
         if !self.remember_folder {
             self.folder = None;
         }
@@ -527,6 +539,14 @@ pub struct TilePass {
     pub draw: Tile,
 }
 
+/// The pixels `parts` draw in all, their guard bands included.
+pub fn drawn_pixels(parts: &[TilePass]) -> u64 {
+    parts
+        .iter()
+        .map(|part| u64::from(part.draw.width) * u64::from(part.draw.height))
+        .sum()
+}
+
 /// Photo pixels drawn around a tile on each side it shares with another
 /// tile, then cropped, at least. The screen-space passes read the depth
 /// around each pixel: GTAO's horizon search, its normal and its edges, the
@@ -624,8 +644,8 @@ pub fn blank(rgba: &[u8]) -> bool {
 /// Whether a pass is drawn again in smaller parts: it read back black
 /// ([`blank`]), or no frame came back for it. A cut-out photo is black where
 /// nothing is drawn: its black is not checked. A single pass with the
-/// interface or the HUDs (`overlaid`) that has no frame is not split: parts
-/// leave them out.
+/// interface (`overlaid`) that has no frame is not split: parts leave it
+/// out.
 pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
     match frame {
         Some(rgba) => !cutout && blank(rgba),
@@ -642,8 +662,8 @@ pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
 /// estimate (`GpuCost`), which scales a frame of the window to the photo.
 pub const PASS_GPU_MS: f32 = 500.0;
 
-/// The GPU time of a photo that shows the interface or the HUDs (ms):
-/// they are drawn in a single pass only (the window places them on its own
+/// The GPU time of a photo that shows the interface (ms):
+/// it is drawn in a single pass only (the window places it on its own
 /// screen), so such a photo is split only past three times
 /// [`PASS_GPU_MS`], still within the driver's limit, the estimate erring
 /// slow.
@@ -826,9 +846,8 @@ pub fn plan(size: (u32, u32), max_side: u32, max_pixels: u64, guard: u32) -> Vec
 }
 
 /// The parts of a photo ([`plan`]), none larger than `ordered` pixels
-/// ([`ordered_pixels`]). One that shows the interface or the HUDs
-/// (`overlaid`) and that a single pass draws stays whole: its parts would
-/// leave them out.
+/// ([`ordered_pixels`]). One that shows the interface (`overlaid`) and that
+/// a single pass draws stays whole: its parts would leave it out.
 pub fn plan_ordered(size: (u32, u32), max_side: u32, max_pixels: u64, ordered: u64, overlaid: bool, guard: u32) -> Vec<TilePass> {
     if overlaid {
         let tiles = plan(size, max_side, max_pixels, guard);
@@ -892,6 +911,15 @@ pub fn stitch(photo: &mut [u8], photo_width: u32, pass: TilePass, pixels: &[u8])
         let start = ((keep.y as usize + y) * photo_width as usize + keep.x as usize) * 4;
         photo[start..start + row].copy_from_slice(&pixels[from..from + row]);
     }
+}
+
+/// Which effect of the open shutter the photo has: the one whose page is chosen,
+/// never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Effect {
+    #[default]
+    Painting,
+    Strobe,
 }
 
 /// The instant a photo drawn in several frames shows, kept from its first
