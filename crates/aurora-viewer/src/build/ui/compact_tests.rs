@@ -3913,6 +3913,100 @@ fn pbr_repeats_per_meter_edits_the_material_transforms() {
     }
 }
 
+/// #7559: a material whose item the agent cannot modify, or contents not
+/// listed yet, do not hold back the placement of the PBR faces of an object
+/// it can modify, nor their repeats per meter (LLPanelFace::updateUIGLTF); the
+/// material's own values stay locked. On an object it cannot modify nothing
+/// shows. Both window styles.
+#[test]
+fn a_locked_material_still_takes_a_placement() {
+    let asset = uuid::Uuid::from_u128(0x7559);
+    let sent = |inspector: &Inspector| {
+        inspector.tool.out.iter().any(|command| {
+            matches!(
+                command,
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::Cap { cap, .. }) if cap == "ModifyMaterialParams"
+            )
+        })
+    };
+    for legacy in [false, true] {
+        for listed in [false, true] {
+            for repeats in [false, true] {
+                let case = format!("legacy={legacy} listed={listed} repeats={repeats}");
+                let mut inspector = material_inspector();
+                inspector.settings.legacy_window = legacy;
+                inspector.tool.tab = 3;
+                inspector.tool.ui.tex_tab = 1;
+                let key_ = inspector.tool.selection[0];
+                let idx = inspector.world.objects.index_of(&key_).unwrap();
+                let object = inspector.world.objects.get_mut(idx).unwrap();
+                object.scale = glam::Vec3::splat(2.0);
+                object.extra.render_materials = vec![(u8::MAX, asset)];
+                let object = object.full_id;
+                inspector.scene.materials.insert(asset, aurora_assets::PbrMaterial::default());
+                if listed {
+                    let held = aurora_net::inventory::InvItem {
+                        id: uuid::Uuid::from_u128(5),
+                        asset_id: asset,
+                        asset_type: 57,
+                        owner: inspector.world.agent_id,
+                        owner_mask: crate::world::inventory::actions::COPY | crate::world::inventory::actions::TRANSFER,
+                        ..Default::default()
+                    };
+                    inspector.tool.contents_ready(&inspector.world, idx);
+                    inspector.tool.on_task_inventory(
+                        &inspector.world,
+                        object,
+                        Some(1),
+                        vec![crate::build::task_inventory::from_inventory(object, &held)],
+                    );
+                }
+                assert!(!inspector.tool.material_edit_allowed(&inspector.world, &[(idx, 0)]), "{case}");
+                inspector.show(vec![]);
+                crate::ui::widgets::size_floater(&inspector.ctx, super::super::INSPECTOR_ID, egui::vec2(390.0, 1500.0));
+                for _ in 0..5 {
+                    inspector.show(vec![]);
+                }
+                let (_, texts) = inspector.show(vec![]);
+                let field = if repeats {
+                    row_field(&texts, aurora_i18n::tr!("build-ui-texture-repeats-meter")).map(|(_, rect)| rect)
+                } else {
+                    uv_field(&texts, 0).map(|(_, (_, rect))| rect)
+                };
+                let field = field.unwrap_or_else(|| panic!("{case}: no field"));
+                press(&mut inspector, field.center());
+                inspector.tool.out.clear();
+                inspector.show(vec![egui::Event::Text("4".into())]);
+                key(&mut inspector, egui::Key::Enter);
+                inspector.show(vec![]);
+                assert!(sent(&inspector), "{case}: the placement is sent");
+                let over = BuildTool::gltf_override(&inspector.world, idx, 0);
+                let want = if repeats { [8.0, 8.0] } else { [4.0, 1.0] };
+                assert_eq!(over.transforms[0].scale, want, "{case}");
+                // only the placement: the material's own values are not touched
+                assert_eq!(
+                    aurora_assets::material::PbrOverride {
+                        transforms: Default::default(),
+                        ..over
+                    },
+                    Default::default(),
+                    "{case}"
+                );
+
+                inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MODIFY;
+                for _ in 0..2 {
+                    inspector.show(vec![]);
+                }
+                let (_, texts) = inspector.show(vec![]);
+                assert!(
+                    uv_field(&texts, 0).is_none(),
+                    "{case}: no field on an object that cannot be modified"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn gltf_repeats_follow_the_faces_axes() {
     let t = aurora_assets::material::TextureTransform {
