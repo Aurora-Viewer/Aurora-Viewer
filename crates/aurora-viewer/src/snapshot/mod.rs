@@ -467,10 +467,10 @@ impl Settings {
 
     /// Keep the proportions of the typed size, or type it freely. An aspect
     /// turned by [`Self::flip_custom`] stays so unless the size was typed
-    /// back the other way since.
+    /// back the other way since (a square lies neither way).
     pub fn set_keep_ratio(&mut self, keep: bool, window: (u32, u32)) {
         self.keep_ratio = keep;
-        self.custom_turned &= self.lies_across(window);
+        self.custom_turned &= self.custom[0] == self.custom[1] || self.lies_across(window);
     }
 
     /// The typed size is a portrait and the chosen aspect a landscape, or

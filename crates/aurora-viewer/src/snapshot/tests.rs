@@ -321,12 +321,24 @@ fn a_size_typed_freely_flips_without_its_aspect() {
     s.set_keep_ratio(true, win);
     s.set_custom(Some(1080), None, win);
     assert_eq!(s.custom, [1080, 1920]);
+    // (typed down to the smallest square and unlocked meanwhile: the same)
+    s.aspect = Aspect::R3x2;
+    s.custom = [3000, 2000];
+    s.flip_custom(win);
+    s.set_custom(Some(2), None, win);
+    s.set_custom(None, Some(2), win);
+    assert_eq!(s.custom, [32, 32]);
+    for keep in [false, true] {
+        s.set_keep_ratio(keep, win);
+    }
+    s.set_custom(Some(2000), None, win);
+    assert_eq!(s.custom, [2000, 3000]);
     // typed back to a landscape meanwhile, it is one
     s.set_keep_ratio(false, win);
-    s.set_custom(Some(3000), None, win);
+    s.set_custom(Some(4000), None, win);
     s.set_keep_ratio(true, win);
     s.set_custom(Some(1920), None, win);
-    assert_eq!(s.custom, [1920, 1080]);
+    assert_eq!(s.custom, [1920, 1280]);
     // the largest sizes hold both ways
     for size in [[15_360, 8_640], [8_640, 15_360]] {
         s.custom = size;
