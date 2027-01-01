@@ -468,7 +468,7 @@ pub struct SoundManager {
     tx: crossbeam_channel::Sender<(Uuid, Option<Arc<SoundClip>>, bool)>,
     /// Object sounds by object id.
     sources: HashMap<Uuid, Source>,
-    /// One-shots to remove from the object snapshots after this pass.
+    /// One-shots to mark consumed in the object snapshots after this pass.
     discarded: Vec<(Uuid, Uuid)>,
     triggered: Vec<Triggered>,
     /// Interface sounds waiting for their clip.
@@ -487,6 +487,8 @@ pub struct SoundManager {
     /// World voices whose stop the mixer's full command queue dropped:
     /// resent by `update` until the stop lands.
     stops_retry: Vec<u64>,
+    /// Removing a loop drops its Source, but the mixer can still own the voice.
+    removed_loop_stops: HashMap<Uuid, u64>,
     /// When the decoded sounds were last held against their limits.
     trimmed: Option<Instant>,
     /// Dropped sources since the last per-minute summary, by kind
@@ -560,6 +562,7 @@ impl SoundManager {
             doppler: Default::default(),
             heard: Default::default(),
             stops_retry: Vec::new(),
+            removed_loop_stops: HashMap::new(),
             trimmed: None,
             drops_since_summary: (0, 0),
             parked_drops_since_summary: 0,
@@ -710,7 +713,7 @@ impl SoundManager {
                 && o.sound.id == sound
                 && o.sound.flags & FLAG_LOOP == 0
             {
-                o.sound.id = Uuid::nil();
+                o.sound_discarded = true;
             }
         }
     }
@@ -718,6 +721,15 @@ impl SoundManager {
     #[cfg(test)]
     pub fn set_attached_filtered(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, allowed: bool) {
         self.admit_sound(engine, object, sound, Instant::now(), true, allowed);
+    }
+
+    /// Re-sent snapshots still update attenuation, even after filtering.
+    pub fn admit_snapshot(&mut self, engine: Option<&AudioEngine>, o: &crate::world::objects::Object, now: Instant, allowed: bool) {
+        if o.sound_discarded {
+            self.set_radius(o.full_id, o.sound.radius);
+        } else {
+            self.admit_sound(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now), false, allowed);
+        }
     }
 
     /// Packets carry a fresh deadline. A snapshot keeps the original one,
@@ -818,9 +830,16 @@ impl SoundManager {
                 return;
             };
             if s.flags & FLAG_LOOP != 0 {
-                // llStopSound: the loop goes away
-                if let Some(p) = s.playing {
-                    stop(engine, &mut self.stops_retry, p.voice);
+                // llStopSound removes the loop, not its outstanding stop.
+                if let Some(p) = s.playing
+                    && !stop(engine, &mut self.stops_retry, p.voice)
+                {
+                    s.stopped_voice = Some(p.voice);
+                }
+                if let Some(voice) = s.stopped_voice.or(s.suspended_voice)
+                    && self.stops_retry.contains(&voice)
+                {
+                    self.removed_loop_stops.insert(object, voice);
                 }
                 self.sources.remove(&object);
             } else {
@@ -1076,6 +1095,7 @@ impl SoundManager {
         }
         self.sources.clear();
         self.discarded.clear();
+        self.removed_loop_stops.clear();
         self.triggered.clear();
         // and whatever Sfx voice was lost track of before: nothing of the
         // session left sounds once it has ended
@@ -1369,6 +1389,7 @@ impl SoundManager {
         if let Some(e) = engine {
             self.stops_retry.retain(|&voice| !e.stop_world(voice));
         }
+        self.removed_loop_stops.retain(|_, voice| self.stops_retry.contains(voice));
         self.update_previews(engine, world, now);
         // Blacklist checks cover pending assets and already playing sounds,
         // including AttachedSound packets whose snapshot still contains nil.
@@ -1737,7 +1758,9 @@ impl SoundManager {
                     s.flags & FLAG_LOOP != 0,
                     s.playing,
                     key,
-                    s.stopped_voice.or(s.suspended_voice),
+                    s.stopped_voice
+                        .or(s.suspended_voice)
+                        .or_else(|| self.removed_loop_stops.get(&key).copied()),
                     s.asked,
                 )
             } else {
@@ -1851,7 +1874,7 @@ impl SoundManager {
                         continue;
                     }
                     // A filtered loop was retained without preloading its asset.
-                    if looped && !self.clips.contains_key(&sound) {
+                    if looped && self.clips.get(&sound).is_none_or(|clip| clip.state == 5) {
                         self.want(sound);
                     }
                     let Some(clip) = self.ready(&sound) else {
@@ -2785,6 +2808,74 @@ mod tests {
         sounds.insert(sound.id, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
         sounds.update(None, &world, &listener, now + Duration::from_millis(10));
         assert_eq!(sounds.voices(), 0);
+    }
+
+    #[test]
+    fn denied_replacement_keeps_the_removed_loops_stop_until_the_mixer_accepts_it() {
+        let world = hud_world();
+        let worn = object_id(&world, 9100);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-loop-gate-tests"));
+        let shot = AttachedSound {
+            id: Uuid::from_u128(1),
+            gain: 1.0,
+            ..Default::default()
+        };
+        sounds.insert(shot.id, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        let now = Instant::now();
+        sounds.set_attached_filtered(None, worn, AttachedSound { flags: FLAG_LOOP, ..shot }, true);
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 1);
+        // The mixer refused the loop's stop just before its replacement.
+        silence_attached(sounds.sources.get_mut(&worn).unwrap(), now, |voice| {
+            sounds.stops_retry.push(voice);
+            false
+        });
+        sounds.set_attached_filtered(None, worn, shot, false);
+        assert!(!sounds.sources.contains_key(&worn));
+        sounds.set_attached_filtered(None, worn, shot, true);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0);
+        sounds.stops_retry.clear();
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_eq!(sounds.voices(), 1);
+        assert!(sounds.removed_loop_stops.is_empty());
+    }
+
+    #[test]
+    fn a_retained_loop_requests_its_evicted_clip_only_when_allowed() {
+        let mut world = hud_world();
+        let worn = object_id(&world, 9100);
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        world.gesture_sounds_friends_only = true;
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-eviction-tests"));
+        let id = Uuid::from_u128(900003);
+        sounds.insert(id, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.clips.get_mut(&id).unwrap().kept = false;
+        sounds.release_idle();
+        assert_eq!(sounds.clips[&id].state, 5);
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        sounds.set_attached_filtered(
+            None,
+            worn,
+            AttachedSound {
+                id,
+                gain: 1.0,
+                flags: FLAG_LOOP,
+                ..Default::default()
+            },
+            false,
+        );
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.clips[&id].state, 5);
+        world.gesture_sounds_friends_only = false;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.clips[&id].state, 0);
+        sounds.clips.get_mut(&id).unwrap().state = 2;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_eq!(sounds.clips[&id].state, 2);
     }
 
     #[test]

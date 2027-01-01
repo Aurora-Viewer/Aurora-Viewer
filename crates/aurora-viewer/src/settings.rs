@@ -5041,6 +5041,11 @@ impl Settings {
             cache_location,
             ..Settings::default()
         };
+        // Reset the shared fallback as well as the live account. The Undo
+        // snapshot owns its previous binding and keeps the original fallback.
+        if let Some(binding) = &mut self.friend_sounds_account {
+            binding.shared = self.audio.gesture_sounds_friends_only;
+        }
         // the account logged in keeps its file, its responses and the shared
         // ones back to the defaults; the other accounts keep theirs
         if let Some((file, _)) = responses {

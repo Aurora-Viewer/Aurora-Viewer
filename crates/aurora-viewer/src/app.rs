@@ -2376,6 +2376,7 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
 /// stored sound, never in `owner_id`, which other features read as the
 /// object's ownership.
 fn store_packet_sound(o: &mut crate::world::objects::Object, sound: uuid::Uuid, gain: f32, flags: u8, owner: uuid::Uuid) {
+    o.sound_discarded = false;
     o.sound.id = sound;
     o.sound.gain = gain;
     o.sound.flags = flags;
@@ -2462,14 +2463,7 @@ fn restore_suppressed_sounds(
         }
         suppressed.remove(&id);
         // Restore the radius even when the sound manager rejects a stale one-shot.
-        sounds.admit_sound(
-            engine,
-            id,
-            o.sound,
-            o.sound_asked.unwrap_or(now),
-            false,
-            world.friend_sound_allowed(id, o.packet_sound_owner),
-        );
+        sounds.admit_snapshot(engine, o, now, world.friend_sound_allowed(id, o.packet_sound_owner));
     }
 }
 
@@ -8040,9 +8034,7 @@ impl App {
                 );
             } else {
                 self.sound_blocks.1.remove(&o.full_id);
-                self.scene
-                    .sounds
-                    .admit_sound(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now), false, allowed);
+                self.scene.sounds.admit_snapshot(engine, o, now, allowed);
             }
         }
         changed.clear();
@@ -31659,7 +31651,7 @@ mod tests {
             let mut sounds = SoundManager::new(cache.0.clone());
             sounds.insert(shot.id, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
             let o = world.objects.get_mut_untracked(idx).unwrap();
-            o.sound = shot;
+            store_packet_sound(o, shot.id, shot.gain, shot.flags, Uuid::nil());
             o.sound_update = false;
             world.gesture_sounds_friends_only = denied_at_start;
             sounds.set_attached_filtered(None, id, shot, world.friend_sound_allowed(id, Uuid::nil()));
@@ -31667,13 +31659,19 @@ mod tests {
             world.gesture_sounds_friends_only = true;
             sounds.update(None, &world, &listener, Instant::now());
             sounds.forget_discarded(&mut world);
-            assert!(world.objects.get(idx).unwrap().sound.id.is_nil());
+            let snapshot = world.objects.get(idx).unwrap();
+            assert_eq!(snapshot.sound.id, shot.id);
+            assert!(snapshot.sound_discarded);
+            sounds.admit_snapshot(None, snapshot, Instant::now(), true);
             world.gesture_sounds_friends_only = false;
             let mut suppressed = HashSet::from([id]);
             restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, Instant::now());
             assert!(suppressed.is_empty());
             sounds.update(None, &world, &listener, Instant::now());
             assert_eq!(sounds.voices(), 0);
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            store_packet_sound(o, shot.id, shot.gain, shot.flags, Uuid::nil());
+            assert!(!o.sound_discarded);
             sounds.set_attached_filtered(None, id, shot, true);
             sounds.update(None, &world, &listener, Instant::now());
             assert_eq!(sounds.voices(), 1);

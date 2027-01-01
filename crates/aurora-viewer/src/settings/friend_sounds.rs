@@ -263,6 +263,27 @@ mod tests {
     }
 
     #[test]
+    fn friends_sounds_reset_after_login_resets_the_shared_fallback_and_undo_keeps_it() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut settings = Settings::default();
+        settings.audio.gesture_sounds_friends_only = true;
+        settings.bind_friend_sounds(Uuid::from_u128(1), path.clone());
+        let mut before = settings.clone();
+        settings.reset_keeping_account_holding(None);
+        assert!(!settings.audio.gesture_sounds_friends_only);
+        let mut projected = settings.clone();
+        projected.shared_friend_sounds();
+        assert!(!projected.audio.gesture_sounds_friends_only);
+        before.keep_friend_sounds_on_undo(&settings, true);
+        settings.release_friend_sounds_account();
+        assert!(!settings.audio.gesture_sounds_friends_only);
+        before.release_friend_sounds_account();
+        assert!(before.audio.gesture_sounds_friends_only);
+        assert_eq!(read(&path).unwrap(), Some(true));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn friends_sounds_reset_during_login_persists_and_undo_restores_the_loaded_choice() {
         let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
         std::fs::write(&path, b"true").unwrap();
