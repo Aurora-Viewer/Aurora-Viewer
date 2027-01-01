@@ -3,7 +3,8 @@
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
 //   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
 //   newview/llinventoryobserver.cpp, newview/llinventoryobserver.h,
-//   newview/llinventorypanel.cpp
+//   newview/llinventorypanel.cpp, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -406,8 +407,14 @@ pub(super) fn contents(
 ) {
     // In the split view each pane is an explorer, without the column below
     // the medium width (Dolphin's split view keeps its places panel aside).
+    // A single folder window ("Open in a new window") is the explorer at
+    // every width, and never has the column: it shows one folder, as the
+    // single folder mode of the Second Life viewer's LLPanelMainInventory
+    // (indra/newview/llpanelmaininventory.cpp), which has no tree (#6210).
     let width = Layout::for_width(ui.available_width());
-    let narrow = st.split && width == Layout::Compact;
+    st.narrow_width = width == Layout::Compact;
+    let single = st.single_folder.is_some();
+    let narrow = (st.split || single) && width == Layout::Compact;
     let layout = if narrow { Layout::Medium } else { width };
     st.aurora = Some(Frame {
         layout,
@@ -441,7 +448,7 @@ pub(super) fn contents(
     }
     match layout {
         Layout::Compact => compact(ui, p, icons, inv, st, prefs, facts, images, actions),
-        Layout::Medium | Layout::Wide => explorer(ui, p, icons, inv, st, prefs, facts, images, actions, layout, narrow),
+        Layout::Medium | Layout::Wide => explorer(ui, p, icons, inv, st, prefs, facts, images, actions, layout, narrow || single),
     }
     row_menu(ui, p, inv, st, prefs, facts, actions);
 }
@@ -2996,6 +3003,27 @@ mod tests {
         assert!(results(false, folder).contains(&note), "one window searches the whole inventory");
         assert!(results(true, parent).contains(&note), "found in the folder shown");
         assert!(!results(true, folder).contains(&note), "not found from a folder it is not in");
+    }
+
+    /// "Open in a new window" shows one folder: no column of the whole
+    /// inventory beside it, at any width, and the explorer even when narrow
+    /// (#6210).
+    #[test]
+    fn a_single_folder_window_is_the_explorer_without_the_column() {
+        for width in [DEFAULT_SIZE.x, 800.0, WIDE_SIZE] {
+            let mut h = Harness::new(width);
+            crate::world::inventory::demo::seed_sidebar(&mut h.inv);
+            let folder = Uuid::from_u128(8000);
+            h.st.browse = folder;
+            h.st.single_folder = Some(single_folder::Nav::at(folder));
+            h.frames(4);
+            assert!(h.st.side.scroll.is_none(), "no column at {width}");
+            assert!(
+                h.st.aurora.is_some_and(|frame| frame.layout != Layout::Compact),
+                "the explorer at {width}"
+            );
+            assert_eq!(h.st.browse, folder);
+        }
     }
 
     #[test]
