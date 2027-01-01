@@ -1023,6 +1023,8 @@ pub struct HairPose {
     pub head_rot: Quat,
     pub chest_pos: Vec3,
     pub chest_rot: Quat,
+    // Endpoints of the lower back while the fitted surface streams.
+    lower_back: [Vec3; 2],
     pub floor_z_world: Option<f32>,
     /// Left & right thigh forward pitch cosines (`mHipLeft`/`mHipRight`) for smooth walking bob.
     pub thigh_fwd: [f32; 2],
@@ -1041,6 +1043,7 @@ impl Default for HairPose {
             head_rot: Quat::IDENTITY,
             chest_pos: Vec3::ZERO,
             chest_rot: Quat::IDENTITY,
+            lower_back: [Vec3::ZERO; 2],
             floor_z_world: None,
             thigh_fwd: [0.0; 2],
             wind_world: Vec3::ZERO,
@@ -1092,10 +1095,16 @@ impl HairPose {
             }
             (r.normalize() * Vec3::NEG_Z).dot(pelvis_fwd).clamp(-1.0, 1.0)
         };
-        let floor_z_world = ground_z.or_else(|| {
-            let up_dot = (skel_rot * Vec3::Z).z;
-            (up_dot > 0.72).then_some(skel_pos.z)
-        });
+        let joint_position = |joint: Option<usize>| {
+            joint
+                .and_then(|j| palette.get(j))
+                .map(|m| Vec4::from_array(m[3]).truncate())
+                .filter(|v| v.is_finite())
+        };
+        let torso = joint_position(hrig.body_bones[2]).unwrap_or(chest_pos.lerp(pelvis_pos, 0.5));
+        // Same lower endpoint as LiveSpine while the body mesh loads.
+        let body_scale = joint_position(hrig.body_bones[0]).map_or(1.0, |neck| (neck.distance(chest_pos) / 0.251).clamp(0.65, 1.65));
+        let hip = pelvis_pos - (pelvis_rot * Vec3::Z) * (0.15 * body_scale);
         Self {
             valid: true,
             skel_pos,
@@ -1105,7 +1114,9 @@ impl HairPose {
             head_rot: hr.normalize(),
             chest_pos,
             chest_rot,
-            floor_z_world,
+            lower_back: [torso, hip],
+            // The avatar origin is not a floor when sitting on furniture.
+            floor_z_world: ground_z.filter(|z| z.is_finite()),
             thigh_fwd: [thigh_pitch(hrig.hip_l), thigh_pitch(hrig.hip_r)],
             wind_world: Vec3::ZERO,
         }
@@ -1131,9 +1142,10 @@ impl HairPose {
             head_rot: self.head_rot.slerp(other.head_rot, f).normalize(),
             chest_pos: self.chest_pos.lerp(other.chest_pos, f),
             chest_rot: self.chest_rot.slerp(other.chest_rot, f).normalize(),
+            lower_back: std::array::from_fn(|i| self.lower_back[i].lerp(other.lower_back[i], f)),
             floor_z_world: match (self.floor_z_world, other.floor_z_world) {
                 (Some(a), Some(b)) => Some(a + (b - a) * f),
-                (a, b) => b.or(a),
+                (_, height) => height,
             },
             thigh_fwd: [
                 self.thigh_fwd[0] + (other.thigh_fwd[0] - self.thigh_fwd[0]) * f,
@@ -1501,6 +1513,100 @@ fn back_load(forward: Vec3, left: Vec3) -> f32 {
     smootherstep(0.0, 0.18, -forward.z) * smootherstep(-0.35, -0.05, forward.cross(left).z)
 }
 
+#[derive(Clone, Copy, Default)]
+struct BackContact {
+    inward: Vec3,
+    load: f32,
+}
+
+impl BackContact {
+    fn reaction(self) -> Vec3 {
+        self.inward * (self.inward.z.min(0.0) * self.load * 0.85)
+    }
+}
+
+// Broad support for gravity, distinct from the final millimetre-scale
+// skin clearance. Read just three cross sections per avatar per tick.
+struct BackProfile {
+    spine: [Vec3; 3],
+    // Posterior reach, half width, lateral centre (world metres).
+    bounds: [Vec3; 3],
+    scale: f32,
+}
+
+impl BackProfile {
+    fn fitted(map: &BodySurfaceMap, spine: LiveSpine, world: Mat4, scale: f32) -> Self {
+        use super::hair_chest::{BODY_MAP_ANGLES, BODY_MAP_SLICES};
+        let bounds = [spine.knots[1], spine.knots[0], 0.0].map(|height| {
+            let i = (height.clamp(0.0, 1.0) * (BODY_MAP_SLICES - 1) as f32).round() as usize;
+            let row = &map.radii[i];
+            let [cx, cy] = map.centers[i];
+            let quarter = BODY_MAP_ANGLES / 4;
+            let reach = 0.5 * (row[0] + row[BODY_MAP_ANGLES - 1]) - cx;
+            let width = 0.5 * (row[quarter] + row[3 * quarter]);
+            Vec3::new(reach.max(0.025), width.max(0.025), cy) * scale
+        });
+        let spine = [spine.pts[2], spine.pts[1], spine.pts[0]].map(|p| world.transform_point3(p));
+        Self { spine, bounds, scale }
+    }
+}
+
+// Follow the chest, waist and pelvis independently. Sample along the lock
+// so that a swing cannot instantly change which vertebra a link follows.
+// The measured distance to the last simulated position lets a lifted or
+// off-shoulder link fall away from the local surface.
+fn back_contacts(
+    sg: &HairStrandGeom,
+    root: Vec3,
+    tips: [Option<Vec3>; HAIR_LINKS],
+    back: &BackProfile,
+    forward: Vec3,
+    left: Vec3,
+) -> [BackContact; HAIR_LINKS] {
+    let [chest, waist, hip] = back.spine;
+    let scale = back.scale;
+    let down = -forward.cross(left);
+    let lumbar = (waist - chest).normalize_or(down);
+    let pelvis = (hip - waist).normalize_or(lumbar);
+    let to_chest = (chest - root).dot(down).max(0.0);
+    let upper_len = chest.distance(waist);
+    let lower_len = waist.distance(hip);
+    let to_waist = to_chest + upper_len;
+    let end = to_waist + lower_len;
+    let mut along = 0.0;
+    std::array::from_fn(|k| {
+        let len = (sg.chain.link_lens[k] * scale).max(0.02);
+        along += len;
+        // Each joint turns its entire link. Release a link as the pivot
+        // clears the support, not as soon as the very end leaves it.
+        let at = along - 0.68 * len;
+        let bend = 0.60 * len;
+        let axis = down
+            .lerp(lumbar, smoothstep(to_chest - bend, to_chest + bend, at))
+            .lerp(pelvis, smoothstep(to_waist - bend, to_waist + bend, at));
+        let inward = axis.cross(left).normalize_or(forward);
+        let extent = 1.0 - smoothstep(end - 0.45 * len, end + 0.45 * len, at);
+        let mut load = back_load(inward, left) * extent;
+        if let Some(tip) = tips[k] {
+            let anchor = chest
+                + down * (along - to_chest).min(0.0)
+                + lumbar * (along - to_chest).clamp(0.0, upper_len)
+                + pelvis * (along - to_waist).clamp(0.0, lower_len);
+            let rel = tip - anchor;
+            let upper = ((along - to_chest) / upper_len.max(1e-4)).clamp(0.0, 1.0);
+            let lower = ((along - to_waist) / lower_len.max(1e-4)).clamp(0.0, 1.0);
+            let bounds = back.bounds[0].lerp(back.bounds[1], upper).lerp(back.bounds[2], lower);
+            let gap = -rel.dot(inward) - bounds.x;
+            // A swaying end can cross the side of a shoulder while the
+            // pivot still lies on it. Measure the occupied span of the link.
+            let pivot = if k == 0 { root } else { tips[k - 1].unwrap_or(tip) };
+            let side = ((tip.lerp(pivot, 0.48) - anchor).dot(left) - bounds.z).abs() - bounds.y;
+            load *= 1.0 - smootherstep(0.025 * scale, 0.125 * scale, gap.max(side));
+        }
+        BackContact { inward, load }
+    })
+}
+
 /// Gravity targets for a four-link strand. Preserve the authored roots and
 /// steer the loose ends down the back or around the shoulder before contact.
 #[allow(clippy::too_many_arguments)]
@@ -1513,6 +1619,7 @@ fn compute_gravity_drape_rots(
     side_w: Vec3,
     prone_w: f32,
     support: f32,
+    contacts: &[BackContact; HAIR_LINKS],
     default_side_w: Vec3,
     forward_trail_w: Vec3,
     head_off_neutral: f32,
@@ -1549,19 +1656,7 @@ fn compute_gravity_drape_rots(
         .unwrap_or(default_side_w);
 
     let g = Vec3::NEG_Z;
-    let inward = (-chest_fwd_w.z).max(0.0);
-    let g_tang = g - chest_fwd_w * inward;
     let back_w = -chest_fwd_w;
-    let up = chest_fwd_w.cross(chest_left_w);
-    let load = if strand_idx <= 2 {
-        back_load(chest_fwd_w, chest_left_w)
-    } else {
-        0.0
-    };
-    // Gravity can slide a lock across the back, but the surface carries
-    // the inward load. At level there is no downhill direction left, so
-    // use the length of the back to continue the curve away from the neck.
-    let slope = g_tang - up * (0.38 * smoothstep(0.35, 0.95, inward));
     // Add a sideways component along the support plane only for a
     // gathered lock. Never blend opposite unit directions when it rolls
     // from one shoulder to the other.
@@ -1579,7 +1674,11 @@ fn compute_gravity_drape_rots(
     let mut out = [Quat::IDENTITY; HAIR_LINKS];
     for k in 0..HAIR_LINKS {
         let cur_dir_w = (cur_rot_w * dir_local).normalize_or(Vec3::NEG_Z);
+        let BackContact { inward, load } = contacts[k];
         let mut target_w = if load > 0.0 {
+            let gravity_in = (-inward.z).max(0.0);
+            let tangent = g - inward * gravity_in;
+            let slope = tangent - inward.cross(chest_left_w) * (0.38 * smoothstep(0.35, 0.95, gravity_in));
             let pressure = [0.015, 0.025, 0.055, 0.095][k];
             let shoulder = [0.48, 0.372, 0.168, 0.054][k];
             let downhill = (slope + g * pressure + across * shoulder).normalize_or(g);
@@ -1688,6 +1787,7 @@ pub struct HairPhysics {
     contact_lanes: [[ChainState<HAIR_LINKS>; 2]; HAIR_STRANDS],
     prev_grav_rot: [[Quat; HAIR_LINKS]; HAIR_STRANDS],
     cur_grav_rot: [[Quat; HAIR_LINKS]; HAIR_STRANDS],
+    back_loads: [[f32; HAIR_LINKS]; 3],
     card_bends: [[CardBend; HAIR_LINKS]; HAIR_STRANDS],
     strand_twist: [TwistState; HAIR_STRANDS],
     prev_head_world_rot: Option<Quat>,
@@ -1730,6 +1830,7 @@ impl Default for HairPhysics {
             contact_lanes: std::array::from_fn(|_| std::array::from_fn(|_| ChainState::default())),
             prev_grav_rot: [[Quat::IDENTITY; HAIR_LINKS]; HAIR_STRANDS],
             cur_grav_rot: [[Quat::IDENTITY; HAIR_LINKS]; HAIR_STRANDS],
+            back_loads: [[0.0; HAIR_LINKS]; 3],
             card_bends: [[CardBend::default(); HAIR_LINKS]; HAIR_STRANDS],
             strand_twist: [TwistState::default(); HAIR_STRANDS],
             prev_head_world_rot: None,
@@ -1763,6 +1864,7 @@ impl HairPhysics {
         }
         self.prev_grav_rot = [[Quat::IDENTITY; HAIR_LINKS]; HAIR_STRANDS];
         self.cur_grav_rot = [[Quat::IDENTITY; HAIR_LINKS]; HAIR_STRANDS];
+        self.back_loads = [[0.0; HAIR_LINKS]; 3];
         self.card_bends = [[CardBend::default(); HAIR_LINKS]; HAIR_STRANDS];
         self.strand_twist = [TwistState::default(); HAIR_STRANDS];
         self.prev_head_world_rot = None;
@@ -2006,6 +2108,9 @@ impl HairPhysics {
         let tie_pos_w = pose.skel_pos + pose.skel_rot * ((pose.head_pos + pose.head_rot * tie_root_h) * pose.skel_scale);
         let tie_side_cue = ((tie_pos_w - chest_pos_w).dot(chest_left_w) / 0.14).clamp(-1.0, 1.0);
         let side_score = roll_left_down + 0.35 * tie_side_cue;
+        // A long tied lock can drape down the middle of a bent back.
+        // Do not force it over a shoulder just because the tie is centred.
+        let shoulder_drive = 1.0 - smoothstep(0.64, 0.95, geom.max_length) * (1.0 - smoothstep(0.09, 0.43, side_score.abs()));
         if self.back_glide_side.abs() < 0.5 {
             self.back_glide_side = if side_score > 0.12 {
                 1.0
@@ -2016,14 +2121,14 @@ impl HairPhysics {
             } else {
                 -1.0
             };
-            self.smooth_glide_side = self.back_glide_side;
+            self.smooth_glide_side = self.back_glide_side * shoulder_drive;
         } else if side_score > 0.30 {
             self.back_glide_side = 1.0;
         } else if side_score < -0.30 {
             self.back_glide_side = -1.0;
         }
         let side_alpha = 1.0 - (-h / 0.35).exp();
-        self.smooth_glide_side += (self.back_glide_side - self.smooth_glide_side) * side_alpha;
+        self.smooth_glide_side += (self.back_glide_side * shoulder_drive - self.smooth_glide_side) * side_alpha;
         let coherent_side = self.smooth_glide_side;
 
         let gait_accel_w =
@@ -2045,10 +2150,26 @@ impl HairPhysics {
         let yaw_center_alpha = 1.0 - (-h / 0.36).exp();
 
         let support = rear_support(geom.ponytail_gathered, chest_fwd_w, coherent_side);
-        // Leave some downward weight so the tips can still fall off
-        // the side of the back when the body rolls.
-        let load = back_load(chest_fwd_w, chest_left_w) * 0.85;
-        let reaction = chest_fwd_w * (chest_fwd_w.z.min(0.0) * load);
+        let scale = (pose.skel_scale.abs().element_sum() / 3.0).clamp(0.25, 4.0);
+        let back = if let Some((map, spine, world, _)) = body_contact {
+            Some(BackProfile::fitted(map, spine, world, scale))
+        } else if contacts.front.is_some()
+            || contacts.capsules.iter().any(|cap| {
+                cap.active && cap.a.distance_squared(chest_pos_w).min(cap.b.distance_squared(chest_pos_w)) < cap.radius * cap.radius
+            })
+        {
+            let [waist, hip] = pose.lower_back.map(|p| pose.skel_pos + pose.skel_rot * (p * pose.skel_scale));
+            let bounds = geom
+                .wall_fit
+                .map_or(Vec3::new(0.105, 0.148, 0.0), |w| Vec3::new(w.radii.x, w.radii.y, w.offset.y));
+            Some(BackProfile {
+                spine: [chest_pos_w, waist, hip],
+                bounds: [bounds * scale; 3],
+                scale,
+            })
+        } else {
+            None
+        };
         let grav_alpha = 1.0 - (-h / 0.080).exp();
         for s in 0..HAIR_STRANDS {
             let sg = &geom.strands[s];
@@ -2115,6 +2236,27 @@ impl HairPhysics {
 
             // Always-on downward gravity drape with body-aware over-the-shoulder glide so tilted,
             // leaning, or lying-down hair falls off the side of the body instead of through it.
+            let mut back_links = [BackContact::default(); HAIR_LINKS];
+            if s <= 2
+                && let Some(profile) = &back
+            {
+                let root = pose.skel_pos + pose.skel_rot * (pose.head_pos * pose.skel_scale) + head_world_rot * (sg.root_h * scale);
+                back_links = back_contacts(sg, root, self.strands[s].sim_tips(), profile, chest_fwd_w, chest_left_w);
+            }
+            // Smooth the change in load at a shoulder edge. Keep the
+            // collision normals and the actual contact response live.
+            if let Some(loads) = self.back_loads.get_mut(s) {
+                let blend = if self.strands[s].is_initialized() && back.is_some() {
+                    grav_alpha
+                } else {
+                    1.0
+                };
+                for (link, load) in back_links.iter_mut().zip(loads) {
+                    *load += (link.load - *load) * blend;
+                    link.load = *load;
+                }
+            }
+            let reactions = back_links.map(BackContact::reaction);
             let target_grav = compute_gravity_drape_rots(
                 sg,
                 s,
@@ -2124,6 +2266,7 @@ impl HairPhysics {
                 shoulder_side_w,
                 prone_w,
                 support,
+                &back_links,
                 default_side_w,
                 forward_trail_w,
                 self.smooth_head_off,
@@ -2168,7 +2311,7 @@ impl HairPhysics {
                 // Use the same surface response for the dynamic force as
                 // for the resting curve. Otherwise the links keep accelerating
                 // through the back even when the curve runs along it.
-                gravity_support_w: if s <= 2 { reaction } else { Vec3::ZERO },
+                gravity_support_w: &reactions,
                 ambient_wind_w: strand_wind_w,
                 anisotropic_drag: 1.0,
                 surface_friction: 0.48,
@@ -3222,12 +3365,22 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             let hip = if use_body_map {
                 Vec4::from_array(palette[h_base + 25][0]).truncate()
             } else {
-                Vec4::from_array(palette[h_base + 31][1]).truncate()
+                // The capsule endpoint is the centre of its round cap.
+                // Release past the cap itself, as with the fitted spine.
+                let capsule = &palette[h_base + 31];
+                let a = Vec4::from_array(capsule[0]).truncate();
+                let b = Vec4::from_array(capsule[1]);
+                let axis = b.truncate() - a;
+                b.truncate() + axis * (b.w / axis.length().max(1e-4))
             };
             let down = (neck - p_skel).dot(up);
-            let lower = (chest_origin - p_skel).dot(up).max(0.0);
-            let depth = (chest_origin - hip).dot(up).max(0.20 * hs);
-            let origin = chest_origin.lerp(hip, (lower / depth).min(1.0));
+            let axis = hip - chest_origin;
+            let depth = axis.length().max(0.10 * hs);
+            let along = axis / depth;
+            let lower = (p_skel - chest_origin).dot(along);
+            let turn = smoothstep(-0.06 * hs, 0.12 * hs, lower);
+            let normal = chest_fwd.lerp(along.cross(left), turn).normalize_or(chest_fwd);
+            let origin = chest_origin + along * lower.clamp(0.0, depth);
             let axis_point = tether.truncate() + hair_axis * tether.w;
             // An outlying strip should not be pulled back by a central
             // guide after it has already cleared the shoulder.
@@ -3240,18 +3393,23 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             let span = lateral.abs() / surface.radii[0].y.max(0.10 * hs);
             let lean = prone_w.max(-h_posed.z_axis.truncate().dot(chest_fwd));
             let head_turn = smoothstep(-0.12 * hs, -0.05 * hs, (hair_rest - chest_origin).dot(chest_fwd)) * smoothstep(0.04, 0.32, lean);
-            let guard = head_turn.max(long_w * (1.0 - smoothstep(0.04 * hs, 0.24 * hs, lower - depth)));
+            // A hanging end can stop advancing along the spine. Let its
+            // material length carry it around the rim without releasing
+            // any rows that still lie over the middle of the torso.
+            let reach = tether.w - (tether.truncate() - chest_origin).dot(up);
+            let overhang = lower.max(reach.min(lower + 0.085 * hs)) - depth;
+            let guard = head_turn.max(long_w) * (1.0 - smoothstep(0.01 * hs, 0.30 * hs, overhang));
             let weight = col_w
                 * guard
                 * smoothstep(0.0, 0.65, rear_guide)
                 * smoothstep(0.050 * hs, 0.135 * hs, -rel.z)
                 * smoothstep(-0.095 * hs, 0.015 * hs, down)
-                * (1.0 - smoothstep(1.06, 1.96, span));
-            let shift = soft_contact_ramp((p_skel - origin).dot(chest_fwd) + 0.070 * hs, 0.020 * hs);
+                * (1.0 - smoothstep(0.78, 1.94, span));
+            let shift = soft_contact_ramp((p_skel - origin).dot(normal) + 0.070 * hs, 0.020 * hs);
             if weight * shift > 0.0 {
                 let drop = soft_contact_ramp(down, 0.018 * hs);
                 let slide = (drop * drop + shift * shift).sqrt() - drop;
-                p_skel -= (chest_fwd * shift + up * slide) * weight;
+                p_skel -= (normal * shift + normal.cross(left) * slide) * weight;
             }
         }
         let p_before_col = p_skel;
@@ -3418,7 +3576,11 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             let half_width = surface.radii[0].y.max(0.08);
             let along = chest_rel.dot(chest_fwd.cross(chest_left)) / surface.radii[0].z.max(0.12);
             let over = 1.0 - smoothstep(0.44, 1.36, chest_rel.dot(chest_left).abs() / half_width);
-            let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along));
+            // Below the ribs the back has already been routed around the
+            // bent spine. A second push along the chest normal lifts the
+            // middle of a falling lock by up to the entire collision budget.
+            let chest_only = 1.0 - rear_guide * smoothstep(0.35, 1.0, -along);
+            let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along)) * chest_only;
             rear_hold = rear_guide * smoothstep(0.0, 0.050, (chest_origin - hair_rest).dot(chest_fwd)) * over * vertical;
             back_lock += (rear_rest - back_lock) * rear_hold;
             let held_front = head_front * smoothstep(0.015, 0.075, (hair_rest - chest_origin).dot(chest_fwd));
@@ -4937,6 +5099,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rear_tip_clear_of_the_bent_spine_is_not_lifted_to_chest_height() {
+        let (_, _, chest) = straight_torso();
+        let h = AVATAR_HAIR_PHYSICS as usize;
+        let mut pal = back_swing_palette(-12.0);
+        let point = Vec3::new(-0.104, 0.0, -0.62);
+        let free = hair_point(&pal, None, point);
+        // In the chest frame gravity points along +X. The lower torso
+        // bends away, leaving this lock clear of the skin even after it
+        // drops past the tangent plane of the upper chest.
+        pal[h + 25][0] = [0.0, 0.0, -0.18, 0.0];
+        pal[h + 31][1] = [0.33, 0.0, -0.80, 0.0];
+        pal[h + 63..h + 65].copy_from_slice(&chest.palette());
+        let tip = hair_point(&pal, None, point);
+        assert!(free.x > 0.020 && free.z < -0.59);
+        assert!(tip.distance(free) < 0.003, "{free:?} lifted to {tip:?}");
+    }
+
+    #[test]
     fn long_hair_slides_past_the_waist_without_switching_contact_sides() {
         let (spine, map, chest) = straight_torso();
         let h = AVATAR_HAIR_PHYSICS as usize;
@@ -5433,6 +5613,73 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_can_rest_on_the_shoulders_while_its_ends_are_free() {
+        let strand = build_strand_geom(0, Vec3::ZERO, Vec3::NEG_Z, 1.05);
+        let back = BackProfile {
+            spine: [-0.24, -0.40, -0.57].map(|x| Vec3::X * x),
+            bounds: [Vec3::new(0.10, 0.15, 0.0); 3],
+            scale: 1.0,
+        };
+        let root = Vec3::Z * 0.10;
+        let hover = Some(root + Vec3::Z * 0.20 + Vec3::Y * 0.27);
+        let side = Some(root + Vec3::Y * 0.32);
+        let [resting, lifted, off_side, end] = back_contacts(
+            &strand,
+            root,
+            [Some(root - Vec3::X * 0.22), hover, side, None],
+            &back,
+            Vec3::NEG_Z,
+            Vec3::Y,
+        );
+        assert!(resting.reaction().z > 0.75);
+        for link in [lifted, off_side, end] {
+            assert_eq!(link.reaction(), Vec3::ZERO);
+        }
+    }
+
+    #[test]
+    fn unknown_terrain_does_not_create_a_floor_at_the_seat() {
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let hrig = HairRig::new(rig).unwrap();
+        let base = default_base(rig);
+        let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let pal: Vec<_> = neutral.iter().map(|m| m.to_cols_array_2d()).collect();
+        let seat = Mat4::from_translation(Vec3::Z * 8.0);
+        let pose = |ground| HairPose::from_palette(&hrig, seat, &pal, ground);
+        let known = pose(Some(1.0));
+        assert_eq!(known.floor_z_world, Some(1.0));
+        assert_eq!(pose(None).floor_z_world, None);
+        assert_eq!(known.lerp(&pose(None), 0.5).floor_z_world, None);
+    }
+
+    #[test]
+    fn a_bent_chest_is_not_itself_a_surface_under_long_hair() {
+        let mut geom = HairGeometry {
+            active_mask: 1,
+            max_length: 1.05,
+            ..Default::default()
+        };
+        geom.strands[0] = build_strand_geom(0, Vec3::new(-0.10, 0.0, 0.06), Vec3::NEG_Z, 1.05);
+        let contacts = HairContacts::default();
+        let mut hair = HairPhysics::default();
+        let mut pose = HairPose {
+            valid: true,
+            skel_pos: Vec3::Z * 1.60,
+            ..Default::default()
+        };
+        for i in 0..480 {
+            let pitch = smoothstep(0.0, 180.0, i as f32) * std::f32::consts::FRAC_PI_2;
+            pose.skel_rot = Quat::from_rotation_y(pitch);
+            hair.substep(&geom, &pose, &contacts, 1.0 / 120.0);
+        }
+        let tips = hair.sim_probes().tips[0].map(Option::unwrap);
+        let last = tips[3] - tips[2];
+        assert!(-last.z > 0.85 * last.length(), "free tip tilted out of gravity: {last:?}");
+        assert!(tips[3].z < pose.skel_pos.z - 0.65, "hair stayed level in empty air: {tips:?}");
+    }
+
+    #[test]
     fn loose_hair_follows_the_back_in_a_ground_sit_and_a_flat_lean() {
         let strand = build_strand_geom(0, Vec3::ZERO, Vec3::NEG_Z, 0.47);
         for (pitch, head_pitch) in [
@@ -5464,6 +5711,10 @@ mod tests {
                     side,
                     0.9,
                     drape,
+                    &[BackContact {
+                        inward: forward,
+                        load: back_load(forward, Vec3::Y),
+                    }; HAIR_LINKS],
                     side,
                     Vec3::ZERO,
                     1.0,

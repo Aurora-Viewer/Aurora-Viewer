@@ -1075,24 +1075,32 @@ fn hair_collar_contact(base: u32, relative: vec3<f32>, scale: f32, forward: vec3
 fn hair_back_slide(
     point: vec3<f32>, axis_point: vec3<f32>, coherence: f32, neck: vec3<f32>, chest: vec3<f32>, hip: vec3<f32>,
     forward: vec3<f32>, left: vec3<f32>, width: f32, hs: f32,
-    head_turn: f32, long_w: f32, weight: f32,
+    head_turn: f32, long_w: f32, weight: f32, tether: vec4<f32>,
 ) -> vec3<f32> {
     let up = cross(forward, left);
     let down = dot(neck - point, up);
-    let lower = max(dot(chest - point, up), 0.0);
-    let depth = max(dot(chest - hip, up), 0.20 * hs);
-    let origin = mix(chest, hip, min(lower / depth, 1.0));
+    let axis = hip - chest;
+    let depth = max(length(axis), 0.10 * hs);
+    let along = axis / depth;
+    let lower = dot(point - chest, along);
+    let turn = smoothstep(-0.06 * hs, 0.12 * hs, lower);
+    let axis_n = mix(forward, cross(along, left), turn);
+    let normal = select(forward, normalize(axis_n), dot(axis_n, axis_n) > 1e-6);
+    let origin = chest + along * clamp(lower, 0.0, depth);
     // The lock shares a route across its width, with room for loose edges
     // to separate. Each vertex still keeps its own final clearance.
     let lateral = dot(mix(point, axis_point, coherence) - origin, left);
     let span = abs(lateral) / max(width, 0.10 * hs);
-    let guard = max(head_turn, long_w * (1.0 - smoothstep(0.04 * hs, 0.24 * hs, lower - depth)));
-    let w = weight * guard * smoothstep(-0.095 * hs, 0.015 * hs, down) * (1.0 - smoothstep(1.06, 1.96, span));
-    let shift = rt_soft_ramp(dot(point - origin, forward) + 0.070 * hs, 0.020 * hs);
+    // Release the end by its length as it curls beyond the hips.
+    let reach = tether.w - dot(tether.xyz - chest, up);
+    let overhang = max(lower, min(reach, lower + 0.085 * hs)) - depth;
+    let guard = max(head_turn, long_w) * (1.0 - smoothstep(0.01 * hs, 0.30 * hs, overhang));
+    let w = weight * guard * smoothstep(-0.095 * hs, 0.015 * hs, down) * (1.0 - smoothstep(0.78, 1.94, span));
+    let shift = rt_soft_ramp(dot(point - origin, normal) + 0.070 * hs, 0.020 * hs);
     if (w * shift > 0.0) {
         let drop = rt_soft_ramp(down, 0.018 * hs);
         let slide = length(vec2<f32>(drop, shift)) - drop;
-        return point - (forward * shift + up * slide) * w;
+        return point - (normal * shift + cross(normal, left) * slide) * w;
     }
     return point;
 }
@@ -1477,14 +1485,19 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
             let head_turn = smoothstep(-0.12 * hs, -0.05 * hs, rest_depth) * smoothstep(0.04, 0.32, lean);
             let neck = select(m25[0].xyz, m25[3].xyz, use_body_map);
             var hip = m25[0].xyz;
-            if (!use_body_map) { hip = palettes[h_base + 31u][1].xyz; }
+            if (!use_body_map) {
+                // Release at the far surface of the cap, not its centre.
+                let capsule = palettes[h_base + 31u];
+                let axis = capsule[1].xyz - capsule[0].xyz;
+                hip = capsule[1].xyz + axis * (capsule[1].w / max(length(axis), 1e-4));
+            }
             let weight = col_w * smoothstep(0.0, 0.65, rear_guide) * smoothstep(0.050 * hs, 0.135 * hs, -rel.z);
             let axis_point = tether.xyz + hair_axis * tether.w;
             // An outer strip can already be clear of the shoulder.
             let loose = 0.60 * (1.0 - smoothstep(0.15 * hs, 0.30 * hs, abs(rel.y)));
             let coherence = select(loose, 1.0, h0[3].z > 0.5);
             p_skel = hair_back_slide(p_skel, axis_point, coherence, neck, chest_origin, hip,
-                chest_fwd, front_centers[3].xyz, front_radii[0].y, hs, head_turn, long_w, weight);
+                chest_fwd, front_centers[3].xyz, front_radii[0].y, hs, head_turn, long_w, weight, tether);
         }
         let p_before_col = p_skel;
         let front_rest_raw = select(
@@ -1520,7 +1533,10 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
             let half_width = max(front_radii[0].y, 0.08);
             let along = dot(chest_rel, cross(chest_fwd, chest_left)) / max(front_radii[0].z, 0.12);
             let over = 1.0 - smoothstep(0.44, 1.36, abs(dot(chest_rel, chest_left)) / half_width);
-            let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along));
+            // Only the upper back follows the chest normal. Below it, the
+            // spine guide has already put rear locks on the correct side.
+            let chest_only = 1.0 - rear_guide * smoothstep(0.35, 1.0, -along);
+            let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along)) * chest_only;
             // A deep inward swing can put neighboring rows on opposite
             // sides of the spine. Use the starting side over the torso,
             // fading this guard out around the shoulders and sides.
