@@ -494,6 +494,21 @@ fn a_kept_look_is_drawn_until_the_region_sends_its_own() {
     assert_eq!(set.look, Some(capture::look_of(&shaped(OTHER, 90, 0xBA4F))));
 }
 
+/// AURORA_DEBUG_DROP_APPEARANCE: the bakes of the object update are held back
+/// with the appearance, until one is applied.
+#[test]
+fn a_dropped_appearance_takes_the_object_bakes_with_it() {
+    let (mut world, _, _) = setup();
+    let idx = world.objects.index_of_uuid(&OTHER).expect("other avatar");
+    let look = shaped(OTHER, 40, 0xBA4E);
+    world.objects.get_mut(idx).expect("other avatar").te = look.texture_entry.clone();
+    assert_eq!(world.server_bake_texture(idx, 8), Some(Uuid::from_u128(0xBA4E)));
+    assert!(world.appearance_watch.drop_first(1, &mut look.clone()));
+    assert_eq!(world.server_bake_texture(idx, 8), None);
+    world.apply(NetEvent::Appearance(shaped(OTHER, 90, 0xBA4F)));
+    assert_eq!(world.server_bake_texture(idx, 8), Some(Uuid::from_u128(0xBA4F)));
+}
+
 #[test]
 fn a_kept_look_goes_with_the_setting_and_an_empty_one_is_not_drawn() {
     let (mut world, _, _) = setup();

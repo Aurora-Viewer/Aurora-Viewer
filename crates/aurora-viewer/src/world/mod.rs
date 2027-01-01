@@ -4009,6 +4009,10 @@ impl World {
         {
             return te.faces.get(te_index).map(|f| f.texture);
         }
+        // AURORA_DEBUG_DROP_APPEARANCE: the bakes go with the appearance
+        if !self.appearances.contains_key(&o.full_id) && self.appearance_watch.debug_took(&o.full_id) {
+            return None;
+        }
         o.te.as_ref().and_then(|te| te.faces.get(te_index).map(|f| f.texture))
     }
 
@@ -4685,8 +4689,13 @@ impl World {
                 None
             }
             NetEvent::Appearance(mut a) => {
-                self.appearance_watch.debug_drop(&mut a);
+                let dropped = self.appearance_watch.debug_drop(&mut a);
                 let id = a.avatar_id;
+                // (the object update's bakes are drawn until now: see
+                // `server_bake_texture`)
+                if dropped && !self.appearances.contains_key(&id) {
+                    self.mark_avatar_materials_dirty(&id);
+                }
                 self.listed_worn.insert(id, a.attachments.clone());
                 // (for the log line: what the message itself carried)
                 let had_textures = a.texture_entry.is_some();

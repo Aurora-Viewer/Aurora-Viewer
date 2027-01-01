@@ -327,23 +327,37 @@ impl AppearanceWatch {
 
     /// `AURORA_DEBUG_DROP_APPEARANCE=<n>` takes the parameters
     /// out of the first n appearances of every avatar, to try the watch.
-    pub fn debug_drop(&mut self, a: &mut AvatarAppearance) {
+    /// Returns whether it took them out of this one.
+    pub fn debug_drop(&mut self, a: &mut AvatarAppearance) -> bool {
         static DROPS: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
             std::env::var("AURORA_DEBUG_DROP_APPEARANCE")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0)
         });
-        if *DROPS == 0 {
-            return;
+        self.drop_first(*DROPS, a)
+    }
+
+    pub fn drop_first(&mut self, drops: u32, a: &mut AvatarAppearance) -> bool {
+        if drops == 0 {
+            return false;
         }
         let entry = self.dropped.entry(a.avatar_id).or_default();
-        if entry.0 < *DROPS {
-            entry.0 += 1;
-            entry.1 = Some(a.clone());
-            a.visual_params.clear();
-            log::warn!("debug: dropped appearance {} of {}", entry.0, a.avatar_id);
+        if entry.0 >= drops {
+            return false;
         }
+        entry.0 += 1;
+        entry.1 = Some(a.clone());
+        a.visual_params.clear();
+        log::warn!("debug: dropped appearance {} of {}", entry.0, a.avatar_id);
+        true
+    }
+
+    /// Whether the switch took an appearance of `id`: until one is applied,
+    /// the bakes its object update carries are held back with it, as for a
+    /// resident whose bakes came nowhere.
+    pub fn debug_took(&self, id: &Uuid) -> bool {
+        self.dropped.contains_key(id)
     }
 
     /// The appearance the switch kept back, for the demo to answer an ask.
