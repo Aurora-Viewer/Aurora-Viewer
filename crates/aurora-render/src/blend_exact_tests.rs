@@ -445,19 +445,19 @@ fn water_clip_above(world_pos:vec3<f32>)->bool{{return world_pos.z>=water_clip_l
 var<private> rez_fw:vec3<f32>;
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat) record:u32,
     @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>}};
-struct Material {{color:vec4<f32>}};
+struct Material {{color:vec4<f32>,legacy_env:f32,legacy_spec:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
 fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn eval_material(v:VsOut,front:bool)->Material {{
     blend_raw_alpha = records[v.record].base_color.a;
-    return Material(records[v.record].base_color);
+    return Material(records[v.record].base_color,0.0,vec4<f32>(0.0));
 }}
-fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,at:vec2<f32>)->bool {{return false;}}
+fn legacy_may_glare(record:u32,env:f32,gloss:f32,p:vec3<f32>,at:vec2<f32>)->bool {{return false;}}
 fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{return Shaded(m.color);}}
-fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
+fn rez_alpha(record:u32,world_z:f32)->f32 {{return 1.0;}}
 fn blend_glow(v:VsOut,dx:vec2<f32>,dy:vec2<f32>,m:Material)->f32 {{return records[v.record].params.y;}}
 {production}
 @vertex fn vs(@builtin(vertex_index) vertex:u32,@builtin(instance_index) instance:u32)->VsOut {{
@@ -1010,6 +1010,7 @@ fn diffuse_source(diffuse: bool) -> String {
     }
     for name in [
         "grain_roughness",
+        "material_base_texel",
         "eval_material_base",
         "diffuse_tint",
         "diffuse_material",
@@ -1036,7 +1037,7 @@ fn water_clip_above(p:vec3f)->bool {return true;}
 struct Surface {alpha:f32,color:vec3f,glow:f32}
 fn portal_surface(r:DrawRecord,uv:vec2f,aa:f32)->Surface {return Surface();}
 fn apply_fog(c:vec3f,p:vec3f)->vec3f {return c;}
-fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3f,at:vec2f)->bool {return false;}
+fn legacy_may_glare(record:u32,env:f32,gloss:f32,p:vec3f,at:vec2f)->bool {return false;}
 fn rain_veiled(c:vec3f,w:vec3f,portal:bool)->vec3f {return c;}
 fn sample_tex(slot:u32,uv:vec2f)->vec4f {
     if (slot==1u) {return vec4f(128.0/255.0,128.0/255.0,1.0,1.0);}
@@ -1059,8 +1060,9 @@ fn edge_alpha(i:u32)->f32 {return 0.75;}
 fn is_classic_sky()->bool {return classic_mode;}
 struct Shaded {color:vec4f}
 fn eval_material(v:VsOut,front:bool)->Material {
-    if (BLEND_DIFFUSE) {return diffuse_material(v,front);}
-    return eval_material_base(v,front);
+    let base = material_base_texel(v);
+    if (BLEND_DIFFUSE) {return diffuse_material(v,front,base);}
+    return eval_material_base(v,front,base);
 }
 "#;
     // Keep the deferred sRGB conversion. No weather, glare, haze or shadows.
@@ -1878,8 +1880,8 @@ fn only_the_tested_vulkan_driver_receives_the_extra_discards_on_gpu() {
 fn stored_layers_leave_neighbouring_haze_and_glow_intact_on_gpu() {
     let _gpu = crate::test_gpu::lock();
     let source = shader_source().replace(
-        "return Material(records[v.record].base_color);",
-        "var c = records[v.record].base_color; if ((u32(v.clip.x) & 1u) != 0u) { c.a = 0.02; } return Material(c);",
+        "return Material(records[v.record].base_color,0.0,vec4<f32>(0.0));",
+        "var c = records[v.record].base_color; if ((u32(v.clip.x) & 1u) != 0u) { c.a = 0.02; } return Material(c,0.0,vec4f());",
     );
     let Some(bench) = Bench::with_source(POOL, false, source) else {
         return;
@@ -2107,8 +2109,8 @@ fn the_rigged_mask_keeps_raw_half_coverage_even_behind_a_colour_cut_on_gpu() {
     let _gpu = crate::test_gpu::lock();
     let source = shader_source()
         .replace(
-            "return Material(records[v.record].base_color);",
-            "return Material(vec4f(0.,0.,0.,records[v.record].base_color.g));",
+            "return Material(records[v.record].base_color,0.0,vec4<f32>(0.0));",
+            "return Material(vec4f(0.,0.,0.,records[v.record].base_color.g),0.0,vec4f());",
         )
         .replace(
             "return fs_blend_over(at);",

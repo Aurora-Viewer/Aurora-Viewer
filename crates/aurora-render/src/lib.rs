@@ -32,6 +32,8 @@ pub(crate) fn env_wgsl() -> &'static str {
 pub mod adapter_choice;
 #[cfg(test)]
 mod alpha_mask_tests;
+#[cfg(test)]
+mod alpha_tests;
 pub mod arena;
 mod aurora_map;
 /// How dark it is for what the sky shows at night only (the northern
@@ -673,6 +675,15 @@ fn object_joint_products(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<
 /// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let mut source = object_joint_products(water_shader_source(&["object.wgsl"], crate::object_wgsl()));
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1") && std::env::var("AURORA_ALPHA_CHECK").as_deref() == Ok("1") {
+        log::info!("alpha decision comparison: magenta marks a blended alpha mismatch");
+        source = source
+            .replace(
+                "const ALPHA_DECISION_CHECK: bool = false;",
+                "const ALPHA_DECISION_CHECK: bool = true;",
+            )
+            .into();
+    }
     if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
         source = two_lamp_walks(&source).into();
     }
@@ -1843,9 +1854,19 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         let src = crate::object_wgsl();
         // the scene pass: alpha of the material, tested against the cutoff
         let material = fn_lines(src, "eval_material_base");
-        has_line(&material, "var base_s = vec4<f32>(1.0);", "reserved white base texel");
-        has_line(&material, "if (kind == 0u || rec.tex.x != 0u) {", "always sample the generic path");
-        has_line(&material, "base_s = sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        let texel = fn_lines(src, "material_base_texel");
+        has_line(&texel, "return vec4<f32>(1.0);", "reserved white base texel");
+        has_line(
+            &texel,
+            "if ((!BLEND_DIFFUSE && blend_class() == 0u) || rec.tex.x != 0u) {",
+            "always sample the generic path",
+        );
+        has_line(&texel, "return sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        has_line(
+            &fn_lines(src, "eval_material"),
+            "return eval_material_sampled(in, front, material_base_texel(in));",
+            "material uses the base texel",
+        );
         has_line(
             &material,
             "m.color = vec4<f32>(base_s.rgb, base_s.a * rec.base_color.a);",
