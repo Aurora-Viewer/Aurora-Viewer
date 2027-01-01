@@ -216,6 +216,12 @@ const MAT_DOUBLE_BLEND: Uuid = Uuid::from_u128(8261);
 const MAT_DOUBLE_MASK: Uuid = Uuid::from_u128(8262);
 const MAT_SINGLE_MASK: Uuid = Uuid::from_u128(8263);
 
+/// The see-through panel of `face_events` seen from the front: nothing is
+/// behind it (AURORA_DEMO_ISOLATE=hud).
+pub fn see_through() -> Uuid {
+    u(8273)
+}
+
 /// Front / back / explicitly double-sided panels, also after a half turn.
 /// All other box faces are transparent, as in a folding scripted HUD.
 pub fn face_events(turned: bool) -> Vec<NetEvent> {

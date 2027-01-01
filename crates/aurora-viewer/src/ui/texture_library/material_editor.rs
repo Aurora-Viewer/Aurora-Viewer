@@ -525,6 +525,9 @@ impl Editor {
     }
     fn open_map(&mut self, slot: usize, map: Option<Uuid>) {
         self.picker.open_with_defaults(map_label(slot), map.unwrap_or_default(), None, true);
+        if slot == 1 {
+            self.picker.blank_is_flat_normal();
+        }
         // LLMaterialEditor::onCommitTexture accepts local bitmaps in every map.
         self.picker.allow_local = true;
         self.picker.required_permissions = rules::COPY | rules::TRANSFER;
@@ -604,7 +607,12 @@ pub(crate) fn map_source(inv: &crate::world::inventory::Inventory, item: &aurora
 pub(crate) fn map_allowed(world: &World, asset: Uuid) -> bool {
     asset.is_nil()
         || crate::scene::avatar::bake_slot_for(&asset).is_some()
-        || [aurora_prim::te::BLANK_TEXTURE, aurora_prim::te::TRANSPARENT_TEXTURE].contains(&asset)
+        || [
+            aurora_prim::te::BLANK_TEXTURE,
+            aurora_prim::te::BLANK_NORMAL,
+            aurora_prim::te::TRANSPARENT_TEXTURE,
+        ]
+        .contains(&asset)
         || world.local_assets.get(&asset).is_some_and(|(_, material)| !material)
         || world
             .inventory
@@ -893,7 +901,7 @@ mod tests {
         ui.click(aurora_i18n::tr!("common-blank"), |ctx, p| {
             editor.show_picker(ctx, p, &mut world, &HashMap::new());
         });
-        assert_eq!(editor.draft.normal_texture, Some(aurora_prim::te::BLANK_TEXTURE));
+        assert_eq!(editor.draft.normal_texture, Some(aurora_prim::te::BLANK_NORMAL));
         assert!(editor.picker.open);
         ui.click(aurora_i18n::tr!("common-none-2"), |ctx, p| {
             editor.show_picker(ctx, p, &mut world, &HashMap::new());
@@ -979,6 +987,7 @@ mod tests {
         world.local_assets.insert(local_material, ("Local material".into(), true));
         assert!(map_allowed(&world, Uuid::nil()));
         assert!(map_allowed(&world, aurora_prim::te::BLANK_TEXTURE));
+        assert!(map_allowed(&world, aurora_prim::te::BLANK_NORMAL));
         assert!(map_allowed(&world, aurora_prim::te::TRANSPARENT_TEXTURE));
         assert!(map_allowed(&world, local));
         assert!(!map_allowed(&world, local_material));

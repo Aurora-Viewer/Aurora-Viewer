@@ -16,6 +16,10 @@ use super::*;
 use glam::Mat3;
 use std::fmt::Write;
 
+/// How long a posed frame is held, in a BVH file and in a pose uploaded as
+/// an animation: the file's frame time.
+pub(super) const HELD_SECONDS: f32 = 1.0;
+
 pub(super) fn encode(rig: &Rig, pose: &SubjectPose, unlock_pelvis: bool) -> Result<String, String> {
     if !pose.valid(rig) {
         return Err(aurora_i18n::tr!("anim-edit-invalid").to_string());
@@ -57,7 +61,7 @@ pub(super) fn encode(rig: &Rig, pose: &SubjectPose, unlock_pelvis: bool) -> Resu
         let _ = writeln!(out, "{indent}}}");
     }
     joint(rig, pose, rig.pelvis, 0, basis, &mut out, &mut order);
-    out.push_str("MOTION\nFrames: 3\nFrame Time: 1.0\n");
+    let _ = writeln!(out, "MOTION\nFrames: 3\nFrame Time: {HELD_SECONDS:.1}");
     for frame in 0..3 {
         for &bone in &order {
             if bone == rig.pelvis {

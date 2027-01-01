@@ -244,10 +244,23 @@ pub fn casts_into(planes: &[[f32; 4]; SHADOW_PLANES], c: Vec3, r: f32) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub struct ReceiverView {
     pub inv_view: Mat4,
-    /// Tangents of the half angles of its projection.
+    /// Tangents of the half angles of its projection, the wider side's.
     pub tan_x: f32,
     pub tan_y: f32,
     pub near: f32,
+}
+
+impl ReceiverView {
+    /// What `view` sees through `proj`, the whole image's. (A point of a true lens looks
+    /// aside, and sees farther on one side.)
+    pub fn new(view: Mat4, proj: Mat4, near: f32) -> Self {
+        Self {
+            inv_view: view.inverse(),
+            tan_x: (1.0 + proj.z_axis.x.abs()) / proj.x_axis.x.abs().max(1e-6),
+            tan_y: (1.0 + proj.z_axis.y.abs()) / proj.y_axis.y.abs().max(1e-6),
+            near,
+        }
+    }
 }
 
 /// Distances from the camera between which `shadow_factor` (common.wgsl)
@@ -604,6 +617,45 @@ mod tests {
             assert!(casts_into(&planes[0], caster, 0.2));
             assert_eq!(casts_into(&planes[1], caster, 0.2), !pixel_splits);
             assert_eq!(casts_into(&planes[2], caster, 0.2), !pixel_splits);
+        }
+    }
+
+    /// A point of a true lens looks aside: its image goes farther on one side than its
+    /// width says. The casters of what it sees there cast into the shadow maps too.
+    #[test]
+    fn a_lens_keeps_the_casters_beside_the_view() {
+        let eye = Vec3::new(120.0, 130.0, 25.0);
+        let middle = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(1.0, 0.2, -0.1), Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(0.6, 1.8, 0.1);
+        let light = Vec3::new(0.3, -0.2, -0.8).normalize();
+        let texel = [0.007, 0.025, 0.08];
+        let (near, far) = cascade_reach([7.68, 28.8, 96.0], true);
+        // f/1.4 or so, focused at 2 m
+        let (radius, focus) = (0.1, 2.0);
+        for k in 0..32 {
+            let by = glam::Vec2::from_angle(k as f32 * 0.7) * radius;
+            // (aurora-viewer, snapshot/true_lens.rs `aim`)
+            let view = Mat4::from_translation(-by.extend(0.0)) * middle;
+            let mut seen = proj;
+            seen.z_axis.x -= proj.x_axis.x * by.x / focus;
+            seen.z_axis.y -= proj.y_axis.y * by.y / focus;
+            let planes = cascade_caster_planes(&ReceiverView::new(view, seen, 0.1), light, near, far, texel, 0.0);
+            for (c, planes) in planes.iter().enumerate() {
+                for (x, y) in [
+                    (1.0, 0.0),
+                    (-1.0, 0.0),
+                    (0.0, 1.0),
+                    (0.0, -1.0),
+                    (1.0, 1.0),
+                    (-1.0, 1.0),
+                    (1.0, -1.0),
+                    (-1.0, -1.0),
+                ] {
+                    let through = seen.inverse().project_point3(Vec3::new(x, y, 0.5)).normalize();
+                    let p = view.inverse().transform_point3(through * far[c] * 0.95);
+                    assert!(casts_into(planes, p, 0.0), "cascade {c} by {by}, at the side {x} {y}: {p}");
+                }
+            }
         }
     }
 
