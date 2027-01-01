@@ -9,6 +9,7 @@
 
 mod calc;
 mod entries;
+mod help;
 mod list;
 #[cfg(test)]
 mod list_tests;
@@ -262,7 +263,7 @@ impl CommandSearch {
 
     pub(crate) fn stop_timer(&mut self, ctx: &egui::Context, id: u64) {
         if let Some(name) = self.timers.stop(id) {
-            say(ctx, tr!("command-search-timer-stopped", timer = name));
+            say(ctx, timer::stopped(name));
         }
     }
 

@@ -289,6 +289,17 @@ simulator's physics.
 - **Studio lights of your own**: bulbs, spots and softboxes placed around your
   subject, seen by you alone. A spot can project a picture, and a brightness
   below 0 takes light away, to deepen a shadow or calm what is too bright.
+- **Paint with light**: Open shutter freezes the world, then you drag a light
+  through the picture. It leaves a glowing trail and lights your avatar and the
+  place, all the way around if you like; undo, recolor or hide each stroke, and
+  the photo is drawn again at its full size.
+- **A whole dance in one photo**: Open shutter also records a few seconds of
+  you, or of the people you focus on, then puts 2 to 12 of their poses in one
+  picture, solid as real dancers or see-through as ghosts. You choose the poses
+  afterwards and move the camera around them.
+- **A true lens**: turn it on and the photo is made of up to 256 pictures taken
+  from all over the lens, for a blur that is right around hair, in mirrors and
+  through glass, and lamps that are clean discs.
 - **Freeze the world**: every avatar, animation and moving thing holds still
   while your camera stays free, to line up the perfect angle on a pose.
 - **Camera presets**: save a whole shot by name and bring it back in one
@@ -520,7 +531,9 @@ simulator's physics.
   lists those that run with their time left, and Enter stops one. A timer ends
   with a sound, a notice under the bell and, when the viewer is in the
   background, your system's notification if Preferences allow those
-  (Windows and Linux). Closing the viewer ends its timers. Change
+  (Windows and Linux). Closing the viewer ends its timers. The `?` in its
+  field, or `?` typed alone, shows examples of all of this to try, and its keys.
+  Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
   its field shows the menus under it, to browse them. Without a keyboard

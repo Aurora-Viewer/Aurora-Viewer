@@ -144,9 +144,10 @@ pub(super) fn prepare(ctx: &egui::Context, settings: &ToolbarSettings) {
 }
 
 pub(super) fn protect(ctx: &egui::Context, rect: Rect, layer: LayerId) {
-    // in the bars' points, as the pointer it is compared with (`free_at`),
-    // from `layer`'s own (a menu's are scaled from its corner)
-    let rect = crate::ui::bar_scale::to_local(ctx, crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, rect));
+    // on the screen, as the pointer it is compared with (`free_at`), from
+    // `layer`'s own points (a menu's are scaled from its corner): the bars
+    // protect theirs in their scale, a torn-off menu's window outside it
+    let rect = crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, rect);
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<Vec<(Rect, LayerId)>>(Id::unique("toolbar_protected_drops"))
             .push((rect, layer))
@@ -212,10 +213,13 @@ fn free_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
         return false;
     }
     let layer = crate::ui::bar_scale::layer_at(ctx, pos);
+    let on_screen = crate::ui::bar_scale::to_screen_pos(ctx, pos);
     !ctx.data(|data| data.get_temp::<Vec<(Rect, LayerId)>>(Id::unique("toolbar_protected_drops")))
         .unwrap_or_default()
         .iter()
-        .any(|(rect, target)| rect.contains(pos) && layer.is_none_or(|layer| layer == *target || layer.order == egui::Order::Background))
+        .any(|(rect, target)| {
+            rect.contains(on_screen) && layer.is_none_or(|layer| layer == *target || layer.order == egui::Order::Background)
+        })
 }
 
 pub(super) fn collect(response: &egui::Response, bar: Bar, buttons: &[ToolButton], rects: &[Rect], locked: bool) {

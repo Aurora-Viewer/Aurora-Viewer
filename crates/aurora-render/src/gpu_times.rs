@@ -10,11 +10,12 @@
 //!   [`GpuSums`], where each frame measured is added once and those that
 //!   gave no time are counted apart ([`Readings::take`]).
 
-use crate::types::{GpuElement, ProbeFaceTimes};
+use crate::types::{BlendDraw, GpuElement, ProbeFaceTimes};
 
 /// GPU times of one frame (ms).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct GpuTimes {
+    pub blend_draw: BlendDraw,
     /// From its first pass to the end of its post passes.
     pub ms: f32,
     /// The world pixels it drew (a photo frame's are the photo's).
@@ -68,6 +69,8 @@ pub(crate) struct PassTimes {
 /// each frame is in it once.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GpuSums {
+    /// The order of the measured frames, Mixed if more than one.
+    pub blend_draw: BlendDraw,
     /// The frames measured.
     pub frames: u32,
     /// The frames drawn that gave no time: every readback was still waiting
@@ -98,6 +101,7 @@ pub struct GpuSums {
 
 impl GpuSums {
     fn add(&mut self, t: &GpuTimes) {
+        self.blend_draw.include(t.blend_draw);
         self.frames += 1;
         self.ms += t.ms;
         self.fg += t.fg.unwrap_or(0.0);
@@ -125,6 +129,7 @@ impl GpuSums {
 
     /// The frames of `other` too.
     pub fn merge(&mut self, other: &GpuSums) {
+        self.blend_draw.include(other.blend_draw);
         self.frames += other.frames;
         self.missed += other.missed;
         self.ms += other.ms;
@@ -248,6 +253,32 @@ mod tests {
         assert_eq!((s.frames, s.missed, s.ms), (1, 2, 4.0));
         assert_eq!(last_ms(&r), Some(4.0));
         assert_eq!(r.take(), GpuSums::default());
+    }
+
+    #[test]
+    fn blend_precision_is_from_the_frames_timed_even_when_their_readbacks_cross() {
+        use crate::types::BlendPrecision::{Fast, Full};
+        let draw = |order| GpuTimes {
+            blend_draw: order,
+            ..frame(4.0)
+        };
+        let mut r = Readings::default();
+        r.read(8, draw(BlendDraw::Exact(Full)));
+        r.read(7, draw(BlendDraw::Exact(Fast)));
+        assert_eq!(r.last().unwrap().blend_draw, BlendDraw::Exact(Full));
+        assert_eq!(r.take().blend_draw, BlendDraw::Mixed);
+        r.miss();
+        let mut sum = r.take();
+        assert_eq!(sum.blend_draw, BlendDraw::Unmeasured);
+        for sent in 9..=10 {
+            r.read(sent, draw(BlendDraw::StandardMemory));
+            sum.merge(&r.take());
+            assert_eq!(sum.blend_draw, BlendDraw::StandardMemory);
+        }
+        r.read(11, draw(BlendDraw::Standard));
+        sum.merge(&r.take());
+        sum.merge(&GpuSums::default());
+        assert_eq!(sum.blend_draw, BlendDraw::Mixed);
     }
 
     /// What a frame did not run adds nothing, and the frames of a card

@@ -42,6 +42,7 @@
 
 use super::{CullView, Scene};
 use crate::snapshot::gobos;
+use crate::snapshot::painting::lamps;
 use crate::snapshot::placed_lights::{FrameLight, is_placed, sharpen};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
@@ -80,7 +81,10 @@ const PLACED_PRIORITY: f32 = 100.0;
 pub struct LightView {
     pub eye: Vec3,
     pub forward: Vec3,
-    /// The main view's frustum: the lights that reach it come first.
+    /// The main view's frustum: the lights that reach it come first. With
+    /// the second camera's (`CullView::second`), those that reach its view
+    /// count as in view too, at their distance from the nearer of the two
+    /// eyes (`seen_dist`).
     pub frustum: CullView,
     /// The draw distance: lights whose sphere starts beyond it are left out
     /// (calcNearbyLights' max_dist, RenderFarClip).
@@ -90,6 +94,8 @@ pub struct LightView {
     /// Projectors cast shadows (the setting, with the sun's shadows on).
     pub projector_shadows: bool,
     pub projector_shadow_limit: u8,
+    /// How many of them are kept for the torches of a light painting.
+    pub painted_maps: u8,
     /// The studio's spots and softboxes cast shadows (`App::placed_shadows`).
     pub placed_shadows: bool,
     /// The world's lights, prims' and worn, light the scene. False: the
@@ -103,6 +109,10 @@ pub struct LightView {
     /// The frame carries a part of a photo, a face of a 360° snapshot or a
     /// film's image: a studio spot's gobo is there at once.
     pub photo: bool,
+    /// The frame is one of a light painting's sum (`snapshot::sum_plan`): its
+    /// shadow maps are at full strength at once, for the frames compared to
+    /// have the same.
+    pub steady: bool,
 }
 
 /// A light that may enter the frame's list.
@@ -123,6 +133,18 @@ struct Candidate {
 /// light's sphere, 0 inside it.
 fn light_dist(center: Vec3, radius: f32, eye: Vec3) -> f32 {
     (center.distance(eye) - radius).max(0.0)
+}
+
+/// `light_dist` from the main camera, or from the second camera when its
+/// view reaches the light's sphere (`reach`) and it is nearer. Aurora's
+/// own: the Legacy Viewer has one camera. From the main camera alone, a
+/// facelight worn by our avatar went out of the second camera's close-up
+/// once the main camera was past the draw distance (#6890).
+fn seen_dist(view: &LightView, center: Vec3, radius: f32, reach: f32) -> f32 {
+    let d = light_dist(center, radius, view.eye);
+    view.frustum
+        .second_sees(center, reach)
+        .map_or(d, |s| d.min(light_dist(center, radius, s.eye)))
 }
 
 /// Whether a light gives any light: calc_light_dist leaves out an intensity
@@ -334,6 +356,11 @@ fn placed_idx(idx: usize) -> bool {
     idx > usize::MAX / 2
 }
 
+/// The same for a painted lamp's, whose ids come after the studio lights'.
+fn painted_idx(idx: usize) -> bool {
+    placed_idx(idx) && (usize::MAX - idx) as u32 >= lamps::SOURCE_ID
+}
+
 /// The studio lights put before the `lights` kept, over the user's maximum
 /// (`max`) and within the shaders' list, or the frame's uniform while the
 /// maximum is no more than it holds: the last lights of the world make room for
@@ -385,7 +412,8 @@ impl SpotShadowSlots {
     /// LLPipeline ranks the apparent area of projectors. Keep that ranking,
     /// with a small retention margin for the maps already drawn: nearby
     /// lights crossing in priority must not repeatedly trade visible shadows.
-    fn targets(&self, ranked: &mut [(f32, usize)], limit: usize) -> [Option<usize>; MAX_PROJECTOR_SHADOWS] {
+    /// `kept` of them are a light painting's alone.
+    fn targets(&self, ranked: &mut [(f32, usize)], limit: usize, kept: usize) -> [Option<usize>; MAX_PROJECTOR_SHADOWS] {
         let area = |(angle, idx): &(f32, usize)| {
             let retention = if self.lights.contains(&Some(*idx)) {
                 SHADOW_AREA_RETENTION
@@ -395,7 +423,10 @@ impl SpotShadowSlots {
             angle * angle * retention
         };
         ranked.sort_by(|a, b| area(b).total_cmp(&area(a)).then(a.1.cmp(&b.1)));
-        std::array::from_fn(|k| ranked.get(k).filter(|_| k < limit).map(|r| r.1))
+        // (a painted torch weighs nothing: it comes after all the others)
+        let (painted, others): (Vec<usize>, Vec<usize>) = ranked.iter().map(|r| r.1).partition(|idx| painted_idx(*idx));
+        let mut held = others.into_iter().take(limit.saturating_sub(kept)).chain(painted).take(limit);
+        std::array::from_fn(|_| held.next())
     }
 
     /// `targets`: the projectors that weigh most on screen within the budget.
@@ -434,6 +465,30 @@ impl SpotShadowSlots {
         *self = SpotShadowSlots::default();
     }
 
+    /// The `targets` have their maps at full strength from this frame on, and
+    /// no other projector has one.
+    fn at_once(&mut self, targets: &[Option<usize>]) {
+        let limit = targets.len().min(MAX_PROJECTOR_SHADOWS);
+        self.lights.resize(limit, None);
+        for light in &mut self.lights {
+            *light = light.filter(|_| targets.contains(light));
+        }
+        for target in targets.iter().flatten() {
+            if !self.lights.contains(&Some(*target))
+                && let Some(slot) = self.lights.iter_mut().find(|l| l.is_none())
+            {
+                *slot = Some(*target);
+            }
+        }
+        self.fade = self.lights.iter().map(|l| if l.is_some() { 1.0 } else { 0.0 }).collect();
+    }
+
+    /// How many of `limit` maps no lamp of the scene holds, nor a studio
+    /// light: those a light painting's torches can have.
+    fn free(&self, limit: usize) -> usize {
+        limit.saturating_sub(self.lights.iter().flatten().filter(|idx| !painted_idx(**idx)).count())
+    }
+
     /// The projectors' shadows are off, with a studio spot or softbox lit:
     /// the world's give their maps back at once, as `clear` does without one.
     /// Kept to fade out, they would shadow for a second more, and could hold
@@ -458,9 +513,9 @@ pub struct WorldLights {
 /// LLVOVolume::updateSpotLightPriority: apparent size of a sphere of the
 /// light's radius, one radius down its beam and one radius towards the
 /// camera (LLPipeline::calcPixelArea's angle; only the order matters).
-fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView) -> f32 {
-    let center = position + direction * radius - view.forward * radius;
-    let mut dist = center.distance(view.eye);
+fn spot_priority(position: Vec3, direction: Vec3, radius: f32, eye: Vec3, forward: Vec3) -> f32 {
+    let center = position + direction * radius - forward * radius;
+    let mut dist = center.distance(eye);
     if dist < 16.0 {
         // calcPixelArea ramps the distance down for nearby objects
         dist = (dist / 16.0).powi(2) * 16.0;
@@ -470,15 +525,31 @@ fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView)
 
 /// What a light of the list weighs for a shadow map; None for one that casts
 /// none: a light all round, a projector of the world with their shadows off
-/// or behind the half-space in front of the camera. A studio spot or softbox
-/// weighs wherever it is: a front light stands behind the camera.
+/// or behind the half-space in front of the camera. One that reaches the
+/// second camera's view weighs there too, the larger of the two: its picture
+/// shares the maps, and drew the light through the walls without one. A
+/// studio spot or softbox weighs wherever it is: a front light stands behind
+/// the camera.
 fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
     let projector = light.projector?;
+    if lamps::is_painted(light) {
+        // (what is left once every other one has its own)
+        return view.placed_shadows.then_some(0.0);
+    }
     if is_placed(light) {
         return view.placed_shadows.then_some(PLACED_PRIORITY);
     }
+    if !view.projector_shadows {
+        return None;
+    }
+    let weight = |eye, forward| spot_priority(light.position, projector.direction, light.radius / 1.5, eye, forward);
     let ahead = view.forward.dot(light.position - view.eye) > -light.radius;
-    (view.projector_shadows && ahead).then(|| spot_priority(light.position, projector.direction, light.radius / 1.5, view))
+    let main = ahead.then(|| weight(view.eye, view.forward));
+    let second = view
+        .frustum
+        .second_sees(light.position, light.radius)
+        .map(|s| weight(s.eye, s.forward));
+    main.into_iter().chain(second).reduce(f32::max)
 }
 
 /// The avatar that wears the light, if any: a parent up its link is one
@@ -676,8 +747,12 @@ impl Scene {
             if !view.projector_shadows || !view.world_lights {
                 self.spot_shadows.clear_world();
             }
-            let targets = self.spot_shadows.targets(&mut ranked, limit);
-            self.spot_shadows.update(&targets[..limit], eye, view.dt);
+            let targets = self.spot_shadows.targets(&mut ranked, limit, usize::from(view.painted_maps));
+            if view.steady {
+                self.spot_shadows.at_once(&targets[..limit]);
+            } else {
+                self.spot_shadows.update(&targets[..limit], eye, view.dt);
+            }
             if std::env::var_os("AURORA_PROJECTOR_TRACE").is_some() {
                 log::info!(
                     "projector trace: eye={eye:?} targets={targets:?} slots={:?} fade={:?} ranked={ranked:?}",
@@ -713,6 +788,12 @@ impl Scene {
             shadow_map_count: active,
         };
         (list, shadows, merged)
+    }
+
+    /// How many shadow maps of the `limit` a frame has are free for a light
+    /// painting's torches, by the last frame drawn.
+    pub fn free_shadow_maps(&self, limit: u8) -> usize {
+        self.spot_shadows.free(usize::from(limit).min(MAX_PROJECTOR_SHADOWS))
     }
 
     /// Give the capture of `probes`, if there is one, its lights: those of
@@ -778,6 +859,11 @@ impl Scene {
         let from = LightView {
             eye: capture.origin,
             range: if capture.sky_only { view.range } else { capture.reach },
+            // (from the probe alone: the second camera's eye is not its own)
+            frustum: CullView {
+                second: None,
+                ..view.frustum
+            },
             ..*view
         };
         let mut objects = if view.max_lights > 0 {
@@ -808,7 +894,6 @@ impl Scene {
             objects.clear();
             return;
         }
-        let eye = view.eye;
         for idx in objects.drain(..) {
             if !world.parcel_object_visible(idx) {
                 continue;
@@ -834,14 +919,14 @@ impl Scene {
             if filtered && !light_visible(worn(world, o), world.agent_id, photo_attached, view.others_attached_lights) {
                 continue;
             }
-            let dist = light_dist(center, l.radius, eye);
-            if dist >= view.range {
-                continue;
-            }
             // deferred SL lights reach 1.5x their radius with half the
             // falloff (pipeline.cpp: getLightRadius() * 1.5,
             // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
             let radius = (l.radius * 1.5).clamp(0.1, 30.0);
+            let dist = seen_dist(view, center, l.radius, radius);
+            if dist >= view.range {
+                continue;
+            }
             let mut position = center;
             let mut projector = None;
             let mut texture = None;
@@ -858,6 +943,9 @@ impl Scene {
             // setLinearColor; pipeline.cpp sends getLightLinearColor() as is),
             // times 3.25 for the PBR punctual intensity (multiPointLightF)
             let color = Vec3::new(l.color[0], l.color[1], l.color[2]) * l.color[3] * 3.25;
+            // (dark, not left out, in a strobe's picture without who wears it:
+            // each of its frames has the same lights)
+            let color = if self.replay_gone(world, idx) { Vec3::ZERO } else { color };
             lights.push(Candidate {
                 in_view: view.frustum.sphere_visible(position, radius),
                 dist,
@@ -1036,11 +1124,11 @@ mod tests {
         };
         for incoming in [0.98, 1.01, 1.04, 1.01, 0.98] {
             let mut ranked = [(incoming, 3), (1.0, 1), (0.99, 2)];
-            let targets = slots.targets(&mut ranked, 2);
+            let targets = slots.targets(&mut ranked, 2, 0);
             assert!(targets.contains(&Some(1)) && targets.contains(&Some(2)));
         }
         let mut ranked = [(1.11, 3), (1.0, 1), (0.99, 2)];
-        let targets = slots.targets(&mut ranked, 2);
+        let targets = slots.targets(&mut ranked, 2, 0);
         assert!(targets.contains(&Some(1)) && targets.contains(&Some(3)));
     }
 
@@ -1050,8 +1138,8 @@ mod tests {
             lights: vec![Some(1), Some(2)],
             ..Default::default()
         };
-        assert_eq!(slots.targets(&mut [(0.3, 3)], 2)[..2], [Some(3), None]);
-        assert_eq!(slots.targets(&mut [], 2), [None; MAX_PROJECTOR_SHADOWS]);
+        assert_eq!(slots.targets(&mut [(0.3, 3)], 2, 0)[..2], [Some(3), None]);
+        assert_eq!(slots.targets(&mut [], 2, 0), [None; MAX_PROJECTOR_SHADOWS]);
     }
 
     #[test]
@@ -1074,6 +1162,61 @@ mod tests {
         assert!(slots.fade[2..].iter().all(|&fade| fade == 0.0));
     }
 
+    #[test]
+    fn the_second_camera_keeps_the_lights_it_sees() {
+        // the main camera 300 m off, past the 128 m draw distance; the
+        // second camera 1.2 m before the face (camera/second.rs)
+        let mut view = camera(Vec3::new(300.0, 0.0, 1.5), Vec3::NEG_X);
+        let face = Vec3::new(0.0, 0.0, 1.6);
+        let light = face + Vec3::new(-0.3, 0.0, 0.0);
+        assert!(seen_dist(&view, light, 2.0, 3.0) >= view.range);
+        let second_eye = Vec3::new(-1.2, 0.0, 1.6);
+        let fov = 30f32.to_radians();
+        let look = glam::camera::rh::view::look_to_mat4(second_eye, Vec3::X, Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 0.75, 0.05);
+        view.frustum = view.frustum.with_second(look, proj, second_eye, fov, [360, 480]);
+        // #6890: the facelight lights the second camera's close-up
+        assert_eq!(seen_dist(&view, light, 2.0, 3.0), 0.0);
+        assert!(view.frustum.sphere_visible(light, 3.0));
+        // a light behind the second camera keeps the main camera's distance
+        let behind = Vec3::new(-20.0, 0.0, 1.6);
+        assert_eq!(seen_dist(&view, behind, 1.0, 1.5), light_dist(behind, 1.0, view.eye));
+    }
+
+    #[test]
+    fn a_projector_the_second_camera_sees_casts_shadows_there() {
+        // behind the main camera, before the second one
+        let mut view = camera(Vec3::new(300.0, 0.0, 1.5), Vec3::X);
+        view.projector_shadows = true;
+        let at = Vec3::new(3.0, 0.0, 1.6);
+        let mut light = candidate(&view, 0, at, 2.0).light;
+        assert_eq!(shadow_weight(&light, &view), None, "a bulb");
+        let params = Vec3::new(1.5, 10.0, 0.0);
+        light.projector = Some(Projector::new(at, glam::Quat::IDENTITY, Vec3::ONE, light.radius, params, 0));
+        assert_eq!(shadow_weight(&light, &view), None, "behind the only camera");
+        let (eye, fov) = (Vec3::new(-1.2, 0.0, 1.6), 30f32.to_radians());
+        let second = |forward: Vec3| {
+            let look = glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z);
+            let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 0.75, 0.05);
+            LightView {
+                frustum: view.frustum.with_second(look, proj, eye, fov, [360, 480]),
+                ..view
+            }
+        };
+        let seen = shadow_weight(&light, &second(Vec3::X)).expect("seen by the second camera");
+        assert_eq!(shadow_weight(&light, &second(Vec3::NEG_X)), None, "behind both");
+        // the larger of the two views
+        let ahead = |v: LightView| LightView { forward: Vec3::NEG_X, ..v };
+        let far = shadow_weight(&light, &ahead(view)).expect("ahead of the main camera");
+        assert!(seen > far);
+        assert_eq!(shadow_weight(&light, &ahead(second(Vec3::X))), Some(seen));
+        let off = LightView {
+            projector_shadows: false,
+            ..second(Vec3::X)
+        };
+        assert_eq!(shadow_weight(&light, &off), None);
+    }
+
     /// A camera at `eye` looking along `forward`, 60° of vertical field, 16:9.
     fn camera(eye: Vec3, forward: Vec3) -> LightView {
         let fov = 60f32.to_radians();
@@ -1087,11 +1230,13 @@ mod tests {
             dt: 0.016,
             projector_shadows: true,
             projector_shadow_limit: 2,
+            painted_maps: 0,
             placed_shadows: true,
             world_lights: true,
             others_attached_lights: true,
             max_lights: MAX_LIGHTS,
             photo: false,
+            steady: false,
         }
     }
 
@@ -1179,11 +1324,87 @@ mod tests {
             .filter_map(|c| Some((shadow_weight(&c.light, &view)?, c.idx)))
             .collect();
         let mut slots = SpotShadowSlots::default();
-        let targets = slots.targets(&mut ranked, 8);
+        let targets = slots.targets(&mut ranked, 8, 0);
         slots.update(&targets[..8], view.eye, view.dt);
         let held: HashSet<usize> = slots.lights.iter().copied().flatten().collect();
         assert_eq!(held.len(), 8);
         assert_eq!(held, lights.iter().map(|c| c.idx).collect::<HashSet<_>>());
+    }
+
+    /// The frames of a light painting are compared: a shadow that fades in over
+    /// them would differ from one to the next, and a torch there for one frame
+    /// would never have its own.
+    #[test]
+    fn a_steady_frame_gives_its_shadow_at_once() {
+        let mut slots = SpotShadowSlots {
+            lights: vec![Some(3), Some(4), None],
+            fade: vec![0.4, 1.0, 0.0],
+            ..Default::default()
+        };
+        slots.at_once(&[Some(4), Some(7), None]);
+        let held = |slots: &SpotShadowSlots, idx| slots.lights.iter().position(|l| *l == Some(idx)).map(|k| slots.fade[k]);
+        assert_eq!(held(&slots, 4), Some(1.0));
+        assert_eq!(held(&slots, 7), Some(1.0));
+        assert_eq!(held(&slots, 3), None, "the one it replaces goes at once");
+        // (a map keeps its projector: the renderer draws it again otherwise)
+        assert_eq!(slots.lights[1], Some(4));
+        slots.at_once(&[Some(4), Some(8), Some(9)]);
+        assert_eq!(slots.lights[1], Some(4));
+        assert!(held(&slots, 7).is_none() && slots.fade == [1.0; 3]);
+    }
+
+    /// A painted torch has a map while one is free, and never one a lamp of
+    /// the scene holds.
+    #[test]
+    fn a_painted_torch_never_takes_a_lamps_map() {
+        use crate::snapshot::painting::lamps::{Lamp, frame_light};
+        use crate::snapshot::placed_lights::Space;
+        let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
+        let torch = Lamp {
+            at: glam::DVec3::new(130.0, 128.0, 25.0),
+            aim: glam::DVec3::new(132.0, 128.0, 25.0),
+            color: Vec3::ONE,
+            reach: 3.0,
+            torch: true,
+        };
+        let torch = frame_light(&torch, 0, &Space::World { origin: (0, 0) }, 0);
+        let mut lamps: Vec<Candidate> = (0..16)
+            .map(|i| {
+                let mut c = candidate(&view, i, view.eye + Vec3::X * (30.0 + i as f32), 1.0);
+                c.light.projector = Some(Projector::new(
+                    c.light.position,
+                    glam::Quat::IDENTITY,
+                    Vec3::ONE,
+                    1.5,
+                    Vec3::new(1.5, 0.0, 0.0),
+                    0,
+                ));
+                c
+            })
+            .collect();
+        select_with_placed(&mut lamps, MAX_LIGHTS, &[torch]);
+        assert_eq!(lamps.len(), 17);
+        let painted = usize::MAX - torch.light.source_id as usize;
+        let ranked = |lamps: &[Candidate]| -> Vec<(f32, usize)> {
+            let weighed = lamps.iter().filter_map(|c| Some((shadow_weight(&c.light, &view)?, c.idx)));
+            weighed.collect()
+        };
+        let slots = SpotShadowSlots::default();
+        let full = slots.targets(&mut ranked(&lamps), 16, 0);
+        assert!(!full.contains(&Some(painted)), "{full:?}");
+        // but one kept for it
+        let kept = slots.targets(&mut ranked(&lamps), 16, 8);
+        assert!(kept.contains(&Some(painted)), "{kept:?}");
+        assert_eq!(kept.iter().flatten().count(), 9, "nor do the scene's lamps take those");
+        let some = slots.targets(&mut ranked(&lamps[..14]), 16, 0);
+        assert!(some.contains(&Some(painted)), "{some:?}");
+        // and what is free is counted without the torches of the last frame
+        let mut slots = SpotShadowSlots::default();
+        slots.at_once(&some);
+        assert_eq!(slots.lights.iter().flatten().count(), 14);
+        assert_eq!(slots.free(16), 3);
+        assert_eq!(slots.free(10), 0);
+        assert_eq!(SpotShadowSlots::default().free(8), 8);
     }
 
     /// A studio light with a beam (a spot here) takes a shadow map before the
@@ -1216,7 +1437,7 @@ mod tests {
                 fade: vec![1.0],
                 ..Default::default()
             };
-            slots.targets(&mut ranked, 2)[..2].to_vec()
+            slots.targets(&mut ranked, 2, 0)[..2].to_vec()
         };
         let spot = Some(usize::MAX - mine[0].light.source_id as usize);
         assert_eq!(ranked(&view), [spot, Some(3)], "the bulb asks for none");
@@ -1504,9 +1725,9 @@ mod tests {
     fn the_projector_that_weighs_most_on_screen_comes_first() {
         let view = camera(Vec3::ZERO, Vec3::X);
         let down = Vec3::NEG_Z;
-        let near = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 10.0, &view);
-        let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, &view);
-        let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, &view);
+        let near = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 10.0, view.eye, view.forward);
+        let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, view.eye, view.forward);
+        let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, view.eye, view.forward);
         assert!(near > far && near > small, "{near} {far} {small}");
     }
 
@@ -1560,6 +1781,43 @@ mod tests {
         assert!(waiting.is_empty(), "not drawn again yet, yet lit at {waiting:?}");
         draw(&mut scene, center);
         assert_eq!(lit(&scene), [(prim, center)], "loaded again");
+    }
+
+    /// A lamp worn by an avatar a strobe leaves out for a frame: as many lights
+    /// as in the frames of its poses, but nothing on the floor.
+    #[test]
+    fn a_worn_light_is_dark_without_who_wears_it() {
+        let (mut world, mut scene, prim, other) = crate::scene::picking::tests::scene_with_two_objects();
+        let light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        let center = world.objects.get(prim).unwrap().position;
+        let id = world.objects.get(prim).unwrap().full_id;
+        world.objects.get_mut_untracked(prim).unwrap().pcode = aurora_prim::params::LL_PCODE_LEGACY_AVATAR;
+        for idx in [prim, other] {
+            world.objects.get_mut_untracked(idx).unwrap().extra.light = light;
+            scene.light_objects.insert(idx);
+            (scene.gpu[idx].is_light, scene.gpu[idx].center) = (true, center);
+        }
+        let view = camera(center - Vec3::X * 3.0, Vec3::X);
+        let lit = |scene: &Scene, world: &World| {
+            let (mut objects, mut lights) = (vec![prim, other], Vec::new());
+            scene.light_candidates(world, &view, Instant::now(), &mut objects, &mut lights);
+            lights.iter().map(|c| (c.idx, c.light.color != Vec3::ZERO)).collect::<Vec<_>>()
+        };
+        assert_eq!(lit(&scene, &world), [(prim, true), (other, true)]);
+        let gone = crate::scene::replay::Replay {
+            subjects: std::sync::Arc::from([id]),
+            moment: None,
+            stage: None,
+        };
+        scene.set_replay(&mut world, Some(gone));
+        assert_eq!(lit(&scene, &world), [(prim, false), (other, true)]);
+        scene.set_replay(&mut world, None);
+        assert_eq!(lit(&scene, &world), [(prim, true), (other, true)]);
     }
 
     /// "Only studio lights": no lamp of the world is in the frame, and it is

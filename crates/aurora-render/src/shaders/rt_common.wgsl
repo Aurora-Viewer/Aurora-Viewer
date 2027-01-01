@@ -339,9 +339,10 @@ fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> {
 // (rt_shadows.rs `MOTION_WORDS`): three rows that give, from a point of it
 // now (x, y, z, 1), how far that point came since last frame as its level
 // was placed (m), then how far its pose moves its points a frame, lately
-// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`), then the
+// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`), then how far
+// its level stands from the pose it is drawn in (`caster_late`), then the
 // body it is part of (`caster_body`).
-const MOTION_WORDS: u32 = 14u;
+const MOTION_WORDS: u32 = 15u;
 
 // How far the point `at` of the posed top level's instance `custom` moved
 // since last frame (m): 0 for one that stands (a pose that holds, a face
@@ -362,6 +363,93 @@ fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
 // object that moves, alone. 0 for a placed face, part of none.
 fn caster_body(custom: u32) -> u32 {
     return posed_records[custom - 1u];
+}
+
+// How far the posed top level's instance `custom` stands from the pose it
+// is drawn in (m, rt_shadows.rs `Skeleton::late`): 0 for a level in its
+// pose, as nearly all are. A frame with no time to pose every avatar of a
+// crowd leaves some waiting (rt_shadows.rs `choose_rebuilds`): each is
+// drawn in the pose it has now and traced in the one its level was built
+// in, frames ago.
+fn caster_late(custom: u32) -> f32 {
+    return bitcast<f32>(posed_records[custom - 2u]);
+}
+
+// How far from a shadow ray's start a late level lets it by
+// (`late_lets_by`): `LATE_REACH` times as far as its pose went (a ray that
+// leaves the skin at 60 degrees meets a level that stands that far from it
+// twice as far along), and `LATE_MARGIN` (m) for what the measure of a
+// pose leaves out.
+const LATE_REACH: f32 = 2.0;
+const LATE_MARGIN: f32 = 0.02;
+
+// How far under where a pixel's rays start its own body is looked for
+// (m, rt_sun_ray.wgsl `sun_ray`, rt_lights.wgsl `lamp_trace`): as far as
+// the other side of the old pose of a body whose skin went into it, a
+// chest's depth or a skirt's width away.
+const LATE_UNDER: f32 = 1.0;
+
+// Whether the face of the posed level's instance `custom` that a shadow
+// ray meets `t` from the pixel it starts on (m) is one that a pixel of
+// that instance's own body lets by: a face of a late level, no further
+// from the start than its pose went since.
+//
+// The skin of an avatar left waiting is drawn where it is now, and its
+// level stands where it was: through the skin in places, by centimetres
+// for a dancer left a second. A ray that starts on that skin under its old
+// level leaves through it, and one that starts behind it goes through it
+// whole: dark patches over a face, a chest, an arm, which changed at every
+// frame (2026-12-31, grid report: a club of some 420 skeletons under
+// lamps, 76 of them waiting at a frame for up to 23 frames; gone with the
+// lamps' shadows off). A centimetre's lift of the ray's start hid an old
+// pose that near and no more (rt_view.wgsl `LIFT_LATE`).
+//
+// What the skin went by, its old level stands within of it, its far side
+// and its near one: every face of it that a ray from that skin meets is
+// within this reach. A face met further is another part of the old pose
+// (the arm before the chest), and stops the ray as ever: its shadow falls
+// where its level casts it, frames late, which nothing shows. By the
+// distance alone, whichever face a traversal finds first: the same ray
+// comes to the same end in any order, on any driver.
+//
+// Only on the body the level is part of (`late_passes`): the avatar and
+// all it wears. On the floor, a wall, another avatar, the old pose's
+// shadow is a shadow a moment late and nothing else: let by there, the
+// avatars left waiting lost their shadows on the ground about them and
+// got them back at their next build (the demo's dancers on the grass,
+// every level built one frame in six). A pixel is of that body where the
+// nearest face of the posed level under it is (`LATE_UNDER`): its level
+// of now, or the old pose its skin stands over or went into. A part that
+// left its old pose whole, with nothing of its body behind it, is not
+// known for its own, and keeps the old pose's shadow where it meets it.
+//
+// `AURORA_RT_AB`'s `late` takes it out (no level then says it is late:
+// rt_shadows.rs `ab_late_off`).
+fn late_lets_by(custom: u32, t: f32) -> bool {
+    let late = caster_late(custom);
+    return late > 0.0 && t < LATE_MARGIN + LATE_REACH * late;
+}
+
+// The body whose old pose the ray being traced lets by (`late_passes`,
+// `caster_body`): 0, none, but while the posed level is traced again for
+// a pixel of that body (rt_sun_ray.wgsl `sun_ray`, rt_lights.wgsl
+// `lamp_trace`).
+var<private> late_own: u32;
+
+// `late_lets_by` for a candidate of a traversal, on its own body.
+fn late_passes(custom: u32, t: f32) -> bool {
+    return late_own != 0u && caster_body(custom) == late_own && late_lets_by(custom, t);
+}
+
+// Whether a candidate that `late_passes` does not let by is a face its
+// level holds opaque (`flags`: its record's), asked about only because the
+// level is traced again with every face a candidate: it stops the ray as
+// it did the first time, when no rule of the candidates was put to it (a
+// layer lying on the pixel's surface, rt_view.wgsl `lies_on`). `asked`:
+// the ray's own traversal makes every face a candidate already (a curved
+// pixel's), and nothing changes.
+fn late_stops(flags: u32, asked: bool) -> bool {
+    return late_own != 0u && !asked && (flags & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;
 }
 
 fn motion_row(w: u32) -> vec4<f32> {
