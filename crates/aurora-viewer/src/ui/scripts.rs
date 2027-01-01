@@ -1504,6 +1504,7 @@ impl Editors {
         let alive = |t: &ScriptTarget| self.documents.iter().any(|e| e.target == *t && !e.closed);
         if self.windows[wi].tabs.is_empty() {
             if let Some(pick) = right_tabs.iter().copied().find(|t| alive(t)) {
+                let was_right_active = split.right_active;
                 // The whole surviving right list becomes the window's
                 // tabs: moving only the shown document would orphan
                 // every other right-pane tab (its document would
@@ -1512,6 +1513,9 @@ impl Editors {
                 w.tabs = right_tabs.iter().copied().filter(|t| alive(t)).collect();
                 w.selected = Some(pick);
                 w.split = None;
+                if was_right_active {
+                    w.focus_selected = true;
+                }
             }
             return;
         }
@@ -1531,11 +1535,21 @@ impl Editors {
             .or_else(|| right_tabs.iter().copied().find(|t| alive(t)));
         match pick {
             Some(pick) => {
+                let was_right_active = split.right_active;
                 if let Some(split) = self.windows[wi].split.as_mut() {
                     split.right = pick;
                 }
+                if was_right_active {
+                    self.windows[wi].focus_selected = true;
+                }
             }
-            None => self.windows[wi].split = None,
+            None => {
+                let was_right_active = split.right_active;
+                self.windows[wi].split = None;
+                if was_right_active {
+                    self.windows[wi].focus_selected = true;
+                }
+            }
         }
     }
 
@@ -3020,7 +3034,15 @@ impl Editors {
                     }
                     Err(reason) => {
                         let pending = e.saving.take();
-                        if e.close_after_save {
+                        // A window close in progress may be waiting on
+                        // this save (advance_window_close waits out
+                        // `saving` without setting close_after_save):
+                        // stop it here too, as saved_with_history does
+                        // for upload failures.
+                        let close_waiting = self.windows.iter().any(|w| {
+                            w.closing && (w.tabs.contains(&e.target) || w.split.as_ref().is_some_and(|s| s.tabs.contains(&e.target)))
+                        });
+                        if e.close_after_save || close_waiting {
                             close_failed = true;
                         }
                         if let Some(pending) = pending
@@ -7393,6 +7415,45 @@ print(\"bye\")"
             editors.windows[b].split.as_ref().expect("split").tabs,
             [gamma],
             "the covered right pane did not take the tab"
+        );
+    }
+
+    #[test]
+    fn closing_the_active_right_tab_focuses_the_surviving_tab() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(241);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(242),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(243),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.load_into_right_pane(0, beta);
+        editors.move_tab_to_pane(gamma, 0, true, 1);
+        editors.select_tab(beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(source_id(beta)), "the right tab has the keyboard");
+        editors.request_close(beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(source_id(gamma)),
+            "focus moves to the surviving right tab"
+        );
+        editors.request_close(gamma);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(source_id(alpha)),
+            "the split collapsed: focus is the left tab's"
         );
     }
 

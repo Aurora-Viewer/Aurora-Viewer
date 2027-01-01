@@ -2052,6 +2052,10 @@ fn apply_unary(op: &str, value: Val) -> Option<Val> {
     Some(match (op, value) {
         // The one literal outside the i32 range: 2147483648 negated.
         ("-", Val::Int(2_147_483_648)) => Val::Int(i32::MIN as i64),
+        // Negating i32::MIN would leave the i32 range: not folded (the
+        // simulator wraps it back to i32::MIN, and numeric() would
+        // otherwise compare the unwrapped value).
+        ("-", Val::Int(v)) if v == i32::MIN as i64 => return None,
         ("-", Val::Int(v)) if in_i32(v) => Val::Int(-v),
         ("-", Val::Float(v)) => Val::Float(-v),
         ("+", Val::Int(v)) if in_i32(v) => Val::Int(v),
@@ -3279,6 +3283,15 @@ mod tests {
         assert!(result.contains("\"a\" != \"b\""), "unequal != stays unfolded: {result}");
         assert!(result.contains("\"same\""), "equal == still folds: {result}");
         assert!(!result.contains("\"diff\""), "equal != still folds to 0: {result}");
+    }
+
+    #[test]
+    fn negating_the_minimum_integer_is_not_folded() {
+        assert_eq!(apply_unary("-", Val::Int(i32::MIN as i64)), None);
+        let source = "default { state_entry() { if (-(0x80000000) < 0.0) { llSay(0, \"neg\"); } else { llSay(0, \"other\"); } } }";
+        let result = fold_constants(source);
+        assert!(result.contains("0x80000000"), "the negation is left unfolded: {result}");
+        assert!(result.contains("neg") && result.contains("other"), "both branches stay: {result}");
     }
 
     #[test]
