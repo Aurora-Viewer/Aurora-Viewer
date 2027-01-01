@@ -1789,9 +1789,7 @@ mod tests {
                 .map(|n| ssr_line_at + n + 1)
                 .expect("line after ssr_trace");
             reordered.insert_str(insert_at, &format!("        {fog_line}\n"));
-            let fog_moved = reordered
-                .find(fog_line)
-                .expect("moved fog call in reordered copy");
+            let fog_moved = reordered.find(fog_line).expect("moved fog call in reordered copy");
             let probes_moved = reordered.find("if (probes_on())").expect("probes in reordered copy");
             let ssr_moved = reordered.find("ssr_trace").expect("ssr in reordered copy");
             assert!(
@@ -1822,7 +1820,7 @@ mod tests {
                 let start = env
                     .find("the planar reflection stands for the sky and the probes")
                     .expect("classic planar reflection branch");
-                &env[start..start + 900]
+                &env[start..start + 1200]
             };
             assert!(
                 planar.contains("refl_depth <= 0.0")
