@@ -7656,8 +7656,8 @@ impl Scene {
         // A newly full wearer may have used preview levels for the card.
         // Recheck the outfit at the next sync even if the camera is still.
         let mut promoted = FastSet::default();
-        // Reuse the view test and distances needed for the avatar counts.
-        for &(distance, i) in &avatars {
+        // Reuse the view test needed for the avatar counts.
+        for &(_, i) in &avatars {
             let mut st = 0;
             if self.too_complex.contains(&i) {
                 self.stats.avatars.silhouettes += 1;
@@ -7673,13 +7673,7 @@ impl Scene {
                 if self.gpu[i].body_in_view(view) {
                     self.stats.avatars.full_in_view += 1;
                     if st == avatar_state::FULL && self.lod_lighten && self.impostors.focus != Some(i) {
-                        // Our own avatar sorts first at a synthetic distance of -1.
-                        let d = if distance < 0. {
-                            self.gpu[i].center.distance(view.eye)
-                        } else {
-                            distance
-                        };
-                        self.check_worn_band(i, d);
+                        self.check_seen_worn_band(i, view.eye);
                     }
                 }
             }
