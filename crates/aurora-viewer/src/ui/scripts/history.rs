@@ -334,12 +334,11 @@ impl History {
             }
             Some(Ok(Err(_))) | Some(Err(TryRecvError::Disconnected)) => {
                 let (scope, token, _) = self.marker_pending.take().expect("marker pending was checked");
-                // Surface it like any other failed write (the app shows
-                // the notice even when Revisions is closed), and keep
-                // the per-scope failure for when it next opens.
-                if self.scope.as_ref() == Some(&scope) {
-                    self.write_failed = true;
-                }
+                // Keep the per-scope failure for when Revisions next
+                // opens, but defer the user-facing write-failed notice:
+                // the clear queued below usually succeeds, and its
+                // outcome is what poll() surfaces (success retires the
+                // scope failure; failure sets both there).
                 self.clear_failed_scope = Some(scope.clone());
                 // Queue the confirmed clear anyway: `clear_grid`
                 // re-notes the marker on the writer thread if it fails,

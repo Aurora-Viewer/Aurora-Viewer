@@ -1024,7 +1024,7 @@ fn is_literal_for(ty: &str, tokens: &[Token]) -> bool {
             let wanted = if ty == "vector" { 3 } else { 4 };
             parts.len() == wanted && parts.iter().all(|p| signed_number(p).is_some())
         }
-        "list" => is_list_literal(tokens),
+        "list" => is_list_literal(tokens, 0),
         _ => false,
     }
 }
@@ -1046,8 +1046,10 @@ fn vector_parts(tokens: &[Token]) -> Option<Vec<&[Token]>> {
     Some(parts)
 }
 
-fn is_list_literal(tokens: &[Token]) -> bool {
-    if tokens.len() < 2 || tokens[0].text != "[" || tokens[tokens.len() - 1].text != "]" {
+fn is_list_literal(tokens: &[Token], depth: usize) -> bool {
+    // A depth budget, like `classify_arg`'s: nested list initializers
+    // must not recurse without bound on the worker stack.
+    if depth > 32 || tokens.len() < 2 || tokens[0].text != "[" || tokens[tokens.len() - 1].text != "]" {
         return false;
     }
     if tokens.len() == 2 {
@@ -1055,10 +1057,13 @@ fn is_list_literal(tokens: &[Token]) -> bool {
     }
     split_commas(tokens, 1, tokens.len() - 1)
         .iter()
-        .all(|(start, end)| is_any_literal(&tokens[*start..*end]))
+        .all(|(start, end)| is_any_literal(&tokens[*start..*end], depth + 1))
 }
 
-fn is_any_literal(tokens: &[Token]) -> bool {
+fn is_any_literal(tokens: &[Token], depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
     if signed_number(tokens).is_some() {
         return true;
     }
@@ -1068,7 +1073,7 @@ fn is_any_literal(tokens: &[Token]) -> bool {
     if let Some(parts) = vector_parts(tokens) {
         return (parts.len() == 3 || parts.len() == 4) && parts.iter().all(|part| signed_number(part).is_some());
     }
-    is_list_literal(tokens)
+    is_list_literal(tokens, depth)
 }
 
 fn default_text(ty: &str) -> &'static str {
@@ -1124,6 +1129,10 @@ pub(super) fn const_globals_by(source: &str, deadline: Option<Instant>) -> Strin
         let tokens = lex::code(&current);
         let Some(analysis) = parse(&tokens) else { break };
         let mut edits: Vec<Edit> = Vec::new();
+        // Estimated output size, checked before each replacement copy:
+        // apply_edits' own limit is too late when one long literal is
+        // cloned per reference (thousands of copies of a 32 KiB string).
+        let mut expanded = current.len();
         for (id, decl) in analysis.decls.iter().enumerate() {
             if past_deadline(deadline) {
                 return current;
@@ -1175,6 +1184,11 @@ pub(super) fn const_globals_by(source: &str, deadline: Option<Instant>) -> Strin
                     remaining = true;
                     continue;
                 }
+                let grown = expanded + literal.len().saturating_sub(token.end - token.start);
+                if grown > aurora_net::scripts::MAX_SOURCE {
+                    return current;
+                }
+                expanded = grown;
                 mine.push((token.start, token.end, literal.clone()));
             }
             if !eligible {
@@ -1437,6 +1451,10 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
         }
         let mut body_edits: Vec<Edit> = Vec::new();
         let body_start = tokens[body.open].end;
+        // Estimated substituted body size, checked before each argument
+        // copy (see const_globals_by): apply_edits' limit alone would
+        // let one long argument be cloned per reference unboundedly.
+        let mut substituted_len = tokens[body.close].start - body_start;
         // Loop spans in this body (for/while/do statements), for
         // the loop-carried write check below.
         let loop_spans: Vec<(usize, usize)> = (body.open + 1..body.close)
@@ -1597,6 +1615,12 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     && tokens[*reference - 1].text == ")"
                     && is_type(&tokens[*reference - 2].text)
                     && tokens[*reference - 3].text == "(";
+                substituted_len +=
+                    (arg_text.len() + usize::from(cast_wrapped) * 2).saturating_sub(tokens[*reference].end - tokens[*reference].start);
+                if substituted_len > aurora_net::scripts::MAX_SOURCE {
+                    disqualified = true;
+                    break;
+                }
                 body_edits.push((
                     tokens[*reference].start - body_start,
                     tokens[*reference].end - body_start,
@@ -2413,6 +2437,7 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
         let tokens = lex::code(&current);
         let Some(analysis) = parse(&tokens) else { break };
         let mut edits: Vec<Edit> = Vec::new();
+        let mut expanded = current.len();
         for (id, decl) in analysis.decls.iter().enumerate() {
             if past_deadline(deadline) {
                 return current;
@@ -2454,6 +2479,11 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
                         if tokens.get(reference + 1).is_some_and(|t| matches!(t.text.as_str(), "." | "[")) {
                             remaining = true;
                         } else {
+                            let grown = expanded + literal.len().saturating_sub(tokens[*reference].end - tokens[*reference].start);
+                            if grown > aurora_net::scripts::MAX_SOURCE {
+                                return current;
+                            }
+                            expanded = grown;
                             mine.push((tokens[*reference].start, tokens[*reference].end, literal.to_owned()));
                         }
                     }
@@ -3606,6 +3636,35 @@ mod tests {
         let unset_key = "key agent_key;\ndefault { state_entry() { llSay(0, (string)llList2String([agent_key], 0)); } }";
         let folded_key = const_globals(unset_key);
         assert!(folded_key.contains("[agent_key]"), "{folded_key}");
+    }
+
+    #[test]
+    fn deeply_nested_list_literals_are_not_classified_recursively() {
+        let nested = "[".repeat(200) + "1" + &"]".repeat(200);
+        let source = format!("list deep_value = {nested};\ndefault {{ state_entry() {{ llSay(0, (string)deep_value); }} }}");
+        let result = const_globals(&source);
+        assert!(result.contains("deep_value"), "too deep to classify, left alone: {result}");
+    }
+
+    #[test]
+    fn constant_expansion_stops_at_the_source_limit() {
+        // One long literal read thousands of times: cloning it per
+        // reference before any size check would allocate gigabytes.
+        // The pass must stop instead and keep the source as written.
+        let literal = format!("\"{}\"", "x".repeat(32 * 1024));
+        let reads = "llSay(0, big_text);".repeat(200);
+        let source = format!("string big_text = {literal};\ndefault {{ state_entry() {{ {reads} }} }}");
+        let result = const_globals(&source);
+        assert!(
+            result.contains("big_text"),
+            "propagation abandoned, declaration kept: {} bytes",
+            result.len()
+        );
+        assert!(
+            result.len() <= source.len() + literal.len(),
+            "no unbounded expansion: {} bytes",
+            result.len()
+        );
     }
 
     #[test]

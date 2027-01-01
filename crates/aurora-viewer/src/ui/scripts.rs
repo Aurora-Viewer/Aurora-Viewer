@@ -825,6 +825,13 @@ impl Editors {
             Some(view::ConsolePick::Clear) => self.console_lines.clear(),
             Some(view::ConsolePick::OpenAt(target, line, column, processed)) => {
                 self.select_tab(target);
+                // Selecting shows the tab but does not un-minimize its
+                // window (the single-window branch of select_tab sets no
+                // raise): queue it so a minimized detached window
+                // expands for the jump, as in separate-windows mode.
+                if let Some(e) = self.documents.iter_mut().find(|e| e.target == target) {
+                    e.raise = true;
+                }
                 if let Some(line) = line
                     && let Some(e) = self.documents.iter_mut().find(|e| e.target == target)
                 {
@@ -1206,6 +1213,26 @@ impl Editors {
                 .filter(|t| **t != d.target && rects.and_then(|r| r.get(t)).is_some_and(|r| r.center().x < centre))
                 .count()
         };
+        // The topmost editor window at the pointer (egui's own layer
+        // answer, as in the press-flip gate): overlapping detached
+        // windows keep their creation order in `windows`, so the last
+        // matching entry is not necessarily the one on top. Only the
+        // root viewport's layers answer here; other viewports keep the
+        // last-match choice below.
+        let topmost_window = if source_viewport == egui::ViewportId::ROOT {
+            ctx.layer_id_at(pointer)
+                .and_then(|layer| self.windows.iter().position(|w| layer.id == egui::Id::unique(&w.id)))
+        } else {
+            None
+        };
+        let pick_window = |candidates: &[usize]| -> Option<usize> {
+            candidates
+                .iter()
+                .copied()
+                .find(|wi| Some(*wi) == topmost_window)
+                .or_else(|| candidates.last().copied())
+        };
+        let own_window_on_top = topmost_window.is_none() || topmost_window == Some(d.from_window);
         let origin_bar = if d.from_right {
             self.windows[d.from_window].split.as_ref().and_then(|s| s.tabs_state.bar_rect)
         } else {
@@ -1214,7 +1241,7 @@ impl Editors {
         let torn_now = origin_bar.is_some_and(|r| pointer.y < r.top() - 4.0 || pointer.y > r.bottom() + 4.0);
         // Over the other pane's own bar (both panes drawn, so both
         // rects are this frame's): the tab takes that pane.
-        {
+        if own_window_on_top {
             let (left_rect, right_rect) = self.pane_rects(d.from_window);
             if left_rect.is_some() && right_rect.is_some() {
                 let over_right_bar = self.windows[d.from_window]
@@ -1239,23 +1266,31 @@ impl Editors {
         // two windows standing at the same height keep the pointer
         // inside the origin bar's vertical range all the way across,
         // and a drop on the other bar was misread as a reorder here.
-        if let Some(wi) = self.windows.iter().enumerate().rposition(|(_, w)| {
-            w.tabs_state.os_viewport == source_viewport
-                && w.split
-                    .as_ref()
-                    .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
-        }) && wi != d.from_window
-        {
+        let right_bar_candidates: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                w.tabs_state.os_viewport == source_viewport
+                    && w.split
+                        .as_ref()
+                        .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+            })
+            .map(|(wi, _)| wi)
+            .collect();
+        if let Some(wi) = pick_window(&right_bar_candidates).filter(|wi| *wi != d.from_window) {
             let at = insert_at(wi, true);
             self.move_tab_to_pane(d.target, wi, true, at);
             return;
         }
-        if let Some(wi) =
-            self.windows.iter().enumerate().rposition(|(_, w)| {
-                w.tabs_state.os_viewport == source_viewport && w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer))
-            })
-            && wi != d.from_window
-        {
+        let left_bar_candidates: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.tabs_state.os_viewport == source_viewport && w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+            .map(|(wi, _)| wi)
+            .collect();
+        if let Some(wi) = pick_window(&left_bar_candidates).filter(|wi| *wi != d.from_window) {
             let at = insert_at(wi, false);
             self.move_tab_to_window(d.target, wi, at);
             return;
@@ -1272,7 +1307,7 @@ impl Editors {
         // the left pane's last tab onto the right merges the panes
         // back into one instead (see `move_tab_to_pane`); the menu's
         // "split to the right" keeps `load_into_right_pane`'s swap.
-        if let Some(right_half) = self.pane_drop_side(d.from_window, pointer) {
+        if own_window_on_top && let Some(right_half) = self.pane_drop_side(d.from_window, pointer) {
             if right_half {
                 let w = &self.windows[d.from_window];
                 let last_left = w.split.is_some() && w.tabs == [d.target];
@@ -1292,13 +1327,19 @@ impl Editors {
         // pane's list), or the left pane when the window is whole.
         // Over the source window's own body the tab was torn out of
         // its bar, so it detaches below instead.
-        if let Some(wi) = self.windows.iter().enumerate().rposition(|(wi, w)| {
-            self.windows[wi].tabs_state.os_viewport == source_viewport
-                && ctx
-                    .memory(|m| m.area_rect(egui::Id::unique(&w.id)))
-                    .is_some_and(|r| r.contains(pointer))
-        }) && wi != d.from_window
-        {
+        let body_candidates: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(wi, w)| {
+                self.windows[*wi].tabs_state.os_viewport == source_viewport
+                    && ctx
+                        .memory(|m| m.area_rect(egui::Id::unique(&w.id)))
+                        .is_some_and(|r| r.contains(pointer))
+            })
+            .map(|(wi, _)| wi)
+            .collect();
+        if let Some(wi) = pick_window(&body_candidates).filter(|wi| *wi != d.from_window) {
             let right = self.windows[wi].split.is_some() && self.pane_drop_side(wi, pointer) == Some(true);
             let at = if right {
                 self.windows[wi].split.as_ref().expect("checked above").tabs.len()
@@ -2575,6 +2616,10 @@ impl Editors {
         result: &Result<ScriptSaved, String>,
         capture: Option<(&egui::Context, HistoryScope, usize)>,
     ) -> bool {
+        // A window close in progress may be waiting on this save (the
+        // window's own close button, not only the exit prompt): computed
+        // before the document is borrowed below.
+        let close_waiting = self.window_of(target).is_some_and(|wi| self.windows[wi].closing);
         let Some(e) = self
             .documents
             .iter_mut()
@@ -2702,14 +2747,14 @@ impl Editors {
                 }
                 if e.close_after_save && saved.compiled && !e.dirty() {
                     e.closed = true;
-                } else if (e.close_after_save || e.close_prompt) && !saved.compiled {
+                } else if (e.close_after_save || e.close_prompt || close_waiting) && !saved.compiled {
                     // The save that should have closed this tab did not:
                     // it stays open with its error over its source.
                     e.save_close_failed = true;
                 }
             }
             Err(reason) => {
-                if e.close_after_save {
+                if e.close_after_save || close_waiting {
                     e.save_close_failed = true;
                 }
                 e.fail(reason.clone());
@@ -8295,6 +8340,39 @@ print(\"bye\")"
         assert!(editors.windows.iter().all(|w| !w.closing), "the close operation aborted");
         settle_settings(&ctx, &mut editors, &mut settings);
         assert!(editors.prepare_exit(), "a deliberate close of the clean, failed document works");
+    }
+
+    #[test]
+    fn a_window_close_waiting_on_a_save_stops_when_the_save_fails_to_compile() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(116);
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        doc_mut(&mut editors, alpha).source.push_str("// alpha draft\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Save pressed first; the window's own close button is pressed
+        // while the save is still in flight (no prepare_exit involved).
+        assert!(doc_mut(&mut editors, alpha).save().is_some(), "save dispatched");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.windows[0].closing = true;
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.windows[0].closing, "the close waits for the save");
+        let request = doc(&editors, alpha).saving.as_ref().expect("save in flight").request;
+        editors.saved(
+            request,
+            alpha,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(117),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+        assert!(!doc(&editors, alpha).dirty(), "the saved source is the new baseline");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(!editors.windows[0].closing, "the failed compile stopped the window close");
+        assert!(!doc(&editors, alpha).closed, "the tab stayed open for correction");
     }
 
     #[test]
