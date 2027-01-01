@@ -25290,6 +25290,8 @@ impl App {
                 self.appearance_ui.fill_previews = self.settings.appearance_fill_previews;
                 self.appearance_ui.showcase = !ui::appearance::classic_gallery_override().unwrap_or(self.settings.classic_outfit_gallery);
                 self.appearance_ui.sort = self.settings.appearance_outfit_sort;
+                self.appearance_ui.showcase_rail_width = self.settings.showcase_rail_width;
+                self.appearance_ui.showcase_preview_width = self.settings.showcase_preview_width;
                 let appearance_actions = timed!(
                     "appearance::show",
                     ui::appearance::show(
@@ -25315,6 +25317,17 @@ impl App {
                 if self.settings.appearance_outfit_sort != self.appearance_ui.sort {
                     self.settings.appearance_outfit_sort = self.appearance_ui.sort;
                     timed!("settings.save", self.settings.save());
+                }
+                if self.settings.showcase_rail_width != self.appearance_ui.showcase_rail_width
+                    || self.settings.showcase_preview_width != self.appearance_ui.showcase_preview_width
+                {
+                    self.settings.showcase_rail_width = self.appearance_ui.showcase_rail_width;
+                    self.settings.showcase_preview_width = self.appearance_ui.showcase_preview_width;
+                    self.appearance_ui.preferences_dirty = true;
+                }
+                if self.appearance_ui.preferences_dirty && !ctx.input(|input| input.pointer.any_down()) {
+                    self.appearance_ui.preferences_dirty = false;
+                    self.settings.save();
                 }
                 self.panels.appearance = open;
                 timed!("wearable_favorites_window", self.wearable_favorites_window(&ctx, &p));
