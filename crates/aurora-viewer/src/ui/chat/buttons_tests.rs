@@ -2320,6 +2320,50 @@ fn a_copied_quote_keeps_the_text_that_was_sent() {
     }
 }
 
+/// A shouted or whispered message quotes like any other: the volume the
+/// Bubbles and Legacy styles write before it stands over the quote, and the
+/// list of conversations leaves the quote out too.
+#[test]
+fn a_shouted_quote_is_drawn_as_a_quote() {
+    use aurora_net::ChatType;
+    for (style, plain) in every_look() {
+        for (volume, label) in [
+            (ChatType::Shout, aurora_i18n::tr!("status-shouts-2")),
+            (ChatType::Whisper, aurora_i18n::tr!("status-whispers-2")),
+        ] {
+            let case = format!("{style:?}, plain text {plain}, {volume:?}");
+            let mut h = H::new(style);
+            h.st.plain_text = plain;
+            h.world.chat = [line("Jane", JANE, ChatKind::Local(volume), "> the question\nmy answer")].into();
+            h.open(None);
+            let signs: Vec<_> = h.texts.iter().map(|t| &t.source).filter(|s| s.contains("> ")).collect();
+            assert!(signs.is_empty(), "{case}: {signs:?}");
+            let (quoted, answer) = (h.text_rect("the question"), h.text_rect("my answer"));
+            assert!(quoted.bottom() <= answer.top() + 1.0, "{case}: {quoted:?} over {answer:?}");
+            assert!(quoted.left() > answer.left() + 4.0, "{case}: set in: {quoted:?}, {answer:?}");
+            if !style.workspace() {
+                let label = h.text_rect(label.trim_end());
+                assert!(label.bottom() <= quoted.top() + 1.0, "{case}: {label:?} over {quoted:?}");
+            }
+        }
+    }
+}
+
+/// An object does not quote: its "> " lines are its own, all of them quoted.
+#[test]
+fn an_objects_message_is_quoted_whole() {
+    let said = "> Option A\nChoose one";
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = H::new(style);
+        h.world
+            .conversation_line(JANE, line("Worn Thing", Uuid::from_u128(0x0b1ec7), ChatKind::ObjectIm, said));
+        h.open(Some(JANE));
+        h.right_click(h.text_rect(said).center());
+        h.press_text(aurora_i18n::tr!("ui-chat-quote-message"));
+        assert_eq!(h.st.draft_mut(Some(JANE)), "> > Option A\n> Choose one\n", "{style:?}");
+    }
+}
+
 /// The list says what a message answers, not what it quotes.
 #[test]
 fn the_list_previews_the_answer_rather_than_the_quote() {

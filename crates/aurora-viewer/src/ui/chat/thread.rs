@@ -780,7 +780,7 @@ pub(super) fn message_menu(ui: &mut egui::Ui, env: &LineEnv, th: &mut Thread, ta
     }
     if crate::ui::menu::item(ui, p, "quote-filled", aurora_i18n::tr!("ui-chat-quote-message")) {
         let (text, _, _) = body(env, line, &name);
-        th.out.push(ThreadAction::Quote(super::quote::of(&text)));
+        th.out.push(ThreadAction::Quote(super::quote::of(line.kind, &text)));
     }
     if !who.avatar.is_nil() {
         crate::ui::menu::separator(ui, p);

@@ -7,7 +7,7 @@
 //! viewer shows it as it reads. Aurora draws the same lines as a quote, set
 //! in behind a bar, whoever wrote them and in whichever viewer.
 
-use super::{LineEnv, Mark, chat_text_marked, select};
+use super::{LineEnv, Mark, chat_text_marked, select, volume_prefix};
 use crate::ui::bidi::rtl_paragraph;
 use crate::ui::fonts::TextEmphasis;
 use crate::world::{ChatKind, ChatLine};
@@ -24,6 +24,17 @@ const BAR: f32 = 3.0;
 /// "> Option A" is drawn as it is written, like the viewer's notices.
 fn quotes(kind: ChatKind) -> bool {
     !kind.is_automated() && !kind.is_card()
+}
+
+/// The volume `line_body` writes before a shouted or whispered text in the
+/// Bubbles and Legacy styles and in the list, and the text itself: a quote
+/// opens the text, not the line.
+fn after_volume(kind: ChatKind, text: &str) -> (&str, &str) {
+    text.split_at(if text.starts_with(volume_prefix(kind)) {
+        volume_prefix(kind).len()
+    } else {
+        0
+    })
 }
 
 /// Lines of a message that follow each other, quoted or not.
@@ -54,6 +65,15 @@ fn blocks(text: &str) -> Vec<Block<'_>> {
     out
 }
 
+/// What the message `text` shows before its first quote (its `volume`, the
+/// words that come first, or both on one row), and the blocks after it.
+fn opening<'a, 'b>(text: &'a str, volume: &'a str, blocks: &'b [Block<'a>]) -> (&'a str, &'b [Block<'a>]) {
+    match blocks {
+        [Block::Text(said), rest @ ..] => (&text[..volume.len() + said.len()], rest),
+        all => (volume, all),
+    }
+}
+
 /// The lines of `text` its author wrote: those it quotes are left out, or
 /// lose their sign when it holds nothing else.
 fn own_lines(text: &str) -> Vec<&str> {
@@ -66,18 +86,27 @@ fn own_lines(text: &str) -> Vec<&str> {
     lines().map(|l| l.strip_prefix(SIGN).unwrap_or(l).trim()).filter(filled).collect()
 }
 
-/// What Quote puts in the field for a message that says `text`: each of its
-/// lines quoted, and a line break for the answer to go under them. What the
-/// message itself quotes is left out, so that an answer to an answer does
-/// not carry the whole conversation along.
-pub(super) fn of(text: &str) -> String {
-    own_lines(text).into_iter().map(|line| format!("{SIGN}{line}\n")).collect()
+/// What Quote puts in the field for a message of `kind` that says `text`:
+/// each of its lines quoted, and a line break for the answer to go under
+/// them. What a resident's message itself quotes is left out, so that an
+/// answer to an answer does not carry the whole conversation along.
+pub(super) fn of(kind: ChatKind, text: &str) -> String {
+    let lines = if quotes(kind) {
+        own_lines(text)
+    } else {
+        text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect()
+    };
+    lines.into_iter().map(|line| format!("{SIGN}{line}\n")).collect()
 }
 
 /// A message in a few words, for the list of conversations: its answer
 /// rather than what it quotes.
 pub(super) fn answer(kind: ChatKind, text: &str) -> String {
-    if quotes(kind) { own_lines(text).join(" ") } else { text.to_owned() }
+    if !quotes(kind) {
+        return text.to_owned();
+    }
+    let (volume, said) = after_volume(kind, text);
+    format!("{volume}{}", own_lines(said).join(" "))
 }
 
 /// The width of a message of `kind`, its quotes set in: `measure` gives a
@@ -87,8 +116,10 @@ pub(super) fn width(kind: ChatKind, text: &str, max: f32, measure: impl Fn(&str,
         return measure(text, max);
     }
     let indent = f32::from(INDENT);
-    blocks(text)
-        .into_iter()
+    let (volume, said) = after_volume(kind, text);
+    let blocks = blocks(said);
+    let (first, rest) = opening(text, volume, &blocks);
+    rest.iter()
         .flat_map(|block| match block {
             Block::Text(text) => vec![measure(text, max)],
             Block::Quote(text) => text
@@ -96,12 +127,13 @@ pub(super) fn width(kind: ChatKind, text: &str, max: f32, measure: impl Fn(&str,
                 .map(|line| measure(&line[SIGN.len()..], max - indent) + indent)
                 .collect(),
         })
-        .fold(0.0, f32::max)
+        .fold(measure(first, max), f32::max)
 }
 
 /// A resident's message in the conversation's row: `chat_text_marked`, its
 /// quoted lines drawn as a quote. After a name on the same row (the Compact
-/// style, the plain text lines), a quote starts on the row under it.
+/// style, the plain text lines) or the volume before the text, a quote
+/// starts on the row under it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn message(
     ui: &mut egui::Ui,
@@ -129,18 +161,27 @@ pub(super) fn message(
             mark,
         );
     };
-    let blocks = if quotes(line.kind) { blocks(text) } else { Vec::new() };
+    let (volume, said) = after_volume(line.kind, text);
+    let blocks = if quotes(line.kind) { blocks(said) } else { Vec::new() };
     if !blocks.iter().any(|b| matches!(b, Block::Quote(_))) {
         say(ui, text, color);
         return;
     }
-    let mut blocks = blocks.as_slice();
-    if crate::ui::emoji::continued(ui) {
-        if let [Block::Text(first), rest @ ..] = blocks {
-            say(ui, first, color);
-            select::unseen("\n");
-            blocks = rest;
+    let (first, blocks) = opening(text, volume, &blocks);
+    let open = |ui: &mut egui::Ui, say: &mut dyn FnMut(&mut egui::Ui, &str, Color32)| {
+        let shown = first.trim_end();
+        if !shown.is_empty() {
+            say(ui, shown, color);
         }
+        // (its last spaces, and the line break before the quote)
+        select::unseen(&first[shown.len()..]);
+        if !said.starts_with(SIGN) {
+            select::unseen("\n");
+        }
+    };
+    let continued = crate::ui::emoji::continued(ui);
+    if continued {
+        open(ui, &mut say);
         if ui.cursor().left() > ui.max_rect().left() + 0.5 {
             ui.end_row();
         }
@@ -148,6 +189,9 @@ pub(super) fn message(
     ui.vertical(|ui| {
         // the answer a little apart from what it answers
         ui.spacing_mut().item_spacing.y = 4.0;
+        if !continued {
+            open(ui, &mut say);
+        }
         for (i, block) in blocks.iter().enumerate() {
             if i > 0 {
                 select::unseen("\n");
@@ -240,6 +284,7 @@ mod tests {
 
     #[test]
     fn quote_writes_each_line_then_a_break_for_the_answer() {
+        let of = |text| of(ChatKind::Im, text);
         assert_eq!(of("hello"), "> hello\n");
         assert_eq!(of("one\n\n  two \n"), "> one\n> two\n");
         // what the message quotes stays behind
@@ -247,6 +292,11 @@ mod tests {
         // a message that only quotes: its words, quoted once
         assert_eq!(of("> the question"), "> the question\n");
         assert_eq!(of(">_< oh no"), "> >_< oh no\n");
+        // an object does not quote: nothing it says is left out
+        assert_eq!(
+            super::of(ChatKind::ObjectIm, "> Option A\n\nChoose one"),
+            "> > Option A\n> Choose one\n"
+        );
     }
 
     #[test]
@@ -254,6 +304,9 @@ mod tests {
         let text = "> the question\nthe answer\nand more";
         assert_eq!(answer(ChatKind::Im, text), "the answer and more");
         assert_eq!(answer(ChatKind::OWN, "> the question"), "the question");
+        let shout = ChatKind::Local(ChatType::Shout);
+        let volume = volume_prefix(shout);
+        assert_eq!(answer(shout, &format!("{volume}{text}")), format!("{volume}the answer and more"));
         for kind in [ChatKind::ObjectIm, ChatKind::Object(ChatType::Normal), ChatKind::System] {
             assert_eq!(answer(kind, text), text, "{kind:?}");
         }
@@ -267,5 +320,11 @@ mod tests {
         assert_eq!(width(ChatKind::Im, "> ab\nabcdef", 200.0, measure), 60.0);
         assert_eq!(width(ChatKind::Im, "> abcdefgh\nab", 50.0, measure), 50.0);
         assert_eq!(width(ChatKind::ObjectIm, "> ab", 200.0, measure), 40.0);
+        // the volume over the quote, or before the text on its row
+        let whisper = ChatKind::Local(ChatType::Whisper);
+        let volume = volume_prefix(whisper);
+        let label = volume.chars().count() as f32 * 10.0;
+        assert_eq!(width(whisper, &format!("{volume}> a\nb"), 2000.0, measure), label);
+        assert_eq!(width(whisper, &format!("{volume}ab\n> a"), 2000.0, measure), label + 20.0);
     }
 }
