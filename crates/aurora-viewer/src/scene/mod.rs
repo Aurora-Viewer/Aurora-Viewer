@@ -189,6 +189,7 @@ pub mod water_ride;
 pub mod water_shelter;
 pub mod water_spindrift;
 pub mod wind_sound;
+mod worn_reach;
 
 use crate::far_terrain::objects as far_objects;
 use crate::fast_hash::{FastMap, FastSet};
@@ -629,6 +630,9 @@ impl FaceDraw {
 /// How far the middle of an avatar's posed body may stand from its position
 /// and count as being there (m): sitting, leaning, an arm raised.
 const BODY_SLACK: f32 = 0.3;
+/// How far around its body an avatar counts as in view (m): hair, clothes,
+/// what it holds. What it wears further out is on its own (worn_reach.rs).
+const BODY_VIEW: f32 = 1.6;
 /// The furthest a posed body is measured from its avatar's position (m): an
 /// animation moves the pelvis by LL_MAX_PELVIS_OFFSET at most on each axis,
 /// and the middle of the body stands about a metre around it.
@@ -793,11 +797,11 @@ impl ObjGpu {
         self.center + away * (1.0 - BODY_SLACK / away.length().max(BODY_SLACK))
     }
 
-    /// Whether an avatar may be seen in `view`: what it wears reaches about
-    /// 1.6 m around it, and its body is where `sphere` culls it, so that what
-    /// the GPU would draw never counts as out of the view.
+    /// Whether an avatar's body may be seen in `view`, with what it wears up to
+    /// [`BODY_VIEW`] around it: also where `sphere` culls it, so that what the
+    /// GPU would draw of it never counts as out of the view.
     pub fn body_in_view(&self, view: &CullView) -> bool {
-        view.sphere_visible(self.body_place(), 1.6) || self.posed_sphere.is_some_and(|(c, r)| view.sphere_visible(c, r))
+        view.sphere_visible(self.body_place(), BODY_VIEW) || self.posed_sphere.is_some_and(|(c, r)| view.sphere_visible(c, r))
     }
 
     fn collect_outline(
@@ -1480,6 +1484,8 @@ pub struct Scene {
     bom_ready: FastMap<usize, u64>,
     /// What the lists look for in each object slot (list_index.rs).
     list_index: list_index::ListIndex,
+    /// Worn objects that reach far from their wearer's body (worn_reach.rs).
+    worn_reach: sync_sets::IndexSet,
     /// Objects with light parameters (kept by `sync_object`, which sees every
     /// object when it arrives and on each update): the light list reads
     /// these instead of every object each frame. May hold removed indices;
@@ -1889,6 +1895,19 @@ impl CullView {
     /// `pixel_size` in the main camera's view alone; None out of it.
     pub fn main_pixel_size(&self, c: Vec3, r: f32) -> Option<f32> {
         sphere_inside(&self.planes, c, r).then(|| projected_size(c.distance(self.eye), r, self.tan_half_fov, self.screen_height))
+    }
+
+    /// The same for an upright box: outside once its corner farthest along a
+    /// plane's normal is.
+    #[inline]
+    pub fn box_visible(&self, min: Vec3, max: Vec3) -> bool {
+        let inside = |planes: &[Vec4; 6]| {
+            planes.iter().all(|p| {
+                let n = p.truncate();
+                (n * min).max(n * max).element_sum() + p.w >= 0.0
+            })
+        };
+        inside(&self.planes) || self.second.as_ref().is_some_and(|s| inside(&s.planes))
     }
 
     /// Approximate projected diameter in pixels: the larger of the two
@@ -2910,6 +2929,7 @@ impl Scene {
             bom_stale: Default::default(),
             bom_ready: Default::default(),
             list_index: Default::default(),
+            worn_reach: Default::default(),
             light_objects: Default::default(),
             light_textures: HashMap::new(),
             probe_lights: Default::default(),
@@ -4037,6 +4057,7 @@ impl Scene {
         self.anchors.forget(i);
         self.pick.remove(i);
         self.list_index.remove(i);
+        self.worn_reach.remove(i);
         self.bom_stale.remove(&i);
         if let Some(mut g) = self.gpu.get_mut(i).map(std::mem::take) {
             if g.is_avatar {
@@ -4091,6 +4112,7 @@ impl Scene {
         self.slot_users.clear();
         self.pick.reset();
         self.list_index.reset();
+        self.worn_reach = Default::default();
         renderer.cull.objects.reset();
         for (_, r) in self.regions.drain() {
             for (_, c) in r.chunks {
@@ -5237,6 +5259,7 @@ impl Scene {
                 renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
                 self.pick.set(idx, hover::PickEntry::of(g));
                 self.list_index.set(idx, g);
+                self.note_worn_reach(idx);
             }
         }
         // the objects fading in after their arrival

@@ -29832,6 +29832,12 @@ impl ApplicationHandler for App {
                     self.world.apply(ev);
                 }
             }
+            // AURORA_DEMO_COUPLE_DANCE=<m>,wings: the mesh one of them wears
+            if crate::demo::couple_dance::wings()
+                && let Some(g) = &mut self.gfx
+            {
+                self.scene.install_demo_wings(&mut g.renderer);
+            }
             // AURORA_DEMO_PHYSICS: a physics layer and balls on the body of
             // our avatar and of the one in front of it
             if let Some(mode) = crate::demo::physics::mode() {
