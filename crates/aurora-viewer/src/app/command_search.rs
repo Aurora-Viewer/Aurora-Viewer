@@ -155,6 +155,18 @@ impl App {
         false
     }
 
+    /// A press of Quick Find's key that egui must not get: it takes Space and
+    /// Enter as a click on the control with the keyboard, whatever the
+    /// modifiers. Where the palette cannot open, a question whose button has
+    /// the keyboard would be answered (Delete). Not the press of a focused
+    /// inventory list, which reads its own shortcut of that key there.
+    pub(super) fn quick_find_press(&self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        event.state == ElementState::Pressed
+            && clicks_when_given_to_quick_find(&self.settings.keybinds, code, mods)
+            && !self.altgr_text_input(event)
+            && !super::inventory_list_keeps(&self.egui_ctx, code, mods, mods.shift, mods.alt, false)
+    }
+
     /// Whether the palette may open over what is on screen now, whatever
     /// the key: asked by `command_search_can_open` and by Windows text
     /// recovery (`ctrl_alt_text_in`), so a key that cannot open the palette
@@ -232,9 +244,17 @@ impl App {
     }
 }
 
+/// Whether `code` is Quick Find's key and would also click a control (Space
+/// and Enter; without Ctrl or Alt they stay the control's).
+fn clicks_when_given_to_quick_find(keys: &crate::keybinds::KeyBindings, code: KeyCode, mods: Mods) -> bool {
+    matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter)
+        && (mods.ctrl || mods.alt)
+        && keys.command_search_key(Input::key(code), mods)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{dismisses, edit_as_preferences, escape_stops_the_cat, may_show_on_map};
+    use super::{clicks_when_given_to_quick_find, dismisses, edit_as_preferences, escape_stops_the_cat, may_show_on_map};
     use crate::settings::Settings;
     use winit::keyboard::{Key, KeyCode, NamedKey};
 
@@ -243,6 +263,36 @@ mod tests {
         assert!(dismisses(KeyCode::Escape, &Key::Named(NamedKey::Escape)));
         assert!(!dismisses(KeyCode::Escape, &Key::Named(NamedKey::Process)));
         assert!(!dismisses(KeyCode::KeyP, &Key::Character("p".into())));
+    }
+
+    /// Quick Find's key never presses the button that has the keyboard, for
+    /// example Delete in a question; any other Space or Enter still does.
+    #[test]
+    fn the_quick_find_key_is_kept_from_the_focused_button() {
+        use crate::keybinds::{Action, Binding, Input, KeyBindings, Mods};
+        let mods = |ctrl, shift| Mods {
+            ctrl,
+            shift,
+            ..Mods::default()
+        };
+        let mut keys = KeyBindings::default();
+        let kept = |keys: &KeyBindings, code, mods| clicks_when_given_to_quick_find(keys, code, mods);
+        assert!(kept(&keys, KeyCode::Space, mods(true, true)));
+        for (code, mods) in [
+            (KeyCode::Space, mods(false, false)),
+            (KeyCode::Space, mods(false, true)),
+            (KeyCode::Space, mods(true, false)),
+            (KeyCode::Enter, mods(true, true)),
+            (KeyCode::KeyP, mods(true, true)),
+        ] {
+            assert!(!kept(&keys, code, mods), "{code:?} {mods:?}");
+        }
+        let give = |keys: &mut KeyBindings, code, mods| keys.set(Action::CommandSearch, 0, Some(Binding::captured(Input::key(code), mods)));
+        give(&mut keys, KeyCode::Enter, mods(true, false));
+        assert!(kept(&keys, KeyCode::Enter, mods(true, false)));
+        assert!(!kept(&keys, KeyCode::Space, mods(true, true)), "no longer its key");
+        give(&mut keys, KeyCode::Space, mods(false, false));
+        assert!(!kept(&keys, KeyCode::Space, mods(false, false)), "Space alone stays the button's");
     }
 
     #[test]

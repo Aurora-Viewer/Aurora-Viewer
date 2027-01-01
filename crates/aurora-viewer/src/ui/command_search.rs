@@ -251,11 +251,6 @@ impl CommandSearch {
         self.toggle_key = Some(input);
     }
 
-    /// The press of `input` opened or closed it.
-    pub(crate) fn was_toggled_by(&self, input: &Input) -> bool {
-        self.toggle_key.as_ref() == Some(input)
-    }
-
     /// The app's frame on which `show` left it closed.
     pub(crate) fn mark_closed(&mut self, frame: u64) {
         self.closed_frame = Some(frame);
@@ -681,7 +676,6 @@ mod tests {
             search.toggle(&ctx, false);
             search.toggled_by(space.clone());
             assert_eq!(search.is_open(), open);
-            assert!(search.was_toggled_by(&space) && !search.was_toggled_by(&a));
             assert!(search.toggle_key_repeats(&space, true));
             assert!(!search.toggle_key_repeats(&a, true));
         }

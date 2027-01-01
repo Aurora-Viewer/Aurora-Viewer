@@ -30505,6 +30505,8 @@ impl ApplicationHandler for App {
             && !self.exit_prompt.open
             && !self.web_has_focus()
             && self.media.focus.is_none();
+        let quick_find_press = matches!((&event, bound_key), (WindowEvent::KeyboardInput { event: ke, .. }, Some(code))
+            if self.quick_find_press(code, ke, key_mods));
         // the hidden cursor the camera holds is the tool's (cursor_hold.rs):
         // it never hovers, clicks or scrolls the windows (#1343)
         let held_pointer = self.cursor_hold.held() && cursor_hold::held_from_ui(&event);
@@ -30582,6 +30584,7 @@ impl ApplicationHandler for App {
             || chat_pass
             || web_tab
             || lens_shortcut
+            || quick_find_press
             || held_pointer
             || stationary_hidden_pointer
             || altgr_shortcut
@@ -30840,10 +30843,9 @@ impl ApplicationHandler for App {
                         // the palette's Escape, whether it closed it or only
                         // took a step back in it, is not also the window's
                         // below it on the next frame (the shape editor would
-                        // close, or ask to), nor is its own key a click on
-                        // the control that gets the keyboard back
+                        // close, or ask to)
                         if pressed
-                            && (command_search::dismisses(code, &ke.logical_key) || self.command_search.was_toggled_by(&Input::key(code)))
+                            && command_search::dismisses(code, &ke.logical_key)
                             && let Some(g) = self.gfx.as_mut()
                         {
                             g.egui_state.egui_input_mut().events.truncate(first_event);
@@ -30970,10 +30972,6 @@ impl ApplicationHandler for App {
                     // not from a window sent outside: the palette opens in the
                     // main window, which would not have the keyboard
                     if !ui_shortcut && !from_outside && self.command_search_input(code, ke, mods) {
-                        // not also a click on the control with the keyboard
-                        if let Some(g) = self.gfx.as_mut() {
-                            g.egui_state.egui_input_mut().events.truncate(first_event);
-                        }
                         return;
                     }
                     let command_key = pressed && !altgr_text && self.settings.keybinds.triggered(&input, mods).is_some();

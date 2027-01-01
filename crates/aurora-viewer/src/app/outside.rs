@@ -435,6 +435,9 @@ impl App {
                 .settings
                 .keybinds
                 .held_repeat(ke.repeat, &input, &self.down, self.outside.reads_keys(id))
+                // nor does Quick Find's key, which opens nothing from here,
+                // click the control with the keyboard
+                || self.quick_find_press(code, ke, self.key_mods(ke))
             {
                 // still keyboard activity (a held camera key: no auto-away)
                 self.last_input = Instant::now();
