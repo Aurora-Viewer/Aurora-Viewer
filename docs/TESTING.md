@@ -835,7 +835,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
-| `AURORA_DEMO_ISOLATE=own\|pick\|hud[-panel][-opaque][-keep][-back][-place][-avatar][-square]` | The photo's isolation: our avatar alone on an empty background, or an avatar or a HUD chosen with a click |
+| `AURORA_DEMO_ISOLATE=own\|pick\|hud[-panel][-opaque][-keep][-back][-close][-place][-avatar][-square]` | The photo's isolation: our avatar alone on an empty background, or an avatar or a HUD chosen with a click |
 | `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
@@ -1416,7 +1416,8 @@ focus instead of the head (the last place of each light in the line).
 `full` the full-frame view, `full-4x5` (or `full-16x9`, `full-9x16`…) with
 those proportions, to see the mask and the guide; `save:<W>x<H>[:png|jpg|bmp][:<folder>]`
 also takes a photo of that size at `AURORA_DEMO_SNAPSHOT_FRAME` and saves
-it (in the photo folder, or `<folder>`). The log gives `photo: <W> x <H>
+it (in the photo folder, or `<folder>`), from the viewfinder with
+`save-viewfinder[-<words>]:…`, whose words are those of `viewfinder`. The log gives `photo: <W> x <H>
 drawn in <n> part(s), <ms>`, `snapshot <W> x <H>: <MB> of textures … at its
 peak` (the video memory of the photo frame) and `photo saved: <file> (<KB>,
 written in <ms>)`. Open the file: its framing is the window's (cropped to
@@ -1643,7 +1644,15 @@ MSAA and SMAA). `-back` returns to the entire scene at frame 1500: with
 `AURORA_PROFILE=1`, the `memory summary` lines show that the textures of
 what the isolation leaves out are only lowered as out of view under memory
 pressure (`texture_mb` about 110 while isolated, not down to a few MB), so
-the entire scene does not reload all at once on its return (#1374). With
+the entire scene does not reload all at once on its return (#1374).
+`-close` closes the photo mode at that frame, as Escape does. With
+`AURORA_DEMO_SNAPSHOT=save-viewfinder-frozen-hidden:1600x900:png:<folder>`,
+`AURORA_DEMO_SNAPSHOT_TILE=256` and `AURORA_DEMO_SNAPSHOT_FRAME=1300`, either
+comes in the middle of a photo in many parts: it must show our avatar alone,
+blurred alike from top to bottom, and be the photo taken without them; the log
+gives `photo mode: closes after its photo`, then, after
+`photo: <w> x <h> drawn in <n> part(s)`, `photo mode: closed after its photo`.
+With
 `AURORA_CPU_CULL=1`, `own` and `pick` show the checkerboard all around the
 avatar, without a black ground; built with `--profile debugging`, a table of
 the occlusion that does not match the draws stops the viewer at the first
@@ -2836,15 +2845,17 @@ when unfocused") is ignored during a screenshot.
   ([#6968](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/6968)).
 - **`AURORA_DEMO_MENU_TEAROFF=<menus>`**: sub-menus of the wolf menu torn
   off into windows of their own at frame 400, side by side from the left,
-  as a click on their tear-off row does. Each menu is its path of labels in
+  as a click on their heading does. Each menu is its path of labels in
   the interface's language joined with `/`, the menus separated by `;`
   (`World;Me/Avatar health;Help`). Capture frame 620: each window has the
-  menu's label as its title, no minimize button, the double line of its
-  tear-off row, then the entries of that sub-menu only, as wide as its
-  widest entry (a tall one, World, scrolls). Clicking an entry leaves the
-  window open; its tear-off row or its cross closes it. In the wolf menu, a
-  torn-off sub-menu no longer opens on hover: a click on its row brings its
-  window to the front. A path that is not in the menu opens nothing.
+  menu's label as its title, no minimize button, then the entries of that
+  sub-menu only, as wide as its widest entry (a tall one, World, scrolls).
+  Clicking an entry leaves the window open; its cross closes it. In the wolf
+  menu, a sub-menu starts with a heading (its name, and the detach icon at
+  the right), which stands above the row it opens from: the first entry is
+  level with that row. A torn-off sub-menu no longer opens on hover: a click
+  on its row brings its window to the front. A path that is not in the menu
+  opens nothing.
 - **`AURORA_DEMO_DOUBLECLICK=walk|run|tp[,x,y]`**: the double-click action
   of the session (the saved one is left alone), and a double click of the
   left button at pixel (x, y) at frames 700 to 703 (ground ahead and to the
@@ -5417,7 +5428,7 @@ To check with these scenarios:
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
-| `AURORA_DEMO_COUPLE_DANCE=<m>` | Two residents whose dance draws them `m` metres from their seats (see Details) |
+| `AURORA_DEMO_COUPLE_DANCE=<m>[,wings]` | Two residents whose dance draws them `m` metres from their seats, with large wings if asked (see Details) |
 | `AURORA_DEMO_DISPLAYNAME="<name>"` | Display name change (simulated) |
 | `AURORA_DEMO_DISPLAYNAME_ERROR=<error_tag>` | Server error on the name change |
 
@@ -6218,7 +6229,7 @@ tests do not establish that this report uses an invalid joint or index.
   stand on the plaza; only the cushion goes. Screenshots with
   `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_CAMERA=close,830,330,40` and
   `AURORA_CAPTURE_FRAMES=760,850,960`.
-- **`AURORA_DEMO_COUPLE_DANCE=<metres>`** (3 if not a number, 5 at most):
+- **`AURORA_DEMO_COUPLE_DANCE=<metres>[,wings]`** (3 if not a number, 5 at most):
   from frame 60, Dancer1 and Dancer2 sit on a violet couples dancer whose
   animations draw them that far to the left of it, as on the grid. They
   must be on screen wherever the camera looks at them from, in full or as
@@ -6230,6 +6241,12 @@ tests do not establish that this report uses an invalid joint or index.
   `AURORA_CAPTURE_FRAMES=620`. With `AURORA_MAX_AVATARS=1` and
   `AURORA_DEMO_VIEW=0.8,0,0.5,5,-0.5,0.3,50` both are cards, which must be
   whole and stand where they dance.
+  `wings`: each also has wings 7 m across, two pink prims for the first, a
+  teal mesh rigged to the wing joints for the second. With
+  `AURORA_DEMO_COUPLE_DANCE=0,wings`, the same crowd, limit and place, and
+  `AURORA_DEMO_VIEW=2.2,3.7,0.5,6,4.95,0.4,50`, the crowd is in the picture
+  and the couple is not, only a wing of each on the right: both must be
+  drawn (AV-5715). `AURORA_WORN_REACH=0` shows them missing, as before.
 
 Concurrent object editing: `build-edit` opens the real Build menu while IK
 is active, `build-before` reopens IK while preserving a selected linked prim,
@@ -9778,6 +9795,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
 | `AURORA_DEMO_UNREAD_MARK=tick\|pulse\|glow` | How the Conversations column marks an unread conversation, for the run |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
+| `AURORA_DEMO_GROUP_ERROR=kept\|late\|lost` | We write in a group chat and the server answers with its "message" error, with or without its copy of our message: no notice, or the notice a minute later |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_LINE_MENU=1\|object` | Open a visible message's context menu in Aurora or Compact (with `AURORA_DEMO_CONV`), or an object line's in any style (with `AURORA_DEMO_OBJECT_CHAT`) |
@@ -12213,6 +12231,20 @@ Viewer's upload window.
   `AURORA_FPS_LIMIT=60`: the chat at frame 780, gone at 1500, back at
   2280 with the message of the 34th second. With `ask`, the dialog shows
   from frame 840 until it is answered.
+- **`AURORA_DEMO_GROUP_ERROR=kept|late|lost`**: at the 10th second in world,
+  we write "Is the workshop still on tonight?" in the Aurora Builders group
+  chat and the demo server answers with a failed "message" event and a
+  generic code, as the grid's group chat service does when it is slow or
+  loses us (`world/sent_copies.rs`). `kept`: its copy of our message came
+  before the error; `late`: it comes 5 seconds after; no notice in either
+  case. `lost`: no copy; a minute after the error, the chat says that the
+  server did not confirm the message, and quotes it. What is typed in that
+  chat afterwards is answered the same way. The log tells each step:
+  `group message error …` for the error and what follows it, and, with
+  `RUST_LOG=info,aurora_viewer::world::sent_copies=debug`, `chat session …: our
+  message came back after … ms` for a copy that came before any error. With `AURORA_DEMO_CONV=aurora:group` and
+  `AURORA_FPS_LIMIT=60`: the message at frame 1200; the notice of `lost` at
+  frame 5400.
 - **`AURORA_DEMO_THUMBNAILS=bar|top|off`**: where the conversations'
   thumbnails stand for the run (`ui/chat/thumbnails.rs`), Preferences ›
   Chat › Conversation thumbnails left alone. `bar` (the default): a glass
@@ -17678,6 +17710,7 @@ What the inventory must show with these scenarios:
 | `AURORA_IMPOSTOR_POSES=every` or `alt` | Impostors posed at every frame, as before |
 | `AURORA_IMPOSTOR_AB=<seconds>`, `on` or `off` | Diagnosis: the impostors' pictures alternate between keeping the faint texels of blended faces (layered hair) and leaving them out, in one launch |
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
+| `AURORA_WORN_REACH=0` | In a crowd over the avatar limit, only the body tells who is in view, as before: a wing alone on screen is not drawn |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
 | `AURORA_LABEL_STEADY=0` | Under temporal anti-aliasing, the labels' depth test of each frame alone, as before (plates shimmer behind leaves) |
@@ -17796,6 +17829,7 @@ What the inventory must show with these scenarios:
 | `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
+| `AURORA_FSR_STILL=0` | What that mask marks loses its history in FSR even where nothing moves, as before: still foliage trembles |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
 | `AURORA_FSR_CARDS_MOTION=0` | FSR, DLSS super resolution and MetalFX without the depth and the cleared motion of the impostor cards, as before |
 | `AURORA_FSR_COMPOSITION=0` | FSR without its transparency and composition mask (running texture animations) |
@@ -19209,6 +19243,18 @@ What the inventory must show with these scenarios:
     reflections of its opaque faces and the wet ground (fsr.rs
     `before_blend`): the mask leaves those to FSR's history
     (`AURORA_RT_AB=mask` shows it marking them, as it did).
+  - `AURORA_FSR_STILL=0` drops the history of all the mask marks, as the SDK
+    does and as before: blended leaves and glass that stand still then
+    tremble with each frame's sub-pixel offset, most before a bright sky
+    (#4855). By default a marked pixel keeps its history where nothing
+    moves, and loses it once what it showed has left the pixels around it
+    (`shaders/fsr/reactivity.wgsl` `marked_still`). Scene:
+    `AURORA_DEMO_ALPHA_MASK_AB=marsh:200:blend`, `AURORA_DEMO_POS=70,128`,
+    `AURORA_DEMO_SKY=midday`, `AURORA_DEMO_CAMERA=none`, 18 consecutive
+    frames from 900 (`AURORA_CAPTURE_FRAMES`): the edges of the grass hold
+    still, where with `0` they move at each frame. For the trails:
+    `AURORA_DEMO_PARTICLES=aura` and `smoke`, the lagoon's water, and
+    `AURORA_DEMO_RT_WALK=1` behind `AURORA_DEMO_ALPHA_PLANES=1,0.3`.
   - `AURORA_FSR_BLEND_MOTION=0` drops the depth and motion the blended
     faces covered from 10 % give FSR: the edges of a glass panel turn
     jagged. DLSS frame generation with Ray Reconstruction reads the same

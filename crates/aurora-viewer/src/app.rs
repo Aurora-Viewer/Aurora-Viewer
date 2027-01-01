@@ -6701,8 +6701,9 @@ impl App {
     /// while the boom is still easing out of mouselook towards it —
     /// Escape leaves the transition to finish rather than restarting
     /// it: the pose is already the reset pose in every other respect
-    /// (`settled_except_animation`), and once it lands and the boom has
-    /// reached its distance the next Escape cancels the pilot.
+    /// (`settled_except_animation`), and once it lands (after mouselook,
+    /// once the boom has reached its distance) the next Escape cancels
+    /// the pilot.
     /// Restarting it on every press would prolong exactly the state
     /// that blocks cancellation.
     fn escape_reset_camera_view(&mut self) {
@@ -13374,6 +13375,7 @@ impl App {
         {
             self.set_mouselook_grab(true);
         }
+        self.photo_closing();
         // a photo drawn in several frames: from its second part on, the
         // world keeps the instant of the first, time does not step and the
         // network's events wait (snapshot::Hold, rawSnapshot's single call)
@@ -14000,6 +14002,7 @@ impl App {
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
         let photo = self.photo_frame(&mut gfx.renderer);
+        self.photo_isolation_lent();
         let window_aspect = w as f32 / h.max(1) as f32;
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
@@ -16396,6 +16399,7 @@ impl App {
 
         self.frame_profile.lap(Lap::Params);
         self.strobe_end();
+        self.photo_isolation_back(true);
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
@@ -16861,6 +16865,7 @@ impl App {
             // last: the room egui's own pointer test reads (#6657)
             ui::widgets::record_root_room(ui);
         });
+        self.photo_isolation_back(false);
         // the layers of tooltips and popups no longer shown, a capture's too
         self.layout_autosave.prune_layers(&ctx);
         // a capture leaves the user's layout as it is (as at exit)
@@ -20694,6 +20699,7 @@ impl App {
                     self.photo_window_toggled_off();
                 } else {
                     self.panels.snapshot = true;
+                    self.snapshots.mode_stays();
                     if self.snapshots.ui.set_pano(true) {
                         self.photo_release_freeze();
                     }
@@ -24595,6 +24601,10 @@ impl App {
                             crate::demo::DEMO_GROUP1,
                         );
                     }
+                }
+                // AURORA_DEMO_GROUP_ERROR: the server fails on our group line
+                if self.demo && self.in_world() {
+                    crate::demo::group_error::frame(&mut self.world);
                 }
                 // AURORA_DEMO_CONV_SCROLL=new: the friend writes while we read
                 // higher up
@@ -29831,6 +29841,12 @@ impl ApplicationHandler for App {
                 for ev in crate::demo::hair_events(hair, crate::demo::crowd_count().unwrap_or(0)) {
                     self.world.apply(ev);
                 }
+            }
+            // AURORA_DEMO_COUPLE_DANCE=<m>,wings: the mesh one of them wears
+            if crate::demo::couple_dance::wings()
+                && let Some(g) = &mut self.gfx
+            {
+                self.scene.install_demo_wings(&mut g.renderer);
             }
             // AURORA_DEMO_PHYSICS: a physics layer and balls on the body of
             // our avatar and of the one in front of it

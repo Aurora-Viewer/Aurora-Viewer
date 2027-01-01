@@ -479,7 +479,8 @@ pub(crate) struct Lists {
 struct PageClear {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
-    groups: u32,
+    /// Workgroups of a row, and rows.
+    groups: [u32; 2],
 }
 
 impl PageClear {
@@ -491,24 +492,29 @@ struct View {
 @group(0) @binding(1) var<storage, read_write> fronts: array<vec4<u32>>;
 
 @compute @workgroup_size(128)
-fn clear(@builtin(global_invocation_id) id: vec3<u32>) {
+fn clear(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) size: vec3<u32>) {
     let pixels = view.width * view.height;
-    if (id.x >= pixels) { return; }
+    let pixel = id.y * size.x * 128u + id.x;
+    if (pixel >= pixels) { return; }
     // The rank is claimed before its key is stored. Leave no opaque
     // key from the previous view for a concurrent depth cut to see.
-    let used = fronts[id.x].x;
-    fronts[id.x] = vec4u(0);
-    if (used != 0u) {
-        fronts[pixels + id.x] = vec4u(0);
-        if (used > 4u) {
-            fronts[2u * pixels + id.x] = vec4u(0);
+    let head = fronts[pixel];
+    // Most pixels hold nothing. Writing zeros over their empty heads took
+    // three quarters of this pass at 3840 x 2160 (RTX 3090).
+    if (any(head != vec4u(0))) {
+        fronts[pixel] = vec4u(0);
+        if (head.x != 0u) {
+            fronts[pixels + pixel] = vec4u(0);
+        }
+        if (head.x > 4u) {
+            fronts[2u * pixels + pixel] = vec4u(0);
         }
     }
     // Five vectors per page, at most two pages per pixel. Skip the
     // reserved page so all workgroups can read the same count.
     let pool = view.pool / 4u;
     let end = min(fronts[pool].x, view.pages) * 5u;
-    var at = id.x;
+    var at = pixel;
     for (var batch = 0u; batch < 10u; batch++) {
         if (at >= end) { break; }
         fronts[pool + 5u + at] = vec4u(0);
@@ -517,20 +523,28 @@ fn clear(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
-    fn groups(limits: &wgpu::Limits, pixels: u64, pages: u64) -> Option<u32> {
-        let groups = u32::try_from(pixels.div_ceil(128)).ok()?;
+    /// One workgroup for 128 pixels. A row of them has 65 535 on desktop
+    /// GPUs, 8 388 480 pixels: just over 3840 x 2160. A larger view takes
+    /// several rows of the same length.
+    fn groups(limits: &wgpu::Limits, pixels: u64, pages: u64) -> Option<[u32; 2]> {
+        let most = u64::from(limits.max_compute_workgroups_per_dimension).max(1);
+        let groups = pixels.div_ceil(128);
+        let rows = groups.div_ceil(most);
         (groups > 0
-            && groups <= limits.max_compute_workgroups_per_dimension
+            && rows <= most
             && limits.max_compute_workgroup_size_x >= 128
             && limits.max_compute_invocations_per_workgroup >= 128
             && pages <= pixels * 2)
-            .then_some(groups)
+            .then(|| [groups.div_ceil(rows) as u32, rows as u32])
     }
 
     fn new(device: &wgpu::Device, info: &wgpu::Buffer, fronts: &wgpu::Buffer, pixels: u64, pages: u64, old: Option<&Self>) -> Option<Self> {
         use crate::compute_modules::ComputeModules;
         use crate::pipeline_cache::CachedPipelines;
-        let groups = Self::groups(&device.limits(), pixels, pages)?;
+        let Some(groups) = Self::groups(&device.limits(), pixels, pages) else {
+            log::warn!("blend page clear does not fit {pixels} pixels and {pages} pages, clearing the whole pool");
+            return None;
+        };
         let label = Some("blend order heads and used pages");
         let pipeline = if let Some(old) = old {
             old.pipeline.clone()
@@ -924,7 +938,8 @@ impl Lists {
             });
             pass.set_pipeline(&clear.pipeline);
             pass.set_bind_group(0, &clear.group, &[]);
-            pass.dispatch_workgroups(clear.groups, 1, 1);
+            let [columns, rows] = clear.groups;
+            pass.dispatch_workgroups(columns, rows, 1);
         }
         // All readers of the old count have now finished.
         encoder.clear_buffer(&self.fronts, self.pool, Some(u64::from(PAGE_WORDS) * 4));
@@ -964,16 +979,43 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(PageClear::groups(&limits, 0, 1), None);
-        assert_eq!(PageClear::groups(&limits, 128, 256), Some(1));
-        assert_eq!(PageClear::groups(&limits, 129, 258), Some(2));
+        assert_eq!(PageClear::groups(&limits, 128, 256), Some([1, 1]));
+        assert_eq!(PageClear::groups(&limits, 129, 258), Some([2, 1]));
         assert_eq!(PageClear::groups(&limits, 129, 259), None);
-        assert_eq!(PageClear::groups(&limits, 256, 512), Some(2));
-        assert_eq!(PageClear::groups(&limits, 257, 1), None);
+        assert_eq!(PageClear::groups(&limits, 256, 512), Some([2, 1]));
+        // more than a row holds, then more than all the rows do
+        assert_eq!(PageClear::groups(&limits, 257, 1), Some([2, 2]));
+        assert_eq!(PageClear::groups(&limits, 512, 1024), Some([2, 2]));
+        assert_eq!(PageClear::groups(&limits, 513, 1), None);
         limits.max_compute_workgroup_size_x = 64;
         assert_eq!(PageClear::groups(&limits, 1, 1), None);
         limits.max_compute_workgroup_size_x = 128;
         limits.max_compute_invocations_per_workgroup = 64;
         assert_eq!(PageClear::groups(&limits, 1, 1), None);
+    }
+
+    /// A view above 8 388 480 pixels was refused the clear of the pages it
+    /// took: each frame then emptied its whole pool.
+    #[test]
+    fn the_page_clear_serves_every_view_that_has_fronts() {
+        let limits = wgpu::Limits::default();
+        assert_eq!(limits.max_compute_workgroups_per_dimension, 65_535, "what desktop GPUs offer");
+        let groups = |pixels| PageClear::groups(&limits, pixels, pool_pages(pixels)).unwrap();
+        assert_eq!(groups(3840 * 2160), [64_800, 1]);
+        assert_eq!(groups(65_535 * 128), [65_535, 1]);
+        assert_eq!(groups(65_535 * 128 + 1), [32_768, 2]);
+        assert_eq!(groups(5120 * 2160), [43_200, 2]);
+        assert_eq!(groups(5120 * 2880), [57_600, 2]);
+        // the widest the fronts allow, with the bindings of 2 and 4 GB
+        for binding in [1 << 31, 1 << 32] {
+            let pixels = most_pixels(binding);
+            let [columns, rows] = groups(pixels).map(u64::from);
+            assert!(columns <= 65_535 && columns * rows * 128 >= pixels, "{pixels}: {columns} x {rows}");
+            assert!(
+                columns * rows * 128 <= u64::from(u32::MAX),
+                "the shader counts its pixels in 32 bits"
+            );
+        }
     }
 
     #[test]
@@ -986,58 +1028,79 @@ mod tests {
         if !adapter.features().contains(EARLY_TEST) {
             return;
         }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: EARLY_TEST,
-            ..Default::default()
-        }))
-        .expect("blend page test device");
         // Partial last workgroup, maximum ten batches. The count includes pages reserved but never published.
-        let mut lists = Lists::with_pool(&device, (43, 3), wgpu::TextureFormat::Depth32Float, 258).unwrap();
-        assert_eq!(lists.page_clear.as_ref().unwrap().groups, 2);
-        let pool = (lists.pool / 4) as usize;
-        let words = (lists.fronts.size() / 4) as usize;
-        for (taken, fallback) in [(259u32, false), (1, false), (0, false), (1, true)] {
-            if fallback {
-                lists.page_clear = None;
-            }
-            let mut expected = vec![0x5555_5555u32; words];
-            // A sentinel after the used prefix must survive only a selective clear.
-            expected[pool] = taken;
-            // No keys, just the first plane, and both planes, including the
-            // last pixel in the partial workgroup. The high bits hold glow.
-            let pixels = pool / PIXEL_WORDS as usize;
-            for (pixel, count) in [(0, 0), (1, 1), (2, 4), (3, 5), (pixels - 1, 0xff00_0006)] {
-                expected[pixel * 4] = count;
-            }
-            queue.write_buffer(&lists.fronts, 0, bytemuck::cast_slice(&expected));
-            let mut encoder = device.create_command_encoder(&Default::default());
-            lists.clear(&mut encoder);
-            queue.submit([encoder.finish()]);
-            let got = crate::test_gpu::read::<u32>(&device, &queue, &lists.fronts);
-            let selective = !fallback && !crate::compute_modules::used_checkout();
-            let end = if selective {
-                (pool + (1 + taken as usize) * PAGE_WORDS as usize).min(words)
-            } else {
-                words
-            };
-            if selective {
-                for pixel in 0..pixels {
-                    let used = expected[pixel * 4];
-                    let planes = 1 + usize::from(used != 0) + usize::from(used > 4);
-                    for i in 0..planes {
-                        let at = (i * pixels + pixel) * 4;
-                        expected[at..at + 4].fill(0);
-                    }
+        // Then the rows of a view too wide for one: full ones, and a last one that ends before its last workgroup.
+        for (size, most, groups) in [
+            ((43, 3), 65_535, [2, 1]),
+            ((43, 9), 2, [2, 2]),
+            ((43, 13), 3, [3, 2]),
+            ((43, 25), 3, [3, 3]),
+        ] {
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: EARLY_TEST,
+                required_limits: wgpu::Limits {
+                    max_compute_workgroups_per_dimension: most,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }))
+            .expect("blend page test device");
+            let pages = pool_pages(u64::from(size.0 * size.1));
+            let mut lists = Lists::with_pool(&device, size, wgpu::TextureFormat::Depth32Float, pages).unwrap();
+            assert_eq!(lists.page_clear.as_ref().unwrap().groups, groups);
+            let pool = (lists.pool / 4) as usize;
+            let words = (lists.fronts.size() / 4) as usize;
+            for (taken, fallback) in [(pages as u32 + 1, false), (1, false), (0, false), (1, true)] {
+                if fallback {
+                    lists.page_clear = None;
                 }
-            } else {
-                expected[..(lists.emptied / 4) as usize].fill(0);
-            }
-            expected[pool..end].fill(0);
-            if let Some(i) = got.iter().zip(&expected).position(|(a, b)| a != b) {
-                panic!(
-                    "taken {taken}, selective {selective}: word {i} is {}, expected {}",
-                    got[i], expected[i]
-                );
+                let mut expected = vec![0x5555_5555u32; words];
+                // A sentinel after the used prefix must survive only a selective clear.
+                expected[pool] = taken;
+                // No keys, just the first plane, and both planes, including the
+                // last pixel in the partial workgroup. The high bits hold glow.
+                let pixels = pool / PIXEL_WORDS as usize;
+                for (pixel, count) in [(0, 0), (1, 1), (2, 4), (3, 5), (pixels - 1, 0xff00_0006)] {
+                    expected[pixel * 4] = count;
+                }
+                // one head with nothing in it: the keys it does not name stay
+                expected[4 * 4..5 * 4].fill(0);
+                // and three with a single word each: the cut, the glows, the page
+                for word in 1..4 {
+                    let head = (4 + word) * 4;
+                    expected[head..head + 4].fill(0);
+                    expected[head + word] = 0x5555_5555;
+                }
+                queue.write_buffer(&lists.fronts, 0, bytemuck::cast_slice(&expected));
+                let mut encoder = device.create_command_encoder(&Default::default());
+                lists.clear(&mut encoder);
+                queue.submit([encoder.finish()]);
+                let got = crate::test_gpu::read::<u32>(&device, &queue, &lists.fronts);
+                let selective = !fallback && !crate::compute_modules::used_checkout();
+                let end = if selective {
+                    (pool + (1 + taken as usize) * PAGE_WORDS as usize).min(words)
+                } else {
+                    words
+                };
+                if selective {
+                    for pixel in 0..pixels {
+                        let used = expected[pixel * 4];
+                        let planes = 1 + usize::from(used != 0) + usize::from(used > 4);
+                        for i in 0..planes {
+                            let at = (i * pixels + pixel) * 4;
+                            expected[at..at + 4].fill(0);
+                        }
+                    }
+                } else {
+                    expected[..(lists.emptied / 4) as usize].fill(0);
+                }
+                expected[pool..end].fill(0);
+                if let Some(i) = got.iter().zip(&expected).position(|(a, b)| a != b) {
+                    panic!(
+                        "{size:?}, taken {taken}, selective {selective}: word {i} is {}, expected {}",
+                        got[i], expected[i]
+                    );
+                }
             }
         }
     }

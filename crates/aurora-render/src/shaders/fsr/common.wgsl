@@ -27,7 +27,7 @@
 // shares (ffx_fsr3upscaler_common.h, the callbacks' constant buffer and
 // ffx_fsr3upscaler_sample.h); each pass file is appended to it.
 //
-// Differences from the SDK, all forced by WGSL or by Aurora's frame:
+// Differences from the SDK, forced by WGSL or by Aurora's frame:
 // - every pass is a full-screen fragment pass (one pixel per invocation,
 //   as the SDK's compute passes are), so every intermediate format stays
 //   renderable and filterable on every backend; the two scattered writes
@@ -41,6 +41,9 @@
 // - textures are read in bounds only: where D3D returns 0 for a load
 //   outside the texture, `load_or_zero` does the same;
 // - ffxSaturate maps a NaN to 0 as HLSL saturate does (`sat`).
+//
+// One is Aurora's choice: what the reactive mask marks keeps its history where
+// nothing moves (reactivity.wgsl `marked_still`).
 //
 // Options of this port (the SDK's permutation flags): HDR colour input,
 // inverted (reverse-Z) depth, motion vectors at render size and without
@@ -80,7 +83,9 @@ struct FsrParams {
     // the pixels between RCAS's taps: 1, or as many as a photo is drawn
     // times its size before it is reduced (FrameParams::photo_reduced)
     rcas_step: f32,
-    pad1: f32,
+    // 0 where what the reactive mask marks loses its history even standing
+    // still (AURORA_FSR_STILL=0)
+    keep_still: f32,
 };
 
 @group(0) @binding(0) var<uniform> fsr: FsrParams;
