@@ -395,10 +395,9 @@ impl Panels {
             ao_mini: false,
             people_tab: settings.people_tab.min(1),
             // FSFloaterContacts::onOpen: torn off, Contacts is its own window
-            // (ContactsTornOff). Closing that window puts the flag back to
-            // false (contacts.rs), so the flag alone says the window was
-            // open: keeping it while always starting closed left a torn-off
-            // Contacts with no way back to its tab.
+            // (ContactsTornOff). Closing that window keeps the flag: whether
+            // it was open at the end of the session is kept apart
+            // (`window_closed`).
             contacts: settings.contacts.window_at_start(),
             about_land: false,
             region_estate: false,
