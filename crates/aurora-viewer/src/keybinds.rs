@@ -1483,7 +1483,9 @@ impl KeyBindings {
             (Action::Search, [kmod(K::KeyF, true, false), None]),
             (Action::Performance, [kmod(K::Digit1, true, true), None]),
             (Action::Preferences, [kmod(K::KeyP, true, false), None]),
-            (Action::CommandSearch, [kmod(K::KeyP, true, true), None]),
+            // Aurora's own: free in the Legacy Viewer's menus (human request,
+            // 2027-01-01)
+            (Action::CommandSearch, [kmod(K::Space, true, true), None]),
             // menu_viewer.xml: Show User Interface, shortcut="alt|shift|U"
             (Action::ToggleInterface, [kalt(K::KeyU, false, true), None]),
             // menu_viewer.xml: Rendering Features › UI, shortcut="control|alt|F1",
@@ -2129,6 +2131,21 @@ impl KeyBindings {
         {
             self.set(Action::ShowHuds, 1, second);
         }
+    }
+
+    /// Settings-version 63 migration: Quick Find's key moves from its first
+    /// default (Ctrl+Shift+P, in the 0.9.16 betas) to Ctrl+Shift+Space. A key
+    /// the user changed or cleared stays, and so does the former one when
+    /// another action uses the new key.
+    pub fn move_command_search_key(&mut self) {
+        let after = KeyBindings::default();
+        let mut before = after.clone();
+        before.set(
+            Action::CommandSearch,
+            0,
+            kmod(layout::current().named_key(KeyCode::KeyP), true, true),
+        );
+        self.move_defaults(&before, &after);
     }
 
     /// The first key an action has, as the menus write it at the end of its

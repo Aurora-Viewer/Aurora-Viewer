@@ -520,7 +520,7 @@ simulator's physics.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
-- **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
+- **Find commands from the keyboard**: Ctrl+Shift+Space opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets, or any
   setting of Preferences, and change it right there. A few letters in order
