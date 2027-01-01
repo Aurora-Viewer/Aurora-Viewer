@@ -206,6 +206,14 @@ fn photo_isolation_hides_portal_surfaces_without_retiring_portals_or_clearance()
         assert_eq!(state.visible(&world).count(), 1, "choosing shows the world");
         world.photo_isolation.picking = false;
     }
+    world.photo_isolation.mode = Mode::Excluded;
+    for (picking, hide_own) in [(false, false), (false, true), (true, false), (true, true)] {
+        world.photo_isolation.picking = picking;
+        world.photo_isolation.set_hide_own(hide_own);
+        assert_eq!(state.visible(&world).count(), 1, "exclude keeps world portals visible");
+    }
+    world.photo_isolation.picking = false;
+    world.photo_isolation.set_hide_own(false);
     world.photo_isolation.mode = Mode::Off;
     assert_eq!(state.visible(&world).count(), 1);
     world.photo_isolation.mode = Mode::Own;

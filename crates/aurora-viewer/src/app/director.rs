@@ -616,6 +616,20 @@ impl App {
         } else {
             Recording::start(sink, size, fps, out.clone())
         };
+        self.world.photo_isolation.list_hover = None;
+        if self.world.photo_isolation.picking {
+            self.world.photo_isolation.set_picking(false);
+            self.world.photo_isolation.hover = None;
+            self.snapshots.isolate_hover = None;
+            self.snapshots.isolate_gen = self.snapshots.isolate_gen.wrapping_add(1);
+            self.snapshots.isolate_hover_gen = self.snapshots.isolate_hover_gen.wrapping_add(1);
+            if matches!(
+                self.snapshots.isolate_point,
+                Some((_, super::photo_isolate::Pick::Toggle(_, _) | super::photo_isolate::Pick::Hover(_)))
+            ) {
+                self.snapshots.isolate_point = None;
+            }
+        }
         self.director.recording = Some((film, with_track));
         self.director.films.live_begins = true;
         if let Some((encoder, ffmpeg)) = sound {
@@ -625,6 +639,7 @@ impl App {
 
     /// End the film: the encoder finishes its file on its own thread.
     pub(super) fn director_record_stop(&mut self) {
+        self.director.films.live_begins = false;
         self.director_sound_end();
         if let Some((recording, _)) = self.director.recording.take() {
             if recording.skipped > 0 {
@@ -1064,6 +1079,7 @@ impl App {
             ui::director::IsolateView {
                 isolation: &self.world.photo_isolation,
                 rows: &rows,
+                capturing_photo: self.snapshots.capturing_photo() || self.capture_360.capturing(),
                 out: &mut isolate,
             },
             ui::director::Record {

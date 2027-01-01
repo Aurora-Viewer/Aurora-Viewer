@@ -135,9 +135,9 @@ fn one_panel_at_a_time() {
             assert_eq!(open(&v), std::array::from_fn(|n| n == i));
             v.press(second, &mut s, &mut panel, &mut out);
             assert_eq!(open(&v), std::array::from_fn(|n| i != j && n == j), "{first:?} then {second:?}");
-            // the choosing in the scene ends with the isolation panel
+            // the choosing in the scene and list hover end with the isolation panel
             let ended: &[Out] = if first == DockButton::Isolate {
-                &[Out::Isolate(Isolate::Picking(false))]
+                &[Out::Isolate(Isolate::Picking(false)), Out::Isolate(Isolate::ListHover(None))]
             } else {
                 &[]
             };

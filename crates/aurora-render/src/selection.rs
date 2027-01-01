@@ -49,7 +49,7 @@ struct Params {
     pulse: f32,
     output_srgb: f32,
     scale: f32,
-    _pad: f32,
+    no_separator: f32,
 }
 
 pub(crate) struct Overlay {
@@ -57,6 +57,8 @@ pub(crate) struct Overlay {
     horizontal: wgpu::TextureView,
     groups: [wgpu::BindGroup; 2],
     buffer: wgpu::Buffer,
+    hover_groups: [wgpu::BindGroup; 2],
+    hover_buffer: wgpu::Buffer,
     spread: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     pub size: [u32; 2],
@@ -107,12 +109,16 @@ impl Overlay {
         };
         let mask = image("selected face coverage", mask_format);
         let horizontal = image("selected face horizontal halo", wgpu::TextureFormat::R8Unorm);
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("selection overlay parameters"),
-            size: std::mem::size_of::<Params>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let params_buffer = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: std::mem::size_of::<Params>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let buffer = params_buffer("selection overlay parameters");
+        let hover_buffer = params_buffer("selection hover overlay parameters");
         let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -140,7 +146,7 @@ impl Overlay {
                 },
             ],
         });
-        let group = |second: &wgpu::TextureView| {
+        let group = |second: &wgpu::TextureView, uniform: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("selection overlay"),
                 layout: &layout,
@@ -155,13 +161,14 @@ impl Overlay {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: buffer.as_entire_binding(),
+                        resource: uniform.as_entire_binding(),
                     },
                 ],
             })
         };
         // Never bind the horizontal target while the spread pass writes it.
-        let groups = [group(&mask), group(&horizontal)];
+        let groups = [group(&mask, &buffer), group(&horizontal, &buffer)];
+        let hover_groups = [group(&mask, &hover_buffer), group(&horizontal, &hover_buffer)];
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("selection overlay"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/selection.wgsl").into()),
@@ -210,6 +217,8 @@ impl Overlay {
             horizontal,
             groups,
             buffer,
+            hover_groups,
+            hover_buffer,
             spread,
             composite,
             size,
@@ -227,7 +236,23 @@ impl Overlay {
                 pulse,
                 output_srgb: f32::from(self.output_srgb),
                 scale: scale.clamp(0.75, 3.0),
-                _pad: 0.0,
+                no_separator: 0.0,
+            }),
+        );
+    }
+
+    /// Thinner exterior outline for hover targets so they stay distinct from
+    /// already-selected silhouettes.
+    pub fn update_hover(&self, queue: &wgpu::Queue, color: [f32; 4], scale: f32) {
+        queue.write_buffer(
+            &self.hover_buffer,
+            0,
+            bytemuck::bytes_of(&Params {
+                color,
+                pulse: 0.0,
+                output_srgb: f32::from(self.output_srgb),
+                scale: (scale * 0.42).clamp(0.32, 1.5),
+                no_separator: 1.0,
             }),
         );
     }
@@ -262,7 +287,26 @@ impl Overlay {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        self.encode_with(encoder, target, timestamps, &self.groups);
+    }
+
+    pub fn encode_hover(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        self.encode_with(encoder, target, timestamps, &self.hover_groups);
+    }
+
+    fn encode_with(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
         mut timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        groups: &[wgpu::BindGroup; 2],
     ) {
         for (i, (view, pipeline)) in [(&self.horizontal, &self.spread), (target, &self.composite)]
             .into_iter()
@@ -289,7 +333,7 @@ impl Overlay {
                 multiview_mask: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.groups[i], &[]);
+            pass.set_bind_group(0, &groups[i], &[]);
             pass.draw(0..3, 0..1);
         }
     }

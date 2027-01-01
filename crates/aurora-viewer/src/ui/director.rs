@@ -214,6 +214,7 @@ pub struct Record<'a> {
 pub struct IsolateView<'a> {
     pub isolation: &'a Isolation,
     pub rows: &'a [IsolateRow],
+    pub capturing_photo: bool,
     pub out: &'a mut Vec<Isolate>,
 }
 
@@ -321,6 +322,16 @@ pub fn window(
                     tab = Tab::ALL[index.min(Tab::ALL.len() - 1)];
                     set_tab(ui.ctx(), tab);
                 }
+                let clear_isolate_hover = |ui: &mut egui::Ui, out: &mut Vec<Isolate>| {
+                    let prev_id = egui::Id::unique("director_isolate_list_hover");
+                    if ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten().is_some() {
+                        ui.data_mut(|d| d.insert_temp(prev_id, None::<uuid::Uuid>));
+                        out.push(Isolate::ListHover(None));
+                    }
+                };
+                if tab != Tab::Look {
+                    clear_isolate_hover(ui, isolate.out);
+                }
                 match tab {
                     Tab::Track => {
                         let keyframe = match d.selected.filter(|index| *index < d.track.len()) {
@@ -384,9 +395,22 @@ pub fn window(
                         widgets::collapsing(ui, p, "director_titles", aurora_i18n::tr!("director-titles"), false, |ui| {
                             super::director_look::titles_section(ui, p, &mut d.finish, duration);
                         });
-                        widgets::collapsing(ui, p, "director_isolate", aurora_i18n::tr!("photo-isolate"), false, |ui| {
-                            isolate_section(ui, p, isolate.isolation, isolate.rows, isolate.out, &mut d.key_color);
+                        let mut isolate_list_shown = false;
+                        widgets::collapsing(ui, p, "director_isolate", aurora_i18n::tr!("photo-show-hide"), false, |ui| {
+                            isolate_list_shown = isolate.isolation.mode.uses_list();
+                            isolate_section(
+                                ui,
+                                p,
+                                isolate.isolation,
+                                isolate.rows,
+                                isolate.capturing_photo,
+                                isolate.out,
+                                &mut d.key_color,
+                            );
                         });
+                        if !isolate_list_shown {
+                            clear_isolate_hover(ui, isolate.out);
+                        }
                         let Env {
                             ui: lists,
                             view,
@@ -813,44 +837,98 @@ fn isolate_section(
     p: &Palette,
     iso: &Isolation,
     rows: &[IsolateRow],
+    capturing_photo: bool,
     out: &mut Vec<Isolate>,
     key: &mut Option<[u8; 3]>,
 ) {
-    let modes = [Shown::Off, Shown::Own, Shown::Chosen];
+    let modes = [Shown::Off, Shown::Own, Shown::Chosen, Shown::Excluded];
     let mut mode = modes.iter().position(|shown| *shown == iso.mode).unwrap_or(0);
     let options = [
         (aurora_i18n::tr!("photo-isolate-off"), true),
         (aurora_i18n::tr!("photo-isolate-own"), true),
-        (aurora_i18n::tr!("photo-isolate-chosen"), true),
+        (aurora_i18n::tr!("photo-isolate-only"), true),
+        (aurora_i18n::tr!("photo-isolate-excluded"), true),
     ];
     if widgets::segmented(ui, p, &mut mode, &options) {
         out.push(Isolate::Mode(modes[mode]));
     }
-    if iso.mode == Shown::Chosen {
+    if iso.mode.uses_list() {
+        let excluded = iso.mode == Shown::Excluded;
         if rows.is_empty() {
-            ui.label(RichText::new(aurora_i18n::tr!("photo-isolate-none")).size(12.0).color(p.muted));
+            let empty = if excluded {
+                aurora_i18n::tr!("photo-isolate-excluded-none")
+            } else {
+                aurora_i18n::tr!("photo-isolate-only-none")
+            };
+            ui.label(RichText::new(empty).size(12.0).color(p.muted));
         }
+        let remove_tip = if excluded {
+            aurora_i18n::tr!("photo-isolate-excluded-restore")
+        } else {
+            aurora_i18n::tr!("photo-isolate-remove")
+        };
+        let mut hovered = None;
         for row in rows {
-            ui.horizontal(|ui| {
-                if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("photo-isolate-remove"), true) {
+            let row_res = ui.horizontal(|ui| {
+                if widgets::icon_button(ui, p, "x", remove_tip, true) {
                     out.push(Isolate::Remove(row.id));
                 }
                 ui.add(egui::Label::new(RichText::new(&row.name).size(12.5).color(p.ink)).truncate());
             });
+            if row_res.response.contains_pointer() {
+                hovered = Some(row.id);
+            }
+        }
+        let prev_id = egui::Id::unique("director_isolate_list_hover");
+        let prev = ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(prev_id)).flatten();
+        if hovered != prev || (hovered.is_some() && iso.list_hover != hovered) {
+            ui.data_mut(|d| d.insert_temp(prev_id, hovered));
+            out.push(Isolate::ListHover(hovered));
         }
         let (glyph, label, kind) = if iso.picking {
-            ("check", aurora_i18n::tr!("photo-isolate-pick-done"), ActionKind::Primary)
+            ("check", aurora_i18n::tr!("photo-isolate-activate"), ActionKind::Primary)
+        } else if excluded {
+            ("", aurora_i18n::tr!("photo-isolate-excluded-pick"), ActionKind::Flat)
         } else {
-            ("pointer-filled", aurora_i18n::tr!("photo-isolate-pick"), ActionKind::Flat)
+            ("", aurora_i18n::tr!("photo-isolate-only-pick"), ActionKind::Flat)
         };
-        if widgets::action_button(ui, p, glyph, label, kind, text_button_size(ui)).clicked() {
-            out.push(Isolate::Picking(!iso.picking));
-        }
+        let gap = ui.spacing().item_spacing.x;
+        let half = ((ui.available_width() - gap) * 0.5).max(0.0);
+        let size = egui::Vec2::new(half, text_button_size(ui).y);
+        ui.horizontal(|ui| {
+            if widgets::action_button(ui, p, glyph, label, kind, size).clicked() {
+                out.push(Isolate::Picking(!iso.picking));
+            }
+            let clear = ui
+                .add_enabled_ui(!rows.is_empty(), |ui| {
+                    widgets::action_button(ui, p, "x", aurora_i18n::tr!("photo-isolate-clear"), ActionKind::Flat, size)
+                })
+                .inner
+                .on_hover_text(aurora_i18n::tr!("photo-isolate-clear-tip"));
+            if clear.clicked() {
+                out.push(Isolate::Clear);
+            }
+        });
         if iso.picking {
-            ui.label(RichText::new(aurora_i18n::tr!("photo-isolate-pick-hint")).size(12.0).color(p.muted));
+            let hint = if excluded {
+                aurora_i18n::tr!("photo-isolate-excluded-pick-hint")
+            } else {
+                aurora_i18n::tr!("photo-isolate-only-pick-hint")
+            };
+            ui.label(RichText::new(hint).size(12.0).color(p.muted));
         }
     }
-    if iso.mode != Shown::Off {
+    if iso.mode == Shown::Excluded {
+        let mut hide_own = iso.hide_own;
+        ui.add_enabled_ui(!capturing_photo, |ui| {
+            if widgets::switch_labeled(ui, p, &mut hide_own, aurora_i18n::tr!("photo-isolate-hide-own"))
+                .on_hover_text(aurora_i18n::tr!("photo-isolate-hide-own-tip"))
+                .changed()
+            {
+                out.push(Isolate::HideOwn(hide_own));
+            }
+        });
+    } else if iso.mode != Shown::Off {
         let mut empty = iso.transparent;
         if widgets::checkbox(ui, p, &mut empty, aurora_i18n::tr!("director-isolate-empty"))
             .on_hover_text(aurora_i18n::tr!("director-isolate-empty-tip"))
@@ -893,6 +971,7 @@ pub fn isolate_picking(ctx: &egui::Context, p: &Palette, iso: &Isolation, hover:
         .memory(|m| m.area_rect(Id::unique("director_timeline")))
         .map_or(room.bottom(), |strip| strip.top().min(room.bottom()));
     let size = Vec2::new(room.width(), (bottom - room.top()).max(0.0));
+    let mut hovered_at = None;
     egui::Area::new(Id::unique("director_isolate_pick"))
         .order(egui::Order::Background)
         .fixed_pos(room.min)
@@ -900,6 +979,9 @@ pub fn isolate_picking(ctx: &egui::Context, p: &Palette, iso: &Isolation, hover:
         .show(ctx, |ui| {
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             let Some(at) = response.hover_pos() else {
+                if hover.is_some() {
+                    out.push(Isolate::HoverNone);
+                }
                 return;
             };
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -907,18 +989,35 @@ pub fn isolate_picking(ctx: &egui::Context, p: &Palette, iso: &Isolation, hover:
             if response.clicked() && rect.contains(at) {
                 out.push(Isolate::Click(at));
             }
-            if let Some((name, chosen)) = hover {
-                let text = if *chosen {
-                    aurora_i18n::tr!("photo-isolate-hover-remove", name = name.as_str())
-                } else {
-                    aurora_i18n::tr!("photo-isolate-hover-add", name = name.as_str())
-                };
-                let (place, font) = (at + egui::vec2(16.0, 14.0), FontId::proportional(13.0));
-                ui.painter()
-                    .text(place + egui::vec2(1.0, 1.0), Align2::LEFT_TOP, &text, font.clone(), p.bar);
-                ui.painter()
-                    .text(place, Align2::LEFT_TOP, &text, font, if *chosen { p.danger } else { p.ink });
-            }
+            hovered_at = Some(at);
+        });
+    if let (Some(at), Some((name, chosen))) = (hovered_at, hover) {
+        let removing = if iso.mode == Shown::Excluded { !*chosen } else { *chosen };
+        isolate_hover_tip(ctx, p, at, room, name, removing);
+    }
+}
+
+/// Hover bubble next to the pointer while picking for Show / Hide, matching
+/// Aurora's world hover bubble (`hover_tips.rs`).
+pub(crate) fn isolate_hover_tip(ctx: &egui::Context, p: &Palette, anchor: egui::Pos2, screen: egui::Rect, name: &str, removing: bool) {
+    let text = if removing {
+        aurora_i18n::tr!("photo-isolate-hover-remove", name = name)
+    } else {
+        aurora_i18n::tr!("photo-isolate-hover-add", name = name)
+    };
+    let id = Id::unique("isolate_hover_tip");
+    let size = ctx.memory(|m| m.area_rect(id)).map_or(Vec2::new(180.0, 28.0), |r| r.size());
+    let color = if removing { p.danger } else { p.ink };
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(super::hover_tips::place(anchor, size, screen))
+        .interactable(false)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            super::widgets::overlay(ui, p, egui::Margin::symmetric(10, 6), |ui| {
+                ui.set_max_width(280.0);
+                ui.add(egui::Label::new(super::sheet::semibold(ui, &text, 13.0, color)).truncate());
+            });
         });
 }
 

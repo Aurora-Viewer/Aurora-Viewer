@@ -1338,9 +1338,16 @@ pub struct Scene {
     pub held_at: Option<Instant>,
     /// The instant the arriving objects fade at (`edge_fade::arrivals_at`).
     pub arrivals_at: Option<Instant>,
+    /// Flush Show / Hide rez/derez transitions immediately (photo/film capture).
+    pub isolate_fade_flush: bool,
+    /// Quick rez/derez sweeps for Show / Hide transitions (`rez.rs`).
+    iso_fades: rez::IsolateFades,
     /// The avatars and linksets chosen for the photo, every prim and
     /// attachment, outlined while choosing (`snapshot::isolate`).
     pub photo_marks: std::collections::HashSet<usize>,
+    /// The avatar or linkset hovered while choosing in `Mode::Chosen` or
+    /// `Mode::Excluded`, drawn with a thinner outline (`snapshot::isolate`).
+    pub photo_hover_marks: std::collections::HashSet<usize>,
     /// The avatar whose part the poser shows (its object index): its body
     /// and what it wears go to `part_faces`, the part kept on its skinned
     /// faces by the frame's `part_joints`.
@@ -2705,7 +2712,10 @@ impl Scene {
             objects_unloaded: false,
             held_at: None,
             arrivals_at: None,
+            isolate_fade_flush: false,
+            iso_fades: Default::default(),
             photo_marks: Default::default(),
+            photo_hover_marks: Default::default(),
             poser_part: None,
             fit_clip: None,
             poser_part_skinned: false,
@@ -3678,6 +3688,7 @@ impl Scene {
     fn release_obj(&mut self, renderer: &mut Renderer, idx: usize, g: &mut ObjGpu) {
         self.flexibles.remove(&idx);
         self.rez.forget(idx);
+        self.iso_fades.forget(idx);
         if let Some(fade) = self.lod_fade.take(idx) {
             self.end_lod_fade(renderer, idx, fade, false);
         }
@@ -3755,10 +3766,15 @@ impl Scene {
         for t in &fade.old_tex {
             self.textures.release(t);
         }
-        if restore && let Some(g) = self.gpu.get(idx) {
+        if restore && let Some(g) = self.gpu.get_mut(idx) {
             for (fi, f) in g.faces.iter().enumerate() {
                 renderer.records.set_lod_fade(f.record, 0);
                 renderer.records.set_face(f.record, cull_face(f, idx, fi == 0));
+            }
+            if self.rez.value_of(idx).is_none() && self.iso_fades.holds_visible(idx) {
+                self.iso_fades.rebuild_hiding_faces(idx, renderer, &mut g.faces, true, true);
+                g.special = is_special(&g.faces);
+                self.list_index.set(idx, g);
             }
         }
     }
@@ -4449,6 +4465,27 @@ impl Scene {
     /// again when one of them changes, else those synced this frame (an
     /// object arriving, one attached or linked); and while choosing in the
     /// scene, what is chosen is outlined, every prim and attachment of it.
+    pub(super) fn photo_isolation_out(&self, world: &World, idx: usize, hud: bool) -> (bool, bool) {
+        self.photo_isolation_out_with(world, idx, hud, &self.replay_flagged)
+    }
+
+    fn photo_isolation_out_with(&self, world: &World, idx: usize, hud: bool, gone: &Arc<[Uuid]>) -> (bool, bool) {
+        use crate::snapshot::isolate;
+        if !hud && replay::among(world, gone, idx) {
+            return (true, false);
+        }
+        // the AO and import previews' skeletons (world/ao_preview.rs):
+        // posed for their stages, drawn nowhere
+        if (!hud && self.hidden_types.hides_object(world, idx)) || (world.has_preview_copy() && world.on_ao_preview(idx)) {
+            return (true, false);
+        }
+        match isolate::object_view(world, idx) {
+            isolate::View::Drawn => (false, false),
+            isolate::View::Unseen => (false, true),
+            isolate::View::Gone => (true, false),
+        }
+    }
+
     fn sync_photo_isolation(&mut self, renderer: &mut Renderer, world: &World, synced: &[usize]) {
         use crate::snapshot::isolate;
         let iso = &world.photo_isolation;
@@ -4464,68 +4501,157 @@ impl Scene {
                 replay.subjects.iter().filter(out).copied().collect()
             },
         );
-        let left_out = |idx: usize, hud: bool| {
-            if !hud && replay::among(world, &gone, idx) {
-                return (true, false);
-            }
-            // the AO and import previews' skeletons (world/ao_preview.rs):
-            // posed for their stages, drawn nowhere
-            if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
-                return (true, false);
-            }
-            match isolate::object_view(world, idx) {
-                isolate::View::Drawn => (false, false),
-                isolate::View::Unseen => (false, true),
-                isolate::View::Gone => (true, false),
-            }
-        };
         let studio_roots = if world.avatar_studio {
             isolate::studio_roots(world)
         } else {
             Vec::new()
         };
-        if self.photo_isolation_version != iso.version
-            || self.hidden_types_applied != types
-            || self.studio_visible != world.avatar_studio
-            || self.studio_roots != studio_roots
-        {
+        let iso_changed = self.photo_isolation_version != iso.version;
+        let types_changed = self.hidden_types_applied != types;
+        let studio_changed = self.studio_visible != world.avatar_studio || self.studio_roots != studio_roots;
+        if iso_changed || types_changed || studio_changed {
+            self.cancel_isolate_fades_for_diff(renderer, world);
             self.photo_isolation_version = iso.version;
             self.hidden_types_applied = types;
             self.studio_visible = world.avatar_studio;
             self.studio_roots = studio_roots;
-            for (idx, g) in self.gpu.iter_mut().enumerate() {
-                let out = left_out(idx, g.hud);
-                if (g.hidden, g.unseen) != out {
+            let animate = iso_changed
+                && !types_changed
+                && !studio_changed
+                && !world.avatar_studio
+                && self.replay.is_none()
+                && self.rez.enabled
+                && !self.isolate_fade_flush
+                && self.held_at.is_none()
+                && self.last_cull.is_some();
+            let mut hiding = Vec::new();
+            let mut showing = Vec::new();
+            for idx in 0..self.gpu.len() {
+                let (hud, prev, has_faces) = {
+                    let g = &self.gpu[idx];
+                    (g.hud, (g.hidden, g.unseen), !g.faces.is_empty())
+                };
+                let out = self.photo_isolation_out_with(world, idx, hud, &gone);
+                if prev != out {
+                    let was_visible = !prev.0 && !prev.1;
+                    let now_visible = !out.0 && !out.1;
+                    if animate && !hud && has_faces && was_visible && !now_visible {
+                        hiding.push((idx, out));
+                        continue;
+                    }
+                    if animate && !hud && has_faces && !was_visible && now_visible {
+                        showing.push(idx);
+                    }
+                    let anchor = self.anchors.of(idx);
+                    let g = &mut self.gpu[idx];
                     (g.hidden, g.unseen) = out;
-                    renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
+                    renderer.cull.objects.set(idx, g.cull_object(idx, anchor));
                 }
+            }
+            if animate && (!hiding.is_empty() || !showing.is_empty()) {
+                self.start_isolate_fades(renderer, world, hiding, showing);
             }
         } else if iso.hides() || types.any_object() || world.avatar_studio || preview || !gone.is_empty() {
             for &idx in synced {
+                if self.iso_fades.holds_visible(idx) {
+                    if let Some(g) = self.gpu.get_mut(idx) {
+                        (g.hidden, g.unseen) = (false, false);
+                    }
+                    continue;
+                }
+                let Some(hud) = self.gpu.get(idx).map(|g| g.hud) else {
+                    continue;
+                };
+                let out = self.photo_isolation_out_with(world, idx, hud, &gone);
                 if let Some(g) = self.gpu.get_mut(idx) {
-                    (g.hidden, g.unseen) = left_out(idx, g.hud);
+                    (g.hidden, g.unseen) = out;
                 }
             }
         }
         self.find_recorded(world);
         if self.replay_flagged != gone {
+            self.cancel_isolate_fades_for_diff(renderer, world);
             let was = std::mem::replace(&mut self.replay_flagged, gone.clone());
             for idx in replay::families(world, was.iter().chain(gone.iter())) {
+                let Some(hud) = self.gpu.get(idx).map(|g| g.hud) else {
+                    continue;
+                };
+                let out = self.photo_isolation_out(world, idx, hud);
+                let anchor = self.anchors.of(idx);
                 if let Some(g) = self.gpu.get_mut(idx) {
-                    (g.hidden, g.unseen) = left_out(idx, g.hud);
-                    renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
+                    (g.hidden, g.unseen) = out;
+                    renderer.cull.objects.set(idx, g.cull_object(idx, anchor));
                     self.list_index.set(idx, g);
                 }
             }
         }
         self.photo_marks.clear();
+        self.photo_hover_marks.clear();
         if iso.picking {
-            let mut stack: Vec<usize> = iso.chosen().iter().filter_map(|id| world.objects.index_of_uuid(id)).collect();
+            let mut stack: Vec<usize> = match iso.mode {
+                isolate::Mode::Chosen => iso.chosen().iter().filter_map(|id| world.objects.index_of_uuid(id)).collect(),
+                isolate::Mode::Excluded => iso
+                    .listed()
+                    .iter()
+                    .filter(|id| iso.pickable(id))
+                    .filter_map(|id| world.objects.index_of_uuid(id))
+                    .collect(),
+                _ => Vec::new(),
+            };
             while let Some(idx) = stack.pop() {
                 if self.photo_marks.insert(idx)
                     && let Some(o) = world.objects.get(idx)
                 {
-                    stack.extend(world.objects.children_of(&o.key).iter().copied());
+                    stack.extend(
+                        world
+                            .objects
+                            .children_of(&o.key)
+                            .iter()
+                            .copied()
+                            .filter(|&c| world.objects.get(c).is_some_and(|child| !child.is_avatar())),
+                    );
+                }
+            }
+            if iso.mode.uses_list()
+                && let Some(hover) = iso.hover.filter(|id| iso.pickable(id) && !iso.is_chosen(id))
+                && let Some(root) = world.objects.index_of_uuid(&hover)
+            {
+                let mut hover_stack = vec![root];
+                while let Some(idx) = hover_stack.pop() {
+                    if self.photo_hover_marks.insert(idx)
+                        && let Some(o) = world.objects.get(idx)
+                    {
+                        hover_stack.extend(
+                            world
+                                .objects
+                                .children_of(&o.key)
+                                .iter()
+                                .copied()
+                                .filter(|&c| world.objects.get(c).is_some_and(|child| !child.is_avatar())),
+                        );
+                    }
+                }
+            }
+        } else if iso.open
+            && iso.mode.uses_list()
+            && let Some(root) = iso
+                .list_hover
+                .filter(|id| iso.listed().contains(id))
+                .and_then(|id| world.objects.index_of_uuid(&id))
+        {
+            let mut stack = vec![root];
+            while let Some(idx) = stack.pop() {
+                if self.photo_marks.insert(idx)
+                    && let Some(o) = world.objects.get(idx)
+                {
+                    stack.extend(
+                        world
+                            .objects
+                            .children_of(&o.key)
+                            .iter()
+                            .copied()
+                            .filter(|&c| world.objects.get(c).is_some_and(|child| !child.is_avatar())),
+                    );
                 }
             }
         }
@@ -5182,6 +5308,38 @@ impl Scene {
                     // verdict (a reused slot's new texture may not be leaves)
                     let leafy = leafy_slot(foliage, alpha, slot);
                     let foliage_changed = renderer.records.get(f.record).is_some_and(|r| r.foliage() != leafy);
+                    let old_pass = f.pass;
+                    f.pass = pass;
+                    let new_mode = f.record_flags();
+                    let hiding_promoted = self.rez.value_of(idx).is_none()
+                        && self.iso_fades.sync_saved_pass(
+                            idx,
+                            f.record,
+                            old_pass,
+                            pass,
+                            (new_mode & flags::ALPHA_BLEND) != 0,
+                            (new_mode & flags::ALPHA_MASK) != 0,
+                        );
+                    if hiding_promoted {
+                        // Keep the face promoted to Blend while the hiding fade runs;
+                        // finish_isolate_fade restores the updated classification when it ends.
+                        let rank = face_layer_rank(f, neither_rigged_nor_hud);
+                        f.pass = old_pass;
+                        let pool_changed = pool != f.glow_pool;
+                        any |= pool_changed;
+                        f.glow_pool = pool;
+                        if (rank.is_some() || foliage_changed)
+                            && let Some(mut r) = renderer.records.get(f.record).copied()
+                        {
+                            if let Some(rank) = rank {
+                                r.set_layer_rank(rank);
+                            }
+                            r.set_foliage(leafy);
+                            renderer.records.set(f.record, r);
+                        }
+                        continue;
+                    }
+                    f.pass = old_pass;
                     if pass == f.pass && pool == f.glow_pool && !foliage_changed {
                         continue;
                     }
@@ -5236,6 +5394,8 @@ impl Scene {
         if let Some((v, glow)) = self.rez.value_of(idx) {
             rez::rez_faces(renderer, &mut g.faces, v, glow);
             self.rez.note_ready(idx);
+        } else if let Some((v, glow)) = self.iso_fades.value_of(idx) {
+            rez::rez_faces(renderer, &mut g.faces, v, glow);
         }
         // a change of its level fading: these faces are the new level, drawn
         // through the masked passes until it is over (lod_fade.rs)
@@ -5272,6 +5432,10 @@ impl Scene {
             } else {
                 renderer.records.set_face(f.record, face);
             }
+        }
+        if self.rez.value_of(idx).is_none() && self.iso_fades.holds_visible(idx) {
+            self.iso_fades
+                .rebuild_hiding_faces(idx, renderer, &mut g.faces, fade_in.is_none(), false);
         }
         g.special = is_special(&g.faces);
     }
@@ -7749,6 +7913,7 @@ impl Scene {
                     .chain(self.selection_faces.keys())
                     .chain(self.pattern_faces.keys())
                     .chain(&self.photo_marks)
+                    .chain(&self.photo_hover_marks)
                     .chain(&self.give_marks.1)
                     .chain(&self.beacon_highlights)
                     .chain(&lens_lamps)
@@ -7775,6 +7940,7 @@ impl Scene {
                         || self.selection_contours.contains_key(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
+                        || self.photo_hover_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
                         || self.beacon_highlights.contains(&i)
                         || (self.lens_lights && g.is_lamp(self.lod_fade.old_faces(i)))
@@ -7821,6 +7987,7 @@ impl Scene {
         let pattern_faces = &self.pattern_faces;
         let selection_contours = &self.selection_contours;
         let photo_marks = &self.photo_marks;
+        let photo_hover_marks = &self.photo_hover_marks;
         let poser_part = self.poser_part;
         let fit_clip = self.fit_clip.as_ref();
         let give_marks = &self.give_marks.1;
@@ -7880,6 +8047,7 @@ impl Scene {
             select_outline_child: Vec<DrawCmd>,
             select_outline_prims: OutlinePrims,
             select_faces: Vec<DrawCmd>,
+            select_hover_faces: Vec<DrawCmd>,
             select_pattern: Vec<DrawCmd>,
             part_faces: Vec<DrawCmd>,
             fit_garment: Vec<DrawCmd>,
@@ -7917,6 +8085,7 @@ impl Scene {
             select_outline_child: Vec::new(),
             select_outline_prims: OutlinePrims::default(),
             select_faces: Vec::new(),
+            select_hover_faces: Vec::new(),
             select_pattern: Vec::new(),
             part_faces: Vec::new(),
             fit_garment: Vec::new(),
@@ -7956,6 +8125,16 @@ impl Scene {
                     let px = texture_importance::texture_pixels(view, g.center, g.radius, false);
                     for f in g.faces.iter().filter(|f| f.pass != Pass::Hidden) {
                         note_face_usage(&mut l.usage, f, px, false, face_owner);
+                    }
+                }
+                // Hovering an excluded item in the Show / Hide list previews
+                // its silhouette without drawing its shaded faces.
+                if photo_marks.contains(&idx) {
+                    let (sc, sr) = g.sphere();
+                    if view.sphere_visible(sc, sr) {
+                        for f in g.faces.iter().filter(|f| f.pass != Pass::Hidden) {
+                            l.select_faces.push(f.cmd.with_bounds(sc, sr));
+                        }
                     }
                 }
                 return;
@@ -8112,6 +8291,7 @@ impl Scene {
                 );
             }
             let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
+            let hover_contour = photo_hover_marks.contains(&idx);
             let wire = selection_wire.get(&idx);
             // the old level of a change of level of detail glows too, as
             // its faces below: each level over the pixels its fade keeps
@@ -8180,6 +8360,9 @@ impl Scene {
                     }
                     if (visible_contour && pass != Pass::Hidden) || face_pattern::has_face(selection_faces, idx, f.te_index) {
                         l.select_faces.push(cmd);
+                    }
+                    if hover_contour && pass != Pass::Hidden {
+                        l.select_hover_faces.push(cmd);
                     }
                     if face_pattern::has_face(pattern_faces, idx, f.te_index) {
                         l.select_pattern.push(cmd);
@@ -8383,6 +8566,7 @@ impl Scene {
             a.select_outline_child.append(&mut b.select_outline_child);
             a.select_outline_prims.append(&mut b.select_outline_prims);
             a.select_faces.append(&mut b.select_faces);
+            a.select_hover_faces.append(&mut b.select_hover_faces);
             a.select_pattern.append(&mut b.select_pattern);
             a.part_faces.append(&mut b.part_faces);
             a.fit_garment.append(&mut b.fit_garment);
@@ -8476,6 +8660,7 @@ impl Scene {
         self.lists.probe_blend = result.probe_blend;
         self.lists.glow = result.glow;
         self.lists.select_faces = result.select_faces;
+        self.lists.select_hover_faces = result.select_hover_faces;
         self.lists.select_pattern = result.select_pattern;
         self.lists.part_faces = result.part_faces;
         self.lists.fit_garment = result.fit_garment;

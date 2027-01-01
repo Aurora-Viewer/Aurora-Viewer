@@ -653,6 +653,8 @@ pub(super) struct Snapshots {
     /// or linkset under the pointer.
     pub(super) isolate_picks: Vec<(u64, super::photo_isolate::Pick)>,
     pub(super) isolate_point: Option<((f32, f32), super::photo_isolate::Pick)>,
+    pub(super) isolate_gen: u64,
+    pub(super) isolate_hover_gen: u64,
     pub(super) isolate_hover: Option<Uuid>,
     /// The inventory asked for over the picture (`app::photo_inventory`).
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
@@ -691,6 +693,14 @@ impl Snapshots {
     }
 
     /// A photo is being drawn (the crash report's effects list).
+    pub(super) fn has_job(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub(super) fn capturing_photo(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| !job.purpose.quiet())
+    }
+
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
     }
@@ -1210,6 +1220,8 @@ impl Default for Snapshots {
             reel: Default::default(),
             isolate_picks: Vec::new(),
             isolate_point: None,
+            isolate_gen: 0,
+            isolate_hover_gen: 0,
             isolate_hover: None,
             inventory_over: Default::default(),
             edit: Default::default(),
@@ -2024,7 +2036,12 @@ impl App {
         // photo's frame is drawn)
         if !purpose.quiet() {
             self.world.photo_isolation.set_picking(false);
+            self.snapshots.isolate_gen = self.snapshots.isolate_gen.wrapping_add(1);
+            if matches!(self.snapshots.isolate_point, Some((_, super::photo_isolate::Pick::Toggle(_, _)))) {
+                self.snapshots.isolate_point = None;
+            }
         }
+        self.world.photo_isolation.list_hover = None;
         self.snapshots.gpu_cost.new_photo();
         let (interface, huds) = self.photo_overlays(full, window, outfit);
         let tiles = self.photo_tiles(renderer, size, interface);
