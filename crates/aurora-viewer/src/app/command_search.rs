@@ -101,13 +101,10 @@ impl App {
                     .request_action(asset, crate::world::landmarks::Action::SearchShowOnMap, std::time::Instant::now());
             }
             Action::Item(id, what) => self.item_found(id, what),
-            // (copies share the asset: the one of the list, never one thrown
-            // away or on sale)
-            Action::ShowEnvironment { asset, name } => {
-                let list = crate::world::env_select::SettingsCatalog::by_name(&mut self.world.inventory);
-                if let Some(id) = list.item_of(asset, &name) {
-                    self.item_found(id, ItemDo::Show);
-                }
+            // (copies share the asset: the one that was listed or none, and
+            // never one thrown away or on sale since)
+            Action::ShowEnvironment(id) if crate::world::env_select::is_listed(&self.world.inventory, id) => {
+                self.item_found(id, ItemDo::Show);
             }
             _ => {}
         }

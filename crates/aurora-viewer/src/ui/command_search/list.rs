@@ -748,6 +748,8 @@ impl List {
                     menu::heading(ui, f.p, tr!("command-search-often-used"));
                 }
                 if let Some(chosen) = self.rows(ui, f, clicked, child, started) {
+                    // (a click takes the place of an Enter that waits)
+                    self.enter_waits = None;
                     act = Some(chosen);
                 }
                 if !listing {
@@ -1585,8 +1587,8 @@ impl List {
             // (not a stop of the Tab key: the arrows choose a row)
             let resp = ui.interact(rect, id, Sense::CLICK);
             // the pointer chooses a row when it moves, not when the list
-            // moves under it
-            if resp.hovered() && moved && !child && !selected {
+            // moves under it, nor for an Enter that waits
+            if resp.hovered() && moved && !child && !selected && self.enter_waits.is_none() {
                 self.selected = Some(row.clone());
             }
             let head = Rect::from_min_size(rect.min, vec2(width, row_h));

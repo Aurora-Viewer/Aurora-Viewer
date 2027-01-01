@@ -533,8 +533,10 @@ simulator's physics.
   background, your system's notification if Preferences allow those
   (Windows and Linux). Closing the viewer ends its timers. It finds your
   inventory too: Enter wears a piece of clothing or takes it off, attaches or
-  detaches an object, uses an environment, and opens anything else. What would
-  replace a piece you wear asks first. Tabs under the field keep to the
+  detaches an object, uses an environment, and opens anything else. A body part
+  you wear already, and clothing, body parts or objects you have on sale in the
+  Marketplace, are shown in Inventory instead. What would replace a piece you wear
+  asks first. Tabs under the field keep to the
   settings, the places or the inventory, and `:inv hat` searches that one at
   once. The `?` in its
   field, or `?` typed alone, shows examples of all of this to try, and its keys.

@@ -133,6 +133,13 @@ fn places(inv: &Inventory) -> HashMap<Uuid, Place> {
     out
 }
 
+/// Whether the item `id` is an environment the lists may show: still there,
+/// not in the Trash and not on sale.
+pub fn is_listed(inv: &Inventory, id: Uuid) -> bool {
+    let item = inv.items.get(&id).filter(|it| it.asset_type == AT_SETTINGS);
+    item.is_some_and(|it| !resolve(inv, it.parent, &mut HashMap::new(), 0).excluded)
+}
+
 impl SettingsCatalog {
     pub fn list(&self, kind: SettingsKind) -> &[SettingsChoice] {
         match kind {
@@ -200,14 +207,6 @@ impl SettingsCatalog {
             named.insert((it.asset_id, it.name.as_str())) && (new || !library)
         });
         Self::listed(items.into_iter().map(|(it, _)| it))
-    }
-
-    /// The item of these lists with `asset`, of several the one named `name`.
-    pub fn item_of(&self, asset: Uuid, name: &str) -> Option<Uuid> {
-        let lists = [&self.sky, &self.water, &self.day];
-        let mut same = lists.into_iter().flatten().filter(|choice| choice.asset == asset);
-        let first = same.clone().next()?.item;
-        Some(same.find(|choice| choice.name == name).map_or(first, |choice| choice.item))
     }
 
     /// Settings items of one type an editor can load (LLFloaterSettingsPicker
@@ -547,8 +546,38 @@ mod tests {
         let named = SettingsCatalog::by_name(&mut inv);
         let names: Vec<&str> = named.sky.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Clear Sky", "Dusk", "Night Sky"]);
-        let item = named.item_of(Uuid::from_u128(100), "Night Sky").expect("its own item");
-        assert_eq!(inv.items[&item].name, "Night Sky");
+        assert!(
+            named.sky.iter().all(|c| inv.items[&c.item].name == c.name),
+            "each with its own item"
+        );
+    }
+
+    /// The very item, whatever it is called since: no copy stands for it once
+    /// it is thrown away or gone.
+    #[test]
+    fn an_environment_is_listed_until_its_own_item_is_gone() {
+        let mut inv = test_inventory();
+        let (night, clear) = (
+            item("Night Sky", 0, 100, Uuid::from_u128(2)),
+            item("Clear Sky", 0, 100, Uuid::from_u128(5)),
+        );
+        for it in [&night, &clear] {
+            inv.items.insert(it.id, it.clone());
+        }
+        let renamed = InvItem {
+            name: "Dusk".into(),
+            ..night.clone()
+        };
+        inv.items.insert(night.id, renamed.clone());
+        assert!(is_listed(&inv, night.id));
+        let thrown_away = InvItem {
+            parent: Uuid::from_u128(4),
+            ..renamed
+        };
+        inv.items.insert(night.id, thrown_away);
+        assert!(!is_listed(&inv, night.id) && is_listed(&inv, clear.id));
+        inv.items.remove(&night.id);
+        assert!(!is_listed(&inv, night.id));
     }
 
     #[test]

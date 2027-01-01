@@ -41,6 +41,8 @@ pub(super) struct Entry {
     pub checked: Option<bool>,
     /// Its shortcut, as the menus write it.
     pub keys: String,
+    /// The item it was read from, for an environment. Never written out.
+    pub item: Option<uuid::Uuid>,
 }
 
 impl Entry {
@@ -64,6 +66,7 @@ impl Entry {
             enabled: true,
             checked: None,
             keys: String::new(),
+            item: None,
         }
     }
 
@@ -315,7 +318,7 @@ fn mark(places: &[SavedPlace], environments: Option<&SettingsCatalog>) -> u64 {
     }
     for (n, list) in environments.iter().flat_map(|c| [&c.sky, &c.water, &c.day]).enumerate() {
         for choice in list {
-            (n, choice.asset, &choice.name).hash(&mut mark);
+            (n, choice.item, choice.asset, &choice.name).hash(&mut mark);
         }
     }
     mark.finish()
@@ -331,7 +334,9 @@ impl Stock {
         ] {
             for choice in self.environments.list(kind) {
                 let run = Run::Act(Action::Environment(EnvAction::Pick(kind, choice.asset)));
-                out.push(Entry::new(kept_key("environment", choice.asset), icon, &choice.name, place, run));
+                let mut entry = Entry::new(kept_key("environment", choice.asset), icon, &choice.name, place, run);
+                entry.item = Some(choice.item);
+                out.push(entry);
             }
         }
         self.places(&mut out);
@@ -417,6 +422,7 @@ fn menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, status: &StatusInf
             enabled: entry.enabled,
             checked: entry.checked,
             keys: entry.keys.clone(),
+            item: None,
         });
     }
     out

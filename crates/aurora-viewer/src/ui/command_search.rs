@@ -62,11 +62,8 @@ pub(crate) enum Action {
         name: String,
     },
     StopTimer(u64),
-    /// The item of an environment, in Inventory.
-    ShowEnvironment {
-        asset: Uuid,
-        name: String,
-    },
+    /// This item, an environment, in Inventory.
+    ShowEnvironment(Uuid),
     Item(Uuid, ItemDo),
 }
 
@@ -155,7 +152,7 @@ fn restores_focus(clicked_outside: bool, action: Option<&Action>) -> bool {
                     | Action::TeleportHome
                     | Action::ShowOnMap(_)
                     | Action::LogOut
-                    | Action::ShowEnvironment { .. }
+                    | Action::ShowEnvironment(_)
                     | Action::Item(_, ItemDo::Open | ItemDo::Show)
             )
         )

@@ -7,6 +7,7 @@ use super::*;
 use crate::settings::Settings;
 use crate::ui::options::OptionsUi;
 use crate::world::World;
+use crate::world::env_select::{SettingsCatalog, SettingsChoice};
 use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2};
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ struct Bench {
     size: Vec2,
     menus: bool,
     places: Vec<SavedPlace>,
+    environments: SettingsCatalog,
     time: f64,
     action: Option<Action>,
     shapes: Vec<egui::Shape>,
@@ -63,6 +65,7 @@ impl Bench {
             size: Vec2::new(1600.0, 900.0),
             menus: false,
             places: Vec::new(),
+            environments: SettingsCatalog::default(),
             time: 0.0,
             action: None,
             shapes: Vec::new(),
@@ -92,6 +95,7 @@ impl Bench {
             };
             let sources = Sources {
                 places: &self.places,
+                environments: Some(&self.environments),
                 can_teleport: true,
                 can_show_map: true,
                 menus: self.menus,
@@ -120,7 +124,8 @@ impl Bench {
         let mut still = 0;
         while still < 5 && self.search.is_open() {
             assert!(std::time::Instant::now() < until, "the inventory is never searched");
-            still = if self.search.list.is_waiting() { 0 } else { still + 1 };
+            let unread = self.search.names.is_unread() && !self.world.rlva.has("showinv");
+            still = if unread || self.search.list.is_waiting() { 0 } else { still + 1 };
             self.idle(1);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -287,11 +292,10 @@ fn all_shows_the_best_one_and_a_few_of_each_kind() {
     assert_eq!(b.names().len(), count);
 }
 
-/// "rendering": a setting comes before the ten keys "Rendering type: …".
+/// "rendering": a setting comes before the keys "Rendering type: …".
 #[test]
 fn a_row_of_keys_comes_last_under_the_tabs_too() {
-    let sky = tr!("keybinds-render-sky");
-    let word = sky.split(' ').next().expect("a word");
+    let word = tr!("common-rendering");
     let mut b = Bench::new();
     b.type_in(word);
     let query = rank::Query::new(word);
@@ -300,7 +304,8 @@ fn a_row_of_keys_comes_last_under_the_tabs_too() {
         fit.is_some_and(|fit| fit.tier <= rank::Tier::Words)
     });
     let keys: Vec<bool> = fits.map(|(_, binding)| binding).collect();
-    assert!(keys.is_sorted() && keys.contains(&true), "{keys:?}");
+    assert!(keys.is_sorted(), "{keys:?}");
+    assert!(keys.contains(&false) && keys.contains(&true), "both are found: {keys:?}");
 }
 
 /// Under All a word of a setting's help does not push away what is called
@@ -530,6 +535,80 @@ fn enter_while_it_is_searched() -> Bench {
     b.idle(5);
     assert!(b.action.is_none() && b.search.list.is_waiting());
     b
+}
+
+/// The rows of the last search stay in view meanwhile: the pointer that goes
+/// over them chooses none for it.
+#[test]
+fn an_enter_that_waits_takes_the_first_row_wherever_the_pointer_goes() {
+    let mut b = Bench::new();
+    b.type_in(":inv ");
+    b.type_in("ha");
+    let [first, second] = [0, 1].map(|n| b.names()[n].clone());
+    assert_eq!((first.as_str(), second.as_str()), ("Star Hat", "Silk Hat"));
+    let at = b.text_at(&second).expect("the second row");
+    b.search.names.held = true;
+    b.frame(vec![Event::Text("t".into())]);
+    b.frame(stroke(Key::Enter, Modifiers::NONE).to_vec());
+    for right in [0.0, 4.0, 8.0] {
+        b.frame(vec![Event::PointerMoved(at + Vec2::new(right, 0.0))]);
+    }
+    assert!(b.action.is_none() && b.search.list.is_waiting());
+    assert!(b.text_at(&second).is_some(), "still in view");
+    b.search.names.held = false;
+    b.settle();
+    assert_eq!(b.action, Some(Action::Item(demo::item(8, 11), ItemDo::Add)));
+}
+
+/// Nor does it answer what a click on a row asks.
+#[test]
+fn a_click_takes_the_place_of_an_enter_that_waits() {
+    let mut b = Bench::new();
+    b.type_in(":inv ");
+    b.type_in("ski");
+    let name = b.names()[1].clone();
+    let at = b.text_at(&name).expect("the second row");
+    b.search.names.held = true;
+    b.frame(vec![Event::Text("n".into())]);
+    b.frame(stroke(Key::Enter, Modifiers::NONE).to_vec());
+    b.frame(vec![Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        b.frame(vec![Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    b.wait();
+    let asks = tr!("command-search-again-item", name = "Beach Skin".to_owned());
+    assert!(b.text_at(&asks).is_some(), "{name}");
+    b.search.names.held = false;
+    b.settle();
+    assert_eq!((b.action.as_ref(), b.search.is_open()), (None, true));
+}
+
+/// Of two copies of one environment, the one of the row.
+#[test]
+fn an_environment_is_shown_by_its_own_item() {
+    let mut b = Bench::new();
+    let copy = |n: u128, name: &str| SettingsChoice {
+        item: Uuid::from_u128(n),
+        asset: Uuid::from_u128(77),
+        name: name.into(),
+    };
+    b.environments.sky = vec![copy(1, "Qxz clear"), copy(2, "Qxz night")];
+    b.idle(60);
+    for (name, item) in [("qxz clear", 1), ("qxz night", 2)] {
+        b.clear();
+        b.type_in(name);
+        b.press_with(Key::Enter, Modifiers::COMMAND);
+        assert_eq!(b.action.take(), Some(Action::ShowEnvironment(Uuid::from_u128(item))), "{name}");
+        if !b.search.is_open() {
+            b.search.toggle(&b.ctx.clone(), false);
+            b.settle();
+        }
+    }
 }
 
 /// The answer may come while another window has the keyboard.

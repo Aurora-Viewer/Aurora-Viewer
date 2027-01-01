@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/rlvlocks.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What may be done with what the command palette found: Enter, Enter with
 //! Ctrl ("where it is") and the small menu of a row. What is worn is only
 //! ever added to: replacing it is in the menu, or asks for Enter twice where
@@ -133,8 +144,9 @@ impl<'a> Wardrobe<'a> {
                 let full = self.full && item.asset_type == CLOTHING && !single;
                 let replaces = full || single;
                 let goes = self.in_its_place(item).filter(|_| replaces);
-                // (without room a lock on any layer of its type keeps it off, as
-                // in Firestorm, though only the top one would go)
+                // (without room a lock on any layer of its type keeps it off,
+                // though only the top one would go, as in Firestorm:
+                // RlvWearableLocks::canWear, newview/rlvlocks.h, LGPL 2.1)
                 let free = if replaces { wear.replace } else { wear.add };
                 let free = free && (!full || goes.is_some());
                 acts.locked = !free;
@@ -168,14 +180,14 @@ pub(super) fn entry(world: &World, entry: &Entry) -> Option<Acts> {
     };
     let (icon, label, more) = match action {
         Action::Teleport { asset, .. } => ("location-filled", tr!("common-teleport"), vec![map(Action::ShowOnMap(*asset))]),
-        Action::Environment(EnvAction::Pick(_, asset)) => {
+        Action::Environment(EnvAction::Pick(..)) => {
             let free = !world.rlva.has("showinv");
-            let show = Action::ShowEnvironment {
-                asset: *asset,
-                name: entry.name.clone(),
+            let show = |item| {
+                let label = tr!("ui-context-show-in-inventory");
+                Deed::new("briefcase-filled", label, free, Action::ShowEnvironment(item))
             };
-            let show = Deed::new("briefcase-filled", tr!("ui-context-show-in-inventory"), free, show);
-            ("sun-filled", tr!("command-search-use-environment"), vec![show])
+            let more = entry.item.map(show).into_iter().collect();
+            ("sun-filled", tr!("command-search-use-environment"), more)
         }
         _ => return None,
     };
