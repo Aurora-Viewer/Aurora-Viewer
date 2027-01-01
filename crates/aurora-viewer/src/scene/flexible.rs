@@ -252,6 +252,13 @@ pub(super) struct State {
     last: Instant,
 }
 
+impl State {
+    #[cfg(test)]
+    pub(super) fn new(id: Uuid, sim: Flexible, last: Instant) -> State {
+        State { id, sim, last }
+    }
+}
+
 impl Scene {
     /// LLVolumeImplFlexible::getPivotPosition / getAnchorPosition: the
     /// negative-Z end, independent of the bent geometry's bounds.
@@ -375,7 +382,8 @@ impl Scene {
                     return None;
                 }
             }
-            let path = state.sim.render_path(pos, rot);
+            let kept = self.replay.as_ref().and_then(|replay| replay.bend(&o.full_id));
+            let path = kept.unwrap_or_else(|| state.sim.render_path(pos, rot));
             let mesh = aurora_prim::volume::generate_flexible_volume(
                 &o.volume,
                 aurora_prim::volume::DETAIL_SCALES[g.lod as usize % 4],

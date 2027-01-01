@@ -146,6 +146,12 @@ pub(crate) fn in_parts(params: &FrameParams) -> bool {
     params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
 }
 
+/// The frame is one of those a picture is made of: the lights of a painting, the poses
+/// of a strobe, the points of a lens.
+pub(crate) fn of_several(params: &FrameParams) -> bool {
+    params.sum.is_some() || params.strobe.is_some() || params.lens.is_some()
+}
+
 /// A frame drawn offscreen at a photo's or a film's own size, or one of a
 /// photo drawn in parts (`in_parts`), the frames between its parts included.
 pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
@@ -369,6 +375,7 @@ mod tests {
             huds: false,
             photo: (width, height),
             cube: None,
+            more: false,
             id: 0,
             preview: false,
         };

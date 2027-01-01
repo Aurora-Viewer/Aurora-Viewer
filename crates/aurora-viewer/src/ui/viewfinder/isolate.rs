@@ -58,7 +58,16 @@ pub struct IsolateRow {
 
 impl Viewfinder {
     /// The panel, left of the dock.
-    pub(super) fn isolate_panel(&mut self, ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, out: &mut Vec<Out>) {
+    /// `exposed`: why the photo keeps its background (`SnapshotUi::exposed`).
+    pub(super) fn isolate_panel(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        screen: Rect,
+        exposed: Option<&'static str>,
+        f: &Frame,
+        out: &mut Vec<Out>,
+    ) {
         let iso = f.isolation;
         side_panel::shell(ctx, p, "vf_isolate", screen, dock_left(screen, self.columns), &mut |ui| {
             if side_panel::title(ui, p, aurora_i18n::tr!("photo-isolate")) {
@@ -119,9 +128,15 @@ impl Viewfinder {
                 if iso.mode != Mode::Off {
                     ui.add_space(8.0);
                     let mut on = iso.transparent;
-                    if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-transparent")).changed() {
-                        out.push(Out::Isolate(Isolate::Transparent(on)));
-                    }
+                    // (light is added to a scene: it has none to fall on)
+                    let refused = exposed.filter(|_| !on);
+                    ui.add_enabled_ui(refused.is_none(), |ui| {
+                        if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-transparent")).changed() {
+                            out.push(Out::Isolate(Isolate::Transparent(on)));
+                        }
+                    })
+                    .response
+                    .on_disabled_hover_text(refused.unwrap_or_default());
                 }
                 let hint = match (iso.mode, iso.picking) {
                     (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-huds-hint")),

@@ -132,6 +132,7 @@ pub mod probes;
 mod rain_ground;
 pub mod rain_sound;
 pub mod render_types;
+pub mod replay;
 mod rest;
 pub mod rez;
 mod sculpt_watch;
@@ -1289,6 +1290,20 @@ pub struct Scene {
     pub too_complex: std::collections::HashSet<usize>,
     parcel_visibility_version: u64,
     photo_isolation_version: u64,
+    /// The moment of a strobe's recording the frame shows (replay.rs), and the
+    /// avatars flagged as gone for it.
+    replay: Option<replay::Replay>,
+    replay_flagged: Arc<[Uuid]>,
+    /// Which avatars were drawn in full in the picture without them.
+    replay_full: Vec<(usize, Uuid, bool)>,
+    /// The avatars of the frame, by their place among the objects, while a strobe's
+    /// picture is made.
+    replay_crowd: Vec<(usize, Uuid)>,
+    /// The avatars recorded, or whose recording shows: always posed, and drawn
+    /// in full.
+    pub strobe_subjects: Arc<[Uuid]>,
+    /// Their places among the objects, as of the last sync.
+    strobe_slots: Vec<usize>,
     studio_visible: bool,
     /// The frame's water clock (FrameParams::time), for the camera's
     /// waterline the blended faces are split at (`build_lists`).
@@ -1796,6 +1811,21 @@ impl CullView {
             norm(r3 - r2),
             Vec4::new(0.0, 0.0, 0.0, 1.0),
         ]
+    }
+
+    /// The same seen from anywhere on a lens of `radius` metres around the eye, focused
+    /// `focus` metres away: what one of its points sees beside the view is in it too.
+    pub fn through_lens(mut self, radius: f32, focus: f32) -> CullView {
+        // A point aside by `d` sees at the depth z what the middle does, aside by
+        // d (1 - z / focus): each side is as much farther out, the more the farther.
+        let ahead = self.planes[4].truncate();
+        let turn = radius / focus.max(1e-3);
+        for side in &mut self.planes[..4] {
+            let out = side.truncate() + ahead * turn;
+            let out = out.extend(side.w + radius - turn * ahead.dot(self.eye));
+            *side = out / out.truncate().length().max(1e-6);
+        }
+        self
     }
 
     #[inline]
@@ -2652,6 +2682,12 @@ impl Scene {
             too_complex: Default::default(),
             parcel_visibility_version: 0,
             photo_isolation_version: 0,
+            replay: None,
+            replay_flagged: Arc::from([]),
+            replay_full: Vec::new(),
+            replay_crowd: Vec::new(),
+            strobe_subjects: Arc::from([]),
+            strobe_slots: Vec::new(),
             studio_visible: false,
             water_clock: 0.0,
             studio_roots: Vec::new(),
@@ -4244,6 +4280,13 @@ impl Scene {
         Self::object_transform_in(world, idx, now, depth, None)
     }
 
+    /// `object_transform` as the world has it, whatever moment of a strobe's
+    /// recording is put back: the Avatar Studio's stage follows our avatar, not
+    /// its poses.
+    pub fn object_transform_own(world: &World, idx: usize, now: Instant) -> Option<Xf> {
+        Self::object_transform_live(world, idx, now, 0, None)
+    }
+
     /// Object position before its own avatar shape and hover offsets.
     /// Camera focus must use this directly: adding then subtracting offsets
     /// loses precision and couples the view to the renderer's pose timing.
@@ -4284,6 +4327,17 @@ impl Scene {
     /// `object_transform`, taking the parents' transforms from `cache` when
     /// they were placed this frame (same `now`, so the same result).
     fn object_transform_in(world: &World, idx: usize, now: Instant, depth: u32, cache: Option<&XfCache>) -> Option<Xf> {
+        // (a moment of a strobe's recording: where it stood, on nothing)
+        if !world.replayed.is_empty()
+            && let Some(&(p, r)) = world.objects.get(idx).and_then(|o| world.replayed.get(&o.full_id))
+        {
+            return Some((p, r, false));
+        }
+        Self::object_transform_live(world, idx, now, depth, cache)
+    }
+
+    /// The same without the moment put back.
+    fn object_transform_live(world: &World, idx: usize, now: Instant, depth: u32, cache: Option<&XfCache>) -> Option<Xf> {
         let (p, r, hud) = Self::object_transform_raw(world, idx, now, depth, cache)?;
         let o = world.objects.get(idx)?;
         let dz = if o.is_avatar() {
@@ -4401,7 +4455,19 @@ impl Scene {
         let types = self.hidden_types;
         // (hidden, unseen); a HUD is no rendering type: it stays
         let preview = world.has_preview_copy();
+        // the picture a strobe's poses are compared with has none of them, and a moment
+        // those that were there
+        let gone: Arc<[Uuid]> = self.replay.as_ref().map_or_else(
+            || Arc::from([]),
+            |replay| {
+                let out = |id: &&Uuid| replay.leaves_out(id);
+                replay.subjects.iter().filter(out).copied().collect()
+            },
+        );
         let left_out = |idx: usize, hud: bool| {
+            if !hud && replay::among(world, &gone, idx) {
+                return (true, false);
+            }
             // the AO and import previews' skeletons (world/ao_preview.rs):
             // posed for their stages, drawn nowhere
             if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
@@ -4434,10 +4500,21 @@ impl Scene {
                     renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
                 }
             }
-        } else if iso.hides() || types.any_object() || world.avatar_studio || preview {
+        } else if iso.hides() || types.any_object() || world.avatar_studio || preview || !gone.is_empty() {
             for &idx in synced {
                 if let Some(g) = self.gpu.get_mut(idx) {
                     (g.hidden, g.unseen) = left_out(idx, g.hud);
+                }
+            }
+        }
+        self.find_recorded(world);
+        if self.replay_flagged != gone {
+            let was = std::mem::replace(&mut self.replay_flagged, gone.clone());
+            for idx in replay::families(world, was.iter().chain(gone.iter())) {
+                if let Some(g) = self.gpu.get_mut(idx) {
+                    (g.hidden, g.unseen) = left_out(idx, g.hud);
+                    renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
+                    self.list_index.set(idx, g);
                 }
             }
         }
@@ -7475,22 +7552,26 @@ impl Scene {
         };
         // (those the photo's isolation leaves out take no place, not even
         // as an impostor)
+        // (but those a strobe leaves out for a frame keep theirs: nobody else
+        // must look otherwise in it)
+        let there = |i: usize, g: &ObjGpu| !g.hidden || !self.replay_flagged.is_empty() && self.strobe_slots.contains(&i);
         let mut avatars: Vec<(f32, usize)> = if by_index {
             self.list_index
                 .with(list_index::AVATAR)
-                .filter_map(|(i, _)| Some(i).zip(self.gpu.get(i).filter(|g| !g.hidden)))
+                .filter_map(|(i, _)| Some(i).zip(self.gpu.get(i).filter(|g| there(i, g))))
                 .map(|(i, g)| (avatar_distance(i, g), i))
                 .collect()
         } else {
             self.gpu
                 .iter()
                 .enumerate()
-                .filter(|(_, g)| g.is_avatar && !g.hidden)
+                .filter(|&(i, g)| g.is_avatar && there(i, g))
                 .map(|(i, g)| (avatar_distance(i, g), i))
                 .collect()
         };
         avatars.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let mut avatar_ok = self.full_avatars(&avatars, view);
+        self.replay_full_avatars(&mut avatar_ok);
         for &index in self.portals.planes.keys() {
             avatar_ok[index] = true;
         }
@@ -8657,9 +8738,10 @@ impl Scene {
     }
 
     /// Shared by the pose pass and the next frame's first-pose budget.
-    fn can_pose_remote(&self, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
+    fn can_pose_remote(&self, world: &World, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
         (!self.drawing_paused && self.gpu.get(idx).is_none_or(|g| g.center.distance(eye) < self.draw_distance + 32.0))
             || self.watched.contains(owner)
+            || self.recorded(world, idx)
     }
 
     /// Evaluate skeleton poses of every palette owner near the camera; the
@@ -8745,7 +8827,7 @@ impl Scene {
                 || self.paused_skeletons.contains(&owner)
                 || (owner == world.agent_id && self.ik_edit.active)
                 || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active);
-            if deferred || (owner != world.agent_id && !self.can_pose_remote(&owner, idx, eye)) {
+            if deferred || (owner != world.agent_id && !self.can_pose_remote(world, &owner, idx, eye)) {
                 // a pause that starts or ends while it is not posed (an Inspect
                 // window closed after the camera left it) takes effect now, so
                 // that the time after the release is not counted as paused.
@@ -8905,6 +8987,7 @@ impl Scene {
                 && !self.portals.planes.contains_key(&idx)
                 && owner != world.agent_id
                 && !self.watched.contains(&owner)
+                && !self.recorded(world, idx)
                 && world.avatar_poses.contains_key(&owner)
                 && let Some(a) = self.far_avatars.get(&idx)
                 && let Some(&at) = self.posed_at.get(&owner)
@@ -9047,6 +9130,12 @@ impl Scene {
                     avatar_studio::write_inspection_pose(&rig, base, studio_pose, studio_ground, chunk);
                     if world.avatar_studio {
                         avatar_studio::lift_display_pose(studio_ground.map(|(model, _)| model), self.studio_hover_height, chunk);
+                    }
+                }
+                // a moment of a strobe's recording: the pose as it was drawn
+                if let Some(kept) = self.replay.as_ref().and_then(|replay| replay.skeleton(owner)) {
+                    for (joint, kept) in chunk.iter_mut().take(anim::ANCHOR_BASE).zip(&kept.joints) {
+                        *joint = *kept;
                     }
                 }
                 // After every correction, while this worker still has the
@@ -9846,6 +9935,42 @@ impl Stance {
             feet: pelvis.with_z(sole),
             // (lying down: something to go round still)
             height: (top - sole).max(0.5 * scale),
+        }
+    }
+}
+
+#[cfg(test)]
+mod lens_cull_tests {
+    use super::*;
+    use glam::Vec2;
+
+    /// What a point of the lens sees at each side of its picture is listed, though the
+    /// middle does not see it: it is blurred into the picture from outside.
+    #[test]
+    fn a_lens_sees_beside_the_view() {
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(0.6, 1.5, 0.1);
+        let eye = Vec3::new(3.0, -2.0, 1.5);
+        let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(9.0, 4.0, 1.0), Vec3::Z);
+        let (radius, focus) = (0.05, 2.0);
+        let middle = CullView::new(proj * view, eye, 1350.0, 0.6);
+        let lens = middle.through_lens(radius, focus);
+        let at = |vp: Mat4, side: Vec2, z: f32| vp.inverse().project_point3(side.extend(0.1 / z));
+        let mut beside = 0;
+        for k in 0..32 {
+            let by = Vec2::from_angle(k as f32 * 0.7) * radius;
+            let (v, p, _) = crate::snapshot::true_lens::aim(view, proj, focus, by);
+            for z in [0.3, 1.0, 2.0, 5.0, 40.0, 2000.0] {
+                for side in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                    let seen = at(p * v, side * 0.999, z);
+                    assert!(lens.sphere_visible(seen, 0.0), "{z} m, {side}");
+                    beside += usize::from(!middle.sphere_visible(seen, 0.0));
+                }
+            }
+        }
+        assert!(beside > 100, "{beside}");
+        // and little more
+        for side in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+            assert!(!lens.sphere_visible(at(proj * view, side * 1.25, 40.0), 0.0), "{side}");
         }
     }
 }
