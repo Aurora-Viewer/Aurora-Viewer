@@ -46,6 +46,17 @@
 //   [Second Life viewer] llrender/llrendertarget.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+// [Second Life viewer] newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+// newview/app_settings/shaders/class1/deferred/fullbrightF.glsl,
+// newview/app_settings/shaders/class1/deferred/emissiveF.glsl
+//   Copyright (C) 2005-2007, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/llvopartgroup.cpp, newview/llvopartgroup.h
+//   Copyright (C) 2010, Linden Research, Inc.
+//   originally LGPL 2.1 only
+// [Second Life viewer] newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h
+//   Copyright (C) 2010, Linden Research, Inc.
+//   originally LGPL 2.1 only
 // From PyKat Resident's Radiance Viewer, ported with the author's permission
 // (indra/):
 //   newview/rdwetlook.cpp
@@ -6332,19 +6343,15 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col * alpha, alpha);
 }
 
-// Particle glow into the scene alpha (LLDrawPoolGlow / emissiveF): texture
-// coverage times mGlow.a. Drawn after fs_particle with alpha-only additive
-// blend so glowing particles feed Aurora's glow and bloom pass.
-@fragment
-fn fs_particle_glow(in: PartOut) -> @location(0) vec4<f32> {
-    // Coverage without colour alpha: emissiveF multiplies texture alpha by
-    // the glow attribute alone. particle_tex folds colour alpha in for the
-    // diffuse path, so recover texture coverage here.
-    var coverage = 1.0;
+// Texture coverage for particle glow (emissiveF): texture alpha alone, not
+// multiplied by colour alpha. particle_tex folds colour alpha in for the
+// diffuse path, so recover texture coverage here.
+fn particle_glow_coverage(in: PartOut) -> f32 {
     if ((in.flags & PART_LINE) != 0u) {
         let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
-        coverage = a * a;
-    } else if ((in.flags & PART_PILLAR) != 0u) {
+        return a * a;
+    }
+    if ((in.flags & PART_PILLAR) != 0u) {
         let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
         let a2 = a * a;
         let across = 0.5 * a2 + 0.5 * a2 * a2;
@@ -6352,15 +6359,22 @@ fn fs_particle_glow(in: PartOut) -> @location(0) vec4<f32> {
         let start = min(in.color.a, 0.9);
         let left = 1.0 - clamp((up - start) / (1.0 - start), 0.0, 1.0);
         let along = smoothstep(start * 0.4, start * 1.2 + 0.04, up) * left * left;
-        coverage = across * along;
-    } else if (in.texture == 0u) {
+        return across * along;
+    }
+    if (in.texture == 0u) {
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
         let a = clamp(1.0 - d, 0.0, 1.0);
-        coverage = a * a;
-    } else {
-        coverage = sample_tex(in.texture, in.uv).a;
+        return a * a;
     }
-    let glow = particle_glow_amount(coverage, in.glow);
+    return sample_tex(in.texture, in.uv).a;
+}
+
+// Particle glow into the scene alpha (LLDrawPoolAlpha / emissiveF): texture
+// coverage times mGlow.a. Drawn right after that particle's colour so a
+// later particle in front can dim it through glow suppression.
+@fragment
+fn fs_particle_glow(in: PartOut) -> @location(0) vec4<f32> {
+    let glow = particle_glow_amount(particle_glow_coverage(in), in.glow);
     if (glow <= 0.0) {
         discard;
     }

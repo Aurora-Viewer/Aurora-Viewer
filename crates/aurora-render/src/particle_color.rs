@@ -8,6 +8,9 @@
 // [Second Life viewer] newview/llvopartgroup.cpp, newview/llvopartgroup.h
 //   Copyright (C) 2010, Linden Research, Inc.
 //   originally LGPL 2.1 only
+// [Second Life viewer] newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h
+//   Copyright (C) 2010, Linden Research, Inc.
+//   originally LGPL 2.1 only
 // Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
@@ -23,8 +26,17 @@
 //! the scene alpha (Aurora's glow pass) and must not scale albedo.
 //! Non-fullbright particles use atmosphere amblit and object-scale sunlit.
 //!
+//! Particle glow is composed in draw order with the colour pass's glow
+//! suppression (`LLDrawPoolAlpha`): a particle in front dims glow behind.
+//!
 //! The tests below extract those WGSL helpers and run them on the GPU, so a
 //! shader change that breaks the colour path fails here.
+
+/// Scene glow alpha after one particle's colour (suppress) then its glow
+/// (add), matching `LLDrawPoolAlpha` glow suppression then `emissiveF`.
+pub fn particle_scene_glow_after(behind: f32, coverage: f32, glow: f32) -> f32 {
+    behind * (1.0 - coverage.clamp(0.0, 1.0)) + glow.max(0.0)
+}
 
 #[cfg(test)]
 mod tests {
@@ -130,6 +142,36 @@ fn rule(v: vec4<f32>) -> f32 {
         for (case, result) in cases.iter().zip(results) {
             assert_eq!(result as u32, 0xf, "glow amount rules: {case:?} -> {result}");
         }
+    }
+
+    #[test]
+    fn front_particle_dims_glow_behind() {
+        // Rear glow 0.5, then a non-glowing front particle at opacity 0.75:
+        // interleaved colour+glow leaves 0.125; drawing every glow after
+        // every colour would leave the full 0.5.
+        let interleaved = super::particle_scene_glow_after(0.5, 0.75, 0.0);
+        assert!((interleaved - 0.125).abs() < 1e-6, "got {interleaved}");
+        let all_glow_last = 0.5;
+        assert!(
+            (all_glow_last - interleaved).abs() > 0.1,
+            "batching all glow after all colour must not match draw order"
+        );
+        // A glowing front particle adds its own glow after suppressing behind.
+        let with_own = super::particle_scene_glow_after(0.5, 0.75, 0.2);
+        assert!((with_own - 0.325).abs() < 1e-6, "got {with_own}");
+    }
+
+    #[test]
+    fn shader_exports_particle_glow_coverage() {
+        let object = object();
+        assert!(
+            object.contains("fn particle_glow_coverage("),
+            "object.wgsl missing particle_glow_coverage"
+        );
+        assert!(
+            object.contains("particle_glow_coverage(in)"),
+            "fs_particle_glow must call particle_glow_coverage"
+        );
     }
 
     #[test]
