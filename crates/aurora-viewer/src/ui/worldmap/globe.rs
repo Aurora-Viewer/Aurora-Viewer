@@ -247,6 +247,16 @@ impl Globe {
         }
     }
 
+    /// The zoom a flight asked for or under way lands at. The map's own
+    /// zoom is the flight's while it lasts, zoomed out on the way.
+    pub fn landing_zoom(&self) -> Option<f32> {
+        match (&self.pending, &self.flight) {
+            (Some((_, zoom)), _) => Some(*zoom),
+            (None, Some(f)) => Some(f.to_zoom),
+            (None, None) => None,
+        }
+    }
+
     /// The wheel, the zoom buttons or a drag take over from a flight.
     pub fn cancel_flight(&mut self) {
         self.pending = None;
@@ -284,6 +294,8 @@ impl Globe {
 struct Flight {
     from: DVec2,
     to: DVec2,
+    /// The zoom it lands at.
+    to_zoom: f32,
     dir: DVec2,
     view_px: f64,
     w0: f64,
@@ -332,6 +344,7 @@ impl Flight {
         Some(Flight {
             from,
             to,
+            to_zoom: zoom1,
             dir,
             view_px,
             w0,
@@ -1070,6 +1083,28 @@ mod tests {
         assert!(v.tile_shows(1024.0 + 900.0, 1024.0, 128.0), "near the rim");
         assert!(!v.tile_shows(1024.0 + 1500.0, 1024.0, 128.0), "behind the rim");
         assert!(!v.tile_shows(1024.0 + 2000.0, 1024.0, 128.0), "past the tiles' reach");
+    }
+
+    #[test]
+    fn a_flight_knows_the_zoom_it_lands_at_until_it_ends() {
+        let zoom = zoom_for(64.0);
+        let mut g = Globe::new(GRID_CENTER, true, true);
+        assert_eq!(g.landing_zoom(), None);
+        // asked for, then under way
+        g.turn_to(DVec2::new(1400.0, 800.0), zoom);
+        assert_eq!(g.landing_zoom(), Some(zoom));
+        let risen = g.fly(1.0, zoom, 1000.0).expect("under way");
+        assert!(risen < zoom - 1.0, "at {risen}");
+        assert_eq!(g.landing_zoom(), Some(zoom));
+        // another place asked for meanwhile
+        g.turn_to(GRID_CENTER, -1.0);
+        assert_eq!(g.landing_zoom(), Some(-1.0));
+        g.cancel_flight();
+        assert_eq!(g.landing_zoom(), None);
+        // landed
+        g.turn_to(DVec2::new(1400.0, 800.0), zoom);
+        while g.fly(0.1, zoom, 1000.0).is_some() {}
+        assert_eq!(g.landing_zoom(), None);
     }
 
     #[test]
