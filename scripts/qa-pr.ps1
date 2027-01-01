@@ -122,14 +122,21 @@ function Read-Session([string]$Dir) {
 }
 
 # Keeps every other command of this test out until what it returns is disposed of.
-function Lock-Session([string]$Dir) {
+# With $Run another lock, for as long as a build or a viewer runs and until what
+# came of it is written down: 'shared' by those (results are written down and
+# scenes drawn while a viewer is open), 'alone' for "clean". Taken before the
+# first one, never after it.
+function Lock-Session([string]$Dir, [string]$Run) {
     for ($i = 0; ; $i++) {
-        try { return Open-Alone (Join-Path $Dir 'session.lock') }
+        try {
+            if (-not $Run) { return Open-Alone (Join-Path $Dir 'session.lock') }
+            return New-Object IO.FileStream (Join-Path $Dir 'run.lock'), ([IO.FileMode]::OpenOrCreate), ([IO.FileAccess]::ReadWrite), $(if ($Run -eq 'shared') { [IO.FileShare]::ReadWrite } else { [IO.FileShare]::None })
+        }
         catch { if ($i -ge 300) { throw "Another command is still at work in $Dir. Try again when it is done. ($($_.Exception.Message))" }; Start-Sleep -Milliseconds 100 }
     }
 }
 
-# Lets go of the sessions that a command holds longer than one change ($held).
+# Lets go of what a command holds longer than one change ($held).
 function Unlock-All { foreach ($one in $script:held) { $one.Dispose() }; $script:held = @() }
 
 # Changes the session: read again first, since a viewer can be open for an
@@ -152,9 +159,9 @@ function Save-Session([string]$Dir, $Session) {
     if (Test-Path -LiteralPath $file) { [IO.File]::Replace("$file.new", $file, [NullString]::Value) } else { [IO.File]::Move("$file.new", $file) }
 }
 
-# The session that goes on, or why there is none.
+# The session that goes on ($dir, chosen once for the whole command), or why
+# there is none.
 function Get-Session([switch]$Built) {
-    $script:dir = @(Get-SessionDir)[0]
     if (-not $dir) { throw "Pull request $Pr has no plan yet: start with ./scripts/qa-pr.ps1 $Pr" }
     $session = Read-Session $dir
     if ($Built -and -not $session.exe) { throw "Pull request $Pr is not built yet: ./scripts/qa-pr.ps1 $Pr build" }
@@ -194,22 +201,24 @@ function Invoke-Plan {
     $info = Get-PullRequest
     $text = Read-QaPrText $info.body
     $script:dir = Join-Path $home_ "$Pr-$($info.sha.Substring(0, 9))"
+    New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
+    # from before it is read: another command can write down the first result
+    $script:held += Lock-Session $dir
     $session = if (Test-Path -LiteralPath (Join-Path $dir 'session.json')) { Read-Session $dir }
     $kept = @()
     if ($session -and (@($session.results).Count -or @($session.runs).Count)) {
         # the results belong to the steps as they were
         if ("$(@($session.steps | ForEach-Object { $_.Step; $_.Expect }))" -cne "$(@($text.Steps | ForEach-Object { $_.Step; $_.Expect }))") { $kept += 'Its steps were changed on GitHub since this test began; the test goes on with those of its beginning.' }
-        # (the one used last goes on)
-        $session = Edit-Session $dir { }
     } else {
         $session = [pscustomobject]@{
             number = $Pr; title = $info.title; author = $info.author; url = "https://github.com/$QaRepo/pull/$Pr"; sha = $info.sha; draft = $info.draft; newer = ''
             steps = $text.Steps; variables = $text.Variables; commands = $text.Commands
             exe = $session.exe; hash = $session.hash; version = $session.version; notes = @(); runs = @(); results = @()
         }
-        New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
-        Save-Session $dir $session
     }
+    # (also when nothing changed: the one used last goes on)
+    Save-Session $dir $session
+    Unlock-All
     Write-Say "Pull request $Pr by $($session.author): $($session.title)" Cyan
     Write-Say "  $($session.url)"
     Write-Say "  Commit $($session.sha)$(if ($session.draft) { ', still a draft' }). Its branch is $(if ($info.repo -ieq $QaRepo) { 'in the repository' } else { 'in the own fork of a member of the team' })."
@@ -312,8 +321,6 @@ function Test-Folders($Set) {
 }
 
 function Invoke-Open {
-    # until the viewer has begun its log: "clean" looks for a running one before it deletes
-    if ($dir) { $script:held += Lock-Session $dir }
     $session = Get-Session -Built
     $exe = Get-Built $session
     $set = Get-Given ([bool]$Offline)
@@ -354,12 +361,9 @@ function Invoke-Open {
         param($Since)
         if ($script:found) { return }
         $script:found = [bool]@(Get-New $logs $old 'aurora*.log').Count
-        # not before: what runs until then can be a launcher, which "clean" does not know
-        if ($script:found) { Unlock-All }
         if (-not $script:found -and ((Get-Date) - $Since).TotalSeconds -gt [Math]::Min(90, $Limit)) { throw "The viewer did not use the separate profile in $at, so it was stopped: it may have been on your own settings. Tell the team." }
     }
     $end = Invoke-Viewer $exe "--title `"QA $Pr`"" $at $all 0 -While $watch
-    Unlock-All
     $log = Get-New $logs $old 'aurora*.log' | Where-Object { $_.Name -notlike '*.previous.log' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $text = if ($log) { Read-Text $log.FullName } else { '' }
     $run.seconds = $end.Seconds; $run.card = "$(Get-QaCard $text)"
@@ -411,8 +415,11 @@ function Invoke-Report {
 
 function Invoke-Clean {
     $left = @(); $all = @(Get-SessionDir)
-    foreach ($one in $all) { $script:held += Lock-Session $one }
-    foreach ($one in $all) { if (Test-InUse $one) { throw "A viewer of this test is still open (in $one), so nothing was deleted. Close it and try again." } }
+    $look = { foreach ($one in $all) { if (Test-InUse $one) { throw "A viewer of this test is still open (in $one), so nothing was deleted. Close it and try again." } } }
+    & $look
+    foreach ($run in 'alone', '') { foreach ($one in $all) { $script:held += Lock-Session $one $run } }
+    # again: one can outlive the command that started it
+    & $look
     # the one used last goes last, so that it stays the one that goes on
     [array]::Reverse($all)
     foreach ($one in $all) {
@@ -442,6 +449,7 @@ try {
     $code = 0
     if ($Do -ne 'plan') { $dir = @(Get-SessionDir)[0] }
     if ($dir) { $work = Join-Path $dir 'work'; $results = Join-Path $dir 'report' }
+    if ($dir -and $Do -in 'build', 'demo', 'open') { $held += Lock-Session $dir 'shared' }
     switch ($Do) {
         'plan' { Invoke-Plan }
         'build' { Invoke-Build }

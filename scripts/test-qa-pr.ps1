@@ -141,6 +141,7 @@ if ($fault -eq 'elsewhere') { [IO.File]::WriteAllText($env:QA_PID, "$PID"); Star
 New-Item -ItemType Directory -Force $logs | Out-Null
 [IO.File]::WriteAllText("$logs/aurora-$(if ($env:AURORA_DEMO) { 'demo-' })test.log", "[t INFO  aurora_viewer::logging] Aurora Viewer $([IO.File]::ReadAllText("$PSScriptRoot/version.txt")) starting (stand-in), log: x`n[t INFO  a] GPU: Stand-in card (Vulkan, driver 1)`n[t INFO  a] teleport to Secret Place`n")
 if ($env:AURORA_CAPTURE -and $fault -ne 'no picture') { [IO.File]::WriteAllBytes($env:AURORA_CAPTURE, [byte[]](1, 2, 3)) }
+if ($fault -eq 'late crash') { Start-Sleep 1; $fault = 'crash' }
 if ($fault -eq 'crash') {
     $to = if ($env:AURORA_DEMO) { $env:AURORA_DEMO_CRASH_DIR } else { "$logs/crashes/sessions/1" }
     New-Item -ItemType Directory -Force $to | Out-Null
@@ -213,12 +214,19 @@ try {
 
 function Get-Computer { if ($global:QaTest) { Invoke-QaMeanwhile '' }; 'Stand-in computer' }
 function Write-Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text; if ($global:QaTest) { Invoke-QaMeanwhile $Text } }
+$first = @{ Text = ${function:Read-Text}; Alone = ${function:Open-Alone}; Viewer = ${function:Invoke-Viewer} }
+function Read-Text([string]$Path) { & $first.Text $Path; if ($global:QaTest) { Invoke-QaMeanwhile "(read $Path)" } }
+function Invoke-Viewer { & $first.Viewer @args; if ($global:QaTest) { Invoke-QaMeanwhile '(closed)' } }
+function Open-Alone([string]$Path) {
+    if ($global:QaTest -and $global:QaTest.Touch) { [IO.File]::SetLastWriteTimeUtc($global:QaTest.Touch, [DateTime]::UtcNow); $global:QaTest.Touch = '' }
+    & $first.Alone $Path
+}
 '@)
     New-Viewer
     $env:QA_SYSTEM = $system; $env:QA_PID = "$root/hang.pid"; $env:QA_STAND_IN = ''; $env:AURORA_STRAY = 'mine'
 
     # GitHub, replaced: a function is found before the program of that name
-    $global:QaTest = @{ Sha = $sha; Body = $body; Association = 'MEMBER'; Type = 'User'; Fails = ''; Meanwhile = $null; Root = $root; Shell = $shell; Asked = (New-Object Collections.Generic.List[string]) }
+    $global:QaTest = @{ Sha = $sha; Body = $body; Association = 'MEMBER'; Type = 'User'; Fails = ''; Meanwhile = $null; Touch = ''; Root = $root; Shell = $shell; Asked = (New-Object Collections.Generic.List[string]) }
     function global:gh {
         $t = $global:QaTest; $t.Asked.Add("$args")
         $global:LASTEXITCODE = 0
@@ -268,6 +276,12 @@ function Write-Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text; i
     Test-Is 'the build' "$($run.Code) $((Get-Lines 'builds.txt')[-1])" "0 7 $sha"
     [void](Invoke-Qa 'build')
     Test-Is 'it is not built twice, and the stopped one was no obstacle' (Get-Lines 'builds.txt').Count 3
+
+    # the first result, written down while the plan is shown again
+    Set-Meanwhile '(read *session.json)' 'result -Step 1 -Result ok'
+    [void](Invoke-Qa 'plan')
+    [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000); $global:QaTest.Meanwhile = $null
+    Test-Is 'a plan again does not wipe out a result of that moment' @(([IO.File]::ReadAllText("$dir/session.json") | ConvertFrom-Json).results).Count 1
 
     # an offline scene
     $run = Invoke-Qa 'demo' @{ Step = 1; With = 'AURORA_AA=1' }
@@ -372,6 +386,33 @@ function Write-Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text; i
     Test-Is 'and is once the viewer has closed' (Test-Path -LiteralPath $kept) 'False'
     $global:QaTest.Meanwhile = $null; $global:QaTest.Sha = $sha
     [void](Invoke-Qa 'build')
+
+    # a scene drawn and written down while the viewer is open
+    $runs = { param($d) @(([IO.File]::ReadAllText("$d/session.json") | ConvertFrom-Json).runs).Count }
+    $before = & $runs $dir
+    Set-Meanwhile 'Close it when you are done*' 'demo -Step 2' { [void]$global:QaTest.Meanwhile.Process.WaitForExit(60000); @(([IO.File]::ReadAllText("$($global:QaTest.Root)/qa/pr/7-abcdef012/session.json") | ConvertFrom-Json).runs).Count }
+    [void](Invoke-Qa 'open')
+    Test-Is 'an open viewer does not keep a scene waiting' "$($global:QaTest.Meanwhile.Saw - $before) $((& $runs $dir) - $before)" '1 2'
+
+    # cleaning up at the moment the viewer has closed
+    $env:QA_STAND_IN = 'late crash'
+    Set-Meanwhile '(closed)' 'clean'
+    $run = Invoke-Qa 'open'
+    [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000); $global:QaTest.Meanwhile = $null
+    Test-Is 'a crash is written down before the profile is deleted' "$($run.Code) $($run.Said.Contains('it crashed')) $($run.Said.Contains('it wrote no log')) $(Test-Path -LiteralPath "$dir/profile")" '1 True False False'
+    $env:QA_STAND_IN = ''
+    [void](Invoke-Qa 'build')
+
+    # another test of this pull request is used while a command of this one begins
+    $other = "$root/qa/pr/7-111111111"
+    Copy-Item -LiteralPath $dir -Destination $other -Recurse
+    [IO.File]::WriteAllText("$other/session.json", [IO.File]::ReadAllText("$other/session.json").Replace($sha, '1' * 40))
+    [IO.File]::SetLastWriteTimeUtc("$other/session.json", [DateTime]::UtcNow.AddHours(-1))
+    $before = (& $runs $dir), (& $runs $other)
+    $global:QaTest.Touch = "$other/session.json"
+    $run = Invoke-Qa 'open' @{ Offline = $true }
+    Test-Is 'a command stays with the test it began with' "$($run.Code) $((& $runs $dir) - $before[0]) $((& $runs $other) - $before[1]) $(([IO.File]::ReadAllText("$dir/report/results.json") | ConvertFrom-Json).commit)" "0 1 0 $sha"
+    Remove-Item -LiteralPath $other -Recurse -Force
 
     # session.json is always there for those who only read it
     $own = @(foreach ($file in 'qa-pr.ps1', 'tools/qa-run.ps1') {
