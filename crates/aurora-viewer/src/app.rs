@@ -29002,6 +29002,7 @@ impl ApplicationHandler for App {
                         | "aurora-compact"
                         | "aurora-groups"
                         | "aurora-folder-previews"
+                        | "aurora-folder-previews-tiles"
                         | "aurora-tiles"
                         | "aurora-gallery"
                         | "aurora-gallery-system-folders"
@@ -29208,12 +29209,19 @@ impl ApplicationHandler for App {
                             self.settings.inventory.show_details = true;
                         }
                         // the folders' borrowed pictures: the top in the
-                        // large gallery
-                        if view == "aurora-folder-previews" {
+                        // gallery or the Tiles view
+                        if view.starts_with("aurora-folder-previews") {
                             crate::world::inventory::demo::seed_gallery(&mut self.world.inventory);
+                            crate::world::inventory::demo::seed_folder_previews(&mut self.world.inventory);
                             self.inventory_ui.demo_browse_root(&self.world.inventory);
-                            self.settings.inventory.explorer.view = ui::inventory::view::ExplorerView::Gallery;
-                            self.settings.inventory.explorer.tile_size = 192;
+                            self.settings.inventory.explorer.view = if view == "aurora-folder-previews-tiles" {
+                                ui::inventory::view::ExplorerView::Tiles
+                            } else {
+                                ui::inventory::view::ExplorerView::Gallery
+                            };
+                            // whatever the saved settings say
+                            self.settings.inventory.explorer.tile_size = 0;
+                            self.settings.inventory.explorer.folder_contents = true;
                             // the right-click tests, which hold pictures
                             self.inventory_ui.demo_reveal(uuid::Uuid::from_u128(8000));
                             self.panels.camera_controls = false;

@@ -304,6 +304,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "bounce-right",
     "bounce-right",
     "box-align-bottom",
+    "box-multiple",
     "brand-discord",
     "brand-github",
     "brand-youtube",

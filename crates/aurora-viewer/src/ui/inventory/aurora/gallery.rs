@@ -693,19 +693,6 @@ fn tile(
     let draw_picture = |ui: &egui::Ui, st: &mut InventoryUi| {
         ui.painter().rect_filled(picture, radius, p.field);
         let shown = thumbnail::tile_picture(inv, id);
-        // a folder without a picture of its own: those of its items
-        if shown.is_none() && folder.is_some() {
-            let previews = st.folder_previews.get(inv, id, thumbnail::preview_count(side));
-            if paint_previews(ui, p, &previews, picture, images, &mut st.wanted_images) {
-                let corner = Rect::from_min_size(
-                    Pos2::new(picture.left() + 4.0, picture.bottom() - 4.0 - ICON - 4.0),
-                    Vec2::splat(ICON + 4.0),
-                );
-                ui.painter().rect_filled(corner, radius, p.panel.gamma_multiply(0.85));
-                paint_icon(ui, icons, icon, corner.center(), ICON, tint);
-                return;
-            }
-        }
         let texture = shown.and_then(|asset| {
             st.wanted_images.insert(asset);
             images.get(&asset)
@@ -727,6 +714,14 @@ fn tile(
             // LLThumbnailCtrl's fallback
             let faded = if shown.is_some() { tint.gamma_multiply(0.45) } else { tint };
             paint_icon(ui, icons, icon, picture.center(), (side * 0.36).max(ICON), faded);
+            // a folder without a picture of its own keeps its icon, as any
+            // other, with its items' pictures in small boxes: only a picture
+            // set for the folder fills the tile (or an outfit's one texture,
+            // which `shown` takes for its own as the Legacy Viewer does)
+            if shown.is_none() && folder.is_some() && prefs.explorer.folder_contents {
+                let previews = st.folder_previews.get(inv, id, thumbnail::preview_count(side));
+                paint_previews(ui, p, &previews, picture, images, &mut st.wanted_images);
+            }
         }
         if texture.is_some() {
             // the type's icon in the corner, over a plate (a picture still
@@ -938,17 +933,6 @@ fn small_tile(
     };
     let draw_picture = |ui: &egui::Ui, st: &mut InventoryUi| {
         // the card's picture, the type's icon until it has one
-        // a folder without a picture borrows one of its items' (a card's
-        // picture is smaller than a medium tile's)
-        if card && folder.is_some() && thumbnail::tile_picture(inv, id).is_none() {
-            let previews = st.folder_previews.get(inv, id, 1);
-            if images_ready(&previews, images) {
-                ui.painter().rect_filled(picture, radius, p.field);
-            }
-            if paint_previews(ui, p, &previews, picture, images, &mut st.wanted_images) {
-                return;
-            }
-        }
         let texture = card.then(|| thumbnail::tile_picture(inv, id)).flatten().and_then(|asset| {
             st.wanted_images.insert(asset);
             images.get(&asset)
@@ -970,6 +954,12 @@ fn small_tile(
                     ui.painter().rect_filled(picture, radius, p.field);
                 }
                 paint_icon(ui, icons, icon, picture.center(), if card { 24.0 } else { ICON }, tint);
+                // a folder without a picture of its own: one of its items' in
+                // a small box, the card having no room for more
+                if card && folder.is_some() && prefs.explorer.folder_contents && thumbnail::tile_picture(inv, id).is_none() {
+                    let previews = st.folder_previews.get(inv, id, 1);
+                    paint_previews(ui, p, &previews, picture, images, &mut st.wanted_images);
+                }
             }
         }
     };
@@ -1071,55 +1061,63 @@ fn small_tile(
     }
 }
 
-/// Whether any of `previews` is loaded.
-fn images_ready(previews: &[Uuid], images: &HashMap<Uuid, egui::TextureHandle>) -> bool {
-    previews.iter().any(|asset| images.contains_key(asset))
+/// Where the boxes of `count` borrowed pictures go on a folder's `picture`:
+/// side by side along its bottom, centred, clear of the middle of the
+/// folder's icon; a card's single box in its corner.
+fn preview_boxes(picture: Rect, count: usize) -> Vec<Rect> {
+    let n = count as f32;
+    let side = picture.width();
+    // a card's picture: the margins and the box in proportion
+    let (margin, share) = if side < MIN_SIDE { (2.0, 0.42) } else { (6.0, 0.3) };
+    let gap = 4.0;
+    let cell = ((side - 2.0 * margin - gap * (n - 1.0)) / n.max(1.0)).min(side * share).floor();
+    let width = n * cell + (n - 1.0) * gap;
+    let left = if side < MIN_SIDE {
+        picture.right() - margin - width
+    } else {
+        picture.center().x - width / 2.0
+    };
+    (0..count)
+        .map(|i| {
+            Rect::from_min_size(
+                Pos2::new(left + i as f32 * (cell + gap), picture.bottom() - margin - cell),
+                Vec2::splat(cell),
+            )
+        })
+        .collect()
 }
 
-/// A folder's borrowed pictures in `rect`: one whole, or two to four in a
-/// two by two grid (Dolphin's folder previews), each with its proportions
-/// kept. Asks for them; false while none of them is loaded, the folder's
-/// icon showing meanwhile.
+/// A folder's borrowed pictures by its icon, each in a framed box with its
+/// proportions kept (Dolphin's folder previews, in Aurora's own layout: they
+/// never fill the tile). Asks for them; each box keeps its place and shows
+/// once its picture is loaded, so one that fails leaves no empty frame.
 fn paint_previews(
     ui: &egui::Ui,
     p: &Palette,
     previews: &[Uuid],
-    rect: Rect,
+    picture: Rect,
     images: &HashMap<Uuid, egui::TextureHandle>,
     wanted: &mut HashSet<Uuid>,
-) -> bool {
+) {
     wanted.extend(previews.iter().copied());
-    if !images_ready(previews, images) {
-        return false;
+    let radius = ui.visuals().window_corner_radius;
+    let frame = widgets::border_stroke(p, egui::Stroke::new(1.0, p.muted_dim));
+    for (asset, cell) in previews.iter().zip(preview_boxes(picture, previews.len())) {
+        let Some(texture) = images.get(asset) else {
+            continue;
+        };
+        ui.painter().rect_filled(cell, radius, p.panel);
+        let room = cell.shrink(2.0);
+        let size = texture.size_vec2();
+        let scale = (room.width() / size.x.max(1.0)).min(room.height() / size.y.max(1.0));
+        ui.painter().image(
+            texture.id(),
+            Rect::from_center_size(room.center(), size * scale),
+            Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            widgets::PICTURE_TINT,
+        );
+        ui.painter().rect_stroke(cell, radius, frame, egui::StrokeKind::Inside);
     }
-    let cells: Vec<Rect> = if previews.len() == 1 {
-        vec![rect]
-    } else {
-        let half = (rect.size() - Vec2::splat(2.0)) / 2.0;
-        (0..4)
-            .map(|n| {
-                let offset = Vec2::new((n % 2) as f32 * (half.x + 2.0), (n / 2) as f32 * (half.y + 2.0));
-                Rect::from_min_size(rect.min + offset, half)
-            })
-            .collect()
-    };
-    let radius = ui.visuals().widgets.inactive.corner_radius;
-    for (asset, cell) in previews.iter().zip(cells) {
-        if previews.len() > 1 {
-            ui.painter().rect_filled(cell, radius, p.panel);
-        }
-        if let Some(texture) = images.get(asset) {
-            let size = texture.size_vec2();
-            let scale = (cell.width() / size.x.max(1.0)).min(cell.height() / size.y.max(1.0));
-            ui.painter().image(
-                texture.id(),
-                Rect::from_center_size(cell.center(), size * scale),
-                Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                widgets::PICTURE_TINT,
-            );
-        }
-    }
-    true
 }
 
 fn paint_icon(ui: &egui::Ui, icons: &Icons, name: &str, center: Pos2, size: f32, tint: Color32) {
@@ -1174,6 +1172,25 @@ mod tests {
         for index in 0..16 {
             let (a, b) = (grid.rect(origin, index), grid.rect(origin, index + 1));
             assert!(!a.intersects(b), "tiles never overlap");
+        }
+    }
+
+    #[test]
+    fn borrowed_pictures_never_fill_a_folder_s_tile() {
+        for side in [CARD_PICTURE, 112.0, DEFAULT_SIDE, 192.0, MAX_SIDE] {
+            let picture = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::splat(side));
+            let most = if side == CARD_PICTURE { 1 } else { thumbnail::preview_count(side) };
+            assert!(preview_boxes(picture, 0).is_empty());
+            for count in 1..=most {
+                let boxes = preview_boxes(picture, count);
+                assert_eq!(boxes.len(), count);
+                for (n, cell) in boxes.iter().enumerate() {
+                    assert!(picture.contains_rect(*cell), "{side} px, {count}: inside the picture");
+                    assert!(cell.width() >= 20.0 && cell.width() < side / 2.0, "{side} px, {count}: {cell:?}");
+                    assert!(!cell.contains(picture.center()), "the folder's icon stays in sight");
+                    assert!(boxes[n + 1..].iter().all(|other| !cell.intersects(*other)));
+                }
+            }
         }
     }
 

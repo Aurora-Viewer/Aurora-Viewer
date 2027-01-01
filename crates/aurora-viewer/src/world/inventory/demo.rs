@@ -936,6 +936,60 @@ pub fn seed_gallery(inv: &mut Inventory) {
     inv.generation += 1;
 }
 
+/// Folders at the top borrowing none to four of their items' pictures, and
+/// one with a picture of its own (`AURORA_DEMO_INVENTORY=aurora-folder-
+/// previews`, `aurora-folder-previews-tiles`).
+pub fn seed_folder_previews(inv: &mut Inventory) {
+    use crate::demo::{TEX_FRAMES, TEX_GRADIENT, TEX_ORM_DISC, TEX_SNAPSHOT, TEX_TILES};
+    let Some(model) = inv.items.get(&Uuid::from_u128(8100)).cloned() else {
+        return;
+    };
+    let pictures = [TEX_SNAPSHOT, TEX_FRAMES, TEX_GRADIENT, TEX_ORM_DISC];
+    let root = inv.root;
+    let mut items = Vec::new();
+    // 5: four pictured items and a picture of its own
+    for n in 0..=5u128 {
+        let id = Uuid::from_u128(0x00c0_11a9_5f00_0000 + n * 16);
+        let own = n == 5;
+        let name = if own {
+            aurora_i18n::tr!("world-inventory-demo-own-picture").into()
+        } else {
+            aurora_i18n::tr!("world-inventory-demo-folder", n = n)
+        };
+        inv.folders.insert(
+            id,
+            Folder {
+                info: InvFolder {
+                    id,
+                    parent: root,
+                    name,
+                    type_default: -1,
+                    version: 1,
+                    thumbnail: if own { TEX_TILES } else { Uuid::nil() },
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        if let Some(folder) = inv.folders.get_mut(&root) {
+            folder.children.push(id);
+        }
+        for (i, picture) in pictures.into_iter().take(n as usize).enumerate() {
+            let mut item = model.clone();
+            item.id = Uuid::from_u128(id.as_u128() + 1 + i as u128);
+            item.parent = id;
+            item.thumbnail = picture;
+            items.push(item);
+        }
+    }
+    inv.add_items(items);
+    inv.sort_all();
+    inv.generation += 1;
+}
+
 /// Hundreds of empty top folders, as some residents keep: still a long list
 /// once every folder is collapsed.
 pub fn seed_many_folders(inv: &mut Inventory, count: u128) {
