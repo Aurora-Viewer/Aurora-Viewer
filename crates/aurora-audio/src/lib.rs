@@ -339,12 +339,16 @@ impl AudioEngine {
     /// False when the command queue is full and the voice never starts: the
     /// caller must not believe it is playing (it retries, e.g. next frame).
     pub fn play_world(&self, id: u64, ch: Channel, clip: &SoundClip, looped: bool, gain: (f32, f32)) -> bool {
-        self.inner
-            .cmd_tx
-            .try_send(Command::PlayWorld(
-                WorldVoice::new(id, ch, clip.samples.clone(), looped, gain).starting_at(clip.start),
-            ))
-            .is_ok()
+        self.replace_world(None, id, ch, clip, looped, gain)
+    }
+
+    /// Like [`AudioEngine::play_world`], in the place of the world sound
+    /// `old` if there is one: the mixer fades it out from the buffer the new
+    /// one starts in, and gives the new one its room under the voice cap.
+    /// When the command is dropped (false), `old` plays on.
+    pub fn replace_world(&self, old: Option<u64>, id: u64, ch: Channel, clip: &SoundClip, looped: bool, gain: (f32, f32)) -> bool {
+        let voice = WorldVoice::new(id, ch, clip.samples.clone(), looped, gain).starting_at(clip.start);
+        self.inner.cmd_tx.try_send(Command::PlayWorld(voice.replacing(old))).is_ok()
     }
 
     /// Like [`AudioEngine::play_world`], rendered binaurally (3D sound for
@@ -352,8 +356,23 @@ impl AudioEngine {
     /// direction in the listener's frame (x to the right, y ahead, z up),
     /// updated by [`AudioEngine::world_binaural`].
     pub fn play_world_binaural(&self, id: u64, ch: Channel, clip: &SoundClip, looped: bool, gain: f32, direction: [f32; 3]) -> bool {
+        self.replace_world_binaural(None, id, ch, clip, looped, gain, direction)
+    }
+
+    /// [`AudioEngine::replace_world`], rendered binaurally.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_world_binaural(
+        &self,
+        old: Option<u64>,
+        id: u64,
+        ch: Channel,
+        clip: &SoundClip,
+        looped: bool,
+        gain: f32,
+        direction: [f32; 3],
+    ) -> bool {
         let voice = WorldVoice::new_binaural(id, ch, clip.samples.clone(), looped, gain, direction).starting_at(clip.start);
-        self.inner.cmd_tx.try_send(Command::PlayWorld(voice)).is_ok()
+        self.inner.cmd_tx.try_send(Command::PlayWorld(voice.replacing(old))).is_ok()
     }
 
     /// New (left, right) gains of a world sound (ramped over one buffer); a

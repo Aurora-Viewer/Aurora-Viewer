@@ -3673,6 +3673,9 @@ impl App {
                     log::info!("demo IncrementCOFVersion: {version:?}");
                     let _ = self.world.apply(NetEvent::CofVersionIncremented(version));
                 }
+                NetCommand::RequestServerAppearance { cof_version } => {
+                    log::info!("demo UpdateAvatarAppearance: COF version {cof_version}")
+                }
                 _ => {}
             }
             let expense = match &cmd {
@@ -13303,7 +13306,6 @@ impl App {
         if self.in_world() {
             self.session_heartbeat(now);
         }
-        self.end_timers(now);
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
@@ -13444,9 +13446,13 @@ impl App {
             self.inventory_ui.expand_all = Some(true);
         }
         self.sync_chat_log();
+        let held_back = self.world.status.dnd;
         if !still {
             self.pump_network_events(t_ev);
         }
+        // (after the events: a logout among them takes the notices it finds,
+        // and do not disturb with them)
+        self.end_timers(now, held_back);
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
         self.world.inventory.material_variants.poll();
