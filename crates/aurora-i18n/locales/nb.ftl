@@ -6017,7 +6017,6 @@ ui-options-camera-preset = Forhåndsvalg
 ui-options-warn-before-external-links = Advar før eksterne lenker
 ui-options-link-previews = Forhåndsvisning av lenker
 ui-options-link-previews-load = Last inn av seg selv
-ui-options-link-previews-load-hint = Bilder og videoer under lenker, i vinduet Samtaler (stilene Aurora, Kompakt og Bobler). Kjente nettsteder: de som har det grønne merket ved lenkene sine. Et annet nettsted ville se IP-adressen din, så forhåndsvisningene venter på et klikk. Lenker som objekter sender, og lenker til en region eller et skript, venter alltid på et klikk
 ui-options-link-previews-never = Aldri
 ui-options-link-previews-trusted = Kjente nettsteder
 ui-options-link-previews-all = Alle lenker

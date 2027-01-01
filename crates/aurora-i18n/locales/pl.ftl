@@ -6124,7 +6124,6 @@ ui-options-camera-preset = Profil
 ui-options-warn-before-external-links = Ostrzegaj przed linkami zewnętrznymi
 ui-options-link-previews = Podglądy linków
 ui-options-link-previews-load = Wczytuj automatycznie
-ui-options-link-previews-load-hint = Zdjęcia i filmy pod linkami w oknie Rozmowy (style Aurora, Kompaktowy i Dymki). Znane witryny: te, których linki mają zielony znacznik. Inna witryna poznałaby adres IP, więc jej podglądy czekają na kliknięcie. Linki wysyłane przez obiekty oraz linki do regionu lub skryptu zawsze czekają na kliknięcie
 ui-options-link-previews-never = Nigdy
 ui-options-link-previews-trusted = Znane witryny
 ui-options-link-previews-all = Wszystkie linki

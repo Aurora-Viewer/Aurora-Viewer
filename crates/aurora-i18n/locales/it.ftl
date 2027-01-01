@@ -6016,7 +6016,6 @@ ui-options-camera-preset = Preset
 ui-options-warn-before-external-links = Avvisa prima dei link esterni
 ui-options-link-previews = Anteprime dei link
 ui-options-link-previews-load = Caricamento automatico
-ui-options-link-previews-load-hint = Immagini e video sotto i link, nella finestra Conversazioni (stili Aurora, Compatto e Fumetti). Siti noti: quelli i cui link hanno il segno di spunta verde. Un altro sito vedrebbe il suo indirizzo IP, quindi le sue anteprime aspettano un clic. I link inviati dagli oggetti, e quelli a una regione o a uno script, aspettano sempre un clic
 ui-options-link-previews-never = Mai
 ui-options-link-previews-trusted = Siti noti
 ui-options-link-previews-all = Tutti i link

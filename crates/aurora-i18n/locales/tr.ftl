@@ -6024,7 +6024,6 @@ ui-options-camera-preset = Ön ayar
 ui-options-warn-before-external-links = Dış bağlantılardan önce uyar
 ui-options-link-previews = Bağlantı önizlemeleri
 ui-options-link-previews-load = Kendiliğinden yüklensin
-ui-options-link-previews-load-hint = “Sohbetler” penceresinde (Aurora, Kompakt ve Balonlar stilleri) bağlantıların altındaki resimler ve videolar. Bilinen siteler: bağlantıları yeşil onay işaretli olanlar. Başka bir site IP adresinizi görür, bu yüzden önizlemeleri bir tıklama bekler. Nesnelerin gönderdiği bağlantılar ve bir bölgeye veya komut dosyasına giden bağlantılar her zaman bir tıklama bekler
 ui-options-link-previews-never = Asla
 ui-options-link-previews-trusted = Bilinen siteler
 ui-options-link-previews-all = Tüm bağlantılar

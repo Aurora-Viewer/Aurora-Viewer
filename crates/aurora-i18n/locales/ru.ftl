@@ -6172,7 +6172,6 @@ ui-options-camera-preset = Профиль
 ui-options-warn-before-external-links = Предупреждать о внешних ссылках
 ui-options-link-previews = Предпросмотр ссылок
 ui-options-link-previews-load = Загружать автоматически
-ui-options-link-previews-load-hint = Изображения и видео под ссылками в окне «Разговоры» (стили Aurora, «Компактный» и «Облачка»). Известные сайты — ссылки с зелёной галочкой. Другой сайт увидит ваш IP-адрес, поэтому его предпросмотр ждёт щелчка. Ссылки от объектов, а также ссылки на регионы или скрипты всегда ждут щелчка.
 ui-options-link-previews-never = Никогда
 ui-options-link-previews-trusted = Известные сайты
 ui-options-link-previews-all = Все ссылки

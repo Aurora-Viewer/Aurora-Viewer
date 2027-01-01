@@ -24525,11 +24525,13 @@ impl App {
                 // the cards under links, their videos played by the media
                 // plugins' browser
                 self.chat_ui.previews.settings.clone_from(&self.settings.link_previews);
+                self.chat_ui.previews.refresh_grants();
                 self.chat_ui.previews.demo = self.demo && crate::demo::previews_offline();
                 // the GIF picker of the fields (#932): made here in the demo's
                 // GIF scenarios, the real settings and keys otherwise
                 self.chat_ui.gifs.settings.clone_from(&self.settings.gifs);
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
+                let muted = self.media_volume() <= 0.0;
                 self.chat_ui.previews.web = self.chat_ui.previews.playing().then(|| ui::chat::previews::WebEnv {
                     paths: self.media.plugins(&self.settings.media).cloned(),
                     browser: crate::media::browser_settings(
@@ -24537,6 +24539,7 @@ impl App {
                         aurora_i18n::grid_language(),
                         &self.settings.media,
                     ),
+                    muted,
                 });
                 // who hears the nearby chat, and who of them types (the
                 // radar's avatars in chat range, `World::is_typing_nearby`;
@@ -24807,6 +24810,15 @@ impl App {
                 {
                     self.settings.link_previews.hidden_sites.push(site);
                     self.settings.save();
+                }
+                if let Some(provider) = self.chat_ui.previews.music_details_dialog(&ctx, &p)
+                    && !self.settings.link_previews.music_details.contains(&provider)
+                {
+                    self.settings.link_previews.music_details.push(provider);
+                    if !self.demo {
+                        self.settings.save();
+                    }
+                    ctx.request_repaint();
                 }
                 // the player's own volume slider moved: the next video
                 // starts there (#848); saved with the settings, like the

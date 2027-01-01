@@ -7,13 +7,16 @@
 //!
 //! What keeps it safe, in order:
 //! * nothing is fetched before the rules allow it (`decide`): by default
-//!   only links to the trusted sites of `link_trust.rs` load by themselves;
-//!   the others wait for a click, as loading a picture tells its site our
-//!   address; so do, whatever the settings, the links an object sends and
-//!   the links to a region or a script's HTTP-in address (`waits_for_click`);
+//!   only links to the trusted sites of `link_trust.rs` load by themselves,
+//!   and the details of the music providers the resident allowed
+//!   (`Settings::music_details`); the others wait for a click, as loading a
+//!   picture tells its site our address; so do, whatever the settings, the
+//!   links an object sends and the links to a region or a script's HTTP-in
+//!   address (`waits_for_click`);
 //! * a link that hides or fakes its destination never gets a preview;
 //! * no cookie and no referrer are sent; when the trust of the site is what
-//!   allowed the load, redirects must stay on trusted sites;
+//!   allowed the load, redirects must stay on trusted sites; when a music
+//!   provider's permission did, they must stay on the same origin;
 //! * at most `MAX_BYTES`, refused before the body when the server announces
 //!   more; the decoding runs on a blocking thread, within pixel limits;
 //! * pictures are kept at the size they are drawn at, the frames of an
@@ -28,6 +31,7 @@
 
 use crate::link_trust::Trust;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod services;
@@ -52,7 +56,8 @@ const MAX_REDIRECTS: usize = 5;
 pub enum Load {
     /// None: every preview waits for a click.
     Never,
-    /// Links to the trusted sites (`link_trust.rs`).
+    /// Links to the trusted sites (`link_trust.rs`), and the music providers
+    /// the resident allowed (`Settings::music_details`).
     #[default]
     Trusted,
     /// Any link that does not hide its destination.
@@ -104,6 +109,8 @@ pub struct Settings {
     /// clicked.
     pub blur_groups: bool,
     pub load: Load,
+    /// Providers the resident explicitly allowed to load catalog details.
+    pub music_details: Vec<MusicProvider>,
     pub player: Player,
     pub size: Size,
     /// Sites whose links get no preview (a link's menu adds them).
@@ -129,6 +136,7 @@ impl Default for Settings {
             nearby: false,
             blur_groups: true,
             load: Load::default(),
+            music_details: Vec::new(),
             player: Player::default(),
             size: Size::default(),
             hidden_sites: Vec::new(),
@@ -202,9 +210,14 @@ pub enum Target {
     Video(Video),
     /// A video file on a trusted site.
     Clip(Clip),
+    Music(Music),
     /// The page of an image service, which leads to its picture.
     Page(Service),
 }
+
+mod music;
+pub(crate) use music::spotify_catalog_from_click;
+pub use music::{Kind as MusicKind, Music, Provider as MusicProvider};
 
 /// A video file the media plugins' browser plays in a video card (#983):
 /// an `.mp4` or `.webm` link, an Imgur `.gifv` (its `.mp4`), a Gyazo video
@@ -388,6 +401,13 @@ impl Video {
             None => self.player(options),
         }
     }
+
+    /// The same page going through `list`, a checked playlist id (the id
+    /// "videoseries" starts at its first video).
+    fn playlist_page(&self, list: &str, options: &PlayerOptions) -> String {
+        // both forms of `player_page` already have a query
+        format!("{}&list={list}", self.player_page(options))
+    }
 }
 
 /// The page holding a video's player, for `id` (checked) from `start`.
@@ -396,8 +416,12 @@ impl Video {
 /// player is ready it gets the volume kept, and each change made with the
 /// player's own slider goes back to the viewer (`/volume`), so the next
 /// video starts at the same level (#848).
-fn player_page(id: &str, start: u32, options: &PlayerOptions, port: u16) -> String {
-    let player = Video { id: id.to_owned(), start }.player(options);
+fn player_page(id: &str, start: u32, list: Option<&str>, options: &PlayerOptions, port: u16) -> String {
+    let mut player = Video { id: id.to_owned(), start }.player(options);
+    if let Some(list) = list {
+        player.push_str("&list=");
+        player.push_str(list);
+    }
     let volume = options.volume.min(100);
     // The page also tells where the video is (`/time`), a few times a
     // second: only for the player that asked for it.
@@ -444,7 +468,8 @@ fn player_answer(request: &str, port: u16) -> Option<String> {
         language: param("hl").and_then(language_code).unwrap_or_else(|| "en".to_owned()),
         clock: param("clock") == Some("1"),
     };
-    Some(player_page(&id, start, &options, port))
+    let list = param("list").filter(|v| playlist_id(v));
+    Some(player_page(&id, start, list, &options, port))
 }
 
 /// Where a player's page says its video is (`GET /time?t=<seconds>&s=<state>`,
@@ -496,6 +521,18 @@ pub fn take_video_volume() -> Option<f32> {
     (v >= 0).then(|| v as f32 / 100.0)
 }
 
+/// The HTTP answer holding `page`, or "not found".
+fn http_page(page: Option<String>) -> String {
+    match page {
+        Some(page) => format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
+            page.len()
+        ),
+        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+    }
+}
+
 /// The loopback server of the player pages, started once; its port.
 fn player_server() -> Option<u16> {
     static PORT: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
@@ -536,14 +573,7 @@ fn player_server() -> Option<u16> {
                     let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                     continue;
                 }
-                let answer = match player_answer(line, port).or_else(|| clip_answer(line)) {
-                    Some(page) => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
-                         Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                        page.len()
-                    ),
-                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
-                };
+                let answer = http_page(player_answer(line, port).or_else(|| clip_answer(line)));
                 let _ = stream.write_all(answer.as_bytes());
             }
         });
@@ -573,6 +603,11 @@ pub fn host(url: &str) -> Option<String> {
 fn in_domain(host: &str, domain: &str) -> bool {
     let domain = domain.trim().trim_start_matches("www.").to_lowercase();
     !domain.is_empty() && (host == domain || host.strip_suffix(&domain).is_some_and(|sub| sub.ends_with('.')))
+}
+
+/// A YouTube playlist id: 12 to 128 letters, digits, `-` or `_`.
+fn playlist_id(s: &str) -> bool {
+    (12..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// A YouTube video id: 11 letters, digits, `-` or `_`.
@@ -608,6 +643,9 @@ pub fn target(url: &str) -> Option<Target> {
     let parsed = reqwest::Url::parse(url).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
+    }
+    if let Some(music) = Music::of(&parsed) {
+        return Some(Target::Music(music));
     }
     let host = host(url)?;
     let host = host.strip_prefix("m.").or_else(|| host.strip_prefix("music.")).unwrap_or(&host);
@@ -749,6 +787,11 @@ pub fn decide(s: &Settings, place: Place, from: Sender, url: &str) -> Option<(Ta
         Trust::Dangerous(_) => return None,
         Trust::Trusted if s.load != Load::Never => Start::Load,
         Trust::Unknown if s.load == Load::All => Start::Load,
+        Trust::Unknown
+            if s.load == Load::Trusted && matches!(&target, Target::Music(music) if s.music_details.contains(&music.provider)) =>
+        {
+            Start::Load
+        }
         _ => Start::Ask,
     };
     // only a preview about to load by itself is looked at further
@@ -786,6 +829,9 @@ pub struct ClipInfo {
 }
 
 pub enum Content {
+    /// The permission behind the load was removed while it ran.
+    Withdrawn,
+    Music(music::Info),
     Picture(Picture),
     Video(VideoInfo),
     Clip(ClipInfo),
@@ -822,19 +868,45 @@ pub enum Failure {
 /// a public name the proxy's network resolves to one of its own machines is
 /// the remaining risk (stricter than the Legacy Viewer, which has no check).
 pub fn client(trusted_only: bool) -> Option<reqwest::Client> {
-    aurora_proxy::http_client(|b| configure(trusted_only, b))
+    preview_client(if trusted_only { Redirects::Trusted } else { Redirects::Public })
+}
+
+/// An opted-in music request can follow redirects within its original API
+/// or artwork origin. It cannot broaden site trust or reach another origin.
+pub(crate) fn music_details_client() -> Option<reqwest::Client> {
+    preview_client(Redirects::SameOrigin)
+}
+
+#[derive(Clone, Copy)]
+enum Redirects {
+    Public,
+    Trusted,
+    SameOrigin,
+}
+
+fn preview_client(redirects: Redirects) -> Option<reqwest::Client> {
+    aurora_proxy::http_client(|b| configure(redirects, b))
         .map_err(|e| log::warn!("link previews: no HTTP client: {e}"))
         .ok()
 }
 
-fn configure(trusted_only: bool, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+/// Whether the client's rule refuses a redirect from the first address to `to`.
+fn off_limits(redirects: Redirects, from: Option<&reqwest::Url>, to: &reqwest::Url) -> bool {
+    match redirects {
+        Redirects::Public => false,
+        Redirects::Trusted => crate::link_trust::classify(to.as_str()) != Trust::Trusted,
+        Redirects::SameOrigin => from.is_none_or(|from| from.origin() != to.origin()),
+    }
+}
+
+fn configure(redirects: Redirects, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         let to = attempt.url().as_str();
-        let off_trusted = trusted_only && crate::link_trust::classify(to) != Trust::Trusted;
+        let off_limits = off_limits(redirects, attempt.previous().first(), attempt.url());
         // a redirect never leads a preview to a region (`waits_for_click`):
         // only a link the user clicked may name one
         let region = leads_to_region(to, attempt.previous().first());
-        if attempt.previous().len() >= MAX_REDIRECTS || off_trusted || region || crate::link_trust::leads_to_local_network(to) {
+        if attempt.previous().len() >= MAX_REDIRECTS || off_limits || region || crate::link_trust::leads_to_local_network(to) {
             attempt.stop()
         } else {
             attempt.follow()
@@ -1089,6 +1161,11 @@ async fn fetch_clip(client: &reqwest::Client, found: services::FoundClip) -> Cli
 
 /// Title, channel and picture of a video.
 pub async fn fetch_video(client: &reqwest::Client, video: &Video) -> Result<VideoInfo, Failure> {
+    fetch_video_while(client, video, &AtomicBool::new(true)).await
+}
+
+/// `fetch_video`, the thumbnail only while `allowed` stands.
+async fn fetch_video_while(client: &reqwest::Client, video: &Video, allowed: &AtomicBool) -> Result<VideoInfo, Failure> {
     // a private or removed video has no oEmbed: its card still opens it
     let about = match download(client, &video.oembed(), "application/json", 64 * 1024).await {
         Ok((body, _)) => serde_json::from_slice::<serde_json::Value>(&body).ok(),
@@ -1101,7 +1178,11 @@ pub async fn fetch_video(client: &reqwest::Client, video: &Video) -> Result<Vide
             .map(|s| s.chars().take(200).collect::<String>())
             .unwrap_or_default()
     };
-    let thumbnail = fetch_picture(client, &video.thumbnail()).await.ok();
+    let thumbnail = if allowed.load(Ordering::Relaxed) {
+        fetch_picture(client, &video.thumbnail()).await.ok()
+    } else {
+        None
+    };
     if about.is_none() && thumbnail.is_none() {
         return Err(Failure::Unavailable);
     }
@@ -1252,6 +1333,12 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
         return Err(Failure::Unavailable);
     }
     match target {
+        Target::Video(video) if video.id == "K4DyBUG242c" => Ok(Content::Video(VideoInfo {
+            title: "On & On (feat. Daniel Levi)".into(),
+            channel: "NoCopyrightSounds".into(),
+            thumbnail: Some(demo_still(480, 360, 1)),
+            aspect: Some(16.0 / 9.0),
+        })),
         // a short is upright; the zoo clip is 4:3, as on YouTube
         Target::Video(_) if url.contains("/shorts/") => Ok(Content::Video(VideoInfo {
             title: "Aurora short".into(),
@@ -1271,6 +1358,7 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
             thumbnail: None,
             aspect: None,
         })),
+        Target::Music(_) => Err(Failure::NotPicture),
         Target::Picture if file.ends_with(".gif") || file.ends_with(".webp") => Ok(Content::Picture(demo_gif())),
         Target::Picture => Ok(Content::Picture(demo_still(640, 480, 0))),
         // the saved answers of each service lead to the picture's address,
@@ -1840,6 +1928,30 @@ mod tests {
         );
     }
 
+    /// A YouTube Music link keeps its playlist and takes the player kept for
+    /// videos, with its volume and subtitles; only a checked playlist id goes in.
+    #[test]
+    fn a_youtube_music_link_keeps_its_playlist_and_the_player_choices() {
+        let list = "PLRBp0Fe2Gpgmdybd_lCTM_lqLihVncsHT";
+        let Some(Target::Music(music)) = target(&format!("https://music.youtube.com/playlist?list={list}")) else {
+            panic!("a music playlist")
+        };
+        let options = PlayerOptions {
+            volume: 30,
+            subtitles: Some("de".into()),
+            ..PlayerOptions::default()
+        };
+        let page = music.player_page(&options);
+        for part in ["/videoseries", "vol=30", "cc=de", &format!("&list={list}")] {
+            assert!(page.contains(part), "{part} in {page}");
+        }
+        let held = player_answer(&format!("GET /youtube/videoseries?vol=30&list={list} HTTP/1.1"), 4321).unwrap();
+        assert!(held.contains(&format!("&list={list}")));
+        assert!(held.contains("v=30"));
+        let refused = player_answer("GET /youtube/videoseries?list=abc\"onload=alert HTTP/1.1", 4321).unwrap();
+        assert!(!refused.contains("&list=") && !refused.contains("onload"));
+    }
+
     /// The page reports the player's volume to `/volume`, a number from 0
     /// to 100 and nothing else.
     #[test]
@@ -2037,7 +2149,7 @@ mod tests {
         let plain = test_client();
         assert!(rt.block_on(fetch_picture(&plain, &format!("{base}/a.png"))).is_ok());
         // the previews' clients stop at it
-        let guarded = configure(false, reqwest::Client::builder())
+        let guarded = configure(Redirects::Public, reqwest::Client::builder())
             .no_proxy()
             .pool_max_idle_per_host(0)
             .build()
@@ -2059,6 +2171,18 @@ mod tests {
         assert!(rt.block_on(public_addresses("localhost".into())).is_err());
         let name: reqwest::dns::Name = "localhost".parse().unwrap();
         assert!(rt.block_on(reqwest::dns::Resolve::resolve(&PublicOnly, name)).is_err());
+    }
+
+    #[test]
+    fn a_permitted_music_request_stays_on_its_origin() {
+        let url = |s| reqwest::Url::parse(s).unwrap();
+        let from = url("https://open.spotify.com/oembed");
+        let stops = |to| off_limits(Redirects::SameOrigin, Some(&from), &url(to));
+        assert!(!stops("https://open.spotify.com/track/x"));
+        assert!(stops("https://spotify.com/track/x"));
+        assert!(stops("http://open.spotify.com/track/x"));
+        assert!(stops("https://open.spotify.com.example.org/track/x"));
+        assert!(off_limits(Redirects::SameOrigin, None, &from));
     }
 
     #[test]
