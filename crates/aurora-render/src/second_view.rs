@@ -156,6 +156,9 @@ pub fn picture_settings(mut settings: crate::types::RenderSettings) -> crate::ty
         settings.aa = crate::types::AntiAliasing::Fsr(crate::types::FsrQuality::NativeAa);
     }
     settings.photo_paths = false;
+    // The worker and every frame keep just the initial sky slot.
+    // The window supplies both filtered arrays at draw time.
+    settings.probe_slots = 1;
     settings
 }
 
@@ -800,6 +803,17 @@ mod tests {
         for aa in [AntiAliasing::Taa, AntiAliasing::Smaa, AntiAliasing::Msaa(4), AntiAliasing::None] {
             main.aa = aa;
             assert_eq!(picture_settings(main).aa, aa);
+        }
+    }
+
+    #[test]
+    fn the_second_camera_keeps_one_probe_slot_when_the_window_grows() {
+        for probe_slots in [1, 16, 40] {
+            let main = crate::types::RenderSettings {
+                probe_slots,
+                ..Default::default()
+            };
+            assert_eq!(picture_settings(main).probe_slots, 1);
         }
     }
 

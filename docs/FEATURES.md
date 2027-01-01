@@ -563,7 +563,8 @@ simulator's physics.
   ([details](UPDATES.md)).
 - **Maps that read at a glance**: a mini-map that draws buildings as the ground
   they cover, and a globe for the world map.
-- **About Land in three pages**, and a main menu you can rearrange.
+- **About Land in three pages**, and a main menu you can rearrange. Click the
+  heading of one of its sub-menus to keep it open as a small window.
 - **Double-click to walk, run or teleport**, and content-rating controls for
   places and teleport offers.
 - **For the curious**: debug overlays, and a resource monitor that shows where

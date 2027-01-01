@@ -227,6 +227,8 @@ pub(crate) struct SceneGpu {
     pub textures: wgpu::BindGroup,
     pub vertices: wgpu::Buffer,
     pub skin: wgpu::Buffer,
+    pub skin_installed: u64,
+    pub skin_slots: Option<std::sync::Arc<Vec<crate::skin_slots::Face>>>,
     pub indices: wgpu::Buffer,
 }
 
@@ -316,6 +318,8 @@ pub(crate) struct FramePacket {
 
 pub(crate) struct FrameResult {
     pub index: u64,
+    /// When a speculative pair of targets gave way to an upload.
+    pub released_for_uploads: Option<Instant>,
     /// The renderer's side of the statistics (the scene's stores add theirs).
     pub stats: RenderStats,
     /// Last hover answer: world position under the requested pixel.

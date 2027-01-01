@@ -118,6 +118,9 @@ pub struct SessionInfo {
     /// session, not to the record: emptied when it ends (`end`), never
     /// filled while it is closed.
     pub(super) echoes: super::session_echo::Echoes,
+    /// Our own messages until the server sends them back: what a "message"
+    /// event error is about (`sent_copies`).
+    pub(super) sent: super::sent_copies::SentCopies,
 }
 
 impl SessionInfo {
@@ -125,11 +128,13 @@ impl SessionInfo {
     /// failed start reply, the group left, a conference whose start request
     /// failed, `calls.rs`) and the record stays for its
     /// conversation. A rejoin with the same id is a new session: none of
-    /// this one's messages may be taken for the other copy of its (#6319).
+    /// this one's messages may be taken for the other copy of its (#6319), nor
+    /// wait for a copy that comes in it (`sent_copies`).
     pub(super) fn end(&mut self) {
         self.closed = true;
         self.joining = None;
         self.echoes = Default::default();
+        self.sent.give_up();
     }
 }
 
@@ -694,6 +699,9 @@ impl World {
                 self.rlva_send_as_decided(session, dialog::SESSION_SEND, part);
             }
             self.groups.im(session, dialog::SESSION_SEND, session, part.to_owned());
+            if let Some(s) = self.groups.sessions.get_mut(&session) {
+                s.sent.sent(part, Instant::now());
+            }
         }
         let l = line(me, text, ChatKind::OWN, Uuid::nil(), SystemTime::now());
         self.session_push(session, l, false);
@@ -1081,13 +1089,21 @@ impl World {
                 }
             }
             NetEvent::SessionError { session, event, error } => {
-                self.session_system(session, session_event_error(&event, &error));
+                let lost = event == "message" && session_error_is_generic(&error);
+                if event == "message"
+                    && !lost
+                    && let Some(s) = self.groups.sessions.get_mut(&session)
+                {
+                    s.sent.give_up();
+                }
+                // a message the server only lost track of may have reached
+                // everyone: its copy tells (`sent_copies`)
+                if !lost || self.sent_message_failed(session) {
+                    self.session_system(session, session_event_error(&event, &error));
+                }
                 // the server lost track of us in this group chat: the next
                 // message joins it again first (`rejoin_group_chat_before_sending`)
-                if event == "message"
-                    && session_error_is_generic(&error)
-                    && let Some(s) = self.groups.sessions.get_mut(&session).filter(|s| s.group)
-                {
+                if lost && let Some(s) = self.groups.sessions.get_mut(&session).filter(|s| s.group) {
                     s.rejoin = true;
                 }
             }
@@ -1490,13 +1506,15 @@ fn session_error_is_generic(code: &str) -> bool {
 }
 
 /// LLIMMgr::showSessionEventError. A message the server only lost track of
-/// may still arrive: the Legacy Viewer's `message_session_event` sentence,
-/// with the advice of its `generic` one. A refusal (muted, removed, no
-/// ability) says so instead: that message was not sent.
+/// may still have arrived: this sentence is for an error that no message of
+/// ours explains, `sent_copies` tells the others. Firestorm's
+/// `message_session_event` sentence waits for a line that Aurora shows at
+/// once. A refusal (muted, removed, no ability) says so instead: that
+/// message was not sent.
 fn session_event_error(event: &str, code: &str) -> String {
     let message = event == "message";
     if message && session_error_is_generic(code) {
-        return aurora_i18n::tr!("world-groups-message-still-processed").to_string();
+        return aurora_i18n::tr!("world-groups-message-unconfirmed-unknown").to_string();
     }
     match (message, session_error(code)) {
         (true, Some(reason)) => aurora_i18n::tr!("world-groups-message-not-sent-reason", reason = reason),
@@ -1573,7 +1591,7 @@ mod tests {
 
     #[test]
     fn a_failed_group_message_says_what_to_do() {
-        let pending = aurora_i18n::tr!("world-groups-message-still-processed").to_string();
+        let pending = aurora_i18n::tr!("world-groups-message-unconfirmed-unknown").to_string();
         // lost by the server, whatever the catch-all code: it may still arrive
         for code in ["generic", "", "a_code_of_tomorrow"] {
             assert_eq!(session_event_error("message", code), pending, "{code:?}");
@@ -2201,6 +2219,133 @@ mod tests {
         assert!(!w.groups.sessions[&group].rejoin);
         w.send_session_im(group, "joined");
         assert_eq!(dialogs(&mut w), [send("joined")]);
+    }
+
+    /// A "message" event error of the group chat, with its code.
+    fn message_error(group: Uuid, code: &str) -> NetEvent {
+        NetEvent::SessionError {
+            session: group,
+            event: "message".into(),
+            error: code.into(),
+        }
+    }
+
+    /// The server's copy of a message we sent to the group chat.
+    fn own_copy(w: &World, group: Uuid, text: &str) -> NetEvent {
+        NetEvent::InstantMessage(aurora_net::InstantMessage {
+            from_agent_id: w.agent_id,
+            from_name: "Me Resident".into(),
+            to_agent_id: w.agent_id,
+            dialog: dialog::SESSION_SEND,
+            session_id: group,
+            message: text.into(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        })
+    }
+
+    /// A joined group chat we said `text` in.
+    fn said(text: &str) -> (World, Uuid) {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.agent_id = Uuid::from_u128(1);
+        w.start_group_chat(group, true);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        w.send_session_im(group, text);
+        (w, group)
+    }
+
+    fn unconfirmed(text: &str) -> (bool, String) {
+        (false, aurora_i18n::tr!("world-groups-message-unconfirmed", text = text).to_string())
+    }
+
+    /// The server fails on a message but sends it back, before or after the
+    /// error: everyone has it, the chat says nothing.
+    #[test]
+    fn a_group_message_the_server_sent_back_raises_no_notice() {
+        for copy_first in [true, false] {
+            let (mut w, group) = said("hello");
+            let copy = own_copy(&w, group, "hello");
+            let error = message_error(group, "generic");
+            for event in if copy_first { [copy, error] } else { [error, copy] } {
+                w.apply(event);
+            }
+            w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW * 2);
+            assert_eq!(chat_lines(&w, group), [(true, "hello".into())], "copy first: {copy_first}");
+        }
+    }
+
+    /// No copy a minute after the error: the chat names the message, once.
+    #[test]
+    fn a_group_message_the_server_never_sent_back_is_told_after_a_minute() {
+        let (mut w, group) = said("hello");
+        w.apply(message_error(group, "generic"));
+        w.expire_unconfirmed_messages(Instant::now());
+        assert_eq!(chat_lines(&w, group), [(true, "hello".into())], "not yet");
+        for _ in 0..2 {
+            w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW);
+            assert_eq!(chat_lines(&w, group), [(true, "hello".into()), unconfirmed("hello")]);
+        }
+    }
+
+    /// The notice quotes the start of a long message, on one line.
+    #[test]
+    fn the_notice_of_an_unconfirmed_message_quotes_its_start() {
+        let text = format!("first\nsecond {}", "é".repeat(200));
+        let (mut w, group) = said(&text);
+        w.apply(message_error(group, "generic"));
+        w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW);
+        let quoted = format!("first second {}…", "é".repeat(47));
+        assert_eq!(chat_lines(&w, group).pop(), Some(unconfirmed(&quoted)));
+    }
+
+    /// A refusal is told at once, and its message is not waited for.
+    #[test]
+    fn a_refused_group_message_is_told_at_once() {
+        let (mut w, group) = said("hello");
+        w.apply(message_error(group, "muted"));
+        let refused = (false, session_event_error("message", "muted"));
+        assert_eq!(chat_lines(&w, group), [(true, "hello".into()), refused.clone()]);
+        w.apply(message_error(group, "generic"));
+        w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW * 2);
+        let unknown = (false, aurora_i18n::tr!("world-groups-message-unconfirmed-unknown").to_string());
+        assert_eq!(chat_lines(&w, group), [(true, "hello".into()), refused, unknown]);
+    }
+
+    /// The session ended: a rejoin is a new one, and a message of the last
+    /// one never answered does not take the copy of the same text sent in it.
+    #[test]
+    fn a_new_session_does_not_wait_for_the_messages_of_the_last_one() {
+        let (mut w, group) = said("hello");
+        let closed = NetEvent::SessionClosed {
+            session: group,
+            reason: String::new(),
+        };
+        assert!(w.on_group_event(closed).is_none());
+        w.send_session_im(group, "hello");
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        let before = chat_lines(&w, group);
+        let copy = own_copy(&w, group, "hello");
+        w.apply(copy);
+        w.apply(message_error(group, "generic"));
+        w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW * 2);
+        assert_eq!(chat_lines(&w, group), before);
+    }
+
+    /// A message already in doubt when the session ended is still told.
+    #[test]
+    fn a_message_in_doubt_is_told_after_the_session_ended() {
+        let (mut w, group) = said("hello");
+        w.apply(message_error(group, "generic"));
+        let closed = NetEvent::SessionClosed {
+            session: group,
+            reason: String::new(),
+        };
+        assert!(w.on_group_event(closed).is_none());
+        w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW);
+        assert_eq!(chat_lines(&w, group).pop(), Some(unconfirmed("hello")));
     }
 
     /// A group we no longer belong to has nothing to join: the message
