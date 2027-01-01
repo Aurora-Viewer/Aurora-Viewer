@@ -13,7 +13,7 @@
 //! The poser's compact window, the default one (the title bar's button
 //! switches to the full window of `ui.rs`, and the choice is remembered):
 //! the subject (its picture opens the subject menu: you, your animesh and
-//! the nearby avatars to ask), the others posed, Start / Stop, the joint
+//! the avatars to ask or who accepted), the others posed, Start / Stop, the joint
 //! groups, the transform and the side, the selected joint, then the
 //! markers, the depth of field and the files. Posing goes through the
 //! markers and gizmos in the world; the joint list, the sliders and the

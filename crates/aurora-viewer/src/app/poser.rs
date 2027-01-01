@@ -104,6 +104,16 @@ impl App {
         if mode == "compact-crowd" {
             self.poser_crowd_demo();
         }
+        // consent-far: once she accepted (480), Nova stands 80 m away
+        if mode == "consent-far"
+            && self.frame_count == 485
+            && let Some(handle) = self.world.main_region
+        {
+            self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                handle,
+                objects: vec![crate::demo::poser::peer_far()],
+            });
+        }
         self.ik_editor.demo_tick(&self.world, self.frame_count, &format!("poser-{mode}"));
         // compact-save: Save's form opens (`poser::compact`)
         if mode == "compact-save" && self.frame_count == 490 {
@@ -200,7 +210,10 @@ impl App {
                         .data_mut(|d| d.insert_temp(egui::Id::unique("poser-subjects-open"), true));
                 }
                 if self.frame_count == 490
-                    && (mode == "consent-accept" || mode == "consent-withdraw" || mode == "compact-accept" || mode == "compact-long")
+                    && matches!(
+                        mode,
+                        "consent-accept" | "consent-withdraw" | "consent-far" | "compact-accept" | "compact-long"
+                    )
                 {
                     self.ik_editor.select_pose_subject(&self.world, peer);
                 }

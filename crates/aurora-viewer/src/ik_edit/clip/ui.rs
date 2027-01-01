@@ -805,9 +805,9 @@ pub(in crate::ik_edit) fn equal_width(ui: &egui::Ui, per_row: usize, buttons: &[
 
 impl Editor {
     /// Couple mode's section: who Person B is and the switch between the
-    /// two, or the nearby residents to pick B from, each with the posing
+    /// two, or the residents to pick B from, each with the posing
     /// consent's state (they accept as for the poser).
-    fn couple_ui(&mut self, ui: &mut egui::Ui, palette: &Palette, world: &World) {
+    pub(super) fn couple_ui(&mut self, ui: &mut egui::Ui, palette: &Palette, world: &World) {
         use crate::world::poser_consent::{self, Status};
         let size = egui::vec2(ui.available_width().min(260.0), ui.spacing().interact_size.y);
         ui.label(egui::RichText::new(aurora_i18n::tr!("anim-couple-title")).strong());
@@ -825,23 +825,18 @@ impl Editor {
             // Person B moved on screen, never in their animation
             ui.label(aurora_i18n::tr!("anim-couple-move"));
             let (mut local, turn) = self.couple_place_local(world);
+            let (least, most) = self.couple_reach(world);
             let mut degrees = turn.to_degrees();
             let mut changed = false;
             egui::Grid::new("couple-move").num_columns(2).show(ui, |ui| {
-                for (key, value) in [
-                    ("anim-couple-forward", &mut local.x),
-                    ("anim-couple-left", &mut local.y),
-                    ("anim-couple-up", &mut local.z),
+                for (key, value, range) in [
+                    ("anim-couple-forward", &mut local.x, least.x..=most.x),
+                    ("anim-couple-left", &mut local.y, least.y..=most.y),
+                    ("anim-couple-up", &mut local.z, least.z..=most.z),
                 ] {
                     ui.label(aurora_i18n::text(key));
                     changed |= ui
-                        .add(
-                            egui::DragValue::new(value)
-                                .speed(0.01)
-                                .range(-20.0..=20.0)
-                                .suffix(" m")
-                                .fixed_decimals(2),
-                        )
+                        .add(egui::DragValue::new(value).speed(0.01).range(range).suffix(" m").fixed_decimals(2))
                         .changed();
                     ui.end_row();
                 }
@@ -922,25 +917,7 @@ impl Editor {
             self.clip.mirror_wanted = Some(std::time::Instant::now());
             self.clip.error = None;
         }
-        let mut peers: Vec<(Uuid, String, f32)> = world
-            .objects
-            .iter()
-            .filter(|(_, object)| {
-                object.is_avatar()
-                    && object.full_id != world.agent_id
-                    && !world.is_local_copy(&object.full_id)
-                    && poser_consent::nearby(world, object.full_id)
-            })
-            .map(|(_, object)| {
-                let id = object.full_id;
-                (
-                    id,
-                    poser_consent::name(world, id),
-                    poser_consent::distance(world, id).unwrap_or(f32::MAX),
-                )
-            })
-            .collect();
-        peers.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let peers = world.poser_consent.listed(world);
         if peers.is_empty() {
             ui.label(egui::RichText::new(aurora_i18n::tr!("poser-nearby-none")).color(palette.muted));
         } else {
@@ -964,11 +941,15 @@ impl Editor {
             ui.label(egui::RichText::new(aurora_i18n::text(hint)).color(color));
         }
         let mut chosen = None;
-        for (id, name, distance) in peers.into_iter().take(12) {
+        for (place, (id, distance)) in peers.into_iter().enumerate() {
+            let status = world.poser_consent.status(id);
+            if !couple::offered(place, status) {
+                continue;
+            }
+            let name = poser_consent::name(world, id);
             ui.horizontal(|ui| {
-                let status = world.poser_consent.status(id);
                 let (icon, label, enabled) = match status {
-                    Status::Accepted => ("user-plus", aurora_i18n::tr!("anim-couple-use"), true),
+                    Status::Accepted => ("user-plus", aurora_i18n::tr!("anim-couple-use"), poser::has_frame(world, id)),
                     Status::Pending => ("clock-filled", aurora_i18n::tr!("poser-asked"), false),
                     Status::Refused => ("circle-x-filled", aurora_i18n::tr!("poser-refused"), false),
                     Status::NoAnswer => ("clock-filled", aurora_i18n::tr!("poser-no-answer"), false),
@@ -980,14 +961,20 @@ impl Editor {
                 } else {
                     widgets::ActionKind::Flat
                 };
-                if widgets::action_button_if(ui, palette, icon, label, kind, button, enabled).clicked() {
+                let mut response = widgets::action_button_if(ui, palette, icon, label, kind, button, enabled);
+                if status == Status::Accepted && !enabled {
+                    // accepted, with no skeleton to pose yet
+                    response = response.on_hover_text(aurora_i18n::text("poser-consent-loading"));
+                }
+                if response.clicked() {
                     match status {
                         Status::Accepted => chosen = Some(id),
                         Status::Ask => self.push_poser_request(poser::Request::Ask(id)),
                         _ => {}
                     }
                 }
-                ui.add(egui::Label::new(format!("{name} · {distance:.0} m")).truncate());
+                let label = distance.map_or_else(|| name.clone(), |d| format!("{name} · {d:.0} m"));
+                ui.add(egui::Label::new(label).truncate());
             });
         }
         if let Some(id) = chosen

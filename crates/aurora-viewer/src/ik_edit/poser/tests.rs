@@ -1281,6 +1281,12 @@ fn owned_animesh(world: &mut World, posed: bool) -> (usize, Uuid) {
 }
 /// Draws the poser window with its subject menu open, and the texts painted.
 fn draw_subject_menu(editor: &mut Editor, world: &World) -> Vec<crate::ui::widgets::elide_tests::Text> {
+    open_subject_menu(editor, world).1
+}
+fn open_subject_menu(
+    editor: &mut Editor,
+    world: &World,
+) -> (crate::ui::widgets::elide_tests::Frames, Vec<crate::ui::widgets::elide_tests::Text>) {
     use crate::ui::widgets::elide_tests::Frames;
     let mut frames = Frames::new();
     let p = crate::theme::Theme::default().palette();
@@ -1297,7 +1303,7 @@ fn draw_subject_menu(editor: &mut Editor, world: &World) -> Vec<crate::ui::widge
     for _ in 0..3 {
         texts = frames.run(Vec::new(), &mut draw);
     }
-    texts
+    (frames, texts)
 }
 #[test]
 fn an_owned_animesh_with_no_pose_yet_is_neither_offered_nor_picked() {
@@ -3572,6 +3578,117 @@ fn an_avatar_who_accepted_can_be_posed_by_a_click_before_any_menu_choice() {
         !editor.poseable_others(&world).contains(&world.agent_id),
         "the subject itself is not listed"
     );
+}
+
+#[test]
+fn a_subject_far_away_keeps_its_pose_and_stays_in_the_menu() {
+    let (mut world, mut editor) = fixture();
+    let peer = demo::poser::PEER;
+    let mut consent = std::mem::take(&mut world.poser_consent);
+    consent.request(&world, peer, Instant::now());
+    consent.demo_accept(&world, peer, std::time::Duration::ZERO);
+    world.poser_consent = consent;
+    let (animesh_index, animesh) = owned_animesh(&mut world, true);
+    world.avatar_poses.insert(peer, world.avatar_poses[&world.agent_id].clone());
+    editor.pick_subject(&world, animesh);
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, peer);
+    assert_eq!(editor.pose_layers(&world).len(), 3);
+    // both go 120 m away
+    let peer_index = world.objects.index_of_uuid(&peer).unwrap();
+    for index in [peer_index, animesh_index] {
+        world.objects.get_mut(index).unwrap().position.x += 120.0;
+    }
+    assert_eq!(subjects::eligibility_reason(&world, animesh), None);
+    assert_eq!(subjects::eligibility_reason(&world, peer), None);
+    let layers = editor.pose_layers(&world);
+    assert!(layers.contains_key(&peer) && layers.contains_key(&animesh), "both poses stay");
+    assert_eq!(editor.poser.subject, peer, "and so does the subject");
+    // left and taken up again from there
+    editor.pick_subject(&world, world.agent_id);
+    let others = editor.poseable_others(&world);
+    assert!(others.contains(&peer) && others.contains(&animesh));
+    for far in [animesh, peer] {
+        editor.pick_subject(&world, far);
+        assert_eq!(editor.poser.subject, far);
+    }
+    let texts = draw_subject_menu(&mut editor, &world);
+    let row = |index: usize| {
+        let at = |i: usize| Scene::object_transform(&world, i, Instant::now(), 0).unwrap().0;
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        aurora_i18n::tr!(
+            "poser-distance",
+            distance = aurora_i18n::number(f64::from(at(index).distance(at(own))), 1)
+        )
+        .to_string()
+    };
+    for index in [peer_index, animesh_index] {
+        let away = row(index);
+        assert!(texts.iter().any(|t| t.source == away), "{away} in the menu");
+    }
+}
+#[test]
+fn a_subject_seated_on_something_not_loaded_leaves_the_window_open_on_you() {
+    let (mut world, mut editor) = fixture();
+    let peer = demo::poser::PEER;
+    let mut consent = std::mem::take(&mut world.poser_consent);
+    consent.request(&world, peer, Instant::now());
+    consent.demo_accept(&world, peer, std::time::Duration::ZERO);
+    world.poser_consent = consent;
+    world.avatar_poses.insert(peer, world.avatar_poses[&world.agent_id].clone());
+    editor.pick_subject(&world, peer);
+    let index = world.objects.index_of_uuid(&peer).unwrap();
+    let standing = world.objects.get(index).unwrap().parent_id;
+    world.objects.get_mut(index).unwrap().parent_id = 4_040_404;
+    editor.pose_layers(&world);
+    assert!(subjects::allowed(&world, peer), "their permission stays");
+    assert_eq!(editor.poser.subject, world.agent_id);
+    assert!(editor.editor_frame(&world).is_some(), "the window has something to show");
+    let tip = aurora_i18n::text("poser-accepted");
+    let (mut frames, texts) = open_subject_menu(&mut editor, &world);
+    let button = texts.iter().find(|t| t.source == tip).expect("still listed").rect.center();
+    let p = crate::theme::Theme::default().palette();
+    let frame = editor.editor_frame(&world).unwrap();
+    let texts = frames.hover(button, |ui| editor.poser_ui(ui.ctx(), &p, &world, &frame));
+    let why = aurora_i18n::text("poser-consent-loading");
+    assert!(texts.iter().any(|t| t.source == why), "the greyed button says why");
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, world.agent_id, "not posable without a place");
+    // they stand up: the pose is still theirs
+    world.objects.get_mut(index).unwrap().parent_id = standing;
+    assert!(editor.pose_layers(&world).contains_key(&peer));
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, peer);
+}
+#[test]
+fn the_scene_is_asked_for_the_skeletons_of_the_subjects_only_while_an_editor_is_open() {
+    let (mut world, mut editor) = fixture();
+    let peer = demo::poser::PEER;
+    assert!(!editor.subjects_in_use(&world).contains(&peer), "nobody accepted");
+    let mut consent = std::mem::take(&mut world.poser_consent);
+    consent.request(&world, peer, Instant::now());
+    consent.demo_accept(&world, peer, std::time::Duration::ZERO);
+    world.poser_consent = consent;
+    let (_, animesh) = owned_animesh(&mut world, true);
+    editor.pick_subject(&world, animesh);
+    let asked = editor.subjects_in_use(&world);
+    assert!(asked.contains(&peer), "accepted: posable at once, so never without a skeleton");
+    assert!(asked.contains(&animesh), "posed");
+    // closed with "Stop when closed" off: the poses go on, nobody is offered
+    editor.poser.stop_on_close = false;
+    editor.close_poser();
+    let asked = editor.subjects_in_use(&world);
+    assert!(asked.contains(&animesh) && !asked.contains(&peer), "only who is posed");
+    editor.open = true;
+    editor.poser.active = false;
+    editor.clip.active = true;
+    let asked = editor.subjects_in_use(&world);
+    assert!(
+        asked.contains(&peer) && !asked.contains(&animesh),
+        "the animation editor offers those who accepted"
+    );
+    editor.clip.active = false;
+    assert!(editor.subjects_in_use(&world).is_empty(), "no editor open, no extra work");
 }
 
 #[test]

@@ -268,7 +268,7 @@ pub(super) fn scene_tiles(s: &Settings, panel: &SnapshotUi, given: &Given) -> Ve
             tr!("photo-look-others"),
             s.look_at_camera_others,
             None,
-            Some(tr!("photo-look-others-hint")),
+            Some(tr!("photo-look-accepted-hint")),
         ),
         (Flip::FreeCamera, tr!("photo-free-camera"), panel.free.on, held, None),
         (Flip::KeepFraming, tr!("photo-vf-keep-framing"), v.keep_framing, None, None),

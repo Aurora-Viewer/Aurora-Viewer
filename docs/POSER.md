@@ -21,7 +21,13 @@ status, "Visible to you only" with the full notice as tooltip, Start / Stop),
 the tabs, the joints column on the left and the selected joint on the right,
 then the file footer. The subject button opens a menu with yourself and your
 owned animesh roots, then every nearby avatar with its consent action (see
-Consent). Other subjects must be within 50 m, in the same region and unmuted.
+Consent), and whoever accepted, wherever they stand in the region. Other
+subjects must be in the same region and unmuted; no distance is asked of
+them, as in Firestorm (`FSFloaterPoser::couldAnimateAvatar`,
+`indra/newview/fsfloaterposer.cpp`). Posing other residents, with their
+consent, is Aurora's own. If the subject sits on something that is not
+loaded, the window goes back to you and their pose is kept; Accepted is
+greyed out for them until then.
 Several subjects can retain independent poses at once. Eligibility is
 checked every frame; losing it removes the corresponding local pose.
 An active pose follows shape and worn-mesh rest changes: joint positions and
@@ -99,7 +105,7 @@ an oval that follows the head.
 
 The subject menu (both windows) uses the People list's rows: the picture,
 the name over the account name, and the distance at the right in Near
-you's colours. A nearby avatar's square button reads Ask, Asked (a click
+you's colours. An avatar's square button reads Ask, Asked (a click
 cancels), Accepted (a click poses them), Declined or No answer.
 
 **Hiding the armature**: the eye (the full window's title bar, the compact
@@ -338,8 +344,11 @@ confirmation still require the human's action; saving never uploads.
 
 ## Consent
 
-The subject menu lists every nearby avatar without probing their viewer or
-bridge. Ask needs the worn bridge (the dialog is shown by its query
+The subject menu lists every avatar within 50 m without probing their viewer
+or bridge: only someone that near can be asked. Once they accepted, they can
+be posed at any distance in the region while their avatar is loaded, and stay
+in the menu, in couple mode's list and in the photo window's look at the
+camera. Ask needs the worn bridge (the dialog is shown by its query
 service): until that service answers the button is disabled and the menu says
 why: the bridge is starting, it was taken off, it failed, or it is worn but
 its query script stays silent for 10 seconds. The last two offer **Repair
@@ -411,7 +420,8 @@ This does not validate real two-client LSL delivery.
 
 Offline demos use `AURORA_DEMO=1` and `AURORA_DEMO_POSER=` with `self`, `frame`,
 `connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `arm`, `bvh`, `bvh-move`, `animesh`,
-`consent-accept`, `consent-refuse`, `consent-timeout` or `consent-withdraw`.
+`consent-accept`, `consent-refuse`, `consent-timeout`, `consent-withdraw` or
+`consent-far`.
 Capture frame 620. The synthetic answers exercise the real consent state
 machine; they are not a substitute for the real dialog between two
 residents.

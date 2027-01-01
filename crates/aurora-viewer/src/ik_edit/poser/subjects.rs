@@ -37,12 +37,11 @@ fn animesh_root(world: &World, index: usize, object: &crate::world::objects::Obj
     object.extra.extended_mesh_flags.unwrap_or(0) & aurora_prim::extra::EXTENDED_MESH_ANIMATED != 0
         && Scene::skeleton_owner(world, index).is_some_and(|(owner, root)| owner == object.full_id && root == index)
 }
+/// Why a subject may not be posed now, or None. The region is the limit, with
+/// no distance, as in Firestorm (`FSFloaterPoser::couldAnimateAvatar`,
+/// indra/newview/fsfloaterposer.cpp). Posing another resident, with their
+/// consent, is ours: Firestorm poses you and your animesh only.
 pub(super) fn eligibility_reason(world: &World, id: Uuid) -> Option<&'static str> {
-    eligibility_reason_from(world, id, own_position(world))
-}
-/// `eligibility_reason` with your position already known (`own_position`):
-/// the cheap tests first, the object's own transform last.
-pub(super) fn eligibility_reason_from(world: &World, id: Uuid, own_at: Option<Vec3>) -> Option<&'static str> {
     if id == world.agent_id {
         return id.is_nil().then_some("not-owned");
     }
@@ -67,13 +66,7 @@ pub(super) fn eligibility_reason_from(world: &World, id: Uuid, own_at: Option<Ve
     if object.key.region != own.key.region || Some(object.key.region) != world.main_region {
         return Some("other-region");
     }
-    if world.mutes.is_muted_id(&id) {
-        return Some("muted");
-    }
-    if !distance_from(world, index, own_at).is_some_and(|d| d <= 50.0) {
-        return Some("too-far");
-    }
-    None
+    world.mutes.is_muted_id(&id).then_some("muted")
 }
 /// Whether an object is yours to pose. The simulator leaves OwnerID empty
 /// in most object updates and fills it only with ObjectProperties (a
@@ -100,8 +93,16 @@ fn distance_from(world: &World, index: usize, own_at: Option<Vec3>) -> Option<f3
 /// Whether the poser can open on this subject now: an animesh whose
 /// skeleton is not posed yet (its rigged mesh still loading) has no frame,
 /// and the poser window would show nothing for it.
-pub(super) fn has_frame(world: &World, id: Uuid) -> bool {
+pub(in crate::ik_edit) fn has_frame(world: &World, id: Uuid) -> bool {
     id == world.agent_id || Frame::subject(world, id).is_some()
+}
+/// Whether a resident's avatar has no known place: seated on something that
+/// is not loaded.
+pub(in crate::ik_edit) fn unplaced(world: &World, id: Uuid) -> bool {
+    id != world.agent_id
+        && world.objects.index_of_uuid(&id).is_some_and(|index| {
+            world.objects.get(index).is_some_and(|o| o.is_avatar()) && Scene::object_transform(world, index, Instant::now(), 0).is_none()
+        })
 }
 pub(super) fn allowed(world: &World, id: Uuid) -> bool {
     eligibility_reason(world, id).is_none()
@@ -166,7 +167,9 @@ impl Editor {
             return Default::default();
         }
         self.poser.sessions.retain(|id, _| allowed(world, *id));
-        if !allowed(world, self.poser.subject) {
+        // someone with no place has no frame either, and the window would show
+        // nothing: back to you, their pose kept for when they have one
+        if !allowed(world, self.poser.subject) || unplaced(world, self.poser.subject) {
             self.poser.subject = world.agent_id;
             self.selected = None;
             // a click beside on them must not leave you with none
@@ -193,8 +196,27 @@ impl Editor {
             .map(|(id, s)| (*id, s.pose.clone()))
             .collect()
     }
-    /// Who else a click can pose: those already posed, and the nearby
-    /// avatars who accepted, before they are chosen once in the menu.
+    /// The people and animesh whose skeleton the poser and the animation
+    /// editor need wherever the camera looks from: those posed, and, while a
+    /// window offers them, those who accepted. The scene stops posing an avatar a little past the draw
+    /// distance (`Scene::watched` says for whom it does not); without a
+    /// skeleton the subject would have no frame, and the window nothing to
+    /// show.
+    pub fn subjects_in_use(&self, world: &World) -> Vec<Uuid> {
+        if !self.poser.active && !self.clip.active {
+            return Vec::new();
+        }
+        let consent = &world.poser_consent;
+        let posed = self.poser.sessions.keys().copied().filter(|_| self.poser.active);
+        // (a pose kept by "stop when closed" off goes on with its window closed)
+        consent
+            .accepted_peers()
+            .filter(|peer| self.open && consent.can_pose(world, *peer))
+            .chain(posed)
+            .collect()
+    }
+    /// Who else a click can pose: those already posed, and the avatars who
+    /// accepted, before they are chosen once in the menu.
     pub(super) fn poseable_others(&self, world: &World) -> Vec<Uuid> {
         let mut ids: Vec<Uuid> = self.poser.sessions.keys().copied().collect();
         ids.extend(
@@ -549,7 +571,7 @@ impl Editor {
         Some(edited)
     }
     /// The subject button: picture, name and kind, opening the subject menu
-    /// (you and your animesh, then the nearby avatars with their consent
+    /// (you and your animesh, then the avatars with their consent
     /// action; the consent itself is the app's, through `Request`).
     pub(super) fn subject_button(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
         let name = subject_name(world, &self.poser.subject_names, self.poser.subject);
@@ -606,9 +628,9 @@ impl Editor {
     }
     /// The subject menu, in the People list's look (its rows: the round
     /// picture, the name over the account name, the face lit under the
-    /// pointer): you and your animesh, then the nearby avatars with their
-    /// distance and a square button for the consent (Ask, Asked, Accepted,
-    /// Refused), and the privacy setting.
+    /// pointer): you and your animesh, then the nearby avatars, and those who
+    /// accepted farther away, with their distance and a square button for the
+    /// consent (Ask, Asked, Accepted, Refused), and the privacy setting.
     pub(super) fn subject_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
         self.poser
             .subject_name_requested
@@ -660,7 +682,7 @@ impl Editor {
             }
             // a rigged mesh still loading has no pose yet: the poser would
             // open on nothing (`Frame::subject`), so it waits in the log
-            let reason = eligibility_reason_from(world, id, own_at).or_else(|| (!has_frame(world, id)).then_some("no-pose"));
+            let reason = eligibility_reason(world, id).or_else(|| (!has_frame(world, id)).then_some("no-pose"));
             match reason {
                 None => {
                     self.request_subject_name(world, id);
@@ -692,16 +714,9 @@ impl Editor {
             }
         }
         ui.add_space(4.0);
-        menu::section(ui, p, aurora_i18n::text("poser-nearby-section"));
-        let mut peers: Vec<(Uuid, f32)> = world
-            .objects
-            .avatars()
-            .map(|(_, o)| o.full_id)
-            .filter(|id| *id != world.agent_id && poser_consent::nearby(world, *id))
-            .map(|id| (id, poser_consent::distance(world, id).unwrap_or(f32::MAX)))
-            .collect();
+        menu::section(ui, p, aurora_i18n::text("poser-avatars-section"));
         // nearest first, as Near you
-        peers.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let peers = world.poser_consent.listed(world);
         for (peer, distance) in &peers {
             let peer = *peer;
             let status = world.poser_consent.status(peer);
@@ -710,10 +725,12 @@ impl Editor {
                 .get(&peer)
                 .map_or_else(|| poser_consent::name(world, peer), |n| n.display(&names.options));
             let account = names.get(&peer).map(|n| n.username.clone()).filter(|u| *u != name);
-            let away = aurora_i18n::tr!("poser-distance", distance = aurora_i18n::number(f64::from(*distance), 1)).to_string();
             let detail = Detail {
                 text: account.unwrap_or_default(),
-                end: Some((away, range_color(p, *distance))),
+                end: distance.map(|d| {
+                    let away = aurora_i18n::tr!("poser-distance", distance = aurora_i18n::number(f64::from(d), 1)).to_string();
+                    (away, range_color(p, d))
+                }),
             };
             let ready = self.poser.bridge == QueryState::Ready;
             let consent = match status {
@@ -731,13 +748,16 @@ impl Editor {
                     accent: false,
                     enabled: true,
                 },
-                Status::Accepted => Consent {
-                    icon: "check",
-                    label: aurora_i18n::text("poser-accepted"),
-                    tip: aurora_i18n::text("poser-consent-ready"),
-                    accent: true,
-                    enabled: true,
-                },
+                Status::Accepted => {
+                    let ready = has_frame(world, peer);
+                    Consent {
+                        icon: "check",
+                        label: aurora_i18n::text("poser-accepted"),
+                        tip: aurora_i18n::text(if ready { "poser-consent-ready" } else { "poser-consent-loading" }),
+                        accent: true,
+                        enabled: ready,
+                    }
+                }
                 Status::Refused => Consent {
                     icon: "x",
                     label: aurora_i18n::text("poser-refused"),
@@ -834,7 +854,7 @@ fn range_color(p: &Palette, distance: f32) -> egui::Color32 {
     }
 }
 
-/// The consent button of a nearby avatar's row.
+/// The consent button of an avatar's row.
 struct Consent<'a> {
     icon: &'a str,
     label: &'a str,
@@ -909,7 +929,8 @@ fn person_row(
     if let (Some(consent), Some(b), Some(at)) = (consent, button, button_rect) {
         widgets::paint_tile_button(ui, p, at, consent.icon, consent.label, consent.accent, consent.enabled, b.hovered());
         b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, consent.enabled, consent.label));
-        clicked_button = consent.enabled && b.on_hover_text(consent.tip).clicked();
+        // the tip first: a greyed button says why it waits
+        clicked_button = b.on_hover_text(consent.tip).clicked() && consent.enabled;
     }
     row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, name));
     // a cut name or account shows whole under the pointer

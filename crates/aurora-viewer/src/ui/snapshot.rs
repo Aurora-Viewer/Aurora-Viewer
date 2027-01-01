@@ -1228,7 +1228,7 @@ impl SnapshotUi {
             aurora_i18n::tr!("photo-look-others"),
             Some(Hint {
                 short: aurora_i18n::tr!("photo-look-others-short"),
-                long: aurora_i18n::tr!("photo-look-others-hint"),
+                long: aurora_i18n::tr!("photo-look-accepted-hint"),
             }),
             |ui| {
                 widgets::switch(ui, p, &mut s.look_at_camera_others);
@@ -3675,7 +3675,7 @@ mod tests {
         rows.push(label(tr!("photo-free-camera-controls")));
         for (name, long) in [
             (tr!("photo-look-at-camera"), tr!("photo-look-at-camera-hint")),
-            (tr!("photo-look-others"), tr!("photo-look-others-hint")),
+            (tr!("photo-look-others"), tr!("photo-look-accepted-hint")),
             (tr!("photo-look-intensity"), tr!("photo-look-intensity-hint")),
         ] {
             rows.extend([label(name), hint(long)]);

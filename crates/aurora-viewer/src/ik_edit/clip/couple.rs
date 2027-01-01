@@ -34,7 +34,7 @@ pub(in crate::ik_edit) struct Person {
 /// Who Person B is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ik_edit) enum Partner {
-    /// A resident nearby who accepted to be posed (`poser_consent`).
+    /// A resident of the region who accepted to be posed (`poser_consent`).
     Avatar(Uuid),
     /// A mirror of our own avatar (`World::spawn_mirror`), to animate a
     /// couple alone: no one to ask.
@@ -64,6 +64,26 @@ pub(in crate::ik_edit) struct Couple {
     /// Where B is moved on screen: a shift in the region (metres) and a
     /// turn about their pelvis (radians), never part of their animation.
     pub(in crate::ik_edit) place: (Vec3, f32),
+    /// The shift Face to face gave last: the fields reach 20 m around it
+    /// too, since B may stand anywhere in the region (`reach`).
+    met: Vec3,
+}
+
+/// How far the fields move B from where they stand, and from where Face to
+/// face put them, in metres.
+const REACH: f32 = 20.0;
+
+/// The least and the most of each field, from the Face to face shift `met`
+/// and the shift `now`, both in A's facing. `now` is always within: A may
+/// have turned since it was set, and an edit must not pull B back.
+fn reach(met: Vec3, now: Vec3) -> (Vec3, Vec3) {
+    ((met.min(Vec3::ZERO) - REACH).min(now), (met.max(Vec3::ZERO) + REACH).max(now))
+}
+
+/// Whether the list of people to pick B from shows the one at `place`: the
+/// twelve nearest, and whoever accepted farther down.
+pub(super) fn offered(place: usize, status: crate::world::poser_consent::Status) -> bool {
+    place < 12 || status == crate::world::poser_consent::Status::Accepted
 }
 
 impl Couple {
@@ -246,6 +266,7 @@ impl Editor {
             pending_switch: false,
             select_after: None,
             place: (Vec3::ZERO, 0.0),
+            met: Vec3::ZERO,
         });
         // A is set aside, B's state starts empty
         self.swap_person();
@@ -381,12 +402,20 @@ impl Editor {
         self.clip.couple_files = Some(files::CoupleFiles { a, b, position, yaw });
     }
     /// Move Person B on screen: `local` is the shift in A's facing (forward,
-    /// left, up, metres), `turn` B's turn (radians). Kept within 20 m.
+    /// left, up, metres), `turn` B's turn (radians). Kept within
+    /// `couple_reach`.
     pub(in crate::ik_edit) fn set_couple_place(&mut self, world: &World, local: Vec3, turn: f32) {
+        let (least, most) = self.couple_reach(world);
         let Some(couple) = self.clip.couple.as_mut() else { return };
         let facing = a_facing(world);
-        let local = local.clamp(Vec3::splat(-20.0), Vec3::splat(20.0));
+        let local = local.clamp(least, most);
         couple.place = (Quat::from_rotation_z(facing) * local, turn);
+    }
+    /// The least and the most of B's shift in A's facing, for the fields.
+    pub(in crate::ik_edit) fn couple_reach(&self, world: &World) -> (Vec3, Vec3) {
+        let met = self.clip.couple.as_ref().map_or(Vec3::ZERO, |couple| couple.met);
+        let (now, _) = self.couple_place_local(world);
+        reach(Quat::from_rotation_z(-a_facing(world)) * met, now)
     }
     /// B's shift in A's facing, and B's turn, for the fields.
     pub(in crate::ik_edit) fn couple_place_local(&self, world: &World) -> (Vec3, f32) {
@@ -411,6 +440,7 @@ impl Editor {
         let turn = (turn + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         if let Some(couple) = self.clip.couple.as_mut() {
             couple.place = (shift, turn);
+            couple.met = shift;
         }
     }
     /// Where Person B is moved on screen, for `World::couple_place`.
@@ -513,7 +543,8 @@ impl Editor {
         }
     }
     /// A switch asked for while a preview was building, and the partner
-    /// gone (they withdrew their consent, or are no longer there).
+    /// gone (they withdrew their consent, are no longer there, or sit on
+    /// something not loaded: with no place the window would show nothing).
     pub(in crate::ik_edit) fn tick_couple(&mut self, world: &World) {
         let Some(couple) = self.clip.couple.as_ref() else { return };
         if !self.clip.active {
@@ -523,7 +554,7 @@ impl Editor {
         let partner = couple.partner;
         let pending_switch = couple.pending_switch;
         let present = match partner {
-            Partner::Avatar(id) => world.poser_consent.can_pose(world, id),
+            Partner::Avatar(id) => world.poser_consent.can_pose(world, id) && !poser::unplaced(world, id),
             Partner::Mirror(id) => world.is_mirror(&id) && world.objects.index_of_uuid(&id).is_some(),
         };
         if !present {
@@ -705,6 +736,7 @@ mod tests {
             pending_switch: false,
             select_after: None,
             place: (Vec3::ZERO, 0.0),
+            met: Vec3::ZERO,
         });
         editor
     }
@@ -775,6 +807,118 @@ mod tests {
         assert_eq!(editor.selected, Some(elbow));
         assert!(editor.clip.selected_keys.contains(&(elbow, document::Channel::Both, 0)));
         assert_eq!(editor.clip.undo.len(), 1);
+    }
+
+    #[test]
+    fn face_to_face_holds_with_a_partner_far_away_and_the_fields_move_them_from_there() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = Uuid::from_u128(1);
+        let a = Mat4::from_rotation_translation(Quat::from_rotation_z(0.7), Vec3::new(30.0, 40.0, 25.0));
+        let b = Mat4::from_translation(Vec3::new(150.0, 90.0, 60.0));
+        world.avatar_models.insert(world.agent_id, a);
+        world.avatar_models.insert(Uuid::from_u128(42), b);
+        let mut editor = couple_editor(&lib);
+        editor.couple_face_to_face(&world);
+        let (met, turn) = editor.couple_place_local(&world);
+        assert!(met.length() > 100.0);
+        // the fields hold the value as it is, and a small move stays small
+        let (least, most) = editor.couple_reach(&world);
+        assert!(met.cmpge(least).all() && met.cmple(most).all());
+        for step in [Vec3::new(0.3, 0.0, 0.0), Vec3::new(-0.3, 0.2, -0.1)] {
+            editor.set_couple_place(&world, met + step, turn);
+            assert!(editor.couple_place_local(&world).0.abs_diff_eq(met + step, 1e-3));
+        }
+        // back where they stand, then within 20 m of it as before
+        editor.set_couple_place(&world, Vec3::ZERO, 0.0);
+        assert!(editor.couple_place_local(&world).0.abs_diff_eq(Vec3::ZERO, 1e-3));
+        assert_eq!(reach(Vec3::ZERO, Vec3::ZERO), (Vec3::splat(-20.0), Vec3::splat(20.0)));
+        // at a corner of the reach, then A turns: a small edit stays small
+        editor.clip.couple.as_mut().expect("couple").met = Vec3::ZERO;
+        editor.set_couple_place(&world, Vec3::new(20.0, 20.0, 0.0), 0.0);
+        let turned = Mat4::from_rotation_translation(Quat::from_rotation_z(0.7 + 0.785), Vec3::new(30.0, 40.0, 25.0));
+        world.avatar_models.insert(world.agent_id, turned);
+        let (now, _) = editor.couple_place_local(&world);
+        assert!(now.x > 28.0);
+        let closer = now - Vec3::new(0.1, 0.0, 0.0);
+        editor.set_couple_place(&world, closer, 0.0);
+        assert!(editor.couple_place_local(&world).0.abs_diff_eq(closer, 1e-3));
+    }
+
+    /// You and a resident who accepted, yours the only skeleton posed yet.
+    fn world_with_peer(lib: &Arc<AvatarLibrary>) -> (World, Uuid) {
+        use crate::demo;
+        let mut world = World::new(lib.clone());
+        world.agent_id = demo::DEMO_AGENT;
+        world.main_region = Some(1);
+        for object in [demo::action_avatar(false), demo::poser::peer()] {
+            world.apply(aurora_net::NetEvent::ObjectUpdates {
+                handle: 1,
+                objects: vec![object],
+            });
+        }
+        let rig = &lib.rig;
+        let bind = rig.world_with(&rig.local_rot, Vec3::ZERO, &rig.local_pos, &rig.scale);
+        let pose = bind.iter().zip(&rig.default_world_inv).map(|(p, i)| *p * *i).collect();
+        world.avatar_poses.insert(world.agent_id, pose);
+        let peer = demo::poser::PEER;
+        let mut consent = std::mem::take(&mut world.poser_consent);
+        consent.request(&world, peer, Instant::now());
+        consent.demo_accept(&world, peer, std::time::Duration::ZERO);
+        world.poser_consent = consent;
+        (world, peer)
+    }
+
+    #[test]
+    fn a_partner_seated_on_something_not_loaded_ends_couple_mode_and_keeps_their_animation() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let (mut world, peer) = world_with_peer(&lib);
+        let mut editor = couple_editor(&lib);
+        editor.clip.couple.as_mut().expect("couple").partner = Partner::Avatar(peer);
+        editor.switch_person();
+        editor.tick_couple(&world);
+        assert!(editor.clip.couple.as_ref().is_some_and(|c| c.editing_b));
+        let index = world.objects.index_of_uuid(&peer).expect("peer");
+        world.objects.get_mut(index).expect("peer").parent_id = 4_040_404;
+        editor.tick_couple(&world);
+        assert!(editor.clip.couple.is_none());
+        assert_eq!(editor.edited_subject(&world), world.agent_id, "the window has you to show");
+        assert_eq!(editor.clip.document.as_ref().map(|d| d.name.as_str()), Some("Hug"));
+        assert!(editor.clip.history.iter().any(|d| d.name == "Hug B"));
+        assert_eq!(editor.clip.error.as_deref(), Some(aurora_i18n::text("anim-couple-partner-left")));
+    }
+
+    #[test]
+    fn a_partner_who_accepted_can_be_used_once_their_skeleton_is_there() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let lib = Arc::new(AvatarLibrary::load());
+        let (mut world, peer) = world_with_peer(&lib);
+        let mut editor = couple_editor(&lib);
+        editor.clip.couple = None;
+        let palette = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let label = aurora_i18n::text("anim-couple-use");
+        let tip = aurora_i18n::text("poser-consent-loading");
+        frames.run(Vec::new(), |ui| editor.couple_ui(ui, &palette, &world));
+        let texts = frames.run(Vec::new(), |ui| editor.couple_ui(ui, &palette, &world));
+        let at = texts.iter().find(|t| t.source == label).expect("Use").rect.center();
+        let texts = frames.hover(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert!(texts.iter().any(|t| t.source == tip), "it says what it waits for");
+        frames.click(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert!(editor.clip.couple.is_none() && editor.clip.error.is_none(), "greyed");
+        let pose = world.avatar_poses[&world.agent_id].clone();
+        world.avatar_poses.insert(peer, pose);
+        let texts = frames.hover(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert!(!texts.iter().any(|t| t.source == tip));
+        frames.click(at, |ui| editor.couple_ui(ui, &palette, &world));
+        assert_eq!(editor.couple_partner(), Some(peer));
+    }
+
+    #[test]
+    fn the_partner_list_shows_the_nearest_and_whoever_accepted() {
+        use crate::world::poser_consent::Status;
+        assert!(offered(11, Status::Ask) && !offered(12, Status::Ask));
+        assert!(!offered(12, Status::Pending) && offered(40, Status::Accepted));
     }
 
     #[test]

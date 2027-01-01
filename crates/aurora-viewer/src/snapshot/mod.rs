@@ -268,7 +268,7 @@ pub struct Settings {
     /// "Look at camera"; the eyes do the rest. 100 faces it, about 50 a
     /// three-quarter turn, 0 a side glance of the eyes alone.
     pub look_intensity: u8,
-    /// "Others look at camera": while the photo window is open, the nearby
+    /// "Others look at camera": while the photo window is open, the
     /// avatars whose owners accepted our posing request look at the
     /// camera too, on our viewer only (`app::photo_gaze`). Off.
     pub look_at_camera_others: bool,

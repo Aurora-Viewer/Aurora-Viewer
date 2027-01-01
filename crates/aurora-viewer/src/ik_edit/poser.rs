@@ -44,6 +44,7 @@ mod ui;
 mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
+pub(super) use subjects::{has_frame, unplaced};
 #[cfg(test)]
 mod tests;
 
@@ -125,7 +126,7 @@ impl Default for Config {
 }
 /// What the poser window asks of the app, which owns the consent state,
 /// the bridge and the simulator object-property requests: the subject menu
-/// lists the nearby avatars with their consent action, and asks for the
+/// lists the avatars with their consent action, and asks for the
 /// names of your animesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -947,7 +948,10 @@ impl Editor {
             self.commit_poser_manipulation(rig, &frame, false);
         }
         if frame == 510
-            && (mode == "poser-animesh" || mode == "poser-consent-accept" || mode == "poser-consent-withdraw")
+            && matches!(
+                mode,
+                "poser-animesh" | "poser-consent-accept" | "poser-consent-withdraw" | "poser-consent-far"
+            )
             && let Some(frame) = self.editor_frame(world)
         {
             let rig = &world.avatar_lib.rig;
