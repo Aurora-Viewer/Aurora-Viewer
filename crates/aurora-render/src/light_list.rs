@@ -231,6 +231,11 @@ impl LightList {
         }
     }
 
+    /// Includes projectors beyond the frame uniform's two masks.
+    pub(crate) fn has_projectors(&self) -> bool {
+        !self.projectors.is_empty()
+    }
+
     /// Write `lights` ([`MAX`] at most) for the frame, those of `merged` with
     /// their strongest lamp (`FrameParams::lights_merged`). `tiles` off puts every
     /// light in every set (AURORA_LIGHT_TILES=0). `shadow_maps`: light and
@@ -1100,7 +1105,13 @@ fn next_whole(walk: ptr<function, LightWalk>, most: u32) -> i32 { return -1; }
 ",
         );
         source += walk_struct(&common);
-        let constants = ["WALK_FIRST", "WALK_END_SHIFT", "WALK_PROJECTORS", "WALK_REACHED"];
+        let constants = [
+            "WALK_FIRST",
+            "WALK_END_SHIFT",
+            "WALK_PROJECTORS",
+            "WALK_REACHED",
+            "FOLD_BLEND_POINTS",
+        ];
         source += &shader_function(&common, "listed_word", &constants);
         source += "var<private> listed_point: vec3<f32>;\n";
         for name in [

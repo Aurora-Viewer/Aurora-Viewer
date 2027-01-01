@@ -374,6 +374,8 @@ const GROUND_BYTES_PER_M2: f64 = 512.0;
 /// Bytes of one reflection probe (six faces of 128 x 128 Rgba16Float with
 /// their levels, and its irradiance).
 const PROBE_BYTES: u64 = 1_100_000;
+// Only local captures use the four Depth32Float tiles (Renderer::make_probes).
+const PROBE_SHADOW_BYTES: u64 = 16 * (aurora_render::probes::SHADOW_SIZE as u64).pow(2);
 
 /// The window the boost draws in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,6 +390,10 @@ pub struct Screen {
     /// The reflections, once on, keep their normals in 16 bits
     /// (`Settings::normals_high`).
     pub wide_normals: bool,
+}
+
+fn probe_slots(v: &Values) -> u32 {
+    crate::scene::probes::request(v.reflection_probes, v.probe_count).1
 }
 
 /// MSAA samples the values `v`, in the photo's order, are drawn with: none
@@ -420,7 +426,8 @@ fn held_bytes(v: &Values, screen: Screen) -> u64 {
     let ground = std::f64::consts::PI * f64::from(v.draw_distance).powi(2) * GROUND_BYTES_PER_M2;
     // HDR colour and depth at a fraction of the screen
     let reflection = |step: u8| (px * f64::from(Settings::reflection_scale(step)).powi(2) * 12.0) as u64;
-    let probes = u64::from(v.probe_count.clamp(8, 256)) * PROBE_BYTES;
+    let slots = probe_slots(v);
+    let probes = u64::from(slots) * PROBE_BYTES + if slots > 1 { PROBE_SHADOW_BYTES } else { 0 };
     msaa + shadows + ground as u64 + reflection(v.water_reflections) + reflection(v.mirrors) + probes
 }
 
@@ -453,8 +460,11 @@ pub fn made_bytes(from: &Values, to: &Values, screen: Screen) -> u64 {
             (px * f64::from(Settings::reflection_scale(a)).powi(2) * 12.0) as u64
         }
     };
-    let probes = if from.probe_count != to.probe_count {
-        u64::from(from.probe_count.clamp(8, 256)) * PROBE_BYTES
+    let old_slots = probe_slots(from);
+    let new_slots = probe_slots(to);
+    let probes = if old_slots != new_slots {
+        // The atlas is reused when both sets include local probes.
+        u64::from(old_slots) * PROBE_BYTES + if old_slots > 1 && new_slots == 1 { PROBE_SHADOW_BYTES } else { 0 }
     } else {
         0
     };
@@ -997,6 +1007,33 @@ mod tests {
         }
         held.restore(&mut s);
         assert_eq!((s.antialiasing, s.blend_order), (6, 4));
+    }
+
+    #[test]
+    fn a_photo_counts_the_local_probe_atlas_only_when_it_is_replaced() {
+        let off = Values {
+            reflection_probes: 0,
+            probe_count: 8,
+            ..user()
+        };
+        let local = Values {
+            reflection_probes: 1,
+            ..off
+        };
+        let full = Values {
+            reflection_probes: 3,
+            ..off
+        };
+        let s = screen(1340, 963);
+        assert_eq!(made_bytes(&local, &full, s), 0);
+        if crate::scene::probes::level_override().is_some() {
+            assert_eq!(extra_bytes(&off, &local, s), 0);
+            assert_eq!(made_bytes(&local, &off, s), 0);
+        } else {
+            assert_eq!(extra_bytes(&off, &local, s), 7 * PROBE_BYTES + PROBE_SHADOW_BYTES);
+            assert_eq!(made_bytes(&off, &local, s), PROBE_BYTES);
+            assert_eq!(made_bytes(&local, &off, s), 8 * PROBE_BYTES + PROBE_SHADOW_BYTES);
+        }
     }
 
     #[test]

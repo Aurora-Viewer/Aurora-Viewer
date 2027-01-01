@@ -472,6 +472,7 @@ impl App {
             cube: Some(next as u8),
             id: self.capture_360.noted.as_ref().map_or(0, |n| n.id),
             preview: false,
+            more: false,
         });
         self.capture_360.face_frame = Some(size);
     }
