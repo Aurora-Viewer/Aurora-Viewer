@@ -8506,6 +8506,11 @@ mod imp {
         use crate::{DlssModel, DlssRrModel};
 
         #[test]
+        fn only_a_start_through_streamline_does_not_hold_the_window() {
+            assert_eq!(crate::dlss_start::HOLDS, super::sl::SHIM != "sl.interposer.dll");
+        }
+
+        #[test]
         fn a_ray_reconstruction_model_leaves_super_resolution_as_it_is() {
             let sr = |rr_model| shape((960, 540), (1920, 1080), (DlssModel::default(), rr_model), false);
             assert!(sr(DlssRrModel::D) == sr(DlssRrModel::E));

@@ -78,7 +78,8 @@ pub fn dlss_support() -> DlssSupport {
 }
 /// DLSS was chosen while the viewer runs and NVIDIA's library is about to
 /// start, or starting, for the first time: the window stands still meanwhile,
-/// which Preferences says (dlss_start.rs).
+/// which Preferences says (dlss_start.rs). Never with Streamline, which does
+/// not hold it.
 pub fn dlss_starting() -> bool {
     dlss_start::starting()
 }

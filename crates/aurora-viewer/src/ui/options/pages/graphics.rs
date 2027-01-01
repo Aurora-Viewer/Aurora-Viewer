@@ -587,7 +587,7 @@ fn anti_aliasing(cx: &mut Cx) {
         cx.st.dlss_install.ask();
     }
     // chosen while the viewer runs, NVIDIA's library holds the window as it
-    // starts: said before it does
+    // starts (not with Streamline): said before it does
     if cx.st.dlss == aurora_render::DlssSupport::Ready && aurora_render::dlss_starting() {
         cx.note(tr!("ui-options-dlss-starting"));
     }

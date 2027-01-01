@@ -17342,7 +17342,8 @@ impl Backend {
             self.rt_aside.sooner(Instant::now());
         }
         let mut settings = self.with_rt_aside(settings, memory_reported, held || rt_held || params.film_job.is_some());
-        // (DLSS's first start holds the window: once Preferences has said so)
+        // (where DLSS's first start holds the window: once Preferences has
+        // said so)
         let dlss = matches!(settings.aa, AntiAliasing::Fsr(_)) && crate::dlss::wanted(settings.dlss);
         if !self.external && crate::dlss_start::waits(dlss) {
             (settings.aa, settings.dlss) = (self.settings.aa, self.settings.dlss);
