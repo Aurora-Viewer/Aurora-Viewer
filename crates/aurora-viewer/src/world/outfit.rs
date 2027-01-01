@@ -152,9 +152,9 @@ pub struct OutfitRestore {
     next_pending_poll: Option<Instant>,
     bake_requested: Option<i32>,
     bake_retries: u32,
-    /// Rebake: the COF version the server answered last, taken as received
-    /// (syncCofVersionAndRefreshCoro slams mLastUpdateReceivedCOFVersion),
-    /// and an IncrementCOFVersion request waiting for its answer.
+    /// Rebake: the COF version the server answered last (an appearance older
+    /// than it is stale), and whether an IncrementCOFVersion request waits
+    /// for its answer.
     stepped_cof_version: i32,
     stepping: bool,
     /// The first login's outfit, until the app takes it.
@@ -881,9 +881,11 @@ impl OutfitRestore {
     }
 
     /// The server answered the IncrementCOFVersion request: its version is
-    /// the folder's and counts as received (the viewer's own tends to be
-    /// ahead), then a bake is requested even when it failed, as
-    /// syncCofVersionAndRefreshCoro does.
+    /// the folder's, then a bake is requested for it, or for the folder's
+    /// version as it was when the step failed. Unlike
+    /// syncCofVersionAndRefreshCoro, the stepped version does not count as
+    /// received: that skips the request, and the region sends no appearance
+    /// for the new version by itself.
     pub fn on_cof_stepped(&mut self, version: Option<i32>, inv: &mut Inventory, received: i32) {
         self.stepping = false;
         self.follow_cof(inv);
@@ -893,8 +895,11 @@ impl OutfitRestore {
             }
             self.cof_version = v;
             self.stepped_cof_version = v;
-            self.bake_requested = Some(v);
         }
+        // a new request of its own: what was asked before may be ahead of the
+        // server's version or have failed, and its retries are spent
+        self.bake_requested = None;
+        self.bake_retries = 0;
         self.request_bake(received);
     }
 
@@ -922,7 +927,6 @@ impl OutfitRestore {
     /// LLAppearanceMgr::requestServerAppearanceUpdate (skipped when the
     /// server already sent an appearance for this COF version).
     fn request_bake(&mut self, received: i32) {
-        let received = received.max(self.stepped_cof_version);
         if self.cof_version < 0 || self.cof_version <= received || self.bake_requested.is_some_and(|v| v >= self.cof_version) {
             return;
         }
@@ -1613,7 +1617,7 @@ mod tests {
     }
 
     #[test]
-    fn rebake_steps_the_cof_version_then_takes_the_servers() {
+    fn rebake_steps_the_cof_version_then_asks_for_its_bake() {
         let mut inv = cof_inventory(8);
         let mut r = OutfitRestore::default();
         r.rebake(&inv, true, 8);
@@ -1623,11 +1627,24 @@ mod tests {
         r.commands.clear();
         r.on_cof_stepped(Some(9), &mut inv, 8);
         assert_eq!(inv.folders[&Uuid::from_u128(11)].info.version, 9);
-        // the stepped version counts as received: the server bakes it
-        // without a request (requestServerAppearanceUpdate returns early)
-        assert!(r.commands.is_empty());
-        r.rebake(&inv, true, 8);
+        // the region bakes the new version only when asked
+        assert!(matches!(&r.commands[..], [NetCommand::RequestServerAppearance { cof_version: 9 }]));
+        r.commands.clear();
+        r.rebake(&inv, true, 9);
         assert!(matches!(&r.commands[..], [NetCommand::IncrementCofVersion]));
+    }
+
+    #[test]
+    fn rebake_asks_for_the_stepped_version_after_a_higher_one_was_asked() {
+        let mut inv = cof_inventory(12);
+        let mut r = OutfitRestore::default();
+        // the viewer's version ran ahead of the server's and was asked for
+        r.rebake(&inv, false, 8);
+        r.commands.clear();
+        r.rebake(&inv, true, 8);
+        r.commands.clear();
+        r.on_cof_stepped(Some(10), &mut inv, 8);
+        assert!(matches!(&r.commands[..], [NetCommand::RequestServerAppearance { cof_version: 10 }]));
     }
 
     #[test]

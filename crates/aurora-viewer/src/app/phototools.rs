@@ -37,6 +37,7 @@ impl App {
             viewfinder: self.viewfinder_on(),
             busy: self.photo_busy(),
             boost: self.settings.photo_held.is_some(),
+            true_lens: self.true_lens_on(),
         });
         let director_dof = open && self.director_dof().is_some();
         let out = self.phototools_ui.show(

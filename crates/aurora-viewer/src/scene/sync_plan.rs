@@ -865,6 +865,13 @@ impl Scene {
         }
     }
 
+    /// `check_worn_band` of an avatar in view, from the distance that
+    /// `lod_frame` picks the levels of its outfit by: its position, not where
+    /// an animation draws its body.
+    pub(super) fn check_seen_worn_band(&mut self, owner: usize, eye: Vec3) {
+        self.check_worn_band(owner, self.gpu[owner].center.distance(eye));
+    }
+
     /// Check the camera target before the sync so even the first frame
     /// of a close-up can already use the full mesh.
     pub(super) fn check_focus_band(&mut self, world: &World, eye: Vec3, now: Instant) {
@@ -1182,6 +1189,26 @@ mod tests {
         scene.gpu[a].geom = None;
         scene.check_worn_band(owner, 2.);
         assert!(scene.sets.outfit_checks.is_empty());
+    }
+
+    #[test]
+    fn a_dancers_outfit_is_checked_from_the_distance_that_picks_its_levels() {
+        let (world, mut scene, a, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let id = crate::demo::DEMO_LOUP;
+        let owner = world.objects.index_of_uuid(&id).unwrap();
+        scene.skeleton_of(&world, id, owner, Instant::now());
+        scene.skeletons.get_mut(&id).unwrap().members.push(a);
+        scene.fov_y = 60_f32.to_radians();
+        scene.gpu[a].owner_avatar = Some(owner);
+        scene.gpu[a].rigged = true;
+        // seated 6.4 m from the eye, drawn 2.1 m from it
+        scene.gpu[owner].center = Vec3::X * 6.4;
+        scene.gpu[owner].posed_sphere = Some((Vec3::X * 2.1, 1.1));
+        scene.check_seen_worn_band(owner, Vec3::ZERO);
+        assert!(scene.sets.outfit_checks.is_empty());
+        // (the seat crosses a band, the body stays in the nearest one)
+        scene.check_seen_worn_band(owner, Vec3::X * 1.6);
+        assert_eq!(scene.sets.outfit_checks, [a]);
     }
 
     #[test]

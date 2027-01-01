@@ -65,6 +65,7 @@ pub mod demo;
 mod drag_autoscroll;
 #[cfg(test)]
 mod drag_autoscroll_tests;
+mod drawn;
 #[cfg(test)]
 pub(crate) mod elide_tests;
 pub(crate) mod hero;
@@ -96,9 +97,10 @@ mod unread;
 mod volume;
 mod workspace;
 pub use choice::{ChoiceList, choice_entry, choice_label, choice_value, reveal_choice};
-pub use color::color_button;
+pub use color::{close_color_picker, color_button, color_picker_open};
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
 pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
+pub(crate) use drawn::take_drawn;
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
     chip_row, clearable_search_box, clearable_search_box_with_id, clearable_search_box_with_toggle, dot_pill, dot_pill_width, filter_field,
@@ -1816,7 +1818,11 @@ impl<'a> Floater<'a> {
                         // Layout, the bar's right-click menu)
                         let kind = title_buttons::window_kind(self.id);
                         let shows = |key: &str| title_buttons::shown_in(kind, key);
-                        if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
+                        let response = title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
+                        #[cfg(test)]
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_close", self.id)), response.rect));
+                        if response.clicked() {
                             close = true;
                         }
                         // a window with a compact body when minimized says
@@ -3835,9 +3841,50 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
         closed_by_user(ctx, id);
     }
     unminimize_quietly(ctx, id);
+    asked_open(ctx, id, *open);
     if *open {
         queue_floater_front(ctx, id);
     }
+}
+
+/// Notes that the user opened the floater `id` (or closed it: `asked`
+/// false), for a window that does more for the user than for the viewer
+/// opening it by itself ([`take_asked_open`]).
+pub fn asked_open(ctx: &egui::Context, id: &str, asked: bool) {
+    let id = egui::Id::unique(id).with("asked_open");
+    ctx.data_mut(|d| {
+        if asked {
+            d.insert_temp(id, true);
+        } else {
+            d.remove_temp::<bool>(id);
+        }
+    });
+}
+
+/// The user opened the floater `id`, its window has not read it yet
+/// ([`take_asked_open`]), and nothing they did since answers it
+/// ([`answer_open`]).
+pub fn open_is_asked(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .unwrap_or_default()
+}
+
+/// What the user does now comes after their opening of the floater `id`,
+/// when its window has not read it yet: that window still opens, without
+/// what it would have done more for them. Opening it again asks anew.
+pub fn answer_open(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(id).with("asked_open");
+        if d.get_temp::<bool>(id).is_some() {
+            d.insert_temp(id, false);
+        }
+    });
+}
+
+/// The user opened the floater `id` since the last call ([`asked_open`]).
+pub fn take_asked_open(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .is_some()
 }
 
 /// The user closed the floater `id` other than by its cross, Ctrl+W or
@@ -3915,6 +3962,20 @@ pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
         }
         waits
     })
+}
+
+/// A close asked of the floater `id` still waits: its window outside is
+/// closed, but its code has not run since (the interface not drawn).
+pub fn close_waits(ctx: &egui::Context, id: &str) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(id).with(CLOSE)))
+        .is_some_and(|at| at + 1 >= frame)
+}
+
+/// The user opens the floater `id` again: a close that still waits
+/// ([`close_waits`]) is over, or it would close the window just opened.
+pub fn drop_close(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique(id).with(CLOSE)));
 }
 
 /// The floater `id` was asked to close ([`close_floater`]), once.
@@ -4353,6 +4414,7 @@ pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
     // a whole number of pixels around the knob keeps its edges crisp
     const KNOB: f32 = 14.0;
     let (rect, mut resp) = ui.allocate_exact_size(SWITCH_SIZE, Sense::click());
+    drawn::note_switch(ui.ctx(), resp.id);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -4435,6 +4497,7 @@ fn mark_label(ui: &egui::Ui, p: &Palette, row: egui::Rect, mark: egui::Rect, gal
 
 fn check_row(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: egui::WidgetText, mixed: bool) -> egui::Response {
     let (rect, mut resp, galley) = mark_row(ui, label);
+    drawn::note_switch(ui.ctx(), resp.id);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();

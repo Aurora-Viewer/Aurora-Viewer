@@ -35,7 +35,7 @@ pub struct State {
 }
 
 impl App {
-    fn joystick_input_focused(&self) -> bool {
+    pub(super) fn joystick_input_focused(&self) -> bool {
         (if self.vr_camera.is_some() { self.vr_focused } else { self.focused }) || self.joystick.demo_started
     }
 

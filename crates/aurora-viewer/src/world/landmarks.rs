@@ -452,7 +452,7 @@ pub struct Named {
     pub asset: Uuid,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct SavedPlace {
     pub name: String,
     pub asset: Uuid,
