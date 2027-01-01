@@ -338,6 +338,10 @@ mod tests {
         let own = member(1, presence::Status::Online);
         let shape = |w: &World| mark(&p, w, &own).map(|(shape, _)| shape);
         assert_eq!(shape(&w), Some(presence::Shape::Disc));
+        // an automatic reply: still a disc, in the top bar's amber
+        w.status.cfg.autorespond = true;
+        assert_eq!(mark(&p, &w, &own), Some((presence::Shape::Disc, p.amber)));
+        w.status.cfg.autorespond = false;
         w.status.away = true;
         assert_eq!(shape(&w), Some(presence::Shape::Crescent));
         w.status.dnd = true;

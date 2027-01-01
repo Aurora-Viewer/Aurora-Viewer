@@ -1424,8 +1424,9 @@ impl World {
 /// in every session we are in: its list can come late, in part or not at all.
 /// LLSpeakerMgr::updateSpeakerList (indra/newview/llspeakers.cpp, the same in
 /// the Second Life viewer, Firestorm and Alchemy): "Always add the current
-/// agent (it has to be there...)". A session not joined yet, or ended, keeps
-/// the server's word.
+/// agent (it has to be there...)". They do so at each update of any session;
+/// we wait to be in it, so that a chat still being joined does not count us.
+/// One that ended keeps its list, and a late update does not add us again.
 fn apply_agents(s: &mut SessionInfo, agents: &[SessionAgent], me: Uuid) {
     for a in agents {
         if a.present.is_some() {
@@ -2034,6 +2035,12 @@ mod tests {
             session: group,
             reason: String::new(),
         });
+        w.on_group_event(update(me, false));
+        assert!(listed(&w).is_empty());
+        // the same when it ends on our side (group left, failed invitation)
+        w.on_group_event(start_reply(group, true));
+        assert_eq!(listed(&w), [me]);
+        w.groups.sessions.get_mut(&group).unwrap().end();
         w.on_group_event(update(me, false));
         assert!(listed(&w).is_empty());
     }
