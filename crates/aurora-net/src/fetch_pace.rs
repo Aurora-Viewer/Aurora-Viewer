@@ -35,6 +35,18 @@
 //!   a transport error;
 //! - never below the 24 of before, never above `MAX`.
 //!
+//! "As when idle" is measured, never guessed under load: it is the time to
+//! the first byte of requests that left with few others under way (`FEW`).
+//! Until 2027-01 it rose by 5 % a window whatever the load: on a link our
+//! own downloads filled, the wait they caused became the normal one within
+//! 20 s, the limit climbed again, up to `MAX`, and the simulator's packets
+//! waited behind them (a ping of half a second and more while a region
+//! loaded). Under load it now only goes down. When requests keep waiting and
+//! the limit cannot grow for `MEASURE_EVERY`, the fetcher goes down to `FEW`
+//! for the time of `IDLE_ANSWERS` answers and measures again: that tells a
+//! path that became slower (a VPN turned on) from a link that is full. The
+//! idea is the one of TCP BBR's ProbeRTT.
+//!
 //! The user's own number (`AssetConnections::Custom`) replaces it, and
 //! `AURORA_FETCH_SLOTS=<n>` fixes it for a launch, to compare.
 
@@ -63,16 +75,48 @@ const SLOW_FACTOR: f32 = 2.0;
 const SLOW_MARGIN_MS: f32 = 60.0;
 const SHRINK_SLOW: f32 = 0.8;
 const SHRINK_REFUSED: f32 = 0.5;
-/// Growth only while the answers are within this of the baseline.
+/// Growth only while the answers are within this of the baseline, or come
+/// this much later at most: a baseline taken in a lucky moment must not stop
+/// the growth on a fast link (in a simulation of 1 Gb/s with uneven answers,
+/// 924 Mb/s used instead of 746; on a slower link it changes nothing).
 const FAST_FACTOR: f32 = 1.5;
-/// The baseline follows a path that became slower by this much a window.
-const BASELINE_DRIFT: f32 = 1.05;
+const FAST_MARGIN_MS: f32 = 30.0;
+/// A request leaves a link that is not loaded when this many are under way
+/// at most, itself included: the Second Life viewer's connections for
+/// textures (`AP_TEXTURE`, 8).
+const FEW: usize = 8;
+/// Answers to such requests that make a baseline.
+const IDLE_ANSWERS: usize = 16;
+/// How long the limit is held back before the baseline is measured again,
+/// the longest a measurement keeps the requests to `FEW`, and the longest it
+/// waits before that for the downloads already under way to end: on a slow
+/// link their bodies can take more than `MEASURE_MOST`, and nothing leaves
+/// an idle link until they are down to `FEW`.
+const MEASURE_EVERY: Duration = Duration::from_secs(10);
+const MEASURE_MOST: Duration = Duration::from_secs(5);
+const DRAIN_MOST: Duration = Duration::from_secs(10);
+
+/// Whether a request that leaves with `others` under way tells how fast the
+/// hosts answer when idle.
+pub fn leaves_idle(others: usize) -> bool {
+    others < FEW
+}
+
+/// A measurement of the baseline under way.
+#[derive(Debug, Clone, Copy)]
+struct Measuring {
+    /// When it is given up.
+    until: Instant,
+    /// The downloads under way when it started are down to `FEW`.
+    drained: bool,
+}
 
 /// What one answer tells the pace.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Answer {
-    /// Headers came after this long.
-    Headers(Duration),
+    /// Headers came after this long; `idle`: the request left with few
+    /// others under way ([`leaves_idle`]).
+    Headers { after: Duration, idle: bool },
     /// Refused for load (429, 503) or no answer at all (transport error).
     Refused,
 }
@@ -84,6 +128,11 @@ pub struct Pace {
     max: f32,
     /// Median time to the first byte when the hosts are not loaded, in ms.
     baseline: Option<f32>,
+    /// The answers, in ms, that make the next baseline.
+    idle: Vec<f32>,
+    /// When the baseline was last measured, or a measurement given up.
+    measured: Instant,
+    measuring: Option<Measuring>,
     window: Vec<f32>,
     refused: bool,
     /// The limit was reached with requests waiting during the window.
@@ -103,6 +152,9 @@ impl Pace {
             min: min as f32,
             max: max as f32,
             baseline: None,
+            idle: Vec::new(),
+            measured: now,
+            measuring: None,
             window: Vec::new(),
             refused: false,
             saturated: false,
@@ -110,8 +162,24 @@ impl Pace {
         }
     }
 
+    /// The limit, `FEW` while the baseline is measured.
     pub fn limit(&self) -> usize {
-        self.limit as usize
+        if self.measuring.is_some() { FEW } else { self.limit as usize }
+    }
+
+    /// The limit at `now` with `under_way` requests, and when it is to be
+    /// read again even if no answer comes: a measurement whose requests all
+    /// stall is given up. Its time starts once its first request can leave.
+    pub fn limit_at(&mut self, now: Instant, under_way: usize) -> (usize, Option<Instant>) {
+        if let Some(m) = &mut self.measuring {
+            if !m.drained && leaves_idle(under_way) {
+                m.drained = true;
+                m.until = now + MEASURE_MOST;
+            } else if m.until <= now {
+                self.end_measuring(now);
+            }
+        }
+        (self.limit(), self.measuring.map(|m| m.until))
     }
 
     /// The fetcher had requests waiting and no room under the limit.
@@ -122,8 +190,30 @@ impl Pace {
     /// An answer; true when the limit changed at the end of a window.
     pub fn answer(&mut self, a: Answer, now: Instant) -> bool {
         match a {
-            Answer::Headers(t) => self.window.push(t.as_secs_f32() * 1000.0),
-            Answer::Refused => self.refused = true,
+            Answer::Headers { after, idle } => {
+                let ms = after.as_secs_f32() * 1000.0;
+                self.window.push(ms);
+                if idle {
+                    self.idle.push(ms);
+                }
+            }
+            Answer::Refused => {
+                self.refused = true;
+                if self.measuring.take().is_some() {
+                    self.measured = now;
+                }
+            }
+        }
+        if self.idle.len() >= IDLE_ANSWERS {
+            self.baseline = median(&mut self.idle);
+            self.idle.clear();
+            self.measured = now;
+            if self.measuring.is_some() {
+                self.end_measuring(now);
+            }
+        }
+        if self.measuring.is_some() {
+            return false;
         }
         let long = now.duration_since(self.started) >= WINDOW_TIME;
         let full = self.window.len() >= WINDOW_ANSWERS.max(self.limit() / 2);
@@ -135,25 +225,50 @@ impl Pace {
 
     fn adjust(&mut self, now: Instant) -> bool {
         let before = self.limit();
+        // (a few answers can all be quick ones: they only start a baseline)
+        let enough = self.baseline.is_none() || self.window.len() >= WINDOW_ANSWERS;
         let median = median(&mut self.window);
-        if let Some(m) = median {
-            self.baseline = Some(self.baseline.map_or(m, |b| (b * BASELINE_DRIFT).min(m)));
+        if let Some(m) = median
+            && enough
+        {
+            self.baseline = Some(self.baseline.map_or(m, |b| b.min(m)));
         }
         let baseline = self.baseline.unwrap_or(0.0);
+        let fast = median.is_some_and(|m| m <= (baseline * FAST_FACTOR).max(baseline + FAST_MARGIN_MS));
+        let held_back = self.saturated && !self.refused && median.is_some() && !fast;
         if self.refused {
             self.limit = (self.limit * SHRINK_REFUSED).max(self.min);
         } else if let Some(m) = median {
             if m > baseline * SLOW_FACTOR && m > baseline + SLOW_MARGIN_MS {
                 self.limit = (self.limit * SHRINK_SLOW).max(self.min);
-            } else if self.saturated && m <= baseline * FAST_FACTOR {
+            } else if self.saturated && fast {
                 self.limit = (self.limit + (self.limit * GROW).max(4.0)).min(self.max);
             }
         }
+        let changed = self.limit() != before;
+        // (not while it still goes down: the link empties by itself)
+        if held_back && !changed && self.min < self.max && now.duration_since(self.measured) >= MEASURE_EVERY {
+            self.measuring = Some(Measuring {
+                until: now + DRAIN_MOST,
+                drained: false,
+            });
+            self.idle.clear();
+        }
+        self.new_window(now);
+        changed
+    }
+
+    fn end_measuring(&mut self, now: Instant) {
+        self.measuring = None;
+        self.measured = now;
+        self.new_window(now);
+    }
+
+    fn new_window(&mut self, now: Instant) {
         self.window.clear();
         self.refused = false;
         self.saturated = false;
         self.started = now;
-        self.limit() != before
     }
 
     /// For the log: the baseline in ms.
@@ -176,7 +291,10 @@ mod tests {
     use super::*;
 
     fn ms(n: u64) -> Answer {
-        Answer::Headers(Duration::from_millis(n))
+        Answer::Headers {
+            after: Duration::from_millis(n),
+            idle: false,
+        }
     }
 
     /// One full window of answers of `t` ms, saturated or not.
@@ -260,5 +378,179 @@ mod tests {
         }
         window(&mut p, &mut now, 900, true);
         assert_eq!(p.limit(), 64);
+    }
+
+    /// A connection with requests always waiting: the first byte comes after
+    /// `idle` ms, and `each` ms more for every download under way.
+    struct Link {
+        idle: f32,
+        each: f32,
+        under_way: usize,
+    }
+
+    impl Link {
+        fn new(idle: f32, each: f32) -> Link {
+            Link {
+                idle,
+                each,
+                under_way: MIN,
+            }
+        }
+    }
+
+    /// `secs` of downloads over `link`: the most under way at once.
+    fn load(p: &mut Pace, now: &mut Instant, link: &mut Link, secs: u64) -> usize {
+        let end = *now + Duration::from_secs(secs);
+        let mut most = 0;
+        while *now < end {
+            let ms = link.idle + link.each * link.under_way as f32;
+            *now += Duration::from_secs_f32(ms / 1000.0 / link.under_way as f32);
+            p.note_saturated();
+            p.answer(headers(ms, link.under_way), *now);
+            // one ended; as many start as the limit has room for
+            link.under_way = p.limit().max(link.under_way - 1);
+            most = most.max(link.under_way);
+        }
+        most
+    }
+
+    fn headers(ms: f32, under_way: usize) -> Answer {
+        Answer::Headers {
+            after: Duration::from_secs_f32(ms / 1000.0),
+            idle: leaves_idle(under_way - 1),
+        }
+    }
+
+    #[test]
+    fn a_connection_our_downloads_fill_stays_held_back() {
+        let mut now = Instant::now();
+        let mut p = Pace::new(None, now);
+        let most = load(&mut p, &mut now, &mut Link::new(50.0, 2.0), 120);
+        assert!(most <= 64, "{most} downloads at once on a full connection");
+    }
+
+    #[test]
+    fn a_path_that_became_slower_is_learnt_under_load() {
+        let mut now = Instant::now();
+        let mut p = Pace::new(None, now);
+        let mut link = Link::new(50.0, 0.05);
+        load(&mut p, &mut now, &mut link, 20);
+        assert_eq!(p.limit(), MAX);
+        // a VPN turned on: farther, with as much room
+        link.idle = 250.0;
+        load(&mut p, &mut now, &mut link, 60);
+        assert_eq!(p.limit(), MAX);
+    }
+
+    #[test]
+    fn a_lucky_window_does_not_stop_the_growth() {
+        let mut now = Instant::now();
+        let mut p = Pace::new(None, now);
+        window(&mut p, &mut now, 35, true);
+        for _ in 0..40 {
+            window(&mut p, &mut now, 62, true);
+        }
+        assert_eq!(p.limit(), MAX);
+    }
+
+    /// Answers that came late until the baseline is measured again.
+    fn measuring(now: &mut Instant) -> Pace {
+        let mut p = Pace::new(None, *now);
+        window(&mut p, now, 50, true);
+        *now += MEASURE_EVERY;
+        for _ in 0..4 {
+            window(&mut p, now, 300, true);
+            if p.limit() == FEW {
+                return p;
+            }
+        }
+        panic!("no measurement");
+    }
+
+    #[test]
+    fn a_measurement_ends_with_enough_idle_answers() {
+        let mut now = Instant::now();
+        let mut p = measuring(&mut now);
+        // those that left before it tell nothing
+        window(&mut p, &mut now, 900, true);
+        assert_eq!(p.limit(), FEW);
+        for _ in 0..IDLE_ANSWERS {
+            assert_eq!(p.limit(), FEW);
+            p.answer(headers(280.0, FEW), now);
+        }
+        assert_eq!(p.limit(), MIN);
+        assert_eq!(p.baseline_ms(), Some(280.0));
+    }
+
+    #[test]
+    fn a_measurement_is_given_up_when_nothing_answers_or_on_a_refusal() {
+        let mut now = Instant::now();
+        let mut p = measuring(&mut now);
+        let (limit, until) = p.limit_at(now, FEW - 1);
+        assert_eq!(limit, FEW);
+        let until = until.expect("read again later");
+        assert!(until <= now + MEASURE_MOST);
+        assert_eq!(p.limit_at(until, FEW), (MIN, None));
+        assert_eq!(p.baseline_ms(), Some(50.0));
+
+        let mut p = measuring(&mut now);
+        p.answer(Answer::Refused, now);
+        assert_eq!(p.limit_at(now, FEW), (MIN, None));
+    }
+
+    /// On a slow link the downloads under way when it starts take longer to
+    /// end than a measurement may last: none of its requests has left yet.
+    #[test]
+    fn a_measurement_waits_for_the_downloads_under_way() {
+        let mut now = Instant::now();
+        let mut p = measuring(&mut now);
+        assert_eq!(p.limit_at(now, MIN).0, FEW);
+        now += MEASURE_MOST + Duration::from_secs(1);
+        assert_eq!(p.limit_at(now, FEW).0, FEW);
+        // the first of its requests can leave: its time starts
+        assert_eq!(p.limit_at(now, FEW - 1), (FEW, Some(now + MEASURE_MOST)));
+        now += MEASURE_MOST / 2;
+        assert_eq!(p.limit_at(now, FEW).0, FEW);
+        for _ in 0..IDLE_ANSWERS {
+            p.answer(headers(280.0, FEW), now);
+        }
+        assert_eq!(p.baseline_ms(), Some(280.0));
+    }
+
+    #[test]
+    fn downloads_that_do_not_end_give_the_measurement_up() {
+        let mut now = Instant::now();
+        let mut p = measuring(&mut now);
+        let (_, until) = p.limit_at(now, MIN);
+        let until = until.expect("read again later");
+        assert!(until <= now + DRAIN_MOST);
+        now = until;
+        assert_eq!(p.limit_at(now, MIN), (MIN, None));
+        // the next one only after as long as after any other
+        for _ in 0..4 {
+            window(&mut p, &mut now, 300, true);
+        }
+        assert_eq!(p.limit_at(now, MIN), (MIN, None));
+    }
+
+    #[test]
+    fn a_few_answers_do_not_lower_the_baseline() {
+        let mut now = Instant::now();
+        let mut p = Pace::new(None, now);
+        window(&mut p, &mut now, 50, true);
+        now += WINDOW_TIME;
+        p.answer(headers(5.0, MIN), now);
+        assert_eq!(p.baseline_ms(), Some(50.0));
+    }
+
+    #[test]
+    fn the_users_own_number_is_never_measured() {
+        let mut now = Instant::now();
+        let mut p = Pace::new(Some(64), now);
+        let mut link = Link::new(50.0, 2.0);
+        link.under_way = 64;
+        window(&mut p, &mut now, 50, true);
+        load(&mut p, &mut now, &mut link, 60);
+        assert_eq!(p.limit_at(now, 64), (64, None));
     }
 }

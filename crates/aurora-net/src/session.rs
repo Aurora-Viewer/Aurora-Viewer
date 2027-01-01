@@ -5205,6 +5205,7 @@ impl Session<'_> {
         };
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
+        let queue = self.appearance_queue.clone();
         self.spawn_for_login(async move {
             let mut retries = 0u32;
             let version = loop {
@@ -5240,6 +5241,9 @@ impl Session<'_> {
                     }
                 }
             };
+            if let Some(v) = version {
+                queue.lock().stepped(v);
+            }
             let _ = events.send(NetEvent::CofVersionIncremented(version));
         });
     }

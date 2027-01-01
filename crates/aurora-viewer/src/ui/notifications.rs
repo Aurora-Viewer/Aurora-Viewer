@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   [Firestorm] newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
 //   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
 //   newview/llscriptfloater.h, newview/llsyswellwindow.cpp,
 //   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
@@ -12,6 +12,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
 //     Ansariel Hiller (FS:Ansariel, no Block for own objects)
+//   [Second Life viewer] newview/skins/default/xui/en/panel_notify_textbox.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -644,6 +647,7 @@ pub(super) fn card(
                 // drawn by `person_card`; the restart's live card by
                 // `region_restart::bell_card`, its text alone here
                 Data::None
+                | Data::Timer
                 | Data::Presence { .. }
                 | Data::Message { .. }
                 | Data::RegionRestart
@@ -912,6 +916,8 @@ pub(super) fn card(
                     // LLToastScriptTextbox (panel_notify_textbox.xml): a
                     // multi-line editor three lines tall that scrolls beyond
                     // them. Enter starts a new line; only the button sends.
+                    // Ignore faces it on the right, under the field's edge;
+                    // as in the three reference viewers, there is no Block.
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.add_space(indent);
@@ -923,6 +929,11 @@ pub(super) fn card(
                         if button(ui, p, aurora_i18n::tr!("common-send"), true).clicked() {
                             out = Some(Response::SendText);
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if button(ui, p, aurora_i18n::tr!("common-ignore"), false).clicked() {
+                                out = Some(Response::Ignore);
+                            }
+                        });
                     });
                 }
             }
@@ -1307,10 +1318,14 @@ pub fn show(
                             ui.add_space(14.0);
                             return;
                         }
+                        // the width the bar leaves, whether it shows or not,
+                        // as in Aurora's center (#7699)
+                        let width = super::widgets::scrolled_width(ui);
                         crate::ui::scroll_area::ScrollArea::vertical()
                             .max_height(ctx.content_rect().height() * 0.7)
                             .min_scrolled_height(ctx.content_rect().height() * 0.5)
                             .show(ui, |ui| {
+                                ui.set_width(width);
                                 ui.spacing_mut().item_spacing.y = 4.0;
                                 // newest first
                                 for n in list.list.iter_mut().rev().filter(|n| !n.transient) {
@@ -1724,6 +1739,211 @@ mod tests {
                     .all(|w| (w[0].min - w[1].min).length() < 0.01 && (w[0].size() - w[1].size()).length() < 0.01),
                 "{lines:?}: {rects:?}"
             );
+        }
+    }
+
+    /// #6905: an llTextBox has the Ignore button of panel_notify_textbox.xml,
+    /// across from Send, in both notification styles, as a toast and in the
+    /// list. A click drops the window with the text typed in it and replies
+    /// nothing; the Legacy toast is not only hidden, as its cross does.
+    #[test]
+    fn a_script_text_box_is_ignored_from_its_toast_and_from_the_list() {
+        for (legacy, open) in [(true, false), (true, true), (false, false), (false, true)] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let mut list = Notifications::default();
+            let id = list.push(
+                Kind::Script,
+                "Shop sign",
+                "Write your name for the guest book",
+                Data::TextBox {
+                    sender: ([127, 0, 0, 1], 13000).into(),
+                    object: Uuid::from_u128(3),
+                    channel: -42,
+                },
+            );
+            list.list[0].text = "Rex".into();
+            let (mut hist, mut nui) = (Default::default(), NotifUi::default());
+            nui.open = open;
+            let (pics, images) = (HashMap::new(), HashMap::new());
+            let mut time = 0.0;
+            let mut frame = |list: &mut Notifications, nui: &mut NotifUi, events| {
+                time += 0.1;
+                let mut answers = Vec::new();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut env = ToastEnv {
+                            pics: &pics,
+                            images: &images,
+                            emoji: &mut emoji,
+                            hidden: false,
+                            scripts_in_view: false,
+                            message_seconds: 30.0,
+                            tip_seconds: TOAST_TIP,
+                            restart: None,
+                            presence_at: Default::default(),
+                            classic_bars: legacy,
+                            toast_gap: crate::settings::TOAST_GAP,
+                        };
+                        let draw = if legacy { show } else { super::super::notification_center::show };
+                        answers.extend(draw(ui.ctx(), &p, &icons, &world, list, &mut hist, nui, &mut env, false).0);
+                    },
+                );
+                out.textures_delta.clear();
+                (out, answers)
+            };
+            // past the toast's roll-out
+            for _ in 0..20 {
+                frame(&mut list, &mut nui, vec![]);
+            }
+            let (out, _) = frame(&mut list, &mut nui, vec![]);
+            let label = |text: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("legacy={legacy}, open={open}: {text} is drawn"))
+            };
+            let (send, ignore) = (label(aurora_i18n::tr!("common-send")), label(aurora_i18n::tr!("common-ignore")));
+            assert!(
+                send.right() < ignore.left() && (send.center().y - ignore.center().y).abs() < 0.5,
+                "legacy={legacy}, open={open}: {send:?} / {ignore:?}"
+            );
+            let pos = ignore.center();
+            frame(&mut list, &mut nui, vec![egui::Event::PointerMoved(pos)]);
+            let mut answers = Vec::new();
+            for pressed in [true, false] {
+                let click = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                answers.extend(frame(&mut list, &mut nui, vec![click]).1);
+            }
+            assert!(
+                matches!(answers.as_slice(), [(got, Response::Ignore)] if *got == id),
+                "legacy={legacy}, open={open}: {answers:?}"
+            );
+            let (commands, url) = list.respond(id, Response::Ignore, |_| Uuid::nil(), Uuid::nil());
+            assert!(commands.is_empty() && url.is_none(), "{commands:?}");
+            assert!(list.list.is_empty(), "nothing waits in the list");
+        }
+    }
+
+    /// #7699: clicks at one place dismiss every notification, in both
+    /// styles: the newest card's cross stays there when the list gets short
+    /// enough to lose its scroll bar.
+    #[test]
+    fn the_cross_stays_under_the_pointer_while_the_list_gets_short() {
+        for legacy in [true, false] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let mut list = Notifications::default();
+            const COUNT: usize = 40;
+            for i in 0..COUNT {
+                list.push(Kind::Info, format!("Upload {i}"), "Uploaded.", Data::None);
+            }
+            let (mut hist, mut nui) = (Default::default(), NotifUi::default());
+            nui.open = true;
+            let (pics, images) = (HashMap::new(), HashMap::new());
+            let mut time = 0.0;
+            let mut frame = |list: &mut Notifications, nui: &mut NotifUi, events| {
+                time += 0.1;
+                let mut answers = Vec::new();
+                let out = crate::ui::login::test_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut env = ToastEnv {
+                            pics: &pics,
+                            images: &images,
+                            emoji: &mut emoji,
+                            hidden: false,
+                            scripts_in_view: false,
+                            message_seconds: 30.0,
+                            tip_seconds: TOAST_TIP,
+                            restart: None,
+                            presence_at: Default::default(),
+                            classic_bars: legacy,
+                            toast_gap: crate::settings::TOAST_GAP,
+                        };
+                        let draw = if legacy { show } else { super::super::notification_center::show };
+                        answers.extend(draw(ui.ctx(), &p, &icons, &world, list, &mut hist, nui, &mut env, false).0);
+                    },
+                ));
+                (out, answers)
+            };
+            // the time of the newest card, left of its cross
+            let newest_time = |out: &egui::FullOutput, hhmm: &str| {
+                out.shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == hhmm => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.top().total_cmp(&b.top()))
+                    .expect("the newest card shows its time")
+            };
+            for _ in 0..20 {
+                frame(&mut list, &mut nui, vec![]);
+            }
+            let out = frame(&mut list, &mut nui, vec![]).0;
+            let first = newest_time(&out, &crate::ui::chat::hhmm(list.list[COUNT - 1].time));
+            let pos = egui::pos2(first.right() + ctx.global_style().spacing.item_spacing.x + 8.0, first.center().y);
+            frame(&mut list, &mut nui, vec![egui::Event::PointerMoved(pos)]);
+            for left in (0..COUNT).rev() {
+                let mut answers = Vec::new();
+                for pressed in [true, false] {
+                    let click = egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    answers.extend(frame(&mut list, &mut nui, vec![click]).1);
+                }
+                assert!(
+                    matches!(answers.as_slice(), [(id, Response::Dismiss)] if *id == list.list[left].id),
+                    "legacy={legacy}, {left} left: {answers:?}"
+                );
+                list.respond(answers[0].0, Response::Dismiss, |_| Uuid::nil(), Uuid::nil());
+                assert_eq!(list.list.len(), left);
+                // past the fade of the bar
+                for _ in 0..5 {
+                    frame(&mut list, &mut nui, vec![]);
+                }
+                if left > 0 {
+                    let out = frame(&mut list, &mut nui, vec![]).0;
+                    let now = newest_time(&out, &crate::ui::chat::hhmm(list.list[left - 1].time));
+                    assert!(
+                        (now.right() - first.right()).abs() < 0.01 && (now.top() - first.top()).abs() < 0.01,
+                        "legacy={legacy}, {left} left: {first:?} / {now:?}"
+                    );
+                }
+            }
         }
     }
 

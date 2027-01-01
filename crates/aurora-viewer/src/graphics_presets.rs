@@ -871,15 +871,17 @@ pub struct Values {
     /// default then).
     #[serde(default = "max_texture_resolution")]
     pub max_texture_resolution: u32,
-    /// RenderLocalLightCount: 8 in Low, all the lights the renderer holds
-    /// above (the Legacy Viewer's 256 to 8192 are more than its 64; a backup
-    /// or a saved preset written before it holds none: all, the default).
+    /// RenderLocalLightCount: 8 in Potato, 64 in every level above (the
+    /// Legacy Viewer's have 256 to 8192, which here only the user asks for:
+    /// they cost frame rate). A backup or a saved preset written before it
+    /// holds none: 64, the default.
     #[serde(default = "all_lights")]
     pub local_light_count: u32,
     pub effects: Effects,
 }
 
-/// Every local light the renderer holds: the levels above Potato.
+/// The nearby lights of the levels above Potato: all those the frame's uniform
+/// holds, past which they cost more (aurora-render light_list.rs).
 const ALL_LIGHTS: u32 = crate::scene::lights::MAX_LIGHTS as u32;
 
 fn all_lights() -> u32 {
@@ -899,10 +901,12 @@ fn blend_order_full() -> u8 {
 
 /// The method behind a `Settings::blend_order`, as the preferences show it:
 /// one choice for the exact order, whose precision (1 fast to 4 full) is
-/// set beside it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum BlendMethod {
+/// set beside it. Also the photo window's own choice
+/// (`snapshot::Settings::blend_order`), exact by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum BlendMethod {
     Standard,
+    #[default]
     Exact,
     Stochastic,
 }
@@ -926,6 +930,17 @@ impl BlendMethod {
             Self::Stochastic => BLEND_ORDER_STOCHASTIC,
         }
     }
+
+    /// The method as a photo has it: the stochastic order is drawn in the
+    /// window only (aurora-render `Renderer::begin_snapshot`), a photo would
+    /// come out sorted under a view that is not. It is not offered there, and
+    /// reads as the exact one.
+    pub(crate) fn for_photo(self) -> Self {
+        match self {
+            Self::Standard => Self::Standard,
+            Self::Exact | Self::Stochastic => Self::Exact,
+        }
+    }
 }
 
 fn default_projector_shadow_limit() -> u8 {
@@ -942,6 +957,41 @@ fn enabled() -> bool {
 
 fn max_texture_resolution() -> u32 {
     MAX_TEXTURE_RESOLUTION
+}
+
+impl Default for Values {
+    fn default() -> Self {
+        Self {
+            draw_distance: 96.0,
+            lod_factor: 2.0,
+            tree_lod_factor: 0.5,
+            max_avatars: 16,
+            max_complexity: 350_000,
+            max_particles: 4096,
+            shadow_quality: 3,
+            projector_shadows: true,
+            projector_shadow_limit: 2,
+            ssao: 1,
+            ao_method: 0,
+            gtao_quality: 2,
+            water_reflections: 1,
+            mirrors: 1,
+            ssr: false,
+            reflection_probes: 3,
+            probe_count: 256,
+            antialiasing: 6,
+            blend_order: BLEND_ORDER_FULL,
+            anisotropy: 8,
+            sharpen: 0.4,
+            glow: true,
+            avatar_physics_detail: 1.0,
+            hdr_emissive: true,
+            pbr_enabled: true,
+            max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            local_light_count: ALL_LIGHTS,
+            effects: Effects::OFF,
+        }
+    }
 }
 
 impl Values {
@@ -1092,7 +1142,7 @@ impl Values {
         // (a saved profile edited by hand: the nearest choice of the combo)
         s.max_texture_resolution = crate::settings::max_texture_resolution_choice(self.max_texture_resolution);
         // (a saved profile edited by hand: no more than the renderer holds)
-        s.local_light_count = self.local_light_count.min(ALL_LIGHTS);
+        s.local_light_count = self.local_light_count.min(crate::scene::lights::LIST as u32);
         s.bloom = self.effects.bloom;
         s.bloom_strength = self.effects.bloom_strength;
         s.contact_shadows = self.effects.contact_shadows;
@@ -1508,9 +1558,30 @@ mod tests {
         assert_eq!(read.local_light_count, ALL_LIGHTS);
         // a saved profile edited by hand: no more than the renderer holds
         let mut odd = Preset::Medium.values();
-        odd.local_light_count = 256;
+        odd.local_light_count = 10_000;
         odd.write(&mut s);
-        assert_eq!(s.local_light_count, ALL_LIGHTS);
+        assert_eq!(s.local_light_count, 4096);
+    }
+
+    /// More nearby lights than a level's are the user's own choice: that alone
+    /// makes the profile a custom one, which a file and a saved preset keep.
+    #[test]
+    fn more_nearby_lights_than_the_level_has_are_a_custom_profile() {
+        for level in [Preset::High, Preset::Deluxe] {
+            let mut s = Settings::default();
+            level.apply(&mut s);
+            assert_eq!((s.local_light_count, Preset::matching(&s)), (64, Some(level)));
+            for count in [65, 256, 4096] {
+                s.local_light_count = count;
+                assert_eq!(Preset::matching(&s), None, "{level:?} with {count}");
+                assert_eq!(s.clone().sanitized().local_light_count, count);
+                let mut other = Settings::default();
+                Values::read(&s).write(&mut other);
+                assert_eq!(other.local_light_count, count);
+            }
+            s.local_light_count = 64;
+            assert_eq!(Preset::matching(&s), Some(level), "back at the level's");
+        }
     }
 
     #[test]

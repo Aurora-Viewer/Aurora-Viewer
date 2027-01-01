@@ -29,7 +29,7 @@ struct Section {
 }
 
 /// A sampled sweep frame, in the object's unscaled local space (metres).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlexiblePoint {
     pub position: Vec3,
     pub rotation: Quat,

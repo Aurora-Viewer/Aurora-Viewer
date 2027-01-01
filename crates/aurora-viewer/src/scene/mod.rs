@@ -95,6 +95,7 @@ mod growth_watch;
 mod hand_ik;
 pub mod hover;
 pub mod hud;
+mod hud_fill;
 pub(crate) mod ik;
 pub mod impostors;
 pub mod inspect;
@@ -131,6 +132,7 @@ pub mod probes;
 mod rain_ground;
 pub mod rain_sound;
 pub mod render_types;
+pub mod replay;
 mod rest;
 pub mod rez;
 mod sculpt_watch;
@@ -286,6 +288,38 @@ impl GeomKey {
 }
 
 impl GeomKey {
+    /// Whether two keys are of one shape, whatever their level of detail
+    /// and its variant: false for a shape that replaces another (a mesh
+    /// changed for another asset, a prim reshaped).
+    pub fn same_shape(self, other: GeomKey) -> bool {
+        use GeomKey::*;
+        match (self, other) {
+            (Prim { hash: a, .. }, Prim { hash: b, .. }) => a == b,
+            (Flexible { id: a, hash: ha, .. }, Flexible { id: b, hash: hb, .. }) => a == b && ha == hb,
+            (Sculpt { hash: a, .. } | SculptPlaceholder { hash: a, .. }, Sculpt { hash: b, .. } | SculptPlaceholder { hash: b, .. }) => {
+                a == b
+            }
+            (Mesh { id: a, .. }, Mesh { id: b, .. }) => a == b,
+            (Tree { species: a, .. }, Tree { species: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
+    }
+
+    /// Whether an object drawn with `shown` still waits for the shape it
+    /// wants (`Scene::survey`): nothing is drawn yet, the shape shown is
+    /// another one's (not another level of the same), or it is the sphere
+    /// shown in place of a sculpt (`same_shape` holds the two for one
+    /// shape, which they are for the level of detail's fade, not for a
+    /// picture).
+    pub fn shape_to_come(shown: Option<GeomKey>, wanted: Option<GeomKey>) -> bool {
+        match (shown, wanted) {
+            (None, _) => true,
+            (Some(GeomKey::SculptPlaceholder { .. }), Some(GeomKey::Sculpt { .. })) => true,
+            (Some(shown), Some(wanted)) => !shown.same_shape(wanted),
+            (Some(_), None) => false,
+        }
+    }
+
     /// Its level of detail (0 the coarsest), None for what has none (grass,
     /// avatar body parts).
     pub fn level(self) -> Option<u8> {
@@ -592,6 +626,14 @@ impl FaceDraw {
     }
 }
 
+/// How far the middle of an avatar's posed body may stand from its position
+/// and count as being there (m): sitting, leaning, an arm raised.
+const BODY_SLACK: f32 = 0.3;
+/// The furthest a posed body is measured from its avatar's position (m): an
+/// animation moves the pelvis by LL_MAX_PELVIS_OFFSET at most on each axis,
+/// and the middle of the body stands about a metre around it.
+const BODY_REACH: f32 = aurora_assets::anim::LL_MAX_PELVIS_OFFSET * 1.732_051 + 1.5;
+
 /// Per-object GPU data kept by the scene (indexed like the object slab).
 #[derive(Default)]
 pub struct ObjGpu {
@@ -735,6 +777,27 @@ impl ObjGpu {
         } else {
             self.wide.unwrap_or((self.center, self.radius))
         }
+    }
+
+    /// Where an avatar is drawn: its position, or the middle of its posed body
+    /// less [`BODY_SLACK`] where an animation takes it further than that (the
+    /// seats of a couples dancer, furniture, some dances). A raised arm or a
+    /// step moves nothing. The reference viewers use the middle of the
+    /// drawn extents (LLVOAvatar::calculateSpatialExtents, mImpostorOffset;
+    /// Second Life viewer, indra/newview/llvoavatar.cpp).
+    pub fn body_place(&self) -> Vec3 {
+        let Some((middle, _)) = self.posed_sphere else {
+            return self.center;
+        };
+        let away = middle - self.center;
+        self.center + away * (1.0 - BODY_SLACK / away.length().max(BODY_SLACK))
+    }
+
+    /// Whether an avatar may be seen in `view`: what it wears reaches about
+    /// 1.6 m around it, and its body is where `sphere` culls it, so that what
+    /// the GPU would draw never counts as out of the view.
+    pub fn body_in_view(&self, view: &CullView) -> bool {
+        view.sphere_visible(self.body_place(), 1.6) || self.posed_sphere.is_some_and(|(c, r)| view.sphere_visible(c, r))
     }
 
     fn collect_outline(
@@ -1256,6 +1319,20 @@ pub struct Scene {
     pub too_complex: std::collections::HashSet<usize>,
     parcel_visibility_version: u64,
     photo_isolation_version: u64,
+    /// The moment of a strobe's recording the frame shows (replay.rs), and the
+    /// avatars flagged as gone for it.
+    replay: Option<replay::Replay>,
+    replay_flagged: Arc<[Uuid]>,
+    /// Which avatars were drawn in full in the picture without them.
+    replay_full: Vec<(usize, Uuid, bool)>,
+    /// The avatars of the frame, by their place among the objects, while a strobe's
+    /// picture is made.
+    replay_crowd: Vec<(usize, Uuid)>,
+    /// The avatars recorded, or whose recording shows: always posed, and drawn
+    /// in full.
+    pub strobe_subjects: Arc<[Uuid]>,
+    /// Their places among the objects, as of the last sync.
+    strobe_slots: Vec<usize>,
     studio_visible: bool,
     /// The frame's water clock (FrameParams::time), for the camera's
     /// waterline the blended faces are split at (`build_lists`).
@@ -1763,6 +1840,21 @@ impl CullView {
             norm(r3 - r2),
             Vec4::new(0.0, 0.0, 0.0, 1.0),
         ]
+    }
+
+    /// The same seen from anywhere on a lens of `radius` metres around the eye, focused
+    /// `focus` metres away: what one of its points sees beside the view is in it too.
+    pub fn through_lens(mut self, radius: f32, focus: f32) -> CullView {
+        // A point aside by `d` sees at the depth z what the middle does, aside by
+        // d (1 - z / focus): each side is as much farther out, the more the farther.
+        let ahead = self.planes[4].truncate();
+        let turn = radius / focus.max(1e-3);
+        for side in &mut self.planes[..4] {
+            let out = side.truncate() + ahead * turn;
+            let out = out.extend(side.w + radius - turn * ahead.dot(self.eye));
+            *side = out / out.truncate().length().max(1e-6);
+        }
+        self
     }
 
     #[inline]
@@ -2619,6 +2711,12 @@ impl Scene {
             too_complex: Default::default(),
             parcel_visibility_version: 0,
             photo_isolation_version: 0,
+            replay: None,
+            replay_flagged: Arc::from([]),
+            replay_full: Vec::new(),
+            replay_crowd: Vec::new(),
+            strobe_subjects: Arc::from([]),
+            strobe_slots: Vec::new(),
             studio_visible: false,
             water_clock: 0.0,
             studio_roots: Vec::new(),
@@ -2920,12 +3018,23 @@ impl Scene {
         self.collect_preview_meshes(renderer);
         let now = Instant::now();
         let room = renderer.geometry.retry_room(now);
-        self.collect_geometry(now, room, |face| renderer.free_mesh(face));
+        let grant = if room.is_some() {
+            None
+        } else if self.idle_geometry.waiting_for_block() {
+            // A timed-out face can only use its own block, even just
+            // after a reservation made room for other uploads.
+            renderer.geometry.late_mesh_grant().map(geometry_cache::Retry::Late)
+        } else {
+            renderer
+                .upload_retry_window(now)
+                .map(|(from, until)| geometry_cache::Retry::Returned(from, until))
+        };
+        self.collect_geometry(now, room, grant, |face| renderer.free_mesh(face));
     }
 
     #[cfg(test)]
     fn collect_unused_geometry(&mut self, free: impl FnMut(MeshAlloc)) {
-        self.collect_geometry(Instant::now(), None, free);
+        self.collect_geometry(Instant::now(), None, None, free);
     }
 
     fn remove_unused_geometry(&mut self, key: GeomKey, mut free: impl FnMut(MeshAlloc)) {
@@ -2948,9 +3057,21 @@ impl Scene {
 
     /// Both queues share the work limit. A teleport can release the
     /// previous region's geometries in a single frame.
-    fn collect_geometry(&mut self, now: Instant, mut room: Option<MeshSpace>, mut free: impl FnMut(MeshAlloc)) {
+    fn collect_geometry(
+        &mut self,
+        now: Instant,
+        mut room: Option<MeshSpace>,
+        grant: Option<geometry_cache::Retry>,
+        mut free: impl FnMut(MeshAlloc),
+    ) {
+        let mut grant = grant;
         for _ in 0..self.idle_geometry.remaining_checks() {
-            let retry = (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms);
+            let retry = (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms, grant);
+            // Cleaning up unused geometry cannot add a ticket to this
+            // release window. Avoid searching it again for every removal.
+            if retry.is_none() {
+                grant = None;
+            }
             let Some((key, since)) = retry
                 .or_else(|| {
                     self.geom_zero
@@ -3258,8 +3379,34 @@ impl Scene {
             // its previous level, return the ranges acquired so far and
             // retry from the mesh cache without pinning a staging chunk.
             let space = MeshSpace::from_faces(geom.faces.iter().flatten().map(jobs::FaceUpload::counts));
-            self.refuse_mesh(key, gfaces, space, |face| renderer.cancel_mesh_upload(face));
+            let wait = if streamed && renderer.info.small_discrete() {
+                renderer.geometry.take_missed_mesh_wait()
+            } else {
+                None
+            };
+            self.refuse_mesh(key, gfaces, space, wait, |face| renderer.cancel_mesh_upload(face));
             return;
+        }
+        // A refused level contributes neither tables nor counts. A job that ran
+        // before device selection still has the final streams in CPU memory.
+        if matches!(key, GeomKey::Mesh { .. }) && renderer.geometry.skin_slots_enabled() {
+            let deferred = geom.skin_slots.is_none();
+            let mut ready = geom.skin_slots.unwrap_or_default().into_vec().into_iter().peekable();
+            for (i, (face, allocation)) in geom.faces.iter().zip(&gfaces).enumerate() {
+                let table = ready.next_if(|(at, _)| *at == i).map(|(_, t)| t);
+                let Some(mesh) = *allocation else { continue };
+                let input = match face {
+                    Some(jobs::FaceUpload::Staged(s)) if s.skinned => None,
+                    Some(jobs::FaceUpload::Memory(g)) => {
+                        let Some(skin) = g.skin.as_deref().filter(|s| s.len() == g.vertices.len()) else {
+                            continue;
+                        };
+                        deferred.then_some((skin, g.indices.as_slice()))
+                    }
+                    _ => continue,
+                };
+                renderer.geometry.remember_skin_slots(mesh, table, input);
+            }
         }
         let g = Arc::new(GpuGeom {
             faces: gfaces,
@@ -4102,7 +4249,7 @@ impl Scene {
             }
             if !id.is_nil() {
                 self.textures.note_usage_fixed(id, 2048.0);
-                if self.textures.is_loaded(id) || self.textures.is_local(id) {
+                if self.textures.is_ready(id) {
                     out[i] = self.env_tex[i].1;
                 }
             }
@@ -4211,6 +4358,13 @@ impl Scene {
         Self::object_transform_in(world, idx, now, depth, None)
     }
 
+    /// `object_transform` as the world has it, whatever moment of a strobe's
+    /// recording is put back: the Avatar Studio's stage follows our avatar, not
+    /// its poses.
+    pub fn object_transform_own(world: &World, idx: usize, now: Instant) -> Option<Xf> {
+        Self::object_transform_live(world, idx, now, 0, None)
+    }
+
     /// Object position before its own avatar shape and hover offsets.
     /// Camera focus must use this directly: adding then subtracting offsets
     /// loses precision and couples the view to the renderer's pose timing.
@@ -4251,6 +4405,17 @@ impl Scene {
     /// `object_transform`, taking the parents' transforms from `cache` when
     /// they were placed this frame (same `now`, so the same result).
     fn object_transform_in(world: &World, idx: usize, now: Instant, depth: u32, cache: Option<&XfCache>) -> Option<Xf> {
+        // (a moment of a strobe's recording: where it stood, on nothing)
+        if !world.replayed.is_empty()
+            && let Some(&(p, r)) = world.objects.get(idx).and_then(|o| world.replayed.get(&o.full_id))
+        {
+            return Some((p, r, false));
+        }
+        Self::object_transform_live(world, idx, now, depth, cache)
+    }
+
+    /// The same without the moment put back.
+    fn object_transform_live(world: &World, idx: usize, now: Instant, depth: u32, cache: Option<&XfCache>) -> Option<Xf> {
         let (p, r, hud) = Self::object_transform_raw(world, idx, now, depth, cache)?;
         let o = world.objects.get(idx)?;
         let dz = if o.is_avatar() {
@@ -4368,7 +4533,19 @@ impl Scene {
         let types = self.hidden_types;
         // (hidden, unseen); a HUD is no rendering type: it stays
         let preview = world.has_preview_copy();
+        // the picture a strobe's poses are compared with has none of them, and a moment
+        // those that were there
+        let gone: Arc<[Uuid]> = self.replay.as_ref().map_or_else(
+            || Arc::from([]),
+            |replay| {
+                let out = |id: &&Uuid| replay.leaves_out(id);
+                replay.subjects.iter().filter(out).copied().collect()
+            },
+        );
         let left_out = |idx: usize, hud: bool| {
+            if !hud && replay::among(world, &gone, idx) {
+                return (true, false);
+            }
             // the AO and import previews' skeletons (world/ao_preview.rs):
             // posed for their stages, drawn nowhere
             if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
@@ -4401,10 +4578,21 @@ impl Scene {
                     renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
                 }
             }
-        } else if iso.hides() || types.any_object() || world.avatar_studio || preview {
+        } else if iso.hides() || types.any_object() || world.avatar_studio || preview || !gone.is_empty() {
             for &idx in synced {
                 if let Some(g) = self.gpu.get_mut(idx) {
                     (g.hidden, g.unseen) = left_out(idx, g.hud);
+                }
+            }
+        }
+        self.find_recorded(world);
+        if self.replay_flagged != gone {
+            let was = std::mem::replace(&mut self.replay_flagged, gone.clone());
+            for idx in replay::families(world, was.iter().chain(gone.iter())) {
+                if let Some(g) = self.gpu.get_mut(idx) {
+                    (g.hidden, g.unseen) = left_out(idx, g.hud);
+                    renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
+                    self.list_index.set(idx, g);
                 }
             }
         }
@@ -6361,6 +6549,28 @@ impl Scene {
     /// rotation a script steps carries no motion). The map is drawn from
     /// what stands still: what moves in it lays its old shape under the
     /// snow and the rain, in the map's squares (#3642).
+    /// Whether an object `moves_for_shelter` only because it, or a prim it
+    /// is linked to, was moved by its own data a while ago
+    /// (`ShelterPose::held`), nothing of it physical or drawn moving: it
+    /// stands where the squares' print counts it (`Scene::survey`).
+    pub(super) fn moved_and_still(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
+        let mut held = false;
+        for _ in 0..sync_sets::MAX_DEPTH {
+            let Some(o) = world.objects.get(idx) else {
+                break;
+            };
+            if o.update_flags & 1 != 0 || o.has_motion() {
+                return false;
+            }
+            held |= gpu.get(idx).is_some_and(|g| g.shelter.held(now));
+            let Some(parent) = world.objects.parent_of(o) else {
+                break;
+            };
+            idx = parent;
+        }
+        held
+    }
+
     pub(super) fn moves_for_shelter(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
         for _ in 0..sync_sets::MAX_DEPTH {
             let Some(o) = world.objects.get(idx) else {
@@ -6831,22 +7041,29 @@ impl Scene {
             Some(model * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&b.inverse_bind))
         })?;
         // a palette not posed yet collapses the body (or throws it away)
-        (c.is_finite() && (0.3..8.0).contains(&r) && c.distance(pos) < 4.0).then_some((c, r))
+        (c.is_finite() && (0.3..8.0).contains(&r) && c.distance(pos) < BODY_REACH).then_some((c, r))
     }
 
     // ------------------------------------------------------------ terrain & water
 
     /// What to draw of a square of land to survey it from above: its terrain
     /// and the solid faces of what stands on it. Not what moves, the avatars
-    /// nor what they wear.
+    /// nor what they wear. None while the shape of one of its objects is
+    /// still to come, if it `wait`s for them. With it, whether the picture
+    /// lacks something not waited for any longer: an object still to sync,
+    /// one whose shape is still to come, or one drawn with the shape it had
+    /// before while the one that replaces it is made. The picture is not
+    /// kept under the objects' print then (`survey::print_taken`).
     pub fn survey(
         &self,
         world: &World,
         ((cell_x, cell_y), (square_x, square_y)): crate::far_terrain::survey::Place,
+        wait: bool,
         tag: u64,
         reply: std::sync::mpsc::Sender<aurora_render::far_survey::Picture>,
-    ) -> Option<aurora_render::far_survey::Survey> {
+    ) -> Option<(aurora_render::far_survey::Survey, bool)> {
         use crate::far_terrain::survey::SQUARE;
+        let mut old_shape = false;
         let (ox, oy) = world.main_origin()?;
         let corner = glam::Vec2::new(
             (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32 + square_x as f32 * SQUARE,
@@ -6869,6 +7086,8 @@ impl Scene {
             terrain: Vec::new(),
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
+            see_through: Vec::new(),
+            cuts: aurora_render::far_survey::FIRST_CUT,
             tag,
             reply,
         };
@@ -6897,20 +7116,161 @@ impl Scene {
         if survey.range[0] > survey.range[1] {
             return None;
         }
+        // (how low and how high the ground, or the sea, may be under an
+        // object: which cuts it adds to, `cuts_reached`)
+        let base = [survey.range[0].max(survey.water), survey.range[1].max(survey.water)];
         // the highest cut goes that far over the ground, and no farther
         let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
         survey.range[0] = survey.range[0].min(survey.water);
         survey.range[1] = highest;
-        for g in &self.gpu {
+        // an object of the square come but not synced yet (its first sync
+        // waits its turn, `sync_arrivals`) has no bounds below, and one
+        // whose full sync is put off may still show what it was: where the
+        // world puts them decides (the maps survey before the backlog is
+        // empty)
+        if self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
+            if wait {
+                return None;
+            }
+            // (taken without waiting any longer: the picture is not what
+            // the objects' print tells, and is taken again)
+            old_shape = true;
+        }
+        let now = self.held_at.unwrap_or_else(Instant::now);
+        for (idx, g) in self.gpu.iter().enumerate() {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
-            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
-            if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
+            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden;
+            if part || unseen {
                 continue;
             }
-            let solid = |p: Pass| matches!(p, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided);
-            survey.objects.extend(g.faces.iter().filter(|f| solid(f.pass)).map(|f| f.cmd));
+            // (one whose shape is being replaced is waited for below where
+            // the new shape may reach, which the bounds of the one still
+            // drawn do not tell: a cut box made whole)
+            let within = |center: Vec3, radius: f32| center.z - radius <= highest && over(center, radius);
+            let drawn_here = within(g.center, g.radius);
+            if !drawn_here && !Self::next_shape_over(world, idx, g, within) {
+                continue;
+            }
+            // (an object the simulator removed, its faces still drawn while
+            // its derez lasts, `Scene::derez_blended`: the squares' print no
+            // longer counts it, so pictured it would stay on the map)
+            let Some(object) = world.objects.get(idx) else {
+                continue;
+            };
+            // (a temporary object, which the squares' print leaves out,
+            // `App::square_prints`: pictured, it would stay on the map after
+            // it is gone, its square's print unchanged; before the wait
+            // below, which it must not start)
+            if crate::far_terrain::survey::left_out(object.update_flags) {
+                continue;
+            }
+            // what moves is left out, but for what only moved a while ago (a
+            // door a script stepped): the squares' print counts it where it
+            // stands now, so a picture taken without it would be kept under
+            // that print, and lack it once it is still. Waited for like a
+            // shape still to come, then taken with it, to be pictured again
+            if g.physical {
+                if !Self::moved_and_still(world, &self.gpu, idx, now) {
+                    continue;
+                }
+                if wait {
+                    return None;
+                }
+                old_shape = true;
+            }
+            // an object of the square whose shape is not made yet: the
+            // square is tried again later, not kept without it (avatars and
+            // what they wear, left out above, hold nothing back); not for a
+            // shape that will never come (a mesh that failed to download, a
+            // sculpt map that is unavailable: the same tests as the avatars'
+            // loading, scene/loading.rs); the uploaded level shown until a
+            // generated one is made (`stand_in`) holds it back too while it
+            // is still to be built or bound, like `sync_plan`'s wait
+            // (nor with the shape it had before, while the one that replaces
+            // it is made: that picture would be kept under the new shape's
+            // print, and not taken again; another level of the same shape
+            // is the shape)
+            // (a sculpt's placeholder is not its shape either: while its map
+            // is unavailable it is all there will be, taken as it is below,
+            // but once the map has come the real shape is on its way, and
+            // binding it changes nothing in the square's print)
+            if GeomKey::shape_to_come(g.geom, g.wanted_geom) {
+                let held = g
+                    .stand_in
+                    .is_some_and(|s| matches!(self.geoms.get(&s).map(|e| &e.state), Some(GeomState::Ready(_) | GeomState::Pending)));
+                let coming = held
+                    || match g.wanted_geom {
+                        None => false,
+                        Some(k) if self.geom_failed(&k) => false,
+                        Some(GeomKey::Mesh { id, .. }) => !self.meshes.failed(&id),
+                        Some(GeomKey::Sculpt { .. }) => !g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
+                        Some(_) => true,
+                    };
+                if coming && wait {
+                    return None;
+                }
+                old_shape |= coming;
+            }
+            // (only its next shape may reach here: nothing to draw yet)
+            if !drawn_here {
+                continue;
+            }
+            // (blended faces too, their see-through parts left out by the
+            // survey's shader: roads and decals are often blended; those
+            // parts drawn again apart, laid over what is under them: a
+            // lake's water)
+            survey.cuts |= aurora_render::far_survey::cuts_reached(base, g.center.z - g.radius, g.center.z + g.radius);
+            survey
+                .objects
+                .extend(g.faces.iter().filter(|f| f.pass != Pass::Hidden).map(|f| f.cmd));
+            survey
+                .see_through
+                .extend(g.faces.iter().filter(|f| f.pass == Pass::Blend).map(|f| f.cmd));
         }
-        Some(survey)
+        Some((survey, old_shape))
+    }
+
+    /// Whether an object waiting for its first sync, or for a full sync put
+    /// off to a frame with time left (the shape it is drawn with may be the
+    /// one it had before: `wanted_geom` is not the new one yet), stands
+    /// `over` a place (its centre and radius in the scene); not those
+    /// `survey` leaves out (worn, physical, temporary).
+    fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        self.sets
+            .arrivals
+            .iter()
+            .chain(self.sets.backlog.iter())
+            .any(|idx| Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius)))
+    }
+
+    /// Whether the shape object `idx` waits for (`GeomKey::shape_to_come`)
+    /// may stand `over` a place, wherever the one drawn meanwhile does: its
+    /// size is known, not its bounds yet.
+    fn next_shape_over(world: &World, idx: usize, g: &ObjGpu, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        GeomKey::shape_to_come(g.geom, g.wanted_geom) && Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius))
+    }
+
+    /// Where the world puts an object the survey pictures (its centre and
+    /// radius in the scene, from its size: whatever its shape); None for one
+    /// it leaves out (worn, physical, temporary).
+    fn world_ball(world: &World, idx: usize) -> Option<(Vec3, f32)> {
+        use crate::build::edits::FLAGS_USE_PHYSICS;
+        let o = world.objects.get(idx)?;
+        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || crate::far_terrain::survey::left_out(o.update_flags) {
+            return None;
+        }
+        let mut at = o.position;
+        if o.parent_id != 0 {
+            let par = world.objects.parent_of(o).and_then(|i| world.objects.get(i))?;
+            // (a physical root's children are left out of the survey
+            // too: not waited for)
+            if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
+                return None;
+            }
+            at = par.position + par.rotation * o.position;
+        }
+        let off = world.region_offset(o.key.region)?;
+        Some((off + at, o.scale.length() * 0.5))
     }
 
     /// Starts to look at the objects of a 256 m square of the grid, to be
@@ -7261,57 +7621,33 @@ impl Scene {
             self.list_index.verify(&self.gpu);
         }
         let by_index = index_mode != list_index::Mode::Walk;
-        let avatar_distance = |i: usize, g: &ObjGpu| {
-            if Some(i) == self.agent_idx {
-                -1.0
-            } else {
-                g.center.distance(view.eye)
-            }
-        };
+        let avatar_distance = |i: usize, g: &ObjGpu| self.avatar_distance(i, g, view.eye);
         // (those the photo's isolation leaves out take no place, not even
         // as an impostor)
+        // (but those a strobe leaves out for a frame keep theirs: nobody else
+        // must look otherwise in it)
+        let there = |i: usize, g: &ObjGpu| !g.hidden || !self.replay_flagged.is_empty() && self.strobe_slots.contains(&i);
         let mut avatars: Vec<(f32, usize)> = if by_index {
             self.list_index
                 .with(list_index::AVATAR)
-                .filter_map(|(i, _)| Some(i).zip(self.gpu.get(i).filter(|g| !g.hidden)))
+                .filter_map(|(i, _)| Some(i).zip(self.gpu.get(i).filter(|g| there(i, g))))
                 .map(|(i, g)| (avatar_distance(i, g), i))
                 .collect()
         } else {
             self.gpu
                 .iter()
                 .enumerate()
-                .filter(|(_, g)| g.is_avatar && !g.hidden)
+                .filter(|&(i, g)| g.is_avatar && there(i, g))
                 .map(|(i, g)| (avatar_distance(i, g), i))
                 .collect()
         };
         avatars.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let mut avatar_ok = self.full_avatars(&avatars, view);
+        self.replay_full_avatars(&mut avatar_ok);
         for &index in self.portals.planes.keys() {
             avatar_ok[index] = true;
         }
-        // (as when drawn in full, one still loading is a cloud until it is
-        // complete, and one over the complexity limit is its silhouette)
-        let imp_avatars: Vec<impostors::Far> = avatars
-            .iter()
-            .filter(|(_, index)| !avatar_ok.get(*index).copied().unwrap_or(false))
-            .filter(|(_, index)| !self.portals.planes.contains_key(index))
-            .filter_map(|&(d, i)| {
-                let g = self.gpu.get(i)?;
-                let loading = self.loading.blocks(i, self.hide_loading);
-                (d < dd && !g.faces.is_empty() && !loading).then(|| impostors::Far {
-                    idx: i,
-                    record: if self.geometry_pressure > 0 && self.ready_for_focus(i) {
-                        g.faces[0].record
-                    } else {
-                        u32::MAX
-                    },
-                    center: g.center,
-                    distance: d,
-                    in_view: view.sphere_visible(g.center, 1.6),
-                    silhouette: self.too_complex.contains(&i),
-                })
-            })
-            .collect();
+        let imp_avatars = self.carded_avatars(&avatars, &avatar_ok, view);
         let mut avatar_far = vec![false; self.gpu.len()];
         for a in &imp_avatars {
             avatar_far[a.idx] = true;
@@ -7369,8 +7705,8 @@ impl Scene {
         // A newly full wearer may have used preview levels for the card.
         // Recheck the outfit at the next sync even if the camera is still.
         let mut promoted = FastSet::default();
-        // Reuse the view test and distances needed for the avatar counts.
-        for &(distance, i) in &avatars {
+        // Reuse the view test needed for the avatar counts.
+        for &(_, i) in &avatars {
             let mut st = 0;
             if self.too_complex.contains(&i) {
                 self.stats.avatars.silhouettes += 1;
@@ -7383,16 +7719,10 @@ impl Scene {
             if avatar_ok[i] {
                 self.stats.avatars.full += 1;
                 st |= avatar_state::FULL;
-                if view.sphere_visible(self.gpu[i].center, 1.6) {
+                if self.gpu[i].body_in_view(view) {
                     self.stats.avatars.full_in_view += 1;
                     if st == avatar_state::FULL && self.lod_lighten && self.impostors.focus != Some(i) {
-                        // Our own avatar sorts first at a synthetic distance of -1.
-                        let d = if distance < 0. {
-                            self.gpu[i].center.distance(view.eye)
-                        } else {
-                            distance
-                        };
-                        self.check_worn_band(i, d);
+                        self.check_seen_worn_band(i, view.eye);
                     }
                 }
             }
@@ -8151,9 +8481,7 @@ impl Scene {
             }),
         );
         self.lists.blend_depth = blend_order::sort(&mut self.blend_tmp, blend_order::rigged_apart());
-        self.lists.blend_depth_mode = blend_order::depth_mode();
-        self.lists.blend_exact_held = blend_order::exact_held();
-        self.lists.blend_precision = blend_order::precision();
+        blend_order::set_order(&mut self.lists);
         if self.lists.blend_depth_mode == aurora_render::RiggedBlendDepth::Exact {
             blend_order::nearest_first(&mut self.blend_tmp, self.lists.blend_depth);
         }
@@ -8254,8 +8582,8 @@ impl Scene {
                     self.textures.note_usage_fixed(id, px);
                 }
             }
-            self.textures.recompute_wants();
         }
+        self.textures.recompute_wants_in_turns(usage_phase == 0);
         self.stats.cull_ms = t0.elapsed().as_secs_f32() * 1000.0;
     }
 
@@ -8452,9 +8780,10 @@ impl Scene {
     }
 
     /// Shared by the pose pass and the next frame's first-pose budget.
-    fn can_pose_remote(&self, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
+    fn can_pose_remote(&self, world: &World, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
         (!self.drawing_paused && self.gpu.get(idx).is_none_or(|g| g.center.distance(eye) < self.draw_distance + 32.0))
             || self.watched.contains(owner)
+            || self.recorded(world, idx)
     }
 
     /// Evaluate skeleton poses of every palette owner near the camera; the
@@ -8540,7 +8869,7 @@ impl Scene {
                 || self.paused_skeletons.contains(&owner)
                 || (owner == world.agent_id && self.ik_edit.active)
                 || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active);
-            if deferred || (owner != world.agent_id && !self.can_pose_remote(&owner, idx, eye)) {
+            if deferred || (owner != world.agent_id && !self.can_pose_remote(world, &owner, idx, eye)) {
                 // a pause that starts or ends while it is not posed (an Inspect
                 // window closed after the camera left it) takes effect now, so
                 // that the time after the release is not counted as paused.
@@ -8700,6 +9029,7 @@ impl Scene {
                 && !self.portals.planes.contains_key(&idx)
                 && owner != world.agent_id
                 && !self.watched.contains(&owner)
+                && !self.recorded(world, idx)
                 && world.avatar_poses.contains_key(&owner)
                 && let Some(a) = self.far_avatars.get(&idx)
                 && let Some(&at) = self.posed_at.get(&owner)
@@ -8842,6 +9172,12 @@ impl Scene {
                     avatar_studio::write_inspection_pose(&rig, base, studio_pose, studio_ground, chunk);
                     if world.avatar_studio {
                         avatar_studio::lift_display_pose(studio_ground.map(|(model, _)| model), self.studio_hover_height, chunk);
+                    }
+                }
+                // a moment of a strobe's recording: the pose as it was drawn
+                if let Some(kept) = self.replay.as_ref().and_then(|replay| replay.skeleton(owner)) {
+                    for (joint, kept) in chunk.iter_mut().take(anim::ANCHOR_BASE).zip(&kept.joints) {
+                        *joint = *kept;
                     }
                 }
                 // After every correction, while this worker still has the
@@ -9646,6 +9982,42 @@ impl Stance {
 }
 
 #[cfg(test)]
+mod lens_cull_tests {
+    use super::*;
+    use glam::Vec2;
+
+    /// What a point of the lens sees at each side of its picture is listed, though the
+    /// middle does not see it: it is blurred into the picture from outside.
+    #[test]
+    fn a_lens_sees_beside_the_view() {
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(0.6, 1.5, 0.1);
+        let eye = Vec3::new(3.0, -2.0, 1.5);
+        let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(9.0, 4.0, 1.0), Vec3::Z);
+        let (radius, focus) = (0.05, 2.0);
+        let middle = CullView::new(proj * view, eye, 1350.0, 0.6);
+        let lens = middle.through_lens(radius, focus);
+        let at = |vp: Mat4, side: Vec2, z: f32| vp.inverse().project_point3(side.extend(0.1 / z));
+        let mut beside = 0;
+        for k in 0..32 {
+            let by = Vec2::from_angle(k as f32 * 0.7) * radius;
+            let (v, p, _) = crate::snapshot::true_lens::aim(view, proj, focus, by);
+            for z in [0.3, 1.0, 2.0, 5.0, 40.0, 2000.0] {
+                for side in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                    let seen = at(p * v, side * 0.999, z);
+                    assert!(lens.sphere_visible(seen, 0.0), "{z} m, {side}");
+                    beside += usize::from(!middle.sphere_visible(seen, 0.0));
+                }
+            }
+        }
+        assert!(beside > 100, "{beside}");
+        // and little more
+        for side in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+            assert!(!lens.sphere_visible(at(proj * view, side * 1.25, 40.0), 0.0), "{side}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod stance_tests {
     use super::*;
 
@@ -9853,6 +10225,32 @@ mod layer_rank_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shape being replaced is waited for wherever the new one may reach,
+    /// though the one still drawn does not reach there.
+    #[test]
+    fn a_shape_to_come_counts_where_it_may_reach() {
+        let (world, mut scene, front, _) = super::picking::tests::scene_with_two_objects();
+        let (center, radius) = Scene::world_ball(&world, front).expect("a prim of the region");
+        assert!((radius - 0.5 * 3f32.sqrt()).abs() < 1e-4, "its size, whatever its shape");
+        // drawn cut, on the far side of a line its whole box crosses
+        let line = center.x;
+        let past = |c: Vec3, r: f32| c.x + r > line;
+        let g = &mut scene.gpu[front];
+        g.center = center - Vec3::X * 0.3;
+        g.radius = 0.2;
+        assert!(!past(g.center, g.radius));
+        g.geom = Some(GeomKey::Prim { hash: 1, lod: 3 });
+        g.wanted_geom = Some(GeomKey::Prim { hash: 2, lod: 3 });
+        assert!(Scene::next_shape_over(&world, front, g, past));
+        assert!(
+            !Scene::next_shape_over(&world, front, g, |c, r| c.x + r > line + 1.0),
+            "out of its reach"
+        );
+        // another level of the same shape is that shape
+        g.wanted_geom = Some(GeomKey::Prim { hash: 1, lod: 2 });
+        assert!(!Scene::next_shape_over(&world, front, g, past));
+    }
     use aurora_net::NetEvent;
 
     /// The sun's cascades leave out a caster for its sphere alone: only what
@@ -9911,6 +10309,31 @@ mod tests {
             },
             None
         ));
+    }
+
+    #[test]
+    fn another_level_is_the_same_shape_and_another_asset_is_not() {
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mesh = |id, lod, alt| GeomKey::Mesh { id, lod, alt };
+        assert!(mesh(a, 3, 0).same_shape(mesh(a, 1, 2)));
+        assert!(!mesh(a, 3, 0).same_shape(mesh(b, 3, 0)));
+        assert!(GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 7, lod: 3 }));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 8, lod: 0 }));
+        // (the sphere shown while a sculpt's map is missing is that sculpt)
+        assert!(GeomKey::SculptPlaceholder { hash: 7, lod: 0, part: 0 }.same_shape(GeomKey::Sculpt { hash: 7, lod: 2 }));
+        // for a picture, a shape is still to come while nothing is drawn,
+        // another shape is, or the sphere stands in for a sculpt
+        let sculpt = GeomKey::Sculpt { hash: 7, lod: 2 };
+        assert!(GeomKey::shape_to_come(None, Some(sculpt)));
+        assert!(GeomKey::shape_to_come(
+            Some(GeomKey::SculptPlaceholder { hash: 7, lod: 0, part: 0 }),
+            Some(sculpt)
+        ));
+        assert!(!GeomKey::shape_to_come(Some(GeomKey::Sculpt { hash: 7, lod: 0 }), Some(sculpt)));
+        assert!(GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(b, 3, 0))));
+        assert!(!GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(a, 1, 2))));
+        assert!(!GeomKey::shape_to_come(Some(sculpt), None));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(mesh(a, 0, 0)));
     }
 
     /// The generated levels of a mesh are given the error that is

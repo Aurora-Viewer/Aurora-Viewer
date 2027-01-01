@@ -171,6 +171,10 @@ const PAGE_MAX_BYTES: u64 = 32 << 20;
 /// Under pressure a page is still up to `PAGE_FIRST_BYTES`: pages this small
 /// for the common sizes would be made and dropped five times as often.
 const SMALL_CARD_FIRST_BYTES: u64 = 256 << 10;
+/// A few common sizes can otherwise grow by 32 MiB at a time, just
+/// as the same card needs room for mesh uploads and render targets.
+/// One layer always fits, even if it is larger than this limit.
+const SMALL_CARD_GROWTH_BYTES: u64 = 8 << 20;
 /// Fewer bindings than this are not spent on small pages.
 const SMALL_PAGES_MIN: u32 = 1024;
 /// A location packs the page above `LAYER_BITS` and the layer below
@@ -932,6 +936,15 @@ impl PageStore {
         self.pages.get(page as usize)?.as_ref()
     }
 
+    /// Mirror `rez_still_grey` in object.wgsl. A slot can share the
+    /// loading texel regardless of its index, including after reuse.
+    fn ready_for_blend(&self, slot: u32) -> bool {
+        self.loc
+            .get(slot as usize)
+            .zip(self.loc.get(PLACEHOLDER as usize))
+            .is_some_and(|(base, grey)| base != grey)
+    }
+
     fn set_loc(&mut self, slot: u32, loc: u32) {
         let i = slot as usize;
         if let Some(l) = self.loc.get_mut(i) {
@@ -983,10 +996,14 @@ impl PageStore {
     /// Then let common sizes grow up to their share of the remaining
     /// bytes. A first page is still needed for reductions to free memory.
     fn page_growth_limit(&self) -> u64 {
-        let Some(target) = self.recovery_target else {
-            return PAGE_MAX_BYTES;
-        };
         let free = self.page_capacity - (self.pages.len() - self.free_pages.len()) as u32;
+        let Some(target) = self.recovery_target else {
+            return if self.first_page == SMALL_CARD_FIRST_BYTES && free > self.page_capacity / 2 {
+                SMALL_CARD_GROWTH_BYTES
+            } else {
+                PAGE_MAX_BYTES
+            };
+        };
         if free > self.page_capacity / 2 {
             PAGE_FIRST_BYTES
         } else {
@@ -1862,6 +1879,10 @@ pub(crate) fn vertex_textures(limits: &wgpu::Limits) -> bool {
 }
 
 impl TextureTable {
+    pub(crate) fn ready_for_blend(&self, slot: u32) -> bool {
+        self.store.ready_for_blend(slot)
+    }
+
     /// `capacity`: slots (textures) of the table; `bindable`: elements the
     /// device lets a shader bind in one array, which bounds the pages.
     pub fn new(device: &wgpu::Device, writes: &mut GpuWrites, capacity: u32, bindable: u32, anisotropy: u16) -> Self {
@@ -2638,9 +2659,53 @@ fn box_mips(
     out
 }
 
+#[cfg(target_arch = "aarch64")]
+fn box_downsample_row_plain(row0: &[u8], row1: &[u8], dst: &mut [u8], nw: usize) {
+    use std::arch::aarch64::{
+        vaddl_high_u8, vaddl_u8, vaddq_u16, vcombine_u8, vget_low_u8, vld1q_u8, vreinterpretq_u8_u32, vreinterpretq_u32_u8, vrshrn_n_u16,
+        vst1q_u8, vuzp1q_u32, vuzp2q_u32,
+    };
+    let simd = nw & !3;
+    assert!(nw <= row0.len() / 8 && nw <= row1.len() / 8 && nw <= dst.len() / 4);
+    let mut x = 0;
+    while x < simd {
+        let src_off = x * 8;
+        let dst_off = x * 4;
+        // SAFETY: `x + 4 <= nw`, so `src_off + 32 <= nw * 8 <= row{0,1}.len()`
+        // and `dst_off + 16 <= nw * 4 <= dst.len()`. `vld1q_u8`/`vst1q_u8` have
+        // byte alignment (1), and NEON is baseline on AArch64.
+        unsafe {
+            let r0_lo = vreinterpretq_u32_u8(vld1q_u8(row0.as_ptr().add(src_off)));
+            let r0_hi = vreinterpretq_u32_u8(vld1q_u8(row0.as_ptr().add(src_off + 16)));
+            let r1_lo = vreinterpretq_u32_u8(vld1q_u8(row1.as_ptr().add(src_off)));
+            let r1_hi = vreinterpretq_u32_u8(vld1q_u8(row1.as_ptr().add(src_off + 16)));
+            let a = vreinterpretq_u8_u32(vuzp1q_u32(r0_lo, r0_hi));
+            let b = vreinterpretq_u8_u32(vuzp2q_u32(r0_lo, r0_hi));
+            let c = vreinterpretq_u8_u32(vuzp1q_u32(r1_lo, r1_hi));
+            let d = vreinterpretq_u8_u32(vuzp2q_u32(r1_lo, r1_hi));
+            let lo = vrshrn_n_u16::<2>(vaddq_u16(
+                vaddl_u8(vget_low_u8(a), vget_low_u8(b)),
+                vaddl_u8(vget_low_u8(c), vget_low_u8(d)),
+            ));
+            let hi = vrshrn_n_u16::<2>(vaddq_u16(vaddl_high_u8(a, b), vaddl_high_u8(c, d)));
+            vst1q_u8(dst.as_mut_ptr().add(dst_off), vcombine_u8(lo, hi));
+        }
+        x += 4;
+    }
+    while x < nw {
+        let s = x * 8;
+        let o = x * 4;
+        for ch in 0..4 {
+            dst[o + ch] = ((row0[s + ch] as u32 + row0[s + 4 + ch] as u32 + row1[s + ch] as u32 + row1[s + 4 + ch] as u32 + 2) / 4) as u8;
+        }
+        x += 1;
+    }
+}
+
 /// Average R and B together, then G and A by shifting the two rows one
 /// byte. Each sum has a 16-bit lane to itself (at most 4 × 255 + 2).
 /// Add the two columns before rounding, exactly as in the scalar filter.
+#[cfg(not(target_arch = "aarch64"))]
 fn average_pair(top: u64, bottom: u64) -> u32 {
     const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
     let columns = (top & EVEN) + (bottom & EVEN);
@@ -2657,12 +2722,20 @@ fn plain_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8]) {
     // Like the floor division that sizes the level, ignore a trailing
     // unpaired row or column. Never pair texels across a row boundary.
     let stride = w as usize * 4;
-    for (rows, out) in prev.chunks_exact(2 * stride).zip(next.chunks_exact_mut((w / 2) as usize * 4)) {
+    let nw = (w / 2) as usize;
+    for (rows, out) in prev.chunks_exact(2 * stride).zip(next.chunks_exact_mut(nw * 4)) {
         let (top, bottom) = rows.split_at(stride);
-        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
-        for ((a, b), pixel) in pairs.zip(out.as_chunks_mut::<4>().0) {
-            let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
-            *pixel = (average_pair(a, b) | (average_pair(a >> 8, b >> 8) << 8)).to_le_bytes();
+        #[cfg(target_arch = "aarch64")]
+        {
+            box_downsample_row_plain(top, bottom, out, nw);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+            for ((a, b), pixel) in pairs.zip(out.as_chunks_mut::<4>().0) {
+                let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
+                *pixel = (average_pair(a, b) | (average_pair(a >> 8, b >> 8) << 8)).to_le_bytes();
+            }
         }
     }
 }
@@ -2854,7 +2927,18 @@ mod tests {
 
     #[test]
     fn plain_mips_match_the_scalar_filter_byte_for_byte() {
-        for (w, h) in [(1, 1), (1, 23), (36, 1), (2, 2), (3, 5), (17, 16), (12, 31), (65, 33), (512, 256)] {
+        for (w, h) in [
+            (1, 1),
+            (1, 23),
+            (36, 1),
+            (2, 2),
+            (3, 5),
+            (15, 17),
+            (17, 16),
+            (12, 31),
+            (65, 33),
+            (512, 256),
+        ] {
             let pixels = varied_rgba(w, h);
             for levels in [0, 1, 2, 16] {
                 let expected = scalar_plain_mips(w, h, pixels.clone(), levels);
@@ -3232,10 +3316,14 @@ mod tests {
         }
         let waiting = store.create_placeholder().expect("slot");
         let other = store.create_placeholder().expect("slot");
+        assert!(!store.ready_for_blend(waiting));
+        assert!(!store.ready_for_blend(u32::MAX));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
         // the missing grey, without a layer of its own; the others still load
         let (bytes, live) = (store.bytes, store.live);
         assert!(store.show_missing(waiting));
+        assert!(store.ready_for_blend(waiting));
+        assert!(!store.ready_for_blend(other));
         assert_eq!(store.loc[waiting as usize], store.loc[MISSING as usize]);
         assert_ne!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
         assert_eq!(store.loc[other as usize], store.loc[PLACEHOLDER as usize]);
@@ -3254,6 +3342,7 @@ mod tests {
         store.free(waiting);
         assert_eq!(store.loc[waiting as usize], WHITE_LOC);
         assert_eq!(store.create_placeholder(), Some(waiting));
+        assert!(!store.ready_for_blend(waiting));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
     }
 
@@ -3699,6 +3788,38 @@ mod tests {
         assert_eq!(page_layers(layer, allocated, MAX_LAYERS, tight), first);
         assert_eq!(page_layers(4, allocated, 256, tight), 256);
         assert_eq!(page_layers(4 << 20, allocated, MAX_LAYERS, tight), 1);
+    }
+
+    #[test]
+    fn small_pages_leave_binding_room_and_yield_to_recovery() {
+        let mut few = bare_store(4096, 1023);
+        few.start_small();
+        assert_eq!(few.page_growth_limit(), PAGE_MAX_BYTES);
+        let mut store = bare_store(4096, 1024);
+        assert_eq!(store.page_growth_limit(), PAGE_MAX_BYTES);
+        store.start_small();
+        let limit = store.page_growth_limit();
+        assert_eq!(limit, 8 << 20);
+        let size = (store.first_page, limit);
+        assert_eq!(page_layers(1 << 20, 64 << 20, MAX_LAYERS, size), 8);
+        // Even a single layer can be larger than the growth limit.
+        assert_eq!(page_layers(12 << 20, 64 << 20, MAX_LAYERS, size), 1);
+
+        store.pages.resize_with(512, || None);
+        assert_eq!(store.page_growth_limit(), PAGE_MAX_BYTES);
+        store.free_pages.push(Reverse(511));
+        assert_eq!(store.page_growth_limit(), limit);
+        store.recovery_target = Some(256 << 20);
+        assert_eq!(store.page_growth_limit(), PAGE_FIRST_BYTES);
+        store.free_pages.clear();
+        // Eight bindings left, all available to recovery.
+        store.pages.resize_with(1016, || None);
+        store.page_bytes = 128 << 20;
+        assert_eq!(store.page_growth_limit(), 16 << 20);
+        store.recovery_target = None;
+        assert_eq!(store.page_growth_limit(), PAGE_MAX_BYTES);
+        store.free_pages.extend((3..1016).map(Reverse));
+        assert_eq!(store.page_growth_limit(), limit);
     }
 
     #[test]

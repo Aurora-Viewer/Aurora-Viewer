@@ -25,6 +25,8 @@ struct U {
     inv_view_proj: mat4x4<f32>,
     // the camera, world space
     eye: vec4<f32>,
+    // xy: the steps of the G-buffer's fourth channel (`metal_of`)
+    gbuf_steps: vec4<u32>,
 };
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
 @group(0) @binding(1) var gbuf_tex: texture_2d<f32>;
@@ -71,6 +73,17 @@ fn env_brdf_approx(f0: vec3<f32>, roughness: f32, n_dot_v: f32) -> vec3<f32> {
     return f0 * ab.x + vec3<f32>(ab.y);
 }
 
+// The metallic in the G-buffer's fourth channel, which holds what the lights
+// below zero leave of the surface too while `steps` are not 0 (common.wgsl
+// `metal_and_left`, `metal_left_of`).
+fn metal_of(held: f32, steps: vec2<u32>) -> f32 {
+    if (steps.x == 0u) { return held; }
+    let half = steps.x * steps.y;
+    let code = u32(clamp(held, 0.0, 1.0) * f32(2u * half - 1u) + 0.5);
+    if (code >= half) { return f32(code - half) / f32(half - 1u); }
+    return f32((half - 1u - code) / steps.y) / f32(steps.x - 1u);
+}
+
 struct Guides {
     @location(0) diffuse: vec4<f32>,
     @location(1) specular: vec4<f32>,
@@ -85,16 +98,17 @@ struct Guides {
         return Guides(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0, 0.0, 1.0, 1.0));
     }
     var g = textureLoad(gbuf_tex, p, 0);
+    var metallic = metal_of(g.w, u.gbuf_steps.xy);
     var base = textureLoad(albedo_tex, p, 0).rgb;
     let m = textureLoad(motion_tex, p, 0).xy;
     if (m.y >= NORMAL_RR_FACE - 0.5) {
         let e = m - vec2<f32>(select(0.0, NORMAL_COMPOSITION, m.x >= NORMAL_COMPOSITION - 0.5), NORMAL_RR_FACE);
         g = vec4<f32>(e, 1.0, 0.0);
+        metallic = 0.0;
         base = min(textureLoad(color_tex, p, 0).rgb, vec3<f32>(1.0));
     }
     let n = oct_decode(g.xy);
     let roughness = g.z;
-    let metallic = g.w;
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let wp = u.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
     let v = normalize(u.eye.xyz - wp.xyz / wp.w);

@@ -137,6 +137,9 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
   Medium, High) that keeps every traced effect on; per-section resets
   when you want to start over. Save your own settings as named graphics
   profiles and switch between them from Preferences or the FPS counter.
+- **Places with hundreds of lamps**: 64 nearby lights shine at once (8 in
+  Potato), and up to 4,096 with "Maximum nearby lights" in Preferences ›
+  Graphics › Light, for those who want them all: many lamps cost frame rate.
 - **HDR, or the older look**: the Legacy Viewer's HDR and Emissive switch,
   on by default, in Preferences › Graphics › Image.
 - **A real night sky**: the 8,920 stars you can see with the naked eye, in
@@ -283,6 +286,20 @@ simulator's physics.
 - **Light the shot**: a light button above the shutter opens personal
   lighting, and the sky, water and day cycle can change for the photo only,
   or stay after it.
+- **Studio lights of your own**: bulbs, spots and softboxes placed around your
+  subject, seen by you alone. A spot can project a picture, and a brightness
+  below 0 takes light away, to deepen a shadow or calm what is too bright.
+- **Paint with light**: Open shutter freezes the world, then you drag a light
+  through the picture. It leaves a glowing trail and lights your avatar and the
+  place, all the way around if you like; undo, recolor or hide each stroke, and
+  the photo is drawn again at its full size.
+- **A whole dance in one photo**: Open shutter also records a few seconds of
+  you, or of the people you focus on, then puts 2 to 12 of their poses in one
+  picture, solid as real dancers or see-through as ghosts. You choose the poses
+  afterwards and move the camera around them.
+- **A true lens**: turn it on and the photo is made of up to 256 pictures taken
+  from all over the lens, for a blur that is right around hair, in mirrors and
+  through glass, and lamps that are clean discs.
 - **Freeze the world**: every avatar, animation and moving thing holds still
   while your camera stays free, to line up the perfect angle on a pose.
 - **Camera presets**: save a whole shot by name and bring it back in one
@@ -292,7 +309,8 @@ simulator's physics.
   and your avatar plays the snapshot animation; one switch keeps both quiet.
 - **Isolate your subject**: your avatar alone, or the avatars and objects you
   click, on a transparent background: a PNG ready for a poster or a profile,
-  with soft hair and glass kept partly transparent.
+  with soft hair and glass kept partly transparent. Your HUDs too: choose one
+  alone and it fills the frame, a clean picture for a shop or a guide.
 - **Filters and effects, live**: the Legacy Viewer's 30 photo filters, 36 of
   Aurora's own (film grain, teal and orange, instant photo, halation, chromatic
   aberration, cinema bars, VHS, glitch, oil paint, sketch…) and your own `.cube`
@@ -301,8 +319,11 @@ simulator's physics.
   drag. Some read the scene's depth: a haze that grows with distance, a true 3D
   miniature, a blurred background, the subject standing out. What you see in
   the viewfinder is what the photo gets, at full resolution.
-- **Photo quality**: a maximum-quality mode with 8× MSAA for the capture, a
-  keyboard free camera, and one Controls window for the camera and movement.
+- **Photo quality**: a maximum-quality mode, a keyboard free camera, and one
+  Controls window for the camera and movement.
+- **Hair, lace and glass in their true order**: transparent surfaces are drawn
+  in their Exact order in the photo mode, on every graphics level, with a
+  choice of Standard. A Mac cannot draw Exact and keeps Standard.
 
 [How to use the photo mode](PHOTO_MODE.md).
 
@@ -501,11 +522,22 @@ simulator's physics.
   gets its own zoom controls.
 - **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
-  Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
+  Landmarks, Preferences pages, and sky, water and day-cycle presets, or any
+  setting of Preferences, and change it right there. A few letters in order
+  are enough (`drdist`), other words people use find it too (`hotkeys`), and
+  what you use often comes first. It calculates too: type `1+1` or
+  `sqrt(2)*3`, and Enter copies the result. It keeps timers: `t 20s`, `t 5m tea`
+  or `t 20:20` (minutes and seconds; `t 20` is 20 minutes) starts one, `t` alone
+  lists those that run with their time left, and Enter stops one. A timer ends
+  with a sound, a notice under the bell and, when the viewer is in the
+  background, your system's notification if Preferences allow those
+  (Windows and Linux). Closing the viewer ends its timers. The `?` in its
+  field, or `?` typed alone, shows examples of all of this to try, and its keys.
+  Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
   it an opacity of its own in Preferences › Appearance › Skin. The toggle in
-  its field shows the menus under it, to browse them. Without a
-  keyboard (a touch screen), put its button on a toolbar.
+  its field shows the menus under it, to browse them. Without a keyboard
+  (a touch screen), use its button, right after Search in the bottom bar.
 - **Copy what you need**: click a name in a profile to copy it, select and
   copy the text of a greyed-out field (a no-modify object's name, a
   parcel's media address), and copy an outfit's item names and creator

@@ -152,6 +152,13 @@ pub enum PickTarget {
     PbrMap(usize),
 }
 
+impl PickTarget {
+    /// Whether the slot holds a normal map, whose "Blank" is a flat one.
+    pub fn is_normal_map(self) -> bool {
+        matches!(self, Self::Normal | Self::PbrMap(1))
+    }
+}
+
 /// One face copied with "Copy" of the Texture tab (FSPanelFace::onCopyFaces).
 #[derive(Debug, Clone)]
 pub struct FaceClip {
@@ -383,11 +390,13 @@ pub struct FloaterState {
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
     pub legacy_pending: HashMap<(Uuid, u8), (Uuid, Option<crate::scene::legacy_mat::LegacyMaterial>)>,
-    /// The last request that sent it.
+    /// The requests that sent it, and what the region answered.
     pub(super) legacy_requests: HashMap<(Uuid, u8), material_wait::SentMaterials>,
     color_materials: material_wait::LoadedMaterials,
     /// What `take_back_preview` puts back.
-    before_preview: material_wait::BeforePreview,
+    pub(super) before_preview: material_wait::BeforePreview,
+    /// The materials the faces had when the specular colour picker was opened.
+    color_opened_on: HashMap<(Uuid, u8), Uuid>,
     /// A colour tried since the colour picker was opened was sent.
     pub(super) color_sent: bool,
     /// Faces given another picture, whose stored alpha mode is still to
