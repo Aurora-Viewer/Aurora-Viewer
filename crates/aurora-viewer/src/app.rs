@@ -13434,11 +13434,13 @@ impl App {
             self.inventory_ui.expand_all = Some(true);
         }
         self.sync_chat_log();
+        let held_back = self.world.status.dnd;
         if !still {
             self.pump_network_events(t_ev);
         }
-        // (after the events: a logout among them takes the notices it finds)
-        self.end_timers(now);
+        // (after the events: a logout among them takes the notices it finds,
+        // and do not disturb with them)
+        self.end_timers(now, held_back);
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
         self.world.inventory.material_variants.poll();

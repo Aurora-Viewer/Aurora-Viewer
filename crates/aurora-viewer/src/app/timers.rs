@@ -14,7 +14,8 @@ impl App {
     /// notice and the sound of one that ends out of the world wait for it.
     /// After the network's events: a logout empties the world, and a notice
     /// given to it earlier in that frame would be gone unheard.
-    pub(super) fn end_timers(&mut self, now: Instant) {
+    /// `held_back`: do not disturb was on before those events.
+    pub(super) fn end_timers(&mut self, now: Instant, held_back: bool) {
         let in_world = matches!(self.screen, Screen::World);
         for timer in self.command_search.timers.ended(now) {
             log::info!("timer ended");
@@ -24,7 +25,9 @@ impl App {
                 body: body.clone(),
                 open: if in_world { Open::Notifications } else { Open::Window },
             };
-            self.tell_system(Cause::Notice, told);
+            if !held_back {
+                self.tell_system(Cause::Notice, told);
+            }
             self.command_search.timers.untold.push((title, body));
         }
         if in_world {
@@ -53,5 +56,19 @@ mod tests {
         let timers = at("self.end_timers(");
         assert!(events < timers, "after the events");
         assert!(timers < at("self.update_sounds();"), "before the sounds");
+    }
+
+    /// The same logout ends do not disturb: what the system is told goes by
+    /// what was on before it.
+    #[test]
+    fn a_logout_does_not_end_do_not_disturb_for_the_timer_of_its_frame() {
+        let app = include_str!("../app.rs").replace("\r\n", "\n");
+        let asked = app.find("let held_back = self.world.status.dnd;").expect("asked");
+        let events = app.find("self.pump_network_events(t_ev);").expect("the events");
+        let timers = app.find("self.end_timers(now, held_back);").expect("given to the timers");
+        assert!(asked < events && events < timers);
+        let here = include_str!("timers.rs").replace("\r\n", "\n");
+        let told = here.find("self.tell_system(").expect("the system is told");
+        assert!(here[..told].trim_end().ends_with("if !held_back {"), "only then");
     }
 }
