@@ -171,7 +171,8 @@ viewer again with DLSS chosen.
 3. Preferences › Graphics › Image › Anti-aliasing: choose **NVIDIA DLSS**.
    On Linux, the first time in a run, NVIDIA's library starts only now,
    and the window does not respond meanwhile (up to 0.8 s seen with an
-   RTX 5090); a line under the choice says so.
+   RTX 5090, about 13 s after a driver update); a line under the choice
+   says so.
    Its group below, **NVIDIA DLSS** (there only while NVIDIA DLSS is
    chosen; FSR's group stands in its place otherwise), chooses the mode:
    how much smaller the world is drawn before DLSS rebuilds it at the

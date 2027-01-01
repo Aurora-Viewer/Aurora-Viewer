@@ -4462,6 +4462,7 @@ mod imp {
             }
             // NGX's first start after a driver update rebuilds its cache,
             // seconds on the render thread: setup, not a stuck card
+            crate::dlss_start::begun();
             let begun = std::time::Instant::now();
             let setup = crate::setup_work::begin("DLSS's start");
             let counted = setup.counted();
