@@ -4857,7 +4857,7 @@ impl App {
         // and the conversation log's filter and selection
         self.conversation_log_ui = Default::default();
         self.chat_import_closed();
-        self.chat_ui = ChatUi::from_settings(&self.settings);
+        self.chat_ui.end_session(&self.egui_ctx, &self.settings);
         self.ao_agent = uuid::Uuid::nil();
         self.appearance_ui = Default::default();
         self.shape_ui = Default::default();

@@ -1003,6 +1003,14 @@ impl ChatUi {
         }
     }
 
+    /// The session is over, its windows saved ([`Self::remember_layout`]):
+    /// the next one starts from the settings, and a Conversations window
+    /// asked for and not drawn yet is not the next session's request.
+    pub fn end_session(&mut self, ctx: &egui::Context, settings: &crate::settings::Settings) {
+        super::widgets::take_asked_open(ctx, "conversations");
+        *self = Self::from_settings(settings);
+    }
+
     /// `AURORA_DEMO_CONV_POPOUT=nearby-closed`: the nearby chat's own window
     /// closed as by its cross.
     pub fn demo_close_nearby(&mut self, ctx: &egui::Context) {

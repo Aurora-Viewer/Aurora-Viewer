@@ -1444,6 +1444,9 @@ mod tests {
             let mut settings = crate::settings::Settings::default();
             kit.st.remember_layout(&mut settings);
             assert_eq!(settings.nearby_chat_window, saved, "{case}");
+            // the next session does not take the request for its own
+            kit.st.end_session(&ctx, &settings);
+            assert!(!crate::ui::widgets::open_is_asked(&ctx, "conversations"), "{case}");
         }
     }
 
