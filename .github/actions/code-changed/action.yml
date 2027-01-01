@@ -13,13 +13,23 @@ runs:
     - id: diff
       shell: bash
       run: |
+        # a pull request is checked out as its merge with main, whose first
+        # parent is that main. The event's base can be weeks older, and the
+        # list then holds all that main gained since
         case "${{ github.event_name }}" in
-          pull_request) base="${{ github.event.pull_request.base.sha }}" ;;
+          pull_request)
+            base="${{ github.event.pull_request.base.sha }}"
+            if [ "$(git rev-parse -q --verify HEAD^2)" = "${{ github.event.pull_request.head.sha }}" ]; then
+              base=$(git rev-parse HEAD^1)
+            fi ;;
           merge_group)  base="${{ github.event.merge_group.base_sha }}" ;;
           *)            base="${{ github.event.before }}" ;;
         esac
         docs='^(docs/|assets/|[^/]*\.md$|LICENSE$|\.github/(pull_request_template\.md|release\.yml|dependabot\.yml)$)'
-        if files=$(git diff --name-only "$base" HEAD 2>/dev/null) && [ -n "$files" ] && ! echo "$files" | grep -qvE "$docs"; then
+        # <<<, not echo |: grep -q stops at the first match, which kills an echo
+        # with more than the pipe's 64 KB left to write. pipefail then made the
+        # match a failure, and a long list of code "documentation only"
+        if files=$(git diff --name-only "$base" HEAD 2>/dev/null) && [ -n "$files" ] && ! grep -qvE "$docs" <<< "$files"; then
           echo "code=false" >> "$GITHUB_OUTPUT"
           echo "Documentation only: Rust checks skipped."
         else
