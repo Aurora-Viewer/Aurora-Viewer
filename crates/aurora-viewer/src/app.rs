@@ -9066,7 +9066,7 @@ impl App {
             // less while everything around arrives, app/interest_list.rs)
             let usual = gaming_mode::event_budget(
                 self.gaming_mode_rests(),
-                self.outside.focused() || ui_wants_smooth_rate(&self.egui_ctx),
+                self.outside.focused() || ui_wants_smooth_rate(&self.egui_ctx, self.focused),
             );
             let lag = now.saturating_duration_since(sent);
             if now.duration_since(t_ev) > self.interest_list.event_budget(usual, lag, covered, now) {
@@ -17399,7 +17399,7 @@ impl App {
         // the Director's render is not held to the user's limit while the
         // film has a frame to draw
         let rendering = self.director.films.frame_due(Instant::now());
-        let ui_rate = ui_wants_smooth_rate(&self.egui_ctx);
+        let ui_rate = ui_wants_smooth_rate(&self.egui_ctx, self.focused);
         let cap = frame_limits(rendering)(
             &self.settings,
             self.in_front(),
@@ -17412,7 +17412,7 @@ impl App {
         // background frame limit: raise while the window is behind and the
         // user is on the interface, before another viewer on the card
         // throttles a window behind (instances.rs)
-        let cap = raise_background_for_ui(cap, ui_rate && !self.in_front(), &self.settings);
+        let cap = raise_background_for_ui(cap, ui_rate && !self.in_front(), &self.settings, crate::cli::get().fps_limit);
         // another viewer in front on this card: a window behind draws slowly
         // (instances.rs)
         let cap = shared_card_cap(
@@ -31160,18 +31160,23 @@ fn effective_window_state(window_focused: bool, minimized: bool, headset_present
 }
 
 /// Whether the interface needs a smooth frame rate this turn: the pointer
-/// is on it, a text field has the keyboard, or a drag of it is under way.
-fn ui_wants_smooth_rate(ctx: &egui::Context) -> bool {
-    ctx.egui_wants_keyboard_input() || ctx.is_pointer_over_egui() || ctx.dragged_id().is_some()
+/// is on it, a drag of it is under way, or a text field has the keyboard
+/// while the viewer window itself is focused. Retained egui widget focus
+/// alone does not count after Alt-Tab: `egui_wants_keyboard_input` stays
+/// true while the field is still drawn.
+fn ui_wants_smooth_rate(ctx: &egui::Context, window_focused: bool) -> bool {
+    (window_focused && ctx.egui_wants_keyboard_input()) || ctx.is_pointer_over_egui() || ctx.dragged_id().is_some()
 }
 
 /// Raise a background-held frame rate while the user is on the interface.
 /// The user's own limit still holds; an absent or higher cap is left alone.
-fn raise_background_for_ui(cap: f32, ui_behind: bool, s: &Settings) -> f32 {
+/// `--fps-limit` is a process ceiling and clamps the raised value too.
+fn raise_background_for_ui(cap: f32, ui_behind: bool, s: &Settings, fps_limit: Option<u32>) -> f32 {
     if !ui_behind || cap < 1.0 {
         return cap;
     }
-    under_user_cap(cap.max(gaming_mode::OUTSIDE_FPS), s)
+    let raised = under_user_cap(cap.max(gaming_mode::OUTSIDE_FPS), s);
+    fps_limit.map_or(raised, |limit| raised.min(limit as f32))
 }
 
 fn frame_cap(
@@ -31604,7 +31609,7 @@ mod tests {
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
         frame_generation_allowed, fullscreen_shortcut, gaming_mode, nearer_along, paced_by_vsync, presents_in_vsync,
         raise_background_for_ui, recheck_sound_blocks, render_cap, restore_suppressed_sounds, shown_per_drawn, shown_rate,
-        store_packet_sound, under_user_cap,
+        store_packet_sound, ui_wants_smooth_rate, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -32817,11 +32822,11 @@ mod tests {
         let behind = frame_cap(&capped, false, false, true, 144.0, false, None);
         assert_eq!(behind, 15.0);
         assert_eq!(
-            raise_background_for_ui(behind, true, &capped),
+            raise_background_for_ui(behind, true, &capped, None),
             gaming_mode::OUTSIDE_FPS,
             "UI behind lifts to the outside typing rate"
         );
-        assert_eq!(raise_background_for_ui(behind, false, &capped), behind);
+        assert_eq!(raise_background_for_ui(behind, false, &capped, None), behind);
         let low = Settings {
             fps_cap: true,
             fps_limit: 10,
@@ -32831,8 +32836,66 @@ mod tests {
         };
         let held = frame_cap(&low, false, false, true, 144.0, false, None);
         assert_eq!(held, 10.0);
-        assert_eq!(raise_background_for_ui(held, true, &low), 10.0, "a lower cap of the user stays");
-        assert_eq!(raise_background_for_ui(0.0, true, &capped), 0.0, "uncapped stays uncapped");
+        assert_eq!(
+            raise_background_for_ui(held, true, &low, None),
+            10.0,
+            "a lower cap of the user stays"
+        );
+        assert_eq!(raise_background_for_ui(0.0, true, &capped, None), 0.0, "uncapped stays uncapped");
+        // Settings leave the process uncapped; --fps-limit still ceilings the raise.
+        let free = Settings {
+            fps_cap: false,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        let process = frame_cap(&free, false, false, true, 144.0, false, Some(10));
+        assert_eq!(process, 10.0);
+        assert_eq!(
+            raise_background_for_ui(process, true, &free, Some(10)),
+            10.0,
+            "--fps-limit holds while the interface raises the background"
+        );
+        assert_eq!(
+            raise_background_for_ui(process, true, &free, None),
+            gaming_mode::OUTSIDE_FPS,
+            "without --fps-limit the raise reaches the outside rate"
+        );
+    }
+
+    /// A text field that still holds egui's keyboard after Alt-Tab must not
+    /// raise the rate: only while the viewer window itself is focused.
+    #[test]
+    fn the_keyboard_smooth_rate_needs_the_viewer_window() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("hi");
+        let mut time = 0.0;
+        let mut pass = |focus: bool| {
+            time += 1.0 / 60.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(120.0));
+                    if focus {
+                        response.request_focus();
+                    }
+                },
+            );
+            output.textures_delta.clear();
+        };
+        pass(true);
+        pass(false);
+        assert!(ctx.egui_wants_keyboard_input(), "the field kept the keyboard");
+        assert!(!ctx.is_pointer_over_egui(), "no pointer; only the keyboard would raise");
+        assert!(ui_wants_smooth_rate(&ctx, true), "focused viewer: typing keeps the smooth rate");
+        assert!(
+            !ui_wants_smooth_rate(&ctx, false),
+            "viewer left: retained widget focus alone does not raise"
+        );
     }
 
     #[test]
