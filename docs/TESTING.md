@@ -5417,7 +5417,7 @@ To check with these scenarios:
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
-| `AURORA_DEMO_COUPLE_DANCE=<m>` | Two residents whose dance draws them `m` metres from their seats (see Details) |
+| `AURORA_DEMO_COUPLE_DANCE=<m>[,wings]` | Two residents whose dance draws them `m` metres from their seats, with large wings if asked (see Details) |
 | `AURORA_DEMO_DISPLAYNAME="<name>"` | Display name change (simulated) |
 | `AURORA_DEMO_DISPLAYNAME_ERROR=<error_tag>` | Server error on the name change |
 
@@ -6218,7 +6218,7 @@ tests do not establish that this report uses an invalid joint or index.
   stand on the plaza; only the cushion goes. Screenshots with
   `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_CAMERA=close,830,330,40` and
   `AURORA_CAPTURE_FRAMES=760,850,960`.
-- **`AURORA_DEMO_COUPLE_DANCE=<metres>`** (3 if not a number, 5 at most):
+- **`AURORA_DEMO_COUPLE_DANCE=<metres>[,wings]`** (3 if not a number, 5 at most):
   from frame 60, Dancer1 and Dancer2 sit on a violet couples dancer whose
   animations draw them that far to the left of it, as on the grid. They
   must be on screen wherever the camera looks at them from, in full or as
@@ -6230,6 +6230,12 @@ tests do not establish that this report uses an invalid joint or index.
   `AURORA_CAPTURE_FRAMES=620`. With `AURORA_MAX_AVATARS=1` and
   `AURORA_DEMO_VIEW=0.8,0,0.5,5,-0.5,0.3,50` both are cards, which must be
   whole and stand where they dance.
+  `wings`: each also has wings 7 m across, two pink prims for the first, a
+  teal mesh rigged to the wing joints for the second. With
+  `AURORA_DEMO_COUPLE_DANCE=0,wings`, the same crowd, limit and place, and
+  `AURORA_DEMO_VIEW=2.2,3.7,0.5,6,4.95,0.4,50`, the crowd is in the picture
+  and the couple is not, only a wing of each on the right: both must be
+  drawn (AV-5715). `AURORA_WORN_REACH=0` shows them missing, as before.
 
 Concurrent object editing: `build-edit` opens the real Build menu while IK
 is active, `build-before` reopens IK while preserving a selected linked prim,
@@ -17674,6 +17680,7 @@ What the inventory must show with these scenarios:
 | `AURORA_IMPOSTOR_POSES=every` or `alt` | Impostors posed at every frame, as before |
 | `AURORA_IMPOSTOR_AB=<seconds>`, `on` or `off` | Diagnosis: the impostors' pictures alternate between keeping the faint texels of blended faces (layered hair) and leaving them out, in one launch |
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
+| `AURORA_WORN_REACH=0` | In a crowd over the avatar limit, only the body tells who is in view, as before: a wing alone on screen is not drawn |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
 | `AURORA_LABEL_STEADY=0` | Under temporal anti-aliasing, the labels' depth test of each frame alone, as before (plates shimmer behind leaves) |
