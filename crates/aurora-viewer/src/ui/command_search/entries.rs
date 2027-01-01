@@ -133,7 +133,7 @@ impl Entry {
 
 /// What a command is called, without what its menu writes behind it: "…" when
 /// it opens a window, its key ("Mouselook (M)").
-pub(super) fn called(label: &str) -> &str {
+pub(crate) fn called(label: &str) -> &str {
     let label = label.trim();
     let name = label.trim_end_matches(['…', '.']);
     let name = match name.strip_suffix([')', '）']).and_then(|open| open.rfind(['(', '（'])) {
