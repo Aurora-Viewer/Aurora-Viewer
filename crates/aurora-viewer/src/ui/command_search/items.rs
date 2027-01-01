@@ -50,6 +50,8 @@ pub(super) struct Acts {
     pub enter: Deed,
     /// Asked before Enter does it: a second Enter answers.
     pub again: Option<String>,
+    /// What Enter takes off for it, as `again` names it.
+    pub goes: Option<Uuid>,
     pub more: Vec<Deed>,
     /// Where it is (Ctrl+Enter).
     pub place: Option<Action>,
@@ -87,18 +89,17 @@ impl<'a> Wardrobe<'a> {
         }
     }
 
-    /// The name of what is worn where `item` would go: of clothing, the layer
-    /// that goes.
-    fn in_its_place(&self, item: &InvItem) -> Option<&str> {
+    /// What is worn where `item` would go: of clothing, the layer that goes.
+    fn in_its_place(&self, item: &InvItem) -> Option<&InvItem> {
         let inv = &self.world.inventory;
         if item.asset_type == CLOTHING
             && let Some(top) = appearance::top_layer(inv, item.flags & 0xff).filter(|top| self.worn.contains(&top.id))
         {
-            return Some(&top.name);
+            return Some(top);
         }
         let worn = self.worn.iter().filter_map(|id| inv.items.get(id));
         let mut same = worn.filter(|it| it.asset_type == item.asset_type && it.flags & 0xff == item.flags & 0xff);
-        same.next().map(|it| it.name.as_str())
+        same.next()
     }
 
     pub(super) fn item(&self, item: &InvItem) -> Acts {
@@ -109,6 +110,7 @@ impl<'a> Wardrobe<'a> {
         let mut acts = Acts {
             enter: show.clone(),
             again: None,
+            goes: None,
             more: vec![show],
             place: Some(act(ItemDo::Show)),
             locked: false,
@@ -127,17 +129,25 @@ impl<'a> Wardrobe<'a> {
                 let wear = self.locks.wear(inv, id, 0);
                 // (one more layer than can be worn takes the place of the top
                 // one of its type, or is refused where there is none)
-                let full = self.full && item.asset_type == CLOTHING;
-                let replaces = full || one_at_a_time(item);
-                let free = if replaces { wear.replace } else { wear.add };
-                let free = free && (!full || self.in_its_place(item).is_some());
+                let single = one_at_a_time(item);
+                let full = self.full && item.asset_type == CLOTHING && !single;
+                let replaces = full || single;
+                let goes = self.in_its_place(item).filter(|_| replaces);
+                let free = if full {
+                    // (a lock on a layer under it does not keep the top one)
+                    wear.add && goes.is_some_and(|top| self.locks.can_remove(top.id))
+                } else if single {
+                    wear.replace
+                } else {
+                    wear.add
+                };
                 acts.locked = !free;
                 let label = if replaces { tr!("common-wear") } else { tr!("common-add") };
                 acts.enter = Deed::new("plus", label, free, act(ItemDo::Add));
                 acts.more.insert(0, acts.enter.clone());
                 if replaces {
-                    let name = self.in_its_place(item);
-                    acts.again = name.map(|name| tr!("command-search-again-item", name = name.to_owned()));
+                    acts.again = goes.map(|it| tr!("command-search-again-item", name = it.name.clone()));
+                    acts.goes = goes.map(|it| it.id);
                 } else {
                     let label = tr!("command-search-wear-replaces");
                     acts.more
@@ -177,6 +187,7 @@ pub(super) fn entry(world: &World, entry: &Entry) -> Option<Acts> {
     let place = more.last().filter(|deed| deed.enabled).map(|deed| deed.action.clone());
     Some(Acts {
         again: None,
+        goes: None,
         place,
         more: std::iter::once(enter.clone()).chain(more).collect(),
         locked: !entry.enabled,
@@ -191,7 +202,7 @@ pub(super) fn path(inv: &Inventory, item: &InvItem) -> String {
     let mut names: Vec<&str> = above.filter_map(|id| Some(inv.folders.get(&id)?.info.name.as_str())).collect();
     names.reverse();
     if names.is_empty() {
-        tr!("common-inventory").to_owned()
+        super::kinds::Kind::Inventory.name().to_owned()
     } else {
         names.join(" › ")
     }
@@ -284,6 +295,48 @@ mod tests {
         assert!(!acts(&world, &worn, &socks).enter.enabled, "no layer of its type to replace");
         assert_eq!(acts(&world, &worn, &hat).again, None);
         assert_eq!(acts(&world, &worn[1..], &shirt).again, None, "room for one");
+    }
+
+    /// Only the top layer goes then: a lock on one under it keeps nothing.
+    #[test]
+    fn with_every_layer_worn_only_a_lock_on_the_top_one_greys_the_row() {
+        let mut world = demo();
+        let agent = Uuid::from_u128(1);
+        crate::world::appearance::seed_demo_layers(&mut world.inventory, agent);
+        let (lowest, top) = (Uuid::from_u128(714), Uuid::from_u128(725));
+        let mut worn: HashSet<Uuid> = [lowest, Uuid::from_u128(724), top].into();
+        worn.extend((0..MAX_CLOTHING_LAYERS).map(|n| add(&mut world, 9100 + n as u128, CLOTHING, 5).id));
+        let tattoo = add(&mut world, 9001, CLOTHING, 14);
+        let physics = add(&mut world, 9002, CLOTHING, PHYSICS);
+        let root = world.inventory.root;
+        for (id, parent, name) in [(9200, root, "#RLV"), (9201, Uuid::from_u128(9200), "Kept")] {
+            let id = Uuid::from_u128(id);
+            let mut folder = world.inventory.folders[&Uuid::from_u128(701)].clone();
+            folder.info.id = id;
+            folder.info.parent = parent;
+            folder.info.name = name.to_owned();
+            folder.info.type_default = -1;
+            (folder.items, folder.children) = (Vec::new(), Vec::new());
+            world.inventory.folders.insert(id, folder);
+            if let Some(parent) = world.inventory.folders.get_mut(&parent) {
+                parent.children.push(id);
+            }
+        }
+        world.rlva_configure(true);
+        world.rlva_console_input("@detachallthis:Kept=n");
+        for (kept, free) in [(lowest, true), (top, false)] {
+            for id in [lowest, top] {
+                let parent = if id == kept { Uuid::from_u128(9201) } else { root };
+                world.inventory.items.get_mut(&id).expect("a tattoo").parent = parent;
+            }
+            world.inventory.generation += 1;
+            let wardrobe = Wardrobe::wearing(&world, worn.clone());
+            assert!(!wardrobe.locks.can_remove(kept), "{kept}: it is locked");
+            let acts = wardrobe.item(&tattoo);
+            assert_eq!(acts.goes, Some(top));
+            assert_eq!((acts.enter.enabled, acts.locked), (free, !free), "{kept}");
+            assert!(wardrobe.item(&physics).enter.enabled, "it has a place of its own");
+        }
     }
 
     #[test]

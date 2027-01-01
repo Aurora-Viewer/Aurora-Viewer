@@ -24,7 +24,7 @@ impl Kind {
         match self {
             Self::Settings => tr!("command-search-tab-settings"),
             Self::Places => tr!("common-places"),
-            Self::Inventory => tr!("common-inventory"),
+            Self::Inventory => tr!("picker-inventory-tab"),
         }
     }
 

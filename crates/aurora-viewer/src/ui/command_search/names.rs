@@ -12,8 +12,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// LLFolderType::FT_TRASH.
-pub(super) const FT_TRASH: i32 = 14;
+/// The type of the Trash folder.
+pub(super) const TRASH: i32 = 14;
 /// The time the names take of a frame.
 const FRAME_SHARE: Duration = Duration::from_micros(700);
 /// Items copied between two looks at the clock.
@@ -71,9 +71,9 @@ impl Mark {
 /// The own folders of an inventory, read in parts.
 struct Walk {
     mark: Mark,
-    /// The folders still to read, and how far the last one is read.
+    /// The folders still to read, and what is read of the last one.
     folders: Vec<Uuid>,
-    read: usize,
+    read: Vec<Uuid>,
     seen: HashSet<Uuid>,
     names: Vec<Raw>,
 }
@@ -82,11 +82,11 @@ impl Walk {
     fn new(inv: &Inventory) -> Self {
         let mut seen = HashSet::new();
         // what is thrown away is not looked for
-        seen.extend(system_folder(inv, FT_TRASH));
+        seen.extend(system_folder(inv, TRASH));
         Self {
             mark: Mark::of(inv),
             folders: vec![inv.root],
-            read: 0,
+            read: Vec::new(),
             seen,
             names: Vec::new(),
         }
@@ -96,26 +96,31 @@ impl Walk {
     fn step(&mut self, inv: &Inventory, goes_on: &dyn Fn() -> bool) -> bool {
         while let Some(id) = self.folders.pop() {
             let Some(folder) = inv.folders.get(&id).filter(|f| !f.library) else {
-                self.read = 0;
+                self.read.clear();
                 continue;
             };
-            if self.read == 0 && !self.seen.insert(id) {
+            if self.read.is_empty() && !self.seen.insert(id) {
                 continue;
             }
-            for part in folder.items.get(self.read..).unwrap_or_default().chunks(AT_ONCE) {
+            // (it changed between two frames, as by a new name that sorts an
+            // item elsewhere: from its start again)
+            if !folder.items.starts_with(&self.read) {
+                self.read.clear();
+            }
+            for part in folder.items[self.read.len()..].chunks(AT_ONCE) {
                 let items = part.iter().filter_map(|id| inv.items.get(id));
                 self.names.extend(items.filter(|item| is_listed(item)).map(|item| Raw {
                     id: item.id,
                     name: item.name.clone(),
                     created: item.created_at,
                 }));
-                self.read += part.len();
+                self.read.extend(part);
                 if !goes_on() {
                     self.folders.push(id);
                     return false;
                 }
             }
-            self.read = 0;
+            self.read.clear();
             self.folders.extend(folder.children.iter().rev());
             if !goes_on() {
                 return self.folders.is_empty();
@@ -204,6 +209,9 @@ pub(super) struct Names {
     read_at: f64,
     searching: Option<(Asked, mpsc::Receiver<Found>)>,
     found: Option<(Asked, Found)>,
+    /// A test holds the answers of the thread back.
+    #[cfg(test)]
+    pub(super) held: bool,
 }
 
 fn on_a_thread<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Option<mpsc::Receiver<T>> {
@@ -274,7 +282,9 @@ impl Names {
                 text: Text::new(&raw.name, "", ""),
                 created: raw.created,
             };
-            names.into_iter().map(name).collect()
+            // (one read twice, as its folder changed: as it was last)
+            let mut seen = HashSet::new();
+            names.into_iter().rev().filter(|raw| seen.insert(raw.id)).map(name).collect()
         })
         .map(|names| (mark, names));
     }
@@ -313,6 +323,10 @@ impl Names {
     }
 
     fn take(&mut self) {
+        #[cfg(test)]
+        if self.held {
+            return;
+        }
         if let Some((asked, answer)) = &self.searching {
             match answer.try_recv() {
                 Ok(found) => {
@@ -391,7 +405,7 @@ mod tests {
             ..Default::default()
         };
         folder(&mut inv, ROOT, 0, 8);
-        folder(&mut inv, 2, ROOT, FT_TRASH);
+        folder(&mut inv, 2, ROOT, TRASH);
         folder(&mut inv, 3, ROOT, -1);
         folder(&mut inv, 4, 3, -1);
         item(&mut inv, 100, 3, 5, "Beach dress");
@@ -489,6 +503,37 @@ mod tests {
         }
         assert!(frames >= 4, "{frames}");
         assert_eq!(walk.names.len(), 2 + AT_ONCE * 3, "each once");
+    }
+
+    /// A new name sorts an item elsewhere in its folder.
+    #[test]
+    fn a_folder_that_changes_while_it_is_read_lists_each_item_once() {
+        let mut inv = inventory();
+        let count = AT_ONCE + 1;
+        for id in 0..count as u128 {
+            item(&mut inv, 1000 + id, 4, 7, "Note");
+        }
+        let (mut names, ctx) = (Names::default(), egui::Context::default());
+        let in_part = |names: &Names| names.walk.as_ref().is_some_and(|walk| walk.read.len() == AT_ONCE);
+        while !in_part(&names) {
+            assert!(names.making.is_none(), "read to its end");
+            names.follow_while(&ctx, &inv, 0.0, &|| false);
+        }
+        let moved = Uuid::from_u128(1000);
+        inv.items.get_mut(&moved).unwrap().name = "Note, the last one".into();
+        let items = &mut inv.folders.get_mut(&Uuid::from_u128(4)).unwrap().items;
+        items.retain(|id| *id != moved);
+        items.push(moved);
+        while names.making.is_none() {
+            names.follow_while(&ctx, &inv, 0.0, &|| false);
+        }
+        let (_, made) = names.making.take().expect("the names");
+        let made = made.recv().expect("the names");
+        let notes: Vec<&Name> = made.iter().filter(|name| name.id.as_u128() >= 1000).collect();
+        let ids: HashSet<Uuid> = notes.iter().map(|name| name.id).collect();
+        assert_eq!((notes.len(), ids.len()), (count, count), "none twice, none left out");
+        let fits = |typed: &str| notes.iter().filter(|name| Query::new(typed).fit(&name.text).is_some()).count();
+        assert_eq!(fits("last one"), 1, "by its new name");
     }
 
     #[test]

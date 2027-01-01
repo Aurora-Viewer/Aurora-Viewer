@@ -180,7 +180,8 @@ impl SettingsCatalog {
     /// The same lists by name, the user's before the library's, for the
     /// command palette: read from the environments alone, where the
     /// inventory's own order needs all of it sorted (70 ms with 100,000
-    /// items).
+    /// items). The user's copies of one asset are each listed under their own
+    /// name: that is what is looked for.
     pub fn by_name(inv: &mut Inventory) -> SettingsCatalog {
         let ids: Vec<Uuid> = inv.items.environments().iter().copied().collect();
         let mut places = HashMap::new();
@@ -193,7 +194,12 @@ impl SettingsCatalog {
             })
             .collect();
         items.sort_by_cached_key(|(item, library)| (*library, crate::natural_order::key(&item.name), item.id));
-        Self::from_items(items.into_iter().map(|(it, _)| it))
+        let (mut assets, mut named) = (HashSet::new(), HashSet::new());
+        items.retain(|(it, library)| {
+            let new = assets.insert(it.asset_id);
+            named.insert((it.asset_id, it.name.as_str())) && (new || !library)
+        });
+        Self::listed(items.into_iter().map(|(it, _)| it))
     }
 
     /// The item of these lists with `asset`, of several the one named `name`.
@@ -226,11 +232,16 @@ impl SettingsCatalog {
     /// the caller's inventory order within each settings kind.
     pub fn from_items<'a>(items: impl IntoIterator<Item = &'a InvItem>) -> SettingsCatalog {
         let mut seen = HashSet::new();
+        Self::listed(
+            items
+                .into_iter()
+                .filter(|it| it.asset_type == AT_SETTINGS && seen.insert(it.asset_id)),
+        )
+    }
+
+    fn listed<'a>(items: impl Iterator<Item = &'a InvItem>) -> SettingsCatalog {
         let mut out = SettingsCatalog::default();
         for it in items {
-            if it.asset_type != AT_SETTINGS || !seen.insert(it.asset_id) {
-                continue;
-            }
             // isValidPreset refuses a null asset and loadXPresets an empty
             // name: such entries could never be applied
             if it.asset_id.is_nil() || it.name.is_empty() {
@@ -516,6 +527,28 @@ mod tests {
             let assets = |c: &SettingsCatalog| c.list(kind).iter().map(|c| (c.asset, c.name.clone())).collect::<HashSet<_>>();
             assert_eq!(assets(&named), assets(&whole), "{kind:?}");
         }
+    }
+
+    /// Two own copies of one sky are found by either name; the same name
+    /// stands once, and the library's copy gives way.
+    #[test]
+    fn the_lists_by_name_hold_every_name_of_the_user_s_copies() {
+        let mut inv = test_inventory();
+        for (name, asset, parent) in [
+            ("Night Sky", 100u128, 2u128),
+            ("Clear Sky", 100, 5),
+            ("A library sky", 100, 12),
+            ("Dusk", 101, 2),
+            ("Dusk", 101, 2),
+        ] {
+            let it = item(name, 0, asset, Uuid::from_u128(parent));
+            inv.items.insert(it.id, it);
+        }
+        let named = SettingsCatalog::by_name(&mut inv);
+        let names: Vec<&str> = named.sky.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Clear Sky", "Dusk", "Night Sky"]);
+        let item = named.item_of(Uuid::from_u128(100), "Night Sky").expect("its own item");
+        assert_eq!(inv.items[&item].name, "Night Sky");
     }
 
     #[test]

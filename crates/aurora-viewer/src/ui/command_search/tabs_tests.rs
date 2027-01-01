@@ -321,6 +321,16 @@ fn a_setting_found_by_its_help_alone_waits_in_its_tab() {
     b.type_in(&format!(":pref {word}"));
     assert_eq!(b.tab(), Some(Kind::Settings));
     assert!(!b.search.list.described().is_empty());
+    // also where nothing else than settings is found
+    b.clear();
+    b.places.clear();
+    b.idle(60);
+    b.type_in(word);
+    let counts = b.search.list.counts();
+    assert_eq!((counts[Kind::Places.index()], counts[Kind::Inventory.index()]), (0, 0), "{word}");
+    assert!(!b.names().is_empty(), "{word}: some are called so");
+    assert_eq!(b.search.list.described(), Vec::<String>::new());
+    assert!(counts[Kind::Settings.index()] > b.names().len(), "their tab has the others");
 }
 
 /// The commands come before what others named, on the top row too.
@@ -505,30 +515,71 @@ fn what_replaces_something_worn_asks_for_enter_twice() {
 
 #[test]
 fn enter_waits_for_the_inventory_and_takes_what_was_typed() {
-    let mut b = Bench::new();
-    // all in one frame: the thread cannot have answered
-    let mut events = vec![Event::Text("winter hat".into())];
-    events.extend(stroke(Key::Enter, Modifiers::NONE));
-    b.frame(events);
+    let mut b = enter_while_it_is_searched();
+    b.search.names.held = false;
     b.settle();
-    if b.action.is_none() {
-        // (the field had not the letters yet when Enter came)
-        b.press(Key::Enter);
-    }
     assert_eq!(b.action, Some(Action::Item(demo::item(2, 11), ItemDo::Add)));
+}
+
+/// "winter hat" and Enter, with the answer of the thread still held back.
+fn enter_while_it_is_searched() -> Bench {
+    let mut b = Bench::new();
+    b.search.names.held = true;
+    b.frame(vec![Event::Text("winter hat".into())]);
+    b.frame(stroke(Key::Enter, Modifiers::NONE).to_vec());
+    b.idle(5);
+    assert!(b.action.is_none() && b.search.list.is_waiting());
+    b
 }
 
 /// The answer may come while another window has the keyboard.
 #[test]
 fn an_enter_that_waits_ends_when_the_window_is_left() {
-    let mut b = Bench::new();
-    b.frame(vec![Event::Text("winter hat".into())]);
-    b.frame(stroke(Key::Enter, Modifiers::NONE).to_vec());
-    let done = b.action.take().is_some();
+    let mut b = enter_while_it_is_searched();
     b.search.window_left(&b.ctx);
+    b.search.names.held = false;
     b.settle();
-    assert!(done || b.action.is_none(), "{:?}", b.action);
-    assert!(b.search.is_open() || done);
+    assert_eq!((b.action.as_ref(), b.search.is_open()), (None, true));
+    assert_eq!(b.names().first().map(String::as_str), Some("Winter Hat"));
+}
+
+/// Nor does it run behind the help, or as the help closes.
+#[test]
+fn an_enter_that_waits_ends_when_the_help_opens() {
+    let mut b = enter_while_it_is_searched();
+    let button = b.ctx.memory(|m| m.focused()).expect("the keyboard").with("help");
+    let at = b.ctx.read_response(button).expect("its button").rect.center();
+    b.click(at);
+    assert!(b.text_at(tr!("command-search-help-finds")).is_some());
+    b.search.names.held = false;
+    b.press(Key::Escape);
+    assert!(b.text_at(tr!("command-search-help-finds")).is_none());
+    assert_eq!((b.action.as_ref(), b.search.is_open()), (None, true));
+    assert_eq!(b.names().first().map(String::as_str), Some("Winter Hat"));
+}
+
+/// The sentence names what goes: with something else worn there since, the
+/// next Enter asks about that.
+#[test]
+fn a_question_ends_when_something_else_is_worn_there() {
+    let mut b = Bench::new();
+    b.type_in("night skin");
+    b.press(Key::Enter);
+    let asks = |b: &Bench, name: &str| b.text_at(&tr!("command-search-again-item", name = name.to_owned())).is_some();
+    assert!(asks(&b, "Beach Skin"));
+    let inv = &mut b.world.inventory;
+    let cof = crate::world::appearance::cof(inv).expect("what is worn");
+    let mut links = inv.folders[&cof].items.iter().copied();
+    let link = links.find(|id| inv.items[id].asset_id == demo::item(0, 9)).expect("its link");
+    inv.items.get_mut(&link).expect("its link").asset_id = demo::item(2, 9);
+    b.wait();
+    assert!(!asks(&b, "Beach Skin") && !asks(&b, "Winter Skin"));
+    b.press(Key::Enter);
+    assert_eq!(b.action, None, "asked anew");
+    assert!(asks(&b, "Winter Skin"));
+    b.wait();
+    b.press(Key::Enter);
+    assert_eq!(b.action, Some(Action::Item(demo::item(1, 9), ItemDo::Add)));
 }
 
 /// Used often, it stands above the menus with its name and folders.

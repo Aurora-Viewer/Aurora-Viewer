@@ -291,6 +291,8 @@ pub(super) struct List {
     /// The row that asks for a second Enter (`SettingRow::asks`, `Entry::asks`,
     /// `Acts::again`), and since when: the lit one, until something else is done.
     asked: Option<(RowKey, f64)>,
+    /// What goes when the question of an item is answered (`Acts::goes`).
+    asked_of: Option<Uuid>,
     /// A button that opens something was pressed on this frame.
     leaves: bool,
     /// The part of a control to click on the next frame; after the click,
@@ -1054,6 +1056,7 @@ impl List {
                 self.parts.clear();
                 self.pressed = None;
                 self.asked = None;
+                self.enter_waits = None;
                 self.help = Some(Help::default());
             } else {
                 self.leave_help();
@@ -1251,17 +1254,17 @@ impl List {
         let mut found = self.found(f, &index);
         self.fitting = found[Kind::Settings.index()].iter().map(|(_, hit)| *hit).collect();
         let mut to_run = TABS_A_FRAME;
+        // (a word of a help may be any word: such settings wait in their tab
+        // while something is called what is typed)
+        if self.tab.is_none() && f.world.is_some() && found.iter().flatten().any(|(order, _)| order.is_named()) {
+            let list = &mut found[Kind::Settings.index()];
+            list.retain(|(order, hit)| !matches!(hit, Hit::Setting(_)) || !order.is_described());
+        }
         let some: Vec<Kind> = Kind::ALL.into_iter().filter(|kind| !found[kind.index()].is_empty()).collect();
         if let Some(kind) = self.tab.or(if let [only] = some[..] { Some(only) } else { None }) {
             let rows = self.those_there(ui, f, &index, &found[kind.index()], MOST, &mut to_run);
             self.hits.extend(rows.into_iter().map(|(_, hit)| hit));
             return;
-        }
-        // (a word of a help may be any word: such settings wait in their tab
-        // while something is called what is typed)
-        if found.iter().flatten().any(|(order, _)| order.is_named()) {
-            let list = &mut found[Kind::Settings.index()];
-            list.retain(|(order, hit)| !matches!(hit, Hit::Setting(_)) || !order.is_described());
         }
         // (one more than shown: the best one may be among them)
         let mut lists = Vec::new();
@@ -1609,8 +1612,9 @@ impl List {
             }
             let mut enabled = true;
             let asked = self.asked.as_ref().is_some_and(|(asked, _)| *asked == row);
+            let asked_of = self.asked_of;
             let mut thing = |thing: Thing<'_>| {
-                line.asks = thing.acts.again.clone().filter(|_| asked);
+                line.asks = thing.acts.again.clone().filter(|_| asked && asked_of == thing.acts.goes);
                 if let Some(how) = line.thing(ui, f.p, &thing, &query, &resp) {
                     chosen = Some((Some(row.clone()), how));
                 }
@@ -1922,6 +1926,11 @@ impl List {
                 if !acts.enter.enabled {
                     return;
                 }
+                // (something else may be worn there since it was asked)
+                if self.asked_of != acts.goes {
+                    self.asked = None;
+                    self.asked_of = acts.goes;
+                }
                 if acts.again.is_some() && !(fresh && self.answers(row, ui.input(|i| i.time))) {
                     self.ask(ui, row);
                     return;
@@ -1958,7 +1967,7 @@ impl List {
 fn kept_item(world: &World, key: &str) -> Option<Hit> {
     let id = names::of_key(key).filter(|_| !world.rlva.has("showinv"))?;
     let inv = &world.inventory;
-    let there = names::is_listed(inv.items.get(&id)?) && !crate::world::inventory::actions::in_type(inv, id, names::FT_TRASH);
+    let there = names::is_listed(inv.items.get(&id)?) && !crate::world::inventory::actions::in_type(inv, id, names::TRASH);
     there.then_some(Hit::Item(id))
 }
 

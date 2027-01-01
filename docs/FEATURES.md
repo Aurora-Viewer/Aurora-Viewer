@@ -521,10 +521,11 @@ simulator's physics.
   with a sound, a notice under the bell and, when the viewer is in the
   background, your system's notification if Preferences allow those
   (Windows and Linux). Closing the viewer ends its timers. It finds your
-  inventory too: Enter wears a piece of clothing or takes it off, and opens
-  anything else. What would replace a piece you wear asks first. Tabs under the
-  field keep to the settings, the places or the inventory, and `:inv hat`
-  searches that one at once. The `?` in its
+  inventory too: Enter wears a piece of clothing or takes it off, attaches or
+  detaches an object, uses an environment, and opens anything else. What would
+  replace a piece you wear asks first. Tabs under the field keep to the
+  settings, the places or the inventory, and `:inv hat` searches that one at
+  once. The `?` in its
   field, or `?` typed alone, shows examples of all of this to try, and its keys.
   Change
   its shortcut or turn the shortcut off in Preferences › Shortcuts › Windows, and give
