@@ -14984,6 +14984,15 @@ impl Backend {
         matches!(self.settings.aa, AntiAliasing::Fsr(_)) && crate::dlss::wanted(self.settings.dlss)
     }
 
+    /// The DLSS chosen in Preferences is made, or was refused: applied, with
+    /// no pipelines of Ray Reconstruction's to compile nor a resize to wait
+    /// for, what draws now stays. The settings say DLSS only once the
+    /// pipelines it needs are there (`settings_meanwhile`).
+    fn dlss_start_over(&self) -> bool {
+        self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+            || (self.dlss_wanted() && self.dlss_due.get().is_none() && self.rr_compiled == self.rr_here(&self.settings))
+    }
+
     /// Even when the surface and device live on, the old tracer will
     /// receive no more frames to collect its bottom levels (#7388).
     fn stop_tracing(&mut self) {
@@ -18165,6 +18174,9 @@ impl Backend {
         self.follow_st_build();
         self.retry_dlss_if_asked();
         self.dlss_after_resize();
+        if !self.external && crate::dlss_start::starting() && self.dlss_start_over() {
+            crate::dlss_start::over();
+        }
         self.follow_metalfx();
         // the start is over: made, and its settings applied, with nothing
         // refused

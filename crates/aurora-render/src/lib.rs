@@ -76,8 +76,8 @@ pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-
 pub fn dlss_support() -> DlssSupport {
     dlss::support()
 }
-/// DLSS was chosen while the viewer runs and NVIDIA's library is about to
-/// start for the first time: the window will stand still meanwhile, which
+/// DLSS was chosen while the viewer runs, for the first time, and is not made
+/// yet: the window will stand still as NVIDIA's library starts, which
 /// Preferences says (dlss_start.rs). Never with Streamline, which does not
 /// hold it.
 pub fn dlss_starting() -> bool {
