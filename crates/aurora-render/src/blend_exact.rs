@@ -159,10 +159,14 @@ const PIXEL_WORDS: u32 = 4 + 2 * SLOTS;
 /// Lights are only read in the later composition pass, after the writes.
 const PIXEL_WORDS_EMPTIED: u32 = 12;
 
-/// Words of a page of the pool (`BLEND_PAGE_WORDS` of object.wgsl): two for
-/// each slot, two of glows, the pages before it, and one to make a cache
-/// line. The count of the pool takes the room of one page before them.
-const PAGE_WORDS: u32 = 2 * SLOTS + 4;
+/// Words of a page of the pool (`BLEND_PAGE_WORDS` of object.wgsl): three
+/// for each slot (its place, its light, its glow: the glow written whole,
+/// where adding it to a word of four made the memory add each glow of a
+/// stack of glowing layers in turn), the pages before it, and one to make it
+/// a whole number of four words. The places and the link come first: eight
+/// words, what the cuts read. The count of the pool takes the room of one
+/// page before them.
+const PAGE_WORDS: u32 = 3 * SLOTS + 2;
 
 /// The most pages a pool has: a pixel names a page in so many bits
 /// (`BLEND_LINK_BITS` of object.wgsl).
@@ -227,7 +231,7 @@ pub(crate) fn pool_pages(pixels: u64) -> u64 {
     (pixels.max(1) * 2).min(POOL_MOST)
 }
 
-/// And at first: one for four pixels (16 bytes a pixel). Most views take
+/// And at first: one for four pixels (20 bytes a pixel). Most views take
 /// none or a few; the pool then follows what the views take
 /// (`pool_wanted`).
 pub(crate) fn pool_start(pixels: u64) -> u64 {
@@ -338,6 +342,8 @@ struct Info {
     faint: u32,
     /// Collect raw rigged half coverage in the third channel of the wide range.
     contact: u32,
+    /// `AURORA_BLEND_DIAG` (`Lists::set_diag`).
+    diag: u32,
 }
 
 const MAPPING: u8 = 0;
@@ -441,6 +447,8 @@ pub(crate) struct Lists {
     info: wgpu::Buffer,
     /// `Info::faint` as the uniform holds it.
     faint: std::sync::atomic::AtomicU32,
+    /// `Info::diag` as the uniform holds it.
+    diag: std::sync::atomic::AtomicU32,
     /// The view, its pool, and what the views take of it.
     size: (u32, u32),
     pages: u64,
@@ -502,14 +510,14 @@ fn clear(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
             fronts[2u * pixels + pixel] = vec4u(0);
         }
     }
-    // Four vectors per page, at most two pages per pixel. Skip the
+    // Five vectors per page, at most two pages per pixel. Skip the
     // reserved page so all workgroups can read the same count.
     let pool = view.pool / 4u;
-    let end = min(fronts[pool].x, view.pages) * 4u;
+    let end = min(fronts[pool].x, view.pages) * 5u;
     var at = pixel;
-    for (var batch = 0u; batch < 8u; batch++) {
+    for (var batch = 0u; batch < 10u; batch++) {
         if (at >= end) { break; }
-        fronts[pool + 4u + at] = vec4u(0);
+        fronts[pool + 5u + at] = vec4u(0);
         at += pixels;
     }
 }
@@ -738,6 +746,18 @@ impl Lists {
         }
     }
 
+    /// `AURORA_BLEND_DIAG` (#5563, a measure only): the bits of
+    /// `BlendOrderInfo::diag` of object.wgsl. All but bit 4 change the
+    /// picture.
+    pub fn set_diag(&self, queue: &wgpu::Queue, diag: u32) {
+        if self.diag.swap(diag, std::sync::atomic::Ordering::Relaxed) != diag {
+            queue.write_buffer(&self.info, 32, bytemuck::bytes_of(&diag));
+            if let Some((info, _)) = &self.contact {
+                queue.write_buffer(info, 32, bytemuck::bytes_of(&diag));
+            }
+        }
+    }
+
     /// As `new`, with a pool of `pages`.
     pub fn with_pool(device: &wgpu::Device, size: (u32, u32), depth_format: wgpu::TextureFormat, pages: u64) -> Option<Lists> {
         Self::build(device, size, depth_format, pages, None)
@@ -768,6 +788,7 @@ impl Lists {
             shift: range_shift(range_format),
             faint: crate::BlendPrecision::default().faint(),
             contact: 0,
+            diag: 0,
         };
         let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let info = crate::gpu_alloc::buffer_init(device, "blend order info", bytemuck::bytes_of(&params), usage);
@@ -884,6 +905,7 @@ impl Lists {
             fronts,
             info,
             faint: std::sync::atomic::AtomicU32::new(crate::BlendPrecision::default().faint()),
+            diag: std::sync::atomic::AtomicU32::new(0),
             size,
             pages,
             watch: std::sync::Mutex::new(watch),
@@ -951,7 +973,7 @@ mod tests {
 
     #[test]
     fn the_page_clear_covers_every_reservation_or_defers_to_the_full_clear() {
-        assert_eq!((PIXEL_WORDS_EMPTIED, PAGE_WORDS), (12, 16));
+        assert_eq!((PIXEL_WORDS_EMPTIED, PAGE_WORDS), (12, 20));
         let mut limits = wgpu::Limits {
             max_compute_workgroups_per_dimension: 2,
             ..Default::default()
@@ -1006,7 +1028,7 @@ mod tests {
         if !adapter.features().contains(EARLY_TEST) {
             return;
         }
-        // Partial last workgroup, maximum eight batches. The count includes pages reserved but never published.
+        // Partial last workgroup, maximum ten batches. The count includes pages reserved but never published.
         // Then the rows of a view too wide for one: full ones, and a last one that ends before its last workgroup.
         for (size, most, groups) in [
             ((43, 3), 65_535, [2, 1]),
@@ -1218,11 +1240,11 @@ mod tests {
 
     #[test]
     fn the_first_lists_take_as_much_as_measured() {
-        // 80 bytes a pixel in the fronts and 28 in the targets; a 4K view of
+        // 84 bytes a pixel in the fronts and 28 in the targets; with 80, a 4K view of
         // the highest preset took 845 MB more with them than without
         let uhd = 3840 * 2124;
-        assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 31), uhd * 108 + 64);
-        assert_eq!(first_bytes(uhd, wgpu::Features::empty(), 1 << 31), uhd * 100 + 64);
+        assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 31), uhd * 112 + 80);
+        assert_eq!(first_bytes(uhd, wgpu::Features::empty(), 1 << 31), uhd * 104 + 80);
         // not made at all
         assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 27), 0);
     }
@@ -1241,18 +1263,23 @@ mod tests {
     #[test]
     fn the_fronts_fit_one_binding_or_are_not_made() {
         // 1440p and 4K with the bindings of a desktop card: 64 bytes a
-        // pixel, 64 a page, two pages a pixel, and the count of the pool
+        // pixel, 80 a page, two pages a pixel, and the count of the pool
         let (qhd, uhd) = (2560 * 1440, 3840 * 2160);
-        assert_eq!(fronts_size(qhd, pool_pages(qhd), 1 << 31), Some(qhd * 192 + 64));
-        assert_eq!(fronts_size(uhd, pool_pages(uhd), 1 << 31), Some(uhd * 192 + 64));
-        assert_eq!(fronts_size(uhd, 0, 1 << 31), Some(uhd * 64 + 64));
+        assert_eq!(fronts_size(qhd, pool_pages(qhd), 1 << 31), Some(qhd * 224 + 80));
+        assert_eq!(fronts_size(uhd, pool_pages(uhd), 1 << 31), Some(uhd * 224 + 80));
+        assert_eq!(fronts_size(uhd, 0, 1 << 31), Some(uhd * 64 + 80));
+        // 5120 x 2160: two pages a pixel no longer fit 2 GiB (2.48 GB), one
+        // does (`pool_wanted` takes half the pool there)
+        let wide = 5120 * 2160;
+        assert_eq!(fronts_size(wide, pool_pages(wide), 1 << 31), None);
+        assert_eq!(fronts_size(wide, pool_pages(wide) / 2, 1 << 31), Some(wide * 144 + 80));
         // 4K with bindings of 128 MB
         assert_eq!(fronts_size(uhd, 0, 128 << 20), None);
         // a pixel names a page in 25 bits
         assert_eq!(pool_pages(1 << 30), POOL_MOST);
         assert_eq!(fronts_size(1, POOL_MOST + 1, u64::MAX), None);
-        // at first 16 bytes of pool a pixel
-        assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 80 + 64));
+        // at first 20 bytes of pool a pixel
+        assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 84 + 80));
         assert_eq!(pool_start(0), 1);
     }
 
@@ -1307,12 +1334,23 @@ mod tests {
         let at = source.find("struct BlendOrderInfo").expect("the struct");
         let body = &source[at..at + source[at..].find("};").expect("its end")];
         let fields: Vec<_> = body.lines().filter_map(|line| line.trim().strip_suffix(": u32,")).collect();
-        assert_eq!(fields, ["width", "height", "pool", "pages", "most", "shift", "faint", "contact"]);
+        assert_eq!(
+            fields,
+            ["width", "height", "pool", "pages", "most", "shift", "faint", "contact", "diag"]
+        );
         assert_eq!(fields.len() * 4, std::mem::size_of::<Info>());
         assert!(source.contains(&format!("const BLEND_SLOTS: u32 = {SLOTS}u;")));
         assert!(source.contains(&format!("const BLEND_PAGES: u32 = {PAGES}u;")));
         assert!(source.contains(&format!("const BLEND_MOST: u32 = {}u;", SLOTS * (1 + PAGES))));
         assert!(source.contains(&format!("const BLEND_PAGE_WORDS: u32 = {PAGE_WORDS}u;")));
+        // a page is read four words at a time, its slots from its first
+        assert_eq!(PAGE_WORDS % 4, 0);
+        assert!(source.contains(&format!("const BLEND_PAGE_NEXT: u32 = {SLOTS}u;")));
+        assert!(source.contains(&format!("const BLEND_PAGE_LIGHTS: u32 = {}u;", SLOTS + 2)));
+        assert!(source.contains(&format!("const BLEND_PAGE_GLOWS: u32 = {}u;", 2 * SLOTS + 2)));
+        // (`blend_walk` reads the places and the link in the first two
+        // fours of words)
+        assert!(source.contains("link = p1.z;"));
         assert!(source.contains(&format!("const BLEND_LINK_MASK: u32 = {POOL_MOST:#010x}u;")));
         // The last of the four pixel planes contains only lights.
         assert_eq!((PIXEL_WORDS, PIXEL_WORDS_EMPTIED), (16, 12));
