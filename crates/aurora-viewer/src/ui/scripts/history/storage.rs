@@ -32,6 +32,10 @@ pub(crate) fn enable_writes() {
     DISABLED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
+pub(crate) fn writes_disabled() -> bool {
+    DISABLED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The vault lock that also guards key creation/deletion.
 pub(crate) fn vault_lock() -> io::Result<std::fs::File> {
     let dir = crate::settings::config_dir();
@@ -464,18 +468,27 @@ pub(super) fn clear_incomplete(scope: &Scope) -> bool {
     scope.folder().join(CLEAR_INCOMPLETE).exists()
 }
 
+/// The marker lock: held only across one small marker write or the
+/// token check-and-remove of one clear, so publication never waits on
+/// an ordinary append holding the account lock — an append can hold
+/// that lock past the lock wait, and a confirmed clear's marker must
+/// still land. Take it after the account lock where both are held
+/// (`clear_grid`), never the other way round.
+fn marker_lock(scope: &Scope) -> io::Result<File> {
+    fs::create_dir_all(&scope.account)?;
+    lock_file(&scope.account.join("clear-marker.lock"))
+}
+
 pub(super) fn note_clear_incomplete(scope: &Scope, token: &str) -> io::Result<()> {
-    // Take the account lock so publication is atomic against a clear
-    // removing its own marker (`clear_grid` holds the lock across its
-    // check-and-remove): without it, a clear could read its token, this
-    // publication could overwrite the marker, and the clear would then
-    // delete the newer clear's marker. Waiting for the lock only waits
-    // for the one running job, never the whole writer queue.
-    let _lock = scope.lock()?;
+    // Take the marker lock so publication is atomic against a clear
+    // removing its own marker: without it, a clear could read its
+    // token, this publication could overwrite the marker, and the
+    // clear would then delete the newer clear's marker.
+    let _lock = marker_lock(scope)?;
     note_clear_incomplete_locked(scope, token)
 }
 
-/// `note_clear_incomplete` for callers already holding the account lock.
+/// `note_clear_incomplete` for callers already holding the marker lock.
 fn note_clear_incomplete_locked(scope: &Scope, token: &str) -> io::Result<()> {
     let folder = scope.folder();
     fs::create_dir_all(&folder)?;
@@ -530,6 +543,9 @@ pub(super) fn spawn_clear_marker(scope: Scope, token: &str) -> crossbeam_channel
 /// newer clear may already have published its marker, and that one must
 /// survive this clear's success.
 fn remove_clear_marker(scope: &Scope, token: &str) -> io::Result<()> {
+    // The token check and the removal are one marker-lock critical
+    // section, atomic against a newer clear's publication.
+    let _lock = marker_lock(scope)?;
     let path = scope.folder().join(CLEAR_INCOMPLETE);
     match fs::read_to_string(&path) {
         Ok(content) if content.trim() == token => match fs::remove_file(&path) {
@@ -554,7 +570,7 @@ pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
             match remove_clear_marker(scope, token) {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    let _ = note_clear_incomplete_locked(scope, token);
+                    let _ = note_clear_incomplete(scope, token);
                     Err(error)
                 }
             }
@@ -563,7 +579,7 @@ pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
             // Published here, on the writer thread and under the account
             // lock, in queue order: a partial failure stays visible on
             // the next launch, and a later successful clear retires it.
-            let _ = note_clear_incomplete_locked(scope, token);
+            let _ = note_clear_incomplete(scope, token);
             Err(error)
         }
     }
@@ -783,6 +799,7 @@ mod tests {
         fs::remove_file(temp.join("demo").join(GENERATION)).unwrap();
         fs::remove_file(temp.join("demo").join(CLEARED)).unwrap();
         fs::remove_file(temp.join("history.lock")).unwrap();
+        fs::remove_file(temp.join("clear-marker.lock")).unwrap();
         fs::remove_dir(temp.join("demo")).unwrap();
         fs::remove_dir(temp).unwrap();
     }
