@@ -383,6 +383,10 @@ pub(super) fn native(rig: &Rig, pose: &SubjectPose, name: String, priority: i32)
     use aurora_assets::anim::{JointMotion, PosKey, RotKey};
     let mut animation = clip::document::Document::new().meta;
     animation.base_priority = priority;
+    // the clip editor's new document is a blank half minute; a pose holds one
+    // frame, and loops over the second its BVH file lasts
+    animation.duration = super::bvh::HELD_SECONDS;
+    animation.loop_out = super::bvh::HELD_SECONDS;
     let times = [0.0, animation.duration];
     for (bone, joint_name) in rig.canonical_names.iter().enumerate().filter(|(_, name)| name.starts_with('m')) {
         let rotation = pose.rotations[bone];

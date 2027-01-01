@@ -54,12 +54,13 @@
 //! or worn (on), the meshes skinned to our avatar (off) and those skinned
 //! to another avatar (off). **Wanted difference from the Legacy Viewer**:
 //! a scripted animesh takes the left click by default, at the human's
-//! request; there no rigged mesh ever does. Only the plain left click
-//! follows the preferences: with Alt, Ctrl or Shift held, a click reaches
-//! what it reached before them ([`RiggedClicks::MODIFIER_CLICK`], at the
-//! human's request). Whatever they say, a rigged mesh with nothing to do
-//! with the click lets it through (`touch_passes_through`, `touch_depth`):
-//! a press on our mesh body steers our avatar.
+//! request; there no rigged mesh ever does. The plain left click and
+//! the one with Ctrl, which touches, follow the preferences: with Alt or
+//! Shift held, a click reaches what it reached before them
+//! ([`RiggedClicks::MODIFIER_CLICK`], at the human's request). Whatever
+//! they say, a rigged mesh with nothing to do with the click lets it
+//! through (`touch_passes_through`, `touch_depth`): a press on our mesh
+//! body steers our avatar.
 //!
 //! **Wanted difference from the Legacy Viewer, inventory drops.** There,
 //! LLToolDragAndDrop::pick treats any attachment outside the HUD as its
@@ -135,7 +136,7 @@ impl RiggedClicks {
         others: true,
     };
 
-    /// A click with Alt, Ctrl or Shift held, which the preferences do not
+    /// A click with Alt or Shift held, which the preferences do not
     /// speak for: what it reached before them, every scripted rigged mesh
     /// but the ones skinned to our avatar.
     pub const MODIFIER_CLICK: Self = Self {
@@ -143,6 +144,13 @@ impl RiggedClicks {
         own: false,
         others: true,
     };
+
+    /// These preferences, for a click with these keys held. Ctrl is not one of
+    /// them: its touch lands where the plain click does (LLToolPie picks both
+    /// the same way), on the prim worn inside another's scripted mesh body.
+    pub fn with_modifiers(self, alt: bool, shift: bool) -> Self {
+        if alt || shift { Self::MODIFIER_CLICK } else { self }
+    }
 
     fn allows(self, kind: Rigged) -> bool {
         match kind {
@@ -1140,9 +1148,11 @@ mod tests {
         assert!(!passes_through(scripted(Rigged::Animesh), default));
         assert!(passes_through(scripted(Rigged::Own), default));
         assert!(passes_through(scripted(Rigged::Others), default));
-        // a click with Alt, Ctrl or Shift: as before the preferences, every
+        assert_eq!(default.with_modifiers(false, false), default);
+        // a click with Alt or Shift: as before the preferences, every
         // scripted rigged mesh but ours
-        let modified = RiggedClicks::MODIFIER_CLICK;
+        assert_eq!(default.with_modifiers(true, false), default.with_modifiers(false, true));
+        let modified = default.with_modifiers(false, true);
         assert!(!passes_through(scripted(Rigged::Animesh), modified));
         assert!(passes_through(scripted(Rigged::Own), modified));
         assert!(!passes_through(scripted(Rigged::Others), modified));

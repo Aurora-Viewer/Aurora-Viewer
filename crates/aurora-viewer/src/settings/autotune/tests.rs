@@ -546,7 +546,7 @@ fn the_photo_quality_and_the_steps_keep_the_users_values() {
     s.photo_held = Some(crate::snapshot::quality::boost(&mut s));
     assert_eq!((s.draw_distance, s.max_avatars), (512.0, 100), "boosted");
     // the photo window took the user's values, not the tuned ones
-    assert_eq!(s.photo_held.as_ref().map(|p| p.user().max_avatars), Some(16));
+    assert_eq!(s.photo_held.as_ref().map(|p| p.photo(&s).max_avatars), Some(16));
     // the hold adopts nothing of the boost, writes nothing under it
     let mut h2 = h;
     h2.sync(&s);

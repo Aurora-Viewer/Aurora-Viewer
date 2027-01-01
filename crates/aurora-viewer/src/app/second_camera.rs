@@ -6,6 +6,44 @@ use super::*;
 use crate::camera::second::Subject;
 use crate::ui::second_camera::Unavailable;
 
+/// An automated capture's wait (AURORA_CAPTURE) for the second camera's
+/// first picture. A full video memory can refuse it for as long as it stays
+/// full: after [`Self::LONGEST`] the capture is taken without it, or
+/// AURORA_CAPTURE_EXIT would never close the viewer.
+#[derive(Debug, Default)]
+pub(super) struct CaptureWait(Option<Instant>);
+
+impl CaptureWait {
+    /// Longer than the renderer takes with empty shader caches, a refusal
+    /// and its tries again (30 s apart at most) included.
+    const LONGEST: Duration = Duration::from_secs(120);
+
+    /// Told at every frame, a capture due or not, whether the picture is
+    /// still to come: once it is not, the wait ends, and the next picture (the
+    /// window opened again) has a whole one of its own.
+    pub fn frame(&mut self, preparing: bool) {
+        if !preparing {
+            self.0 = None;
+        }
+    }
+
+    /// Whether a capture due `now` is taken; `preparing`: the picture is
+    /// still to come. The wait starts with the first one held.
+    pub fn over(&mut self, preparing: bool, now: Instant) -> bool {
+        self.frame(preparing);
+        if !preparing {
+            return true;
+        }
+        self.0.get_or_insert(now);
+        self.given_up(now)
+    }
+
+    /// The picture did not come in time.
+    pub fn given_up(&self, now: Instant) -> bool {
+        self.0.is_some_and(|since| now.duration_since(since) >= Self::LONGEST)
+    }
+}
+
 impl App {
     /// Why the second camera cannot show our avatar now.
     fn second_camera_unavailable(&self) -> Option<Unavailable> {
@@ -66,10 +104,13 @@ impl App {
         });
     }
 
-    /// The frustum of this frame's second view, for the CPU culling.
-    pub(super) fn second_camera_planes(&self) -> Option<[glam::Vec4; 6]> {
-        self.second_camera_job
-            .map(|job| crate::scene::CullView::frustum_planes(job.proj * job.view))
+    /// `cull` with this frame's second view (`CullView::second`): what it
+    /// sees is listed, and as detailed as its camera needs.
+    pub(super) fn with_second_camera(&self, cull: crate::scene::CullView) -> crate::scene::CullView {
+        match self.second_camera_job {
+            Some(job) => cull.with_second(job.view, job.proj, job.eye, job.fov_y, job.size),
+            None => cull,
+        }
     }
 
     /// AURORA_DEMO_SECOND_CAMERA=face|body|back[,width,height]: at frame
@@ -107,7 +148,8 @@ impl App {
         log::info!("second camera demo: {framing:?} {size:?}");
     }
 
-    pub(super) fn second_camera_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+    /// `preparing`: the picture is still to come.
+    pub(super) fn second_camera_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette, preparing: bool) {
         self.second_camera_demo();
         if !self.panels.second_camera {
             // the framing saved, for the next opening
@@ -116,12 +158,65 @@ impl App {
             return;
         }
         let unavailable = self.second_camera_unavailable();
-        self.second_camera_picture =
-            self.second_camera_ui
-                .show(ctx, p, &mut self.panels.second_camera, &mut self.second_camera, unavailable);
+        self.second_camera_picture = self.second_camera_ui.show(
+            ctx,
+            p,
+            &mut self.panels.second_camera,
+            &mut self.second_camera,
+            unavailable,
+            preparing,
+        );
         if std::mem::take(&mut self.second_camera_ui.framing_changed) {
             self.settings.second_camera_framing = self.second_camera.framing;
             self.settings.save();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capture_waits_for_the_second_camera_but_not_for_ever() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut wait = CaptureWait::default();
+        // nothing to wait for
+        assert!(wait.over(false, at(0)));
+        assert!(!wait.given_up(at(1000)));
+        // still to come: held, from the first capture due on
+        assert!(!wait.over(true, at(1000)));
+        assert!(!wait.over(true, at(1119)));
+        assert!(!wait.given_up(at(1119)));
+        // the video memory never let it through: taken without it, and the
+        // captures after it at once
+        assert!(wait.over(true, at(1120)));
+        assert!(wait.given_up(at(1120)));
+        assert!(wait.over(true, at(1121)));
+        // the picture came: the next wait starts afresh
+        assert!(wait.over(false, at(1130)));
+        assert!(!wait.over(true, at(1200)));
+        assert!(!wait.given_up(at(1200)));
+    }
+
+    /// The picture came between two captures, with none due to see it: the
+    /// next opening does not take over the wait that ran out before.
+    #[test]
+    fn a_wait_that_ran_out_ends_with_no_capture_due() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut wait = CaptureWait::default();
+        assert!(!wait.over(true, at(0)));
+        assert!(wait.over(true, at(120)));
+        // still none: the captures after it do not wait
+        wait.frame(true);
+        assert!(wait.given_up(at(121)));
+        // it came
+        wait.frame(false);
+        assert!(!wait.given_up(at(130)));
+        assert!(!wait.over(true, at(200)));
+        assert!(!wait.over(true, at(319)));
+        assert!(wait.over(true, at(320)));
     }
 }

@@ -8,6 +8,7 @@ fn transparent_pbr_sidedness_matches_colour_and_depth_on_gpu() {
     let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut fragments = String::new();
     for name in [
+        "blend_class",
         "fs_blend",
         "depth_contact",
         "fs_depth_contact",
@@ -32,6 +33,11 @@ const FLAG_ALPHA_MASK:u32={mask}u;
 const PORTAL_SURFACE_SCALE:f32=1.16;
 const BLEND_EARLY_DISCARD:bool=true;
 const BLEND_SPLIT:u32=0u;
+const BLEND_DIFFUSE:bool=false;
+const BLEND_CLASS:u32=0u;
+const FOLD_AVATAR_NO_WATER:bool=false;
+const FOLD_AVATAR_NO_SNOW:bool=false;
+const BLEND_WRITES_DEPTH:bool=true;
 const DEPTH_CONTACT_ALPHA:f32=0.5;
 const TRACE_RECEIVER_PASS:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
@@ -1478,8 +1484,12 @@ fn blended_faces_take_the_screen_terms_by_their_opacity_without_a_step_on_gpu() 
     // both terms of a blended face go through it
     let shade = &object[object.find("fn shade_material(").expect("shade_material")..];
     let shade = &shade[..shade.find("\n}").expect("shade_material end")];
-    assert!(shade.contains("let coverage = receiver_coverage(rec, in.uv, m.color.a);"));
-    assert!(shade.contains("blend_screen_share(coverage)"), "the shares of a blended fragment");
+    let (_, coverage) = shade.split_once("var coverage = m.color.a;").expect("the material's alpha");
+    let (guard, shares) = coverage
+        .split_once("coverage = receiver_coverage(rec, in.uv, coverage);")
+        .expect("the guide can reduce the coverage");
+    assert!(guard.contains("coverage >= SCREEN_BLEND_ALPHA || (TRACE_PATH && coverage >= 0.5)"));
+    assert!(shares.contains("blend_screen_share(coverage)"), "the shares of a blended fragment");
     assert!(!shade.contains("m.color.a >="), "no step on the opacity");
     // the opacity from which fs_depth_occlusion writes the face into that
     // depth
@@ -1585,11 +1595,13 @@ fn an_impostor_picture_keeps_each_blended_texel_once_and_lights_only_those_gpu()
         let text = shader_function(&object, name, &[])
             .replace("@builtin(front_facing) ", "")
             .replace("@location(0) ", "")
-            .replace("discard;", "return vec4<f32>(-1.0);");
+            .replace("discard;", "return vec4<f32>(-1.0);")
+            // (the faint ones', whose blend adds nothing of a zero)
+            .replace("return vec4<f32>(0.0);", "return vec4<f32>(-1.0);");
         assert_eq!(
             text.matches("return vec4<f32>(-1.0);").count(),
-            4,
-            "{name}: the tests before and after the lighting"
+            2,
+            "{name}: the back of a face, then once after the lighting"
         );
         text
     };
@@ -2035,4 +2047,53 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
     );
     assert!(renderer.contains("main.light_sets.mode[3] |= 0x8000;"));
     assert!(renderer.contains("if crate::rt_shadows::ab_lying_off() {"));
+}
+
+/// AMD's compiler removes the wrong fragments at a `discard` whose test
+/// comes after another has parted them and was worked out before it
+/// (object.wgsl `BLEND_WRITES_DEPTH`): one empty texel took the 8 x 8 pixels
+/// around it (#6891, #7017, #6964). So once they have their material, the
+/// passes over the blended faces have one way out, tested at the top level.
+#[test]
+fn blended_passes_leave_once_after_their_material() {
+    // (the comments left out: one of them quotes the refused form)
+    let object: String = crate::object_wgsl()
+        .lines()
+        .map(|line| format!("{}\n", line.split("//").next().unwrap_or_default().trim_end()))
+        .collect::<String>()
+        .replace("\n\n", "\n");
+    let by_depth = "        if (BLEND_WRITES_DEPTH) {\n            discard;\n        }\n        return vec4<f32>(0.0);\n    }\n";
+    for (name, way_out) in [
+        ("fs_blend", by_depth),
+        ("fs_reflect_blend", by_depth),
+        (
+            "fs_impostor_capture_blend",
+            "    if (c.a < IMPOSTOR_SOLID_ALPHA) {\n        discard;\n    }\n",
+        ),
+        ("fs_impostor_capture_faint", "        return vec4<f32>(0.0);\n    }\n"),
+    ] {
+        let start = object.find(&format!("fn {name}(")).expect("the pass");
+        let text = &object[start..start + object[start..].find("\n}\n").expect("its end")];
+        let after = &text[text.find("eval_material(").expect("its material")..];
+        assert_eq!(after.matches(way_out).count(), 1, "{name}: its one way out");
+        let left = after.replacen(way_out, "", 1);
+        assert!(
+            !left.contains("discard;") && !left.contains("return vec4<f32>(0.0)"),
+            "{name}: another way out"
+        );
+    }
+    // Exact never writes depth. The material and water tests can return
+    // without discarding other lanes of the wave.
+    let once = shader_function(&object, "fs_blend_once", &[]);
+    let (_, after_face) = once.split_once("let portal =").expect("start of the material tests");
+    assert!(
+        !after_face.contains("discard;") && !after_face.contains("water_clip("),
+        "a late discard in Exact"
+    );
+    // (never under the test that asks whether an empty texel may glare,
+    // wherever it is written)
+    for (at, _) in object.match_indices("legacy_may_glare(") {
+        let block = object[at..].split('}').next().expect("the text after it");
+        assert!(!block.contains("discard;"), "a `discard` under legacy_may_glare: {block}");
+    }
 }

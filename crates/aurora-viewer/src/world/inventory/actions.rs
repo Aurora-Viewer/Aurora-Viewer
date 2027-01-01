@@ -320,8 +320,8 @@ pub fn experience_logo_allowed(inv: &Inventory, asset: Uuid) -> bool {
 /// with full permissions, like the UUID field of LLFloaterTexturePicker
 /// (indra/newview/lltexturectrl.cpp).
 pub fn asset_uuid_shown(inv: &Inventory, asset: Uuid) -> bool {
-    use aurora_prim::te::{BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE};
-    [BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE].contains(&asset)
+    use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE};
+    [BLANK_TEXTURE, BLANK_NORMAL, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE].contains(&asset)
         || inv.items.values().any(|it| it.asset_id == asset && held(inv, it) & FULL == FULL)
 }
 

@@ -124,6 +124,34 @@ pub(crate) struct PostInputs<'a> {
     pub glow: &'a wgpu::TextureView,
 }
 
+impl PostInputs<'_> {
+    /// The post pass's bind group reading `picture`.
+    pub(crate) fn group(&self, device: &wgpu::Device, label: &str, picture: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(picture),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(self.glow),
+                },
+            ],
+        })
+    }
+}
+
 fn tex(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -279,28 +307,7 @@ impl Dof {
             let (hw, hh) = (size.0.div_ceil(2), size.1.div_ceil(2));
             let (tw, th) = (hw.div_ceil(TILE), hh.div_ceil(TILE));
             let out = view("dof out", size.0, size.1, hdr);
-            let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("post (dof)"),
-                layout: post.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&out),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(post.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: post.buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(post.glow),
-                    },
-                ],
-            });
+            let post_bg = post.group(device, "post (dof)", &out);
             self.targets = Some(Targets {
                 size,
                 half: view("dof half", hw, hh, HALF_FORMAT),

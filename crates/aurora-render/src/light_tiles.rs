@@ -77,10 +77,13 @@ impl LightCulling {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct LightSets {
-    /// x, y: columns and rows per pixel.
+    /// x, y: columns and rows per pixel. With the long list, z: how many
+    /// lights it holds, w: how many may light a fragment one by one
+    /// (light_list.rs `most_on_a_fragment`).
     pub grid: [f32; 4],
     /// The camera's forward axis: a fragment's depth is its distance from
-    /// the camera along it.
+    /// the camera along it. With the long list, w: how many of its first lights
+    /// are the photo mode's (light_list.rs `placed_first`).
     pub forward: [f32; 4],
     /// x: 1 when the sets below narrow the list (0: the whole list, one
     /// light after the other, as before); y: 1 to check them
@@ -97,9 +100,17 @@ impl LightSets {
         Zeroable::zeroed()
     }
 
+    /// The sets of a list whose first `n` members reach every fragment: for
+    /// the passes that read them of a frame whose main view reads the long
+    /// list (light_list.rs), the culling off.
+    pub fn everywhere(n: usize) -> LightSets {
+        let mut sets = LightSets::whole();
+        (0..n.min(LIGHTS)).for_each(|i| sets.hold_everywhere(i));
+        sets
+    }
+
     /// Member `i` in every set: what reaches every fragment whatever its
     /// extent says.
-    #[cfg(test)]
     fn hold_everywhere(&mut self, i: usize) {
         let (word, bit) = (i / 32 % 2, 1u32 << (i % 32));
         for pair in self.columns.iter_mut().chain(&mut self.rows).chain(&mut self.slices) {
@@ -433,6 +444,22 @@ mod tests {
         // nothing narrows it: any fragment walks the whole list
         assert_eq!(LightSets::whole().mode[0], 0);
         assert_eq!(set_at(&LightSets::whole(), 500.0, 300.0, 7.0), u64::MAX);
+    }
+
+    /// What the fog reads of a frame with the long list, the culling off.
+    #[test]
+    fn a_list_held_everywhere_reaches_any_fragment() {
+        let mut sets = LightSets::everywhere(4096);
+        sets.mode[0] = 2;
+        assert_eq!(set_at(&sets, 500.0, 300.0, 7.0), u64::MAX);
+        assert_eq!(
+            LightSets::everywhere(3).at(1.0, 1.0, 900.0) & 0b1111,
+            0b1111,
+            "mode 0 walks the whole list"
+        );
+        let mut three = LightSets::everywhere(3);
+        three.mode[0] = 1;
+        assert_eq!(set_at(&three, 1.0, 1.0, 900.0), 0b111);
     }
 
     /// A list longer than the sets can hold is cut like the frame's.

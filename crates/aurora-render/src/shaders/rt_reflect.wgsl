@@ -60,7 +60,8 @@ struct Params {
     still_clip_from_clip: mat4x4<f32>,
     // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
     // the diagnosis `AURORA_RT_AB`), y: 1 for the mirror rays without their
-    // memory (`ab_steady_off`)
+    // memory (`ab_steady_off`), zw: the steps of the G-buffer's fourth channel
+    // (`metal_of`)
     ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
@@ -86,7 +87,7 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
-// oct normal xy, roughness, metallic (the G-buffer ssr.wgsl reads)
+// oct normal xy, roughness, metallic (`metal_of`; the G-buffer ssr.wgsl reads)
 @group(0) @binding(2) var gbuf_tex: texture_2d<f32>;
 // the lit scene before its blended faces (the scene copy)
 @group(0) @binding(3) var scene_tex: texture_2d<f32>;
@@ -463,6 +464,17 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
                        ambient.rgb * open, open, around);
 }
 
+// How much the lights below zero leave of a hit that sends `body` and mirrors
+// what stands along `along` by the share `mirror` (rt_light.wgsl `hit_left`).
+// The next ray says what that is; the probes' image of it is near enough to
+// weigh, and is looked up where something is taken only.
+fn mirroring_left(body: vec3<f32>, mirror: vec3<f32>, hit: vec3<f32>, along: vec3<f32>) -> f32 {
+    if (!(hit_taken > 0.0)) {
+        return 1.0;
+    }
+    return hit_left(body + mirror * mirrored_at(params.lit, hit, along, 0.0));
+}
+
 // A fullbright face sends its colour, unlit (object.wgsl `fs_main`); the
 // others rt_light.wgsl's diffuse and what they mirror. A PBR face, by its
 // packed map (`pbr_orm`): less a metal's diffuse, which has none, and the
@@ -480,6 +492,8 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
 // draws it over its pixels: its colour, no mirror, no metal, no glow, and
 // lit where the surface is fullbright.
 // `snow`: how much of it the snow covers (rt_snow.wgsl `snow_on_hit`).
+// What the lights below zero take dims what it mirrors with the rest
+// (`mirroring_left`), but for its glow.
 fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset: f32, snow: f32, shown_there: Beside) -> Sent {
     let flags = record_vec(s.record, RECORD_FLAGS).x;
     let bare = base_color(s.record, s.uv, lod).rgb;
@@ -489,7 +503,8 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     if ((flags & FLAG_FULLBRIGHT) != 0u) {
         var shown = (bare + glow) * (1.0 - snow);
         if (snow > 0.0) {
-            shown += snow * hit_color(s, snow_hit_albedo(params.lit), 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
+            let lying = hit_color(s, snow_hit_albedo(params.lit), 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
+            shown += snow * lying * hit_left(lying);
         }
         return Sent(shown, vec3<f32>(0.0));
     }
@@ -504,6 +519,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let metallic = orm.z * (1.0 - snow);
         // (a metal has no diffuse: no light to find for it)
         var diffuse = vec3<f32>(0.0);
+        hit_taken = 0.0;
         if (metallic < 0.999) {
             diffuse = hit_color(s, base, metallic, true, occlusion, hit, dir * t, offset, lamps, shown_there);
         }
@@ -511,7 +527,9 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
         let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);
         let blurred = fresnel * (1.0 - sharp) * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
-        return Sent(diffuse + blurred + glow_lit, fresnel * sharp);
+        let body = diffuse + blurred;
+        let left = mirroring_left(body, fresnel * sharp, hit, reflect(dir, s.normal));
+        return Sent(body * left + glow_lit, fresnel * sharp * left);
     }
     var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
     var mirror = vec3<f32>(0.0);
@@ -519,8 +537,11 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let m = legacy_mirror(s.record, grazing, lit);
         mirror = m.xyz * (1.0 - snow);
         lit *= mix(m.w, 1.0, snow);
+        // (by the share that a lamp gives it)
+        hit_taken *= mix(m.w, 1.0, snow);
     }
-    return Sent(lit + glow_lit, mirror);
+    let left = mirroring_left(lit, mirror, hit, reflect(dir, s.normal));
+    return Sent(lit * left + glow_lit, mirror * left);
 }
 
 // The smooth normal of the surface at `pixel` for this pass, or `flat`, the
@@ -626,6 +647,17 @@ fn nearest(origin: vec3<f32>, dir: vec3<f32>, least: f32, reach: f32) -> Near {
         }
     }
     return near;
+}
+
+// The metallic in the G-buffer's fourth channel, which holds what the lights
+// below zero leave of the surface too while `steps` are not 0 (common.wgsl
+// `metal_and_left`, `metal_left_of`).
+fn metal_of(held: f32, steps: vec2<u32>) -> f32 {
+    if (steps.x == 0u) { return held; }
+    let half = steps.x * steps.y;
+    let code = u32(clamp(held, 0.0, 1.0) * f32(2u * half - 1u) + 0.5);
+    if (code >= half) { return f32(code - half) / f32(half - 1u); }
+    return f32((half - 1u - code) / steps.y) / f32(steps.x - 1u);
 }
 
 // The base colour of the metal under a pixel (rgb, its square root: 8 bits
@@ -970,7 +1002,7 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = oct_decode(g.xy);
     let v = normalize(params.camera.xyz - world);
     let dist = distance(world, params.camera.xyz);
-    textureStore(out_base, pixel, base_under(world, v, dist, g.w));
+    textureStore(out_base, pixel, base_under(world, v, dist, metal_of(g.w, vec2<u32>(params.ab.zw))));
     // (`cs_gloss` has the others)
     if (g.z >= TRACED_ROUGH_MAX) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));

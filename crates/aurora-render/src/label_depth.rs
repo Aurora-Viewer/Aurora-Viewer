@@ -43,7 +43,8 @@
 //! rate frames are shown, not at the rate they are drawn. A label that
 //! follows something ([`world_label_of`]: an avatar's tag, an object's
 //! floating text) goes half way between where the last frame and this one
-//! drew it, whatever moved it: the avatar walking, its point pulled toward
+//! drew it, or the part of that way its place among several such frames
+//! has it at ([`LabelDepth::render_moved_at`]), whatever moved it: the avatar walking, its point pulled toward
 //! an eye that moves (our own tag, the camera following us). Any other is
 //! moved by the camera alone, its point taken as still.
 
@@ -219,39 +220,76 @@ struct Vertex {
     color: [u8; 4],
     depth: f32,
     /// Where it stands on frame generation's frame, from where it is
-    /// drawn, in pixels (y down): [`half_way_back`], or [`half_way`] for a
-    /// keyed label ([`LabelDepth::render_moved`]).
+    /// drawn, in pixels (y down): half its way back ([`Back`]), or the part
+    /// of it where that frame stands ([`LabelDepth::render_moved_at`]).
     shift: [f32; 2],
 }
 
 /// Where a point drawn this frame at `ndc` (clip space without the
 /// jitter, divided) stands on the frame frame generation makes half way
-/// between the last frame and this one, the camera alone moving (`to_last`:
-/// this frame's clip space to the last frame's, renderer.rs
-/// `camera_reproj`): half the way back to its place in the last frame, in
-/// pixels of a surface of `size` (y down). Zero where the last frame's
-/// camera had it behind it.
+/// between the last frame and this one, the camera alone moving: half its
+/// [`way_back`].
 pub(crate) fn half_way_back(to_last: Mat4, ndc: Vec3, size: [u32; 2]) -> Vec2 {
+    way_back(to_last, ndc, size) * 0.5
+}
+
+/// The way back of a point drawn this frame at `ndc` to its place in the
+/// last frame, the camera alone moving (`to_last`: this frame's clip space
+/// to the last frame's, renderer.rs `camera_reproj`), in pixels of a surface
+/// of `size` (y down). Zero where the last frame's camera had it behind it.
+fn way_back(to_last: Mat4, ndc: Vec3, size: [u32; 2]) -> Vec2 {
     let was = to_last * ndc.extend(1.0);
     if !was.is_finite() || was.w <= 1e-6 {
         return Vec2::ZERO;
     }
-    let back = (Vec2::new(was.x, was.y) / was.w - Vec2::new(ndc.x, ndc.y)) * 0.5;
+    let back = Vec2::new(was.x, was.y) / was.w - Vec2::new(ndc.x, ndc.y);
     let shift = Vec2::new(back.x * 0.5 * size[0] as f32, -back.y * 0.5 * size[1] as f32);
     if shift.is_finite() { shift } else { Vec2::ZERO }
 }
 
-/// [`half_way_back`] for a label that stands at `at`, the whole label
+/// The way from where this frame draws a label back to where the last one
+/// had it, in pixels (y down).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Back(Vec2);
+
+impl Back {
+    /// Where frame generation's frame has it, `part` of the way back, in
+    /// whole pixels ([`label_back`]).
+    fn at(self, part: f32) -> Vec2 {
+        (self.0 * part).round()
+    }
+}
+
+/// The part of the way back to the last frame at which the `nth` (from 1) of
+/// `count` frames generated between the two stands: a half for the only one.
+fn part_back((nth, count): (u32, u32)) -> f32 {
+    1.0 - nth as f32 / (count + 1) as f32
+}
+
+/// The instance `vs_moved` (shaders/labels.wgsl) reads the same from.
+fn instance_of((nth, count): (u32, u32)) -> u32 {
+    (count - 1) * 8 + nth - 1
+}
+
+/// Half the way back of a label that stands at `at` ([`label_back`]).
+#[cfg(test)]
+fn label_shift(at: Vec3, view: &LabelView) -> Vec2 {
+    label_back(at, view).at(0.5)
+}
+
+/// [`way_back`] for a label that stands at `at`, the whole label
 /// moved by its point's shift in whole pixels: egui lays the text of a
 /// label on whole pixels, and a fraction of a pixel more would blur it on
 /// the generated frames alone (each frame shown a little sharper or softer
 /// than the next). Zero for a point behind the camera (not on screen).
-fn label_shift(at: Vec3, view: &LabelView) -> Vec2 {
+fn label_back(at: Vec3, view: &LabelView) -> Back {
     let clip = view.view_proj * at.extend(1.0);
-    if !clip.is_finite() || clip.w <= 1e-6 {
-        return Vec2::ZERO;
-    }
-    half_way_back(view.to_last, clip.truncate() / clip.w, view.size).round()
+    let way = if clip.is_finite() && clip.w > 1e-6 {
+        way_back(view.to_last, clip.truncate() / clip.w, view.size)
+    } else {
+        Vec2::ZERO
+    };
+    Back(way)
 }
 
 /// A label that moved farther than this part of the surface's larger side
@@ -260,17 +298,14 @@ fn label_shift(at: Vec3, view: &LabelView) -> Vec2 {
 /// Frame generation's frame then shows it where this frame has it.
 const LABEL_JUMP: f32 = 0.125;
 
-/// Where a keyed label stands on frame generation's frame, from where this
-/// frame draws it (`now`, in pixels, y down): half way back to where the
-/// last frame drew it (`was`), in whole pixels as [`label_shift`]. Zero
-/// after a jump ([`LABEL_JUMP`]).
-fn half_way(was: Vec2, now: Vec2, size: [u32; 2]) -> Vec2 {
-    let back = was - now;
+/// The way of a keyed label from where this frame draws it (`now`, in
+/// pixels, y down) back to where the last frame drew it (`was`), in whole
+/// pixels as [`label_back`]. Zero after a jump ([`LABEL_JUMP`]).
+fn keyed_back(was: Vec2, now: Vec2, size: [u32; 2]) -> Back {
+    let way = was - now;
     let jump = size[0].max(size[1]) as f32 * LABEL_JUMP;
-    if !back.is_finite() || back.length() > jump {
-        return Vec2::ZERO;
-    }
-    (back * 0.5).round()
+    let jumped = !way.is_finite() || way.length() > jump;
+    Back(if jumped { Vec2::ZERO } else { way })
 }
 
 /// The keyed labels' places, this frame's and the last frame's: each label
@@ -285,6 +320,12 @@ struct Places {
     frame: Option<u64>,
     /// `last` holds the frame just before this one, with no cut between.
     usable: bool,
+    /// The labels collected this frame that move, keyed or not: their
+    /// vertices and their way back. `Vertex::shift` is half of it, in whole
+    /// pixels; the other places are for several frames generated between two
+    /// ([`moved_to`]). One entry a label, not a vertex: this is done at
+    /// every frame, with or without frame generation.
+    backs: Vec<(Range<usize>, Back)>,
 }
 
 impl Places {
@@ -299,44 +340,53 @@ impl Places {
         self.frame = Some(frame);
     }
 
+    /// The label of these `vertices` goes this way `back`.
+    fn moves(&mut self, vertices: Range<usize>, back: Back) {
+        if back != Back::default() && !vertices.is_empty() {
+            self.backs.push((vertices, back));
+        }
+    }
+
     /// The label keyed `key` is drawn around `now` this frame (pixels, y
-    /// down; None: nothing of it): kept for the next, and where frame
-    /// generation's frame has it ([`half_way`]); zero when the last frame
-    /// had no such label or did not count.
-    fn shift(&mut self, key: u64, now: Option<Vec2>, size: [u32; 2]) -> Vec2 {
+    /// down; None: nothing of it): kept for the next, and its way back to
+    /// the last frame ([`keyed_back`]); zero when that frame had no such
+    /// label or did not count.
+    fn back(&mut self, key: u64, now: Option<Vec2>, size: [u32; 2]) -> Back {
         let rank = self.ranks.entry(key).or_insert(0);
         let id = (key, *rank);
         *rank += 1;
         let Some(now) = now.filter(|now| now.is_finite()) else {
-            return Vec2::ZERO;
+            return Back::default();
         };
         self.now.insert(id, now);
         match self.last.get(&id) {
-            Some(&was) if self.usable => half_way(was, now, size),
-            _ => Vec2::ZERO,
+            Some(&was) if self.usable => keyed_back(was, now, size),
+            _ => Back::default(),
         }
     }
 }
 
 /// A keyed label's `vertices`, all collected: they move together by its
-/// [`Places::shift`], from its foot, the middle of the bottom of what they
+/// [`Places::back`] (returned), from its foot, the middle of the bottom of what they
 /// cover on the surface. What the frame drew, not where its point projects:
 /// a tag stands on its avatar's root and head
 /// (`ui::hud::Projector::project_name_tag`), and its foot is where it stands
 /// on screen. A tag, a floating text and a chat bubble grow upward from
 /// their foot (a line more, a bubble under the tag): what grows does not
 /// move it.
-fn move_keyed(key: u64, vertices: &mut [Vertex], view: &LabelView, places: &mut Places) {
+fn move_keyed(key: u64, vertices: &mut [Vertex], view: &LabelView, places: &mut Places) -> Back {
     let (lo, hi) = vertices.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(lo, hi), v| {
         let p = Vec2::from(v.pos);
         (lo.min(p), hi.max(p))
     });
     let foot = Vec2::new((lo.x + hi.x) * 0.5, hi.y);
     let now = (!vertices.is_empty()).then(|| foot * view.pixels_per_point);
-    let shift = places.shift(key, now, view.size).to_array();
+    let back = places.back(key, now, view.size);
+    let shift = back.at(0.5).to_array();
     for v in vertices {
         v.shift = shift;
     }
+    back
 }
 
 /// [`half_way_back`] for a vertex of a line drawn in the world (`depth` at
@@ -347,6 +397,24 @@ fn vertex_shift(pos: egui::Pos2, depth: f32, view: &LabelView) -> Vec2 {
     let px = Vec2::new(pos.x, pos.y) * view.pixels_per_point;
     let ndc = Vec3::new(px.x / w * 2.0 - 1.0, 1.0 - px.y / h * 2.0, depth);
     half_way_back(view.to_last, ndc, view.size)
+}
+
+/// `vertices` as the generated frame that stands `part` of the way back to
+/// the last frame has them ([`part_back`]), into `moved`. The labels go by
+/// their `backs`; a line's vertices are not in there, and their shift, half
+/// their way unrounded, gives it back whole.
+fn moved_to(part: f32, vertices: &[Vertex], backs: &[(Range<usize>, Back)], moved: &mut Vec<Vertex>) {
+    moved.clear();
+    moved.extend(vertices.iter().map(|v| Vertex {
+        shift: v.shift.map(|half| half * 2.0 * part),
+        ..*v
+    }));
+    for (label, back) in backs {
+        let shift = back.at(part).to_array();
+        for v in &mut moved[label.clone()] {
+            v.shift = shift;
+        }
+    }
 }
 
 #[repr(C)]
@@ -444,7 +512,7 @@ pub(crate) struct LabelView {
     pub steady: Option<Steady>,
     /// This frame's clip space, without the jitter, to the last frame's
     /// (renderer.rs `camera_reproj`, the identity after a cut): where frame
-    /// generation's frame has each label without a key ([`half_way_back`]).
+    /// generation's frame has each label without a key ([`way_back`]).
     pub to_last: Mat4,
     /// The renderer's frame number: one more at each frame.
     pub frame: u64,
@@ -507,8 +575,9 @@ fn collect(
 ) {
     let mut depth = NEVER_HIDDEN;
     // (what stands nowhere is not moved: drawn where it is, as before)
-    let mut shift = Vec2::ZERO;
+    let mut back = Back::default();
     let mut along = None;
+    places.backs.clear();
     // the keyed label being collected: its key and its first vertex, moved
     // once all of it is in (`move_keyed`)
     let mut keyed: Option<(u64, usize)> = None;
@@ -526,20 +595,21 @@ fn collect(
                 if (mark.is_some() || line.is_some())
                     && let Some((key, first)) = keyed.take()
                 {
-                    move_keyed(key, &mut vertices[first..], view, places);
+                    let back = move_keyed(key, &mut vertices[first..], view, places);
+                    places.moves(first..vertices.len(), back);
                 }
                 if let Some(&At { at, key }) = mark {
                     along = None;
                     // (behind the camera: its label is not on screen)
                     let clip = at.map(|at| view.view_proj * at.extend(1.0)).filter(|clip| clip.w > 1e-6);
                     depth = clip.map_or(NEVER_HIDDEN, |clip| clip.z / clip.w);
-                    shift = match (at, key) {
+                    back = match (at, key) {
                         (Some(_), Some(key)) if clip.is_some() => {
                             keyed = Some((key, vertices.len()));
-                            Vec2::ZERO
+                            Back::default()
                         }
-                        (Some(at), None) => label_shift(at, view),
-                        _ => Vec2::ZERO,
+                        (Some(at), None) => label_back(at, view),
+                        _ => Back::default(),
                     };
                 } else if let Some(Along(a, b)) = line {
                     along = line_plane(*a, *b, view);
@@ -548,13 +618,14 @@ fn collect(
             Primitive::Mesh(mesh) => {
                 if let Some(scissor) = scissor(p.clip_rect, view.pixels_per_point, view.size).filter(|_| !mesh.indices.is_empty()) {
                     let (first_vertex, first_index) = (vertices.len(), indices.len());
+                    let label_shift = back.at(0.5);
                     vertices.extend(mesh.vertices.iter().map(|v| {
                         let (depth, shift) = match along {
                             Some(line) => {
                                 let depth = depth_along(line, v.pos);
                                 (depth, vertex_shift(v.pos, depth, view))
                             }
-                            None => (depth, shift),
+                            None => (depth, label_shift),
                         };
                         Vertex {
                             pos: [v.pos.x, v.pos.y],
@@ -564,6 +635,9 @@ fn collect(
                             shift: shift.to_array(),
                         }
                     }));
+                    if along.is_none() {
+                        places.moves(first_vertex..vertices.len(), back);
+                    }
                     // The marks keep the labels in meshes of their own.
                     // Here the depth is in the vertices: what follows a mesh
                     // with the same texture and clip joins its draw (the far
@@ -602,7 +676,8 @@ fn collect(
         p.clip_rect = egui::Rect::NOTHING;
     }
     if let Some((key, first)) = keyed {
-        move_keyed(key, &mut vertices[first..], view, places);
+        let back = move_keyed(key, &mut vertices[first..], view, places);
+        places.moves(first..vertices.len(), back);
     }
     // (every shift is known once all is in)
     for draw in draws.iter_mut() {
@@ -647,6 +722,13 @@ pub(crate) struct LabelDepth {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     draws: Vec<Draw>,
+    /// The surface's size, as the last `prepare` had it.
+    size: [u32; 2],
+    /// Several frames generated between two: each one's vertices, one after
+    /// the other ([`Self::render_moved_at`]).
+    moved_buffer: wgpu::Buffer,
+    moved_backoff: Backoff,
+    moved_vertices: Vec<Vertex>,
     /// Locals and the scene's depth: made again when that depth is (a
     /// resize, another anti-aliasing).
     bind_group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
@@ -919,6 +1001,10 @@ impl LabelDepth {
             vertices: Vec::new(),
             indices: Vec::new(),
             draws: Vec::new(),
+            size: [0; 2],
+            moved_buffer: buffer(device, "labels moved vertices", 4, wgpu::BufferUsages::VERTEX),
+            moved_backoff: Backoff::default(),
+            moved_vertices: Vec::new(),
             bind_group: None,
             motion: None,
             enabled: !std::env::var("AURORA_LABEL_OCCLUSION").is_ok_and(|v| v.trim() == "0"),
@@ -963,6 +1049,7 @@ impl LabelDepth {
             // no jitter (none, FXAA, SMAA, MSAA): the frame's own test
             self.history = None;
         }
+        self.size = view.size;
         self.places.begin(view.frame, view.cut);
         collect(
             primitives,
@@ -1144,7 +1231,7 @@ impl LabelDepth {
             }
             None => pass.set_pipeline(&self.pipeline),
         }
-        self.draw(&mut pass, bind_group, egui, false);
+        self.draw(&mut pass, bind_group, egui, None);
         drop(pass);
         self.moved_history = None;
         if let Some(frame) = self.steady_frame
@@ -1157,20 +1244,35 @@ impl LabelDepth {
     }
 
     /// The prepared meshes, in order, with `bind_group` and the textures of
-    /// `egui`; `moved`: on frame generation's frame, each clip moved with
-    /// its labels (`Draw::moved`). A missing texture is logged once a frame,
+    /// `egui`; `moved`: on that generated frame of so many between two, each
+    /// clip moved with its labels ([`moved_scissor`]). A missing texture is logged once a frame,
     /// by the frame's own pass.
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup, egui: &egui_wgpu::Renderer, moved: bool) {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup, egui: &egui_wgpu::Renderer, moved: Option<(u32, u32)>) {
         pass.set_bind_group(0, bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        // (several: that frame's vertices, moved for it)
+        let own = moved.filter(|(_, count)| *count > 1);
+        match own {
+            Some((nth, _)) => {
+                let bytes = size_of_val(&self.moved_vertices[..]) as u64;
+                let from = u64::from(nth - 1) * bytes;
+                pass.set_vertex_buffer(0, self.moved_buffer.slice(from..from + bytes));
+            }
+            None => pass.set_vertex_buffer(0, self.vertex_buffer.slice(..)),
+        }
+        let instance = moved.map_or(0, instance_of);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         let (mut scissor, mut bound) = (None, None);
         for draw in &self.draws {
-            let Some(clip) = (if moved { draw.moved } else { Some(draw.scissor) }) else {
+            let clip = match (moved, own) {
+                (None, _) => Some(draw.scissor),
+                (Some(_), None) => draw.moved,
+                (Some(_), Some(_)) => moved_scissor(draw.scissor, &self.moved_vertices[draw.vertices.clone()], self.size),
+            };
+            let Some(clip) = clip else {
                 continue;
             };
             let Some(texture) = egui.texture(&draw.texture) else {
-                if !moved {
+                if moved.is_none() {
                     log::warn!("label texture missing: {:?}", draw.texture);
                 }
                 continue;
@@ -1182,7 +1284,7 @@ impl LabelDepth {
             if bound.replace(draw.texture) != Some(draw.texture) {
                 pass.set_bind_group(1, &texture.bind_group, &[]);
             }
-            pass.draw_indexed(draw.indices.clone(), draw.base_vertex, 0..1);
+            pass.draw_indexed(draw.indices.clone(), draw.base_vertex, instance..instance + 1);
         }
     }
 
@@ -1204,6 +1306,55 @@ impl LabelDepth {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         egui: &egui_wgpu::Renderer,
+    ) -> bool {
+        self.draw_moved(device, encoder, target, egui, (1, 1))
+    }
+
+    /// [`Self::render_moved`] on the `nth` (from 1) of `count` frames
+    /// generated between the last frame and this one: its labels that far on
+    /// the way ([`part_back`]). Their vertices are written for each frame,
+    /// before the submission `encoder` goes with.
+    pub fn render_moved_at(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        egui: &egui_wgpu::Renderer,
+        (nth, count): (u32, u32),
+    ) -> bool {
+        if count > 1 && self.any() {
+            moved_to(
+                part_back((nth, count)),
+                &self.vertices,
+                &self.places.backs,
+                &mut self.moved_vertices,
+            );
+            let bytes: &[u8] = bytemuck::cast_slice(&self.moved_vertices);
+            let one = bytes.len() as u64;
+            // (room for all of them at the first: a larger buffer made
+            // later would leave the first ones' in the old one)
+            if !grow_upload_buffer(
+                device,
+                &mut self.moved_buffer,
+                &mut self.moved_backoff,
+                "labels moved vertices",
+                one * u64::from(count),
+            ) {
+                return false;
+            }
+            queue.write_buffer(&self.moved_buffer, u64::from(nth - 1) * one, bytes);
+        }
+        self.draw_moved(device, encoder, target, egui, (nth, count))
+    }
+
+    fn draw_moved(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        egui: &egui_wgpu::Renderer,
+        nth: (u32, u32),
     ) -> bool {
         // (its pipelines draw into the surface's format; its view of `target`
         // is the default one)
@@ -1306,7 +1457,7 @@ impl LabelDepth {
             }
             None => pass.set_pipeline(&moved.pipeline),
         }
-        self.draw(&mut pass, bind_group, egui, true);
+        self.draw(&mut pass, bind_group, egui, Some(nth));
         true
     }
 }
@@ -2577,5 +2728,130 @@ mod tests {
             println!("{name}: {moved:?}, label {:.1}", half_back(480.0, 60.0));
         }
         assert!(seen_through.is_empty(), "the label shows through the wall: {seen_through:#?}");
+    }
+}
+
+/// Several frames generated between two drawn ones ([`LabelDepth::render_moved_at`]).
+#[cfg(test)]
+mod several {
+    use super::*;
+
+    const COUNTS: std::ops::RangeInclusive<u32> = 1..=crate::fg_count::FG_FRAMES_MOST;
+
+    #[test]
+    fn the_frames_stand_evenly_from_the_last_one_to_this_one() {
+        assert_eq!(part_back((1, 1)), 0.5, "the only one, half way");
+        for count in COUNTS {
+            let step = 1.0 / (count + 1) as f32;
+            for nth in 1..=count {
+                // (the first right after the last frame: most of the way back)
+                let want = (count + 1 - nth) as f32 * step;
+                assert!((part_back((nth, count)) - want).abs() < 1e-6, "{nth} of {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_steps_in_whole_pixels_and_a_line_does_not() {
+        let way = Vec2::new(-10.0, 3.0);
+        // a line's vertex, then a label's two, as `collect` leaves them
+        let vertex = |shift: Vec2| Vertex {
+            shift: shift.to_array(),
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let label = vertex(Back(way).at(0.5));
+        let vertices = [vertex(way * 0.5), label, label];
+        let mut moved = Vec::new();
+        for (nth, line, whole) in [
+            (1, Vec2::new(-7.5, 2.25), Vec2::new(-8.0, 2.0)),
+            (2, Vec2::new(-5.0, 1.5), Vec2::new(-5.0, 2.0)),
+            (3, Vec2::new(-2.5, 0.75), Vec2::new(-3.0, 1.0)),
+        ] {
+            moved_to(part_back((nth, 3)), &vertices, &[(1..3, Back(way))], &mut moved);
+            let shifts: Vec<Vec2> = moved.iter().map(|v| Vec2::from(v.shift)).collect();
+            assert_eq!(shifts, [line, whole, whole], "{nth} of 3");
+        }
+        assert_eq!(Back::default().at(0.75), Vec2::ZERO, "stands nowhere, or jumped");
+    }
+
+    #[test]
+    fn the_shader_reads_the_same_part_from_the_instance() {
+        let mut seen = std::collections::HashSet::new();
+        for count in COUNTS {
+            for nth in 1..=count {
+                let instance = instance_of((nth, count));
+                assert!(seen.insert(instance), "{nth} of {count}");
+                // (`vs_moved` in shaders/labels.wgsl)
+                let (n, c) = ((instance % 8 + 1) as f32, (instance / 8 + 1) as f32);
+                assert_eq!(1.0 - n / (c + 1.0), part_back((nth, count)), "{nth} of {count}");
+            }
+        }
+        assert_eq!(instance_of((1, 1)), 0, "the frame's own pass draws instance 0");
+        let shader = include_str!("shaders/labels.wgsl");
+        for line in ["instance % 8u + 1u", "instance / 8u + 1u", "1.0 - nth / (count + 1.0)"] {
+            assert!(shader.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn each_label_collected_keeps_its_way_back() {
+        let view = |frame, last: Mat4, now: Mat4| LabelView {
+            view_proj: now,
+            pixels_per_point: 1.0,
+            size: [800, 600],
+            jitter: Vec2::ZERO,
+            steady: None,
+            to_last: last * now.inverse(),
+            frame,
+            cut: false,
+        };
+        let (at, moved) = (Vec3::new(0.0, 0.0, -5.0), Vec3::new(0.4, 0.0, -5.0));
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 800.0 / 600.0, 0.1);
+        let place = |p: Vec3| {
+            let c = proj * p.extend(1.0);
+            egui::pos2((c.x / c.w * 0.5 + 0.5) * 800.0, (0.5 - c.y / c.w * 0.5) * 600.0)
+        };
+        let label = |p: Vec3| {
+            let mut mesh = egui::Mesh::default();
+            mesh.add_colored_rect(egui::Rect::from_center_size(place(p), egui::vec2(40.0, 10.0)), egui::Color32::WHITE);
+            let clip_rect = egui::Rect::EVERYTHING;
+            [
+                ClippedPrimitive {
+                    clip_rect,
+                    primitive: Primitive::Callback(egui::PaintCallback {
+                        rect: egui::Rect::NOTHING,
+                        callback: Arc::new(At { at: Some(p), key: Some(7) }),
+                    }),
+                },
+                ClippedPrimitive {
+                    clip_rect,
+                    primitive: Primitive::Mesh(mesh),
+                },
+            ]
+        };
+        let mut places = Places::default();
+        let mut vertices = Vec::new();
+        for (frame, p) in [(1, at), (2, moved)] {
+            vertices.clear();
+            places.begin(frame, false);
+            collect(
+                &mut label(p),
+                &view(frame, proj, proj),
+                &mut places,
+                &mut vertices,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+        }
+        let way = place(at).x - place(moved).x;
+        assert!(way < -20.0, "{way}");
+        let [(label, back)] = &places.backs[..] else {
+            panic!("one label: {:?}", places.backs);
+        };
+        assert_eq!(*label, 0..vertices.len());
+        assert!((back.0.x - way).abs() < 1e-2, "{back:?} against {way}");
+        for v in &vertices {
+            assert_eq!(Vec2::from(v.shift), back.at(0.5));
+        }
     }
 }

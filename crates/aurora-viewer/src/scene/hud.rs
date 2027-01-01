@@ -28,36 +28,49 @@ use aurora_render::HudView;
 /// often show one corner of a shared atlas, three levels too coarse.
 pub(super) const TEXTURE_PIXELS: f32 = 2048.0;
 
+/// The bounds (left, top, right, bottom) of nothing yet, for [`joined`].
+pub(super) const NO_BOUNDS: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+
+/// The bounds that hold both.
+pub(super) fn joined(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
 impl Scene {
     /// Screen bounds of the visible linkset, using its zoomed geometry.
     pub fn hud_rect(&self, world: &World, idx: usize, view: HudView) -> Option<[f32; 4]> {
         let root = world.hud_root(idx)?;
-        let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut bounds = NO_BOUNDS;
         for idx in crate::build::family(world, root) {
-            if !self
-                .gpu
-                .get(idx)
-                .is_some_and(|g| g.hud && g.geom.is_some() && g.faces.iter().any(|f| f.pass != Pass::Hidden))
-            {
-                continue;
-            }
-            let (center, size) = self.click_bounds(world, idx)?;
-            let (_, rot, _) = Self::object_transform(world, idx, Instant::now(), 0)?;
-            for corner in 0..8 {
-                let sign = Vec3::new(
-                    if corner & 1 == 0 { -1.0 } else { 1.0 },
-                    if corner & 2 == 0 { -1.0 } else { 1.0 },
-                    if corner & 4 == 0 { -1.0 } else { 1.0 },
-                );
-                let p = center + rot * (size * sign * 0.5);
-                let [x, y] = view.pixel(p);
-                bounds[0] = bounds[0].min(x);
-                bounds[1] = bounds[1].min(y);
-                bounds[2] = bounds[2].max(x);
-                bounds[3] = bounds[3].max(y);
+            if self.hud_prim_seen(idx) {
+                bounds = joined(bounds, self.hud_prim_rect(world, idx, view)?);
             }
         }
         bounds.iter().all(|v| v.is_finite()).then_some(bounds)
+    }
+
+    /// This prim of a HUD has a face to see.
+    pub(super) fn hud_prim_seen(&self, idx: usize) -> bool {
+        self.gpu
+            .get(idx)
+            .is_some_and(|g| g.hud && g.geom.is_some() && g.faces.iter().any(|f| f.pass != Pass::Hidden))
+    }
+
+    /// Screen bounds of one prim of a HUD.
+    pub(super) fn hud_prim_rect(&self, world: &World, idx: usize, view: HudView) -> Option<[f32; 4]> {
+        let (center, size) = self.click_bounds(world, idx)?;
+        let (_, rot, _) = Self::object_transform(world, idx, Instant::now(), 0)?;
+        let mut bounds = NO_BOUNDS;
+        for corner in 0..8 {
+            let sign = Vec3::new(
+                if corner & 1 == 0 { -1.0 } else { 1.0 },
+                if corner & 2 == 0 { -1.0 } else { 1.0 },
+                if corner & 4 == 0 { -1.0 } else { 1.0 },
+            );
+            let [x, y] = view.pixel(center + rot * (size * sign * 0.5));
+            bounds = joined(bounds, [x, y, x, y]);
+        }
+        Some(bounds)
     }
 
     /// Every prim of the linkset has its final geometry (or gave up on it).
@@ -99,6 +112,11 @@ impl Scene {
         let Some(own) = world.objects.index_of_uuid(&world.agent_id) else {
             return;
         };
+        // the photo's only subject: enlarged to its frame (hud_fill.rs)
+        let fill = if world.hud_fill { self.hud_fill(world, size) } else { None };
+        // choosing for the photo's isolation: those chosen are outlined
+        let photo = &world.photo_isolation;
+        let photo_picks = photo.picking && !photo.huds().is_empty();
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
         let mut blend = Vec::new();
@@ -117,6 +135,9 @@ impl Scene {
             // nor counted in the view, nor picked)
             // (neither is a HUD hidden beside those RLVa keeps on screen)
             if !g.hud || g.owner_avatar != Some(own) || g.geom.is_none() || world.concealed(idx) || world.hud_put_away(idx) {
+                continue;
+            }
+            if fill.as_ref().is_some_and(|fill| fill.parked.contains(&idx)) {
                 continue;
             }
             self.hud_own.push(idx);
@@ -163,7 +184,7 @@ impl Scene {
                 };
                 wire.extend(g.faces.iter().map(|f| f.cmd));
             }
-            let give_target = self.give_marks.1.contains(&idx);
+            let give_target = self.give_marks.1.contains(&idx) || (photo_picks && world.hud_among(idx, photo.huds()));
             for (face_order, face) in g.faces.iter().enumerate() {
                 // LLDrawPoolAlpha::renderDebugAlpha also runs in the HUD pass.
                 if self.debug_alpha.is_some() {
@@ -197,7 +218,10 @@ impl Scene {
             }
         }
         if min_x.is_finite() && max_x.is_finite() {
-            self.lists.hud_view = Some(world.hud_view(size, min_x, max_x));
+            self.lists.hud_view = Some(match fill {
+                Some(fill) => fill.view.in_depth(min_x, max_x),
+                None => world.hud_view(size, min_x, max_x),
+            });
         }
         blend.sort_by(|a, b| {
             let depth = b.0.total_cmp(&a.0);
@@ -258,6 +282,15 @@ impl Scene {
     /// The HUD move gesture reaches IGNORE prims, but respects texture holes.
     pub fn hud_move_pick(&self, world: &World, cursor: (f32, f32)) -> Option<usize> {
         self.hud_pick_impl(world, cursor, self.transparent_picks(), true, picking::FacePick::HudMove)
+            .map(|(idx, _, _)| idx)
+    }
+
+    /// The prim of a HUD seen under the pointer, for the photo's isolation:
+    /// what nobody sees (an invisible button, a texture's holes) lets the
+    /// click through to the scene, and a prim that ignores clicks counts.
+    /// The move gesture's rule, whatever the transparent picks.
+    pub fn hud_seen_pick(&self, world: &World, cursor: (f32, f32)) -> Option<usize> {
+        self.hud_pick_impl(world, cursor, false, true, picking::FacePick::HudMove)
             .map(|(idx, _, _)| idx)
     }
 
@@ -349,8 +382,28 @@ impl Scene {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Two worn HUDs at the middle of the screen, one before the other.
+    pub(in crate::scene) fn two_huds() -> (World, Scene, usize, usize) {
+        let (mut world, mut scene, front, back) = crate::scene::picking::tests::scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let avatar_id = world.objects.get(own).unwrap().key.local_id;
+        for (idx, point, x) in [(front, 31u8, 1.0), (back, 35, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = avatar_id;
+            o.state = point.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        (world, scene, front, back)
+    }
 
     fn layered_hud() -> (World, Scene, usize) {
         let (world, mut scene, idx, _) = crate::scene::picking::tests::scene_with_two_objects();
@@ -679,21 +732,7 @@ mod tests {
     /// they were hidden, for each kind of pick.
     #[test]
     fn only_the_huds_kept_on_screen_are_drawn_and_picked() {
-        let (mut world, mut scene, front, back) = crate::scene::picking::tests::scene_with_two_objects();
-        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
-        let avatar_id = world.objects.get(own).unwrap().key.local_id;
-        for (idx, point, x) in [(front, 31u8, 1.0), (back, 35, 3.0)] {
-            let o = world.objects.get_mut(idx).unwrap();
-            o.parent_id = avatar_id;
-            o.state = point.rotate_left(4);
-            o.position = Vec3::new(x, 0.0, 0.0);
-            let g = &mut scene.gpu[idx];
-            g.hud = true;
-            g.owner_avatar = Some(own);
-            g.center = o.position;
-            g.radius = 1.0;
-        }
-        scene.index_objects();
+        let (mut world, mut scene, front, back) = two_huds();
         let id = |world: &World, idx: usize| world.objects.get(idx).unwrap().full_id;
         let (front_id, back_id) = (id(&world, front), id(&world, back));
         let cursor = (640.0, 360.0);
@@ -756,6 +795,41 @@ mod tests {
         assert!(listed(&mut scene, &world).is_empty() && scene.lists.hud_view.is_none());
         world.kept_huds = None;
         assert_eq!(listed(&mut scene, &world), both);
+    }
+
+    /// The photo's isolation: what is seen of a HUD takes the click that
+    /// chooses it, an invisible button lets it through to the scene, and
+    /// the HUDs chosen are outlined while choosing, not after.
+    #[test]
+    fn choosing_for_a_photo_takes_what_is_seen_of_a_hud_and_outlines_it() {
+        let (mut world, mut scene, front, back) = two_huds();
+        let cursor = (640.0, 360.0);
+        let id = world.objects.get(front).unwrap().full_id;
+        world.photo_isolation.set_open(true);
+        world.photo_isolation.set_mode(crate::snapshot::isolate::Mode::Chosen);
+        world.photo_isolation.set_picking(true);
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        assert_eq!(scene.hud_seen_pick(&world, cursor), Some(front));
+        assert!(scene.lists.hud_select_faces.is_empty());
+        world.photo_isolation.toggle_hud(id);
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        assert_eq!(scene.lists.hud_select_faces.len(), scene.gpu[front].faces.len());
+        // a prim that ignores clicks is chosen all the same
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
+        assert_eq!(scene.hud_seen_pick(&world, cursor), Some(front));
+        // invisible, it lets the click through, though it still takes a press
+        for idx in [front, back] {
+            world.objects.get_mut(idx).unwrap().click_action = crate::interaction::code::TOUCH;
+            for f in &mut Arc::make_mut(world.objects.get_mut(idx).unwrap().te.as_mut().unwrap()).faces {
+                f.color[3] = 0.0;
+            }
+            let below = if idx == front { Some(back) } else { None };
+            assert_eq!(scene.hud_seen_pick(&world, cursor), below);
+        }
+        assert_eq!(scene.hud_pick(&world, cursor, false).unwrap().0, front);
+        world.photo_isolation.set_picking(false);
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        assert!(scene.lists.hud_select_faces.is_empty(), "no outline in the photo");
     }
 
     #[test]
