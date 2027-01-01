@@ -83,7 +83,7 @@ impl Entry {
             [self.need_px, self.fixed_px, self.away_px, self.seen_px, self.sight.px()],
             (self.decoded, self.making, self.slot, self.refs, self.epoch),
             [self.decoding, self.boosted, self.sight.again()],
-            self.loading_limit,
+            (self.loading_limit, self.held_level()),
             self.info,
         )
     }
@@ -273,7 +273,13 @@ impl Turns {
 }
 
 /// What a texture's look comes from that changes from frame to frame.
-type Noted = ([f32; 5], (Option<u8>, u8, u32, u32, u32), [bool; 3], Option<u32>, Option<J2kInfo>);
+type Noted = (
+    [f32; 5],
+    (Option<u8>, u8, u32, u32, u32),
+    [bool; 3],
+    (Option<u32>, Option<u8>),
+    Option<J2kInfo>,
+);
 
 /// Each of these textures, the first of them the one at `from` in the table
 /// when they were listed. The table is walked as long as it is still in that

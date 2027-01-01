@@ -295,6 +295,35 @@ fn a_texture_in_focus_keeps_its_finer_level_through_a_pass_in_turns() {
     assert_eq!(after, finer);
 }
 
+/// A teleport that ends lets go of the finer levels it asked for: also where
+/// that comes between the look at a texture and its turn to have its level.
+#[test]
+fn a_level_that_a_teleport_lets_go_of_does_not_come_back_in_a_pass_in_turns() {
+    for frames in 1..6 {
+        let mut s = place(MANY, false);
+        // (small on screen, and its level 2 on the card)
+        let ahead: Vec<Uuid> = (0..MANY).filter(|n| n % 5 == 0 && n % 3 == 1).map(id).collect();
+        for id in &ahead {
+            s.entries.get_mut(id).unwrap().hold = Some(travel::Hold::default());
+        }
+        in_turns(&mut s);
+        assert!(ahead.iter().all(|id| s.entries[id].want == 0));
+        s.recompute_wants_in_turns(true);
+        for _ in 1..frames {
+            s.recompute_wants_in_turns(false);
+        }
+        for id in &ahead {
+            let e = s.entries.get_mut(id).unwrap();
+            assert!(e.hold_at(2));
+            e.want = 2;
+        }
+        while s.turns.is_some() {
+            s.recompute_wants_in_turns(false);
+        }
+        assert!(ahead.iter().all(|id| s.entries[id].want == 2), "let go of in frame {frames}");
+    }
+}
+
 /// The frames of a place on a clock of its own: in each the pass, or its part
 /// of it, then the memory as it is read a few times a second, short all along.
 struct Frames {
