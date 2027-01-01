@@ -4309,13 +4309,14 @@ impl App {
     }
 
     /// Whether the build tools run this key press, as the key handler
-    /// decides it (`build_keyboard` there; `Shortcut::takes_press`).
+    /// decides it (`build_keyboard` / `build_nav` there; `Shortcut::takes_press`
+    /// and `Shortcut::takes_build_nav_press`).
     fn build_takes_press(&self, key: &winit::keyboard::Key, code: KeyCode, mods: Mods) -> bool {
-        let build_keyboard = self.in_world()
-            && self.build_reads_keys()
-            && !self.egui_ctx.egui_wants_keyboard_input()
-            && !egui::Popup::is_any_open(&self.egui_ctx);
+        let base = self.in_world() && self.build_reads_keys() && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
+        let build_keyboard = base && !self.egui_ctx.egui_wants_keyboard_input();
+        let build_nav = base && !build_keyboard && crate::build::ui::non_text_focus_in_build(&self.egui_ctx);
         crate::build::ui::Shortcut::takes_press(key, code, mods, self.build.open, self.photo_full_frame(), build_keyboard)
+            || (build_nav && crate::build::ui::Shortcut::takes_build_nav_press(key, code, mods, self.build.open, self.photo_full_frame()))
     }
 
     /// The build tools read their shortcuts this frame: with the interface's
@@ -7177,6 +7178,11 @@ impl App {
                 ui::widgets::toggle_floater(&self.egui_ctx, ui::debug_settings::WINDOW, &mut self.panels.debug_settings)
             }
             Action::Preferences => ui::widgets::toggle_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings),
+            Action::MainMenu if self.in_world() && self.windows_drawn() => {
+                ui::bars::toggle_main_menu(&self.egui_ctx);
+                self.egui_ctx.request_repaint();
+            }
+            Action::MainMenu => {}
             Action::ToggleInterface => self.toggle_interface(),
             Action::ToggleUiFeature => self.toggle_ui_feature(),
             Action::HoverTips => self.toggle_hover_tips(),
@@ -16368,6 +16374,20 @@ impl App {
             raw.events.splice(..0, [release, egui::Event::PointerGone]);
         }
         raw.events.extend(self.alt_text.drain(..).map(egui::Event::Text));
+        if raw.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::PointerButton { pressed: true, .. }
+                    | egui::Event::Touch {
+                        phase: egui::TouchPhase::Start,
+                        ..
+                    }
+            )
+        }) {
+            ui::widgets::clear_pending_context_click(&self.egui_ctx);
+        } else {
+            raw.events.extend(ui::widgets::take_synthetic_context_click(&self.egui_ctx));
+        }
         self.carry_own_input(&mut raw);
         self.demo_script_input(&mut raw);
         // Synthetic preedit uses the ordinary focused Conversations editor.
@@ -16426,6 +16446,7 @@ impl App {
                 || std::env::var("AURORA_DEMO_MARKETPLACE_LISTINGS").is_ok_and(|mode| mode.starts_with("menu-"))
                 || ui::texture_picker::demo_menu_input()
                 || ui::texture_picker::demo_keys_input()
+                || std::env::var_os("AURORA_DEMO_MENU_KEYS").is_some()
                 || std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| {
                     matches!(
                         v.as_str(),
@@ -16770,6 +16791,7 @@ impl App {
         // Director and Photo) lets go of it.
         self.controls_held.clear();
         self.controls_pad_yaw = 0.0;
+        ui::widgets::sync_frame_keyboard_trigger(&ctx, &raw.events);
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
             // before any field reads its keys: Ctrl+W is the frontmost window's
@@ -17204,6 +17226,7 @@ impl App {
             self.net.set_asset_connections(crate::net_adapters::mode(&self.settings));
         }
         self.handle_actions(actions, event_loop);
+        ui::widgets::clear_keyboard_trigger(&self.egui_ctx);
         if self.vr_at_start && self.in_world() {
             // the scene around has a moment to arrive before the headset
             let since = *self.vr_world_since.get_or_insert_with(Instant::now);
@@ -23969,6 +23992,7 @@ impl App {
                 }
                 self.toolbar_ui
                     .show(ui.ctx(), &p, bar_layout, toolbar_settings, self.settings.toolbar_selection.as_ref());
+                ui::bars::finish_main_menu_bar(ui.ctx(), &p, &mut self.toolbar_ui, toolbar_settings);
                 let conversation_slot =
                     |settings: &ui::toolbar::ToolbarSettings| settings.command_placement("bar_conversations", bar_layout);
                 let previous_conversations = conversation_slot(toolbar_settings);
@@ -26402,6 +26426,7 @@ impl App {
         } else if self.oiia.playing() && ui::spinning_cat::stop(&ctx, &p) {
             self.oiia.stop();
         }
+        ui::widgets::finish_floater_navigation(&ctx);
         self.ui_parts.lap(Part::UiRest, t);
         a
     }
@@ -30418,7 +30443,7 @@ impl ApplicationHandler for App {
         let lens_shortcut = matches!(bound_key, Some(code)
             if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
-                && (!(self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx))
+                && (!(self.egui_ctx.egui_wants_keyboard_input() || ui::menu::menu_or_dialog_open(&self.egui_ctx))
                     || shortcut_while_typing(true, key_mods, code, None, true)))
             && self.in_world()
             && self.options_ui.capture.is_none()
@@ -30468,7 +30493,7 @@ impl ApplicationHandler for App {
                         code,
                         key_mods,
                         self.egui_ctx.egui_wants_keyboard_input()
-                            || egui::Popup::is_any_open(&self.egui_ctx)
+                            || ui::menu::menu_or_dialog_open(&self.egui_ctx)
                             || self.web_has_focus()
                             || self.media.focus.is_some(),
                         self.options_ui.capture.is_some()
@@ -30670,6 +30695,7 @@ impl ApplicationHandler for App {
                     // and Page keys, as in the Legacy Viewer (keybinds.rs)
                     let code = crate::keybinds::binding_code(code, &ke.logical_key);
                     let pressed = ke.state == ElementState::Pressed;
+                    let _keyboard_trigger = pressed.then(|| ui::widgets::scope_keyboard_trigger(&self.egui_ctx));
                     let mods = self.key_mods(ke);
                     let altgr_text = self.altgr_text_input(ke);
                     // The spinning cat watches for its code (crate::oiia):
@@ -30861,10 +30887,9 @@ impl ApplicationHandler for App {
                     // The command table is shared with egui's dispatcher:
                     // an editing accelerator must never become a held move.
                     let input = Input::key(code);
-                    let build_keyboard = self.in_world()
-                        && !altgr_text
-                        && !self.egui_ctx.egui_wants_keyboard_input()
-                        && !egui::Popup::is_any_open(&self.egui_ctx);
+                    let build_base = self.in_world() && !altgr_text && !ui::menu::menu_or_dialog_open(&self.egui_ctx);
+                    let build_keyboard = build_base && !self.egui_ctx.egui_wants_keyboard_input();
+                    let build_nav = build_base && !build_keyboard && crate::build::ui::non_text_focus_in_build(&self.egui_ctx);
                     // The build tools run their shortcuts with the
                     // interface's windows (`build::ui::shortcuts`, in
                     // `draw_ui`): where none is drawn, a key kept for them
@@ -30883,6 +30908,20 @@ impl ApplicationHandler for App {
                                 build_keyboard,
                                 &mut self.down,
                             )
+                            .or_else(|| {
+                                build_nav
+                                    .then(|| {
+                                        crate::build::ui::Shortcut::take_build_nav_key(
+                                            &ke.logical_key,
+                                            code,
+                                            mods,
+                                            self.build.open,
+                                            self.photo_full_frame(),
+                                            &mut self.down,
+                                        )
+                                    })
+                                    .flatten()
+                            })
                         })
                         .flatten();
                     let ui_shortcut = build_shortcut.is_some();
@@ -30937,6 +30976,9 @@ impl ApplicationHandler for App {
                         self.gesture_play(id, Some(key));
                         return;
                     }
+                    let main_menu_fn_key = self.settings.keybinds.triggered(&input, mods) == Some(Action::MainMenu)
+                        && toolbar_function_key(&input, mods, true);
+                    let main_menu_reserved = pressed && !ke.repeat && main_menu_fn_key && self.in_world() && self.windows_drawn();
                     let web_mods = aurora_media::Modifiers {
                         control: self.ctrl,
                         alt: self.alt,
@@ -30948,7 +30990,8 @@ impl ApplicationHandler for App {
                     let web_focused = web.is_some();
                     // (a press sent to the page counts as a click on it for
                     // the new windows it may open, `WebView::key_sent`)
-                    if let Some(w) = web
+                    if !main_menu_reserved
+                        && let Some(w) = web
                         && let Some(p) = w.key_target(typing, code, pressed)
                     {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
@@ -30963,7 +31006,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     // a focused media page gets the keyboard (LLViewerMediaFocus)
-                    if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed) {
+                    if !main_menu_reserved && self.media.focus.is_some() && !typing && (!resp.consumed || !pressed) {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
                         let scancode = ke.physical_key.to_scancode().unwrap_or(0);
                         let mods = aurora_media::Modifiers {
@@ -31014,6 +31057,17 @@ impl ApplicationHandler for App {
                     }
                     // Ctrl / Alt shortcuts of the viewer still work while a text
                     // field has the focus (chat bar, login fields...)
+                    if pressed
+                        && !ke.repeat
+                        && code == KeyCode::ContextMenu
+                        && mods == Mods::default()
+                        && self.in_world()
+                        && self.windows_drawn()
+                        && !self.exit_prompt.open
+                        && self.options_ui.capture.is_none()
+                    {
+                        ui::widgets::request_context_menu_for_focused(&self.egui_ctx);
+                    }
                     let shortcut = pressed
                         && (shortcut_while_typing(
                             typing,
@@ -31021,7 +31075,8 @@ impl ApplicationHandler for App {
                             code,
                             Some(&ke.logical_key),
                             self.settings.keybinds.triggered(&input, mods).is_some() || toolbar_bound,
-                        ) || toolbar_function_key(&input, mods, toolbar_bound));
+                        ) || toolbar_function_key(&input, mods, toolbar_bound)
+                            || main_menu_fn_key);
                     // Ctrl+F belongs to the window with its own find when the
                     // script editor is active, the keyboard is in a conversation, or the
                     // pointer over a conversation with the keyboard nowhere:
@@ -31069,6 +31124,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.last_input = Instant::now();
+                if *state == ElementState::Pressed {
+                    ui::widgets::clear_keyboard_trigger(&self.egui_ctx);
+                }
                 // (AURORA_DEMO_BUSY_PAUSE: a click ends the demo's busy card,
                 // as the focus does a real one; busy_pause.rs)
                 if *state == ElementState::Pressed && self.busy_pause.paused() {

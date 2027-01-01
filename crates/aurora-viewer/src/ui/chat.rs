@@ -2191,6 +2191,9 @@ fn tool(ui: &mut egui::Ui, p: &Palette, icons: &super::icons::Icons, icon: &str,
             tint,
         );
     }
+    if enabled {
+        crate::ui::widgets::quick_jump_label(ui.ctx(), resp.id, tip);
+    }
     resp.on_hover_text(tip).clicked() && enabled
 }
 

@@ -38,6 +38,15 @@ pub fn install(ctx: &Context, palette: &Palette) {
     }
 }
 
+/// Turn on the keyboard focus ring for the current viewport (for example
+/// after jumping directly to a control via Quick-Jump `Ctrl+/`).
+pub fn show_for_viewport(ctx: &Context) {
+    let viewport = ctx.viewport_id();
+    if let Some(plugin) = ctx.plugin_opt::<KeyboardFocus>() {
+        plugin.lock().keyboard.insert(viewport);
+    }
+}
+
 struct KeyboardFocus {
     palette: Palette,
     keyboard: HashSet<ViewportId>,
@@ -104,6 +113,7 @@ impl egui::Plugin for KeyboardFocus {
             || !widget.visible
             || !widget.interact_rect.is_positive()
             || !ctx.memory(|memory| memory.allows_interaction(widget.layer_id))
+            || super::menu::is_menu_row(ctx, id)
         {
             return;
         }

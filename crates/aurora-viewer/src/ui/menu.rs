@@ -93,19 +93,34 @@ fn rows_id() -> Id {
     Id::unique("aurora_menu_rows")
 }
 
-/// The layers this module's menus drew on, in this pass of the window and
-/// the one before: whatever opened the menu (an egui `Popup` kept in
-/// memory, [`popup_at`]'s bool, a submenu), a press on it is a press in a
-/// menu ([`is_menu_layer`]).
+/// The layers and rows this module's menus drew on, in this pass of the
+/// window and the one before: whatever opened the menu (an egui `Popup` kept
+/// in memory, [`popup_at`]'s bool, a submenu), a press on it is a press in a
+/// menu ([`is_menu_layer`]), and arrow or Tab navigation switches to keyboard
+/// highlighting until the pointer moves (`LLMenuGL::setKeyboardMode`,
+/// indra/llui/llmenugl.cpp).
 #[derive(Clone, Default)]
 struct MenuLayers {
     pass: u64,
     now: Vec<LayerId>,
     last: Vec<LayerId>,
+    rows_now: Vec<(Id, LayerId)>,
+    rows_last: Vec<(Id, LayerId)>,
+    parents_now: Vec<(LayerId, LayerId)>,
+    parents_last: Vec<(LayerId, LayerId)>,
+    submenus_now: Vec<Id>,
+    submenus_last: Vec<Id>,
+    focusable_now: Vec<(LayerId, Id, Option<char>)>,
+    keyboard: bool,
 }
 
 fn menu_layers_id(ctx: &egui::Context) -> Id {
     Id::unique(("aurora_menu_layers", ctx.viewport_id()))
+}
+
+fn with_menu_layers<R>(ctx: &egui::Context, f: impl FnOnce(&MenuLayers) -> R) -> Option<R> {
+    let key = egui::util::id_type_map::RawKey::new::<MenuLayers>(menu_layers_id(ctx));
+    ctx.data(|d| d.get_temp_raw(key)?.downcast_ref::<MenuLayers>().map(f))
 }
 
 /// A menu drew on its layer. Only its popup's body notes it, never a row:
@@ -118,41 +133,384 @@ fn note_menu_layer(ui: &Ui) {
     }
     let ctx = ui.ctx();
     let (id, pass) = (menu_layers_id(ctx), ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+    let (pointer_active, key_nav) = ctx.input(|i| {
+        let pointer = i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed();
+        let keys = i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::ArrowUp
+                        | egui::Key::ArrowDown
+                        | egui::Key::ArrowLeft
+                        | egui::Key::ArrowRight
+                        | egui::Key::Home
+                        | egui::Key::End
+                        | egui::Key::Tab,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        (pointer, keys)
+    });
+    let mut drop_row_focus = None;
+    let focused = ctx.memory(|m| m.focused());
+    let next_id = menu_keyboard_next_id(ctx);
+    let force_keyboard = ctx.data_mut(|d| d.remove_temp::<bool>(next_id)).unwrap_or(false);
     ctx.data_mut(|d| {
         let m = d.get_temp_mut_or_default::<MenuLayers>(id);
         if m.pass != pass {
-            m.last = if m.pass + 1 == pass {
-                std::mem::take(&mut m.now)
+            let consecutive = m.pass + 1 == pass;
+            m.last = if consecutive { std::mem::take(&mut m.now) } else { Vec::new() };
+            m.rows_last = if consecutive { std::mem::take(&mut m.rows_now) } else { Vec::new() };
+            m.parents_last = if consecutive {
+                std::mem::take(&mut m.parents_now)
+            } else {
+                Vec::new()
+            };
+            m.submenus_last = if consecutive {
+                std::mem::take(&mut m.submenus_now)
             } else {
                 Vec::new()
             };
             m.now.clear();
+            m.rows_now.clear();
+            m.parents_now.clear();
+            m.submenus_now.clear();
+            m.focusable_now.clear();
+            if !consecutive {
+                m.keyboard = false;
+            }
             m.pass = pass;
+            if force_keyboard {
+                m.keyboard = true;
+            } else if pointer_active {
+                m.keyboard = false;
+                if let Some(f) = focused.filter(|f| m.rows_last.iter().any(|(r, _)| r == f) && !m.submenus_last.contains(f)) {
+                    drop_row_focus = Some(f);
+                }
+            } else if key_nav {
+                m.keyboard = true;
+            }
+        } else if force_keyboard {
+            m.keyboard = true;
         }
         if !m.now.contains(&layer) {
             m.now.push(layer);
         }
     });
+    if let Some(row) = drop_row_focus {
+        ctx.memory_mut(|m| m.surrender_focus(row));
+    }
 }
 
 /// `layer` is a menu's, drawn in this pass or the last (where
 /// `Context::layer_id_at` finds it): a picker under it stays open
 /// (`chat::popout::pressed_away`).
 pub(crate) fn is_menu_layer(ctx: &egui::Context, layer: LayerId) -> bool {
-    let (id, pass) = (menu_layers_id(ctx), ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
-    ctx.data(|d| d.get_temp::<MenuLayers>(id))
-        .is_some_and(|m| match pass.checked_sub(m.pass) {
-            Some(0) => m.now.contains(&layer) || m.last.contains(&layer),
-            Some(1) => m.now.contains(&layer),
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    with_menu_layers(ctx, |m| match pass.checked_sub(m.pass) {
+        Some(0) => m.now.contains(&layer) || m.last.contains(&layer),
+        Some(1) => m.now.contains(&layer),
+        _ => false,
+    })
+    .unwrap_or(false)
+}
+
+fn has_recent_row(ctx: &egui::Context, row: Id, pick: fn(&MenuLayers) -> (&[Id], &[Id])) -> bool {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    with_menu_layers(ctx, |m| {
+        let (now, last) = pick(m);
+        match pass.checked_sub(m.pass) {
+            Some(0) => now.contains(&row) || last.contains(&row),
+            Some(1) => now.contains(&row),
             _ => false,
+        }
+    })
+    .unwrap_or(false)
+}
+
+fn menu_row_layer(ctx: &egui::Context, row: Id) -> Option<LayerId> {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    with_menu_layers(ctx, |m| {
+        let find = |rows: &[(Id, LayerId)]| rows.iter().find_map(|(r, l)| (*r == row).then_some(*l));
+        match pass.checked_sub(m.pass) {
+            Some(0) => find(&m.rows_now).or_else(|| find(&m.rows_last)),
+            Some(1) => find(&m.rows_now),
+            _ => None,
+        }
+    })
+    .flatten()
+}
+
+fn layer_in_menu_hierarchy(ctx: &egui::Context, root: LayerId, mut layer: LayerId) -> bool {
+    if layer == root {
+        return true;
+    }
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    with_menu_layers(ctx, |m| {
+        let parent_of = |child: LayerId| -> Option<LayerId> {
+            let find = |edges: &[(LayerId, LayerId)]| edges.iter().find_map(|(c, p)| (*c == child).then_some(*p));
+            match pass.checked_sub(m.pass) {
+                Some(0) => find(&m.parents_now).or_else(|| find(&m.parents_last)),
+                Some(1) => find(&m.parents_now),
+                _ => None,
+            }
+        };
+        for _ in 0..16 {
+            let Some(parent) = parent_of(layer) else {
+                return false;
+            };
+            if parent == root {
+                return true;
+            }
+            layer = parent;
+        }
+        false
+    })
+    .unwrap_or(false)
+}
+
+fn is_menu_row_in_hierarchy(ctx: &egui::Context, root: LayerId, row: Id) -> bool {
+    menu_row_layer(ctx, row).is_some_and(|layer| layer_in_menu_hierarchy(ctx, root, layer))
+}
+
+fn menu_owns_keyboard(ctx: &egui::Context, layer: LayerId) -> bool {
+    if let Some(focused) = ctx.memory(|m| m.focused())
+        && let Some(focused_layer) = menu_row_layer(ctx, focused)
+    {
+        return focused_layer == layer || layer_in_menu_hierarchy(ctx, focused_layer, layer);
+    }
+    let visible_fg: Vec<LayerId> = ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|l| l.order == egui::Order::Foreground && m.areas().is_visible(l))
+            .collect()
+    });
+    let topmost = visible_fg.into_iter().rev().find(|l| is_menu_layer(ctx, *l));
+    topmost.is_none_or(|top| top == layer)
+}
+
+/// `row` is a menu entry drawn in this pass or the last: its focus is shown
+/// by the menu's own row highlight rather than the outer Tab ring.
+pub(crate) fn is_menu_row(ctx: &egui::Context, row: Id) -> bool {
+    menu_row_layer(ctx, row).is_some()
+}
+
+/// `row` is an enabled submenu branch row drawn in this pass or the last:
+/// ArrowRight opens its child submenu instead of switching top-bar menus.
+pub(crate) fn is_submenu_row(ctx: &egui::Context, row: Id) -> bool {
+    has_recent_row(ctx, row, |m| (&m.submenus_now, &m.submenus_last))
+}
+
+/// Whether the [`searchable`] menu on `popup` has an empty query right now.
+pub(crate) fn search_query_empty(ctx: &egui::Context, popup: Id) -> bool {
+    ctx.data(|d| d.get_temp::<SearchState>(search_state_id(popup)))
+        .is_none_or(|state| query_words(&state.query).is_empty())
+}
+
+fn menu_keyboard_mode(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    with_menu_layers(ctx, |m| pass.saturating_sub(m.pass) <= 1 && m.keyboard).unwrap_or(false)
+}
+
+fn set_menu_keyboard_mode(ctx: &egui::Context, keyboard: bool) {
+    let id = menu_layers_id(ctx);
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<MenuLayers>(id).keyboard = keyboard);
+}
+
+fn menu_keyboard_next_id(ctx: &egui::Context) -> Id {
+    Id::unique(("aurora_menu_keyboard_next", ctx.viewport_id()))
+}
+
+fn menu_context_pending_owner_id(ctx: &egui::Context) -> Id {
+    Id::unique(("aurora_menu_context_pending_owner", ctx.viewport_id()))
+}
+
+fn menu_context_active_owner_id(ctx: &egui::Context) -> Id {
+    Id::unique(("aurora_menu_context_active_owner", ctx.viewport_id()))
+}
+
+/// Keep keyboard highlight mode active on the next menu pass (used when a
+/// context menu is opened via `Shift+F10` / `ContextMenu` synthetic click).
+/// When `owner` is given, pressing Escape to dismiss the menu restores focus
+/// to that widget if it is still enabled and visible.
+pub(crate) fn enter_keyboard_mode_next_frame(ctx: &egui::Context, owner: Option<Id>) {
+    let next_id = menu_keyboard_next_id(ctx);
+    let pending_owner_id = menu_context_pending_owner_id(ctx);
+    let through = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
+    ctx.data_mut(|d| {
+        d.insert_temp(next_id, true);
+        if let Some(owner) = owner {
+            d.insert_temp(pending_owner_id, Some((through, owner)));
+        } else {
+            d.remove_temp::<Option<(u64, Id)>>(pending_owner_id);
+        }
+    });
+}
+
+fn printable_text_event(i: &egui::InputState) -> Option<&str> {
+    if i.modifiers.ctrl || i.modifiers.alt || i.modifiers.mac_cmd {
+        return None;
+    }
+    i.events.iter().find_map(|e| match e {
+        egui::Event::Text(t) if t != " " && !t.is_empty() && !t.chars().any(char::is_control) => Some(t.as_str()),
+        _ => None,
+    })
+}
+
+fn focus_menu_row(ctx: &egui::Context, target: Id) {
+    set_menu_keyboard_mode(ctx, true);
+    ctx.memory_mut(|m| {
+        m.move_focus(egui::FocusDirection::None);
+        m.request_focus(target);
+    });
+    ctx.request_repaint();
+}
+
+fn note_submenu_parent(ctx: &egui::Context, child: LayerId, parent: LayerId) {
+    if child == parent || child.order != egui::Order::Foreground {
+        return;
+    }
+    let id = menu_layers_id(ctx);
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<MenuLayers>(id);
+        if !m.parents_now.iter().any(|(c, p)| *c == child && *p == parent) {
+            m.parents_now.push((child, parent));
+        }
+    });
+}
+
+fn note_menu_row(ui: &Ui, row: Id, focusable: bool, is_submenu: bool, jump_char: Option<char>) {
+    let layer = ui.layer_id();
+    if layer.order == egui::Order::Foreground && is_menu_layer(ui.ctx(), layer) {
+        let id = menu_layers_id(ui.ctx());
+        ui.ctx().data_mut(|d| {
+            let m = d.get_temp_mut_or_default::<MenuLayers>(id);
+            if !m.rows_now.iter().any(|(r, l)| *r == row && *l == layer) {
+                m.rows_now.push((row, layer));
+            }
+            if is_submenu && !m.submenus_now.contains(&row) {
+                m.submenus_now.push(row);
+            }
+            if focusable && !m.focusable_now.iter().any(|(l, id, _)| *l == layer && *id == row) {
+                m.focusable_now.push((layer, row, jump_char));
+            }
+        });
+    }
+}
+
+/// First-letter type-jump in plain (non-`searchable`) context menus: typing
+/// a printable letter cycles keyboard focus across enabled rows starting with
+/// that folded character.
+fn handle_type_jump(ui: &Ui) {
+    let ctx = ui.ctx();
+    let layer = ui.layer_id();
+    if ui.is_sizing_pass()
+        || !egui::containers::menu::MenuState::is_deepest_open_sub_menu(ctx, layer.id)
+        || ctx.text_edit_focused()
+        || !menu_owns_keyboard(ctx, layer)
+    {
+        return;
+    }
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let searchable_here = ctx.data(|d| {
+        d.get_temp::<SearchState>(search_state_id(layer.id))
+            .is_some_and(|s| s.frame == frame)
+    });
+    if searchable_here {
+        return;
+    }
+    let Some(ch) = ctx.input(|i| printable_text_event(i).and_then(|t| fold(t).chars().next())) else {
+        return;
+    };
+    let matches: Vec<Id> = with_menu_layers(ctx, |m| {
+        m.focusable_now
+            .iter()
+            .filter_map(|(l, row, c)| (*l == layer && *c == Some(ch)).then_some(*row))
+            .collect()
+    })
+    .unwrap_or_default();
+    if matches.is_empty() {
+        return;
+    }
+    let focused = ui.memory(|m| m.focused());
+    let target = match focused.and_then(|f| matches.iter().position(|r| *r == f)) {
+        Some(i) => matches[(i + 1) % matches.len()],
+        None => matches[0],
+    };
+    focus_menu_row(ctx, target);
+}
+
+/// Release keyboard focus held by a non-menu background widget when a root
+/// menu opens, so `MenuState::handle_keyboard` can enter the menu on the
+/// first arrow key without a background field consuming it.
+fn claim_keyboard_on_open(ctx: &egui::Context, menu_layer: LayerId, anchor: Option<Id>) {
+    let Some(focused) = ctx.memory(|m| m.focused()).filter(|id| Some(*id) != anchor) else {
+        return;
+    };
+    let on_menu = ctx
+        .viewport(|v| {
+            v.this_pass
+                .widgets
+                .get(focused)
+                .or_else(|| v.prev_pass.widgets.get(focused))
+                .map(|w| w.layer_id)
         })
+        .is_some_and(|layer| layer_in_menu_hierarchy(ctx, menu_layer, layer));
+    if !on_menu {
+        ctx.memory_mut(|m| m.surrender_focus(focused));
+    }
+}
+
+/// `Home` / `End` navigation in the deepest open menu layer: jumps to the
+/// first or last enabled row while leaving `Home` / `End` editing untouched
+/// inside a focused search field.
+fn handle_home_end(ui: &Ui) {
+    let ctx = ui.ctx();
+    let layer = ui.layer_id();
+    if ui.is_sizing_pass()
+        || !egui::containers::menu::MenuState::is_deepest_open_sub_menu(ctx, layer.id)
+        || ctx.text_edit_focused()
+        || !menu_owns_keyboard(ctx, layer)
+    {
+        return;
+    }
+    let home = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Home));
+    let end = !home && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::End));
+    if !home && !end {
+        return;
+    }
+    let target = with_menu_layers(ctx, |m| {
+        let mut rows = m.focusable_now.iter().filter_map(|(l, row, _)| (*l == layer).then_some(*row));
+        if home { rows.next() } else { rows.next_back() }
+    })
+    .flatten();
+    if let Some(target) = target {
+        focus_menu_row(ctx, target);
+    }
 }
 
 /// `body`, as the content of a menu's popup, noting its layer first.
 fn noted<R>(body: impl FnOnce(&mut Ui) -> R) -> impl FnOnce(&mut Ui) -> R {
     move |ui| {
         note_menu_layer(ui);
-        fitted(ui, body)
+        let out = fitted(ui, body);
+        handle_home_end(ui);
+        handle_type_jump(ui);
+        out
+    }
+}
+
+/// `body`, as the content of a submenu's popup, noting its parent layer so
+/// hierarchy checks distinguish descendant submenus from sibling popups.
+fn noted_child<R>(parent: LayerId, body: impl FnOnce(&mut Ui) -> R) -> impl FnOnce(&mut Ui) -> R {
+    move |ui| {
+        note_menu_layer(ui);
+        note_submenu_parent(ui.ctx(), ui.layer_id(), parent);
+        let out = fitted(ui, body);
+        handle_home_end(ui);
+        handle_type_jump(ui);
+        out
     }
 }
 
@@ -644,6 +1002,12 @@ pub(crate) fn hide_menus(ctx: &egui::Context) {
     hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
 }
 
+/// Close every open menu, including caller-owned `popup_at` menus, through
+/// the next frame (used when `F10` arrives between frames).
+pub(crate) fn dismiss_menus_next_frame(ctx: &egui::Context) {
+    hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1);
+}
+
 /// The right-click menus' popup, one copy for all of them: their bodies come
 /// as `dyn` (`widgets::dyn_body`).
 fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut dyn FnMut(&mut Ui)) -> bool {
@@ -657,6 +1021,10 @@ fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut
     }
     let id = popup.get_id();
     let was_open = Popup::is_id_open(&ctx, id);
+    let first_draw = !was_open || !is_menu_layer(&ctx, LayerId::new(egui::Order::Foreground, id));
+    let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let pending_owner_id = menu_context_pending_owner_id(&ctx);
+    let active_owner_id = menu_context_active_owner_id(&ctx);
     let close = PopupCloseBehavior::CloseOnClickOutside;
     // below-right of the pointer like the world menu, pushed back into the
     // window by the area's constraint instead of flipping above it
@@ -666,10 +1034,42 @@ fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut
         .close_behavior(close)
         .style(style(p))
         .show(noted(|ui| {
+            if first_draw {
+                claim_keyboard_on_open(ui.ctx(), ui.layer_id(), None);
+            }
             body(ui);
             super::toolbar::native_context::append(ui, p);
         }))
         .is_some();
+    let is_open_after = Popup::is_id_open(&ctx, id);
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    if first_draw && shown {
+        let pending = ctx.data_mut(|d| d.remove_temp::<Option<(u64, Id)>>(pending_owner_id)).flatten();
+        if let Some((through, owner)) = pending
+            && now <= through
+        {
+            ctx.data_mut(|d| d.insert_temp(active_owner_id, Some((id, owner))));
+        }
+    } else if was_open && !is_open_after {
+        let active = ctx.data(|d| d.get_temp::<Option<(Id, Id)>>(active_owner_id)).flatten();
+        if let Some((popup_id, owner)) = active
+            && popup_id == id
+        {
+            ctx.data_mut(|d| d.remove_temp::<Option<(Id, Id)>>(active_owner_id));
+            let owner_alive = ctx.viewport(|v| {
+                v.this_pass
+                    .widgets
+                    .get(owner)
+                    .or_else(|| v.prev_pass.widgets.get(owner))
+                    .is_some_and(|w| w.enabled && w.visible)
+            });
+            if escape_pressed && !row_chosen(&ctx) && ctx.memory(|m| m.focused()).is_none() && owner_alive {
+                ctx.memory_mut(|m| m.request_focus(owner));
+                super::keyboard_focus::show_for_viewport(&ctx);
+                ctx.request_repaint();
+            }
+        }
+    }
     if shown {
         super::toolbar::native_context::context_shown(&ctx, id, was_open, requested);
     }
@@ -709,7 +1109,7 @@ pub fn dropdown_placed(
     } else {
         close
     };
-    placed(Popup::menu(resp), p, close, place, &mut dyn_once(body))
+    placed(Popup::menu(resp), Some(resp.id), p, close, place, &mut dyn_once(body))
 }
 
 /// [`dropdown_placed`] opened by its caller instead of by a click on
@@ -728,11 +1128,19 @@ pub fn dropdown_held(
         return false;
     }
     let popup = Popup::menu(resp).open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
-    placed(popup, p, PopupCloseBehavior::CloseOnClickOutside, place, &mut dyn_once(body))
+    placed(
+        popup,
+        Some(resp.id),
+        p,
+        PopupCloseBehavior::CloseOnClickOutside,
+        place,
+        &mut dyn_once(body),
+    )
 }
 
 fn placed(
     popup: Popup<'_>,
+    anchor_id: Option<Id>,
     p: &Palette,
     close: PopupCloseBehavior,
     place: Option<(egui::RectAlign, f32)>,
@@ -740,6 +1148,7 @@ fn placed(
 ) -> bool {
     let p = &p.window();
     use egui::containers::menu::MenuConfig;
+    let was_open = Popup::is_id_open(popup.ctx(), popup.get_id());
     // the tag hands the same style and rule to the sub-menus
     let config = MenuConfig::new().close_behavior(close).style(style(p));
     let mut popup = popup;
@@ -799,7 +1208,12 @@ fn placed(
         .close_behavior(close)
         .style(style(p))
         .info(info)
-        .show(noted(&mut *body))
+        .show(noted(|ui| {
+            if !was_open {
+                claim_keyboard_on_open(ui.ctx(), ui.layer_id(), anchor_id);
+            }
+            body(ui);
+        }))
         .is_some()
 }
 
@@ -817,13 +1231,30 @@ pub fn button(ui: &mut Ui, p: &Palette, button: egui::Button<'_>, body: impl FnO
 /// (top level only) for the slice sounds.
 pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p: &Palette, body: impl FnOnce(&mut Ui)) -> Option<usize> {
     let p = &p.window();
-    popup_at_dyn(ctx, id, pos, open, p, &mut dyn_once(body))
+    popup_at_dyn(ctx, id, None, pos, open, p, &mut dyn_once(body))
+}
+
+/// [`popup_at`] whose owner `anchor` keeps keyboard focus while the pointer
+/// drives the menu (so a right-clicked `TextEdit` keeps its blue selection
+/// highlight until an arrow or Tab key enters the menu).
+pub(crate) fn popup_at_for(
+    ctx: &egui::Context,
+    id: Id,
+    anchor: Id,
+    pos: egui::Pos2,
+    open: &mut bool,
+    p: &Palette,
+    body: impl FnOnce(&mut Ui),
+) -> Option<usize> {
+    let p = &p.window();
+    popup_at_dyn(ctx, id, Some(anchor), pos, open, p, &mut dyn_once(body))
 }
 
 /// `popup_at`, one copy for every body (`widgets::dyn_body`).
 fn popup_at_dyn(
     ctx: &egui::Context,
     id: Id,
+    anchor: Option<Id>,
     pos: egui::Pos2,
     open: &mut bool,
     p: &Palette,
@@ -834,6 +1265,7 @@ fn popup_at_dyn(
         return None;
     }
     let layer = LayerId::new(egui::Order::Foreground, id);
+    let was_open = is_menu_layer(ctx, layer);
     ctx.data_mut(|d| {
         d.insert_temp(
             rows_id(),
@@ -861,7 +1293,12 @@ fn popup_at_dyn(
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .style(style(p))
         .open_bool(open)
-        .show(noted(&mut *body));
+        .show(noted(|ui| {
+            if !was_open && id != super::command_search::popup_id() {
+                claim_keyboard_on_open(ui.ctx(), ui.layer_id(), anchor);
+            }
+            body(ui);
+        }));
     // egui lists a popup open by a flag of its own nowhere (`Popup::is_any_open`)
     // in the viewer's own window only: a window outside has no palette
     if *open && id != super::command_search::popup_id() && ctx.viewport_id() == egui::ViewportId::ROOT {
@@ -1048,6 +1485,9 @@ fn drawn_row(
     sense: Sense,
     keyed: Option<KeyRow>,
 ) -> egui::Response {
+    // Disabled entries keep hover, right-click customization and drag, without
+    // becoming keyboard stops (LLMenuGL::highlightNextItem skips disabled items).
+    let sense = if enabled { sense } else { sense - Sense::FOCUSABLE };
     let font = FontId::proportional(12.5);
     // thousands of places in the palette's list: a row out of view takes its
     // height and nothing is laid out for it (the lit one is, to scroll to it)
@@ -1121,6 +1561,12 @@ fn drawn_row(
     // makes the row taller than ROW_H, and a fractional height left its
     // letters 0.6 px off its middle at 1.25
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H.max((text_height + 6.0).ceil())), sense);
+    if keyed.is_none() {
+        let row_enabled = enabled && resp.enabled();
+        let focusable = row_enabled && sense.is_focusable();
+        let jump_char = if focusable { folded(display).chars().next() } else { None };
+        note_menu_row(ui, resp.id, focusable, row_enabled && end == End::Caret, jump_char);
+    }
     // a cut label shows whole on hover, as the other cut texts do
     // (`widgets::elided_label`)
     if !detail_cut.is_empty() {
@@ -1142,7 +1588,17 @@ fn drawn_row(
             }
             selected || open
         }
-        None => enabled && (resp.hovered() || open),
+        None => {
+            if enabled && resp.gained_focus() && !ui.clip_rect().contains_rect(resp.rect) {
+                resp.scroll_to_me(None);
+            }
+            let lit = if menu_keyboard_mode(ui.ctx()) {
+                resp.has_focus()
+            } else {
+                resp.hovered()
+            };
+            enabled && (lit || open)
+        }
     };
     // noted before the visibility return: Enter also runs a row scrolled out
     // of view
@@ -1158,6 +1614,14 @@ fn drawn_row(
     if hot {
         let wash = p.violet.gamma_multiply(0.35);
         painter.rect_filled(rect, ui.visuals().window_corner_radius, wash);
+        if p.high_contrast {
+            painter.rect_stroke(
+                rect,
+                ui.visuals().window_corner_radius,
+                Stroke::new(1.0, p.ink),
+                egui::StrokeKind::Inside,
+            );
+        }
         face = face.blend(wash);
     }
     let tint = if !enabled {
@@ -1873,8 +2337,9 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
 fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: &mut dyn FnMut(&mut Ui)) {
     use egui::containers::menu::{MenuState, SubMenu};
     let ctx = ui.ctx();
+    let parent = ui.layer_id();
     let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
-        submenu.show(ui, row, noted(&mut *body));
+        submenu.show(ui, row, noted_child(parent, &mut *body));
         return;
     };
     let id = SubMenu::id_from_widget_id(row.id);
@@ -1891,7 +2356,7 @@ fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::
     // `interact_rect`, which it maps to the screen itself
     let mut on_screen = row.clone();
     on_screen.rect = to_screen.mul_rect(row.rect);
-    let shown = submenu.show(ui, &on_screen, noted(&mut *body));
+    let shown = submenu.show(ui, &on_screen, noted_child(parent, &mut *body));
 
     // An open sub-menu closes as the pointer comes to another row of its
     // menu, unless it is on its way to the sub-menu: decided again here,
@@ -2856,18 +3321,38 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     // taken before the field sees them, and only while it has the keyboard
     // (Tab onto its clear button leaves Enter to that button): a one-line
     // field has no use for the arrows, and Enter, even on an empty query or
-    // with nothing found, would only drop its focus; the arrows only move
-    // through a filtered list
+    // with nothing found, would only drop its focus; when unfiltered rows show
+    // below an empty field, the arrows step into them instead
     let focused = state.field.is_some_and(|f| ui.memory(|m| m.has_focus(f)));
-    let (down, up, enter) = if !focused {
-        (false, false, false)
+    let filtering_before = !query_words(&state.query).is_empty();
+    let unfiltered_shown = !filtering_before;
+    let typed_from_row = !focused
+        && unfiltered_shown
+        && state.field.is_some()
+        && ui
+            .memory(|m| m.focused())
+            .is_some_and(|id| is_menu_row_in_hierarchy(ui.ctx(), ui.layer_id(), id))
+        && ui.input(|i| printable_text_event(i).is_some());
+    if typed_from_row && let Some(field_id) = state.field {
+        egui::containers::menu::MenuState::from_id(ui.ctx(), ui.layer_id().id, |s| s.open_item = None);
+        ui.memory_mut(|m| m.request_focus(field_id));
+    }
+    let (down, up, enter, step_unfiltered) = if !focused && !typed_from_row {
+        (false, false, false, (false, false))
+    } else if typed_from_row {
+        let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        (false, false, enter, (false, false))
     } else {
-        let filtering = !query_words(&state.query).is_empty();
         ui.input_mut(|i| {
-            let down = filtering && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
-            let up = filtering && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            let allow_arrows = filtering_before || unfiltered_shown;
+            let raw_down = allow_arrows && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            let raw_up = allow_arrows && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
             let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            (down, up, enter)
+            if filtering_before {
+                (raw_down, raw_up, enter, (false, false))
+            } else {
+                (false, false, enter, (raw_down, raw_up))
+            }
         })
     };
     let before = state.query.clone();
@@ -2875,6 +3360,10 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     let field = ui.horizontal(|ui| super::widgets::clearable_search_box(ui, p, &mut state.query, prompt, w));
     if opened {
         field.inner.request_focus();
+    } else if typed_from_row && let Some(mut text) = egui::TextEdit::load_state(ui.ctx(), field.inner.id) {
+        let end = egui::text::CCursor::new(state.query.chars().count());
+        text.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        text.store(ui.ctx(), field.inner.id);
     }
     state.field = Some(field.inner.id);
     let query_changed = state.query != before;
@@ -2892,6 +3381,9 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     // (an Enter with the keys that changed the query waits for its rows,
     // even when the query before had none)
     let activate = ((enter && state.count > 0) || state.enter_pending) && !query_changed;
+    if activate && state.enter_pending {
+        super::widgets::note_keyboard_trigger(ui.ctx());
+    }
     let scroll = down || up || state.reveal;
     state.enter_pending = enter && query_changed;
     state.reveal = query_changed;
@@ -2909,7 +3401,42 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     ui.add_space(4.0);
     let words = query_words(&state.query);
     if words.is_empty() {
+        let layer = ui.layer_id();
+        let before_rows = with_menu_layers(ui.ctx(), |m| m.focusable_now.iter().filter(|(l, _, _)| *l == layer).count()).unwrap_or(0);
         body(ui);
+        let rows: Vec<Id> = with_menu_layers(ui.ctx(), |m| {
+            m.focusable_now
+                .iter()
+                .filter_map(|(l, row, _)| (*l == layer).then_some(*row))
+                .skip(before_rows)
+                .collect()
+        })
+        .unwrap_or_default();
+        if !ui.is_sizing_pass() && !rows.is_empty() {
+            let (step_down, step_up) = step_unfiltered;
+            if step_down || step_up {
+                if let Some(target) = if step_down { rows.first() } else { rows.last() }.copied() {
+                    focus_menu_row(ui.ctx(), target);
+                }
+            } else if egui::containers::menu::MenuState::is_deepest_open_sub_menu(ui.ctx(), layer.id) {
+                let cur = ui.memory(|m| m.focused());
+                let (pressed_up, pressed_down) = ui.input(|i| {
+                    if i.modifiers.is_none() {
+                        (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown))
+                    } else {
+                        (false, false)
+                    }
+                });
+                let back_to_search = (cur == rows.first().copied() && pressed_up) || (cur == rows.last().copied() && pressed_down);
+                if back_to_search {
+                    ui.memory_mut(|m| {
+                        m.move_focus(egui::FocusDirection::None);
+                        m.request_focus(field.inner.id);
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         return;
     }
     #[cfg(test)]
@@ -3044,16 +3571,25 @@ fn best_place(ui: &mut Ui, p: &Palette, row: &RowKey) {
     });
 }
 
-/// `AURORA_DEMO_MENU_SEARCH=<query>`: the wolf menu, wherever its button is
-/// (`AURORA_DEMO_TOOLBAR=aurora-menu-bottom` puts it in the bottom bar),
-/// clicked at frames 540–541 and `query` typed in its search field at 560;
-/// capture frame 620.
+/// `AURORA_DEMO_MENU_SEARCH=<query>` or `AURORA_DEMO_MENU_KEYS=<keys>`: the
+/// wolf menu, wherever its button is (`AURORA_DEMO_TOOLBAR=aurora-menu-bottom`
+/// puts it in the bottom bar), clicked at frames 540–541, pointer parked off
+/// the menu at 550, and `query` typed at 560 (or comma-separated `up`, `down`,
+/// `left`, `right`, `enter`, `esc`, `tab`, `text:<query>` steps sent every 4
+/// frames from 560); capture frame 620.
 pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     static QUERY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let Some(query) = QUERY.get_or_init(|| std::env::var("AURORA_DEMO_MENU_SEARCH").ok()) else {
-        return Vec::new();
-    };
-    if !matches!(frame, 540 | 541 | 550 | 560) {
+    static KEYS: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
+    let query = QUERY.get_or_init(|| std::env::var("AURORA_DEMO_MENU_SEARCH").ok());
+    let keys = KEYS.get_or_init(|| {
+        std::env::var("AURORA_DEMO_MENU_KEYS").ok().map(|raw| {
+            raw.split(',')
+                .map(|part| part.trim().to_owned())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+        })
+    });
+    if query.is_none() && keys.is_none() {
         return Vec::new();
     }
     let wolf = [
@@ -3077,7 +3613,40 @@ pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
         541 => vec![click(false)],
         // off the menu, so that no row is hovered
         550 => vec![egui::Event::PointerMoved(egui::pos2(600.0, 400.0))],
-        560 => vec![egui::Event::Text(query.clone())],
+        560 if query.is_some() => vec![egui::Event::Text(query.clone().unwrap_or_default())],
+        f if f >= 560 && (f - 560) % 4 <= 1 => {
+            let pressed = (f - 560) % 4 == 0;
+            let Some(steps) = keys.as_ref() else {
+                return Vec::new();
+            };
+            let Some(step) = steps.get(((f - 560) / 4) as usize) else {
+                return Vec::new();
+            };
+            if let Some(text) = step.strip_prefix("text:") {
+                return if pressed {
+                    vec![egui::Event::Text(text.to_owned())]
+                } else {
+                    Vec::new()
+                };
+            }
+            let key = match step.to_ascii_lowercase().as_str() {
+                "down" => egui::Key::ArrowDown,
+                "up" => egui::Key::ArrowUp,
+                "right" => egui::Key::ArrowRight,
+                "left" => egui::Key::ArrowLeft,
+                "enter" => egui::Key::Enter,
+                "esc" | "escape" => egui::Key::Escape,
+                "tab" => egui::Key::Tab,
+                _ => return Vec::new(),
+            };
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        }
         _ => Vec::new(),
     }
 }
@@ -4058,5 +4627,527 @@ mod tests {
         };
         assert!(clicked(true) > 0.6, "enabled, the click sets it: {}", clicked(true));
         assert_eq!(clicked(false), 0.2, "greyed out, it stays");
+    }
+
+    fn key_press(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn filled_rects(shapes: &[egui::epaint::ClippedShape], fill: Color32) -> Vec<egui::Rect> {
+        fn collect(shape: &egui::Shape, fill: Color32, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(r) if r.fill == fill => out.push(r.rect),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, fill, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            collect(&clipped.shape, fill, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn unfiltered_menu_and_submenu_navigate_with_arrows_and_skip_disabled_rows() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |s| s.animation_time = 0.0);
+        }
+        let p = crate::theme::Theme::default().palette();
+        let wash = p.window().violet.gamma_multiply(0.35);
+        let bg_field = Id::unique("bg_text_field");
+        let popup_id = Id::unique("unfiltered_kbd_popup");
+        let mut bg_text = String::from("keep");
+        let mut open = false;
+        let activated: Cell<Option<&'static str>> = Cell::new(None);
+        let first_rect = Cell::new(egui::Rect::NOTHING);
+        let branch_rect = Cell::new(egui::Rect::NOTHING);
+        let last_rect = Cell::new(egui::Rect::NOTHING);
+
+        let mut step = |open: &mut bool, events: Vec<egui::Event>| -> Vec<egui::Rect> {
+            activated.set(None);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut bg_text).id(bg_field));
+                popup_at(ui.ctx(), popup_id, egui::pos2(80.0, 80.0), open, &p, |ui| {
+                    item_if(ui, &p, "ban", "Disabled top", false);
+                    first_rect.set(row(ui, &p.window(), "bolt", "First", true, End::None, false).rect);
+                    item_if(ui, &p, "ban", "Disabled middle", false);
+                    branch_rect.set(
+                        command_submenu(ui, &p, "folder", "Branch", true, |ui| {
+                            item_if(ui, &p, "ban", "Disabled child", false);
+                            if item(ui, &p, "check", "Child one") {
+                                activated.set(Some("child_one"));
+                            }
+                            if item(ui, &p, "check", "Child two") {
+                                activated.set(Some("child_two"));
+                            }
+                        })
+                        .rect,
+                    );
+                    let last = row(ui, &p.window(), "star", "Last", true, End::None, false);
+                    last_rect.set(last.rect);
+                    if last.clicked() {
+                        activated.set(Some("last"));
+                        ui.close();
+                    }
+                });
+            });
+            let washes = filled_rects(&out.shapes, wash);
+            let _ = crate::ui::login::test_output(out);
+            washes
+        };
+
+        // Background text field holds focus before the menu opens.
+        step(&mut open, Vec::new());
+        ctx.memory_mut(|m| m.request_focus(bg_field));
+        step(&mut open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(bg_field));
+
+        // Opening the popup releases background field focus so arrows reach the menu.
+        open = true;
+        step(&mut open, Vec::new());
+        assert_ne!(ctx.memory(|m| m.focused()), Some(bg_field));
+        assert!(menu_or_dialog_open(&ctx));
+
+        // Park the pointer over "Last", then press ArrowDown: keyboard mode skips
+        // "Disabled top", focuses "First", and suppresses the stale hover highlight on "Last".
+        step(&mut open, vec![egui::Event::PointerMoved(last_rect.get().center())]);
+        step(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        let washes = step(&mut open, Vec::new());
+        assert!(
+            washes.iter().any(|r| r.contains(first_rect.get().center())),
+            "First row gets violet focus wash: {washes:?} vs {:?}",
+            first_rect.get()
+        );
+        assert!(
+            !washes.iter().any(|r| r.contains(last_rect.get().center())),
+            "Keyboard mode suppresses simultaneous hover highlight on Last: {washes:?}"
+        );
+
+        // Moving the pointer switches back to pointer mode and drops row focus.
+        let washes = step(
+            &mut open,
+            vec![egui::Event::PointerMoved(last_rect.get().center() + egui::vec2(2.0, 0.0))],
+        );
+        assert!(
+            washes.iter().any(|r| r.contains(last_rect.get().center())),
+            "Pointer motion restores hover highlight on Last"
+        );
+        assert!(ctx.memory(|m| m.focused()).is_none(), "Pointer motion drops menu row focus");
+
+        // ArrowDown enters "First", second ArrowDown skips "Disabled middle" onto "Branch".
+        step(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        step(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        let washes = step(&mut open, Vec::new());
+        assert!(
+            washes.iter().any(|r| r.contains(branch_rect.get().center())),
+            "Second ArrowDown skips Disabled middle and focuses Branch"
+        );
+
+        // ArrowRight opens Branch submenu and focuses "Child one" (skipping "Disabled child").
+        step(&mut open, vec![key_press(egui::Key::ArrowRight)]);
+        let washes = step(&mut open, Vec::new());
+        assert!(
+            washes.len() >= 2,
+            "Parent Branch row stays lit while Child one is focused in submenu: {washes:?}"
+        );
+
+        // ArrowLeft closes Branch submenu and returns focus to Branch.
+        step(&mut open, vec![key_press(egui::Key::ArrowLeft)]);
+        let washes = step(&mut open, Vec::new());
+        assert_eq!(washes.len(), 1, "Submenu closed, only Branch remains lit");
+        assert!(washes[0].contains(branch_rect.get().center()));
+
+        // Reopen Branch, move down to "Child two", and press Enter to activate and close.
+        step(&mut open, vec![key_press(egui::Key::ArrowRight)]);
+        step(&mut open, Vec::new());
+        step(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        step(&mut open, vec![key_press(egui::Key::Enter)]);
+        assert_eq!(activated.get(), Some("child_two"));
+        assert!(!open, "Activating a submenu item closes the popup_at menu");
+        assert_eq!(bg_text, "keep", "No menu navigation keys leaked into background field");
+    }
+
+    #[test]
+    fn searchable_menu_loops_between_search_and_unfiltered_rows_and_types_back() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |s| s.animation_time = 0.0);
+        }
+        let p = crate::theme::Theme::default().palette();
+        let mut open = true;
+        let chosen: Cell<Option<&'static str>> = Cell::new(None);
+        let alpha_id = Cell::new(Id::NULL);
+        let beta_id = Cell::new(Id::NULL);
+        let gamma_id = Cell::new(Id::NULL);
+
+        let frame = |open: &mut bool, events: Vec<egui::Event>| {
+            chosen.set(None);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                let anchor = ui.button("Anchor");
+                dropdown_held(&anchor, &p, *open, None, |ui| {
+                    searchable_with_prompt(ui, &p, "Search", false, |ui| {
+                        let a = row(ui, &p.window(), "star", "Row alpha", true, End::None, false);
+                        alpha_id.set(a.id);
+                        if a.clicked() {
+                            chosen.set(Some("alpha"));
+                        }
+                        let b = command_submenu(ui, &p, "folder", "Row beta", true, |ui| {
+                            if item(ui, &p, "check", "Beta leaf") {
+                                chosen.set(Some("beta_leaf"));
+                            }
+                        });
+                        beta_id.set(b.id);
+                        let g = row(ui, &p.window(), "bolt", "Row gamma", true, End::None, false);
+                        gamma_id.set(g.id);
+                        if g.clicked() {
+                            chosen.set(Some("gamma"));
+                        }
+                    });
+                });
+            });
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        // Frame 0-1: menu opens and focuses the search TextEdit.
+        frame(&mut open, Vec::new());
+        frame(&mut open, Vec::new());
+        let search_id = ctx.memory(|m| m.focused()).expect("search field focused on open");
+        assert_ne!(search_id, alpha_id.get());
+
+        // ArrowDown from empty search enters Row alpha (skipping the clear button).
+        frame(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        frame(&mut open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(alpha_id.get()));
+
+        // Space on a focused unfiltered row activates it without typing a space into search.
+        frame(&mut open, vec![key_press(egui::Key::Space), egui::Event::Text(" ".into())]);
+        assert_eq!(chosen.get(), Some("alpha"));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(alpha_id.get()));
+
+        // ArrowUp from Row alpha returns directly to search (skipping the clear button).
+        frame(&mut open, vec![key_press(egui::Key::ArrowUp)]);
+        frame(&mut open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search_id));
+
+        // ArrowUp from empty search wraps to Row gamma; ArrowDown from Row gamma returns to search.
+        frame(&mut open, vec![key_press(egui::Key::ArrowUp)]);
+        frame(&mut open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(gamma_id.get()));
+        frame(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        frame(&mut open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search_id));
+
+        // Navigate into Row beta's open submenu, then type two consecutive text events:
+        // search regains focus, closes the submenu, appends without select-all overwrite, and filters.
+        frame(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        frame(&mut open, Vec::new());
+        frame(&mut open, vec![key_press(egui::Key::ArrowDown)]);
+        frame(&mut open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(beta_id.get()));
+        frame(&mut open, vec![key_press(egui::Key::ArrowRight)]);
+        frame(&mut open, Vec::new());
+        assert_ne!(ctx.memory(|m| m.focused()), Some(beta_id.get()), "focus moved into submenu");
+
+        frame(&mut open, vec![egui::Event::Text("gam".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search_id));
+        frame(&mut open, vec![egui::Event::Text("ma".into())]);
+        frame(&mut open, vec![key_press(egui::Key::Enter)]);
+        assert_eq!(
+            chosen.get(),
+            Some("gamma"),
+            "typed 'gam' + 'ma' filtered to Row gamma without overwrite"
+        );
+    }
+
+    #[test]
+    fn plain_context_menu_jumps_and_cycles_by_first_letter() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |s| s.animation_time = 0.0);
+        }
+        let p = crate::theme::Theme::default().palette();
+        let popup_id = Id::unique("type_jump_popup");
+        let mut open = true;
+        let alpha_id = Cell::new(Id::NULL);
+        let beta_id = Cell::new(Id::NULL);
+        let bravo_id = Cell::new(Id::NULL);
+        let eclair_id = Cell::new(Id::NULL);
+        let activated = Cell::new(None::<&'static str>);
+
+        let mut frame = |events: Vec<egui::Event>| {
+            activated.set(None);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                popup_at(ui.ctx(), popup_id, egui::pos2(80.0, 80.0), &mut open, &p, |ui| {
+                    let a = row(ui, &p.window(), "star", "Alpha", true, End::None, false);
+                    alpha_id.set(a.id);
+                    if a.clicked() {
+                        activated.set(Some("alpha"));
+                    }
+                    let b1 = row(ui, &p.window(), "bolt", "Beta", true, End::None, false);
+                    beta_id.set(b1.id);
+                    if b1.clicked() {
+                        activated.set(Some("beta"));
+                    }
+                    let b2 = row(ui, &p.window(), "bolt", "Bravo", true, End::None, false);
+                    bravo_id.set(b2.id);
+                    if b2.clicked() {
+                        activated.set(Some("bravo"));
+                    }
+                    item_if(ui, &p, "ban", "Disabled beta", false);
+                    let e = row(ui, &p.window(), "star", "Éclair", true, End::None, false);
+                    eclair_id.set(e.id);
+                    if e.clicked() {
+                        activated.set(Some("eclair"));
+                    }
+                });
+            });
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        frame(Vec::new());
+        frame(Vec::new());
+
+        // Typing 'b' focuses Beta; typing 'b' again cycles to Bravo (skipping Disabled beta);
+        // typing 'b' once more wraps back to Beta.
+        frame(vec![egui::Event::Text("b".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(beta_id.get()));
+        frame(vec![egui::Event::Text("b".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(bravo_id.get()));
+        frame(vec![egui::Event::Text("b".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(beta_id.get()));
+
+        // Typing 'e' matches folded accented "Éclair".
+        frame(vec![egui::Event::Text("e".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(eclair_id.get()));
+
+        // Space activates the focused row instead of triggering a jump.
+        frame(vec![key_press(egui::Key::Space), egui::Event::Text(" ".into())]);
+        assert_eq!(activated.get(), Some("eclair"));
+        assert_ne!(alpha_id.get(), Id::NULL);
+    }
+
+    #[test]
+    fn home_and_end_jump_to_first_and_last_enabled_menu_row() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let popup_id = Id::unique("menu_home_end_test");
+        let mut open = true;
+        let first_id = Cell::new(Id::NULL);
+        let middle_id = Cell::new(Id::NULL);
+        let last_id = Cell::new(Id::NULL);
+
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                popup_at(ui.ctx(), popup_id, egui::pos2(80.0, 80.0), &mut open, &p, |ui| {
+                    item_if(ui, &p, "ban", "Disabled top", false);
+                    first_id.set(row(ui, &p.window(), "star", "First", true, End::None, false).id);
+                    middle_id.set(row(ui, &p.window(), "bolt", "Middle", true, End::None, false).id);
+                    last_id.set(row(ui, &p.window(), "star", "Last", true, End::None, false).id);
+                    item_if(ui, &p, "ban", "Disabled bottom", false);
+                });
+            });
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        frame(Vec::new());
+        frame(Vec::new());
+
+        frame(vec![key_press(egui::Key::End)]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(last_id.get()));
+
+        frame(vec![key_press(egui::Key::Home)]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(first_id.get()));
+
+        frame(vec![key_press(egui::Key::ArrowDown)]);
+        frame(Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(middle_id.get()));
+    }
+
+    #[test]
+    fn sibling_popup_keeps_home_end_and_type_jump_from_underlying_searchable_menu() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let wolf_open = true;
+        let mut sibling_open = false;
+        let wolf_layer_id = Cell::new(Id::NULL);
+        let wolf_first_id = Cell::new(Id::NULL);
+        let wolf_branch_id = Cell::new(Id::NULL);
+        let sibling_alpha = Cell::new(Id::NULL);
+        let sibling_bravo = Cell::new(Id::NULL);
+        let sibling_charlie = Cell::new(Id::NULL);
+        let sibling_popup_id = Id::unique("toolbar_menu_row_context_test");
+
+        let frame = |sibling_open: &mut bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                let anchor = ui.button("Wolf");
+                dropdown_held(&anchor, &p, wolf_open, None, |ui| {
+                    wolf_layer_id.set(ui.layer_id().id);
+                    searchable_with_prompt(ui, &p, "Search", false, |ui| {
+                        wolf_first_id.set(row(ui, &p.window(), "star", "Wolf first", true, End::None, false).id);
+                        let b = command_submenu(ui, &p, "folder", "Wolf branch", true, |ui| {
+                            let _ = item(ui, &p, "check", "Wolf child");
+                        });
+                        wolf_branch_id.set(b.id);
+                        let _ = row(ui, &p.window(), "bolt", "Wolf last", true, End::None, false);
+                    });
+                });
+                popup_at(ui.ctx(), sibling_popup_id, egui::pos2(260.0, 80.0), sibling_open, &p, |ui| {
+                    sibling_alpha.set(row(ui, &p.window(), "star", "Alpha", true, End::None, false).id);
+                    sibling_bravo.set(row(ui, &p.window(), "bolt", "Bravo", true, End::None, false).id);
+                    sibling_charlie.set(row(ui, &p.window(), "star", "Charlie", true, End::None, false).id);
+                });
+            });
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        let wolf_query = || {
+            ctx.data(|d| {
+                d.get_temp::<SearchState>(search_state_id(wolf_layer_id.get()))
+                    .map(|s| s.query)
+                    .unwrap_or_default()
+            })
+        };
+
+        frame(&mut sibling_open, Vec::new());
+        frame(&mut sibling_open, Vec::new());
+        let search_id = ctx.memory(|m| m.focused()).expect("wolf search focused on open");
+
+        // Focus a Wolf command row, then open the overlapping sibling popup without
+        // manually focusing any row inside it: sibling must release Wolf's focus.
+        frame(&mut sibling_open, vec![key_press(egui::Key::ArrowDown)]);
+        frame(&mut sibling_open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(wolf_first_id.get()));
+
+        sibling_open = true;
+        frame(&mut sibling_open, Vec::new());
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            None,
+            "opening sibling popup must release focus from unrelated Wolf row"
+        );
+
+        // Home, End, and type-jump all stay in the sibling popup without redirecting to Wolf.
+        frame(&mut sibling_open, vec![key_press(egui::Key::Home)]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(sibling_alpha.get()));
+        frame(&mut sibling_open, vec![key_press(egui::Key::End)]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(sibling_charlie.get()));
+
+        // Typing 'b' type-jumps in the sibling popup without redirecting to Wolf search.
+        frame(&mut sibling_open, vec![egui::Event::Text("b".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(sibling_bravo.get()));
+        assert_eq!(wolf_query(), "");
+
+        // Close the sibling popup, enter Wolf's own submenu, and verify typing still redirects to Wolf search.
+        sibling_open = false;
+        ctx.memory_mut(|m| m.request_focus(search_id));
+        frame(&mut sibling_open, Vec::new());
+        frame(&mut sibling_open, vec![key_press(egui::Key::ArrowDown)]);
+        frame(&mut sibling_open, Vec::new());
+        frame(&mut sibling_open, vec![key_press(egui::Key::ArrowDown)]);
+        frame(&mut sibling_open, Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(wolf_branch_id.get()));
+        frame(&mut sibling_open, vec![key_press(egui::Key::ArrowRight)]);
+        frame(&mut sibling_open, Vec::new());
+        assert_ne!(ctx.memory(|m| m.focused()), Some(wolf_branch_id.get()));
+        assert_ne!(ctx.memory(|m| m.focused()), Some(search_id));
+
+        frame(&mut sibling_open, vec![egui::Event::Text("q".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search_id));
+        assert_eq!(wolf_query(), "q");
+    }
+
+    #[test]
+    fn searchable_menu_text_and_enter_from_row_in_same_frame_activates_match() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |s| s.animation_time = 0.0);
+        }
+        let p = crate::theme::Theme::default().palette();
+        let open = true;
+        let chosen: Cell<Option<&'static str>> = Cell::new(None);
+        let alpha_id = Cell::new(Id::NULL);
+
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                let anchor = ui.button("Anchor");
+                dropdown_held(&anchor, &p, open, None, |ui| {
+                    searchable_with_prompt(ui, &p, "Search", false, |ui| {
+                        let a = row(ui, &p.window(), "star", "Row alpha", true, End::None, false);
+                        alpha_id.set(a.id);
+                        if a.clicked() {
+                            chosen.set(Some("alpha"));
+                        }
+                        let g = row(ui, &p.window(), "bolt", "Row gamma", true, End::None, false);
+                        if g.clicked() {
+                            chosen.set(Some("gamma"));
+                        }
+                    });
+                });
+            });
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        frame(Vec::new());
+        frame(Vec::new());
+        // Step down onto Row alpha so typing redirects to search.
+        frame(vec![key_press(egui::Key::ArrowDown)]);
+        frame(Vec::new());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(alpha_id.get()));
+
+        // Text and Enter in the same frame from a focused row must queue enter_pending
+        // and activate Row gamma on the next frame instead of dropping focus.
+        frame(vec![egui::Event::Text("gamma".into()), key_press(egui::Key::Enter)]);
+        frame(Vec::new());
+        assert_eq!(chosen.get(), Some("gamma"));
     }
 }

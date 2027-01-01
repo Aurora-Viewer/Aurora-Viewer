@@ -3956,8 +3956,65 @@ impl BuildTool {
         sent
     }
 
+    /// Keyboard Create action (the Create panel's Create button):
+    /// rezzes the selected shape in front of the avatar so building works
+    /// without aiming the mouse in the world. Uses the same `ray_start ==
+    /// ray_end` contract as `App::rez_platform`, clamps X/Y inside the
+    /// avatar's region, and never pushes Z below the avatar's current height
+    /// (prim/mesh floors and sky platforms sit above terrain height). When
+    /// `!s.keep_tool`, opens the Object tab (`tab = 5`) so `Tab` reaches
+    /// Physical / Temporary directly.
+    pub fn place_in_front(&mut self, world: &mut World, s: &BuildSettings) -> bool {
+        if !world.rlva_can_rez(None) {
+            return false;
+        }
+        let Some((handle, off)) = Self::region_at(world, world.agent.position) else {
+            return false;
+        };
+        let Some(r) = world.regions.get(&handle) else {
+            return false;
+        };
+        let (size_x, size_y) = (r.heightmap.size_x as f32, r.heightmap.size_y as f32);
+        let fwd = world.agent.body_rotation() * Vec3::X;
+        let flat = Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(Vec3::X);
+        let mut point = world.agent.position + flat * 1.5;
+        let lx = (point.x - off.x).clamp(0.5, (size_x - 0.5).max(0.5));
+        let ly = (point.y - off.y).clamp(0.5, (size_y - 0.5).max(0.5));
+        point.x = off.x + lx;
+        point.y = off.y + ly;
+        let half_z = s.new_prim_size[2].max(0.5) * 0.5;
+        if let Some(g) = world.ground_height(point) {
+            point.z = point.z.max(g + half_z);
+        }
+        let local = point - off;
+        let before = self.out.len();
+        if s.copy_selection {
+            self.place_copy_inner(world, s, Some(point), None, (0.0, 0.0), Some(local));
+        } else {
+            self.place_inner(world, s, Some(point), None, (0.0, 0.0), Some(local));
+        }
+        let sent = self.out.len() > before;
+        if sent && !s.keep_tool {
+            self.main_open = true;
+            self.tab = 5;
+        }
+        sent
+    }
+
     /// Create tool click: ObjectAdd (LLToolPlacer::addObject).
     fn place(&mut self, world: &mut World, s: &BuildSettings, hit: Option<Vec3>, target: Option<usize>, cursor: (f32, f32)) {
+        self.place_inner(world, s, hit, target, cursor, None);
+    }
+
+    fn place_inner(
+        &mut self,
+        world: &mut World,
+        s: &BuildSettings,
+        hit: Option<Vec3>,
+        target: Option<usize>,
+        cursor: (f32, f32),
+        override_ray_start: Option<Vec3>,
+    ) {
         let Some(point) = hit else {
             return;
         };
@@ -3972,7 +4029,10 @@ impl BuildTool {
         let Some((handle, off)) = Self::region_at(world, point) else {
             return;
         };
-        let (ray_start, ray_end, target_id, bypass) = self.placement_ray(world, s, point, target, cursor, off);
+        let (ray_start, ray_end, target_id, bypass) = match override_ray_start {
+            Some(start) => (start, point - off, Uuid::nil(), true),
+            None => self.placement_ray(world, s, point, target, cursor, off),
+        };
         let random = Uuid::new_v4().as_u128() as u32;
         let n = shapes::shapes().len();
         let plant = s.create_shape == n || s.create_shape == n + 1;
@@ -4109,6 +4169,18 @@ impl BuildTool {
     /// "Copy selection": ObjectDuplicateOnRay of the selected roots
     /// where the ray hits (LLToolPlacer::addDuplicate).
     fn place_copy(&mut self, world: &mut World, s: &BuildSettings, hit: Option<Vec3>, target: Option<usize>, cursor: (f32, f32)) {
+        self.place_copy_inner(world, s, hit, target, cursor, None);
+    }
+
+    fn place_copy_inner(
+        &mut self,
+        world: &mut World,
+        s: &BuildSettings,
+        hit: Option<Vec3>,
+        target: Option<usize>,
+        cursor: (f32, f32),
+        override_ray_start: Option<Vec3>,
+    ) {
         let Some(point) = hit else { return };
         if self.roots(world).is_empty() {
             self.status = aurora_i18n::tr!("build-mod-select-the-objects-to-copy-first").into();
@@ -4125,7 +4197,10 @@ impl BuildTool {
             return;
         }
         let Some((_, off)) = Self::region_at(world, point) else { return };
-        let (ray_start, ray_end, ray_target, bypass) = self.placement_ray(world, s, point, target, cursor, off);
+        let (ray_start, ray_end, ray_target, bypass) = match override_ray_start {
+            Some(local) => (local, local, Uuid::nil(), true),
+            None => self.placement_ray(world, s, point, target, cursor, off),
+        };
         // The simulator chooses the surface offset and, optionally, rotation.
         let radius = bounds_of(world, &self.selection, false, Instant::now()).map_or(1.0, |bounds| bounds.half.length() * 2.0 + 1.0);
         let mut by_region: HashMap<RegionHandle, Vec<u32>> = HashMap::new();

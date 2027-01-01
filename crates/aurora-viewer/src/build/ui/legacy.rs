@@ -318,7 +318,11 @@ pub(super) fn body(
                     match mode {
                         Tool::Focus => tools::focus_panel(&mut options, p, tool, mods, env),
                         Tool::Grab => tools::grab_panel(&mut options, p, tool, mods),
-                        Tool::Create => tools::create_legacy_panel(&mut options, p, s),
+                        Tool::Create => {
+                            if tools::create_legacy_panel(&mut options, p, s) && tool.place_in_front(world, s) && !s.keep_tool {
+                                crate::ui::widgets::focus_floater(options.ctx(), super::INSPECTOR_ID);
+                            }
+                        }
                         Tool::Land => tools::land_panel(&mut options, p, tool, world, s),
                         Tool::Edit => unreachable!(),
                     }

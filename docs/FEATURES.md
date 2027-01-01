@@ -520,6 +520,15 @@ simulator's physics.
   shortcuts read ⌘ ⌥ ⇧, as macOS users expect. A gamepad's buttons,
   triggers and sticks are assigned by simply pressing them, and the flycam
   gets its own zoom controls.
+- **Navigate menus, windows and Create without a mouse**: `F10` opens and
+  focuses the top menu bar (switching between top-bar menus with left/right
+  arrows, walking submenus with arrows, `Home`/`End` and type-ahead, and
+  dismissing open menus including caller-owned popups). `Ctrl+/` (`Cmd+/` on
+  macOS) opens Quick-Jump inside the focused floater to find labeled and
+  icon-only controls, `Ctrl+F6` / `Ctrl+Shift+F6` cycles across open windows,
+  `Shift+F10` (or the Menu key) opens the focused control's context menu, and
+  `Ctrl+B` / `Ctrl+4` opens Build › Create, where the **Create** button rezzes
+  a prim in front of your avatar.
 - **Find commands from the keyboard**: Ctrl+Shift+P opens Quick Find,
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets, or any

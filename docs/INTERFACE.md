@@ -180,3 +180,28 @@ The editor offers `Ctrl+K` (or `Ctrl+/`) for line comments, `Ctrl+Shift+K`
 for block comments, and Tab / Shift+Tab to indent or outdent the selected
 lines. The arrows in the margin fold the blocks between braces; the Edit menu
 offers Collapse all / Expand all.
+
+## Keyboard navigation
+
+- **`F10`**: opens and focuses the main menu bar (including while an embedded
+  browser or media page has focus) and closes open menus, including
+  caller-owned popup menus. Use arrow keys to walk menus and submenus (or
+  switch across top-bar menus when not inside a submenu), `Home`/`End` for the
+  first and last enabled rows, type-ahead letters to jump to rows, `Enter` or
+  `Space` to activate, and `Escape` to back out.
+- **`Ctrl+/`** (`Cmd+/` on macOS): opens Quick-Jump inside the focused floater
+  to search and focus visible labeled and icon-only controls (`↑`/`↓`, `Enter`
+  to jump, `Escape` to restore focus). Detached windows do not handle
+  Quick-Jump yet.
+- **`Ctrl+F6` / `Ctrl+Shift+F6`** (`Cmd+F6` / `Cmd+Shift+F6` on macOS): cycles
+  focus and window order forward and backward across open expanded floaters.
+- **`Shift+F10` or the Menu key**: opens the focused control's context menu in
+  keyboard highlight mode (Inventory's list handler keeps priority when focused)
+  and restores focus on `Escape`.
+- **Build / Create (`Ctrl+B`, `Ctrl+4`)**: `Ctrl+B` toggles Build, and
+  `Ctrl+4` switches to Create. Move to the **Create** button with `Tab` or
+  `Ctrl+/` and press `Enter` to rez in front of the avatar (or copy the
+  selection when **Copy selection** is enabled), which opens the Object tab
+  (when **Keep creating** is off) so
+  `Tab` reaches **Physical** and **Temporary**. Mouse toolbar opens leave
+  keyboard focus with the world so movement keys keep working.

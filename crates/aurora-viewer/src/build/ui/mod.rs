@@ -549,6 +549,18 @@ pub(crate) fn demo_delete_contents(tool: &mut BuildTool, world: &World) {
     contents_selection::delete_selected(tool, world);
 }
 
+/// Whether a non-text control inside a Build floater holds keyboard focus
+/// (with no popup or modal open), so `Ctrl+B` and `Ctrl+1..5` can toggle
+/// Build or switch Build tools from the keyboard.
+pub fn non_text_focus_in_build(ctx: &egui::Context) -> bool {
+    if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some() {
+        return false;
+    }
+    core::iter::once(INSPECTOR_ID)
+        .chain(tool_floaters::TOOL_WINDOWS)
+        .any(|id| crate::ui::widgets::floater_holds_keyboard(ctx, id))
+}
+
 /// Build shortcuts (menu_viewer.xml): Ctrl+B, Ctrl+1..5, delete, duplicate,
 /// link, edit linked parts, grid, undo...
 pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings) {
@@ -621,17 +633,25 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         tool.ui.picker.ask_cancel();
         return;
     }
-    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+    if egui::Popup::is_any_open(ctx) {
         return;
     }
+    let nav_only = if ctx.egui_wants_keyboard_input() {
+        if !non_text_focus_in_build(ctx) {
+            return;
+        }
+        true
+    } else {
+        false
+    };
     if tool.replacement_active() {
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !nav_only && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             tool.cancel_replacement(world);
         }
         return;
     }
     // (its Close, or its Create window, would do it outside the photo mode)
-    if photo && tool.open && (tool.place.active || tool.capturing_shape()) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !nav_only && photo && tool.open && (tool.place.active || tool.capturing_shape()) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         tool.shape_capture = false;
         if tool.place.active {
             tool.toggle_place(world);
@@ -659,6 +679,9 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         // Position for 1–5; consume the logical key so AZERTY's `'` is taken.
         let shortcut_key = keyboard::position_key(key, physical_key);
         if let Some(command) = Shortcut::from_key(shortcut_key, mods, tool.open, photo) {
+            if nav_only && !command.runs_under_build_focus() {
+                continue;
+            }
             // The picker owns Escape in stages (pipette, then dialog).
             // Leave its event intact instead of consuming a no-op Close.
             if command == Shortcut::Close && (tool.ui.color_picker.is_open() || crate::ui::texture_picker::pipette::armed(ctx)) {

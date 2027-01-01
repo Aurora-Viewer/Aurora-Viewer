@@ -2934,7 +2934,8 @@ pub fn top_bars(
                 let main_button = top::button("aurora_menu", "wolf");
                 let width = top::width(ui, settings, &main_button);
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(width, islands::SLOT), egui::Sense::hover());
-                let response = top::native(ui, p, icons, settings, &main_button, rect, egui::Id::unique("classic_main_menu"));
+                let mut response = top::native(ui, p, icons, settings, &main_button, rect, egui::Id::unique("classic_main_menu"));
+                wire_wolf_menu_button(ui, &mut response, super::toolbar::ToolbarUi::editing(ui.ctx()));
                 toolbar.source(&response, p, &main_button, settings.locked);
                 toolbar.appearance_context(&response, p, &main_button, settings.locked);
                 menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
@@ -4565,6 +4566,14 @@ fn toolbar_row_dyn(
         let p = &p.window();
         let catalogue = super::toolbar::commands::catalogue(ui.ctx());
         if b.command == "aurora_menu" || catalogue.find(&b.command).is_some_and(|entry| entry.group) {
+            let popup_id = egui::Popup::default_response_id(&response);
+            if !row.editing {
+                if b.command == "aurora_menu" {
+                    register_wolf_menu(ui.ctx(), popup_id);
+                } else {
+                    register_group_menu(ui.ctx(), row.bar, popup_id, response.hovered());
+                }
+            }
             let settings = super::toolbar::appearance::settings(ui.ctx());
             menu::dropdown_placed(
                 &response,
@@ -5046,6 +5055,208 @@ fn admin_menu(ui: &mut egui::Ui, p: &Palette, objects: bool, requests: bool, act
             });
         }
     });
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GroupMenuSlot {
+    bar: super::toolbar::Bar,
+    popup_id: egui::Id,
+    hovered: bool,
+}
+
+#[derive(Clone, Default)]
+struct MainMenuBar {
+    pass: u64,
+    wolf: Option<egui::Id>,
+    last_wolf: Option<egui::Id>,
+    groups: Vec<GroupMenuSlot>,
+    last_groups: Vec<GroupMenuSlot>,
+    fallback_open: bool,
+}
+
+fn main_menu_bar_id() -> egui::Id {
+    egui::Id::unique("aurora_main_menu_bar")
+}
+
+fn main_menu_fallback_id() -> egui::Id {
+    egui::Id::unique("aurora_main_menu_fallback")
+}
+
+fn rotate_main_menu_bar(m: &mut MainMenuBar, pass: u64) {
+    if m.pass != pass {
+        let consecutive = m.pass + 1 == pass;
+        m.last_wolf = if consecutive { m.wolf.take() } else { None };
+        m.last_groups = if consecutive { std::mem::take(&mut m.groups) } else { Vec::new() };
+        m.wolf = None;
+        m.groups.clear();
+        m.pass = pass;
+    }
+}
+
+/// Wire keyboard main-menu claim and registration on a placed Wolf button.
+pub(super) fn wire_wolf_menu_button(ui: &egui::Ui, resp: &mut egui::Response, editing: bool) {
+    if editing {
+        return;
+    }
+    if super::toolbar::shortcuts::claim(ui.ctx(), "aurora_menu") {
+        resp.flags.insert(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    }
+    register_wolf_menu(ui.ctx(), egui::Popup::default_response_id(resp));
+}
+
+fn open_bar_menu(ctx: &egui::Context, popup_id: egui::Id) {
+    menu::restart_search(ctx, popup_id);
+    egui::Popup::open_id(ctx, popup_id);
+    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+}
+
+fn register_wolf_menu(ctx: &egui::Context, popup_id: egui::Id) {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<MainMenuBar>(main_menu_bar_id());
+        rotate_main_menu_bar(m, pass);
+        m.wolf.get_or_insert(popup_id);
+    });
+}
+
+fn register_group_menu(ctx: &egui::Context, bar: super::toolbar::Bar, popup_id: egui::Id, hovered: bool) {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<MainMenuBar>(main_menu_bar_id());
+        rotate_main_menu_bar(m, pass);
+        if let Some(slot) = m.groups.iter_mut().find(|s| s.popup_id == popup_id) {
+            slot.bar = bar;
+            slot.hovered = hovered;
+        } else {
+            m.groups.push(GroupMenuSlot { bar, popup_id, hovered });
+        }
+    });
+}
+
+/// Toggle the main menu from the keyboard (`Action::MainMenu`, default F10):
+/// closes any open menu or fallback popup, otherwise opens the placed Wolf
+/// menu, the first placed top-bar group menu (`OldSchool`), or a fallback
+/// popup at the top-left when neither button is shown.
+pub fn toggle_main_menu(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let (was_fallback, wolf, first_group) = ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<MainMenuBar>(main_menu_bar_id());
+        let was_fallback = m.fallback_open;
+        if was_fallback {
+            m.fallback_open = false;
+        }
+        let fresh = pass.saturating_sub(m.pass) <= 1;
+        let (wolf, first_group) = if fresh {
+            if m.wolf.is_some() || !m.groups.is_empty() {
+                (m.wolf, m.groups.first().map(|s| s.popup_id))
+            } else {
+                (m.last_wolf, m.last_groups.first().map(|s| s.popup_id))
+            }
+        } else {
+            (None, None)
+        };
+        (was_fallback, wolf, first_group)
+    });
+    if was_fallback {
+        return;
+    }
+    if egui::Popup::is_any_open(ctx) || menu::menu_open_recently(ctx) {
+        menu::dismiss_menus_next_frame(ctx);
+        return;
+    }
+    if let Some(popup_id) = wolf.or(first_group) {
+        open_bar_menu(ctx, popup_id);
+    } else {
+        menu::restart_search(ctx, main_menu_fallback_id());
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<MainMenuBar>(main_menu_bar_id()).fallback_open = true);
+    }
+}
+
+fn drive_group_menu_bar(ctx: &egui::Context, groups: &[GroupMenuSlot]) {
+    if groups.len() < 2 {
+        return;
+    }
+    let Some(open_idx) = groups.iter().position(|s| egui::Popup::is_id_open(ctx, s.popup_id)) else {
+        return;
+    };
+    let open = groups[open_idx];
+    let pointer_moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
+    let switch_to = if pointer_moved {
+        groups
+            .iter()
+            .enumerate()
+            .find(|(idx, s)| *idx != open_idx && s.bar == open.bar && s.hovered)
+            .map(|(_, s)| s.popup_id)
+    } else {
+        None
+    };
+    let target = switch_to.or_else(|| {
+        if !egui::containers::menu::MenuState::is_deepest_open_sub_menu(ctx, open.popup_id) || !menu::search_query_empty(ctx, open.popup_id)
+        {
+            return None;
+        }
+        let (left, right) = ctx.input(|i| {
+            if !i.modifiers.is_none() {
+                (false, false)
+            } else {
+                (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight))
+            }
+        });
+        if left == right {
+            return None;
+        }
+        if right && ctx.memory(|m| m.focused()).is_some_and(|id| menu::is_submenu_row(ctx, id)) {
+            return None;
+        }
+        let siblings: Vec<usize> = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, s)| (s.bar == open.bar).then_some(idx))
+            .collect();
+        if siblings.len() < 2 {
+            return None;
+        }
+        let pos = siblings.iter().position(|idx| *idx == open_idx)?;
+        let next_pos = if right {
+            (pos + 1) % siblings.len()
+        } else {
+            (pos + siblings.len() - 1) % siblings.len()
+        };
+        Some(groups[siblings[next_pos]].popup_id)
+    });
+    if let Some(target_popup) = target {
+        egui::Popup::close_id(ctx, open.popup_id);
+        open_bar_menu(ctx, target_popup);
+        ctx.request_repaint();
+    }
+}
+
+/// Finish the frame for main-menu keyboard navigation: draw the fallback
+/// popup when `F10` opened it without a placed Wolf or group-menu button, and
+/// switch sibling `OldSchool` group menus on hover or `ArrowLeft`/`ArrowRight`.
+pub(crate) fn finish_main_menu_bar(
+    ctx: &egui::Context,
+    p: &Palette,
+    toolbar: &mut super::toolbar::ToolbarUi,
+    settings: &super::toolbar::ToolbarSettings,
+) {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let (mut fallback_open, groups) = ctx.data(|d| {
+        let Some(m) = d.get_temp::<MainMenuBar>(main_menu_bar_id()) else {
+            return (false, Vec::new());
+        };
+        let groups = if m.pass == pass { m.groups.clone() } else { Vec::new() };
+        (m.fallback_open, groups)
+    });
+    if fallback_open {
+        let usual = &p.window();
+        let id = main_menu_fallback_id();
+        menu::popup_at(ctx, id, egui::pos2(12.0, 12.0), &mut fallback_open, usual, |ui| {
+            menu::searchable(ui, usual, |ui| super::toolbar::commands::show(ui, usual, toolbar, settings, ""));
+        });
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<MainMenuBar>(main_menu_bar_id()).fallback_open = fallback_open);
+    }
+    drive_group_menu_bar(ctx, &groups);
 }
 
 #[cfg(test)]
@@ -5855,6 +6066,222 @@ mod tests {
         assert_eq!(painted_count(60.0, 250), (vec!["99+".to_owned()], 0));
         assert_eq!(painted_count(30.0, 250), (vec!["99+".to_owned()], 0));
         assert_eq!(painted_count(14.0, 3), (Vec::new(), 1));
+    }
+
+    #[test]
+    fn toggle_main_menu_opens_and_closes_wolf_then_group_then_fallback() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let settings = super::super::toolbar::ToolbarSettings::default();
+        let mut toolbar = super::super::toolbar::ToolbarUi::default();
+
+        let mut run = |mode: u8| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    match mode {
+                        0 => {
+                            let wolf = ui.button("Wolf");
+                            let id = egui::Popup::default_response_id(&wolf);
+                            register_wolf_menu(ui.ctx(), id);
+                            menu::dropdown_placed(&wolf, &p, egui::PopupCloseBehavior::CloseOnClickOutside, None, |ui| {
+                                menu::searchable(ui, &p, |ui| {
+                                    let _ = menu::item(ui, &p, "star", "Entry");
+                                });
+                            });
+                        }
+                        1 => {
+                            let grp = ui.button("Group");
+                            let id = egui::Popup::default_response_id(&grp);
+                            register_group_menu(ui.ctx(), super::super::toolbar::Bar::Top, id, grp.hovered());
+                            menu::dropdown_placed(&grp, &p, egui::PopupCloseBehavior::CloseOnClickOutside, None, |ui| {
+                                menu::searchable(ui, &p, |ui| {
+                                    let _ = menu::item(ui, &p, "star", "Group entry");
+                                });
+                            });
+                        }
+                        _ => {}
+                    }
+                    finish_main_menu_bar(ui.ctx(), &p, &mut toolbar, &settings);
+                },
+            );
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        // 1. Wolf button present: F10 opens and closes it.
+        run(0);
+        toggle_main_menu(&ctx);
+        assert!(egui::Popup::is_any_open(&ctx));
+        run(0);
+        toggle_main_menu(&ctx);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        run(0);
+
+        // 2. Wolf absent, group button present: F10 opens and closes the first group menu.
+        run(1);
+        run(1);
+        toggle_main_menu(&ctx);
+        assert!(egui::Popup::is_any_open(&ctx));
+        run(1);
+        toggle_main_menu(&ctx);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        run(1);
+
+        // 3. Neither button placed: F10 toggles the fallback popup.
+        run(2);
+        run(2);
+        toggle_main_menu(&ctx);
+        run(2);
+        assert!(ctx.data(|d| d.get_temp::<MainMenuBar>(main_menu_bar_id()).is_some_and(|m| m.fallback_open)));
+        assert!(menu::menu_open_recently(&ctx));
+        toggle_main_menu(&ctx);
+        run(2);
+        assert!(!ctx.data(|d| d.get_temp::<MainMenuBar>(main_menu_bar_id()).is_some_and(|m| m.fallback_open)));
+
+        // 4. Caller-owned popup_at menu: F10 dismisses it without opening the fallback or Wolf menu.
+        let mut ext_open = true;
+        let ext_id = egui::Id::unique("f10_ext_popup_test");
+        let mut run_ext = |ext_open: &mut bool| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    menu::popup_at(ui.ctx(), ext_id, egui::pos2(60.0, 60.0), ext_open, &p, |ui| {
+                        let _ = menu::item(ui, &p, "star", "External");
+                    });
+                    finish_main_menu_bar(ui.ctx(), &p, &mut toolbar, &settings);
+                },
+            );
+            let _ = crate::ui::login::test_output(out);
+        };
+        run_ext(&mut ext_open);
+        assert!(ext_open && menu::menu_open_recently(&ctx));
+        toggle_main_menu(&ctx);
+        run_ext(&mut ext_open);
+        assert!(!ext_open, "F10 dismisses caller-owned popup_at menu");
+        assert!(
+            !ctx.data(|d| d.get_temp::<MainMenuBar>(main_menu_bar_id()).is_some_and(|m| m.fallback_open)),
+            "F10 does not also open the fallback menu"
+        );
+    }
+
+    #[test]
+    fn group_menu_bar_switches_siblings_with_arrows_and_hover_without_stealing_submenus_or_search() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |s| s.animation_time = 0.0);
+        }
+        let p = crate::theme::Theme::default().palette();
+        let settings = super::super::toolbar::ToolbarSettings::default();
+        let mut toolbar = super::super::toolbar::ToolbarUi::default();
+        let ids = [Cell::new(egui::Id::NULL), Cell::new(egui::Id::NULL), Cell::new(egui::Id::NULL)];
+        let rects = [
+            Cell::new(egui::Rect::NOTHING),
+            Cell::new(egui::Rect::NOTHING),
+            Cell::new(egui::Rect::NOTHING),
+        ];
+        let key = |k: egui::Key| egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        let deepest_1 = Cell::new(true);
+        let mut frame = |events: Vec<egui::Event>| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, label) in ["First", "Second", "Third"].iter().enumerate() {
+                            let btn = ui.button(*label);
+                            let popup_id = egui::Popup::default_response_id(&btn);
+                            ids[i].set(popup_id);
+                            rects[i].set(btn.rect);
+                            register_group_menu(ui.ctx(), super::super::toolbar::Bar::Top, popup_id, btn.hovered());
+                            menu::dropdown_placed(&btn, &p, egui::PopupCloseBehavior::CloseOnClickOutside, None, |ui| {
+                                menu::searchable(ui, &p, |ui| {
+                                    menu::submenu(ui, &p, "folder", "Nested", true, |ui| {
+                                        let _ = menu::item(ui, &p, "check", "Nested leaf");
+                                    });
+                                    let _ = menu::item(ui, &p, "star", "Leaf");
+                                });
+                            });
+                        }
+                    });
+                    deepest_1.set(egui::containers::menu::MenuState::is_deepest_open_sub_menu(ui.ctx(), ids[1].get()));
+                    finish_main_menu_bar(ui.ctx(), &p, &mut toolbar, &settings);
+                },
+            );
+            let _ = crate::ui::login::test_output(out);
+        };
+
+        let open_idx = |ctx: &egui::Context| -> Option<usize> { (0..3).find(|i| egui::Popup::is_id_open(ctx, ids[*i].get())) };
+
+        // Initial layout and open first sibling menu via F10.
+        frame(Vec::new());
+        toggle_main_menu(&ctx);
+        frame(Vec::new());
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(0));
+
+        // ArrowRight wraps forward: 0 -> 1 -> 2 -> 0.
+        frame(vec![key(egui::Key::ArrowRight)]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(1));
+        frame(vec![key(egui::Key::ArrowRight)]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(2));
+        frame(vec![key(egui::Key::ArrowRight)]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(0));
+
+        // ArrowLeft wraps backward: 0 -> 2.
+        frame(vec![key(egui::Key::ArrowLeft)]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(2));
+
+        // Hover glide onto button 1 switches the open popup to 1 (park pointer first so
+        // egui computes a real non-zero pointer.delta() when moving onto button 1).
+        frame(vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0))]);
+        frame(vec![egui::Event::PointerMoved(rects[1].get().center())]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(1));
+
+        // Move focus down onto the "Nested" submenu row: ArrowRight opens the child submenu
+        // instead of switching to sibling 2, and ArrowLeft closes the child submenu first.
+        frame(vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0))]);
+        frame(vec![key(egui::Key::ArrowDown)]);
+        frame(Vec::new());
+        frame(vec![key(egui::Key::ArrowRight)]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(1), "ArrowRight on submenu row keeps sibling 1 open");
+        assert!(!deepest_1.get(), "Child submenu is open");
+        frame(vec![key(egui::Key::ArrowLeft)]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(1), "ArrowLeft closes child submenu before switching bars");
+        assert!(deepest_1.get(), "Child submenu closed");
+
+        // Typing a search query keeps ArrowRight/ArrowLeft inside the search TextEdit.
+        frame(vec![key(egui::Key::ArrowUp)]);
+        frame(Vec::new());
+        frame(vec![egui::Event::Text("le".into())]);
+        frame(vec![key(egui::Key::ArrowLeft)]);
+        frame(Vec::new());
+        assert_eq!(open_idx(&ctx), Some(1), "Non-empty search query keeps arrows in the field");
     }
 }
 

@@ -425,3 +425,81 @@ fn capture_controls_offscreen() {
         frame(vec![key(Key::Tab, false)], Some("tight-label"));
     }
 }
+
+#[test]
+fn menu_rows_use_row_highlight_without_outer_tab_ring() {
+    for high_contrast in [false, true] {
+        let ctx = Context::default();
+        let palette = if high_contrast {
+            let p = crate::high_contrast::palette();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            install(&ctx, &p);
+            p
+        } else {
+            let theme = Theme::default();
+            theme.apply(&ctx, 1.0);
+            theme.palette()
+        };
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |s| s.animation_time = 0.0);
+        }
+        let popup_id = Id::unique(("menu_tab_ring_popup", high_contrast));
+        let mut open = true;
+        let mut toggle_on = false;
+        let mut run = |events: Vec<Event>| -> FullOutput {
+            let mut out = ctx.run_ui(input(events), |ui| {
+                crate::ui::menu::popup_at(ui.ctx(), popup_id, pos2(40.0, 40.0), &mut open, &palette, |ui| {
+                    crate::ui::widgets::icon_toggle(ui, &palette, "menu-2-filled", "Toggle", toggle_on);
+                    if crate::ui::menu::item(ui, &palette, "star", "First entry") {
+                        toggle_on = !toggle_on;
+                    }
+                    let _ = crate::ui::menu::item(ui, &palette, "bolt", "Second entry");
+                });
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        for _ in 0..2 {
+            run(Vec::new());
+        }
+        // First Tab focuses the auxiliary icon_toggle inside the menu popup: it keeps its Tab ring.
+        let out = run(vec![key(Key::Tab, false)]);
+        assert_eq!(
+            rings(&out, palette).len(),
+            1,
+            "non-row control inside menu keeps Tab ring (high_contrast={high_contrast})"
+        );
+
+        // Second Tab focuses the menu row: keyboard_focus suppresses the outer 2pt ring,
+        // while high_contrast mode draws only the menu's own 1pt inside stroke over the wash.
+        fn any_rect(shapes: &[egui::epaint::ClippedShape], pred: &dyn Fn(&egui::epaint::RectShape) -> bool) -> bool {
+            fn check(shape: &egui::Shape, pred: &dyn Fn(&egui::epaint::RectShape) -> bool) -> bool {
+                match shape {
+                    egui::Shape::Rect(r) => pred(r),
+                    egui::Shape::Vec(v) => v.iter().any(|s| check(s, pred)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|s| check(&s.shape, pred))
+        }
+        let out = run(vec![key(Key::Tab, false)]);
+        let has_outer_ring = any_rect(&out.shapes, &|r| {
+            r.stroke == Stroke::new(2.0, palette.ink) && r.stroke_kind == StrokeKind::Outside
+        });
+        assert!(
+            !has_outer_ring,
+            "menu row must not get keyboard_focus outer 2pt ring (high_contrast={high_contrast})"
+        );
+        let wash = palette.window().violet.gamma_multiply(0.35);
+        let has_wash = any_rect(&out.shapes, &|r| r.fill == wash);
+        assert!(has_wash, "focused menu row paints violet wash (high_contrast={high_contrast})");
+        let has_hc_border = any_rect(&out.shapes, &|r| {
+            r.stroke == Stroke::new(1.0, palette.window().ink) && r.stroke_kind == StrokeKind::Inside
+        });
+        assert_eq!(
+            has_hc_border, high_contrast,
+            "high_contrast inside stroke matches palette.high_contrast={high_contrast}"
+        );
+    }
+}

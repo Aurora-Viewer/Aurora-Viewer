@@ -490,14 +490,18 @@ pub fn press_all(ctx: &egui::Context, keys: Vec<String>) {
 
 /// Whether the button `command`, being drawn, takes the pressed shortcut.
 pub fn claim(ctx: &egui::Context, command: &str) -> bool {
-    ctx.data_mut(|data| {
+    let claimed = ctx.data_mut(|data| {
         let keys = data.get_temp_mut_or_default::<Vec<String>>(press_id());
         let Some(at) = keys.iter().position(|key| key == command) else {
             return false;
         };
         keys.remove(at);
         true
-    })
+    });
+    if claimed {
+        widgets::note_keyboard_trigger(ctx);
+    }
+    claimed
 }
 
 /// A shortcut's press the frame did not take, run like its menu entry.
@@ -519,6 +523,9 @@ pub enum Fallback {
 
 pub fn fallback(ctx: &egui::Context, settings: &mut ToolbarSettings) -> Fallback {
     let keys = ctx.data_mut(|data| data.remove_temp::<Vec<String>>(press_id())).unwrap_or_default();
+    if !keys.is_empty() {
+        widgets::note_keyboard_trigger(ctx);
+    }
     // the blocks sharing a shortcut each do theirs; the settings changed if
     // one changed them
     let mut result = Fallback::None;
