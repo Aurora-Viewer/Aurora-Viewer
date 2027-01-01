@@ -483,6 +483,11 @@ impl Scene {
     /// after another wear/detach; HUDs without avatar foot skin cannot trigger
     /// a recalibration.
     pub fn update_auto_hover(&mut self, world: &mut World, enabled: bool, offset: f32, commit: bool, now: Instant) {
+        // (a pose of a strobe's recording stands for ours in the frame alone:
+        // nothing is measured on it, nor told to the simulator)
+        if self.replay.is_some() {
+            return;
+        }
         self.update_remote_soles(world, now);
         self.foot_scope.log(self.ground_avatar_feet, self.remote_soles.entries.len(), now);
         if !enabled {

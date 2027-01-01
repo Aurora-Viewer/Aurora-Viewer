@@ -15,8 +15,9 @@
 // See NOTICE.md.
 
 // The lens: the circle a point gets, and its opening, which gives what is out of
-// focus its shape. Joined to the depth of field (dof.wgsl) and to its discs
-// (bokeh.wgsl), so that both draw the same one.
+// focus its shape. Joined to the depth of field (dof.wgsl), to its discs
+// (bokeh.wgsl) and to the trails of a light painting (light_trail.wgsl), so that
+// all draw the same one.
 
 // Signed circle of confusion of a point `z` metres away, in pixels of the image:
 // positive in front of the focus (cofF.glsl's calc_cof: |s - z| / z * f^2 / (N (s

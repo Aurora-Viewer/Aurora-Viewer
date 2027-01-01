@@ -2,16 +2,15 @@
 //! pointer uses the ordinary vertex shader even for objects nowhere near
 //! those four pixels. The cull pass already made the world bounds of
 //! this pose. Remove only commands known to miss the whole pick camera.
-//! Never change the scene commands, their order or the pick policy.
+//! Only the late hover pick runs this filter. Keep its source lists,
+//! their order and the pick policy intact.
 
 use crate::compute_modules::ComputeModules;
-use crate::gpu_alloc::Backoff;
-use crate::gpu_cull::MAIN_BINS;
+use crate::gpu_cull::{BIN_SHADOW, BIN_SPOT, BIN_WEATHER, MAIN_BINS};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shadow_occlusion::Casters;
 use crate::types::DrawIndexedIndirect;
 use glam::Mat4;
-use std::time::Instant;
 use wgpu::{Buffer, BufferUsages as U};
 
 type Range = (u64, u32);
@@ -19,8 +18,26 @@ const STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 /// The main bins, then those of the faces with water or snow on them
 /// (`gpu_cull::BIN_WEATHER`), in the order of the output.
 const PICK_BINS: usize = 2 * MAIN_BINS;
+const SOURCE_BINS: usize = BIN_WEATHER + MAIN_BINS;
 const SOURCE: &str = include_str!("shaders/pick_bounds.wgsl");
-const _: () = assert!(MAIN_BINS == 4 && STRIDE == 20);
+const _: () = assert!(MAIN_BINS == 4 && STRIDE == 20 && BIN_SHADOW == MAIN_BINS && BIN_SPOT <= BIN_WEATHER);
+
+/// After the scene, the sun, reflections, probe and skin depth have all
+/// finished with bins 4..13. Leave the projectors (including the rain
+/// shelter) and both sets of source draws alone. The next view clears
+/// the counts and scatters fresh commands before drawing any bin.
+fn output_start(cap: u32, slots: u32, alpha: u32, bytes: u64) -> Option<u64> {
+    let capacity = u64::from(cap);
+    let inputs = SOURCE_BINS as u64 * capacity;
+    let needed = PICK_BINS as u64 * u64::from(slots) + u64::from(alpha);
+    (slots > 0
+        && slots <= cap
+        && inputs <= u64::from(u32::MAX)
+        && inputs * STRIDE <= bytes
+        && needed <= (BIN_SPOT - BIN_SHADOW) as u64 * capacity
+        && needed * STRIDE <= 32 << 20)
+        .then_some(BIN_SHADOW as u64 * capacity * STRIDE)
+}
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -54,8 +71,6 @@ fn sides(clip: Mat4) -> Option<[[f32; 4]; 4]> {
 pub(super) struct Cache {
     pipeline: wgpu::ComputePipeline,
     uniform: Buffer,
-    out: Option<Buffer>,
-    retry: Backoff,
 }
 
 pub(super) struct View<'a> {
@@ -71,13 +86,14 @@ pub(super) struct Filter {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     pub buffer: Buffer,
+    start: u64,
     pub cap: u32,
     alpha: [Range; 2],
 }
 
 impl Filter {
-    /// Immediately before the pick. The full view's occlusion pass can
-    /// change its instance counts between the early and the late picks.
+    /// Encode after the scene, immediately before the hover draw. The
+    /// early pick still needs the scene bins and always uses its own path.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("drawn pick bounds"),
@@ -91,7 +107,7 @@ impl Filter {
 
     /// Main bin `b`; from `MAIN_BINS`, its faces with water or snow on them.
     pub fn bin(&self, b: usize) -> u64 {
-        b as u64 * u64::from(self.cap) * STRIDE
+        self.start + b as u64 * u64::from(self.cap) * STRIDE
     }
 
     /// The two sorted lists follow the bins. Other CPU commands,
@@ -105,7 +121,6 @@ impl Filter {
 
 impl Cache {
     /// Build with the other picking pipelines, before the first frame.
-    /// Only the size of the indirect output depends on the scene.
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("drawn pick bounds"),
@@ -125,22 +140,22 @@ impl Cache {
             usage: U::UNIFORM | U::COPY_DST,
             mapped_at_creation: false,
         });
-        Self {
-            pipeline,
-            uniform,
-            out: None,
-            retry: Backoff::default(),
-        }
+        Self { pipeline, uniform }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, v: View<'_>) -> Option<Filter> {
         let c = v.cull;
         let limits = device.limits();
         let storage = limits.max_storage_buffer_binding_size;
-        let inputs = [c.faces, c.table, c.spheres, c.bins, c.counts, v.commands];
-        if inputs.iter().any(|b| b.size() > storage || !b.usage().contains(U::STORAGE))
-            || c.slots == 0
-            || c.slots > c.cap
+        // Bind the cull buffer once, read-write. No read-only binding can
+        // alias it in this dispatch, even for disjoint byte ranges.
+        let inputs = [c.faces, c.table, c.spheres, c.counts, v.commands];
+        if inputs
+            .iter()
+            .any(|&b| b == c.bins || b.size() > storage || !b.usage().contains(U::STORAGE))
+            || c.bins.size() > storage
+            || !c.bins.usage().contains(U::STORAGE | U::INDIRECT)
+            || c.counts.size() < SOURCE_BINS as u64 * 4
             || c.objects == 0
             || !v.eye.into_iter().chain(v.curve).all(f32::is_finite)
         {
@@ -153,12 +168,10 @@ impl Cache {
         let [a, b] = v.alpha;
         let n = a.1.checked_add(b.1)?;
         let cap = c.slots;
-        let required = (u64::from(cap) * PICK_BINS as u64 + u64::from(n)) * STRIDE;
-        // A very large list, a device limit or allocation pressure simply
-        // leaves both passes of the pick on the original lists.
-        if required > storage.min(limits.max_buffer_size).min(32 << 20)
-            || cap.max(n).div_ceil(128) > limits.max_compute_workgroups_per_dimension
-        {
+        // If either list would exceed the borrowed space, both passes
+        // keep the original commands.
+        let start = output_start(c.cap, cap, n, c.bins.size())?;
+        if cap.max(n).div_ceil(128) > limits.max_compute_workgroups_per_dimension {
             return None;
         }
         let params = Bounds {
@@ -168,36 +181,9 @@ impl Cache {
             sizes: [c.cap, c.slots, c.objects, cap],
             alpha: [first(a)?, a.1, first(b)?, b.1],
         };
-        if self.out.as_ref().is_none_or(|out| out.size() < required) {
-            let now = Instant::now();
-            if !self.retry.ready(now) {
-                return None;
-            }
-            let size = required.next_power_of_two().min(storage).min(limits.max_buffer_size);
-            let result = crate::gpu_alloc::try_buffer(
-                device,
-                &wgpu::BufferDescriptor {
-                    label: Some("drawn pick commands"),
-                    size,
-                    usage: U::INDIRECT | U::STORAGE | U::COPY_DST | U::COPY_SRC,
-                    mapped_at_creation: false,
-                },
-            );
-            match result {
-                Ok(buffer) => {
-                    self.out = Some(buffer);
-                    self.retry.succeeded();
-                }
-                Err(_) => {
-                    self.retry.failed(now);
-                    return None;
-                }
-            }
-        }
-        let out = self.out.as_ref()?;
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
-        let buffers = [&self.uniform, c.faces, c.table, c.spheres, c.bins, c.counts, v.commands, out];
-        let entries = std::array::from_fn::<_, 8, _>(|i| wgpu::BindGroupEntry {
+        let buffers = [&self.uniform, c.faces, c.table, c.spheres, c.bins, c.counts, v.commands];
+        let entries = std::array::from_fn::<_, 7, _>(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: buffers[i].as_entire_binding(),
         });
@@ -209,7 +195,8 @@ impl Cache {
         Some(Filter {
             pipeline: self.pipeline.clone(),
             group,
-            buffer: out.clone(),
+            buffer: c.bins.clone(),
+            start,
             cap,
             alpha: v.alpha,
         })
@@ -219,9 +206,27 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu_cull::{BIN_WEATHER, BINS};
+    use crate::gpu_cull::BINS;
     use crate::gpu_cull::{CullFace, CullObject, FACE_OLD_LEVEL, object_flags};
     use wgpu::util::DeviceExt;
+
+    #[test]
+    fn hover_output_stays_between_the_main_and_projector_bins() {
+        let bytes = BINS as u64 * 8 * STRIDE;
+        // Eight full bins, then exactly one bin of blended draws.
+        assert_eq!(output_start(8, 8, 8, bytes), Some(32 * STRIDE));
+        assert_eq!(output_start(8, 8, 9, bytes), None);
+        // A partially filled input gives the blend lists more room.
+        assert_eq!(output_start(8, 7, 16, bytes), Some(32 * STRIDE));
+        assert_eq!(output_start(8, 7, 17, bytes), None);
+        assert_eq!(output_start(8, 0, 0, bytes), None);
+        assert_eq!(output_start(8, 9, 0, bytes), None);
+        assert_eq!(output_start(8, 8, 0, bytes - 1), None);
+        assert_eq!(output_start(u32::MAX, 1, 0, u64::MAX), None);
+        let limit = ((32 << 20) / STRIDE) as u32;
+        assert!(output_start(1 << 18, 1, limit - 8, u64::MAX).is_some());
+        assert_eq!(output_start(1 << 18, 1, limit - 7, u64::MAX), None);
+    }
 
     #[test]
     fn planes_surround_the_pick_and_its_footprint() {
@@ -269,6 +274,7 @@ mod tests {
             assert!(SOURCE.contains(&format!("const {name}: u32 = {value}u;")));
         }
         assert!(SOURCE.contains(&format!("const BINS: u32 = {PICK_BINS}u;")));
+        assert!(SOURCE.contains(&format!("const BIN_SHADOW: u32 = {BIN_SHADOW}u;")));
         assert!(SOURCE.contains(&format!("const BIN_WEATHER: u32 = {BIN_WEATHER}u;")));
         for (name, size) in [
             ("CullFace", std::mem::size_of::<CullFace>()),
@@ -336,48 +342,67 @@ mod tests {
         faces[5].bits |= FACE_OLD_LEVEL;
         faces[6].first_index += 3;
         let slots = 8;
+        let cap = 10;
         let mut cmd = draws.repeat(PICK_BINS);
         cmd[2 * 8 + 4].instance_count = 0;
         cmd[5 * 8 + 4].instance_count = 0;
-        // (the last ones from `BIN_WEATHER` on, the bins between not drawn)
-        let mut listed = draws.repeat(BINS);
-        listed[..MAIN_BINS * 8].copy_from_slice(&cmd[..MAIN_BINS * 8]);
-        listed[BIN_WEATHER * 8..].copy_from_slice(&cmd[MAIN_BINS * 8..]);
-        let bins = upload(bytemuck::cast_slice(&listed));
+        // Leave sentinels in the gaps. Source bins have a larger stride
+        // than the filtered lists, including the weather bins.
+        let mut listed = vec![
+            DrawIndexedIndirect {
+                index_count: 77,
+                ..draws[0]
+            };
+            BINS * cap
+        ];
+        for (i, commands) in cmd.as_chunks::<8>().0.iter().enumerate() {
+            let bin = if i < MAIN_BINS { i } else { BIN_WEATHER + i - MAIN_BINS };
+            listed[bin * cap..bin * cap + 8].copy_from_slice(commands);
+        }
+        let bins = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&listed),
+            usage: U::STORAGE | U::INDIRECT | U::COPY_SRC,
+        });
         let counts = upload(bytemuck::cast_slice(&[slots; BINS]));
         let table = upload(bytemuck::cast_slice(&objects));
         let spheres = upload(bytemuck::cast_slice(&spheres));
         let faces = upload(bytemuck::cast_slice(&faces));
         let blend = upload(bytemuck::cast_slice(&draws));
         let mut cache = Cache::new(&device);
-        assert!(cache.out.is_none());
-        let sel = cache
-            .prepare(
-                &device,
-                &queue,
-                View {
-                    cull: Casters {
-                        faces: &faces,
-                        table: &table,
-                        bins: &bins,
-                        counts: &counts,
-                        cap: slots,
-                        slots,
-                        spheres: &spheres,
-                        objects: slots,
-                    },
-                    commands: &blend,
-                    alpha: [(4 * STRIDE, 4), (0, 4)],
-                    projection: Mat4::IDENTITY,
-                    eye: [0.0; 4],
-                    curve: [0.0; 4],
-                },
-            )
-            .unwrap();
-        assert_eq!(sel.blend((4 * STRIDE, 4)), Some((64 * STRIDE, 4)));
-        assert_eq!(sel.blend((0, 4)), Some((68 * STRIDE, 4)));
+        let view = || View {
+            cull: Casters {
+                faces: &faces,
+                table: &table,
+                bins: &bins,
+                counts: &counts,
+                cap: cap as u32,
+                slots,
+                spheres: &spheres,
+                objects: slots,
+            },
+            commands: &blend,
+            alpha: [(4 * STRIDE, 4), (0, 4)],
+            projection: Mat4::IDENTITY,
+            eye: [0.0; 4],
+            curve: [0.0; 4],
+        };
+        let mut alias = view();
+        alias.commands = &bins;
+        assert!(cache.prepare(&device, &queue, alias).is_none());
+        let mut too_long = view();
+        too_long.alpha[0].1 += 1;
+        assert!(cache.prepare(&device, &queue, too_long).is_none());
+        let sel = cache.prepare(&device, &queue, view()).unwrap();
+        assert_eq!(sel.buffer, bins);
+        let first = BIN_SHADOW * cap;
+        let start = first as u64 * STRIDE;
+        assert_eq!(sel.bin(0), start);
+        assert_eq!(sel.bin(MAIN_BINS), start + 32 * STRIDE);
+        assert_eq!(sel.blend((4 * STRIDE, 4)), Some((start + 64 * STRIDE, 4)));
+        assert_eq!(sel.blend((0, 4)), Some((start + 68 * STRIDE, 4)));
         assert_eq!(sel.blend((0, 1)), None);
-        let size = 72 * STRIDE;
+        let size = bins.size();
         let dest = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: crate::readback::readback_size(size),
@@ -398,6 +423,9 @@ mod tests {
                 d.index_count = 0;
             }
         }
-        assert_eq!(bytemuck::cast_slice::<_, u8>(&cmd), &bytes[..size as usize]);
+        // Check the entire buffer, including the original main and
+        // weather draws, projectors, and untouched scratch after the pick.
+        listed[first..first + cmd.len()].copy_from_slice(&cmd);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&listed), &bytes[..size as usize]);
     }
 }

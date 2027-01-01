@@ -73,6 +73,20 @@ impl Text {
         }
     }
 
+    /// The entry `name`, `called` so without what its menu writes behind it,
+    /// in the sub-menus `place`, with its other names and theirs: all of it
+    /// folded.
+    pub(crate) fn folded(name: &str, called: &str, place: &str, others: &[String], around: &[String]) -> Self {
+        Self {
+            name: name.to_owned(),
+            called: if called == name { String::new() } else { called.to_owned() },
+            place: place.to_owned(),
+            more: String::new(),
+            others: others.iter().map(|name| (name.clone(), name.clone())).collect(),
+            around: around.join("\n"),
+        }
+    }
+
     /// The entry is found by these names too.
     pub(crate) fn also(mut self, names: Vec<String>) -> Self {
         self.others = names

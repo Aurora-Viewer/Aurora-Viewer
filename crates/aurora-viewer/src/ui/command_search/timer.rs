@@ -6,7 +6,7 @@
 use super::Action;
 use super::calc::ascii;
 use super::entries::{Entry, Run};
-use aurora_i18n::tr;
+use aurora_i18n::{tr, tr_typed};
 use std::time::{Duration, Instant};
 
 /// The longest one: 99:59:59.
@@ -29,7 +29,7 @@ impl Timer {
         let title = if self.name.is_empty() {
             tr!("command-search-timer-ended").to_owned()
         } else {
-            tr!("command-search-timer-ended-named", name = self.name.as_str())
+            tr_typed!("command-search-timer-ended-named", name = self.name.as_str())
         };
         (title, in_words(self.length))
     }
@@ -106,7 +106,7 @@ pub(super) fn answers(typed: &str, timers: &Timers, now: Instant) -> Vec<Entry> 
             let row = if name.is_empty() {
                 tr!("command-search-timer-start", time = time)
             } else {
-                tr!("command-search-timer-start-named", time = time, name = name.as_str())
+                tr_typed!("command-search-timer-start-named", time = time, name = name.as_str())
             };
             vec![Entry::new(
                 "answer:timer".to_owned(),
@@ -144,7 +144,12 @@ fn called(name: &str, length: Duration) -> String {
 
 /// What is said when it starts.
 pub(super) fn started(length: Duration, name: &str) -> String {
-    tr!("command-search-timer-started", timer = called(name, length))
+    tr_typed!("command-search-timer-started", timer = called(name, length))
+}
+
+/// What is said when it is stopped, by what [`Timers::stop`] called it.
+pub(super) fn stopped(called: String) -> String {
+    tr_typed!("command-search-timer-stopped", timer = called)
 }
 
 /// `t`, or `t`, a time and a name. Anything else is a search.
@@ -315,7 +320,7 @@ fn clock(left: Duration) -> String {
 }
 
 /// "20 minutes 20 seconds".
-fn in_words(length: Duration) -> String {
+pub(super) fn in_words(length: Duration) -> String {
     let seconds = i64::try_from(length.as_secs()).unwrap_or(i64::MAX);
     let mut words = String::new();
     for part in [
@@ -495,5 +500,41 @@ mod tests {
         assert!(told[0].0.contains("tea"), "{told:?}");
         assert_eq!(told[1].0, tr!("command-search-timer-ended"));
         assert_eq!(told[1].1, tr!("command-search-timer-minutes", count = 5));
+    }
+
+    /// A name stays as it was typed, `L$` included, on a grid with a money
+    /// of its own.
+    #[test]
+    fn a_name_keeps_its_linden_dollars_on_every_grid() {
+        // the money is shared by every test of a run: a process of its own
+        const ALONE: &str = "AURORA_TEST_TIMER_MONEY_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::a_name_keeps_its_linden_dollars_on_every_grid");
+            let (_, name) = path.split_once("::").expect("test module path");
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the run on its own failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the run on its own ran this test:\n{stdout}");
+            return;
+        }
+        aurora_i18n::set_currency("G$");
+        assert!(tr!("ui-options-show-balance").contains("G$"), "the grid's own money");
+        let (now, length, name) = (Instant::now(), Duration::from_secs(300), "L$ rent");
+        let mut timers = Timers::default();
+        let row = |timers: &Timers, typed: &str| answers(typed, timers, now)[0].name.clone();
+        let start = row(&timers, &format!("t 5m {name}"));
+        timers.start(length, name.to_owned(), now);
+        let listed = row(&timers, "t");
+        let stopped = stopped(timers.stop(1).expect("it runs"));
+        timers.start(length, name.to_owned(), now);
+        let ended = timers.ended(now + length)[0].told().0;
+        for said in [start, listed, started(length, name), stopped, ended] {
+            assert!(said.contains(name), "{said}");
+        }
     }
 }
