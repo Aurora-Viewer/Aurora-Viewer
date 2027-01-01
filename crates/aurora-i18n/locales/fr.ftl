@@ -6220,6 +6220,7 @@ ui-notifications-hide-keep-in-bell = Masquer (reste dans la cloche)
 ui-notifications-open-conversation = Ouvrir la conversation
 ui-notifications-send-im = Envoyer un IM
 ui-notifications-bell-paused = Ne pas déranger : les notifications arrivent sans s'afficher
+ui-notifications-bell-panel-hint = Cliquez pour afficher les notifications et les commandes de pause.
 ui-notifications-bell-dnd-on-hint = Clic droit : ne pas déranger
 ui-notifications-bell-dnd-off-hint = Clic droit : désactiver ne pas déranger
 ui-notifications-more = { $count ->
@@ -6229,8 +6230,15 @@ ui-notifications-more = { $count ->
 ui-notifications-paused-hint = en pause tant que la souris est dessus
 ui-notifications-mark-all-read = Tout marquer lu
 ui-notifications-mark-all-read-tip = Les informations passent dans l'historique ; ce qui attend une réponse reste dans À traiter, marqué lu
-ui-notifications-dnd-banner = Ne pas déranger · les notifications arrivent sans s'afficher
-ui-notifications-dnd-off = Désactiver
+ui-notifications-dnd-description = Suspend les fenêtres de notification. Le viewer peut envoyer une réponse « Ne pas déranger » aux messages privés.
+ui-notifications-pause-group-notices = Suspendre les alertes des avis de groupe pendant { $minutes } minutes
+ui-notifications-group-notices-paused =
+    { $minutes ->
+        [one] Alertes des avis de groupe suspendues · 1 minute restante
+       *[other] Alertes des avis de groupe suspendues · { $minutes } minutes restantes
+    }
+ui-notifications-resume-group-notices = Réactiver les alertes des avis de groupe
+ui-notifications-group-notice-pause-hint = Pendant la pause, les avis de groupe ne déclenchent ni fenêtre, ni son, ni alerte sur le bureau. Les avis et leurs pièces jointes restent disponibles ici.
 ui-notifications-to-do = À traiter
 ui-notifications-history = Historique
 ui-notifications-nothing-to-do = Rien à traiter · tout est dans l'Historique

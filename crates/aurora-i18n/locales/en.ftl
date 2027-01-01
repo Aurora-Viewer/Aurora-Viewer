@@ -6208,6 +6208,7 @@ ui-notifications-hide-keep-in-bell = Hide (keep in bell)
 ui-notifications-open-conversation = Open the conversation
 ui-notifications-send-im = Send IM
 ui-notifications-bell-paused = Do Not Disturb: notifications arrive without showing
+ui-notifications-bell-panel-hint = Click to see notifications and pause controls.
 ui-notifications-bell-dnd-on-hint = Right-click to enable Do Not Disturb.
 ui-notifications-bell-dnd-off-hint = Right-click to disable Do Not Disturb.
 ui-notifications-more = { $count ->
@@ -6217,8 +6218,15 @@ ui-notifications-more = { $count ->
 ui-notifications-paused-hint = paused while the cursor is on it
 ui-notifications-mark-all-read = Mark all read
 ui-notifications-mark-all-read-tip = Informational notifications move to History. Notifications awaiting a response stay in To do and are marked as read.
-ui-notifications-dnd-banner = Do Not Disturb: notifications arrive without showing
-ui-notifications-dnd-off = Disable
+ui-notifications-dnd-description = Pause pop-ups. The viewer may send a Do Not Disturb reply to private IMs.
+ui-notifications-pause-group-notices = Pause group notice alerts for { $minutes } minutes
+ui-notifications-group-notices-paused =
+    { $minutes ->
+        [one] Group notice alerts paused · 1 minute left
+       *[other] Group notice alerts paused · { $minutes } minutes left
+    }
+ui-notifications-resume-group-notices = Resume group notice alerts
+ui-notifications-group-notice-pause-hint = While paused, group notices produce no pop-ups, sounds, or desktop alerts. Notices and their attachments remain available here.
 ui-notifications-to-do = To do
 ui-notifications-history = History
 ui-notifications-nothing-to-do = Nothing to do · everything is in the History

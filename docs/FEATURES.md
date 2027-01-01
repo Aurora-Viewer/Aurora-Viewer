@@ -434,6 +434,10 @@ simulator's physics.
   sends to the region shows as a card in the middle of the screen, like a
   friendship offer, and a group notice shows its group, its insignia and
   its attachment, ready to save.
+- **Quiet notifications for a while**: click the notification bell to turn
+  Do Not Disturb on or off, or pause only group notice alerts for 30 minutes.
+  Open the list to read paused notices and save their attachments, or resume
+  alerts early. The right-click menu also offers Do Not Disturb.
 - **Script errors where you look**: your own objects' errors show in red in
   the nearby chat instead of popping a window, and can also go to a chat
   channel for your logger script.

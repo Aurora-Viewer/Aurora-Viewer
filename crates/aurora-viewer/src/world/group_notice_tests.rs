@@ -132,6 +132,63 @@ fn a_notice_without_a_readable_bucket_still_shows_by_its_sender() {
     assert!(matches!(n.data, Data::None));
 }
 
+#[test]
+fn a_pause_keeps_group_notices_and_attachments_without_interrupting() {
+    let mut world = world();
+    let now = Instant::now();
+    world.notifications.set_group_notice_pause(now, true);
+    let mut malformed = notice(None);
+    malformed.binary_bucket = vec![0];
+    world.apply(NetEvent::InstantMessage(malformed));
+    world.apply(NetEvent::InstantMessage(notice(Some(("Texture kit", 6)))));
+    assert_eq!(world.notifications.listed().count(), 2);
+    assert!(world.notifications.listed().all(|notice| notice.quiet && !notice.read));
+    assert!(world.ui_sounds.is_empty());
+    assert!(world.attention.is_empty());
+    assert!(!world.status.dnd);
+    assert!(world.groups.group(&GROUP).expect("still a member").accept_notices);
+
+    let id = world.notifications.list.last().unwrap().id;
+    let (commands, _) = world.respond_notification(id, Response::Accept);
+    assert_eq!(answer(&commands).map(|a| a.0), Some(33));
+
+    let mut alert = notice(None);
+    alert.dialog = d::MESSAGEBOX;
+    world.apply(NetEvent::InstantMessage(alert));
+    assert!(!world.notifications.list.last().unwrap().quiet);
+    assert!(!world.attention.is_empty());
+
+    world.notifications.set_group_notice_pause(now, false);
+    world.apply(NetEvent::InstantMessage(notice(None)));
+    assert!(!world.notifications.list.last().unwrap().quiet);
+    assert!(world.ui_sounds.iter().any(|sound| matches!(sound, UiSound::GroupNotice)));
+}
+
+#[test]
+fn the_pause_expires_at_the_deadline_and_resets_with_the_session() {
+    use std::time::Duration;
+    let mut world = world();
+    let now = Instant::now();
+    let duration = notifications::Notifications::GROUP_NOTICE_PAUSE;
+    world.notifications.set_group_notice_pause(now, true);
+    assert_eq!(
+        world.notifications.group_notice_pause_remaining(now),
+        Some(Duration::from_secs(1800))
+    );
+    assert_eq!(
+        world
+            .notifications
+            .group_notice_pause_remaining(now + duration - Duration::from_millis(1)),
+        Some(Duration::from_millis(1))
+    );
+    assert_eq!(world.notifications.group_notice_pause_remaining(now + duration), None);
+    world.set_dnd(true);
+    world.set_dnd(false);
+    assert_eq!(world.notifications.group_notice_pause_remaining(now), Some(duration));
+    world.reset();
+    assert_eq!(world.notifications.group_notice_pause_remaining(now), None);
+}
+
 // The notice's line in its group's chat (FSGroupNoticesToIMLog,
 // LLHandlerUtil::logGroupNoticeToIMGroup).
 
