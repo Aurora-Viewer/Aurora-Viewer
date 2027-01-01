@@ -5095,7 +5095,8 @@ impl TextureStreamer {
     fn recompute_wants_in_turns_at(&mut self, begins: bool, now: Instant) {
         if begins {
             if !self.takes_turns() || self.entries.len() <= fit::IN_TURN {
-                self.recompute_wants_with(true, now);
+                // (one in turns that a pause in the drawing broke off is over)
+                self.recompute_wants();
                 return;
             }
             self.turns = Some(Turns::of(self.entries.keys().copied().collect()));

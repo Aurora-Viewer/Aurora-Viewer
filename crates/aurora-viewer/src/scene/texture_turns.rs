@@ -244,6 +244,57 @@ fn textures_may_come_and_go_during_a_pass_in_turns() {
     assert_eq!(s.wants_passes(), 3);
 }
 
+/// The drawing pauses in the middle of a pass, and most textures are gone when
+/// it goes on: the pass that few textures have at once is the only one then.
+#[test]
+fn a_pass_in_turns_that_was_broken_off_halves_nothing_after_one_at_once() {
+    for frames in 1..6 {
+        let mut s = place(MANY, false);
+        s.recompute_wants_in_turns(true);
+        for _ in 1..frames {
+            s.recompute_wants_in_turns(false);
+        }
+        assert!(s.turns.is_some());
+        for n in 1000..MANY {
+            s.entries.remove(&id(n));
+        }
+        s.recompute_wants_in_turns(true);
+        let after = found(&s);
+        for _ in 0..20 {
+            s.recompute_wants_in_turns(false);
+        }
+        assert!(found(&s) == after, "broken off in frame {frames}");
+    }
+}
+
+/// While much arrives, a texture that the camera is put on has no limit any
+/// more: also where that comes between its look and its turn to have its level.
+#[test]
+fn a_texture_in_focus_keeps_its_finer_level_through_a_pass_in_turns() {
+    let now = Instant::now();
+    let mut s = place(MANY, false);
+    s.adaptive.arrive(now);
+    s.adaptive.tick(now, true, false);
+    in_turns(&mut s);
+    sees(&mut s, MANY);
+    s.recompute_wants_in_turns(true);
+    while !s.turns.as_ref().unwrap().looked() {
+        s.recompute_wants_in_turns(false);
+    }
+    // (the card has a level of 256 pixels of each, the limit)
+    let picked: Vec<Uuid> = (0..MANY).filter(|n| size(*n) == 900.0 && n % 3 == 1 && n % 7 > 1).map(id).collect();
+    let limited: Vec<u8> = picked.iter().map(|id| s.entries[id].want).collect();
+    s.adaptive.focus.extend(picked.iter().copied());
+    s.refine_focus();
+    let finer: Vec<u8> = picked.iter().map(|id| s.entries[id].want).collect();
+    assert!(finer.iter().zip(&limited).all(|(finer, limited)| finer < limited));
+    while s.turns.is_some() {
+        s.recompute_wants_in_turns(false);
+    }
+    let after: Vec<u8> = picked.iter().map(|id| s.entries[id].want).collect();
+    assert_eq!(after, finer);
+}
+
 /// The frames of a place on a clock of its own: in each the pass, or its part
 /// of it, then the memory as it is read a few times a second, short all along.
 struct Frames {
