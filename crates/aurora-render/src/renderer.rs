@@ -20513,7 +20513,11 @@ impl Backend {
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
         // (so do the trails of a light painting, light_trail.rs)
         let trails_glow = !f.trails.is_empty() && f.sum.is_some_and(|what| what.shown != crate::SumShown::Nothing);
-        let glows = !lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true);
+        let particle_has_glow = lists
+            .particles
+            .iter()
+            .any(|p| p.flags & crate::particle_flags::BRIGHTNESS == 0 && (p.glow > 0.0 || p.prev_glow > 0.0));
+        let glows = !lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true) || particle_has_glow;
         // (and what an avatar wears may glow in one pose of a strobe, out of
         // sight in the last)
         match f.strobe.map(|what| what.step) {
@@ -20522,11 +20526,7 @@ impl Backend {
             Some(crate::StrobeStep::Over) | None => {}
         }
         let strobe_glows = self.strobe_glow && f.strobe.is_some();
-        let particle_has_glow = lists
-            .particles
-            .iter()
-            .any(|p| p.flags & crate::particle_flags::BRIGHTNESS == 0 && (p.glow > 0.0 || p.prev_glow > 0.0));
-        let glow_on = f.glow && !f.cutout && (glows || trails_glow || strobe_glows || particle_has_glow);
+        let glow_on = f.glow && !f.cutout && (glows || trails_glow || strobe_glows);
         // diagnostic: AURORA_GLOW_SKIP bits leave out a family of glowing faces
         // (2 opaque, 4 alpha pool, 8 blended)
         static GLOW_SKIP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
