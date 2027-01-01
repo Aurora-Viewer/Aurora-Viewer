@@ -724,6 +724,7 @@ pub enum CtxAction {
         url: String,
         says: String,
     },
+    HideSitePreviews(String),
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser whatever the browser choice, after the same link checks.
     OpenUrlExternal(String),
