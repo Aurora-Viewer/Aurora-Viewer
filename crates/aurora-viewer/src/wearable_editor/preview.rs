@@ -4,6 +4,9 @@
 //   newview/llvoavatarself.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewertexlayer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -37,9 +40,10 @@ use uuid::Uuid;
 
 const DEBOUNCE: Duration = Duration::from_millis(140);
 /// Wait for streamed layer maps to finish sharpening before the first local
-/// bake, as local outfit baking does (LLViewerTexLayerSetBuffer::isReadyToUpload).
-/// After this, accept whatever bake_ready pixels are resident so a stuck
-/// stream cannot block live edits forever.
+/// bake, as the Second Life viewer does (newview/llviewertexlayer.cpp,
+/// LLViewerTexLayerSetBuffer::isReadyToUpload). After this, accept whatever
+/// bake_ready pixels are resident so a stuck stream cannot block live edits
+/// forever.
 const SOURCE_WAIT: Duration = Duration::from_secs(5);
 /// Reads of a worn companion wearable before the preview gives up on it.
 const WEARABLE_TRIES: u32 = 3;
@@ -97,10 +101,22 @@ impl Preview {
         self.generation.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_sources_ready_at(&self) -> Option<Instant> {
+        self.sources_ready_at
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_sources_ready_at(&mut self, at: Option<Instant>) {
+        self.sources_ready_at = at;
+    }
+
     pub fn invalidate(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.changed = Some(Instant::now());
-        self.sources_ready_at = None;
+        // Keep sources_ready_at: a slider or tint edit does not change texture
+        // inputs, so the source wait must not restart. Texture revisions clear
+        // it in update when the maps themselves change.
         self.error = false;
         self.retired.extend(self.prepared.drain().map(|(_, value)| value));
         self.waiting.clear();
@@ -968,5 +984,57 @@ mod tests {
         assert!(idle.is_empty(), "past the try limit the preview stops asking");
         assert!(state.preview.error, "a permanent failure is visible to the UI");
         assert!(state.preview.wanted.is_empty());
+    }
+
+    #[test]
+    fn parameter_edits_keep_the_source_wait_deadline() {
+        // A ready, non-final streamed map starts the source wait. Slider and
+        // tint edits call invalidate without changing texture inputs: the
+        // deadline must stay, so after it expires later edits use DEBOUNCE.
+        let (world, mut state, _) = super::super::tests::fixture(4);
+        let texture = Uuid::from_u128(1378005);
+        assert!(state.set_texture(&world, 1, texture));
+        for item in world.inventory.items.values().filter(|item| matches!(item.asset_type, 5 | 13)) {
+            let bytes = crate::world::inventory::wearable::create((item.flags & 0xff) as u8, &item.name, world.agent_id).expect("wearable");
+            state.preview.cache(item.id, item.asset_id, Wearable::parse(&bytes).expect("asset"));
+        }
+        let mut scene = Scene::new(
+            std::env::temp_dir().join(format!("aurora-source-wait-{}", Uuid::new_v4())),
+            world.avatar_lib.clone(),
+        );
+        // Coarse streamed level: bake_ready, not bake_final while a finer one grows.
+        scene.textures.test_used(texture, 1, Some(2));
+        let draft = state.draft.as_ref().expect("draft");
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        for &id in state.preview.wanted.iter().filter(|id| **id != texture) {
+            scene.textures.test_used(id, 1, Some(0));
+        }
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        let ready_at = state
+            .preview
+            .test_sources_ready_at()
+            .expect("ready non-final maps start the source wait");
+        assert!(state.preview.receiver.is_none(), "the wait blocks the first bake");
+
+        // Parameter-only edit (State::changed -> invalidate).
+        state.preview.invalidate();
+        assert_eq!(
+            state.preview.test_sources_ready_at(),
+            Some(ready_at),
+            "slider and tint edits must keep the source wait deadline"
+        );
+
+        // After the wait expires, another parameter edit still keeps it, and
+        // update does not start a fresh five second wait.
+        let expired = Instant::now() - SOURCE_WAIT - Duration::from_millis(1);
+        state.preview.test_set_sources_ready_at(Some(expired));
+        state.preview.invalidate();
+        assert_eq!(state.preview.test_sources_ready_at(), Some(expired));
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        let kept = state.preview.test_sources_ready_at().expect("deadline survives the parameter edit");
+        assert!(
+            kept.elapsed() >= SOURCE_WAIT,
+            "after the source wait expires, later edits use the normal debounce instead of restarting it"
+        );
     }
 }
