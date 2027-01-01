@@ -1897,8 +1897,8 @@ impl CullView {
         sphere_inside(&self.planes, c, r).then(|| projected_size(c.distance(self.eye), r, self.tan_half_fov, self.screen_height))
     }
 
-    /// The same for an upright box: outside once its corner farthest along a
-    /// plane's normal is.
+    /// `sphere_visible` of an upright box: outside once its corner farthest
+    /// along a plane's normal is.
     #[inline]
     pub fn box_visible(&self, min: Vec3, max: Vec3) -> bool {
         let inside = |planes: &[Vec4; 6]| {
