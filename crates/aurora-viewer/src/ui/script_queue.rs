@@ -822,38 +822,27 @@ fn type_icon(ui: &mut egui::Ui, icon: &str, color: egui::Color32) {
     status_icon(ui, icon, color, TYPE_ICON);
 }
 
-/// The lines of a badge's mark, from the middle of its circle in points.
-type Mark = &'static [&'static [(f32, f32)]];
-
-/// The marks of the two results, larger than those cut out of their icons,
-/// which are hard to tell at this size.
-fn mark(icon: &str) -> Option<Mark> {
+/// The mark of a result, drawn over Tabler's filled circle: the one cut out
+/// of its circled icon is hard to tell at this size.
+fn mark(icon: &str) -> Option<&'static str> {
     match icon {
-        "circle-x-filled" => Some(&[&[(-2.6, -2.6), (2.6, 2.6)], &[(2.6, -2.6), (-2.6, 2.6)]]),
-        "circle-check-filled" => Some(&[&[(-3.4, 0.2), (-1.1, 2.5), (3.4, -2.3)]]),
+        "circle-x-filled" => Some("x"),
+        "circle-check-filled" => Some("check"),
         _ => None,
     }
 }
 
-/// The circle of Tabler's filled icons, 10 of their 24 units.
-const CIRCLE: f32 = 10.0 / 24.0;
-/// The width of a mark's lines.
-const MARK_WIDTH: f32 = 1.8;
+/// The side of a mark's icon, in a circle of 16.
+const MARK: f32 = 14.0;
 
 /// A status: its circle with its mark, or the icon as it is.
 fn badge_icon(ui: &mut egui::Ui, p: &Palette, icon: &str, color: egui::Color32, side: f32) -> egui::Response {
-    let Some(lines) = mark(icon) else {
+    let Some(mark) = mark(icon) else {
         return status_icon(ui, icon, color, side);
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.circle_filled(rect.center(), side * CIRCLE, color);
+    let resp = status_icon(ui, "circle-filled", color, side);
     // the window's own colour, as if cut out
-    let stroke = egui::Stroke::new(MARK_WIDTH, p.panel.to_opaque());
-    for line in lines {
-        let points = line.iter().map(|&(x, y)| rect.center() + Vec2::new(x, y)).collect();
-        painter.add(egui::Shape::line(points, stroke));
-    }
+    crate::ui::sheet::icon_at(ui, mark, resp.rect.center(), MARK, p.panel.to_opaque());
     resp
 }
 
@@ -1179,14 +1168,12 @@ mod tests {
     /// An object's first script sits as far under its header as the next
     /// script sits under it (the opened door: its header, script 0, script 1).
     #[test]
-    fn the_marks_fill_their_circle_and_stay_inside() {
+    fn the_marks_are_registered_icons() {
+        let ctx = egui::Context::default();
+        let icons = crate::ui::icons::Icons::load(&ctx, None);
         for icon in ["circle-x-filled", "circle-check-filled"] {
-            let points: Vec<_> = mark(icon).expect("drawn").iter().flat_map(|line| line.iter()).collect();
-            let far = points.iter().map(|(x, y)| x.hypot(*y)).fold(0.0, f32::max);
-            assert!(far + MARK_WIDTH / 2.0 < 16.0 * CIRCLE - 0.5, "{icon}: {far}");
-            // the icon's own mark is 4 points wide
-            let wide = points.iter().map(|(x, _)| x.abs()).fold(0.0, f32::max) * 2.0;
-            assert!(wide > 5.0, "{icon}: {wide}");
+            let mark = mark(icon).expect("drawn over the circle");
+            assert!(icons.get(mark).is_some() && icons.get("circle-filled").is_some(), "{mark}");
         }
         assert!(mark("clock-filled").is_none());
     }

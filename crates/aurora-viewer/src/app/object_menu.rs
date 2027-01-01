@@ -910,6 +910,8 @@ impl App {
             .filter_map(|w| w.recompile.as_ref())
             .flat_map(|r| r.objects.iter().map(|o| o.id).filter(|&id| r.needs_contents(id)))
             .collect();
+        // with no window open too: the last one may have closed on a save
+        self.recompile_expire_held();
         if self.object_menu.queues.is_empty() {
             return;
         }
@@ -945,7 +947,6 @@ impl App {
             }
         }
         self.recompile_opening();
-        self.recompile_expire_held();
         self.flush_build();
     }
 }

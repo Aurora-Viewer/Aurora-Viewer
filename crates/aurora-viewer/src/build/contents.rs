@@ -133,10 +133,13 @@ impl Contents {
     }
 
     /// A script was renamed here: its count goes with it, so that the new
-    /// name alone does not look like another save.
+    /// name alone does not look like another save. Another script may have
+    /// that name already: the higher count stays, as a lower one could hide a
+    /// save of that script's.
     fn editor_renamed(&mut self, object: Uuid, from: &str, to: &str) {
         let saves = self.editor_saves.get(&(object, from.to_owned())).copied().unwrap_or(0);
-        self.editor_saves.insert((object, to.to_owned()), saves);
+        let of_name = self.editor_saves.entry((object, to.to_owned())).or_default();
+        *of_name = saves.max(*of_name);
     }
 
     /// How many editor saves may have been of the script of that name.
@@ -764,11 +767,12 @@ mod tests {
             (2, 1)
         );
         assert_eq!(contents.editor_saves(Uuid::from_u128(4), "Door"), 0);
-        // its new name keeps the count, whatever that name had
+        // its new name keeps the count
         contents.editor_renamed(object, "Door", "Lamp");
         assert_eq!(contents.editor_saves(object, "Lamp"), 2);
+        // a script with fewer saves takes that name too: none is hidden
         contents.editor_renamed(object, "Chair", "Lamp");
-        assert_eq!(contents.editor_saves(object, "Lamp"), 1);
+        assert_eq!(contents.editor_saves(object, "Lamp"), 2);
     }
 
     /// Our own change (a rename, a removal, a new item) moves the generation,
