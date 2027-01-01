@@ -5432,7 +5432,6 @@ ui-profile-instant-message = Личное сообщение
 ui-people-instant-message-im = Личное сообщение (ЛС)
 world-groups-message-not-sent = Сообщение не отправлено
 world-groups-message-not-sent-reason = Сообщение не отправлено. { $reason }
-world-groups-message-still-processed = Сообщение ещё обрабатывается. Если оно не появится через несколько минут, сервер мог его отбросить. Закройте и снова откройте разговор либо войдите заново и повторите попытку.
 world-groups-action-denied-reason = Действие запрещено. { $reason }
 world-groups-could-not-join-the-session-reason = Не удалось присоединиться к сеансу чата. { $reason }
 world-groups-the-session-was-closed-reason = Сеанс чата завершён. { $reason }

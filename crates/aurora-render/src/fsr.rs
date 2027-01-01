@@ -21,7 +21,8 @@
 //! the blended faces, the particles and the water (FSR's autogen reactive
 //! pass, `AURORA_FSR_REACTIVE=0` turns it off): the scene before them has
 //! the reflections of its opaque faces, which are not theirs
-//! (`Fsr::before_blend`). The transparency and
+//! (`Fsr::before_blend`). Unlike the SDK's, it leaves its history to what
+//! does not move (`AURORA_FSR_STILL=0`: as the SDK). The transparency and
 //! composition mask marks the faces with a running texture animation, read
 //! from the prepass's normals (`NORMAL_COMPOSITION` in common.wgsl,
 //! `AURORA_FSR_COMPOSITION=0` turns it off). The exposure is 1 (FSR's tone
@@ -37,6 +38,9 @@ const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const MASKS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ACCUMULATION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// The frames each pixel has accumulated, and the luma one the reactive mask
+/// marked remembers (reactivity.wgsl `MarkedStill`).
+const COUNT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The shading change pyramid's levels read (ffx_fsr3upscaler_shading_change.h
 /// s_MipLevelsToUse).
@@ -97,6 +101,13 @@ pub(crate) fn reactive_on() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_FSR_REACTIVE").map_or(true, |v| v.trim() != "0"))
 }
 
+/// `AURORA_FSR_STILL=0`: what the reactive mask marks loses its history even
+/// where nothing moves, as before (read once).
+pub(crate) fn keep_still() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_FSR_STILL").map_or(true, |v| v.trim() != "0"))
+}
+
 /// `AURORA_FSR_COMPOSITION=0`: no transparency and composition mask (read
 /// once).
 fn composition_on() -> bool {
@@ -149,7 +160,8 @@ struct FsrU {
     composition_on: f32,
     /// The pixels between RCAS's taps (`FrameInputs::sharpen_step`).
     rcas_step: f32,
-    pad: f32,
+    /// `FrameInputs::keep_still`.
+    keep_still: f32,
 }
 
 /// What the frame gives FSR.
@@ -169,6 +181,9 @@ pub(crate) struct FrameInputs {
     /// The renderer filled [`Fsr::before_blend`] this frame: the generated
     /// reactive mask compares it, in the scene copy's place.
     pub before_blend: bool,
+    /// What the reactive mask marks keeps its history where it does not move
+    /// ([`keep_still`]).
+    pub keep_still: bool,
 }
 
 /// The shared inputs, made by the renderer.
@@ -516,7 +531,7 @@ impl Fsr {
                 &l_reactivity,
                 "fsr prepare reactivity",
                 "fs_prepare_reactivity",
-                &[MASKS_FORMAT, ACCUMULATION_FORMAT],
+                &[MASKS_FORMAT, COUNT_FORMAT],
             ),
             luma_instability: pipeline(
                 device,
@@ -610,8 +625,8 @@ impl Fsr {
         let shading_change = view(device, "fsr shading change", half, ACCUMULATION_FORMAT);
         let masks = view(device, "fsr dilated reactive masks", size, MASKS_FORMAT);
         let accumulation = [
-            view(device, "fsr accumulation", size, ACCUMULATION_FORMAT),
-            view(device, "fsr accumulation", size, ACCUMULATION_FORMAT),
+            view(device, "fsr accumulation", size, COUNT_FORMAT),
+            view(device, "fsr accumulation", size, COUNT_FORMAT),
         ];
         // (the renderer copies the scene into the one a frame writes last:
         // `before_blend`)
@@ -916,7 +931,7 @@ impl Fsr {
             reactive_on: if reactive_on() { 1.0 } else { 0.0 },
             composition_on: if composition_on() { 1.0 } else { 0.0 },
             rcas_step: f.sharpen_step.max(1) as f32,
-            pad: 0.0,
+            keep_still: if f.keep_still { 1.0 } else { 0.0 },
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
         // nothing pushed yet: 0 is the farthest in reverse-Z
@@ -1344,6 +1359,323 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         // a frame without reflections: the scene copy is the scene before
         // the blended faces, as it was
         assert_eq!(halves(false), (true, true));
+    }
+
+    /// A small scene drawn through every pass of FSR (32 x 32 rebuilt at
+    /// 48 x 48, the quality mode), each frame with its own sub-pixel offset as
+    /// the renderer draws it. `shade` gives the scene before the blended faces
+    /// and the final colour, at a place in render pixels and a frame.
+    struct Stand {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        fsr: Fsr,
+        opaque: wgpu::Texture,
+        color: wgpu::Texture,
+        reader: wgpu::ComputePipeline,
+        frame: u32,
+    }
+
+    impl Stand {
+        const RENDER: u32 = 32;
+        const DISPLAY: u32 = 48;
+
+        /// None on a machine without an adapter. The test holds the GPU lock.
+        fn new() -> Option<Self> {
+            let (device, queue) = crate::test_gpu::device()?;
+            let side = Self::RENDER;
+            let made = |label, format, usage| crate::renderer::make_view(&device, label, side, side, format, 1, usage);
+            let read = wgpu::TextureUsages::TEXTURE_BINDING;
+            let (opaque, opaque_view) = made("scene copy", COLOR_FORMAT, read | wgpu::TextureUsages::COPY_DST);
+            let (color, color_view) = made("colour", COLOR_FORMAT, read | wgpu::TextureUsages::COPY_DST);
+            // never written, so 0: everything is as far as the sky, and the
+            // prepass gave no motion
+            let depth_format = wgpu::TextureFormat::Depth32Float;
+            let (_, depth) = made("depth", depth_format, read);
+            let (_, motion) = made("motion", COLOR_FORMAT, read);
+            let fsr = Fsr::new(
+                &device,
+                (side, side),
+                (Self::DISPLAY, Self::DISPLAY),
+                depth_format,
+                &Inputs {
+                    color: &color_view,
+                    depth: &depth,
+                    motion: &motion,
+                    opaque: &opaque_view,
+                },
+            );
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(
+                    r#"
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1)
+fn read(@builtin(global_invocation_id) id: vec3<u32>) {
+    out[id.y * textureDimensions(image).x + id.x] = textureLoad(image, vec2<i32>(id.xy), 0).x;
+}"#
+                    .into(),
+                ),
+            });
+            let reader = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("read"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            Some(Self {
+                device,
+                queue,
+                fsr,
+                opaque,
+                color,
+                reader,
+                frame: 0,
+            })
+        }
+
+        fn fill(&self, texture: &wgpu::Texture, grey: impl Fn(Vec2) -> f32, jitter: Vec2) {
+            // (a half float's bits, of a number in its normal range)
+            let half = |v: f32| ((v.to_bits() >> 13) - (112 << 10)) as u16;
+            let pixels: Vec<[u16; 4]> = (0..Self::RENDER * Self::RENDER)
+                .map(|i| {
+                    // the jitter moved the image: the pixel shows what stands
+                    // that much before it
+                    let at = Vec2::new((i % Self::RENDER) as f32, (i / Self::RENDER) as f32) + 0.5 - jitter;
+                    let v = half(grey(at));
+                    [v, v, v, half(1.0)]
+                })
+                .collect();
+            self.queue.write_texture(
+                texture.as_image_copy(),
+                bytemuck::cast_slice(&pixels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(Self::RENDER * 8),
+                    rows_per_image: None,
+                },
+                texture.size(),
+            );
+        }
+
+        /// The next frame's image, tone mapped (0..1), a grey a display pixel.
+        fn draw(&mut self, shade: impl Fn(Vec2, u32) -> (f32, f32), keep_still: bool) -> Vec<f32> {
+            let frame = self.frame;
+            let i = u64::from(frame % jitter_phase_count(Self::RENDER, Self::DISPLAY)) + 1;
+            let jitter = Vec2::new(crate::renderer::halton(i, 2), -crate::renderer::halton(i, 3));
+            self.fill(&self.opaque, |at| shade(at, frame).0, jitter);
+            self.fill(&self.color, |at| shade(at, frame).1, jitter);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(Self::DISPLAY * Self::DISPLAY) * 4,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.fsr.encode(
+                &self.queue,
+                &mut encoder,
+                &FrameInputs {
+                    motion_reproj: Mat4::IDENTITY.to_cols_array_2d(),
+                    proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1),
+                    jitter,
+                    reset: frame == 0,
+                    motion_on: true,
+                    sharpness: None,
+                    sharpen_step: 1,
+                    before_blend: false,
+                    keep_still,
+                },
+            );
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.reader.get_bind_group_layout(0),
+                entries: &[entry_tex(0, &self.fsr.output), entry_buf(1, &buffer)],
+            });
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.reader);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(Self::DISPLAY, Self::DISPLAY, 1);
+            }
+            self.queue.submit([encoder.finish()]);
+            self.frame += 1;
+            let image: Vec<f32> = crate::test_gpu::read(&self.device, &self.queue, &buffer);
+            image.iter().map(|v| v / (1.0 + v)).collect()
+        }
+    }
+
+    /// How much a pixel changes from one frame to the next on average, once
+    /// FSR has settled, over its whole sequence of offsets. The image has the
+    /// contrast of the scene: black or one grey would hold still too.
+    fn shake(shade: impl Fn(Vec2, u32) -> (f32, f32) + Copy, keep_still: bool) -> Option<f32> {
+        let mut stand = Stand::new()?;
+        let phases = jitter_phase_count(Stand::RENDER, Stand::DISPLAY);
+        for _ in 0..phases * 4 {
+            stand.draw(shade, keep_still);
+        }
+        let mut last = stand.draw(shade, keep_still);
+        let mut sum = 0.0;
+        for _ in 0..phases {
+            let image = stand.draw(shade, keep_still);
+            sum += image.iter().zip(&last).map(|(a, b)| (a - b).abs()).sum::<f32>() / image.len() as f32;
+            last = image;
+        }
+        let (dark, bright) = last
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        // (the sky of these scenes is 4, 0.8 tone mapped)
+        assert!(
+            (bright - 0.8).abs() < 0.05 && dark < bright - 0.1,
+            "the scene is drawn: {dark} to {bright}"
+        );
+        Some(sum / phases as f32)
+    }
+
+    /// Blended leaves that stand still hold still. The reactive mask marks
+    /// them, moving or not, and FSR dropped nine tenths of its history there
+    /// at every frame: each frame's sub-pixel offset showed, and the scenery
+    /// behind an archway trembled before a bright sky (#4855).
+    #[test]
+    fn a_still_blended_face_holds_still() {
+        let _gpu = crate::test_gpu::lock();
+        // thin slanted blades, dark against a bright sky, then twigs thinner
+        // than a pixel
+        for width in [1.6, 0.6] {
+            let blades = |at: Vec2| if (at.x + at.y * 0.3).rem_euclid(5.0) < width { 0.05 } else { 4.0 };
+            let Some(opaque) = shake(|at, _| (blades(at), blades(at)), true) else {
+                return;
+            };
+            let before = shake(|at, _| (4.0, blades(at)), false).expect("the same device");
+            let now = shake(|at, _| (4.0, blades(at)), true).expect("the same device");
+            assert!(
+                before > opaque * 10.0,
+                "the scene shows the fault: {before} against {opaque}, {width} px"
+            );
+            assert!(now < before / 6.0, "blended {now}, before {before}, opaque {opaque}, {width} px");
+        }
+    }
+
+    /// A blended thing that gives FSR no motion, as a particle or what moves
+    /// behind a still pane, leaves no more behind it than when every blended
+    /// pixel lost its history.
+    #[test]
+    fn a_moving_blended_thing_leaves_no_trail() {
+        const START: u32 = 72;
+        let _gpu = crate::test_gpu::lock();
+        // a dark disc crosses a lit ground with a faint pattern, a pixel a frame
+        let centre = |frame: u32| Vec2::new(frame as f32 - START as f32 - 6.0, 16.0);
+        let disc = |at: Vec2, frame: u32| {
+            let lit = 1.0 + 0.2 * (at.x * 0.7).sin() * (at.y * 0.9).cos();
+            (lit, if at.distance(centre(frame)) < 4.0 { lit * 0.1 } else { lit })
+        };
+        // the same disc, opaque, passing behind a still dark pane
+        let behind_a_pane = |at: Vec2, frame: u32| {
+            let scene = disc(at, frame).1 * 2.0;
+            (scene, scene * 0.3)
+        };
+        // the worst and the mean of what it left 2 to 10 pixels behind it
+        let wake = |pane: bool, keep_still: bool| {
+            let shade = |at: Vec2, frame: u32| if pane { behind_a_pane(at, frame) } else { disc(at, frame) };
+            let mut stand = Stand::new()?;
+            for _ in 0..START {
+                stand.draw(shade, keep_still);
+            }
+            let clean = stand.draw(shade, keep_still);
+            let (mut worst, mut sum, mut count) = (0.0f32, 0.0f32, 0);
+            for frame in START + 1..START + 36 {
+                let image = stand.draw(shade, keep_still);
+                // the disc is drawn, where it is now
+                let middle = (centre(frame) * (Stand::DISPLAY as f32 / Stand::RENDER as f32)).as_ivec2();
+                if (2..Stand::DISPLAY as i32 - 2).contains(&middle.x) {
+                    let i = (middle.y * Stand::DISPLAY as i32 + middle.x) as usize;
+                    assert!(image[i] < clean[i] - 0.2, "the disc at {middle}: {} on {}", image[i], clean[i]);
+                }
+                for (i, (now, was)) in image.iter().zip(&clean).enumerate() {
+                    let i = i as u32;
+                    let at = Vec2::new((i % Stand::DISPLAY) as f32, (i / Stand::DISPLAY) as f32) + 0.5;
+                    let behind = centre(frame) - at * (Stand::RENDER as f32 / Stand::DISPLAY as f32);
+                    if behind.y.abs() < 3.0 && (6.0..14.0).contains(&behind.x) {
+                        worst = worst.max((now - was).abs());
+                        sum += (now - was).abs();
+                        count += 1;
+                    }
+                }
+            }
+            Some((worst, sum / count as f32))
+        };
+        for pane in [false, true] {
+            let Some(before) = wake(pane, false) else {
+                return;
+            };
+            let now = wake(pane, true).expect("the same device");
+            assert!(now.1 < before.1 + 0.005, "trail {now:?}, before {before:?}");
+            assert!(now.0 < before.0 + 0.03, "trail {now:?}, before {before:?}");
+        }
+    }
+
+    /// What passed behind a still pane leaves nothing of its own behind it
+    /// where the ground has two tones, one darker and one brighter than it:
+    /// what is there then is the same whatever passed.
+    #[test]
+    fn what_passes_before_two_tones_leaves_no_grey() {
+        const START: u32 = 72;
+        // the frames from one crossing to the next, and the crossings
+        const LAP: u32 = 53;
+        const LAPS: u32 = 3;
+        // the row of the image where the two tones meet
+        const LINE: u32 = Stand::DISPLAY / 2;
+        let _gpu = crate::test_gpu::lock();
+        let centre = |frame: u32| {
+            let since = (frame + LAP - START % LAP) % LAP;
+            Vec2::new(since as f32 - 6.0, 16.0)
+        };
+        // the images through the pane as discs of this grey pass behind it
+        let images = |grey: f32| {
+            let shade = |at: Vec2, frame: u32| {
+                let ground = if at.y < 16.0 { 0.6 } else { 6.0 };
+                let scene = if at.distance(centre(frame)) < 4.0 { grey } else { ground };
+                (scene, scene * 0.3)
+            };
+            let mut stand = Stand::new()?;
+            let drawn: Vec<Vec<f32>> = (0..START + LAP * LAPS).map(|_| stand.draw(shade, true)).collect();
+            Some(drawn)
+        };
+        let Some(dark) = images(0.2) else {
+            return;
+        };
+        let (grey, bright) = (images(2.5).expect("the same device"), images(9.0).expect("the same device"));
+        // how far from the image after a dark disc, 6 to 14 pixels behind: the
+        // mean of each row, with its sign and without
+        let apart = |other: &[Vec<f32>], row: u32| {
+            let (mut signed, mut size, mut count) = (0.0f32, 0.0f32, 0);
+            for frame in START + 1..START + LAP * LAPS {
+                for x in 0..Stand::DISPLAY {
+                    let at = (x as f32 + 0.5) * (Stand::RENDER as f32 / Stand::DISPLAY as f32);
+                    if (6.0..14.0).contains(&(centre(frame).x - at)) {
+                        let (frame, i) = (frame as usize, (row * Stand::DISPLAY + x) as usize);
+                        signed += other[frame][i] - dark[frame][i];
+                        size += (other[frame][i] - dark[frame][i]).abs();
+                        count += 1;
+                    }
+                }
+            }
+            (signed.abs() / count as f32, size / count as f32)
+        };
+        for row in LINE - 5..LINE + 5 {
+            // a bright disc and a dark one leave the same image
+            let (_, size) = apart(&bright, row);
+            assert!(size < 0.005, "row {row}, a bright disc: {size}");
+            // After a grey one the line between the tones settles again from
+            // another frame: it goes to one side of its colour and to the
+            // other, which a grey left there does not. Beside the line there
+            // is nothing to settle.
+            let (tint, size) = apart(&grey, row);
+            assert!(tint < 0.03, "row {row}, a grey disc: {tint}");
+            assert!(size < 0.02 || row.abs_diff(LINE) < 2, "row {row}, a grey disc: {size}");
+        }
     }
 
     /// A photo drawn at twice its size and then reduced is as sharp as an
