@@ -98,7 +98,8 @@ pub(crate) struct Blur {
     scale: f32,
     intermediate: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
-    groups: [wgpu::BindGroup; 2],
+    /// With the alpha of `source`, then for an opaque blur whatever it is.
+    groups: [[wgpu::BindGroup; 2]; 2],
 }
 
 impl Blur {
@@ -106,9 +107,7 @@ impl Blur {
         self.size == size && self.scale == scale
     }
 
-    /// `opaque`: whatever the alpha of `source` (the window's own holds what
-    /// its interface covers under frame generation, fg_interface.rs).
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], scale: f32, opaque: bool) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], scale: f32) -> Self {
         let texture = |label, size: [u32; 2]| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -169,12 +168,13 @@ impl Blur {
             ..Default::default()
         });
         // Constant radius in UI points, independent of window size or DPI.
-        let opaque = f32::from(u8::from(opaque));
-        let groups = [
-            (&view, [STEP * scale / size[0] as f32, 0.0, 0.0, opaque]),
-            (&intermediate, [0.0, STEP * scale / size[1] as f32, 0.0, opaque]),
-        ]
-        .map(|(source, direction)| {
+        let passes = |opaque: f32| {
+            [
+                (&view, [STEP * scale / size[0] as f32, 0.0, 0.0, opaque]),
+                (&intermediate, [0.0, STEP * scale / size[1] as f32, 0.0, opaque]),
+            ]
+        };
+        let group = |(source, direction): (&wgpu::TextureView, [f32; 4])| {
             let uniform = crate::gpu_alloc::buffer_init(
                 device,
                 "UI backdrop direction",
@@ -199,7 +199,8 @@ impl Blur {
                     },
                 ],
             })
-        });
+        };
+        let groups = [0.0, 1.0].map(|opaque| passes(opaque).map(group));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("UI backdrop"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ui_blur.wgsl").into()),
@@ -245,8 +246,10 @@ impl Blur {
         }
     }
 
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
-        self.passes(encoder, output, None);
+    /// `opaque`: whatever the alpha of `source` (the window's own holds what
+    /// its interface covers under frame generation, fg_interface.rs).
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, opaque: bool) {
+        self.passes(encoder, output, None, opaque);
     }
 
     /// The rectangles to blur `area` of the output alone ([x, y, width,
@@ -257,12 +260,12 @@ impl Blur {
 
     /// `encode` for a part of the output: `part.source` of the source holds
     /// the image to blur, the rest of the output keeps what it had.
-    pub fn encode_part(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, part: &Part) {
-        self.passes(encoder, output, Some([part.half, part.output]));
+    pub fn encode_part(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, part: &Part, opaque: bool) {
+        self.passes(encoder, output, Some([part.half, part.output]), opaque);
     }
 
-    fn passes(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, scissors: Option<[[u32; 4]; 2]>) {
-        let targets = [&self.intermediate, output].into_iter().zip(&self.groups);
+    fn passes(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, scissors: Option<[[u32; 4]; 2]>, opaque: bool) {
+        let targets = [&self.intermediate, output].into_iter().zip(&self.groups[usize::from(opaque)]);
         for (pass_index, (view, group)) in targets.enumerate() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("UI backdrop blur"),
@@ -423,8 +426,8 @@ mod tests {
             return;
         };
         let (side, format) = (64, wgpu::TextureFormat::Rgba8Unorm);
+        let blur = Blur::new(&device, format, [side, side], 1.0);
         for (opaque, alpha) in [(true, 255), (false, 0)] {
-            let blur = Blur::new(&device, format, [side, side], 1.0, opaque);
             queue.write_texture(
                 blur.source.as_image_copy(),
                 &[120, 60, 30, 0].repeat((side * side) as usize),
@@ -444,7 +447,7 @@ mod tests {
                 mapped_at_creation: false,
             });
             let mut encoder = device.create_command_encoder(&Default::default());
-            blur.encode(&mut encoder, &view);
+            blur.encode(&mut encoder, &view, opaque);
             encoder.copy_texture_to_buffer(
                 output.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {

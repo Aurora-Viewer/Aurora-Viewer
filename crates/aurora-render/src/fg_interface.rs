@@ -1487,13 +1487,13 @@ mod tests {
                 windows.begin(&device, &mut encoder, &window, None, false);
             }
             assert_eq!(windows.apart(), apart);
-            glass.encode(&mut encoder, &texture);
+            glass.encode(&mut encoder, &texture, windows.apart());
             for (first, soften) in [(menu, false), (softened, true)] {
                 egui_pass(&egui, &sd, &mut encoder, &view, &primitives[..first], wgpu::LoadOp::Load);
                 if soften {
                     soft.encode(&mut encoder, &texture, under);
                 } else {
-                    glass.encode_over(&mut encoder, &texture, over);
+                    glass.encode_over(&mut encoder, &texture, over, windows.apart());
                 }
                 for primitive in &mut primitives[..first] {
                     primitive.clip_rect = Rect::NOTHING;

@@ -17690,7 +17690,7 @@ impl Backend {
                 if self.ui_targets_backoff.ready(now) {
                     let format = self.config.format;
                     let (blur, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                        crate::ui_blur::Blur::new(&self.device, format, size, ui.pixels_per_point, false)
+                        crate::ui_blur::Blur::new(&self.device, format, size, ui.pixels_per_point)
                     });
                     if self.memory_refused(refused) || crate::gpu_alloc::ui_targets_refused(size) {
                         log::warn!("interface blur: out of video memory, the windows go without it for now");
@@ -25340,11 +25340,11 @@ impl Backend {
         if let Some(ui) = &mut ui {
             if window_glass && let Some(glass) = &self.ui_glass {
                 let scene = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
-                glass.encode(&mut encoder, scene);
+                glass.encode(&mut encoder, scene, self.fg_interface.apart());
             }
             if let (Some(boundary), Some(blur)) = (blur_boundary, &self.ui_blur) {
                 draw_ui(&mut encoder, &surface_view, &ui.primitives[..boundary]);
-                blur.encode(&mut encoder, &present_view);
+                blur.encode(&mut encoder, &present_view, false);
                 // egui starts its mesh-buffer iterators at zero on each render.
                 // Empty clips advance them without drawing the lower layers a
                 // second time. Buffers and texture uploads remain shared.
@@ -25362,7 +25362,7 @@ impl Backend {
                     if soft {
                         self.ui_soft.encode(&mut encoder, surface_tex.texture(), area);
                     } else if let Some(glass) = &self.ui_glass {
-                        glass.encode_over(&mut encoder, surface_tex.texture(), area);
+                        glass.encode_over(&mut encoder, surface_tex.texture(), area, self.fg_interface.apart());
                     }
                     // (as under a modal: drawn already, their buffers passed)
                     for primitive in &mut ui.primitives[..first] {
