@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h,
-//   llcharacter/llmotioncontroller.cpp, llcharacter/llmotioncontroller.h
+//   llcharacter/lljoint.h, llcharacter/llkeyframemotion.cpp,
+//   llcharacter/llkeyframemotion.h, llcharacter/llmotioncontroller.cpp,
+//   llcharacter/llmotioncontroller.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -21,7 +22,8 @@ use std::marker::PhantomData;
 const MAX_ANIM_DURATION: f32 = 60.0;
 const MAX_JOINTS: usize = 256;
 const MAX_KEYS: usize = 16384;
-const LL_MAX_PELVIS_OFFSET: f32 = 5.0;
+/// How far an animation may move a joint on each axis (m).
+pub const LL_MAX_PELVIS_OFFSET: f32 = 5.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RotKey {

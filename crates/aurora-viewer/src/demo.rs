@@ -175,6 +175,9 @@ pub mod coplanar_decal;
 /// (AURORA_DEMO_COPLANAR_LAYERS).
 #[path = "demo_coplanar_layers.rs"]
 pub mod coplanar_layers;
+/// Two residents drawn away from their seats (AURORA_DEMO_COUPLE_DANCE).
+#[path = "demo_couple_dance.rs"]
+pub mod couple_dance;
 #[path = "demo_crowd_skin.rs"]
 pub(crate) mod crowd_skin;
 /// AURORA_DEMO_DECK: a wide pale deck over a white floor.

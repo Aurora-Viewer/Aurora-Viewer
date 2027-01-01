@@ -5399,6 +5399,7 @@ To check with these scenarios:
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
+| `AURORA_DEMO_COUPLE_DANCE=<m>` | Two residents whose dance draws them `m` metres from their seats (see Details) |
 | `AURORA_DEMO_DISPLAYNAME="<name>"` | Display name change (simulated) |
 | `AURORA_DEMO_DISPLAYNAME_ERROR=<error_tag>` | Server error on the name change |
 
@@ -6199,6 +6200,18 @@ tests do not establish that this report uses an invalid joint or index.
   stand on the plaza; only the cushion goes. Screenshots with
   `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_CAMERA=close,830,330,40` and
   `AURORA_CAPTURE_FRAMES=760,850,960`.
+- **`AURORA_DEMO_COUPLE_DANCE=<metres>`** (3 if not a number, 5 at most):
+  from frame 60, Dancer1 and Dancer2 sit on a violet couples dancer whose
+  animations draw them that far to the left of it, as on the grid. They
+  must be on screen wherever the camera looks at them from, in full or as
+  their card: with their seats out of the view they vanished (AV-5714).
+  Put more people behind them than the avatar limit, and look at the couple
+  on the right of the picture: `AURORA_DEMO_CROWD=14`,
+  `AURORA_MAX_AVATARS=5`, `AURORA_DEMO_POS=129,133`,
+  `AURORA_DEMO_VIEW=0.8,0,0.5,5,2.5,0.3,50` and
+  `AURORA_CAPTURE_FRAMES=620`. With `AURORA_MAX_AVATARS=1` and
+  `AURORA_DEMO_VIEW=0.8,0,0.5,5,-0.5,0.3,50` both are cards, which must be
+  whole and stand where they dance.
 
 Concurrent object editing: `build-edit` opens the real Build menu while IK
 is active, `build-before` reopens IK while preserving a selected linked prim,

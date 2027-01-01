@@ -626,6 +626,14 @@ impl FaceDraw {
     }
 }
 
+/// How far the middle of an avatar's posed body may stand from its position
+/// and count as being there (m): sitting, leaning, an arm raised.
+const BODY_SLACK: f32 = 0.3;
+/// The furthest a posed body is measured from its avatar's position (m): an
+/// animation moves the pelvis by LL_MAX_PELVIS_OFFSET at most on each axis,
+/// and the middle of the body stands about a metre around it.
+const BODY_REACH: f32 = aurora_assets::anim::LL_MAX_PELVIS_OFFSET * 1.732_051 + 1.5;
+
 /// Per-object GPU data kept by the scene (indexed like the object slab).
 #[derive(Default)]
 pub struct ObjGpu {
@@ -769,6 +777,27 @@ impl ObjGpu {
         } else {
             self.wide.unwrap_or((self.center, self.radius))
         }
+    }
+
+    /// Where an avatar is drawn: its position, or the middle of its posed body
+    /// less [`BODY_SLACK`] where an animation takes it further than that (the
+    /// seats of a couples dancer, furniture, some dances). A raised arm or a
+    /// step moves nothing. The reference viewers use the middle of the
+    /// drawn extents (LLVOAvatar::calculateSpatialExtents, mImpostorOffset;
+    /// Second Life viewer, indra/newview/llvoavatar.cpp).
+    pub fn body_place(&self) -> Vec3 {
+        let Some((middle, _)) = self.posed_sphere else {
+            return self.center;
+        };
+        let away = middle - self.center;
+        self.center + away * (1.0 - BODY_SLACK / away.length().max(BODY_SLACK))
+    }
+
+    /// Whether an avatar may be seen in `view`: what it wears reaches about
+    /// 1.6 m around it, and its body is where `sphere` culls it, so that what
+    /// the GPU would draw never counts as out of the view.
+    pub fn body_in_view(&self, view: &CullView) -> bool {
+        view.sphere_visible(self.body_place(), 1.6) || self.posed_sphere.is_some_and(|(c, r)| view.sphere_visible(c, r))
     }
 
     fn collect_outline(
@@ -6963,7 +6992,7 @@ impl Scene {
             Some(model * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&b.inverse_bind))
         })?;
         // a palette not posed yet collapses the body (or throws it away)
-        (c.is_finite() && (0.3..8.0).contains(&r) && c.distance(pos) < 4.0).then_some((c, r))
+        (c.is_finite() && (0.3..8.0).contains(&r) && c.distance(pos) < BODY_REACH).then_some((c, r))
     }
 
     // ------------------------------------------------------------ terrain & water
@@ -7543,13 +7572,7 @@ impl Scene {
             self.list_index.verify(&self.gpu);
         }
         let by_index = index_mode != list_index::Mode::Walk;
-        let avatar_distance = |i: usize, g: &ObjGpu| {
-            if Some(i) == self.agent_idx {
-                -1.0
-            } else {
-                g.center.distance(view.eye)
-            }
-        };
+        let avatar_distance = |i: usize, g: &ObjGpu| self.avatar_distance(i, g, view.eye);
         // (those the photo's isolation leaves out take no place, not even
         // as an impostor)
         // (but those a strobe leaves out for a frame keep theirs: nobody else
@@ -7575,29 +7598,7 @@ impl Scene {
         for &index in self.portals.planes.keys() {
             avatar_ok[index] = true;
         }
-        // (as when drawn in full, one still loading is a cloud until it is
-        // complete, and one over the complexity limit is its silhouette)
-        let imp_avatars: Vec<impostors::Far> = avatars
-            .iter()
-            .filter(|(_, index)| !avatar_ok.get(*index).copied().unwrap_or(false))
-            .filter(|(_, index)| !self.portals.planes.contains_key(index))
-            .filter_map(|&(d, i)| {
-                let g = self.gpu.get(i)?;
-                let loading = self.loading.blocks(i, self.hide_loading);
-                (d < dd && !g.faces.is_empty() && !loading).then(|| impostors::Far {
-                    idx: i,
-                    record: if self.geometry_pressure > 0 && self.ready_for_focus(i) {
-                        g.faces[0].record
-                    } else {
-                        u32::MAX
-                    },
-                    center: g.center,
-                    distance: d,
-                    in_view: view.sphere_visible(g.center, 1.6),
-                    silhouette: self.too_complex.contains(&i),
-                })
-            })
-            .collect();
+        let imp_avatars = self.carded_avatars(&avatars, &avatar_ok, view);
         let mut avatar_far = vec![false; self.gpu.len()];
         for a in &imp_avatars {
             avatar_far[a.idx] = true;
@@ -7655,8 +7656,8 @@ impl Scene {
         // A newly full wearer may have used preview levels for the card.
         // Recheck the outfit at the next sync even if the camera is still.
         let mut promoted = FastSet::default();
-        // Reuse the view test and distances needed for the avatar counts.
-        for &(distance, i) in &avatars {
+        // Reuse the view test needed for the avatar counts.
+        for &(_, i) in &avatars {
             let mut st = 0;
             if self.too_complex.contains(&i) {
                 self.stats.avatars.silhouettes += 1;
@@ -7669,16 +7670,10 @@ impl Scene {
             if avatar_ok[i] {
                 self.stats.avatars.full += 1;
                 st |= avatar_state::FULL;
-                if view.sphere_visible(self.gpu[i].center, 1.6) {
+                if self.gpu[i].body_in_view(view) {
                     self.stats.avatars.full_in_view += 1;
                     if st == avatar_state::FULL && self.lod_lighten && self.impostors.focus != Some(i) {
-                        // Our own avatar sorts first at a synthetic distance of -1.
-                        let d = if distance < 0. {
-                            self.gpu[i].center.distance(view.eye)
-                        } else {
-                            distance
-                        };
-                        self.check_worn_band(i, d);
+                        self.check_seen_worn_band(i, view.eye);
                     }
                 }
             }
