@@ -416,7 +416,8 @@ fn roomy_row(
             if head {
                 // what does not fit goes on the next row, whole: a head past
                 // the message's width widened the message, whose text was
-                // then cut (the time is a date on older lines)
+                // then cut (the time is a date on older lines, itself wider
+                // than a narrow window at a large chat text size)
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     let color = name_color(env, th, line, who);
@@ -426,7 +427,7 @@ fn roomy_row(
                     if th.times && !time.is_empty() {
                         let behind = super::select::head_begin(ui);
                         let time = RichText::new(time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim);
-                        let r = ui.add(egui::Label::new(time).extend());
+                        let r = ui.add(crate::ui::widgets::elided_label(ui, time, text_w));
                         super::select::head_end(ui, behind, r.rect);
                     }
                 });

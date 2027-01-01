@@ -1521,7 +1521,8 @@ fn legacy_link_previews_respect_privacy_and_transcript_history() {
 /// stays in the messages' room, and the text under it wraps there: the head
 /// widened the whole message, whose text went on under the members' panel
 /// (#7773). Beside the panel in the narrowest room that keeps it open, and
-/// in the least window, without it.
+/// in the least window, without it; at the usual chat text size and at the
+/// largest, where a date alone is wider than the message.
 #[test]
 fn a_wide_head_leaves_the_text_in_the_messages_room() {
     const MEETING: Uuid = Uuid::from_u128(0xC0);
@@ -1529,8 +1530,12 @@ fn a_wide_head_leaves_the_text_in_the_messages_room() {
     let moderators = format!("{} — ", aurora_i18n::upper(aurora_i18n::tr!("ui-chat-members-moderators")));
     let mut past = Vec::new();
     for style in [ChatStyle::Aurora, ChatStyle::Compact] {
-        for (width, panel) in [(960.0, true), (770.0, true), (300.0, false)] {
+        for (scale, width, panel) in [1.0, 2.0]
+            .into_iter()
+            .flat_map(|scale| [(960.0, true), (770.0, true), (300.0, false)].map(|(width, panel)| (scale, width, panel)))
+        {
             let mut h = Harness::new(style);
+            crate::ui::fonts::set_chat_scale(&h.frames.ctx, scale, 1.0);
             let mut info = crate::world::groups::SessionInfo::default();
             info.name = "Meeting".into();
             info.participants = [JANE, BOB].into_iter().collect();
@@ -1547,27 +1552,35 @@ fn a_wide_head_leaves_the_text_in_the_messages_room() {
             resize(&mut h, 960.0);
             resize(&mut h, width);
             let texts = h.settle();
-            assert_eq!(texts.iter().any(|t| t.source.starts_with(&moderators)), panel, "{style:?}, {width}");
+            assert_eq!(
+                texts.iter().any(|t| t.source.starts_with(&moderators)),
+                panel,
+                "{style:?}, {width}, x{scale}"
+            );
             let window = h
                 .frames
                 .ctx
                 .memory(|m| m.area_rect(egui::Id::unique("conversations")))
                 .expect("the window");
-            let right = window.right() - if panel { super::members::WIDTH } else { 0.0 };
+            // less the margin the messages keep at their right
+            let right = window.right() - if panel { super::members::WIDTH } else { 0.0 } - 14.0;
+            let new = aurora_i18n::upper(aurora_i18n::tr!("ui-chat-new-messages"));
             // the thread's own texts (the column's are at the left)
             let left = h.rect(entry_id(Pinned::Local)).right();
             let thread: Vec<_> = texts
                 .iter()
                 .filter(|t| t.rect.left() > left && t.rect.left() < right && t.rect.top() > window.top() + 60.0)
+                // the "New" line goes to the edge
+                .filter(|t| t.source != new)
                 .collect();
             assert!(
                 thread.iter().filter(|t| t.source.contains("long enough")).count() >= 2,
-                "{style:?}, {width}: the messages"
+                "{style:?}, {width}, x{scale}: the messages"
             );
             for t in thread {
                 if t.rect.right() > right {
                     past.push(format!(
-                        "{style:?}, {width}: {:?} ends at {}, not {right}",
+                        "{style:?}, {width}, x{scale}: {:?} ends at {}, not {right}",
                         t.source,
                         t.rect.right()
                     ));
