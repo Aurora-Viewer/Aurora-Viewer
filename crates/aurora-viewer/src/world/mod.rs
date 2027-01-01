@@ -4630,7 +4630,8 @@ impl World {
                 let received = if own {
                     // older than the version a rebake stepped to is stale;
                     // that version itself is the bake we asked for
-                    self.appearance_cof_version(&id).max(self.outfit.stepped_cof_version() - 1)
+                    self.appearance_cof_version(&id)
+                        .max(self.outfit.stepped_cof_version().saturating_sub(1))
                 } else {
                     -1
                 };
@@ -8687,6 +8688,17 @@ mod appearance_tests {
         assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
         world.apply(NetEvent::Appearance(appearance(10, 253)));
         assert_eq!(world.appearance_cof_version(&world.agent_id), 10);
+    }
+
+    /// The step's answer is a number from the network: the lowest one must not
+    /// overflow the stale threshold.
+    #[test]
+    fn the_lowest_stepped_version_leaves_bakes_applied() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.apply(NetEvent::CofVersionIncremented(Some(i32::MIN)));
+        world.apply(NetEvent::Appearance(appearance(8, 253)));
+        assert_eq!(world.appearance_cof_version(&world.agent_id), 8);
     }
 
     #[test]
