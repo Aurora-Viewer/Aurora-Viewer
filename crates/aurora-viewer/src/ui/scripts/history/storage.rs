@@ -559,6 +559,22 @@ fn remove_clear_marker(scope: &Scope, token: &str) -> io::Result<()> {
     }
 }
 
+/// Record this clear's failure only when no other clear's marker is
+/// published: overwriting a newer clear's token would leave this
+/// clear's marker behind after that clear succeeds (its token-checked
+/// removal would find ours, not its own). The check and the write are
+/// one marker-lock critical section.
+fn note_clear_failed(scope: &Scope, token: &str) {
+    let Ok(_lock) = marker_lock(scope) else { return };
+    let path = scope.folder().join(CLEAR_INCOMPLETE);
+    match fs::read_to_string(&path) {
+        Ok(content) if content.trim() != token => {}
+        _ => {
+            let _ = note_clear_incomplete_locked(scope, token);
+        }
+    }
+}
+
 pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
     let _lock = scope.lock()?;
     match clear_grid_locked(scope) {
@@ -570,7 +586,7 @@ pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
             match remove_clear_marker(scope, token) {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    let _ = note_clear_incomplete(scope, token);
+                    note_clear_failed(scope, token);
                     Err(error)
                 }
             }
@@ -579,7 +595,7 @@ pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
             // Published here, on the writer thread and under the account
             // lock, in queue order: a partial failure stays visible on
             // the next launch, and a later successful clear retires it.
-            let _ = note_clear_incomplete(scope, token);
+            note_clear_failed(scope, token);
             Err(error)
         }
     }
