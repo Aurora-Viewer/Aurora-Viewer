@@ -836,7 +836,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
 | `AURORA_DEMO_ISOLATE=own\|pick\|hud[-panel][-opaque][-keep][-back][-close][-place][-avatar][-square]` | The photo's isolation: our avatar alone on an empty background, or an avatar or a HUD chosen with a click |
-| `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
+| `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel[=<left>]][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
 | `AURORA_DEMO_CAMERA_PRESETS=save\|apply\|object\|avatar\|pick[-…]` | The viewfinder's camera presets: saved on the avatar, a place and an object, applied, or the object chosen in the scene |
@@ -1695,7 +1695,8 @@ demo: <look> at <n> %` for each. `compare` puts the before / after line in
 the middle of the viewfinder's frame (the scene as it is on its left,
 "Before" and "After" over it); `panel` opens the viewfinder's filter panel
 on the filter's tab (`tab=legacy|aurora|luts` for another), or scrolls the
-photo window to its Filter section; `search=<text>` types a search in the
+photo window to its Filter section, and `panel=<percent>` opens it moved there
+from the window's left, nothing saved; `search=<text>` types a search in the
 panel (`search=grain` lists Fine grain, Silver black and white and Night
 vision). The depth looks (`aurora:haze`, `aurora:miniature-3d`,
 `aurora:subject`) take the viewfinder's focus: with `viewfinder-mf` the
@@ -4447,7 +4448,7 @@ Transaction windows, with the same variable:
   the next owner.
 - `buy-empty`: offers contents that cannot be sold and disables the purchase.
 
-**`AURORA_DEMO_DIALOG=12|4|long|links|scripted|repeat|emoji|symbols`** — llDialog menu of twelve answers in
+**`AURORA_DEMO_DIALOG=12|4|long|links|url|scripted|repeat|emoji|symbols`** — llDialog menu of twelve answers in
 three columns, arranged from the bottom to the top like Firestorm; `4`: four
 answers, to check the incomplete last row; `long`: long label truncated,
 with the full text on hover. Block and Ignore buttons under the menu.
@@ -4476,7 +4477,24 @@ stay drawn and the information does not (#4363): with
 `AURORA_DEMO_CAMERA=ml` and a capture at frame 650, the newest three at
 the top right, without the "+ N more" link;
 with `AURORA_DEMO_CAMERA=ml-alt` Alt frees the cursor from frame 620 to
-click them (`alt free=true` in the log). `repeat`: a fountain's menu sent three times on one channel, once on
+click them (`alt free=true` in the log). Over the photo mode the windows
+show too while its interface does: with `AURORA_DEMO_DIALOG=4`,
+`AURORA_DEMO_SNAPSHOT=viewfinder` and a capture after frame 600, the menu
+left of the viewfinder's dock and under its histogram
+(`viewfinder-essential` too, `AURORA_DEMO_NOTIFS=legacy` as a Legacy
+toast), or left of the panel open beside the dock (`viewfinder-drawer`,
+`viewfinder-light`, and the Open shutter panel of `AURORA_DEMO_LIGHT_PAINTING=none:panel`,
+which opens at frame 605: a capture after frame 620). The filters panel steps
+aside for it when it was moved where the menu no longer fits: with
+`AURORA_DEMO_PHOTO_LOOK=Sepia:panel=10`, `AURORA_WINDOW_SIZE=900,500` and a
+capture after frame 620. With `viewfinder-hidden` the view stays clear, the menu waiting
+until the interface shows again. What else arrives waits for the end of the
+photo mode: with `AURORA_DEMO_TOASTS=click` and
+`AURORA_DEMO_SNAPSHOT=windlight-keep`, which leaves it at frame 960, a capture
+at frame 955 has no card, and one at 1010 has the two messages' and the
+group's. `url`: a
+shop's llLoadURL alone, its button pressed at frame 650: the question about an
+unknown site, over the viewfinder too. `repeat`: a fountain's menu sent three times on one channel, once on
 another, and a game table's menu on the first channel, as a HUD or vendor
 clicked several times. With Preferences › Chat › Notifications › "Script
 dialogs per object" on its default (one per channel) three stay: the

@@ -115,6 +115,72 @@ fn panels_and_windows_stop_at_the_dock() {
     }
 }
 
+/// The scripted objects' windows unroll left of the dock, in one column or
+/// two, or of the panel open beside it, under the histogram and above the
+/// hints, whatever the window's size.
+#[test]
+fn the_script_windows_keep_clear_of_the_dock_its_panels_and_the_bars() {
+    for (w, h) in [(1600.0, 900.0), (1280.0, 720.0), (900.0, 500.0), (200.0, 120.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+        for columns in [1, 2] {
+            let case = format!("{w} x {h}, {columns} columns");
+            let dock = dock_left(screen, columns);
+            let panel = dock - side_panel::OUTER;
+            for (beside, limit) in [(None, dock), (Some(panel), panel)] {
+                let room = notices_room(screen, columns, beside);
+                assert!(room.right() <= limit.max(screen.left()), "{case}: {room:?}");
+                assert!(room.top() > histogram_place(screen, columns).bottom(), "{case}: {room:?}");
+                assert!(room.height() > 0.0 && room.width() >= 0.0, "{case}: {room:?}");
+            }
+        }
+    }
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
+    let room = |panel| notices_room(screen, 1, panel);
+    assert_eq!(room(None), Rect::from_min_max(Pos2::new(0.0, 122.0), Pos2::new(1516.0, 780.0)));
+    assert_eq!(room(Some(1130.0)).right(), 1122.0);
+}
+
+/// Any panel open beside the dock pushes them to its left, the filters only
+/// where they still stand there; closed, they come back to the dock.
+#[test]
+fn the_script_windows_give_way_to_the_panel_open() {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
+    let left = dock_left(screen, 1) - side_panel::OUTER;
+    let filters = |x: f32, y: f32| Some(Rect::from_min_size(Pos2::new(x, y), Vec2::new(side_panel::OUTER, 400.0)));
+    let closed = Viewfinder {
+        columns: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        closed.panel_left(screen, filters(left, 128.0)),
+        None,
+        "closed, their last place does not count"
+    );
+    for panel in [
+        DockButton::Drawer,
+        DockButton::Light,
+        DockButton::OpenShutter,
+        DockButton::Isolate,
+        DockButton::Presets,
+    ] {
+        let (mut v, mut s, mut ui, mut out) = (Viewfinder::default(), Settings::default(), SnapshotUi::default(), Vec::new());
+        v.columns = 1;
+        v.press(panel, &mut s, &mut ui, &mut out);
+        assert_eq!(v.panel_left(screen, None), Some(left), "{panel:?}");
+        v.press(panel, &mut s, &mut ui, &mut out);
+        assert_eq!(v.panel_left(screen, None), None, "{panel:?} closed");
+    }
+    let looks = Viewfinder {
+        columns: 1,
+        looks: true,
+        ..Default::default()
+    };
+    assert_eq!(looks.panel_left(screen, None), None, "not laid out yet");
+    assert_eq!(looks.panel_left(screen, filters(left, 128.0)), Some(left));
+    assert_eq!(looks.panel_left(screen, filters(left - 200.0, 300.0)), Some(left - 200.0));
+    assert_eq!(looks.panel_left(screen, filters(40.0, 128.0)), None, "moved to the other side");
+}
+
 /// A button opens its panel and closes the one that was open.
 #[test]
 fn one_panel_at_a_time() {

@@ -202,6 +202,8 @@ impl App {
                     _ => None,
                 };
                 log::info!("app link: asking before unblocking");
+                // (its question is the ordinary frame's)
+                self.photo_window_waits();
                 self.unblock_link_ask = Some(UnblockAsk { id, object });
                 return;
             }

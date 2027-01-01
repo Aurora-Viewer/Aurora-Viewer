@@ -391,6 +391,8 @@ fn frames_with(size: Vec2, classic: bool, at: PresencePosition, center: Center) 
                 emoji: &mut emoji,
                 hidden: false,
                 scripts_in_view: false,
+                held: false,
+                room: None,
                 message_seconds: 30.0,
                 tip_seconds: 10.0,
                 restart: None,
@@ -475,6 +477,13 @@ struct Clicks {
     bell: Option<Rect>,
     /// The view kept clear but for the script floaters (mouselook).
     mouselook: bool,
+    /// Over the photo mode, which lets the script floaters through or not
+    /// (its display Hidden).
+    photo: Option<bool>,
+    /// The room the viewfinder leaves (`ToastEnv::room`).
+    room: Option<Rect>,
+    /// The texts drawn last frame, and where.
+    texts: Vec<(String, Rect)>,
 }
 
 impl Clicks {
@@ -489,6 +498,9 @@ impl Clicks {
             time: 0.0,
             bell: Some(Rect::from_min_size(Pos2::new(1236.0, 8.0), Vec2::splat(36.0))),
             mouselook: false,
+            photo: None,
+            room: None,
+            texts: Vec::new(),
         }
     }
 
@@ -513,8 +525,10 @@ impl Clicks {
                 pics: &pics,
                 images: &std::collections::HashMap::new(),
                 emoji: &mut self.emoji,
-                hidden: self.mouselook,
-                scripts_in_view: self.mouselook,
+                hidden: self.mouselook || self.photo.is_some(),
+                scripts_in_view: self.mouselook || self.photo == Some(true),
+                held: self.photo.is_some(),
+                room: self.room,
                 message_seconds: 30.0,
                 tip_seconds: 10.0,
                 restart: None,
@@ -536,7 +550,59 @@ impl Clicks {
             .0;
         });
         out.textures_delta.clear();
+        self.texts = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.size()))),
+                _ => None,
+            })
+            .collect();
         answers
+    }
+
+    /// `n` frames without input, a tenth of a second each.
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.frame(PresencePosition::TopRight, Vec::new());
+        }
+    }
+
+    /// The cards' time left, those folding away left out.
+    fn out(&self) -> Vec<(u64, f64)> {
+        let peek = self.notif.center.peek.iter().filter(|p| p.folding.is_none());
+        peek.map(|p| (p.id, p.left)).collect()
+    }
+
+    /// The cards (or the list) are drawn.
+    fn drawn(&self) -> bool {
+        let drawn = self.notif.center.panel.is_some();
+        assert_eq!(crate::ui::notifications::drawn(&self.ctx).is_some(), drawn);
+        drawn
+    }
+
+    fn listed(&self, id: u64) -> bool {
+        self.list.list.iter().any(|n| n.id == id)
+    }
+
+    /// A private message from Jane Doe, not kept under the bell (the default).
+    fn message(&mut self) -> u64 {
+        let jane = Uuid::from_u128(2);
+        self.list.push_message(jane, jane, "Jane Doe", "hello", false)
+    }
+
+    fn menu(&mut self) -> u64 {
+        self.list.push(
+            crate::world::notifications::Kind::Script,
+            "Fountain",
+            "Pick a colour",
+            crate::world::notifications::Data::Dialog {
+                sender: ([127, 0, 0, 1], 13000).into(),
+                object: Uuid::from_u128(9),
+                object_name: "Fountain".into(),
+                own_object: false,
+                channel: -5,
+                buttons: vec!["Violet".into()],
+            },
+        )
     }
 
     /// The friends' toasts' area, after a few frames to lay them out.
@@ -624,6 +690,165 @@ fn the_center_lines_up_with_the_system_and_bell_islands() {
         let toasts = f.toasts.expect("toasts at the top left");
         assert!(toasts.width() < system.width() + bell.width(), "{size:?}: {toasts:?}");
     }
+}
+
+/// A private message that arrives during a shoot, however long, shows its
+/// card once the photo mode ends, with its whole time, whether the photo mode
+/// lets the scripted windows through or not; nothing shows over the picture.
+#[test]
+fn a_message_received_over_the_photo_mode_shows_when_it_ends() {
+    for scripts in [true, false] {
+        let mut c = Clicks::new();
+        c.frames(1);
+        c.photo = Some(scripts);
+        c.frames(1);
+        let id = c.message();
+        c.frames(600);
+        assert!(c.listed(id), "scripts {scripts}: still waiting");
+        assert!(!c.drawn(), "scripts {scripts}: nothing over the picture");
+        c.photo = None;
+        c.frames(1);
+        let total = c.notif.center.peek.iter().find(|p| p.id == id).map(|p| p.total);
+        let left = c.out().iter().find(|o| o.0 == id).map(|o| o.1);
+        assert!(
+            total.is_some() && left.is_some_and(|l| l > total.unwrap() - 0.2),
+            "scripts {scripts}: {left:?} of {total:?}"
+        );
+        c.frames(3);
+        assert!(c.drawn(), "scripts {scripts}: its card is out");
+    }
+}
+
+/// A card that was out as the photo mode began leaves the picture clear, and
+/// comes back after with the time it had left.
+#[test]
+fn a_card_out_as_the_photo_mode_begins_keeps_its_time() {
+    let mut c = Clicks::new();
+    let id = c.message();
+    c.frames(10);
+    let left = c.out()[0].1;
+    c.photo = Some(true);
+    c.frames(600);
+    assert!(c.listed(id) && !c.drawn(), "it waits, out of sight");
+    c.photo = None;
+    c.frames(1);
+    let after = c.out();
+    assert!(
+        after.len() == 1 && after[0].0 == id && (left - after[0].1).abs() < 0.25,
+        "{left} s before, {after:?} after"
+    );
+}
+
+/// A friend's toast already shown as the photo mode begins leaves the picture
+/// clear, comes back after, and goes once the rest of its time is up.
+#[test]
+fn a_friends_toast_out_as_the_photo_mode_begins_comes_back_after() {
+    let at = PresencePosition::TopRight;
+    for scripts in [true, false] {
+        let mut c = Clicks::new();
+        let id = c.list.push_presence(Uuid::from_u128(2), "Orion is online.", true);
+        c.frames(10);
+        assert!(c.toasts(at).is_some(), "scripts {scripts}: shown for about a second");
+        c.photo = Some(scripts);
+        assert!(c.toasts(at).is_none(), "scripts {scripts}: not over the picture");
+        c.frames(600);
+        assert!(c.listed(id), "scripts {scripts}: it waits");
+        c.photo = None;
+        assert!(c.toasts(at).is_some(), "scripts {scripts}: it is back");
+        c.frames(18);
+        assert!(c.listed(id), "scripts {scripts}: for the time it had left");
+        c.frames(8);
+        assert!(!c.listed(id), "scripts {scripts}: and no longer");
+    }
+}
+
+/// A center the user widened takes the room the viewfinder leaves, and no
+/// more on either side.
+#[test]
+fn a_widened_script_menu_stays_in_its_room() {
+    for left in [0.0, 694.0] {
+        let mut c = Clicks::new();
+        c.photo = Some(true);
+        c.room = Some(Rect::from_min_max(Pos2::new(left, 122.0), Pos2::new(1131.0, 500.0)));
+        c.notif.width = 600.0;
+        c.menu();
+        c.frames(20);
+        let (panel, room) = (c.notif.center.panel.expect("drawn"), c.room.expect("set"));
+        assert!(
+            panel.left() >= room.left() && panel.right() <= room.right(),
+            "{panel:?} out of {room:?}"
+        );
+        assert!(
+            (panel.width() - f32::min(600.0, room.width() - 12.0)).abs() <= 2.5,
+            "{panel:?} in {room:?}"
+        );
+    }
+}
+
+/// A script menu comes out over the viewfinder alone, goes in with its
+/// display Hidden, comes back after; the message beside it waits all along.
+#[test]
+fn a_script_menu_over_the_photo_mode_shows_without_the_rest() {
+    let mut c = Clicks::new();
+    c.message();
+    c.frames(10);
+    c.photo = Some(true);
+    c.frames(20);
+    assert!(!c.drawn());
+    let menu = c.menu();
+    c.frames(20);
+    assert!(c.drawn(), "the menu is out");
+    let alone = c.notif.center.panel.expect("drawn").height();
+    c.photo = Some(false);
+    c.frames(20);
+    assert!(!c.drawn(), "the display Hidden keeps the picture clear");
+    c.photo = Some(true);
+    c.frames(20);
+    assert_eq!(c.notif.center.panel.map(|r| r.height()), Some(alone));
+    c.photo = None;
+    c.frames(20);
+    let both = c.notif.center.panel.expect("drawn").height();
+    assert!(both > alone + 30.0, "the message joins it: {both} against {alone}");
+    assert!(c.out().iter().any(|o| o.0 == menu));
+}
+
+/// Beside a panel in a small window a script menu narrows to the room left, in
+/// the smallest one too (257), so that the panel covers none of its buttons;
+/// its icon then leaves its column to them. It never leaves the screen.
+#[test]
+fn a_script_menu_narrows_to_the_room_beside_a_panel() {
+    for (right, width) in [(900.0, 360.0), (372.0, 360.0), (330.0, 318.0), (257.0, 245.0), (80.0, 240.0)] {
+        let mut c = Clicks::new();
+        c.photo = Some(true);
+        c.room = Some(Rect::from_min_max(Pos2::new(0.0, 122.0), Pos2::new(right, 500.0)));
+        c.menu();
+        c.frames(20);
+        let panel = c.notif.center.panel.expect("drawn");
+        // (the overlay's edge is a point on each side)
+        assert!((panel.width() - width).abs() <= 2.5, "{right}: {panel:?}");
+        assert!(panel.left() >= 5.0, "{right}: {panel:?}");
+        if right >= 252.0 {
+            assert!(panel.right() <= right, "{right}: {panel:?}");
+        }
+        let text = c.texts.iter().find(|t| t.0 == "Pick a colour").expect("its message").1;
+        let indent = text.left() - panel.left();
+        assert_eq!(indent < 30.0, width < 300.0, "{right}: {indent} points before the text");
+    }
+}
+
+/// A friend's toast that was out does not run over the picture either, and
+/// one that comes meanwhile shows after.
+#[test]
+fn a_friend_online_over_the_photo_mode_shows_when_it_ends() {
+    let at = PresencePosition::TopRight;
+    let mut c = Clicks::new();
+    c.photo = Some(true);
+    c.frames(1);
+    c.list.push_presence(Uuid::from_u128(2), "Orion is online.", true);
+    c.frames(100);
+    assert!(c.toasts(at).is_none());
+    c.photo = None;
+    assert!(c.toasts(at).is_some());
 }
 
 /// #4363: a session that starts in mouselook has no bell drawn (the bars
