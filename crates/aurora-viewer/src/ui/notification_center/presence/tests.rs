@@ -762,6 +762,29 @@ fn a_friends_toast_out_as_the_photo_mode_begins_comes_back_after() {
     }
 }
 
+/// A center the user widened takes the room the viewfinder leaves, and no
+/// more on either side.
+#[test]
+fn a_widened_script_menu_stays_in_its_room() {
+    for left in [0.0, 694.0] {
+        let mut c = Clicks::new();
+        c.photo = Some(true);
+        c.room = Some(Rect::from_min_max(Pos2::new(left, 122.0), Pos2::new(1131.0, 500.0)));
+        c.notif.width = 600.0;
+        c.menu();
+        c.frames(20);
+        let (panel, room) = (c.notif.center.panel.expect("drawn"), c.room.expect("set"));
+        assert!(
+            panel.left() >= room.left() && panel.right() <= room.right(),
+            "{panel:?} out of {room:?}"
+        );
+        assert!(
+            (panel.width() - f32::min(600.0, room.width() - 12.0)).abs() <= 2.5,
+            "{panel:?} in {room:?}"
+        );
+    }
+}
+
 /// A script menu comes out over the viewfinder alone, goes in with its
 /// display Hidden, comes back after; the message beside it waits all along.
 #[test]

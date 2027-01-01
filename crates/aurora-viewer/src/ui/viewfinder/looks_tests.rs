@@ -120,6 +120,29 @@ fn the_panel_steps_aside_for_a_script_menu() {
     }
 }
 
+/// The panel moved to the other side: the room of the script menus starts
+/// after it, for those the user widened (`NotifUi::width`), and still holds
+/// one of the usual width. Closed, the panel gives its room back.
+#[test]
+fn a_widened_script_menu_stops_at_the_panel() {
+    use crate::ui::notification_center::WIDTH;
+    for (w, h, columns) in [(1280.0, 720.0, 2), (1600.0, 1000.0, 1), (1920.0, 700.0, 2)] {
+        for x in [0.0, 150.0, 300.0] {
+            let case = format!("{w} x {h}, panel at {x}");
+            let mut t = Panel::new(Vec2::new(w, h), columns, x);
+            t.menu(true);
+            t.frames(3);
+            let (room, panel) = (t.v.notices_room(&t.ctx), t.rect());
+            assert_eq!(panel.left(), x, "{case}: it has no need to move");
+            assert!(room.left() > panel.right(), "{case}: {room:?} over {panel:?}");
+            assert!(room.width() >= WIDTH + 12.0, "{case}: {room:?}");
+            assert_eq!(room.right(), dock_left(t.screen, columns), "{case}");
+            t.v.looks = false;
+            assert_eq!(t.v.notices_room(&t.ctx).left(), 0.0, "{case}: closed");
+        }
+    }
+}
+
 /// A menu whose button brings the next one does not send the panel back and
 /// forth between the two.
 #[test]

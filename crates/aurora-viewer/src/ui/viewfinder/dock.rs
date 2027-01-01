@@ -597,8 +597,17 @@ impl Viewfinder {
     /// `notices_room` for what the viewfinder shows now.
     pub(crate) fn notices_room(&self, ctx: &egui::Context) -> Rect {
         let screen = ctx.content_rect();
-        let filters = ctx.memory(|m| m.area_rect(Id::unique("vf_looks")));
-        notices_room(screen, self.columns, self.panel_left(screen, filters))
+        let filters = ctx.memory(|m| m.area_rect(Id::unique("vf_looks"))).filter(|_| self.looks);
+        let beside = self.panel_left(screen, filters);
+        let mut room = notices_room(screen, self.columns, beside);
+        // (moved to the other side, the filters are where it starts: a center
+        // the user widened goes that far)
+        if beside.is_none()
+            && let Some(filters) = filters.filter(|r| r.right() + NOTICES_GAP < room.right())
+        {
+            room.min.x = filters.right() + NOTICES_GAP;
+        }
+        room
     }
 
     /// Where the filters panel moved to `pos` stands while the scripted
