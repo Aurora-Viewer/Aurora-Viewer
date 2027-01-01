@@ -5281,7 +5281,6 @@ ui-profile-instant-message = 私聊
 ui-people-instant-message-im = 私聊（IM）
 world-groups-message-not-sent = 消息未发送
 world-groups-message-not-sent-reason = 消息未发送。{ $reason }
-world-groups-message-still-processed = 消息仍在处理中。若几分钟内仍未出现，服务器可能已丢弃它：请关闭并重新打开对话，或重新登录后重试。
 world-groups-action-denied-reason = 操作被拒绝。{ $reason }
 world-groups-could-not-join-the-session-reason = 无法加入对话。{ $reason }
 world-groups-the-session-was-closed-reason = 对话已关闭。{ $reason }
