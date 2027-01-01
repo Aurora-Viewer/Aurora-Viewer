@@ -1,7 +1,8 @@
 //! AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,<frame>:<order>…]: the
 //! order of transparent surfaces changed at those frames while the world
-//! shows, as Preferences › Graphics would (orders of `AURORA_BLEND_ORDER`:
-//! 0 sorted, 1 to 4 exact, 5 stochastic). The stochastic order's pipelines
+//! shows, as Preferences › Graphics would and, for the photo mode's own, the
+//! photo window (orders of `AURORA_BLEND_ORDER`: 0 sorted, 1 to 4 exact, 5
+//! stochastic, exact in a photo). The stochastic order's pipelines
 //! are made the first time it is on (aurora-render's renderer.rs
 //! `Backend::ensure_st`): the log gives the longest frame before each
 //! change and after it, where a picture held by them shows (#4822).

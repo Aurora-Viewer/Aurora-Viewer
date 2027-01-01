@@ -94,11 +94,11 @@ fn allows_export(base: u32, everyone: u32) -> bool {
     base & perm::EXPORT != 0 && everyone & perm::EXPORT != 0
 }
 
-/// The standard textures every viewer has (plywood, blank, transparent):
+/// The standard textures every viewer has (plywood, blanks, transparent):
 /// nobody's work, so they never hold an export back.
 fn standard_texture(id: Uuid) -> bool {
-    use aurora_prim::te::{BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE};
-    id.is_nil() || [DEFAULT_TEXTURE, BLANK_TEXTURE, TRANSPARENT_TEXTURE].contains(&id)
+    use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE};
+    id.is_nil() || [DEFAULT_TEXTURE, BLANK_TEXTURE, BLANK_NORMAL, TRANSPARENT_TEXTURE].contains(&id)
 }
 
 /// An inventory item that lets its texture be exported: one that allows it
@@ -988,6 +988,7 @@ mod tests {
         let full = perm::UNRESTRICTED | perm::MOVE | perm::EXPORT;
         assert!(standard_texture(aurora_prim::te::DEFAULT_TEXTURE), "a new box's plywood");
         assert!(standard_texture(aurora_prim::te::BLANK_TEXTURE));
+        assert!(standard_texture(aurora_prim::te::BLANK_NORMAL));
         assert!(!standard_texture(Uuid::from_u128(77)));
         let upload = InvItem {
             creator: me,

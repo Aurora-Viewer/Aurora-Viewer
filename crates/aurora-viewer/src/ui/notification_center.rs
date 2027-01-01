@@ -787,10 +787,15 @@ fn full_list(
                 empty(ui, p, aurora_i18n::tr!("ui-notifications-nothing-to-do"));
                 return;
             }
+            // the width the bar leaves, whether it shows or not: the cards'
+            // crosses stay under the pointer when the list gets short enough
+            // to lose its bar (#7699)
+            let width = super::widgets::scrolled_width(ui);
             crate::ui::scroll_area::ScrollArea::vertical()
                 .max_height(max_h)
                 .min_scrolled_height(max_h)
                 .show(ui, |ui| {
+                    ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     // the region restart pinned at the top, then newest first
                     let pinned = |n: &Notification| matches!(n.data, Data::RegionRestart);
@@ -896,11 +901,14 @@ pub(super) fn history_list(
         return;
     }
     let today = history::now_secs();
+    // as wide with or without the bar, like the To do cards
+    let width = super::widgets::scrolled_width(ui);
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("notification_history")
         .max_height(max_h)
         .min_scrolled_height(max_h)
         .show(ui, |ui| {
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 6.0;
             let mut last_day = None;
             for (index, e) in found {

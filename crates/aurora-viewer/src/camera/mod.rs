@@ -562,6 +562,11 @@ pub struct Camera {
     /// the first third-person frame computes the real target distance
     /// the view is not settled, however well the distances agree.
     distance_target_pending: bool,
+    /// The camera still eases out of the head after mouselook
+    /// (`change_to_third_person`): set there, cleared once the distance is
+    /// first reached. A wall changes the target distance too, but that is
+    /// tracking and never sets it.
+    leaving_head: bool,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -729,6 +734,7 @@ impl Default for Camera {
             target_distance: distance,
             current_distance: distance,
             distance_target_pending: false,
+            leaving_head: false,
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -932,12 +938,13 @@ impl Camera {
     /// roll or lens-zoom offset (the lens zoom itself still easing counts
     /// as unsettled), no pan, and no other camera (flycam, free camera, a
     /// track, an imposed fixed view) holding the view. Third
-    /// person adds: no orbit or pitch, the settings' zoom framing and
-    /// the boom distance reached (it eases out of mouselook from
-    /// `MIN_CAMERA_DISTANCE` with no animation running, and until the
-    /// first third-person frame computes the real target distance both
-    /// distances sit at that minimum and would read settled). The
-    /// position smoothing's lag does not count: while the avatar turns
+    /// person adds: no orbit or pitch, the settings' zoom framing and,
+    /// after mouselook, the boom distance reached once (it eases out from
+    /// `MIN_CAMERA_DISTANCE` with no animation running: `leaving_head`).
+    /// At any other time the distance does not count: a wall behind the
+    /// avatar holds the camera closer and lets it out again as the avatar
+    /// walks away, which no reset changes. The
+    /// position smoothing's lag does not count either: while the avatar turns
     /// or moves the smoothed eye trails its goal by more than the
     /// tolerance for as long as it turns, and that lag is tracking, not
     /// a view offset a reset removes — gating on it would keep Escape
@@ -955,9 +962,7 @@ impl Camera {
     /// resetting. Escape uses this to choose between recentring the
     /// camera and cancelling a follow (`App::escape_reset_camera_view`).
     pub fn on_avatar(&self) -> bool {
-        self.anim.is_none()
-            && self.settled_except_animation()
-            && (self.mode != CameraMode::ThirdPerson || (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE)
+        self.anim.is_none() && self.settled_except_animation() && (self.mode != CameraMode::ThirdPerson || !self.leaving_head)
     }
 
     /// The pose configuration a reset leaves, without its running
@@ -965,8 +970,9 @@ impl Camera {
     /// having caught up: a reset glide already running toward this pose
     /// (or the boom still easing out of mouselook) is left to finish by
     /// Escape instead of being restarted, which would prolong the very
-    /// state that blocks cancellation; once it lands and the boom has
-    /// reached its distance, `on_avatar` cancels the pilot.
+    /// state that blocks cancellation; once it lands (after mouselook,
+    /// once the boom has reached its distance), `on_avatar` cancels the
+    /// pilot.
     pub(crate) fn settled_except_animation(&self) -> bool {
         let common = self.focus_on_avatar
             && self.roll == 0.0
@@ -1302,6 +1308,7 @@ impl Camera {
                 // zooms out of the head
                 self.current_distance = MIN_CAMERA_DISTANCE;
                 self.target_distance = MIN_CAMERA_DISTANCE;
+                self.leaving_head = true;
                 animate = false;
             }
             self.last_mode = self.mode;
@@ -3548,6 +3555,7 @@ impl Camera {
                 // frame that clears the pending distance (leaving mouselook)
                 Some(p) => {
                     self.distance_target_pending = false;
+                    self.leaving_head = false;
                     p
                 }
                 None => self.third_person_camera(agent, s, f),
@@ -3629,6 +3637,9 @@ impl Camera {
         }
         if self.target_distance != self.current_distance {
             self.current_distance += (self.target_distance - self.current_distance) * interpolant(CAMERA_ZOOM_HALF_LIFE, dt);
+        }
+        if (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE {
+            self.leaving_head = false;
         }
         let camera = base + dir * self.current_distance;
         // lag behind the avatar while in the air (DynamicCameraStrength)
@@ -7152,6 +7163,84 @@ mod tests {
         assert!(!cam.on_avatar(), "still easing out of the head");
         settle(&mut cam, &mut w, &s);
         assert!(cam.on_avatar(), "eased out and settled");
+    }
+
+    /// The simulator's wall pulls the camera in and lets it out again as the
+    /// avatar walks away: nobody moved that camera, so Escape has nothing to
+    /// recentre and stops the walk at once.
+    #[test]
+    fn a_wall_holding_the_camera_back_leaves_the_view_on_the_avatar() {
+        let s = constrained();
+        for wall in [false, true] {
+            let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            let rest = cam.current_distance;
+            if wall {
+                // 1.5 m behind the avatar, facing it
+                cam.set_collide_plane(Vec4::new(1.0, 0.0, 0.0, 126.5), &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(cam.current_distance < rest - 0.5, "the wall pulls the camera in");
+                assert!(cam.on_avatar(), "standing by the wall");
+            }
+            let mut unsettled = Vec::new();
+            for i in 0..180 {
+                w.agent.position.x += 3.2 / 60.0;
+                cam.update(&mut w, &s, &frame(1.0 / 60.0));
+                assert!(cam.anim.is_none() && cam.settled_except_animation(), "nobody moved the camera");
+                if !cam.on_avatar() {
+                    unsettled.push(i);
+                }
+            }
+            assert!((cam.current_distance - rest).abs() < 0.01, "back at its distance");
+            assert!(
+                unsettled.is_empty(),
+                "wall: {wall}, off the avatar for {} frames of 60 a second, {:?} to {:?}",
+                unsettled.len(),
+                unsettled.first(),
+                unsettled.last()
+            );
+        }
+    }
+
+    #[test]
+    fn leaving_mouselook_is_off_the_avatar_until_the_distance_is_reached() {
+        let s = constrained();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let rest = cam.current_distance;
+        cam.toggle_mouselook(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        cam.toggle_mouselook(&mut w.agent, &s);
+        let mut easing = 0;
+        for _ in 0..180 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            let reached = (cam.current_distance - rest).abs() <= ON_AVATAR_TOLERANCE;
+            assert_eq!(cam.on_avatar(), reached, "{} m of {rest}", cam.current_distance);
+            easing += usize::from(!reached);
+        }
+        assert!(easing > 10, "the camera eases out of the head: {easing} frames");
+    }
+
+    #[test]
+    fn leaving_mouselook_onto_a_sit_camera_is_on_the_avatar() {
+        let s = CameraSettings::default();
+        let mut w = hover_world(true);
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let avatar = w.objects.index_of_uuid(&w.agent_id).unwrap();
+        let seat = w.objects.parent_of(w.objects.get(avatar).unwrap()).unwrap();
+        let seat_id = w.objects.get(seat).unwrap().full_id;
+        cam.on_sit_response(seat_id, Vec3::new(-4.0, 0.0, 2.0), Vec3::Z, false);
+        settle(&mut cam, &mut w, &s);
+        cam.toggle_mouselook(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.on_avatar(), "in mouselook");
+        cam.toggle_mouselook(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.sit_camera_active(), "the seat's camera holds the view");
+        assert!(cam.on_avatar(), "no boom to wait for on the seat's camera");
     }
 
     #[test]

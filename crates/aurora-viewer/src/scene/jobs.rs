@@ -82,6 +82,8 @@ pub struct PreparedGeom {
     /// A cached high variant delivered instead of the original during first placement.
     pub first_high: u8,
     pub faces: Vec<Option<FaceUpload>>,
+    /// None only for mesh jobs started before staging was available.
+    pub(super) skin_slots: Option<Box<[(usize, aurora_render::SkinSlotSample)]>>,
     pub min: Vec3,
     pub max: Vec3,
     pub joint_bounds: Vec<JointBounds>,
@@ -230,7 +232,9 @@ impl PreparedGeom {
     fn prepare(mut faces: Vec<FaceData>, min: Vec3, max: Vec3, pick: bool, pool: Option<&StagingPool>, mesh: bool) -> Self {
         let joint_bounds = skin_joint_bounds(&faces);
         let mut pick_faces = Vec::with_capacity(if pick { faces.len() } else { 0 });
-        for face in &mut faces {
+        let policy = pool.and_then(StagingPool::skin_slot_weights);
+        let mut skin_slots = Vec::new();
+        for (face_index, face) in faces.iter_mut().enumerate() {
             let Some(f) = face else {
                 if pick {
                     pick_faces.push(None);
@@ -251,6 +255,14 @@ impl PreparedGeom {
                 pack_skin_pairs(skin);
                 if legacy_triangle_order() {
                     original = localize_skin_vertices(f);
+                }
+                // The staging copy and the table use the same final vertex numbering.
+                if let Some(policy) = policy
+                    && let Some(skin) = f.skin.as_deref()
+                    && skin.len() == f.vertices.len()
+                    && let Some(table) = policy.prepare(skin, &f.indices)
+                {
+                    skin_slots.push((face_index, table));
                 }
             }
             if let Some((positions, uvs)) = pick_vertices {
@@ -307,6 +319,7 @@ impl PreparedGeom {
             mesh_build: 0,
             first_high: 0,
             faces,
+            skin_slots: (!mesh || pool.is_some()).then(|| skin_slots.into_boxed_slice()),
             min,
             max,
             joint_bounds,

@@ -45,7 +45,7 @@ const PREDEFINED: [Uuid; 7] = [
     aurora_prim::te::DEFAULT_TEXTURE,
     Uuid::from_u128(0x87e0e8f7_8729_1ea8_cfc9_8915773009db),
     Uuid::from_u128(0x85f28839_7a1c_b4e3_d71d_967792970a7b),
-    Uuid::from_u128(0x5b53359e_59dd_d8a2_04c3_9e65134da47a),
+    aurora_prim::te::BLANK_NORMAL,
     aurora_prim::te::BLANK_TEXTURE,
     crate::build::edits::SCULPT_DEFAULT.texture,
     crate::scene::meshes::BLANK_MATERIAL,

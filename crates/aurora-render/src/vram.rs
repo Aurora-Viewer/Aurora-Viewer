@@ -421,8 +421,8 @@ struct Sample {
     /// when the driver query that gave it began: what was made before
     /// counts in its usage
     began: std::time::Instant,
-    /// wgpu's bytes allocated as that query ran ([`baseline`]), for frame
-    /// generation's gate; None where not read (builds without DLSS)
+    /// Bytes allocated around the query ([`baseline`]) for advance
+    /// reservations and frame generation. None without both readings.
     allocated: Option<u64>,
     /// as [`VideoMemory::passing`]
     passing: u64,
@@ -453,10 +453,6 @@ impl Sample {
 /// freed while it ran lowers the baseline, and what was made counts in
 /// the usage and since (twice, never not at all). Only a release and an
 /// allocation both inside one query escape it. None without both.
-#[cfg_attr(
-    not(any(test, all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))),
-    allow(dead_code, reason = "builds with DLSS only")
-)]
 fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
     before.zip(after).map(|(b, a)| b.min(a))
 }
@@ -498,13 +494,67 @@ fn largest_of<'a>(held: impl Iterator<Item = (&'a str, u64)>, most: usize) -> St
 }
 
 /// The bytes of textures and buffers the process holds now: wgpu's
-/// counters (a few atomics, no lock; every buffer counts, those in system
+/// counters (no driver query, every buffer counts, those in system
 /// memory too, a few hundred MB at most), and the texture pages in memory
 /// of their own and the blocks of the geometry, which are not in them.
 pub fn allocated(device: &wgpu::Device) -> u64 {
     let live = device.get_internal_counters().hal;
     let ours = crate::dedicated::bytes() + crate::geometry_memory::bytes();
     (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + ours
+}
+
+/// Read-only access to the sampler's last result, without the device or
+/// ownership of its thread. No driver query on the render thread.
+#[derive(Clone)]
+pub(crate) struct AheadBudget {
+    latest: Arc<parking_lot::Mutex<Option<Sample>>>,
+    local: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AheadRoom {
+    /// What can still be spent after the usual growth margin.
+    pub allowance: u64,
+    /// The immediate headroom, before the growth margin.
+    pub free: u64,
+    /// The last tenth of the budget, where the texture streamer guards memory.
+    pub tight: bool,
+    /// Effective budget, including the low watermark and any test limit.
+    pub budget: u64,
+    /// Whether an existing pair can finish its wait at a stable budget.
+    pub can_wait: bool,
+}
+
+impl AheadBudget {
+    pub(crate) fn read(&self, device: &wgpu::Device, now: std::time::Instant, bytes: u64) -> Option<AheadRoom> {
+        let sample = (*self.latest.lock())?;
+        sample.ahead_room(now, allocated(device), forced_budget(), self.local, bytes)
+    }
+}
+
+impl Sample {
+    fn ahead_room(&self, now: std::time::Instant, live: u64, forced: Option<u64>, local: u64, bytes: u64) -> Option<AheadRoom> {
+        if now.saturating_duration_since(self.began) > PROBE_INTERVAL * 2 {
+            return None;
+        }
+        let budget = gate_budget(forced, self.budget);
+        // Both totals include the textures and the mesh arena. Count what
+        // grew since the sample without adding the whole scene twice.
+        let growth = live.saturating_sub(self.allocated?);
+        let used = self.usage.saturating_add(growth).max(live);
+        Some(AheadRoom {
+            allowance: crate::gpu_alloc::ahead_allowance(budget, used),
+            free: budget.saturating_sub(used),
+            tight: used >= budget - budget / 10,
+            budget,
+            // The changing estimate can fall below the bytes already in
+            // use. Never start an allocation on that basis. A pair we
+            // already have may finish a short wait if the rest stays
+            // within a tenth of the budget and the last tenth of the
+            // local heap is still free. Always respect an explicit cap.
+            can_wait: forced.is_none() && used < local - local / 10 && used.saturating_sub(bytes) <= budget.saturating_add(budget / 10),
+        })
+    }
 }
 
 /// The driver can block even a physical-device memory query (#1992: the
@@ -523,11 +573,9 @@ pub struct VideoMemoryProbe {
     /// emptied as the probe goes, before the thread stops, so a thread left
     /// to a stuck driver keeps no device alive, and the device is never
     /// dropped on it.
-    #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
     device: Arc<parking_lot::Mutex<Option<wgpu::Device>>>,
 }
 
-#[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 impl Drop for VideoMemoryProbe {
     fn drop(&mut self) {
         drop(self.device.lock().take());
@@ -579,7 +627,7 @@ struct BudgetSampler {
 }
 
 impl BudgetSampler {
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     fn new(mut query: impl FnMut() -> Option<(u64, u64, u64, u64)> + Send + 'static, interval: Duration) -> Self {
         Self::start(move || query().map(|reading| (reading, None)), interval)
     }
@@ -766,46 +814,42 @@ fn plausible(budget: u64, usage: u64) -> bool {
 }
 
 impl VideoMemoryProbe {
-    #[cfg_attr(
-        not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
-        allow(unused_variables, reason = "frame generation's baseline: builds with DLSS only")
-    )]
+    pub(crate) fn ahead_budget(&self, local_mb: u64) -> AheadBudget {
+        AheadBudget {
+            latest: self.sampler.latest.clone(),
+            local: local_mb.saturating_mul(1 << 20),
+        }
+    }
+
     pub fn new(adapter: wgpu::Adapter, device: &wgpu::Device) -> Self {
         let integrated = cfg!(not(target_os = "macos")) && adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
         #[cfg(not(target_os = "macos"))]
         let card = adapter.clone();
         #[cfg(not(target_os = "macos"))]
         let roles = std::sync::OnceLock::new();
-        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         let device = Arc::new(parking_lot::Mutex::new(Some(device.clone())));
-        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         let held = device.clone();
-        #[cfg(not(target_os = "macos"))]
         let sampler = BudgetSampler::start(
             move || {
-                let roles = *roles.get_or_init(|| Self::budget_heaps(&adapter, integrated));
-                let roles = roles?;
-                // (wgpu's bytes around the query, for frame generation's
-                // gate: read under the lock, the device never taken out)
-                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(target_os = "macos"))]
+                let roles = (*roles.get_or_init(|| Self::budget_heaps(&adapter, integrated)))?;
+                // Uploads can outpace a driver sample even without DLSS.
+                // Release the device lock before entering the driver.
                 let before = held.lock().as_ref().map(allocated);
+                #[cfg(not(target_os = "macos"))]
                 let reading = Self::query(&adapter, roles)?;
-                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(target_os = "macos")]
+                let reading = Self::query(&adapter)?;
                 let allocated = baseline(before, held.lock().as_ref().map(allocated));
-                #[cfg(not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))))]
-                let allocated = None;
                 Some((reading, allocated))
             },
             PROBE_INTERVAL,
         );
-        #[cfg(target_os = "macos")]
-        let sampler = BudgetSampler::new(move || Self::query(&adapter), PROBE_INTERVAL);
         VideoMemoryProbe {
             sampler,
             integrated,
             #[cfg(not(target_os = "macos"))]
             adapter: card,
-            #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
             device,
         }
     }
@@ -859,8 +903,7 @@ impl VideoMemoryProbe {
 
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
     /// (`gate_budget`), the usage, when the driver query of the sample
-    /// began and wgpu's bytes allocated as it ran (None without them: a
-    /// build without DLSS). No driver call.
+    /// began and the bytes allocated as it ran. No driver call.
     pub fn fg_reading(&self) -> Option<(u64, u64, std::time::Instant, u64)> {
         let sample = self.sampler.sample()?;
         let budget = gate_budget(forced_budget(), sample.budget);
@@ -1022,6 +1065,77 @@ mod tests {
         assert_eq!(largest_of(held.into_iter(), 2), "shadow=7.0 (2), arena=5.0 (1), others=1.5");
         assert_eq!(largest_of(held.into_iter().take(1), 2), "shadow=3.0 (1), others=0.0");
         assert_eq!(largest_of([].into_iter(), 2), "others=0.0");
+    }
+
+    #[test]
+    fn reserving_images_needs_a_recent_budget_and_room_beyond_the_growth_margin() {
+        let began = Instant::now();
+        let sample = Sample {
+            budget: 1600 * MB,
+            usage: 800 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (1700 * MB, 800 * MB, 0, 0).into(),
+            began,
+            allocated: Some(800 * MB),
+            passing: 120 * MB,
+        };
+        // The driver and the live counters both include what is on its
+        // way back. Whoever saw the larger total has the last word.
+        let room = |mib, forced| sample.ahead_room(began, mib * MB, forced, 2000 * MB, 60 * MB).unwrap();
+        assert_eq!(room(600, None).allowance, 288 * MB);
+        assert_eq!(room(1000, None).allowance, 88 * MB);
+        assert_eq!(room(1000, Some(2500 * MB)).allowance, 88 * MB);
+        assert_eq!(room(1000, Some(1500 * MB)).allowance, 0);
+        assert!(!room(1439, None).tight);
+        assert!(room(1440, None).tight);
+        assert_eq!(room(1800, None).allowance, 0);
+        assert_eq!(room(1800, None).free, 0);
+        assert_eq!(room(1550, None).free, 50 * MB);
+        assert_eq!(room(1550, Some(1510 * MB)).budget, 1510 * MB);
+        assert!(!room(1550, Some(1510 * MB)).can_wait);
+        assert!(room(1799, None).can_wait);
+        assert_eq!(room(1799, None).allowance, 0);
+        assert!(!room(1800, None).can_wait);
+        assert!(!sample.ahead_room(began, 1500 * MB, None, 0, 60 * MB).unwrap().can_wait);
+        let larger = |mib| sample.ahead_room(began, mib * MB, None, 3000 * MB, 60 * MB).unwrap();
+        assert!(larger(1820).can_wait);
+        assert!(!larger(1821).can_wait);
+        let tracked = Sample {
+            allocated: Some(700 * MB),
+            ..sample
+        };
+        assert_eq!(
+            tracked.ahead_room(began, 900 * MB, None, 2000 * MB, 60 * MB).unwrap().allowance,
+            88 * MB
+        );
+        assert_eq!(
+            tracked.ahead_room(began, 600 * MB, None, 2000 * MB, 60 * MB).unwrap().allowance,
+            288 * MB
+        );
+        assert!(sample.ahead_room(began + PROBE_INTERVAL * 2, 0, None, 2000 * MB, 60 * MB).is_some());
+        assert!(sample.ahead_room(began + PROBE_INTERVAL * 3, 0, None, 2000 * MB, 60 * MB).is_none());
+    }
+
+    #[test]
+    fn uploads_since_the_query_can_use_up_the_reservation_margin() {
+        let began = Instant::now();
+        let sample = Sample {
+            budget: 1600 * MB,
+            usage: 800 * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (1600 * MB, 800 * MB, 0, 0).into(),
+            began,
+            allocated: baseline(Some(600 * MB), Some(700 * MB)),
+            passing: 0,
+        };
+        // Of the 800 MiB reported by the driver, 200 are outside our counters.
+        // After another 300 MiB of uploads only 500 remain, below the margin.
+        let room = |s: Sample| s.ahead_room(began, 900 * MB, None, 2000 * MB, 60 * MB);
+        let after = room(sample).unwrap();
+        assert_eq!((after.free, after.allowance), (500 * MB, 0));
+        assert!(room(Sample { allocated: None, ..sample }).is_none());
     }
 
     #[test]
