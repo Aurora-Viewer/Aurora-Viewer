@@ -1,10 +1,17 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llpanelprofileclassifieds.cpp,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofileclassifieds.h, newview/llpanelprofilepicks.cpp,
 //   newview/llpanelprofilepicks.h, newview/llslurl.cpp, newview/llslurl.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/floater_publish_classified.xml,
+//   newview/skins/default/xui/en/panel_profile_classified.xml,
+//   newview/skins/default/xui/en/panel_profile_firstlife.xml,
+//   newview/skins/default/xui/en/panel_profile_notes.xml,
+//   newview/skins/default/xui/en/panel_profile_pick.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -20,9 +27,11 @@
 //! LLPanelProfileFirstLife, LLPanelProfileWeb, LLPanelProfileNotes in
 //! `newview/llpanelprofile*.cpp`, originally LGPL 2.1).
 
+use super::super::classifieds::{
+    DESC_MAX, NAME_MAX_BYTES, edit_of, funds_error, name_error, new_classified, publish_new, set_here, title_field,
+};
 use super::super::{
-    ClassifiedEdit, PickEdit, PictureSlot, ProfileAction, Publish, Window, classified_of, loading, new_pick, picks_limit, rich,
-    web_username,
+    ClassifiedEdit, PickEdit, PictureSlot, ProfileAction, Publish, Window, loading, new_pick, picks_limit, rich, web_username,
 };
 use super::{Env, card, display_name, paint_icon, semibold};
 use crate::theme::Palette;
@@ -44,12 +53,10 @@ const FEATURE_H: f32 = 196.0;
 const FEATURE_W: f32 = 300.0;
 const THUMB_IMG_H: f32 = 62.0;
 /// Limits of Firestorm's fields (panel_profile_pick.xml,
-/// panel_profile_classified.xml, panel_profile_firstlife.xml,
-/// panel_profile_notes.xml).
+/// panel_profile_firstlife.xml, panel_profile_notes.xml); a classified's are
+/// in `classifieds`.
 const PICK_NAME_MAX: usize = 63;
 const PICK_DESC_MAX: usize = 1023;
-const CLASSIFIED_NAME_BYTES: usize = 30;
-const CLASSIFIED_DESC_MAX: usize = 256;
 const FIRST_LIFE_MAX: usize = 65_000;
 const NOTES_MAX: usize = 65_530;
 
@@ -79,43 +86,6 @@ fn maturity_of(parcel: Option<&ParcelSummary>) -> Option<&'static str> {
     } else {
         aurora_i18n::text("common-general")
     })
-}
-
-/// LLPanelProfileClassified::isValidName: a name, starting with a letter
-/// from A to Z or a digit (isalnum of its first byte).
-pub(in crate::ui::profile) fn classified_name_error(name: &str) -> Option<&'static str> {
-    // LLPanelProfileClassified::isValidName checks only the first byte on
-    // Save. The field prevalidates new insertions separately; received
-    // Unicode elsewhere in an existing title must not block other edits.
-    match name.bytes().next() {
-        None => Some(aurora_i18n::tr!("ui-profile-aurora-classified-blank-name")),
-        Some(b) if !b.is_ascii_alphanumeric() => Some(aurora_i18n::tr!("ui-profile-aurora-classified-alphanumeric")),
-        _ => None,
-    }
-}
-
-/// The name cut to the 30 bytes of the field (max_length_bytes), on a
-/// character boundary.
-pub(super) fn clip_bytes(s: &mut String, max: usize) {
-    if s.len() > max {
-        let mut cut = max;
-        while !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        s.truncate(cut);
-    }
-}
-
-/// LLPanelProfileClassified::onPublishFloaterPublishClicked: the price
-/// typed, at least the fee.
-pub(super) fn publish_price(text: &str) -> Result<i32, String> {
-    match text.trim().parse::<i32>() {
-        Ok(price) if price >= MINIMUM_PRICE_FOR_LISTING => Ok(price),
-        _ => Err(aurora_i18n::tr!(
-            "ui-profile-aurora-classified-min-price",
-            price = MINIMUM_PRICE_FOR_LISTING
-        )),
-    }
 }
 
 /// A picture covering `rect` (its middle shown), rounded as `radius`.
@@ -761,48 +731,6 @@ fn thumbs(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, items: &[(Uuid, Stri
 
 // ------------------------------------------------------------------ classifieds
 
-/// The classified being edited, from the server's or a new one at our
-/// position (LLPanelProfileClassified::setEditMode, resetControls).
-fn edit_of(c: &ClassifiedInfo) -> ClassifiedEdit {
-    ClassifiedEdit {
-        id: c.id,
-        name: c.name.clone(),
-        desc: c.desc.clone(),
-        snapshot: c.snapshot,
-        category: c.category,
-        mature: classified_flags::is_mature(c.flags),
-        auto_renew: c.flags & classified_flags::AUTO_RENEW != 0,
-        pos: c.pos_global,
-        parcel: c.parcel,
-        sim_name: c.sim_name.clone(),
-        parcel_name: c.parcel_name.clone(),
-        location: None,
-        price: c.price,
-    }
-}
-
-fn new_classified(world: &World) -> ClassifiedEdit {
-    if world.rlva.has("showloc") {
-        return ClassifiedEdit::default();
-    }
-    let here = new_pick(world);
-    let (parcel_name, snapshot) = world
-        .parcel
-        .as_ref()
-        .map_or((String::new(), Uuid::nil()), |pa| (pa.name.clone(), pa.snapshot_id));
-    ClassifiedEdit {
-        id: Uuid::nil(),
-        snapshot,
-        category: world.classified_categories().first().map_or(1, |(id, _)| *id),
-        pos: here.pos,
-        sim_name: world.region_name(),
-        parcel_name,
-        location: here.location,
-        price: MINIMUM_PRICE_FOR_LISTING,
-        ..Default::default()
-    }
-}
-
 /// Classifieds: one card per classified, the chosen one unfolded with its
 /// description and actions; ours are edited in their card, and a new one
 /// is published after its price is confirmed.
@@ -900,19 +828,10 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
     if let Some(mut publish) = w.publish.take() {
         let name = w.classified_edit.as_ref().map(|(e, _)| e.name.clone()).unwrap_or_default();
         match publish_strip(ui, p, &mut publish, &name) {
-            Some(true) => match publishable(&name, world.balance).and_then(|()| publish_price(&publish.price)) {
-                Ok(price) => {
-                    if let Some((e, _)) = w.classified_edit.take() {
-                        let c = classified_of(&ClassifiedEdit { price, ..e });
-                        w.classified_sel = Some(c.id);
-                        env.actions.push(ProfileAction::Net(NetCommand::ClassifiedUpdate(Box::new(c))));
-                    }
-                }
-                Err(e) => {
-                    publish.error = Some(e);
-                    w.publish = Some(publish);
-                }
-            },
+            Some(true) => {
+                w.publish = Some(publish);
+                publish_new(world, w, env.actions);
+            }
             Some(false) => {}
             None => w.publish = Some(publish),
         }
@@ -935,18 +854,6 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
             }
         });
     }
-}
-
-/// LLPanelProfileClassified::onSaveClick's checks of a new classified, on
-/// every way to its price: a valid name, and the balance for the lowest price.
-pub(in crate::ui::profile) fn publishable(name: &str, balance: Option<i32>) -> Result<(), String> {
-    if let Some(error) = classified_name_error(name) {
-        return Err(error.to_owned());
-    }
-    if balance.unwrap_or(0) < MINIMUM_PRICE_FOR_LISTING {
-        return Err(aurora_i18n::tr!("ui-profile-aurora-classified-no-funds").to_owned());
-    }
-    Ok(())
 }
 
 /// Another classified to edit, `edit` and what it was: refused while the one
@@ -973,13 +880,10 @@ fn classified_deleted(w: &mut Window, id: Uuid) {
     w.confirm_delete = None;
 }
 
-/// The strip that asks the price of a new classified (floater_price_for_listing.xml).
+/// The strip that asks the price of a new classified (floater_publish_classified.xml).
 /// Some(true) on Publish, Some(false) on Cancel.
 fn publish_strip(ui: &mut egui::Ui, p: &Palette, publish: &mut Publish, name: &str) -> Option<bool> {
     let mut answer = None;
-    if publish.price.is_empty() {
-        publish.price = MINIMUM_PRICE_FOR_LISTING.to_string();
-    }
     strip(ui, p, p.amber, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -1345,30 +1249,24 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         )
         .clicked()
         {
-            *env.pick_picture = Some((PictureSlot::Classified(window), e.snapshot));
+            *env.pick_picture = Some((PictureSlot::Classified(window, e.id), e.snapshot));
         }
     };
     let texts = |ui: &mut egui::Ui, e: &mut ClassifiedEdit| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             field(ui, p, aurora_i18n::tr!("ui-profile-aurora-title"), |ui| {
-                let typed = widgets::restricted_text_field(ui, true, &mut e.name, widgets::TextPolicy::Ascii, |b, ui| {
-                    egui::TextEdit::singleline(b)
-                        .desired_width(ui.available_width())
-                        .font(semibold(ui, 12.5))
-                });
-                if typed.changed() {
-                    clip_bytes(&mut e.name, CLASSIFIED_NAME_BYTES);
-                }
+                let font = semibold(ui, 12.5);
+                title_field(ui, &mut e.name, &font);
                 counter(
                     ui,
                     p,
                     aurora_i18n::tr!(
                         "ui-profile-aurora-bytes-count",
                         count = e.name.len() as i64,
-                        max = CLASSIFIED_NAME_BYTES as i64
+                        max = NAME_MAX_BYTES as i64
                     ),
-                    e.name.len() >= CLASSIFIED_NAME_BYTES,
+                    e.name.len() >= NAME_MAX_BYTES,
                 );
             });
             field(ui, p, aurora_i18n::tr!("ui-profile-aurora-description"), |ui| {
@@ -1377,7 +1275,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                     egui::TextEdit::multiline(&mut e.desc)
                         .desired_width(ui.available_width())
                         .desired_rows(2)
-                        .char_limit(CLASSIFIED_DESC_MAX)
+                        .char_limit(DESC_MAX)
                         .font(FontId::proportional(12.5)),
                 );
                 counter(
@@ -1386,7 +1284,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                     aurora_i18n::tr!(
                         "ui-profile-aurora-char-count",
                         count = aurora_i18n::integer(e.desc.chars().count() as i64),
-                        max = aurora_i18n::integer(CLASSIFIED_DESC_MAX as i64)
+                        max = aurora_i18n::integer(DESC_MAX as i64)
                     ),
                     false,
                 );
@@ -1471,15 +1369,17 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                     ui.add(egui::Label::new(RichText::new(place.as_str()).size(12.0).color(p.muted)).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // LLPanelProfileClassified::onSetLocationClick
-                        // (llpanelprofileclassifieds.cpp): no RLVa test, under
-                        // @showloc too (a pick's is greyed under it)
-                        here = widgets::action_button(
+                        // (llpanelprofileclassifieds.cpp), greyed under
+                        // @showloc like a pick's and like the Legacy look's,
+                        // stricter than the reference viewers
+                        here = widgets::action_button_if(
                             ui,
                             p,
                             "current-location-filled",
                             aurora_i18n::tr!("ui-profile-aurora-here"),
                             ActionKind::Flat,
                             Vec2::new(0.0, 24.0),
+                            !world.rlva.has("showloc"),
                         )
                         .clicked();
                     });
@@ -1503,18 +1403,12 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     );
     e.auto_renew = renew;
     if here {
-        // LLPanelProfileClassified::onSetLocationClick
-        let n = new_classified(world);
-        e.pos = n.pos;
-        e.sim_name = n.sim_name;
-        e.parcel_name = n.parcel_name;
-        e.parcel = Uuid::nil();
-        e.location = n.location;
+        set_here(world, e);
     }
     if !creating && let Some(c) = world.profiles.classifieds.get(&e.id) {
         stats(ui, env, c);
     }
-    let name_error = classified_name_error(&e.name);
+    let title_error = name_error(&e.name);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         let size = Vec2::new(0.0, 28.0);
@@ -1559,15 +1453,18 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
             });
         }
     });
-    if let (true, Some(err)) = (publish_asked || !creating, name_error) {
+    if title_error.is_none() {
+        w.classified_error = None;
+    }
+    if let (true, Some(err)) = (publish_asked || !creating || w.classified_error.is_some(), title_error) {
         ui.label(RichText::new(err).size(11.5).color(p.danger));
     }
-    if publish_asked && name_error.is_none() {
+    if publish_asked && title_error.is_none() {
         // LLPanelProfileClassified::onSaveClick: the balance first
-        if balance.unwrap_or(0) < MINIMUM_PRICE_FOR_LISTING {
+        if let Some(error) = funds_error(balance) {
             w.publish = Some(Publish {
-                price: MINIMUM_PRICE_FOR_LISTING.to_string(),
-                error: Some(aurora_i18n::tr!("ui-profile-aurora-classified-no-funds").to_owned()),
+                error: Some(error.to_owned()),
+                ..Default::default()
             });
         } else {
             w.publish.get_or_insert_with(Publish::default);
@@ -1575,6 +1472,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     }
     if cancel {
         w.classified_edit = None;
+        w.classified_error = None;
         w.publish = None;
         w.classified_sel = None;
     }
@@ -1922,41 +1820,8 @@ pub(in super::super) fn notes(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::profile::classifieds::publishable;
     use crate::ui::profile::{CloseChoice, save_all};
-
-    #[test]
-    fn a_classified_name_like_the_legacy_viewer() {
-        assert!(classified_name_error("").is_some());
-        assert!(classified_name_error("« Atelier »").is_some(), "punctuation first");
-        assert!(
-            classified_name_error("Écoles").is_some(),
-            "isalnum of the first byte: A to Z or a digit"
-        );
-        assert!(classified_name_error("Atelier ouvert").is_none());
-        assert!(classified_name_error("3 chalets").is_none());
-        assert!(
-            classified_name_error("A 桜龍 Été").is_none(),
-            "existing titles are checked by their first byte on Save"
-        );
-        // 30 bytes at most, never through a character
-        let mut s = "Cours de construction du samedi".to_owned();
-        clip_bytes(&mut s, 30);
-        assert_eq!(s, "Cours de construction du samed");
-        let mut s = "ééééééééééééééééé".to_owned();
-        clip_bytes(&mut s, 30);
-        assert_eq!(s.len(), 30);
-        let mut s = "éééééééééééééééé!".to_owned();
-        clip_bytes(&mut s, 31);
-        assert_eq!(s.chars().count(), 15);
-    }
-
-    #[test]
-    fn the_price_of_a_new_classified() {
-        assert_eq!(publish_price("50"), Ok(50));
-        assert_eq!(publish_price(" 120 "), Ok(120));
-        assert!(publish_price("49").is_err());
-        assert!(publish_price("cinquante").is_err());
-    }
 
     #[test]
     fn a_place_line_like_the_mockup() {
@@ -2067,25 +1932,6 @@ mod tests {
             assert_eq!(w.classified_sel, kept.then_some(open));
             assert!(w.confirm_delete.is_none());
         }
-    }
-
-    #[test]
-    fn a_classified_edit_keeps_its_flags() {
-        let c = ClassifiedInfo {
-            id: Uuid::from_u128(5),
-            flags: classified_flags::AUTO_RENEW | classified_flags::QUERY_INC_MATURE,
-            price: 75,
-            ..Default::default()
-        };
-        let e = edit_of(&c);
-        assert!(e.mature && e.auto_renew);
-        let back = classified_of(&e);
-        assert_eq!(back.id, c.id);
-        assert_eq!(back.flags, c.flags);
-        assert_eq!(back.price, 75, "an edit sends back what it cost");
-        // a new one gets its id when sent
-        let fresh = ClassifiedEdit::default();
-        assert!(!classified_of(&fresh).id.is_nil());
     }
 }
 
