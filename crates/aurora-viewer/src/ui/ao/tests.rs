@@ -1265,8 +1265,19 @@ fn mini_ao_open_at_login_keeps_swimming_while_the_ao_loads() {
     f.catalog.failed = true;
     f.draw(Vec::new());
     assert!(f.movement_prefs.swimming, "kept after a failed fetch too");
-    // loaded, without the swimming animations: off, as app/movement.rs does
     f.catalog.failed = false;
+    // loaded, one animation's original still asked for
+    let set = f.catalog.sets.iter().find(|s| s.id == f.account.selected).expect("set");
+    let original = set.states[&State::WaterEntry].steps[0].members[0].original;
+    let item = f.inv.items.remove(&original).expect("the original");
+    f.catalog.invalidate();
+    f.catalog.refresh(&mut f.inv);
+    f.draw(Vec::new());
+    assert!(f.movement_prefs.swimming, "kept while an original is on its way");
+    f.inv.items.insert(original, item);
+    f.catalog.invalidate();
+    f.catalog.refresh(&mut f.inv);
+    // loaded, without the swimming animations: off, as app/movement.rs does
     f.catalog
         .sets
         .iter_mut()

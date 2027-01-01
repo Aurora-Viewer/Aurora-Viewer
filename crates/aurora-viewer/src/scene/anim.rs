@@ -44,7 +44,7 @@ use super::default_motions;
 use super::fetch_priority::urgent;
 use super::jobs::Jobs;
 use crate::world::PlayingAnimation;
-use aurora_assets::{Animation, Skeleton};
+use aurora_assets::{Skeleton, StoredAnimation};
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use glam::{Mat3, Mat4, Quat, Vec3, Vec3A};
 use std::collections::HashMap;
@@ -469,7 +469,7 @@ pub struct SkeletonBase {
 
 /// An animation with joint names resolved against the rig.
 pub struct BoundAnim {
-    pub anim: Animation,
+    pub anim: StoredAnimation,
     pub joints: Vec<Option<usize>>,
     /// Upper translation over the entire track, computed once when loading.
     /// Name tags use this envelope, never the current animation sample.
@@ -513,7 +513,7 @@ impl PelvisConstraint {
     /// Only what the pelvis-only branch of LLKeyframeMotion::applyConstraint
     /// handles with both volumes on the pelvis. Later: IK chains, plane and
     /// ground constraints.
-    fn resolve(c: &aurora_assets::anim::Constraint, anim: &Animation, rig: &Rig) -> Option<Self> {
+    fn resolve(c: &aurora_assets::anim::Constraint, anim: &StoredAnimation, rig: &Rig) -> Option<Self> {
         let keyed = anim.joints.iter().any(|j| j.joint_name == "mPelvis" && !j.pos_keys.is_empty());
         if c.chain_length != 0 || c.constraint_type != 0 || !keyed {
             return None;
@@ -554,7 +554,8 @@ impl BoundAnim {
         self
     }
 
-    pub fn bind(anim: Animation, rig: &Rig) -> BoundAnim {
+    pub fn bind(anim: impl Into<StoredAnimation>, rig: &Rig) -> BoundAnim {
+        let anim = anim.into();
         let joints: Vec<Option<usize>> = anim.joints.iter().map(|j| rig.names.get(&j.joint_name).copied()).collect();
         let max_priority = anim.joints.iter().map(|j| j.priority).fold(anim.base_priority, i32::max);
         let signature = anim
@@ -944,6 +945,11 @@ pub struct Controller {
     /// Default motion joint states of the last frame, held during a pause
     /// (LLMotionController::updateIdleActiveMotions does not run them).
     held_procedural: Vec<ProceduralState>,
+    /// Which legs foot placement may correct, as of the last frame that ran
+    /// the motions. A held pose has no joint states to ask: reading "none
+    /// protect the legs" from that would hand the legs a priority animation
+    /// owns to foot placement and move the frozen avatar (#6213).
+    feet_allowed: [bool; 2],
     /// Sitting on an object: no body noise (LLVOAvatar::sitOnObject).
     pub sitting: bool,
     /// An aiming animation is signalled: no body noise either.
@@ -2360,15 +2366,18 @@ impl Controller {
         let source_rotations = source_rotations.as_deref().unwrap_or(&self.rot);
         // Include additive source motions in placement, while keeping both
         // additive and placement deltas out of self.rot's held blend state.
-        let protected = |joint: Option<usize>| {
-            joint.and_then(|j| states.get(j)).is_some_and(|states| {
-                states
-                    .iter()
-                    .any(|&(priority, weight, _, _, _, _, _)| priority >= 5 && weight > 0.01)
-            })
-        };
-        let pelvis_free = !protected(rig.pose_joints.pelvis);
-        let allowed = rig.pose_joints.legs.map(|leg| pelvis_free && !leg.into_iter().any(protected));
+        if !hold_pose {
+            let protected = |joint: Option<usize>| {
+                joint.and_then(|j| states.get(j)).is_some_and(|states| {
+                    states
+                        .iter()
+                        .any(|&(priority, weight, _, _, _, _, _)| priority >= 5 && weight > 0.01)
+                })
+            };
+            let pelvis_free = !protected(rig.pose_joints.pelvis);
+            self.feet_allowed = rig.pose_joints.legs.map(|leg| pelvis_free && !leg.into_iter().any(protected));
+        }
+        let allowed = self.feet_allowed;
         for joint in &mut states {
             joint.clear();
         }
@@ -2667,6 +2676,9 @@ struct Entry {
     retry_at: Option<Instant>,
     failures: u32,
     gesture: bool,
+    /// Built into the viewer or made on this computer ([`AnimStreamer::insert`]):
+    /// the same on every grid.
+    local: bool,
 }
 
 pub struct AnimStreamer {
@@ -2699,8 +2711,20 @@ impl AnimStreamer {
             retry_at: None,
             failures: 0,
             gesture: false,
+            local: false,
         });
         e.anim.clone()
+    }
+
+    /// Another grid's store (`Scene::change_store`): what came from the grid
+    /// left is forgotten, as the same id can be another animation there.
+    /// Replies on their way are lost with their channel.
+    pub fn change_grid(&mut self, cache_dir: PathBuf) {
+        let _ = std::fs::create_dir_all(cache_dir.join("anim"));
+        self.cache_dir = cache_dir;
+        (self.tx, self.rx) = crossbeam_channel::unbounded();
+        self.by_key.clear();
+        self.entries.retain(|_, entry| entry.local);
     }
 
     /// LLGestureMgr::playGesture's priority preload, including an animation
@@ -2742,8 +2766,14 @@ impl AnimStreamer {
                 retry_at: None,
                 failures: 0,
                 gesture: false,
+                local: true,
             },
         );
+    }
+
+    #[cfg(test)]
+    pub fn local_ids(&self) -> std::collections::BTreeSet<Uuid> {
+        self.entries.iter().filter(|(_, e)| e.anim.is_some()).map(|(id, _)| *id).collect()
     }
 
     pub fn remove_local(&mut self, id: &Uuid) -> Option<Arc<BoundAnim>> {
@@ -2818,21 +2848,23 @@ impl AnimStreamer {
         match r.data {
             Ok(d) => {
                 let path = crate::cache::path(&self.cache_dir, "anim", &id, "anim");
-                let tx = self.tx.clone();
+                let (tx, disk) = (self.tx.clone(), jobs.raw_writer());
                 let rig = rig.clone();
                 jobs.kept().spawn(move || {
                     // (a failed parse counts as a failure: retried later)
                     let a = super::jobs::caught(|| {
                         let a = aurora_assets::anim::parse_animation_with_constraints(&d).ok();
-                        if a.is_some() {
-                            let _ = crate::cache::write(path, &d);
-                        } else {
+                        if a.is_none() {
                             log::debug!("animation {id} failed to parse");
                         }
                         a.map(|(a, constraints)| Arc::new(BoundAnim::bind(a, &rig).with_constraints(&constraints, &rig)))
                     })
                     .flatten();
+                    let good = a.is_some();
                     let _ = tx.send((id, a, false));
+                    if good {
+                        disk.keep(path, d);
+                    }
                     super::jobs::JobResult::Done
                 });
             }
@@ -2853,6 +2885,7 @@ impl AnimStreamer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_assets::Animation;
 
     #[test]
     fn gesture_animation_preload_waits_past_a_cache_miss() {
@@ -2938,7 +2971,7 @@ mod tests {
         };
         base.local_pos[rig.pelvis].z += 0.35;
         let offset = Vec3::new(0.5, -0.1, 0.22);
-        let mut animation = swing(&rig).anim.clone();
+        let mut animation: Animation = swing(&rig).anim.clone().into();
         animation.joints = vec![aurora_assets::JointMotion {
             joint_name: "Avatar Center".into(),
             priority: 4,
@@ -2970,7 +3003,7 @@ mod tests {
         base.local_pos[hip] += Vec3::new(-0.2, 0.1, -0.07);
         let pelvis_position = Vec3::new(0.08, -0.03, -0.12);
         let hip_position = rig.local_pos[hip] + Vec3::new(0.03, 0.04, 0.05);
-        let mut animation = swing(&rig).anim.clone();
+        let mut animation: Animation = swing(&rig).anim.clone().into();
         animation.joints = [("mPelvis", pelvis_position), ("mHipLeft", hip_position)]
             .into_iter()
             .map(|(name, position)| aurora_assets::JointMotion {
@@ -3014,7 +3047,7 @@ mod tests {
             .iter()
             .map(|m| m.w_axis.truncate())
             .collect();
-        let mut animation = swing(&rig).anim.clone();
+        let mut animation: Animation = swing(&rig).anim.clone().into();
         animation.looping = true;
         animation.joints = vec![aurora_assets::JointMotion {
             joint_name: "mPelvis".into(),
@@ -3348,7 +3381,7 @@ mod tests {
                 ease_in: 0.0,
                 ease_out: 0.0,
                 hand_pose: 0,
-                joints: Vec::new(),
+                joints: Vec::<aurora_assets::JointMotion>::new(),
             },
             &rig,
         ));
@@ -3414,7 +3447,7 @@ mod tests {
                 ease_in: 0.0,
                 ease_out: 0.0,
                 hand_pose: 0,
-                joints: Vec::new(),
+                joints: Vec::<aurora_assets::JointMotion>::new(),
             },
             &rig,
         ));
@@ -4207,7 +4240,7 @@ mod tests {
     #[test]
     fn the_look_over_animations_turns_a_head_an_ao_stand_holds() {
         let rig = rig();
-        let mut animation = swing(&rig).anim.clone();
+        let mut animation: Animation = swing(&rig).anim.clone().into();
         animation.looping = true;
         animation.joints = ["mHead", "mNeck", "mTorso"]
             .into_iter()
@@ -4262,7 +4295,7 @@ mod tests {
     fn a_low_priority_neck_bend_shows_again_when_the_head_motion_stops() {
         let rig = rig();
         let run = |priority: i32, look: Option<Vec3>, cleared: bool| {
-            let mut animation = swing(&rig).anim.clone();
+            let mut animation: Animation = swing(&rig).anim.clone().into();
             animation.looping = true;
             animation.base_priority = priority;
             animation.joints = [("mTorso", 0.30f32), ("mNeck", 0.30), ("mHead", 0.20)]
@@ -4310,7 +4343,7 @@ mod tests {
     fn the_look_over_animations_keeps_a_natural_reach_from_the_chest() {
         let rig = rig();
         let turned = |yaw: f32| {
-            let mut animation = swing(&rig).anim.clone();
+            let mut animation: Animation = swing(&rig).anim.clone().into();
             animation.looping = true;
             animation.joints = [("mTorso", yaw, 4), ("mNeck", 0.0, 7), ("mHead", 0.0, 7)]
                 .into_iter()
@@ -4658,7 +4691,7 @@ mod tests {
     fn preview_seek_samples_immediately_and_never_sends_a_simulator_stop() {
         let rig = rig();
         let id = Uuid::from_u128(501);
-        let mut animation = bend(&rig, 0.0, 0.0).anim.clone();
+        let mut animation: Animation = bend(&rig, 0.0, 0.0).anim.clone().into();
         animation.looping = false;
         animation.joints[0].rot_keys = vec![
             aurora_assets::anim::RotKey {
@@ -5062,7 +5095,8 @@ mod tests {
                 time: 1.0,
                 rotation: Quat::from_rotation_z(-0.7),
             },
-        ];
+        ]
+        .into();
         j.pos_keys = vec![
             aurora_assets::anim::PosKey {
                 time: 1.0 / 15.0,
@@ -5072,7 +5106,8 @@ mod tests {
                 time: 1.0,
                 position: rig.local_pos[elbow] - Vec3::X * 0.1,
             },
-        ];
+        ]
+        .into();
         let anim = Arc::new(bound);
         let t0 = Instant::now();
         let at = |s| t0 + Duration::from_secs_f64(s);
@@ -5190,10 +5225,11 @@ mod tests {
         low.anim.base_priority = 6;
         low.anim.joints[0].priority = 0;
         let target = rig.local_pos[elbow] + Vec3::X;
-        low.anim.joints[0].pos_keys.push(aurora_assets::anim::PosKey {
+        low.anim.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
             time: 0.0,
             position: target,
-        });
+        }]
+        .into();
         let low = Arc::new(low);
         let t0 = Instant::now();
         let frame = t0 + Duration::from_millis(250);
@@ -5215,10 +5251,11 @@ mod tests {
         let rig = rig();
         let elbow = rig.names["mElbowLeft"];
         let mut oldest = BoundAnim::bind(bend(&rig, 0.7, 0.0).anim.clone(), &rig);
-        oldest.anim.joints[0].pos_keys.push(aurora_assets::anim::PosKey {
+        oldest.anim.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
             time: 0.0,
             position: rig.local_pos[elbow] + Vec3::X,
-        });
+        }]
+        .into();
         let oldest = Arc::new(oldest);
         let newer = bend(&rig, -0.7, 0.0);
         let t0 = Instant::now();
@@ -5260,7 +5297,7 @@ mod tests {
         let mut c = Controller::for_control_avatar();
         c.sync(&playing, now, |id| {
             // Newest first. The sixth supplies the only translation.
-            let mut clip = bend(&rig, 0.7, 0.0).anim.clone();
+            let mut clip: Animation = bend(&rig, 0.7, 0.0).anim.clone().into();
             let track = &mut clip.joints[0];
             match id.as_u128() {
                 1 => {
@@ -5490,7 +5527,7 @@ mod tests {
             local_pos: rig.local_pos.clone(),
             scale: rig.scale.clone(),
         });
-        let mut legs = bend(&rig, 0.0, 0.0).anim.clone();
+        let mut legs: Animation = bend(&rig, 0.0, 0.0).anim.clone().into();
         legs.joints[0].joint_name = "mKneeLeft".into();
         legs.joints[0].pos_keys.push(aurora_assets::anim::PosKey {
             time: 0.0,

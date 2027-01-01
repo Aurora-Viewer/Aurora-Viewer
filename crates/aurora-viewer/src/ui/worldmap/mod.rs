@@ -36,7 +36,7 @@ mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
 use super::minimap::{MapCamera, TRACK_COLOR, View, draw_directions, draw_self, draw_tracking, text_shadow, to_global};
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::settings::{MapSettings, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::World;
@@ -1137,6 +1137,12 @@ impl WorldMapUi {
                         t.push('\n');
                         t.push_str(f);
                     }
+                    // how much of it the detailed map has pictured so far
+                    // (of the whole region: an OpenSim one can span several cells)
+                    if let Some(percent) = tiles.surveys.pictured_over(key, (s.size_x / 256, s.size_y / 256)) {
+                        t.push('\n');
+                        t.push_str(&aurora_i18n::tr!("ui-map-detail-pictured", percent = percent));
+                    }
                     t
                 });
                 match (region, sector) {
@@ -1455,13 +1461,13 @@ impl WorldMapUi {
         egui::ComboBox::from_id_salt("worldmap-landmarks")
             .selected_text(current)
             .width(ui.available_width() - 4.0)
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 if lms.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-worldmap-no-landmarks-in-inventory")).color(p.muted));
                 }
                 for l in lms {
                     let sel = self.landmark.as_ref().is_some_and(|c| c.0 == l.0);
-                    if ui.selectable_label(sel, &l.2).clicked() {
+                    if widgets::choice_label(ui, sel, &l.2).clicked() {
                         world.map.clear_track();
                         self.landmark = Some(l);
                     }
@@ -1478,7 +1484,9 @@ impl WorldMapUi {
                 self.focus_search = false;
                 ui.memory_mut(|m| m.request_focus(side_search_id()));
             }
-            let width = ui.available_width() - 84.0;
+            // the button beside the field is as wide as its word
+            let button = widgets::flat_button_width(ui, aurora_i18n::tr!("ui-worldmap-search")) + ui.spacing().item_spacing.x;
+            let width = ui.available_width() - button.max(84.0);
             let r = widgets::search_text_edit(ui, p, &mut self.search, |edit| {
                 edit.id(side_search_id())
                     .hint_text(aurora_i18n::tr!("ui-worldmap-regions-by-name"))
@@ -1869,7 +1877,9 @@ fn draw_pin(painter: &egui::Painter, p: &Palette, at: Pos2) -> Pos2 {
 /// loaded or known missing (LLWorldMapView::drawMipmapLevel), and whole: a
 /// tile that came less than `fade` seconds ago fades in over the coarser
 /// levels, which stay drawn under it until then (Aurora's own: the
-/// reference viewers show a tile at once; `fade` 0 does too).
+/// reference viewers show a tile at once; `fade` 0 does too). `load`: the
+/// level the map is at, whose tiles are downloaded; the others are only
+/// drawn under it while it loads.
 #[allow(clippy::too_many_arguments)]
 fn draw_level(
     painter: &egui::Painter,
@@ -1909,6 +1919,16 @@ fn draw_level(
                     }
                 }
                 Err(missing) => complete &= missing,
+            }
+            // the viewer's own picture over the region's tile, where it
+            // surveyed (MapSettings::mini_surveyed); only with the map at
+            // that level: drawn under a coarser one while it loads, the
+            // pictures would go as its tiles come
+            if level == 1
+                && load
+                && let Some(t) = tiles.surveys.get((gx, gy))
+            {
+                proj.paint_tile(painter, t, x, y, tile_m);
             }
             x += tile_m;
         }
@@ -2722,6 +2742,25 @@ mod focus_tests {
     use super::*;
     use crate::scene::avatar::AvatarLibrary;
     use std::sync::Arc;
+
+    /// The viewer's own pictures are drawn with the map at its closest level
+    /// only, not when that level stands in for a coarser one still loading.
+    #[test]
+    fn the_own_pictures_show_at_the_closest_level_only() {
+        let ctx = egui::Context::default();
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING);
+        let mut tiles = MapTiles::new();
+        tiles.surveys.set_on(true);
+        let at = (1000.0 * 256.0 + 128.0, 1000.0 * 256.0 + 128.0);
+        let proj = projection::Projection::Flat(View::new(pos2(100.0, 100.0), at, 1.0, 0.0));
+        let mut asked = |level: u32, load: bool| {
+            draw_level(&painter, &mut tiles, &proj, at, (at.0 + 1.0, at.1 + 1.0), level, load, 0.0);
+            tiles.surveys.take_wanted()
+        };
+        assert!(asked(1, false).is_empty(), "under level 2 while it loads");
+        assert!(asked(2, true).is_empty());
+        assert_eq!(asked(1, true), vec![(1000, 1000)]);
+    }
 
     struct Bench {
         ctx: egui::Context,

@@ -37,13 +37,16 @@ pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("grids-list"), |cx| {
-        cx.link_as("network.grids")
-            .row(tr!("grids-manage"), tr!("grids-description"), &Nothing, |ui, _| {
-                if ui.button(tr!("grids-manage")).clicked() {
-                    crate::ui::grids::request_open(ui.ctx());
-                }
+        let ctx = cx.ui.ctx().clone();
+        cx.link_as("network.grids").opens().press(
+            tr!("grids-manage"),
+            tr!("grids-description"),
+            |ui, _, _| ui.button(tr!("grids-manage")).clicked(),
+            |_, _, _| {
+                crate::ui::grids::request_open(&ctx);
                 false
-            });
+            },
+        );
     });
     cx.group(tr!("ui-options-network"), |cx| {
         // (the step of the Legacy Viewer's slider, panel_preferences_setup.xml,
@@ -91,7 +94,10 @@ pub fn page(cx: &mut Cx) {
         );
     });
     cx.group(tr!("ui-options-disk-cache"), |cx| {
-        cx.row(
+        // The search skips group titles, and neither the size nor the usage
+        // row says "cache" itself: they carry the title as a keyword, so a
+        // search for the cache lists them with Clear cache (#6533).
+        cx.keywords(tr!("ui-options-disk-cache")).row(
             tr!("ui-options-maximum-size"),
             tr!("ui-options-textures-meshes-animations-shared-across-regions-objects-per-region"),
             &field!(cache_size_mb),
@@ -106,7 +112,7 @@ pub fn page(cx: &mut Cx) {
                 .changed()
             },
         );
-        cx.link_as("network.cache_usage").row_with(
+        cx.link_as("network.cache_usage").keywords(tr!("ui-options-disk-cache")).row_with(
             tr!("ui-options-usage"),
             tr!("ui-options-least-recently-used-files-are-removed-when-the-limit"),
             &Nothing,
@@ -166,24 +172,22 @@ pub fn page(cx: &mut Cx) {
                 changed
             },
         );
-        cx.link_as("network.clear_cache").row_with(
+        cx.link_as("network.clear_cache").asks(tr!("command-search-asks-cache")).press(
             tr!("ui-options-clear-cache"),
             tr!("ui-options-everything-will-be-downloaded-again-as-needed"),
-            &Nothing,
-            |ui, _, st, r| {
+            |ui, _, st| {
                 let label = if st.cache_clearing {
                     tr!("ui-options-deleting")
                 } else {
                     tr!("ui-options-clear-cache")
                 };
-                if ui
-                    .add_enabled_ui(!st.cache_clearing, |ui| {
-                        action_button(ui, &p, "trash-filled", label, ActionKind::FlatDanger, Vec2::new(0.0, 26.0)).clicked()
-                    })
-                    .inner
-                {
-                    r.clear_cache = true;
-                }
+                ui.add_enabled_ui(!st.cache_clearing, |ui| {
+                    action_button(ui, &p, "trash-filled", label, ActionKind::FlatDanger, Vec2::new(0.0, 26.0)).clicked()
+                })
+                .inner
+            },
+            |_, _, r| {
+                r.clear_cache = true;
                 false
             },
         );
@@ -238,12 +242,11 @@ pub fn page(cx: &mut Cx) {
     });
     super::proxy::group(cx);
     cx.group(tr!("ui-options-logs-and-tools"), |cx| {
-        cx.link_as("network.session_log").row(
+        cx.link_as("network.session_log").opens().press(
             tr!("ui-options-session-log"),
             tr!("ui-options-aurora-log-previous-session-aurora-previous-log"),
-            &Nothing,
-            |ui, _| {
-                if action_button(
+            |ui, _, _| {
+                action_button(
                     ui,
                     &p,
                     "folder-open-filled",
@@ -252,19 +255,18 @@ pub fn page(cx: &mut Cx) {
                     Vec2::new(0.0, 26.0),
                 )
                 .clicked()
-                {
-                    crate::logging::open_logs_dir();
-                }
+            },
+            |_, _, _| {
+                crate::logging::open_logs_dir();
                 false
             },
         );
         // the former Debug page of the window
-        cx.link_as("network.debug_tools").row_with(
+        cx.link_as("network.debug_tools").opens().press(
             tr!("ui-options-debug-tools"),
             tr!("ui-options-debug-tools-help"),
-            &Nothing,
-            |ui, _, _, r| {
-                if action_button(
+            |ui, _, _| {
+                action_button(
                     ui,
                     &p,
                     "code-circle-filled",
@@ -273,9 +275,9 @@ pub fn page(cx: &mut Cx) {
                     Vec2::new(0.0, 26.0),
                 )
                 .clicked()
-                {
-                    r.open_dev_toolbox = true;
-                }
+            },
+            |_, _, r| {
+                r.open_dev_toolbox = true;
                 false
             },
         );

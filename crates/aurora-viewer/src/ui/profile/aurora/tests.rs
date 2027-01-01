@@ -20,6 +20,27 @@ fn body_texts(world: &World, w: &mut Window, width: f32) -> Vec<String> {
 
 /// `body_texts`, with the friendship rights bar shown or hidden.
 fn body_texts_with(world: &World, w: &mut Window, width: f32, friend_rights: bool) -> Vec<String> {
+    let shapes = body_shapes(world, w, width, friend_rights);
+    fn collect(shape: &egui::Shape, out: &mut Vec<(f32, f32, String)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.pos.y.round(), t.pos.x, t.galley.text().to_owned())),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+    // a row's texts sit within a few points of each other
+    texts.sort_by(|a, b| {
+        ((a.0 / 6.0).round(), a.1)
+            .partial_cmp(&((b.0 / 6.0).round(), b.1))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    texts.into_iter().map(|(_, _, t)| t).collect()
+}
+
+/// The shapes of the second frame of the window's body `width` wide.
+fn body_shapes(world: &World, w: &mut Window, width: f32, friend_rights: bool) -> Vec<egui::epaint::ClippedShape> {
     let p = crate::theme::Theme::default().palette();
     let ctx = egui::Context::default();
     let mut emoji = Emoji::load();
@@ -68,22 +89,7 @@ fn body_texts_with(world: &World, w: &mut Window, width: f32, friend_rights: boo
         output.textures_delta.clear();
         shapes = output.shapes;
     }
-    fn collect(shape: &egui::Shape, out: &mut Vec<(f32, f32, String)>) {
-        match shape {
-            egui::Shape::Text(t) => out.push((t.pos.y.round(), t.pos.x, t.galley.text().to_owned())),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
-    // a row's texts sit within a few points of each other
-    texts.sort_by(|a, b| {
-        ((a.0 / 6.0).round(), a.1)
-            .partial_cmp(&((b.0 / 6.0).round(), b.1))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    texts.into_iter().map(|(_, _, t)| t).collect()
+    shapes
 }
 
 /// `want` appears in `texts` in this order.
@@ -150,7 +156,7 @@ fn a_friends_profile_reads_in_the_order_of_the_mockup() {
             tr("ui-profile-aurora-tab-first-life"),
             tr("ui-profile-aurora-tab-web"),
             tr("common-notes"),
-            &tr("ui-profile-aurora-about").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-about")),
             "Musicienne du dimanche",
         ],
     );
@@ -159,14 +165,14 @@ fn a_friends_profile_reads_in_the_order_of_the_mockup() {
         &texts,
         &[
             tr("common-notes"),
-            &tr("ui-profile-aurora-infos").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-infos")),
             tr("ui-profile-aurora-account"),
             tr("ui-profile-aurora-partner"),
             tr("ui-profile-aurora-permissions"),
             tr("ui-profile-aurora-key"),
-            &aurora_i18n::tr!("ui-profile-aurora-groups", count = 1).to_uppercase(),
+            &aurora_i18n::upper(&aurora_i18n::tr!("ui-profile-aurora-groups", count = 1)),
             "Aurora Builders",
-            &tr("ui-profile-aurora-private-notes").to_uppercase(),
+            &aurora_i18n::upper(tr("ui-profile-aurora-private-notes")),
             "Rencontrée à la plage",
         ],
     );
@@ -609,6 +615,57 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
             matches!(&click(&mut f, save)[..], [ProfileAction::Net(NetCommand::PickUpdate(p))] if p.parcel == parcel && p.desc == "My newer description")
         );
         assert!(f.profiles.windows.is_empty());
+    }
+}
+
+/// The server's list comes back without the pick being edited, and the next
+/// one's details are not here yet: the draft, the delete question and the
+/// image picker of the first pick go with it, in both styles, instead of
+/// staying up over the second. The same with another tab shown.
+#[test]
+fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
+    use aurora_net::profile::PickInfo;
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let one = vec![(second, "Workshop".to_owned())];
+    for classic in [false, true] {
+        for (left, tab) in [(one.clone(), TAB_PICKS), (Vec::new(), TAB_PICKS), (one.clone(), TAB_NOTES)] {
+            let mut f = PhotoFixture::new(classic, false);
+            f.world.agent_id = f.id;
+            let pick = PickInfo {
+                id: first,
+                creator: f.id,
+                parcel: Uuid::from_u128(3),
+                name: "Beach".into(),
+                ..Default::default()
+            };
+            f.world
+                .profiles
+                .merge_picks(f.id, vec![(first, "Beach".into()), (second, "Workshop".into())]);
+            f.world.profiles.picks.insert(first, pick.clone());
+            f.world.profiles.parcels.insert(pick.parcel, Default::default());
+            let w = &mut f.profiles.windows[0];
+            w.tab = TAB_PICKS;
+            w.editing = true;
+            w.pick_sel = Some(first);
+            w.follow_pick(&pick);
+            w.pick_edit.as_mut().unwrap().0.name = "Sunny beach".into();
+            w.confirm_delete = Some(first);
+            f.profiles.open_picker(super::super::PictureSlot::Pick(f.id), pick.snapshot);
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert!(w.confirm_delete == Some(first) && w.pick_edit.as_ref().is_some_and(|(e, _)| e.name == "Sunny beach"));
+            assert!(f.profiles.picker.open, "still listed: nothing changes");
+
+            let next = left.first().map(|(id, _)| *id);
+            f.world.profiles.merge_picks(f.id, left);
+            f.profiles.windows[0].tab = tab;
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert_eq!(w.pick_sel, next, "classic {classic}");
+            assert!(w.pick_edit.is_none(), "classic {classic}: the draft of the pick that left");
+            assert!(w.confirm_delete.is_none(), "classic {classic}: a question about the pick that left");
+            assert!(!f.profiles.picker.open, "classic {classic}: a picker for the pick that left");
+        }
     }
 }
 
@@ -1165,4 +1222,112 @@ fn the_profile_menus_never_invite_ourselves() {
             }
         }
     }
+}
+
+/// The classic window has no classified form: one left unsaved by the Aurora
+/// window is shown in its Classifieds tab, with what keeps it from being saved.
+#[test]
+fn the_classic_window_shows_the_classified_that_could_not_be_saved() {
+    let mut f = PhotoFixture::new(true, false);
+    f.world.agent_id = f.id;
+    let listed = vec![(Uuid::from_u128(5), "Hats".to_owned())];
+    f.world.profiles.classified_lists.insert(f.id, listed);
+    let w = &mut f.profiles.windows[0];
+    w.tab = TAB_CLASSIFIEDS;
+    let edit = super::super::ClassifiedEdit {
+        id: Uuid::from_u128(5),
+        ..Default::default()
+    };
+    w.classified_edit = Some((
+        edit.clone(),
+        super::super::ClassifiedEdit {
+            name: "Hats".into(),
+            ..edit
+        },
+    ));
+    let mut out = f.frame_actions(Vec::new()).0;
+    for _ in 0..7 {
+        out = f.frame_actions(Vec::new()).0;
+    }
+    let shown = |out: &egui::FullOutput, text: &str| frame_texts(out).iter().any(|t| t == text);
+    let blank = aurora_i18n::tr!("ui-profile-aurora-classified-blank-name");
+    assert!(shown(&out, blank), "the reason is shown");
+    // put back as it was: the classic list again
+    let w = &mut f.profiles.windows[0];
+    if let Some((e, base)) = &mut w.classified_edit {
+        *e = base.clone();
+    }
+    f.frame_actions(Vec::new());
+    assert!(!shown(&f.frame_actions(Vec::new()).0, blank));
+}
+
+/// #6729: the status line ("Online · <region>") ran under the Conversation
+/// button. At every width of the window, nothing of who it is is drawn past
+/// the left edge of the header's buttons: the birth date and the status go
+/// on two lines, then are cut with "…".
+#[test]
+fn who_it_is_never_runs_under_the_header_buttons() {
+    let (mut world, id) = friend_world();
+    let mut demo = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    for event in crate::demo::events() {
+        demo.apply(event);
+    }
+    let handle = demo.main_region.expect("demo region");
+    let mut region = demo.regions.remove(&handle).expect("demo region");
+    region.name = "Forgotten Gardens of the Very Long Region Name".into();
+    world.regions.insert(handle, region);
+    world.coarse.insert(handle, vec![(id, glam::Vec3::splat(12.0))]);
+    let status = Status::Online.label();
+    let conversation = aurora_i18n::tr!("ui-profile-aurora-conversation");
+    let birth_start: String = world
+        .profiles
+        .get(&id)
+        .and_then(|pr| profiles::birth_line(pr, false, now()))
+        .expect("a birth line")
+        .chars()
+        .take(4)
+        .collect();
+    let mut two_lines = false;
+    for width in (640..=1200).step_by(40) {
+        let mut w = Window::new(id);
+        let shapes = body_shapes(&world, &mut w, width as f32, true);
+        // each text's rect as drawn, cut by its clip rect
+        fn visit(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()).intersect(clip))),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, clip, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        shapes.iter().for_each(|s| visit(&s.shape, s.clip_rect, &mut texts));
+        let button = texts
+            .iter()
+            .find(|(t, _)| t == conversation)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("the Conversation button at {width}"));
+        let (_, line) = texts
+            .iter()
+            .find(|(t, _)| t.starts_with(status) || t.ends_with('…') && t.chars().next() == status.chars().next())
+            .unwrap_or_else(|| panic!("the status line at {width}: {texts:?}"));
+        // the button's own icon sits before its name
+        assert!(
+            line.right() < button.left() - 20.0,
+            "the status line {line:?} runs under the Conversation button {button:?} at {width}"
+        );
+        let birth = texts.iter().find(|(t, _)| t.starts_with(birth_start.as_str())).map(|(_, r)| *r);
+        two_lines |= birth.is_some_and(|b| b.top() + 4.0 < line.top());
+    }
+    // a narrow window puts the status under the birth date
+    assert!(two_lines, "the status never went under the birth date");
+}
+
+#[test]
+fn birth_and_status_share_a_line_only_while_both_fit() {
+    // both whole, with the gap between them
+    assert!(meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 150.0));
+    assert!(!meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 149.0));
+    // one of them missing: the other has the line to itself
+    assert!(meta_fits_one_line(0.0, 900.0, 200.0));
+    assert!(meta_fits_one_line(900.0, 0.0, 200.0));
 }

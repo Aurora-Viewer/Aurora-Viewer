@@ -519,6 +519,9 @@ const BINAURAL_SWITCH_FRAMES: f32 = 256.0;
 /// bit as without it.
 pub(crate) struct WorldVoice {
     pub(crate) id: u64,
+    /// The voice this one takes the place of: it fades out from the buffer
+    /// this one starts in, and its room under the cap is this one's.
+    replaces: Option<u64>,
     bus: usize,
     data: Arc<[f32]>,
     pos: usize,
@@ -570,6 +573,7 @@ impl WorldVoice {
         let g = (sanitize_volume(gain.0), sanitize_volume(gain.1));
         Self {
             id,
+            replaces: None,
             bus: channel.bus().unwrap_or(0),
             data,
             pos: 0,
@@ -648,6 +652,12 @@ impl WorldVoice {
         if self.fresh {
             self.send = f;
         }
+    }
+
+    /// Takes the place of voice `old` when it starts (None: of none).
+    pub(crate) fn replacing(mut self, old: Option<u64>) -> Self {
+        self.replaces = old;
+        self
     }
 
     /// A voice placed by direction from its start (3D sound for
@@ -943,6 +953,11 @@ pub(crate) enum Command {
     Reverb(Option<ReverbParams>),
     /// Fade a world voice out and drop it.
     StopWorld(u64),
+    /// Fade out every looped world voice of this channel whose id is not in
+    /// the (sorted) list: the loops its one producer no longer owns. A
+    /// one-shot ends by itself, and may outlive its producer's record of it
+    /// (start latency, a slowed Doppler rate), so it plays on.
+    RetainWorld(Channel, Box<[u64]>),
     /// The Director's film takes the mix of these channels (record.rs),
     /// or no longer.
     Record(Option<Box<crate::record::RecordSink>>),
@@ -1009,7 +1024,8 @@ impl Mixer {
             cmd_rx,
             pcm: Vec::with_capacity(16),
             clips: Vec::with_capacity(MAX_CLIPS),
-            world: Vec::with_capacity(MAX_WORLD),
+            // (and as many fading out while their successors start)
+            world: Vec::with_capacity(2 * MAX_WORLD),
             wind: WindGen::new(ENGINE_SAMPLE_RATE),
             buses: std::array::from_fn(|_| Vec::with_capacity(4096)),
             smoothers,
@@ -1053,6 +1069,12 @@ impl Mixer {
                         }
                         keep
                     });
+                    // the one it takes the place of ends with its start, in
+                    // one command: never a buffer with neither or with both
+                    // at their level
+                    if let Some(old) = v.replaces {
+                        self.world.iter_mut().filter(|w| w.id == old).for_each(|w| w.stopping = true);
+                    }
                     // a voice fading out (stopping) leaves below in this
                     // same buffer, so it holds no slot against a play
                     // drained after its stop (a loop restarting at a
@@ -1110,6 +1132,16 @@ impl Mixer {
                 Ok(Command::Record(sink)) => self.record = sink,
                 Ok(Command::StopWorld(id)) => {
                     for w in self.world.iter_mut().filter(|w| w.id == id) {
+                        w.stopping = true;
+                    }
+                }
+                Ok(Command::RetainWorld(channel, keep)) => {
+                    let bus = channel.bus().unwrap_or(0);
+                    for w in self
+                        .world
+                        .iter_mut()
+                        .filter(|w| w.looped && w.bus == bus && keep.binary_search(&w.id).is_err())
+                    {
                         w.stopping = true;
                     }
                 }
@@ -1324,6 +1356,112 @@ mod tests {
         let mut combined = vec![0.0; 2_048];
         same.render(&mut combined);
         assert!(combined[1_000..].iter().all(|sample| (*sample - 0.5).abs() < 0.02));
+    }
+
+    /// Issue #7567: a sound that takes the place of another starts in the
+    /// buffer the other fades out in, and that buffer only holds both, even
+    /// when the 64 commands of a buffer end between the two; a stop a buffer
+    /// ahead of the start leaves a silence.
+    #[test]
+    fn a_sound_that_replaces_another_leaves_no_gap_and_no_overlap() {
+        let data: Arc<[f32]> = vec![0.25f32; 96_000].into();
+        let voice = |id, old| Command::PlayWorld(WorldVoice::new(id, Channel::Sfx, data.clone(), true, (1.0, 1.0)).replacing(old));
+        for (together, queued) in [(true, 0), (true, 63), (false, 0)] {
+            let (mut m, _p, tx) = mixer();
+            settle(&mut m);
+            tx.send(voice(1, None)).unwrap();
+            let mut heard = vec![0.0; 1_024 * 8];
+            for (i, buffer) in heard.chunks_mut(1_024).enumerate() {
+                if i == 3 {
+                    for _ in 0..queued {
+                        tx.send(Command::WorldGain(999, (1.0, 1.0))).unwrap();
+                    }
+                    tx.send(if together { voice(2, Some(1)) } else { Command::StopWorld(1) }).unwrap();
+                }
+                if i == 5 && !together {
+                    tx.send(voice(2, None)).unwrap();
+                }
+                m.render(buffer);
+                if i == 3 {
+                    assert!(m.world.iter().all(|w| w.id == if together { 2 } else { 0 }), "the old one is over");
+                }
+            }
+            let quietest = heard[2_048..].iter().fold(f32::MAX, |least, s| least.min(s.abs()));
+            assert_eq!(quietest > 0.2, together, "quietest sample {quietest}");
+            // after the buffer of the change, one sound at its level
+            let loudest = heard[4_096..].iter().fold(0.0f32, |most, s| most.max(s.abs()));
+            assert!(loudest < 0.26, "loudest sample {loudest}");
+        }
+    }
+
+    /// A full mixer takes every replacement: each has the room of the voice
+    /// it replaces (issue #7567).
+    #[test]
+    fn a_full_mixer_takes_replacements() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dropped_tx, dropped_rx) = crossbeam_channel::bounded(MAX_WORLD);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 9_600].into();
+        let voice = |id, old| Command::PlayWorld(WorldVoice::new(id, Channel::Sfx, data.clone(), true, (1.0, 1.0)).replacing(old));
+        let mut out = vec![0.0; 1_024];
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(voice(id, None)).unwrap();
+        }
+        m.render(&mut out);
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(voice(100 + id, Some(id))).unwrap();
+        }
+        m.render(&mut out);
+        assert!(dropped_rx.try_recv().is_err(), "none is dropped");
+        assert_eq!(m.world.len(), MAX_WORLD);
+        assert!(m.world.iter().all(|w| w.id >= 100));
+    }
+
+    /// Issue #6248: a looped voice its producer no longer owns (its stop
+    /// lost) is faded out by the next retain list of its channel, which
+    /// leaves the voices it names, the one-shots (they end by themselves)
+    /// and the other channels' voices alone.
+    #[test]
+    fn retain_world_stops_only_the_unlisted_loops_of_its_channel() {
+        let (mut m, _p, tx) = mixer();
+        settle(&mut m);
+        let data: Arc<[f32]> = vec![0.5f32; 9_600].into();
+        for id in [1, 2] {
+            tx.send(Command::PlayWorld(WorldVoice::new(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                (1.0, 1.0),
+            )))
+            .unwrap();
+        }
+        tx.send(Command::PlayWorld(WorldVoice::new(
+            3,
+            Channel::Ambient,
+            data.clone(),
+            true,
+            (1.0, 1.0),
+        )))
+        .unwrap();
+        // a 5 s one-shot on the same channel, unlisted
+        let long: Arc<[f32]> = vec![0.5f32; 240_000].into();
+        tx.send(Command::PlayWorld(WorldVoice::new(4, Channel::Sfx, long, false, (1.0, 1.0))))
+            .unwrap();
+        let mut buf = vec![0.0; 48_000];
+        m.render(&mut buf);
+        assert_eq!(m.source_count(), 4);
+        tx.send(Command::RetainWorld(Channel::Sfx, vec![2].into())).unwrap();
+        m.render(&mut buf);
+        let mut left: Vec<u64> = m.world.iter().map(|w| w.id).collect();
+        left.sort_unstable();
+        assert_eq!(left, [2, 3, 4], "the orphaned Sfx loop fades out, the others play on");
+        tx.send(Command::RetainWorld(Channel::Sfx, Box::new([]))).unwrap();
+        m.render(&mut buf);
+        let mut left: Vec<u64> = m.world.iter().map(|w| w.id).collect();
+        left.sort_unstable();
+        assert_eq!(left, [3, 4]);
     }
 
     #[test]

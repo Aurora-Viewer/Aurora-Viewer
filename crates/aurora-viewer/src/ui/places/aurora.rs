@@ -186,6 +186,8 @@ pub struct Env<'a> {
     pub sort: PlacesSort,
     /// The Favorites folder's items in the bar's order (`world/favorites.rs`).
     pub favorites: &'a [Uuid],
+    /// Whether the inventory lets this folder be deleted.
+    pub can_delete: &'a dyn Fn(Uuid) -> bool,
 }
 
 /// Width of the landmark folder pane. Keep the user's choice in the window
@@ -314,6 +316,7 @@ fn region_line(place: &Place, map: &WorldMap) -> String {
 }
 
 /// The item and its copy in Favorites, once each.
+/// "Delete landmark" asks for every copy.
 fn items_of(place: &Place) -> Vec<Uuid> {
     let mut v: Vec<Uuid> = place.item.into_iter().chain(place.favorite).collect();
     v.dedup();
@@ -401,14 +404,6 @@ pub fn move_to_folder(inv: &Inventory, place: &Place, folder: Uuid) -> Option<Mu
     }
 }
 
-/// "Delete landmark": every copy goes to the Trash (LLInventoryAction
-/// "delete", which the Legacy Viewer's landmark menu runs).
-pub fn delete_place(inv: &Inventory, place: &Place) -> Option<Mutation> {
-    let trash = system_folder(inv, FOLDER_TRASH)?;
-    let none = no_protection();
-    actions::move_selection(inv, &items_of(place), trash, &none, &none).ok()
-}
-
 /// The landmark profile to show instead of the lists: place links and parcels
 /// stay in the preview, and a line's own profile never counts.
 fn opened_landmark(opened: bool, panel: Option<&PlaceProfile>) -> Option<&PlaceProfile> {
@@ -488,9 +483,9 @@ impl PlacesUi {
         {
             self.aurora.selected = None;
         }
-        // a folder of the rail that went away
+        // a folder of the rail that went away (in the Trash it still exists)
         if let Source::Folder(f) = self.aurora.source
-            && !world.inventory.folders.contains_key(&f)
+            && !system_folder(&world.inventory, model::FOLDER_LANDMARKS).is_some_and(|root| actions::under(&world.inventory, f, root))
         {
             self.aurora.source = Source::All;
         }
@@ -677,7 +672,7 @@ impl PlacesUi {
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("places-rail")
             .auto_shrink([false, false])
-            .show(&mut r, |ui| self.rail(ui, p, c.world, cat));
+            .show(&mut r, |ui| self.rail(ui, p, c.world, cat, env, actions));
 
         let mut l = ui.new_child(egui::UiBuilder::new().max_rect(list));
         l.set_clip_rect(list);
@@ -762,7 +757,7 @@ impl PlacesUi {
     }
 
     /// The rail: the three sources, then the landmark folders.
-    fn rail(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, cat: &Catalog) {
+    fn rail(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, cat: &Catalog, env: &Env, asked: &mut Vec<PlacesAction>) {
         ui.spacing_mut().item_spacing.y = 1.0;
         let favorites = cat.landmarks.iter().filter(|place| place.favorite.is_some()).count();
         let sources = [
@@ -852,16 +847,8 @@ impl PlacesUi {
                 ) {
                     self.aurora.rename_folder = Some((f.id, f.name.clone()));
                 }
-                if menu::item_if(
-                    ui,
-                    p,
-                    "trash-filled",
-                    aurora_i18n::tr!("common-delete"),
-                    actions::movable(inv, f.id, &no_protection()),
-                ) && let Some(trash) = system_folder(inv, FOLDER_TRASH)
-                    && let Ok(change) = actions::move_selection(inv, &[f.id], trash, &no_protection(), &no_protection())
-                {
-                    self.pending_edits.push(change);
+                if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), (env.can_delete)(f.id)) {
+                    asked.push(PlacesAction::Delete(vec![f.id]));
                 }
             });
         }
@@ -1121,6 +1108,7 @@ impl PlacesUi {
             self.confirm = Some(Confirm::Landmark {
                 asset: item.asset_id,
                 name: item.name.clone(),
+                from_search: false,
             });
         }
     }
@@ -1178,11 +1166,9 @@ impl PlacesUi {
                 self.aurora.rename = Some((key, place.name.clone()));
             }
             menu::separator(ui, p);
-            if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("ui-places-delete-landmark"))
-                && let Some(change) = delete_place(inv, place)
-            {
-                actions.push(PlacesAction::Edit(change));
-                self.aurora.selected = None;
+            // (once it is deleted, its selection goes with it)
+            if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("ui-places-delete-landmark")) {
+                actions.push(PlacesAction::Delete(items_of(place)));
             }
         }
         if let Key::Visit(i) = key {
@@ -1760,6 +1746,7 @@ impl PlacesUi {
         let indent = (ui.available_width() - 10.0 - tw.max(mw)).clamp(0.0, 68.0);
         let left = ui.max_rect().left() + indent;
         let width = (ui.max_rect().right() - 10.0 - left).max(60.0);
+        let (tw, mw) = (tw.min(width), mw.min(width));
         let rect = Rect::from_min_size(Pos2::new(left, ui.cursor().top() + 2.0), Vec2::new(width, 400.0));
         let mut d = ui.new_child(
             egui::UiBuilder::new()
@@ -1828,9 +1815,6 @@ impl PlacesUi {
 
     /// "New folder" and "Rename" of a folder of the rail.
     fn folder_dialogs(&mut self, ctx: &egui::Context, p: &Palette, inv: &Inventory, actions: &mut Vec<PlacesAction>) {
-        for change in self.pending_edits.drain(..) {
-            actions.push(PlacesAction::Edit(change));
-        }
         if let Some(name) = self.aurora.new_folder.as_mut() {
             match name_dialog(ctx, p, "places_new_folder", aurora_i18n::tr!("ui-places-new-folder-prompt"), name) {
                 Some(true) => {
@@ -2035,6 +2019,7 @@ fn place_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::inventory::FetchState;
     use aurora_net::inventory::{FolderContents, InvFolder, InvItem};
 
     fn id(n: u128) -> Uuid {
@@ -2207,6 +2192,7 @@ mod tests {
                         let env = Env {
                             sort: PlacesSort::default(),
                             favorites: &[id(200)],
+                            can_delete: &|_| true,
                         };
                         let mut c = Ctx {
                             p: &p,
@@ -2526,7 +2512,12 @@ mod tests {
                 },
                 |ui| {
                     ids = [111, 126, 150].map(|n| ui.make_persistent_id(("places-folder", id(n))));
-                    places.rail(ui, &p, &world, &cat);
+                    let env = Env {
+                        sort: PlacesSort::default(),
+                        favorites: &[],
+                        can_delete: &|_| true,
+                    };
+                    places.rail(ui, &p, &world, &cat, &env, &mut Vec::new());
                 },
             );
             output.textures_delta.clear();
@@ -2616,6 +2607,55 @@ mod tests {
         assert_eq!(parent_of(&change, 201), Some(id(10)));
     }
 
+    /// With a Suitcase Favorites whose id is smaller than My Inventory's,
+    /// starring still copies into My Inventory > Favorites.
+    #[test]
+    fn the_star_copies_into_my_inventory_favorites_not_the_suitcase() {
+        let mut inv = inventory();
+        // `inventory()` upserts Landmarks / Favorites / Trash under the root
+        // id without inserting the root folder itself; put one in so
+        // `system_folder` can prefer root children over a Suitcase Favorites.
+        let root_children = [10u128, 20, 30, 60].map(id).to_vec();
+        inv.folders.insert(
+            id(1),
+            crate::world::inventory::Folder {
+                info: folder(1, 0, 8),
+                children: root_children,
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        // Suitcase (60) under root, with Favorites (5) under it: id 5 < 20.
+        inv.folders.insert(
+            id(60),
+            crate::world::inventory::Folder {
+                info: folder(60, 1, 100),
+                children: vec![id(5)],
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        inv.folders.insert(
+            id(5),
+            crate::world::inventory::Folder {
+                info: folder(5, 60, model::FOLDER_FAVORITES),
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        inv.generation += 1;
+        assert_eq!(system_folder(&inv, model::FOLDER_FAVORITES), Some(id(20)));
+        let mut plain = place(&inv, 1001);
+        plain.item = Some(id(100));
+        plain.favorite = None;
+        let change = toggle_favorite(&inv, &plain).expect("copied");
+        assert!(matches!(&change.copies[..], [c] if c.item == id(100) && c.parent == id(20)));
+    }
+
     #[test]
     fn folders_delete_and_notes() {
         let inv = inventory();
@@ -2624,8 +2664,7 @@ mod tests {
         assert_eq!(parent_of(&change, 200), None);
         let change = move_to_folder(&inv, &place(&inv, 1002), id(11)).expect("copied");
         assert!(matches!(&change.copies[..], [c] if c.item == id(201) && c.parent == id(11)));
-        let change = delete_place(&inv, &place(&inv, 1000)).expect("deleted");
-        assert_eq!((parent_of(&change, 100), parent_of(&change, 200)), (Some(id(30)), Some(id(30))));
+        assert_eq!(items_of(&place(&inv, 1000)), [id(100), id(200)], "deleted with its favourite");
         let change = patch_all(&inv, &place(&inv, 1000), llsd_map! { "desc" => "jazz" }).expect("notes");
         assert_eq!(change.operations.len(), 2, "both copies keep the same notes");
     }
@@ -2694,6 +2733,7 @@ mod tests {
                 let env = Env {
                     sort: PlacesSort::default(),
                     favorites: &[id(200)],
+                    can_delete: &|_| true,
                 };
                 let cat = model::catalog(&world.inventory, &world.landmarks, &world.map, history, false);
                 let mut places = PlacesUi::default();

@@ -19,10 +19,10 @@
 //! - The SOCKS 5 user name and password go to the OS credential store
 //!   (`crate::credentials`), never to the settings. The password is never
 //!   read back into the window; saving it is an explicit button.
-//! - Stricter than the Legacy Viewer: voice (WebRTC) and the media plugins
-//!   (the web browser without the HTTP proxy, the video plugin always) cannot
-//!   go through these proxies and show the real address, so they are off while
-//!   a proxy is on, unless the user turns them back on after a warning and a
+//! - Stricter than Firestorm: voice (WebRTC) and, without the HTTP
+//!   proxy, the web browser (which plays video and sound too) cannot go
+//!   through these proxies and show the real address, so they are off while a
+//!   proxy is on, unless the user turns them back on after a warning and a
 //!   confirmation (`Direct`, `direct_modal`).
 
 use super::super::cx::{Cx, Nothing, field};
@@ -86,7 +86,7 @@ impl Direct {
             ],
             Direct::Media => [
                 tr!("ui-options-proxy-direct-media-confirm-title"),
-                tr!("ui-options-proxy-direct-media-confirm-text"),
+                tr!("ui-options-proxy-direct-browser-media-confirm-text"),
                 tr!("ui-options-proxy-direct-media-confirm"),
                 "player-play-filled",
             ],
@@ -236,7 +236,7 @@ pub fn group(cx: &mut Cx) {
             Direct::Media,
             [
                 tr!("ui-options-proxy-direct-media"),
-                tr!("ui-options-proxy-direct-media-help"),
+                tr!("ui-options-proxy-direct-browser-media-help"),
                 tr!("ui-options-proxy-direct-media-warning"),
             ],
             &field!(proxy.direct_media),

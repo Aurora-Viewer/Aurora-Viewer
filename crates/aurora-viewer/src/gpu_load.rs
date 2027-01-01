@@ -118,8 +118,19 @@ pub fn adapter_used(memory: &[(String, f64)], luid: &str) -> Option<u64> {
 /// minimum for eight minutes while the other program, holding four times
 /// as much, went on filling the card.
 pub fn oversubscribed(total: u64, adapter_used: u64, own: u64) -> u64 {
-    let excess = adapter_used.saturating_sub(total - total / SYSTEM_SHARE);
+    let excess = adapter_used.saturating_sub(kept(total));
     (excess as u128 * own.min(adapter_used) as u128 / adapter_used.max(1) as u128) as u64
+}
+
+/// What the programs together can hold of the card: all of it but the
+/// system's share.
+fn kept(total: u64) -> u64 {
+    total - total / SYSTEM_SHARE
+}
+
+/// What they may still take before [`oversubscribed`] counts an excess.
+pub fn left(total: u64, adapter_used: u64) -> u64 {
+    kept(total).saturating_sub(adapter_used)
 }
 
 #[cfg(windows)]
@@ -272,5 +283,7 @@ mod tests {
         // counters behind this viewer's figure, nothing in use
         assert_eq!(oversubscribed(10 * GB, 11 * GB, 20 * GB), 2 * GB);
         assert_eq!(oversubscribed(10 * GB, 0, 0), 0);
+        // what is left before that
+        assert_eq!([7, 9, 12].map(|used| left(10 * GB, used * GB)), [2 * GB, 0, 0]);
     }
 }

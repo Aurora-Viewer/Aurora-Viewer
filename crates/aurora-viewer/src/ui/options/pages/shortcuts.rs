@@ -6,9 +6,10 @@
 //! keys.
 
 use super::super::binding_cell;
-use super::super::cx::{Custom, Cx};
+use super::super::cx::{Custom, Cx, field};
 use crate::keybinds::Action;
 use crate::settings::Settings;
+use crate::ui::widgets;
 use std::ops::Range;
 
 /// The first section of each tab with a name of its own: Movement, Camera,
@@ -50,6 +51,40 @@ pub fn page(cx: &mut Cx, tab: usize) {
         .map_or(&sections[..0], |range| &sections[range.clone()]);
     for (section, actions) in shown {
         cx.group(section, |cx| {
+            if actions.iter().any(|(action, _)| *action == Action::CommandSearch) {
+                cx.keywords(aurora_i18n::tr!("command-search-former-name")).toggle(
+                    aurora_i18n::tr!("command-search-enable"),
+                    aurora_i18n::tr!("command-search-enable-hint"),
+                    &field!(command_search),
+                );
+                cx.toggle(
+                    aurora_i18n::tr!("command-search-usage"),
+                    aurora_i18n::tr!("command-search-usage-hint"),
+                    &field!(command_search_usage),
+                );
+                // kept for each account (command_search/usage.rs)
+                let nobody = cx.st.logged_out;
+                let forgets = if nobody {
+                    aurora_i18n::tr!("command-search-forget-login")
+                } else {
+                    aurora_i18n::tr!("command-search-forget-hint")
+                };
+                cx.link_as("command_search_usage.forget")
+                    .keywords(aurora_i18n::tr!("command-search-title"))
+                    .asks(aurora_i18n::tr!("command-search-asks-forget"))
+                    .press(
+                        aurora_i18n::tr!("command-search-forget"),
+                        forgets,
+                        |ui, _, _| {
+                            let forget = |ui: &mut egui::Ui| widgets::flat_button(ui, &p, aurora_i18n::tr!("command-search-forget-button"));
+                            ui.add_enabled_ui(!nobody, forget).inner.clicked()
+                        },
+                        |_, _, r| {
+                            r.clear_command_search = true;
+                            false
+                        },
+                    );
+            }
             if actions.iter().any(|(action, _)| *action == Action::HudDrag) {
                 cx.note(aurora_i18n::tr!("hud-local-scale-help"));
             }
@@ -70,8 +105,12 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     let keys: Vec<String> = cx.s.keybinds.get(a).iter().flatten().map(|b| b.label()).collect();
                     cx.keywords(&keys.join(" "));
                 }
+                if a == Action::CommandSearch {
+                    cx.keywords(aurora_i18n::tr!("command-search-former-name"));
+                }
                 // one link per action: the row shares `keybinds` with the others
                 cx.link_as(format_args!("keybinds.{a:?}"))
+                    .series()
                     .wide()
                     .row_with(label, "", &t, |ui, s, st, _| {
                         for slot in 0..2 {

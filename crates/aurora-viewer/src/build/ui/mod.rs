@@ -40,8 +40,9 @@
 //! (menu_viewer.xml) and the secondary floaters (grid options, weights,
 //! media settings).
 
+mod alpha_follow;
 mod color;
-mod common;
+pub(crate) mod common;
 pub(crate) use common::swatch as texture_swatch;
 mod compact;
 pub(crate) mod contents;
@@ -58,6 +59,7 @@ mod item_properties;
 mod keyboard;
 mod layout;
 mod legacy;
+mod material_wait;
 mod notecards;
 pub use notecards::{loaded as layout_notecard_loaded, saved as layout_notecard_saved};
 mod mesh;
@@ -150,6 +152,13 @@ pub enum PickTarget {
     PbrMap(usize),
 }
 
+impl PickTarget {
+    /// Whether the slot holds a normal map, whose "Blank" is a flat one.
+    pub fn is_normal_map(self) -> bool {
+        matches!(self, Self::Normal | Self::PbrMap(1))
+    }
+}
+
 /// One face copied with "Copy" of the Texture tab (FSPanelFace::onCopyFaces).
 #[derive(Debug, Clone)]
 pub struct FaceClip {
@@ -165,6 +174,10 @@ pub struct FaceClip {
     /// and the paste keeps the target's own (NormMapNoCopy, SpecMapNoCopy).
     pub normal_kept: bool,
     pub specular_kept: bool,
+    /// The face's media, None inside when it has none
+    /// (TEXTURE_MEDIA_DATA_KEY). None while it is not known: the paste
+    /// keeps the target's own.
+    pub media: Option<Option<crate::media::entry::MediaEntry>>,
 }
 
 /// Object parameters copied with "Copy" of the Object tab (LLPanelObject::onCopyParams).
@@ -194,10 +207,12 @@ pub struct FeaturesClip {
 pub enum Confirm {
     /// DeedObjectToGroup.
     Deed(Uuid),
-    /// LandDivideWarning / JoinLandWarning / ReleaseLandWarning.
-    Divide,
-    Join,
-    Release,
+    /// LandDivideWarning / JoinLandWarning, for the land selected then: its
+    /// region, west, south, east and north (`LandTool::selection_local`).
+    Divide((u64, f32, f32, f32, f32)),
+    Join((u64, f32, f32, f32, f32)),
+    /// ReleaseLandWarning, the parcel asked about: its region and local id.
+    Release(u64, i32),
     /// DeleteMedia.
     DeleteMedia,
     /// WaterExclusionSurfacesWarning.
@@ -313,6 +328,10 @@ pub struct FloaterState {
     pub shape_clipboard: Option<ShapeClip>,
     /// Position, size, rotation (degrees) copied with "C".
     pub vec_clipboard: [Option<Vec3>; 3],
+    /// The rotation angles (degrees) last typed, dragged or pasted, and the
+    /// object they were given to: shown while it keeps that rotation
+    /// (`geom::euler_degrees_kept`, #6659).
+    pub kept_rotation: Option<(uuid::Uuid, [f32; 3])>,
     pub features_clipboard: Option<FeaturesClip>,
     /// Text being typed (field id -> text) until Enter / focus lost.
     pub edits: HashMap<&'static str, String>,
@@ -347,7 +366,12 @@ pub struct FloaterState {
     pub contents_delete: Option<contents_delete::ContentsDelete>,
     /// The list that asked it, to get the keyboard back once answered.
     pub contents_delete_refocus: Option<egui::Id>,
+    /// The selected objects the Delete key asks about before it deletes them.
+    pub object_delete: Option<crate::build::PendingDelete>,
     pub link_error: Option<String>,
+    /// Shown over the photo mode (app/photo_edit.rs), whose Escape is not
+    /// the tools' Close (`Shortcut::from_key`).
+    pub over_photo: bool,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
     /// A texture or material dropped on a Texture tab slot, applied next
@@ -356,11 +380,30 @@ pub struct FloaterState {
     texture_edit: Option<texture_preview::Session>,
     /// ObjectMedia data fetched for the selection, and the objects asked.
     pub media_data: HashMap<Uuid, ObjectMediaData>,
-    pub media_asked: HashSet<Uuid>,
+    /// When the media of these objects were last asked for, or first seen
+    /// out of date (`BuildTool::ask_media`).
+    pub media_asked: HashMap<Uuid, std::time::Instant>,
+    /// Our media changes the simulator refused, with their version, for the
+    /// media manager (`MediaManager::change_refused`).
+    pub media_refused: Vec<(Uuid, u32)>,
     /// Blinn-Phong material just sent per (object, face), shown until the
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
     pub legacy_pending: HashMap<(Uuid, u8), (Uuid, Option<crate::scene::legacy_mat::LegacyMaterial>)>,
+    /// The requests that sent it, and what the region answered.
+    pub(super) legacy_requests: HashMap<(Uuid, u8), material_wait::SentMaterials>,
+    color_materials: material_wait::LoadedMaterials,
+    /// What `take_back_preview` puts back.
+    pub(super) before_preview: material_wait::BeforePreview,
+    /// The materials the faces had when the specular colour picker was opened.
+    color_opened_on: HashMap<(Uuid, u8), Uuid>,
+    /// A colour tried since the colour picker was opened was sent.
+    pub(super) color_sent: bool,
+    /// Faces given another picture, whose stored alpha mode is still to
+    /// follow it, per (object, face).
+    new_pictures: std::collections::BTreeMap<(Uuid, u8), alpha_follow::NewPicture>,
+    /// The pictures the user chose a stored alpha mode on, per (object, face).
+    modes_chosen: std::collections::BTreeMap<(Uuid, u8), alpha_follow::ChosenOn>,
     /// "Align planar faces".
     pub planar_align: bool,
     pub bulk_perms_open: bool,
@@ -382,6 +425,40 @@ pub struct FloaterState {
     /// That selection is one object (one root, or one prim): its contents
     /// are kept listed whatever the tab (`prefetch_contents`).
     single_object: bool,
+}
+
+impl FloaterState {
+    /// The state for the next session: the windows' places and what they
+    /// show (tabs, channels, filters) stay, everything else goes, so that a
+    /// field added here is not carried over unless it is named below.
+    pub(super) fn session_ended(&mut self) {
+        let old = std::mem::take(self);
+        *self = Self {
+            legacy_window: old.legacy_window,
+            layout: old.layout,
+            material_previews: old.material_previews,
+            tex_tab: old.tex_tab,
+            second: old.second,
+            detached_tabs: old.detached_tabs,
+            detached_shown: old.detached_shown,
+            body_height: old.body_height,
+            sectionless_body: old.sectionless_body,
+            pbr_channel: old.pbr_channel,
+            bp_channel: old.bp_channel,
+            contents_filters: old.contents_filters,
+            contents_filters_open: old.contents_filters_open,
+            bulk_perms_open: old.bulk_perms_open,
+            contents_rights: old.contents_rights,
+            weights_open: old.weights_open,
+            grid_options_open: old.grid_options_open,
+            planar_align: old.planar_align,
+            probe_warned: old.probe_warned,
+            object_profile: old.object_profile,
+            ..Self::default()
+        };
+        // the kinds and rights chosen, not the change under way
+        self.bulk.options = old.bulk.options;
+    }
 }
 
 /// LLFloaterTools::refresh → LLPanelObjectInventory::refresh: with one
@@ -475,6 +552,7 @@ pub(crate) fn demo_delete_contents(tool: &mut BuildTool, world: &World) {
 /// Build shortcuts (menu_viewer.xml): Ctrl+B, Ctrl+1..5, delete, duplicate,
 /// link, edit linked parts, grid, undo...
 pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings) {
+    let photo = tool.ui.over_photo;
     // egui drops a text field's focus on Escape before this pass starts, so
     // remember whether one had the keyboard on the previous pass: that
     // Escape is the field's (LLLineEditor reverts the typed text), not the
@@ -497,7 +575,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     // A question over the build window owns the keyboard: its Escape is
     // Cancel (drawn later in the frame, `contents_delete::show`), never
     // the build tools' Close, which would leave it over the world.
-    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() {
+    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() || tool.ui.object_delete.is_some() {
         return;
     }
     // Just answered: the list that asked gets the keyboard back only once
@@ -531,12 +609,32 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if contents_selection::shortcuts(ctx, tool, world) {
         return;
     }
+    // Over the photo mode, an open texture picker's Escape is its Cancel; its
+    // eyedropper, its question and a dialog over it take theirs first. (Outside, the build
+    // tools' Close takes the picker with them.)
+    if photo
+        && tool.ui.picker.takes_escape(ctx)
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| m.top_modal_layer()).is_none()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        tool.ui.picker.ask_cancel();
+        return;
+    }
     if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
         return;
     }
     if tool.replacement_active() {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             tool.cancel_replacement(world);
+        }
+        return;
+    }
+    // (its Close, or its Create window, would do it outside the photo mode)
+    if photo && tool.open && (tool.place.active || tool.capturing_shape()) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        tool.shape_capture = false;
+        if tool.place.active {
+            tool.toggle_place(world);
         }
         return;
     }
@@ -560,10 +658,15 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         };
         // Position for 1–5; consume the logical key so AZERTY's `'` is taken.
         let shortcut_key = keyboard::position_key(key, physical_key);
-        if let Some(command) = Shortcut::from_key(shortcut_key, mods, tool.open) {
+        if let Some(command) = Shortcut::from_key(shortcut_key, mods, tool.open, photo) {
             // The picker owns Escape in stages (pipette, then dialog).
             // Leave its event intact instead of consuming a no-op Close.
             if command == Shortcut::Close && (tool.ui.color_picker.is_open() || crate::ui::texture_picker::pipette::armed(ctx)) {
+                continue;
+            }
+            // Nor does Delete reach the world under another question, the
+            // menu's own Delete one first of all: the modal has the keys.
+            if command == Shortcut::Delete && ctx.memory(|m| m.top_modal_layer()).is_some() {
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {
@@ -571,9 +674,9 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 // shows its pie over them (app.rs, `delete_key`). The Second
                 // Life viewer's, Firestorm's and Alchemy's handle_object_delete
                 // (indra/newview/llviewermenu.cpp) close the pie and context
-                // menus once the delete is sent; their Delete is greyed out
-                // when nothing can go (LLSelectMgr::canDoDelete), and then
-                // closes nothing.
+                // menus once the delete is sent or asked about; their Delete is
+                // greyed out when nothing can go (LLSelectMgr::canDoDelete),
+                // and then closes nothing.
                 let deletes = command == Shortcut::Delete && tool.can_delete(world);
                 tool_floaters::user_step(ctx, tool, |tool| command.run(tool, world, s));
                 if deletes {
@@ -584,8 +687,33 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             ctx.input_mut(|i| {
                 i.consume_key(m, key);
             });
+            // Delete just asked: the keys after it in this frame are no more
+            // the build tools' than those of the next frames (above).
+            if tool.ui.object_delete.is_some() {
+                return;
+            }
         }
     }
+}
+
+/// Escape is the Build tools' while one of these is on: a question, a
+/// colour or texture picker or a pipette, Organize, a list being renamed, a
+/// replacement, "Place on surface"… Each ends it itself, from egui
+/// (`shortcuts`, the dialogs).
+pub fn asks(ctx: &egui::Context, tool: &BuildTool) -> bool {
+    let ui = &tool.ui;
+    ui.link_error.is_some()
+        || ui.contents_delete.is_some()
+        || ui.object_delete.is_some()
+        || ui.layout.organizing
+        || ui.notecards.open.is_some()
+        || ui.rename.is_some()
+        || ui.color_picker.is_open()
+        || ui.picker.open
+        || crate::ui::texture_picker::pipette::armed(ctx)
+        || tool.capturing_shape()
+        || tool.replacement_active()
+        || tool.place.active
 }
 
 /// The floater. Returns true when a setting changed (to save them).
@@ -599,6 +727,7 @@ pub fn show(
     env: &mut Env,
 ) -> bool {
     floaters::link_error(ctx, p, tool);
+    floaters::object_delete(ctx, p, tool, world);
     contents_selection::finish_if_hidden_or_blurred(ctx, tool, world);
     tool.ui.legacy_window = s.legacy_window;
     if !tool.open {
@@ -661,6 +790,7 @@ pub fn show(
     workspace::prepare(ctx, env.demo, s);
     tool.ui.legacy_window = s.legacy_window;
     common::set_wheel_on_hover(ctx, s.wheel_on_hover);
+    common::set_field_target(ctx, tool);
     let preview = egui::Id::unique((INSPECTOR_ID, "compact-preview"));
     if env.demo && !ctx.data(|d| d.get_temp::<bool>(preview).unwrap_or(false)) {
         ctx.data_mut(|d| d.insert_temp(preview, true));
@@ -842,9 +972,16 @@ pub fn show(
     }
     if let Some((target, asset, item)) = tool.ui.slot_drop.take() {
         let sel = texture::selected(tool, world);
-        match tool.admit_item(world, item, &texture_preview::admit_targets(target, &sel)) {
-            Ok(()) => tool.apply_texture(world, env, target, asset, &sel),
-            Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
+        if !tool.picture_must_wait(env.scene, world, target, asset, &sel) {
+            match tool.admit_item(world, item, &texture_preview::admit_targets(target, &sel)) {
+                Ok(()) => {
+                    tool.apply_texture(world, env, target, asset, &sel);
+                    if target == PickTarget::Diffuse {
+                        tool.pictures_dropped(env.scene, world, &sel, asset);
+                    }
+                }
+                Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
+            }
         }
     }
     if let Some(anchor) = copy_uuid

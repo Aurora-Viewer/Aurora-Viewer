@@ -77,8 +77,9 @@
 //! drawn over every tile, the depth spread made the stochastic depth pass
 //! of a busy region half as slow again, and the list saves nothing there.
 //!
-//! Everything here is made the first frame the method is on, on the render
-//! thread, and nothing while it is off: the passes' shaders are a module of
+//! Everything here is made the first frame the method is on, its pipelines on
+//! a worker thread (renderer.rs `StBuild`; the frames draw the sorted order
+//! until they are there), and nothing while it is off: the passes' shaders are a module of
 //! their own (the `ST_BEGIN` to `ST_END` part of object.wgsl is left out of
 //! the scene module, `without_st`), their pipelines, buffers and targets
 //! come with the first use, and the targets go when the method is off or
@@ -362,7 +363,7 @@ pub(crate) fn st_scene_source(device: &wgpu::Device) -> String {
     format!(
         "{}{}\n{}\n{}",
         enable_directive(device),
-        crate::common_shader_source(),
+        crate::renderer::common_shader_for(crate::shader_paths::ShaderPaths::ALL),
         object,
         crate::env_shader_source(device.features())
     )
@@ -642,6 +643,9 @@ pub(crate) struct Frame {
     pub history: SceneHistory,
     /// the camera jumped (a teleport, a cut): the history is not this view's
     pub cut: bool,
+    /// its samples are those of this frame, for the frames of a sum, which are
+    /// compared (`PictureSum`); None, a new pattern each frame
+    pub seed: Option<u32>,
 }
 
 pub(crate) struct Stochastic {
@@ -1000,10 +1004,11 @@ impl Stochastic {
             bytemuck::cast_slice(&[u32::from(whole)]),
         );
         self.frame = self.frame.wrapping_add(1);
+        let frame = f.seed.unwrap_or(self.frame);
         let sp = StParams {
             samples: pass,
             flags: u32::from(history),
-            frame_seed: self.frame.wrapping_mul(0x9e37_79b9),
+            frame_seed: frame.wrapping_mul(0x9e37_79b9),
             _pad: 0,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&sp));

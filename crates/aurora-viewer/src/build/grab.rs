@@ -3,9 +3,10 @@
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   llprimitive/llprimitive.h, newview/lltoolgrab.cpp, newview/lltoolgrab.h,
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h, newview/llworld.cpp,
-//   newview/llworld.h
+//   newview/llworld.h, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (AW, OpenSim limits)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -46,8 +47,6 @@ const FLAGS_USE_PHYSICS: u32 = 1 << 0;
 const FLAGS_HANDLE_TOUCH: u32 = 1 << 7;
 const FLAGS_OBJECT_MOVE: u32 = 1 << 8;
 const FLAGS_CHARACTER: u32 = 1 << 13;
-/// LLWorld::getRegionMaxHeight.
-const MAX_HEIGHT: f32 = 4096.0;
 
 /// LLToolGrab::EGrabMode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,7 +240,7 @@ impl BuildTool {
         if let Some(h) = world.ground_height(point) {
             point.z = point.z.max(h);
         }
-        point.z = point.z.min(MAX_HEIGHT);
+        point.z = point.z.min(world.max_object_height());
         g.offset_from_camera = point - cam.eye;
         let Some(off) = world.region_offset(g.region) else {
             self.grab.state = Some(g);

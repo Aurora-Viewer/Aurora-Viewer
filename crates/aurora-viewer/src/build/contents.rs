@@ -111,6 +111,7 @@ pub struct Contents {
     /// Objects a recompile still works on: kept when the listings are
     /// trimmed, as its saves read their scripts' rights from them.
     pub pinned: Vec<Uuid>,
+    pending_running_confirmation: HashMap<(Uuid, Uuid), (bool, bool)>,
 }
 
 /// "YYYY-MM-DD HH:MM:SS lsl2 script" (LLViewerAssetType::generateDescriptionFor:
@@ -605,16 +606,67 @@ impl BuildTool {
     }
 
     /// Script running / not running ("Running" of the menu).
+    pub fn script_running_for_menu(&self, object_id: Uuid, item_id: Uuid) -> bool {
+        self.script_running_wanted(object_id, item_id).unwrap_or(true)
+    }
+
+    /// What the script's running state is to be: a Run or Stop asked and not
+    /// confirmed yet, else what the simulator last said; None when unknown.
+    pub fn script_running_wanted(&self, object_id: Uuid, item_id: Uuid) -> Option<bool> {
+        let key = (object_id, item_id);
+        self.contents
+            .pending_running_confirmation
+            .get(&key)
+            .map(|(running, _)| *running)
+            .or_else(|| self.contents.running.get(&key).map(|(running, _)| *running))
+    }
+
     pub fn set_script_running(&mut self, world: &World, idx: usize, item_id: Uuid, running: bool) {
         let Some(o) = world.objects.get(idx) else { return };
         let (handle, object_id) = (o.key.region, o.full_id);
+        self.contents
+            .pending_running_confirmation
+            .insert((object_id, item_id), (running, true));
         self.send(BuildCmd::SetScriptRunning {
             handle,
             object_id,
             item_id,
             running,
         });
-        self.contents.running.insert((object_id, item_id), (running, None));
+        self.send(BuildCmd::GetScriptRunning {
+            handle,
+            object_id,
+            item_id,
+        });
+    }
+
+    pub fn take_running_confirmation_retry(&mut self, object_id: Uuid, item_id: Uuid, running: bool) -> bool {
+        let key = (object_id, item_id);
+        let Some((expected, can_retry)) = self.contents.pending_running_confirmation.get(&key).copied() else {
+            return false;
+        };
+        if running == expected {
+            self.contents.pending_running_confirmation.remove(&key);
+            false
+        } else if can_retry {
+            self.contents.pending_running_confirmation.insert(key, (expected, false));
+            true
+        } else {
+            self.contents.pending_running_confirmation.remove(&key);
+            false
+        }
+    }
+
+    pub fn running_refused(&mut self, object_id: Uuid, item_id: Uuid, running: bool) {
+        let key = (object_id, item_id);
+        if self
+            .contents
+            .pending_running_confirmation
+            .get(&key)
+            .is_some_and(|(expected, _)| *expected == running)
+        {
+            self.contents.pending_running_confirmation.remove(&key);
+        }
     }
 
     /// Inventory dropped on the Contents tab, every item already accepted

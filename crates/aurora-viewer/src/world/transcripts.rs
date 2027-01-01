@@ -38,7 +38,9 @@
 //! - history lines carry `Origin::Log` (greyed by the view); their sender is
 //!   the avatar whose cached user name is the one written (findIdByName on
 //!   buildLegacyName), or the other resident of a private conversation, so
-//!   that their picture shows as on new lines;
+//!   that their picture shows as on new lines; a line whose name was not
+//!   cached yet takes its sender when the name arrives
+//!   (`World::resolve_history_senders`);
 //! - the chat server's recent messages of a group (`Origin::ServerLog`) go
 //!   between the file's history and the new lines, without those the file
 //!   already has nor, in a chat a message opened, that message and those
@@ -164,6 +166,59 @@ impl LineClock {
         self.revision = tick();
         self.token = tick();
     }
+}
+
+/// A line read back from a transcript that still has no sender: a
+/// resident's (a conversation's or the nearby chat's, not ours nor a
+/// notice), whose written name was no cached user name when it loaded
+/// (`World::history_lines`).
+fn unresolved_log_sender(line: &ChatLine) -> bool {
+    line.origin == Origin::Log
+        && line.source.is_nil()
+        && !line.from.trim().is_empty()
+        && matches!(line.kind, ChatKind::Im | ChatKind::Local(_))
+}
+
+/// Give the history lines without a sender (`unresolved_log_sender`) the
+/// resident whose user name is the one they were written with, the test
+/// `World::history_lines` makes when they load (findIdByName on
+/// buildLegacyName), now that `names` may know it: among `arrived` only
+/// when given (the names a reply just cached), among every cached name
+/// otherwise. The line keeps the name the file gives
+/// (`ui::chat::log_names_resolve`); only its picture and its profile follow.
+/// Returns how many lines found their sender.
+pub(crate) fn resolve_log_senders<'a>(
+    names: &super::names::AvatarNames,
+    arrived: Option<&[Uuid]>,
+    lines: impl IntoIterator<Item = &'a mut ChatLine>,
+) -> usize {
+    let trim = names.options.trim_resident;
+    // each written name looked up once
+    let mut found: std::collections::HashMap<String, Option<Uuid>> = std::collections::HashMap::new();
+    let mut count = 0;
+    for line in lines {
+        if !unresolved_log_sender(line) {
+            continue;
+        }
+        // Not `entry`: it would clone the name of every line.
+        let id = match found.get(&line.from) {
+            Some(&id) => id,
+            None => {
+                let legacy = super::names::build_legacy_name(&line.from, trim);
+                let id = match arrived {
+                    Some(ids) => names.find_id_by_name_among(&legacy, ids),
+                    None => names.find_id_by_name(&legacy),
+                };
+                found.insert(line.from.clone(), id);
+                id
+            }
+        };
+        if let Some(id) = id {
+            line.source = id;
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Drop the oldest lines over the bound.
@@ -360,6 +415,32 @@ impl World {
         s.lines.push_back(line);
         s.clock.pushed_back();
         s.unread += 1;
+        trim(&mut s.lines, &mut s.clock);
+    }
+
+    /// A line of the viewer on what to do in a conversation now ("Drag
+    /// items here"): shown and kept in memory, no news by itself, not
+    /// written to the transcript (LLIMModel::addMessage with `log2file` off),
+    /// and not repeated while it is still the last line.
+    pub fn conversation_hint(&mut self, session: Uuid, text: &str) {
+        self.ensure_transcript(session);
+        let s = self.session_lines(session);
+        if s.lines.back().is_some_and(|l| l.kind == ChatKind::System && l.text == text) {
+            return;
+        }
+        s.lines.push_back(super::groups::line(
+            String::new(),
+            text.to_owned(),
+            ChatKind::System,
+            Uuid::nil(),
+            SystemTime::now(),
+        ));
+        s.clock.pushed_back();
+        // the "New" line of a conversation opened with unread lines counts
+        // them back from the last one: this one is after them
+        if s.unread > 0 {
+            s.unread += 1;
+        }
         trim(&mut s.lines, &mut s.clock);
     }
 
@@ -671,7 +752,8 @@ impl World {
     /// too (the History window counts them). `peer`: the other resident of
     /// a private conversation, the sender of its lines whose name is not
     /// cached, for their picture and their profile (a group's or the nearby
-    /// chat's stay unknown then); its lines are `ChatLine::private_history`,
+    /// chat's stay unknown until the name arrives:
+    /// `World::resolve_history_senders`); its lines are `ChatLine::private_history`,
     /// whose names are looked up when they are drawn, a line's only when
     /// the name it was written with is its sender's
     /// (`ui::chat::cached_line_sender`): one we wrote under an earlier
@@ -719,6 +801,34 @@ impl World {
                 }
             })
             .collect()
+    }
+
+    /// Names just cached (`arrived`, a reply to a lookup): the history lines
+    /// of the conversations and of the nearby chat that loaded before them
+    /// without a sender take the resident they name (`resolve_log_senders`),
+    /// for their picture and their profile. A group's or a conference's
+    /// lines have no other resident to fall back to (`history_lines`), so a
+    /// member whose name was not cached when the history loaded stayed a
+    /// bare name (#6539).
+    pub(super) fn resolve_history_senders(&mut self, arrived: &[Uuid]) {
+        if arrived.is_empty() {
+            return;
+        }
+        let names = &self.social.avatar_names;
+        let mut found = 0;
+        if resolve_log_senders(names, Some(arrived), self.chat.iter_mut()) > 0 {
+            self.chat_clock.edited();
+            found += 1;
+        }
+        for s in self.social.ims.iter_mut() {
+            if resolve_log_senders(names, Some(arrived), s.lines.iter_mut()) > 0 {
+                s.clock.edited();
+                found += 1;
+            }
+        }
+        if found > 0 {
+            log::debug!("history senders: {} names resolved lines in {found} conversations", arrived.len());
+        }
     }
 
     /// The other resident of a conversation when it is a private one: a
@@ -1756,6 +1866,122 @@ mod tests {
         clean(&w, &root);
     }
 
+    /// A group's history line whose sender's name was not cached when it
+    /// loaded finds its sender once the name arrives, for their picture and
+    /// their profile, and keeps the name the file gives (#6539).
+    #[test]
+    fn group_history_lines_find_their_sender_when_the_name_arrives() {
+        let root = temp();
+        let (me, bob, group) = (Uuid::from_u128(1), Uuid::from_u128(3), Uuid::from_u128(0x6A0));
+        let mut w = world(&root, me);
+        let entry = |from: &str, text: &str| Entry {
+            stamp: String::new(),
+            time: None,
+            from: from.into(),
+            text: text.into(),
+        };
+        let entries = vec![
+            entry("Bob (bob.smith)", "from Bob"),
+            entry("Alice Liddell", "from someone never cached"),
+            entry("Bob (bob.smith)", "Bob again"),
+            entry(chat_log::format::SYSTEM_FROM, "a notice"),
+        ];
+        let lines = w.history_lines(entries, false, false, None);
+        assert!(lines.iter().all(|l| l.source.is_nil()));
+        w.social.session_mut(group).lines.extend(lines.iter().cloned());
+        let nearby = w.history_lines(vec![entry("Bob Smith", "nearby")], true, false, None);
+        w.chat.extend(nearby);
+        let revision = |w: &World| w.social.ims.iter().find(|s| s.other == group).unwrap().clock.revision;
+        let sources = |w: &World| -> Vec<Uuid> {
+            w.social
+                .ims
+                .iter()
+                .find(|s| s.other == group)
+                .unwrap()
+                .lines
+                .iter()
+                .map(|l| l.source)
+                .collect()
+        };
+        // a name that is not Bob's arrives: nothing changes, not even the
+        // lines' revision
+        let alice = Uuid::from_u128(4);
+        w.social.avatar_names.on_legacy(alice, "Alice", "Other");
+        let before = revision(&w);
+        w.resolve_history_senders(&[alice]);
+        assert_eq!(sources(&w), [Uuid::nil(); 4]);
+        assert_eq!(revision(&w), before);
+        // Bob's arrives: both his lines, in the group and in the nearby chat
+        w.social.avatar_names.on_legacy(bob, "Bob", "Smith");
+        w.resolve_history_senders(&[bob]);
+        assert_eq!(sources(&w), [bob, Uuid::nil(), bob, Uuid::nil()]);
+        assert_ne!(revision(&w), before);
+        assert_eq!(w.chat.back().unwrap().source, bob);
+        // the name shown stays the file's
+        let s = w.social.ims.iter().find(|s| s.other == group).unwrap();
+        let shown: Vec<String> = s.lines.iter().map(|l| crate::ui::chat::sender_name(&w, "Me", l)).collect();
+        assert_eq!(shown, ["Bob (bob.smith)", "Alice Liddell", "Bob (bob.smith)", ""]);
+        // a live line and one of ours are never touched
+        let mut live = lines[1].clone();
+        live.origin = Origin::Live;
+        let mut own = lines[1].clone();
+        own.kind = ChatKind::OWN;
+        w.social.avatar_names.on_legacy(Uuid::from_u128(5), "Alice", "Liddell");
+        let mut others = [live, own];
+        assert_eq!(resolve_log_senders(&w.social.avatar_names, None, others.iter_mut()), 0);
+        assert!(others.iter().all(|l| l.source.is_nil()));
+        // looked up in the whole cache (the History window): Alice now
+        let mut page = lines;
+        assert_eq!(resolve_log_senders(&w.social.avatar_names, None, page.iter_mut()), 3);
+        let page: Vec<Uuid> = page.iter().map(|l| l.source).collect();
+        assert_eq!(page, [bob, Uuid::from_u128(5), bob, Uuid::nil()]);
+        clean(&w, &root);
+    }
+
+    /// Every reply that caches a name gives the history lines their sender:
+    /// the legacy name, the People API's and a display name change (#6539).
+    #[test]
+    fn every_name_reply_resolves_the_history_senders() {
+        let (me, bob, group) = (Uuid::from_u128(1), Uuid::from_u128(3), Uuid::from_u128(0x6A0));
+        let data = || aurora_net::AvatarNameData {
+            id: bob,
+            username: "bob.smith".into(),
+            display_name: "Bobby".into(),
+            legacy_first: "Bob".into(),
+            legacy_last: "Smith".into(),
+            ..Default::default()
+        };
+        let replies = [
+            aurora_net::NetEvent::Names(vec![(bob, "Bob".into(), "Smith".into())]),
+            aurora_net::NetEvent::DisplayNames {
+                names: vec![data()],
+                bad_ids: Vec::new(),
+                max_age: None,
+            },
+            aurora_net::NetEvent::DisplayNameUpdate {
+                name: data(),
+                old_display_name: "Bob".into(),
+            },
+        ];
+        for reply in replies {
+            let root = temp();
+            let mut w = world(&root, me);
+            let entry = Entry {
+                stamp: String::new(),
+                time: None,
+                from: "Bob (bob.smith)".into(),
+                text: "from Bob".into(),
+            };
+            let lines = w.history_lines(vec![entry], false, false, None);
+            w.social.session_mut(group).lines.extend(lines);
+            let what = format!("{reply:?}");
+            w.apply(reply);
+            let s = w.social.ims.iter().find(|s| s.other == group).unwrap();
+            assert_eq!(s.lines[0].source, bob, "{what}");
+            clean(&w, &root);
+        }
+    }
+
     /// A private conversation's line whose name is not recognised takes the
     /// other resident for its picture and its profile, never for its name:
     /// one we wrote under an earlier account name keeps it, whether the
@@ -1922,6 +2148,37 @@ mod tests {
         assert_eq!(bob_file[0].0, format::SYSTEM_FROM);
         assert!(bob_file[0].1.ends_with(&offer(bob)), "{}", bob_file[0].1);
         assert_eq!(file_texts(&w, "Jane Doe").len(), 2);
+        clean(&w, &root);
+    }
+
+    /// "Share" says where to drop: on screen only, once, and what was unread
+    /// above it still is.
+    #[test]
+    fn a_hint_stays_out_of_the_transcript_and_is_not_repeated() {
+        let root = temp();
+        let jane = Uuid::from_u128(2);
+        let mut w = world(&root, Uuid::from_u128(1));
+        w.on_im(im(jane, "Jane Doe", "hello"));
+        let lines = w.social.ims[0].lines.len();
+        w.conversation_hint(jane, "drag here");
+        w.conversation_hint(jane, "drag here");
+        let s = &w.social.ims[0];
+        assert_eq!(s.lines.len(), lines + 1);
+        assert!(s.lines.back().unwrap().kind == ChatKind::System);
+        assert_eq!(s.lines.back().unwrap().text, "drag here");
+        // counted back from the end, the first unread line is hers
+        assert_eq!(s.lines[s.lines.len() - s.unread].text, "hello");
+        settle(&mut w);
+        assert!(file_texts(&w, "Jane Doe").iter().all(|(_, text)| !text.contains("drag here")));
+        // said again once something else came in between
+        w.on_im(im(jane, "Jane Doe", "what is it?"));
+        w.conversation_hint(jane, "drag here");
+        assert_eq!(w.social.ims[0].lines.len(), lines + 3);
+        // a conversation that was read stays read
+        w.on_im(im(jane, "Jane Doe", "thanks"));
+        w.social.session_mut(jane).unread = 0;
+        w.conversation_hint(jane, "drag here");
+        assert_eq!(w.social.ims[0].unread, 0);
         clean(&w, &root);
     }
 

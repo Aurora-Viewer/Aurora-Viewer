@@ -3,10 +3,12 @@
 //! list of the chosen with a cross each, the button that chooses in the
 //! scene, and the transparent background. While choosing, the pointer over
 //! the photo's frame names what is under it, and a click adds or removes
-//! it (`app::photo_isolate`). The rule is `snapshot::isolate`.
+//! it (`app::photo_isolate`). HUDs are chosen like the rest; alone, they
+//! fill the frame unless the switch says otherwise. The rule is
+//! `snapshot::isolate`.
 
 use super::controls::segmented;
-use super::{Frame, Out, Viewfinder, bold, icon, keep_keys, shadow_text, widgets};
+use super::{Frame, Out, Viewfinder, bold, dock_left, icon, keep_keys, shadow_text, side_panel, widgets};
 use crate::snapshot::isolate::Mode;
 use crate::theme::Palette;
 use egui::{Align2, Id, Order, Pos2, Rect, Sense, Vec2};
@@ -20,9 +22,30 @@ pub enum Isolate {
     /// A cross of the list.
     Remove(uuid::Uuid),
     Transparent(bool),
+    /// HUDs chosen alone fill the photo's frame, or stay in their place.
+    FillFrame(bool),
     /// A click while choosing, and the pointer over the frame (points).
     Click(Pos2),
     Hover(Pos2),
+}
+
+/// What a row of the list is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Avatar,
+    Object,
+    Hud,
+}
+
+impl RowKind {
+    /// Its icon, the one the rest of the interface gives it.
+    fn icon(self) -> &'static str {
+        match self {
+            RowKind::Avatar => "user",
+            RowKind::Object => "cube",
+            RowKind::Hud => "device-desktop-filled",
+        }
+    }
 }
 
 /// A row of the list: what is chosen.
@@ -30,104 +53,110 @@ pub enum Isolate {
 pub struct IsolateRow {
     pub id: uuid::Uuid,
     pub name: String,
-    pub avatar: bool,
+    pub kind: RowKind,
 }
-
-const WIDTH: f32 = 272.0;
 
 impl Viewfinder {
     /// The panel, left of the dock.
-    pub(super) fn isolate_panel(&mut self, ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, out: &mut Vec<Out>) {
+    /// `exposed`: why the photo keeps its background (`SnapshotUi::exposed`).
+    pub(super) fn isolate_panel(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        screen: Rect,
+        exposed: Option<&'static str>,
+        f: &Frame,
+        out: &mut Vec<Out>,
+    ) {
         let iso = f.isolation;
-        egui::Area::new(Id::unique("vf_isolate"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::RIGHT_CENTER)
-            .fixed_pos(Pos2::new(screen.right() - 84.0, screen.center().y))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
-                    ui.set_width(WIDTH);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-isolate"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true) {
-                                self.isolate = false;
-                                out.push(Out::Isolate(Isolate::Picking(false)));
-                            }
-                        });
-                    });
+        side_panel::shell(ctx, p, "vf_isolate", screen, dock_left(screen, self.columns), &mut |ui| {
+            if side_panel::title(ui, p, aurora_i18n::tr!("photo-isolate")) {
+                self.isolate = false;
+                out.push(Out::Isolate(Isolate::Picking(false)));
+            }
+            ui.add_space(6.0);
+            side_panel::page(ui, screen, "vf_isolate", 0.0, &mut |ui| {
+                let modes = [
+                    (
+                        Mode::Off,
+                        aurora_i18n::tr!("photo-isolate-off"),
+                        aurora_i18n::tr!("photo-isolate-off-tip"),
+                    ),
+                    (
+                        Mode::Own,
+                        aurora_i18n::tr!("photo-isolate-own"),
+                        aurora_i18n::tr!("photo-isolate-own-tip"),
+                    ),
+                    (
+                        Mode::Chosen,
+                        aurora_i18n::tr!("photo-isolate-chosen"),
+                        aurora_i18n::tr!("photo-isolate-chosen-huds-tip"),
+                    ),
+                ];
+                let items: Vec<(&str, bool, &str)> = modes.iter().map(|(m, t, tip)| (*t, iso.mode == *m, *tip)).collect();
+                if let Some(i) = segmented(ui, p, &items, Some(ui.available_width())) {
+                    out.push(Out::Isolate(Isolate::Mode(modes[i].0)));
+                }
+                if iso.mode == Mode::Chosen {
+                    ui.add_space(8.0);
+                    self.isolate_list(ui, p, f, out);
                     ui.add_space(6.0);
-                    let modes = [
-                        (
-                            Mode::Off,
-                            aurora_i18n::tr!("photo-isolate-off"),
-                            aurora_i18n::tr!("photo-isolate-off-tip"),
-                        ),
-                        (
-                            Mode::Own,
-                            aurora_i18n::tr!("photo-isolate-own"),
-                            aurora_i18n::tr!("photo-isolate-own-tip"),
-                        ),
-                        (
-                            Mode::Chosen,
-                            aurora_i18n::tr!("photo-isolate-chosen"),
-                            aurora_i18n::tr!("photo-isolate-chosen-tip"),
-                        ),
-                    ];
-                    let items: Vec<(&str, bool, &str)> = modes.iter().map(|(m, t, tip)| (*t, iso.mode == *m, *tip)).collect();
-                    if let Some(i) = segmented(ui, p, &items, Some(ui.available_width())) {
-                        out.push(Out::Isolate(Isolate::Mode(modes[i].0)));
+                    let (glyph, label) = if iso.picking {
+                        ("check", aurora_i18n::tr!("photo-isolate-pick-done"))
+                    } else {
+                        ("pointer-filled", aurora_i18n::tr!("photo-isolate-pick"))
+                    };
+                    let kind = if iso.picking {
+                        widgets::ActionKind::Primary
+                    } else {
+                        widgets::ActionKind::Flat
+                    };
+                    let resp = widgets::action_button(ui, p, glyph, label, kind, Vec2::new(ui.available_width(), 30.0));
+                    keep_keys(&resp);
+                    if resp.clicked() {
+                        out.push(Out::Isolate(Isolate::Picking(!iso.picking)));
                     }
-                    if iso.mode == Mode::Chosen {
-                        ui.add_space(8.0);
-                        self.isolate_list(ui, p, f, out);
-                        ui.add_space(6.0);
-                        let (glyph, label) = if iso.picking {
-                            ("check", aurora_i18n::tr!("photo-isolate-pick-done"))
-                        } else {
-                            ("pointer-filled", aurora_i18n::tr!("photo-isolate-pick"))
-                        };
-                        let kind = if iso.picking {
-                            widgets::ActionKind::Primary
-                        } else {
-                            widgets::ActionKind::Flat
-                        };
-                        let resp = widgets::action_button(ui, p, glyph, label, kind, Vec2::new(ui.available_width(), 30.0));
-                        keep_keys(&resp);
-                        if resp.clicked() {
-                            out.push(Out::Isolate(Isolate::Picking(!iso.picking)));
-                        }
+                }
+                if iso.huds_alone() {
+                    ui.add_space(8.0);
+                    let mut on = iso.fill_huds;
+                    let fill = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-fill"));
+                    if fill.on_hover_text(aurora_i18n::tr!("photo-isolate-fill-tip")).changed() {
+                        out.push(Out::Isolate(Isolate::FillFrame(on)));
                     }
-                    if iso.mode != Mode::Off {
-                        ui.add_space(8.0);
-                        let mut on = iso.transparent;
+                }
+                if iso.mode != Mode::Off {
+                    ui.add_space(8.0);
+                    let mut on = iso.transparent;
+                    // (light is added to a scene: it has none to fall on)
+                    let refused = exposed.filter(|_| !on);
+                    ui.add_enabled_ui(refused.is_none(), |ui| {
                         if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("photo-isolate-transparent")).changed() {
                             out.push(Out::Isolate(Isolate::Transparent(on)));
                         }
-                    }
-                    let hint = match (iso.mode, iso.picking) {
-                        (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-hint")),
-                        (Mode::Off, _) => Some(aurora_i18n::tr!("photo-isolate-hint")),
-                        _ if iso.transparent => Some(aurora_i18n::tr!("photo-isolate-png-hint")),
-                        _ => None,
-                    };
-                    if let Some(hint) = hint {
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new(hint).size(11.5).color(p.muted));
-                    }
-                });
+                    })
+                    .response
+                    .on_disabled_hover_text(refused.unwrap_or_default());
+                }
+                let hint = match (iso.mode, iso.picking) {
+                    (_, true) => Some(aurora_i18n::tr!("photo-isolate-pick-huds-hint")),
+                    (Mode::Off, _) => Some(aurora_i18n::tr!("photo-isolate-hint")),
+                    _ if iso.transparent => Some(aurora_i18n::tr!("photo-isolate-png-hint")),
+                    _ => None,
+                };
+                if let Some(hint) = hint {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(hint).size(11.5).color(p.muted));
+                }
             });
+        });
     }
 
     /// What is chosen, a row each with its cross.
     fn isolate_list(&mut self, ui: &mut egui::Ui, p: &Palette, f: &Frame, out: &mut Vec<Out>) {
         if f.isolate_rows.is_empty() {
             ui.label(
-                egui::RichText::new(aurora_i18n::tr!("photo-isolate-none"))
+                egui::RichText::new(aurora_i18n::tr!("photo-isolate-nothing"))
                     .size(12.0)
                     .color(p.muted),
             );
@@ -141,9 +170,9 @@ impl Viewfinder {
                 for row in f.isolate_rows {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        icon(ui.painter(), if row.avatar { "user" } else { "cube" }, r, p.muted);
+                        icon(ui.painter(), row.kind.icon(), r, p.muted);
                         let cross = 26.0;
-                        let room = ui.available_width() - cross;
+                        let room = ui.available_width() - cross - ui.spacing().item_spacing.x;
                         ui.allocate_ui_with_layout(Vec2::new(room, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.set_min_width(room);
                             ui.add(egui::Label::new(egui::RichText::new(&row.name).size(12.5).color(p.ink)).truncate());

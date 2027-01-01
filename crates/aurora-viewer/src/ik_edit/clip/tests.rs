@@ -1424,6 +1424,45 @@ fn upload_export_ends_at_the_last_authored_key_when_last_key_looping_is_selected
     assert_eq!(document.end, 900, "the editor timeline remains at its original length");
 }
 
+/// A photo of a frozen world is drawn in several frames, of one pose.
+#[test]
+fn a_clip_waits_while_the_world_is_frozen() {
+    let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let world = World::new(lib);
+    let mut document = Document::new();
+    document.range(0, 300);
+    let mut editor = Editor {
+        clip: State {
+            active: true,
+            document: Some(Arc::new(document)),
+            cursor: 10.0,
+            frame: 10,
+            playing: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let (jobs, _) = Jobs::new();
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let tick = |editor: &mut Editor, seconds: f32| {
+        // (as if the last frame was so long ago)
+        editor.clip.at = Instant::now().checked_sub(std::time::Duration::from_secs_f32(seconds));
+        editor.tick_clip(&jobs, &ctx, &world);
+        editor.clip.cursor
+    };
+    let start = tick(&mut editor, 0.1);
+    assert!(start > 10.5, "it plays");
+    editor.hold_clip(true);
+    for _ in 0..3 {
+        assert_eq!(tick(&mut editor, 1.0), start);
+    }
+    assert!(editor.clip.playing);
+    editor.hold_clip(false);
+    let after = tick(&mut editor, 0.1);
+    assert!(after > start && after < start + 6.0, "from there, without a jump: {start} {after}");
+}
+
 #[test]
 fn playback_pause_resumes_fractional_time_and_restarts_from_clip_start_at_the_end() {
     let mut document = Document::new();
@@ -1483,6 +1522,46 @@ fn one_frame_loop_preserves_fades_longer_than_its_period() {
     document.meta.looping = false;
     document.timing();
     assert!(document.meta.ease_in + document.meta.ease_out <= document.meta.duration + 1e-6);
+}
+
+/// A second couple of the same name in the same folder takes its own name.
+#[test]
+fn a_couple_never_replaces_an_earlier_one() {
+    let dir = std::env::temp_dir().join(format!("aurora-couple-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(files::free_couple_name(&dir, "Hug", "anim"), "Hug");
+    std::fs::write(dir.join("Hug B.anim"), "older").unwrap();
+    assert_eq!(files::free_couple_name(&dir, "Hug", "anim"), "Hug 2");
+    assert_eq!(files::free_couple_name(&dir, "Hug", "bvh"), "Hug");
+    std::fs::write(dir.join("Hug placement.txt"), "older").unwrap();
+    std::fs::write(dir.join("Hug 2 A.anim"), "older").unwrap();
+    assert_eq!(files::free_couple_name(&dir, "Hug", "anim"), "Hug 3");
+    assert_eq!(files::free_couple_name(&dir, "Hug", "bvh"), "Hug 2");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The last frame's start plus a frame can round past the end of the clip.
+#[test]
+fn the_loop_window_holds_at_every_rate_and_length() {
+    for fps in 1..=60 {
+        for frames in 1..=120 {
+            let mut document = Document::new();
+            document.set_fps(fps);
+            document.range(0, frames);
+            document.meta.looping = true;
+            document.meta.loop_in = f32::MAX;
+            document.meta.loop_out = 0.0;
+            document.timing();
+            let meta = &document.meta;
+            assert!(
+                0.0 <= meta.loop_in && meta.loop_in < meta.loop_out && meta.loop_out <= meta.duration,
+                "{fps} fps, {frames} frames: {} to {} of {}",
+                meta.loop_in,
+                meta.loop_out,
+                meta.duration
+            );
+        }
+    }
 }
 
 #[test]

@@ -46,6 +46,8 @@ use super::{Confirm, Env, FaceClip, PickTarget};
 use crate::build::materials::{GltfUpdate, MF_HAS_MEDIA};
 use crate::build::planar_align::{PlanarFace, Xform, aligned};
 use crate::build::{BuildSettings, BuildTool, Tool, texture_copy};
+use crate::media::entry::MediaEntry;
+use crate::scene::Scene;
 use crate::scene::legacy_mat::{LegacyMaterial, alpha_mode};
 use crate::theme::Palette;
 use crate::ui::widgets::tabs;
@@ -282,22 +284,31 @@ impl BuildTool {
             self.gltf_update(world, updates);
         }
         self.apply_texture(world, env, PickTarget::Diffuse, asset, &legacy);
+        self.pictures_dropped(env.scene, world, &legacy, asset);
     }
 
     /// Blinn-Phong material of a face as the panel sees it: the one just
     /// sent (until the simulator's new material is loaded), else the
     /// region's, else none.
     pub(super) fn face_legacy(&mut self, env: &Env, world: &World, idx: usize, face: u8, te: &TextureFace) -> Option<LegacyMaterial> {
+        self.stored_legacy(env.scene, world, idx, face, te)
+    }
+
+    pub(super) fn stored_legacy(&mut self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> Option<LegacyMaterial> {
         let id = world.objects.get(idx)?.full_id;
         if let Some((old, m)) = self.ui.legacy_pending.get(&(id, face))
             && *old == te.material_id
         {
             return m.clone();
         }
+        // two edits, and the region has given the face the first one's so far
+        if let Some(sent) = self.newer_than_loaded(id, face, te.material_id) {
+            return sent.clone();
+        }
         let current = if te.material_id.is_nil() {
             None
         } else {
-            env.scene.legacy_mats.peek(&te.material_id)
+            scene.legacy_mats.peek(&te.material_id)
         };
         if !te.material_id.is_nil() && current.is_none() {
             // ObjectUpdate can precede RenderMaterials. Keep the submitted
@@ -305,17 +316,22 @@ impl BuildTool {
             return self.ui.legacy_pending.get(&(id, face)).and_then(|(_, m)| m.clone());
         }
         self.ui.legacy_pending.remove(&(id, face));
+        self.ui.legacy_requests.remove(&(id, face));
         current.map(|m| (*m).clone())
     }
 
     /// Change the Blinn-Phong material of the selected faces (LLSelectedTEMaterial::
     /// set*): remove only the default material, preserving UVs of empty maps.
-    fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
+    /// Nothing is changed while the material of one of them is loading.
+    pub(super) fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
         self.edit_legacy_faces(env, world, sel, |_, m| f(m));
     }
 
     /// `edit_legacy` with the index of each face in `sel`.
     fn edit_legacy_faces(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(usize, &mut LegacyMaterial)) {
+        if self.edit_must_wait(env.scene, world, sel) {
+            return;
+        }
         let mut puts = Vec::new();
         for (k, s) in sel.iter().enumerate() {
             let default = default_legacy_for_face(env, world, s);
@@ -466,12 +482,26 @@ pub(super) fn selected(tool: &BuildTool, world: &World) -> Vec<Sel> {
         .collect()
 }
 
+/// While the Blinn-Phong material of a selected face is loading: ask for it,
+/// and say on the Blinn-Phong tab why its controls are greyed. The line is
+/// under the window, so that nothing moves when it comes and goes.
+fn show_material_loading(ui: &egui::Ui, tool: &mut BuildTool, world: &World, env: &mut Env, sel: &[Sel]) {
+    let loading = tool.ask_for_materials(env.scene, world, sel);
+    let text = aurora_i18n::tr!("build-material-loading");
+    let free = tool.status.is_empty() && tool.ui.status_notice.as_ref().is_none_or(|(shown, _)| shown == text);
+    if loading && tool.ui.tex_tab == 0 && free {
+        let until = ui.input(|i| i.time) + 0.5;
+        tool.ui.status_notice = Some((text.into(), until));
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
     if super::legacy::active(ui) {
         legacy_texture::show(ui, p, tool, world, s, env);
         return;
     }
     let sel = selected(tool, world);
+    show_material_loading(ui, tool, world, env, &sel);
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 52.0).max(120.0);
@@ -521,7 +551,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 aurora_i18n::tr!("build-ui-texture-copy-texture-settings-to-clipboard"),
                 copy_allowed(tool, world, &sel),
             ) {
-                tool.ui.face_clipboard = Some(copy_faces(tool, env, world, &sel));
+                copy_to_clipboard(tool, env, world, &sel);
             }
         });
     });
@@ -796,6 +826,9 @@ fn material_map(
                     None,
                     true,
                 ),
+            }
+            if target.is_normal_map() {
+                tool.ui.picker.blank_is_flat_normal();
             }
             tool.ui.pick_target = Some(target);
         }
@@ -1103,7 +1136,13 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
         });
         let mut values = shown;
         values[4] = values[4].to_degrees();
-        let write = uv_controls(ui, p, &mut values, mixed, 5, editable && inherited.is_some(), ["U", "V"]);
+        // The placement belongs to the face, not to the material's asset:
+        // the rights of the material's item do not hold it back, only the
+        // object's, which every selected face has passed (`selected`), and
+        // a face without PBR (the `new_state` of LLPanelFace::updateUIGLTF,
+        // the same in Firestorm and Alchemy).
+        let placeable = has_all && inherited.is_some();
+        let write = uv_controls(ui, p, &mut values, mixed, 5, placeable, ["U", "V"]);
         if let Some(inherited) = inherited.as_deref()
             && write.contains(&true)
         {
@@ -1335,6 +1374,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
     let spec = spec.filter(|n| !n.is_nil());
     let water = sel.iter().all(|x| is_hide_water(&x.te, legacy[0].as_ref()));
     let editable = !water;
+    let known = !tool.materials_loading(env.scene, world, sel);
     // the same squares as the PBR maps
     let size = 56.0;
     let (col, _) = same(sel.iter().map(|x| [x.te.color[0], x.te.color[1], x.te.color[2]]));
@@ -1373,7 +1413,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                     Some((
                         super::ColorTarget::Specular,
                         spec_rgb,
-                        editable && spec.is_some(),
+                        editable && known && spec.is_some(),
                         aurora_i18n::tr!("build-material-specular-tint"),
                         aurora_i18n::tr!("build-material-tint-needs-specular"),
                     )),
@@ -1381,7 +1421,8 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
             ] {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = TINT_GAP;
-                    material_map(ui, p, tool, world, env, id, mixed, caption, target, editable, size);
+                    let enabled = editable && (known || target == PickTarget::Diffuse);
+                    material_map(ui, p, tool, world, env, id, mixed, caption, target, enabled, size);
                     if let Some((target, rgb, enabled, tip, hint)) = tint {
                         tint_strip(ui, p, tool, world, env, target, rgb, enabled, tip, hint, size);
                     }
@@ -1449,14 +1490,14 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                     current,
                     &alpha_modes(),
                     combo_width,
-                    editable && has_alpha && transp_zero,
+                    editable && known && has_alpha && transp_zero,
                 ) {
-                    tool.edit_legacy(env, world, sel, |x| x.diffuse_alpha_mode = m);
+                    tool.set_alpha_mode(env, world, sel, m);
                 }
             });
             let (cut, cut_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.alpha_cutoff as i32).unwrap_or(127)));
             let mut cut = cut.unwrap_or(127) as f32;
-            ui.add_enabled_ui(editable && mode == Some(alpha_mode::MASK), |ui| {
+            ui.add_enabled_ui(editable && known && mode == Some(alpha_mode::MASK), |ui| {
                 row(ui, p, aurora_i18n::tr!("build-ui-texture-mask-cutoff"), label_width, |ui| {
                     if spin(ui, &mut cut, 1.0, 0.0..=255.0, 0, field_width, cut_mixed).commit {
                         tool.edit_legacy(env, world, sel, |x| x.alpha_cutoff = cut as u8);
@@ -1475,7 +1516,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                 bump
             };
             row(ui, p, aurora_i18n::tr!("build-ui-texture-bumpiness"), label_width, |ui| {
-                if let Some(b) = combo(ui, "bumpiness", shown, &items, combo_width, editable)
+                if let Some(b) = combo(ui, "bumpiness", shown, &items, combo_width, editable && known)
                     && b != BUMPY_TEXTURE
                 {
                     tool.edit_faces(world, |f, _, _| {
@@ -1500,7 +1541,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
             // Labels of panel_tools_texture.xml: "Shininess" for this menu,
             // "Glossiness" for the specular exponent below.
             row(ui, p, aurora_i18n::tr!("build-ui-texture-shininess"), label_width, |ui| {
-                if let Some(v) = combo(ui, "shininess", shown, &items, combo_width, editable)
+                if let Some(v) = combo(ui, "shininess", shown, &items, combo_width, editable && known)
                     && v != SHINY_TEXTURE
                 {
                     tool.edit_faces(world, |f, _, _| {
@@ -1516,7 +1557,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
             let (env_i, env_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.env_intensity).unwrap_or(0)));
             let mut g = gl.unwrap_or(51) as f32;
             let mut en = env_i.unwrap_or(0) as f32;
-            ui.add_enabled_ui(editable && spec.is_some(), |ui| {
+            ui.add_enabled_ui(editable && known && spec.is_some(), |ui| {
                 row(ui, p, aurora_i18n::tr!("build-legacy-glossiness"), label_width, |ui| {
                     if spin(ui, &mut g, 1.0, 0.0..=255.0, 0, field_width, gl_mixed).commit {
                         tool.edit_legacy(env, world, sel, |m| m.specular_exp = g as u8);
@@ -1703,6 +1744,9 @@ fn bp_transforms(
         v[4] = v[4].to_degrees();
         let decimals = s.decimal_precision.min(7) as usize;
 
+        // the diffuse repeats too, when the other maps follow them
+        let alone = ch == 0 && !s.sync_materials && !tool.ui.planar_align;
+        let editable = editable && (alone || !tool.materials_loading(env.scene, world, sel));
         let axes = if super::legacy::active(ui) { ["U", "V"] } else { ["H", "V"] };
         let write = uv_controls(ui, p, &mut v, mixed, decimals, editable, axes);
 
@@ -1761,6 +1805,22 @@ fn is_hide_water(te: &TextureFace, m: Option<&LegacyMaterial>) -> bool {
 #[cfg(test)]
 mod empty_map_tests {
     use super::*;
+
+    #[test]
+    fn only_the_normal_maps_have_a_flat_blank() {
+        for target in [PickTarget::Normal, PickTarget::PbrMap(1)] {
+            assert!(target.is_normal_map(), "{target:?}");
+        }
+        for target in [
+            PickTarget::Diffuse,
+            PickTarget::Specular,
+            PickTarget::PbrMap(0),
+            PickTarget::PbrMap(2),
+            PickTarget::PbrMap(3),
+        ] {
+            assert!(!target.is_normal_map(), "{target:?}");
+        }
+    }
 
     #[test]
     fn empty_map_uvs_survive_material_submission_and_later_texture_assignment() {
@@ -1858,13 +1918,12 @@ fn repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &m
 fn pbr_repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
     let has_all = sel.iter().all(|x| BuildTool::gltf_asset(world, x.idx, x.face).is_some());
-    let faces: Vec<(usize, u8)> = sel.iter().map(|x| (x.idx, x.face)).collect();
-    // The placement fields' rule (LLMaterialEditor::canModifyObjectsMaterial),
-    // and a material still loading has no value to show yet. Deliberately
-    // stricter than LLPanelFace, which enables it on a modifiable object with
-    // any PBR face: every face must have PBR and the material may be edited.
+    // The placement fields' rule: the object's rights (`selected`), not the
+    // material's, and a material still loading has no value to show yet.
+    // Deliberately stricter than LLPanelFace, which enables it on a
+    // modifiable object with any PBR face: every face must have PBR.
     let loaded = sel.iter().all(|x| face_server_pbr_transforms(world, env, x).is_some());
-    let editable = has_all && loaded && tool.material_edit_allowed(world, &faces);
+    let editable = has_all && loaded;
     let channels = pbr_placement_channels(tool.ui.pbr_channel);
     // getSelectedGLTFMaterialMaxRepeats reads the base color under "All".
     let shown_channel = channels.start;
@@ -2039,6 +2098,9 @@ pub(super) fn update_planar_align(tool: &mut BuildTool, sel: &[Sel]) -> bool {
 /// The check box changed: turned on, it aligns the faces at once
 /// (FSPanelFace::onCommitPlanarAlign).
 pub(super) fn set_planar_align(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel], on: bool) {
+    if on && tool.edit_must_wait(env.scene, world, sel) {
+        return;
+    }
     tool.ui.planar_align = on;
     if on {
         tool.align_planar_faces(world, env, sel, AlignLayer::All);
@@ -2101,9 +2163,27 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
                 maps,
                 normal_kept,
                 specular_kept,
+                media: if x.te.media_flags & MF_HAS_MEDIA == 0 {
+                    Some(None)
+                } else {
+                    // (not known, or older than the object's: asked for,
+                    // and Paste says to copy again)
+                    tool.ask_media(world, env, x.idx);
+                    tool.media_known(env.media, world, x.idx)
+                        .then(|| tool.face_media(env.media, world, x.idx, x.face))
+                },
             }
         })
         .collect()
+}
+
+/// "Copy". While the Blinn-Phong material of a face is loading, what was
+/// copied before stays: Paste would remove the target's material.
+pub(super) fn copy_to_clipboard(tool: &mut BuildTool, env: &Env, world: &World, sel: &[Sel]) {
+    if tool.edit_must_wait(env.scene, world, sel) {
+        return;
+    }
+    tool.ui.face_clipboard = Some(copy_faces(tool, env, world, sel));
 }
 
 /// "Paste" (FSPanelFace::onPasteFaces): the copied faces in order onto
@@ -2112,7 +2192,7 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
 /// item (else nothing is pasted), which goes into the target's contents
 /// when it cannot be transferred; a material whose override maps are not
 /// all free stays off the face, the target keeps its own.
-fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) {
+pub(super) fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     use crate::world::notice_topics::Topic;
     let Some(clip) = tool.ui.face_clipboard.clone() else { return };
     if clip.is_empty() {
@@ -2125,6 +2205,19 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
     };
     if clip.iter().any(|c| ids(c).iter().any(|a| !a.usable(&world.inventory))) {
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-not-in-inventory"), Topic::Items);
+        return;
+    }
+    // a map the source may not give stays the target's: it has to be known
+    let keeps: Vec<Sel> = sel
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let c = pick(*i);
+            c.legacy.is_some() && (c.normal_kept || c.specular_kept)
+        })
+        .map(|(_, s)| *s)
+        .collect();
+    if tool.edit_must_wait(env.scene, world, &keeps) {
         return;
     }
     // handleDropMaterialProtections asks for a target's contents first
@@ -2149,9 +2242,31 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-wait-contents"), Topic::Items);
         return;
     }
+    // the media too, before anything changes: `set_media` sends nothing while
+    // those of one of the objects are not known
+    let gives_media = |i: usize, x: &Sel| {
+        let media = pick(i).media.as_ref();
+        media.is_some_and(|media| media.is_some() || x.te.media_flags & MF_HAS_MEDIA != 0)
+    };
+    let unknown: std::collections::BTreeSet<usize> = sel
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| gives_media(*i, x) && !tool.media_known(env.media, world, x.idx))
+        .map(|(_, x)| x.idx)
+        .collect();
+    if !unknown.is_empty() {
+        for idx in unknown {
+            tool.ask_media(world, env, idx);
+        }
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
+        return;
+    }
     if clip.iter().any(|c| ids(c).iter().any(|a| !a.full)) {
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-limited"), Topic::Items);
     }
+    // The paste is the latest choice, as a drop is: a picker left open could
+    // put back the picture before it, or have its alpha mode follow again.
+    tool.dismiss_texture_picker();
     let through = |tool: &mut BuildTool, world: &World, idx: usize, a: texture_copy::Availability| {
         a.item
             .is_none_or(|id| tool.retain_for_paste(world, idx, id) == texture_copy::Retain::Done)
@@ -2183,7 +2298,10 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
         let c = pick(i).face;
         // the material id is the simulator's: the legacy material is put below
         let (mat, texture) = (f.material_id, f.texture);
+        // (the media goes with its settings, below)
+        let media = f.media_flags & MF_HAS_MEDIA;
         *f = c;
+        f.media_flags = c.media_flags & !MF_HAS_MEDIA | media;
         f.material_id = mat;
         if !image_ok.get(i).copied().unwrap_or(false) {
             f.texture = texture;
@@ -2216,37 +2334,33 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel]) 
             });
         }
     }
+    // (the alpha mode pasted is the one wanted)
+    tool.forget_new_pictures(world, sel);
     tool.legacy_put(world, puts);
     if !gltf.is_empty() {
         tool.gltf_update(world, gltf);
+    }
+    // (FSPanelFace::onPasteTexture: syncMediaData, then sendMediaDataUpdate)
+    let media = sel.iter().enumerate().filter_map(|(i, x)| {
+        let media = pick(i).media.clone()?;
+        (media.is_some() || x.te.media_flags & MF_HAS_MEDIA != 0).then_some((x.idx, x.face, media))
+    });
+    tool.set_media(world, env, media.collect());
+    if (0..sel.len()).any(|i| pick(i).media.is_none()) {
+        // copied before its media were known: the faces keep their own, and
+        // the copy never learns them
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-copy-again").into();
     }
 }
 
 // --------------------------------------------------------------- media
 
 fn media(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
-    // ask for the media data of the selected objects once
+    // ask for the media data of the selected objects
     for idx in sel.iter().map(|x| x.idx).collect::<std::collections::BTreeSet<_>>() {
-        if let Some(o) = world.objects.get(idx)
-            && o.te
-                .as_ref()
-                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & MF_HAS_MEDIA != 0))
-            && tool.object_media(env.media, &o.full_id).is_none()
-            && !tool.ui.media_asked.contains(&o.full_id)
-        {
-            tool.ui.media_asked.insert(o.full_id);
-            if !env.demo {
-                tool.media_get(world, idx);
-            }
-        }
+        tool.ask_media(world, env, idx);
     }
-    let entries: Vec<Option<crate::media::entry::MediaEntry>> = sel
-        .iter()
-        .map(|x| {
-            let id = world.objects.get(x.idx)?.full_id;
-            tool.object_media(env.media, &id)?.faces.get(x.face as usize)?.clone()
-        })
-        .collect();
+    let entries: Vec<Option<MediaEntry>> = sel.iter().map(|x| tool.face_media(env.media, world, x.idx, x.face)).collect();
     let (url, mixed) = same(entries.iter().map(|e| e.as_ref().map(|e| e.home_url.as_str())));
     let text = if mixed {
         aurora_i18n::tr!("build-ui-texture-multiple-media").to_owned()
@@ -2275,8 +2389,8 @@ fn media(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World
             .button(RichText::new(aurora_i18n::tr!("build-ui-texture-choose-2")).size(12.0))
             .clicked()
         {
-            let first = entries.iter().flatten().next().cloned();
-            tool.ui.media_settings = Some(super::MediaSettingsState::new(first));
+            // (filled from the selected faces as it opens)
+            tool.ui.media_settings = Some(super::MediaSettingsState::default());
         }
         if ui
             .add_enabled(
@@ -2323,39 +2437,124 @@ fn media_autofix(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[
 }
 
 impl BuildTool {
-    /// Apply the media settings to the selected faces (LLSelectMgr::
-    /// selectionSetMedia): media flag on each face, ObjectImage, then the
-    /// ObjectMedia UPDATE of each object with every face's entry.
-    pub fn apply_media(&mut self, world: &mut World, env: &mut Env, entry: Option<crate::media::entry::MediaEntry>) {
-        let sel = selected(self, world);
-        let on = entry.is_some();
-        self.edit_faces(world, |f, _, _| {
-            f.media_flags = if on {
-                f.media_flags | MF_HAS_MEDIA
-            } else {
-                f.media_flags & !MF_HAS_MEDIA
-            };
-        });
-        let mut by_object: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
-        for x in &sel {
-            by_object.entry(x.idx).or_default().push(x.face);
+    /// The media of one face, when known; none once the face lost its flag
+    /// (deleted by a script or another resident).
+    pub(super) fn face_media(&self, media: &crate::media::MediaManager, world: &World, idx: usize, face: u8) -> Option<MediaEntry> {
+        let o = world.objects.get(idx)?;
+        if o.te.as_ref()?.face(face as usize).media_flags & MF_HAS_MEDIA == 0 {
+            return None;
         }
+        self.object_media(media, &o.full_id)?.faces.get(face as usize)?.clone()
+    }
+
+    /// Whether the media of an object's faces are known, at the version the
+    /// object announces (its media URL): an older answer may miss what a
+    /// script or another resident changed since. An object without media has
+    /// nothing to know, unless the media manager still holds some: it is
+    /// checking whether they are gone (`flags_lost_since`).
+    pub(super) fn media_known(&self, media: &crate::media::MediaManager, world: &World, idx: usize) -> bool {
+        let Some(o) = world.objects.get(idx) else { return true };
+        let has_media =
+            o.te.as_ref()
+                .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & MF_HAS_MEDIA != 0));
+        if !has_media {
+            return media
+                .object_media(&o.full_id)
+                .is_none_or(|data| data.faces.iter().all(Option::is_none));
+        }
+        self.object_media(media, &o.full_id)
+            .is_some_and(|data| data.version >= crate::media::entry::media_version(&o.media_url).unwrap_or(0))
+    }
+
+    /// Ask for the media of an object when they are not known: at once
+    /// without any, and after `MEDIA_ASK_AGAIN` when they are out of date
+    /// (the media manager reads each new version itself) or when the answer
+    /// did not come.
+    pub(super) fn ask_media(&mut self, world: &World, env: &Env, idx: usize) {
+        const MEDIA_ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+        let Some(id) = world.objects.get(idx).map(|o| o.full_id) else {
+            return;
+        };
+        if self.media_known(env.media, world, idx) {
+            self.ui.media_asked.remove(&id);
+            return;
+        }
+        let now = std::time::Instant::now();
+        let ask = match self.ui.media_asked.get(&id) {
+            Some(at) if now.duration_since(*at) < MEDIA_ASK_AGAIN => return,
+            Some(_) => true,
+            None => self.object_media(env.media, &id).is_none(),
+        };
+        self.ui.media_asked.insert(id, now);
+        if ask && !env.demo {
+            self.media_get(world, idx);
+        }
+    }
+
+    /// Give media to faces, or take it away (LLSelectMgr::selectionSetMedia):
+    /// the media flag of each face, ObjectImage, then the ObjectMedia UPDATE
+    /// of each object with every face's entry. The UPDATE replaces them all,
+    /// so nothing is sent while those of one of the objects are not known:
+    /// its other faces would lose theirs. Returns whether it was sent.
+    pub(super) fn set_media(&mut self, world: &mut World, env: &mut Env, faces: Vec<(usize, u8, Option<MediaEntry>)>) -> bool {
+        let mut by_object: std::collections::BTreeMap<usize, Vec<(u8, Option<MediaEntry>)>> = Default::default();
+        for (idx, face, entry) in faces {
+            by_object.entry(idx).or_default().push((face, entry));
+        }
+        let unknown: Vec<usize> = by_object
+            .keys()
+            .copied()
+            .filter(|idx| !self.media_known(env.media, world, *idx))
+            .collect();
+        if !unknown.is_empty() {
+            for idx in unknown {
+                self.ask_media(world, env, idx);
+            }
+            self.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
+            return false;
+        }
+        self.edit_faces(world, |f, idx, face| {
+            let of = by_object.get(&idx).and_then(|faces| faces.iter().find(|(own, _)| *own == face));
+            if let Some((_, entry)) = of {
+                f.media_flags = if entry.is_some() {
+                    f.media_flags | MF_HAS_MEDIA
+                } else {
+                    f.media_flags & !MF_HAS_MEDIA
+                };
+            }
+        });
         for (idx, faces) in by_object {
             let Some(o) = world.objects.get(idx) else { continue };
             let id = o.full_id;
-            let n = self.num_faces(world, idx);
+            let announced = crate::media::entry::media_version(&o.media_url).unwrap_or(0);
+            let te = o.te.clone();
             let mut data = self.object_media(env.media, &id).cloned().unwrap_or_default();
+            // (never fewer: a mesh not loaded in full counts less faces)
+            let n = self.num_faces(world, idx).max(data.faces.len());
             data.faces.resize(n, None);
-            for f in faces {
-                if let Some(slot) = data.faces.get_mut(f as usize) {
-                    *slot = entry.clone();
+            // media the other faces lost since does not come back
+            for (face, slot) in data.faces.iter_mut().enumerate() {
+                if te.as_ref().is_none_or(|te| te.face(face).media_flags & MF_HAS_MEDIA == 0) {
+                    *slot = None;
                 }
             }
-            data.version += 1;
-            self.media_update(world, idx, &data.faces);
+            for (face, entry) in faces {
+                if let Some(slot) = data.faces.get_mut(face as usize) {
+                    *slot = entry;
+                }
+            }
+            data.version = data.version.max(announced).saturating_add(1);
+            self.media_update(world, idx, &data);
             self.ui.media_data.insert(id, data.clone());
             env.media.set_object_media(id, data, env.demo);
         }
+        true
+    }
+
+    /// Delete of the Media tab: the selected faces without media.
+    pub(super) fn delete_media(&mut self, world: &mut World, env: &mut Env) {
+        let faces = selected(self, world).iter().map(|x| (x.idx, x.face, None)).collect();
+        self.set_media(world, env, faces);
     }
 
     /// "Align planar faces": the selected planar-mapped faces continue the
@@ -2369,6 +2568,9 @@ impl BuildTool {
     /// Faces whose geometry is not loaded yet, or that are not planar, stay
     /// as they are, like calcAlignedPlanarTE's `false`.
     pub(super) fn align_planar_faces(&mut self, world: &mut World, env: &Env, sel: &[Sel], layer: AlignLayer) {
+        if layer != AlignLayer::Diffuse && self.edit_must_wait(env.scene, world, sel) {
+            return;
+        }
         let Some(r) = self.align_reference(world, sel) else { return };
         let now = std::time::Instant::now();
         let faces: Vec<Option<PlanarFace>> = sel

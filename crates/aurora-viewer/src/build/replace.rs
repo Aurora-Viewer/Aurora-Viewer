@@ -96,7 +96,7 @@ impl Prim {
             rotation,
             size: o.scale,
             flags: o.update_flags,
-            physics: tool.physics.get(&o.key.local_id).copied(),
+            physics: tool.physics.get(&o.full_id).copied(),
         })
     }
 

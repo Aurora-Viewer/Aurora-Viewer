@@ -15,6 +15,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Vertices along a patch's side.
 pub const SIDE: usize = 33;
@@ -62,6 +63,8 @@ pub struct FarPatch {
     pub errors: [f32; 4],
     /// Lowest and highest (m).
     pub range: [f32; 2],
+    /// Whether the last frame drew it (`FarPatch::shown`).
+    shown: AtomicBool,
 }
 
 impl FarPatch {
@@ -87,13 +90,21 @@ impl FarPatch {
             heights,
             picture,
             blocks,
+            shown: AtomicBool::new(false),
         })
     }
 }
 
 impl FarPatch {
+    /// Whether the last frame drew it: asked of a frame, a patch waits for
+    /// the pipelines (some seconds the first time) and for its turn to be
+    /// sent to the GPU. What it hides is still seen until then.
+    pub fn shown(&self) -> bool {
+        self.shown.load(Ordering::Relaxed)
+    }
+
     /// Its height (m) at the share (`x`, `y`) of its sides.
-    fn height(&self, x: f32, y: f32) -> f32 {
+    pub fn height(&self, x: f32, y: f32) -> f32 {
         let last = (SIDE - 1) as f32;
         let (fx, fy) = (x.clamp(0.0, 1.0) * last, y.clamp(0.0, 1.0) * last);
         let (i, j) = ((fx as usize).min(SIDE - 2), (fy as usize).min(SIDE - 2));
@@ -172,8 +183,6 @@ pub struct FarFrame {
     /// The water's height, and the height nothing is drawn under.
     pub water: f32,
     pub floor: f32,
-    /// A square of the land around to survey with this frame.
-    pub survey: Option<Arc<crate::far_survey::Survey>>,
 }
 
 /// (not the patches' data: thousands of numbers each)
@@ -430,6 +439,18 @@ fn packed(b: &FarBlock) -> [f32; 4] {
 /// Bytes of a patch's blocks on the GPU.
 const BLOCK_BYTES: u64 = (BLOCKS * 16) as u64;
 
+/// Takes in that the frame draws `now`, after one that drew `was`.
+fn mark(was: &mut Vec<Arc<FarPatch>>, now: Vec<Arc<FarPatch>>) {
+    let ids: std::collections::HashSet<u64> = now.iter().map(|p| p.id).collect();
+    for patch in was.iter().filter(|p| !ids.contains(&p.id)) {
+        patch.shown.store(false, Ordering::Relaxed);
+    }
+    for patch in &now {
+        patch.shown.store(true, Ordering::Relaxed);
+    }
+    *was = now;
+}
+
 struct Store {
     capacity: u32,
     blocks: wgpu::Buffer,
@@ -469,6 +490,8 @@ pub(crate) struct FarTerrain {
     count: u32,
     /// Whether the frame has its pipelines and its parameters.
     ready: bool,
+    /// The patches the last frame drew.
+    shown: Vec<Arc<FarPatch>>,
     triangles: u32,
     /// Some patch has blocks on it.
     blocks: bool,
@@ -522,6 +545,13 @@ const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
     has_dynamic_offset: false,
     min_binding_size: None,
 };
+
+/// (turned off, or the device lost: nothing is drawn any more)
+impl Drop for FarTerrain {
+    fn drop(&mut self) {
+        mark(&mut self.shown, Vec::new());
+    }
+}
 
 impl FarTerrain {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> FarTerrain {
@@ -619,6 +649,7 @@ impl FarTerrain {
             frame: 0,
             count: 0,
             ready: false,
+            shown: Vec::new(),
             triangles: 0,
             blocks: false,
             refused: None,
@@ -891,6 +922,7 @@ impl FarTerrain {
         self.ready = false;
         self.follow_pipeline(device, layouts, key, formats, wait);
         if self.pipeline.as_ref().is_none_or(|(k, _)| *k != key) {
+            mark(&mut self.shown, Vec::new());
             return;
         }
         let planes = crate::gpu_cull::view_planes(view_proj);
@@ -901,7 +933,8 @@ impl FarTerrain {
             sea: Vec4::new(far.water, far.floor, count as f32, curvature).to_array(),
             jitter: [jitter, far.objects, far.band, 0.0],
         };
-        self.prepare_patches(device, queue, encoder, far, &params, wait);
+        let drawn = self.prepare_patches(device, queue, encoder, far, &params, wait);
+        mark(&mut self.shown, drawn);
         // (where all the land has come no patch is left, the objects are)
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params(self.count)));
         self.objects.prepare(
@@ -923,7 +956,7 @@ impl FarTerrain {
         self.ready = true;
     }
 
-    /// The patches' part of `prepare`.
+    /// The patches' part of `prepare`: those the frame draws.
     fn prepare_patches(
         &mut self,
         device: &wgpu::Device,
@@ -932,18 +965,19 @@ impl FarTerrain {
         far: &FarFrame,
         params: &dyn Fn(u32) -> Params,
         wait: bool,
-    ) {
+    ) -> Vec<Arc<FarPatch>> {
         if far.draws.is_empty() {
-            return;
+            return Vec::new();
         }
         // (with room for the patches they take the place of)
         // (what is kept is copied by this frame's commands, after its writes:
         // nothing new may be written with them)
         let grown = self.grow(device, encoder, far.draws.len() as u32 * 5 / 4);
         let Some(capacity) = self.store.as_ref().map(|s| s.capacity) else {
-            return;
+            return Vec::new();
         };
         let mut nodes = Vec::with_capacity(far.draws.len().min(capacity as usize));
+        let mut drawn = Vec::with_capacity(nodes.capacity());
         let mut uploads = 0;
         for draw in far.draws.iter() {
             let known = self.places.contains_key(&draw.patch.id);
@@ -957,6 +991,7 @@ impl FarTerrain {
                 uploads += 1;
                 self.upload(queue, slot, &draw.patch);
             }
+            drawn.push(draw.patch.clone());
             nodes.push(Node {
                 origin: draw.origin,
                 size: draw.size,
@@ -982,7 +1017,7 @@ impl FarTerrain {
         }
         let count = nodes.len() as u32;
         let Some(store) = self.store.as_ref().filter(|_| count > 0) else {
-            return;
+            return Vec::new();
         };
         queue.write_buffer(&store.nodes, 0, bytemuck::cast_slice(&nodes));
         let args: [Args; 4] = std::array::from_fn(|level| Args {
@@ -1020,6 +1055,7 @@ impl FarTerrain {
                 .filter_map(|n| Some(levels[cull(n, &params)?] + n.blocks[0] * 10))
                 .sum();
         }
+        drawn
     }
 
     /// Draws what `prepare` kept, in scene pass A, with the scene's groups 0
@@ -1217,6 +1253,24 @@ mod tests {
         crate::bc7::encode_opaque(&mips)
     }
 
+    /// A patch hides what is under it from the frame that draws it, not
+    /// from the one that asks for it, and until one that does not.
+    #[test]
+    fn a_patch_is_shown_while_frames_draw_it() {
+        let patch = |id| Arc::new(FarPatch::new(id, vec![20.0; KEPT * KEPT], picture(), Vec::new()).expect("patch"));
+        let (a, b) = (patch(1), patch(2));
+        assert!(!a.shown() && !b.shown(), "asked for");
+        let mut last = Vec::new();
+        mark(&mut last, vec![a.clone()]);
+        assert!(a.shown() && !b.shown());
+        mark(&mut last, vec![a.clone(), b.clone()]);
+        assert!(a.shown() && b.shown());
+        mark(&mut last, vec![b.clone()]);
+        assert!(!a.shown() && b.shown());
+        mark(&mut last, Vec::new());
+        assert!(!b.shown() && last.is_empty());
+    }
+
     #[test]
     fn a_level_strays_by_what_it_skips() {
         let mut heights = vec![20.0; KEPT * KEPT];
@@ -1267,7 +1321,6 @@ mod tests {
             fade: 400.0,
             water: 20.0,
             floor: 5.0,
-            survey: None,
         };
         let eye = Vec3::new(10.0, 10.0, 40.0);
         assert!(!far.covers(eye, Vec3::new(5.0, 5.0, 30.0)), "real land");
@@ -1320,7 +1373,6 @@ mod tests {
             fade: 400.0,
             water: 20.0,
             floor: 5.0,
-            survey: None,
         };
         let eye = Vec3::new(15.0, -600.0, 100.0);
         let ground = |x: f32| 23.0 + x / 8.0;

@@ -21,7 +21,7 @@
 //! Click actions and held touches, following Legacy Viewer LLToolPie / LLToolGrabBase
 //! (indra/newview, originally LGPL 2.1).
 use super::*;
-use crate::interaction::{self, Action, Contents, GrabMotion, Held, Target};
+use crate::interaction::{self, Action, Contents, GrabMotion, Held, Refusal, Target};
 
 /// A held touch on a surface the GPU alone poses asks for the drawn faces
 /// once per `ASK_EVERY`, `ASK_LEAD` before the next update falls due:
@@ -135,6 +135,15 @@ impl App {
     /// `rlva_click_target`); cursorFromObject under @buy shows the hand on a
     /// prim with a touch script and the plain cursor otherwise.
     pub(super) fn hover_cursor_action(&self, idx: usize, point: Option<Vec3>, ray: Option<(Vec3, Vec3)>) -> Option<Action> {
+        if self.ctrl && !self.viewfinder_passes_ctrl() {
+            // as the press will (`press_target`): a HUD does not take it, and
+            // the poser keeps it over a handle or a part it opens
+            if self.world.objects.worn_on_hud(idx) || self.ik_editor.manipulator_owns_pointer() {
+                return None;
+            }
+            let target = interaction::touch_target(&self.world, idx)?;
+            return rlva_hover_action(&self.world, target, idx, point, None);
+        }
         let action = interaction::cursor_action(&self.world, idx, &self.interactions.props)?;
         if !self.world.rlva.enabled() {
             return Some(action);
@@ -144,6 +153,16 @@ impl App {
             .then(|| point.and_then(|p| object_sit_offset(&self.world, &self.camera, idx, p, ray)))
             .flatten();
         rlva_hover_action(&self.world, Target { action, ..target }, idx, point, sit)
+    }
+
+    /// What a left press on the prim `idx` of the world does: its click
+    /// action, or its touch alone with Ctrl held (`interaction::touch_target`).
+    pub(super) fn press_target(&self, idx: usize) -> Option<Target> {
+        if self.ctrl {
+            interaction::touch_target(&self.world, idx)
+        } else {
+            interaction::target(&self.world, idx, &self.interactions.props)
+        }
     }
 
     pub(super) fn activate_object_action(&mut self, target: Target, idx: usize, point: Vec3, ray: Option<(Vec3, Vec3)>) {
@@ -161,6 +180,9 @@ impl App {
         shown: Option<aurora_net::TouchSurface>,
     ) {
         let now = Instant::now();
+        if !target.menu {
+            self.interactions.pick_again(&self.world, idx);
+        }
         // FSBlockClickSit (LLToolPie::handleLeftClickPick): a sit click goes
         // on as a touch; the menu's Sit is not a click action and still sits
         let target = if target.action == Action::Sit && self.settings.block_click_sit {
@@ -198,8 +220,13 @@ impl App {
                 if self.world.rlva.has("buy") {
                     return;
                 }
-                for cmd in self.interactions.open(target) {
-                    self.send(cmd);
+                match self.interactions.open_checked(&self.world, target) {
+                    Ok(commands) => {
+                        for cmd in commands {
+                            self.send(cmd);
+                        }
+                    }
+                    Err(refusal) => self.refuse_purchase(&target, refusal),
                 }
             }
             Action::Open => {
@@ -302,6 +329,130 @@ impl App {
         if self.demo {
             log::info!("demo click action: {:?}, object={}", target.action, target.key.local_id);
         }
+    }
+
+    /// What the menus and windows about an object are on, before the region's
+    /// next messages come in: `close_not_picked` compares after them.
+    pub(super) fn hold_picks(&mut self) {
+        use crate::hover_tips::Subject;
+        use interaction::Holder;
+        let menu = self.context_menu.as_ref().and_then(|m| match m.target {
+            ui::context::Target::Object { full_id, .. } => Some(full_id),
+            _ => None,
+        });
+        let tip = self.hover_tips.timing.subject().and_then(|s| match s {
+            Subject::Object { idx, .. } => self.world.objects.get(idx).map(|o| o.full_id),
+            _ => None,
+        });
+        let row = self.panels.area_search.then(|| self.area_search_ui.selection.single()).flatten();
+        let contents = self.interactions.contents.as_ref().map(|c| c.target.clicked_id);
+        for (holder, object) in [
+            (Holder::Menu, menu),
+            (Holder::Tip, tip),
+            (Holder::Profile, self.object_profile.object),
+            (Holder::AreaSearch, row),
+            (Holder::Contents, contents),
+        ] {
+            if let Some(ask) = self.interactions.hold(holder, object, &self.world) {
+                self.send(ask);
+            }
+        }
+    }
+
+    /// The object a menu or a window was opened on has changed since.
+    pub(super) fn close_not_picked(&mut self) {
+        let ids = self.interactions.no_longer_held(&self.world);
+        if !ids.is_empty() {
+            log::info!("menus and windows closed: their object has changed ({ids:?})");
+            self.close_object_windows(&ids);
+        }
+    }
+
+    /// Everything open or asked about these objects goes: they are not what
+    /// the user picked.
+    fn close_object_windows(&mut self, ids: &[uuid::Uuid]) {
+        self.interactions.refuse(ids);
+        let menu = self.context_menu.as_ref().is_some_and(|m| match &m.target {
+            ui::context::Target::Object { full_id, .. } => ids.contains(full_id),
+            _ => false,
+        });
+        if menu {
+            self.context_menu = None;
+            ui::menu::hide_menus(&self.egui_ctx);
+            self.build.release_menu_selection(&self.world);
+            self.flush_build();
+        }
+        self.hover_tips.timing.hide();
+        if let Some(id) = self.object_profile.object.filter(|id| ids.contains(id)) {
+            self.object_profile.object = None;
+            self.release_object_profile_selection(id);
+        }
+        self.area_search_ui.drop_objects(ids);
+        self.area_search_feed.drop_touches(ids);
+        let contents = self.interactions.contents.as_ref().map(|c| c.target);
+        if contents.is_some_and(|t| ids.contains(&t.clicked_id) || ids.contains(&t.root)) {
+            self.interactions.contents = None;
+        }
+        self.object_menu.drop_question(ids, &self.world);
+        if self
+            .delete_confirm
+            .as_ref()
+            .is_some_and(|(asked, _)| asked.picked().iter().any(|id| ids.contains(id)))
+        {
+            self.delete_confirm = None;
+        }
+    }
+
+    /// The region's answer to the check of a Pay or Buy window.
+    pub(super) fn on_objects_answered(
+        &mut self,
+        handle: aurora_net::RegionHandle,
+        check: u64,
+        objects: &[aurora_net::objects::ObjectUpdate],
+    ) {
+        if let Some((target, refusal)) = self.interactions.on_objects_answered(handle, check, objects) {
+            self.refuse_purchase(&target, refusal);
+        }
+    }
+
+    /// Nothing is paid nor bought: the user is told. An object that changed
+    /// leaves the scene, its whole linkset, with every window about it, for the
+    /// region to send what it has at these local ids.
+    fn refuse_purchase(&mut self, target: &Target, refusal: Refusal) {
+        log::warn!(
+            "no payment nor purchase, object {} at local id {}: {refusal:?}",
+            target.clicked_id,
+            target.clicked.local_id
+        );
+        self.world
+            .system_notice(refusal.text(), crate::world::notice_topics::Topic::Warning);
+        if refusal == Refusal::NoAnswer {
+            return;
+        }
+        let mut shown = self
+            .world
+            .objects
+            .index_of_uuid(&target.root)
+            .map_or_else(Vec::new, |root| crate::build::family(&self.world, root));
+        // (another object may have this local id by now: it stays)
+        let clicked = self.world.objects.index_of(&target.clicked);
+        let is_clicked = |&i: &usize| self.world.objects.get(i).is_some_and(|o| o.full_id == target.clicked_id);
+        shown.extend(clicked.filter(is_clicked));
+        let mut ids = vec![target.clicked_id, target.root];
+        ids.extend(shown.iter().filter_map(|&i| self.world.objects.get(i)).map(|o| o.full_id));
+        self.close_object_windows(&ids);
+        let mut keys: Vec<_> = shown.iter().filter_map(|&i| self.world.objects.get(i)).map(|o| o.key).collect();
+        keys.retain(|key| key.region == target.clicked.region);
+        keys.sort_unstable_by_key(|key| key.local_id);
+        keys.dedup();
+        let handle = target.clicked.region;
+        let local_ids = keys.iter().map(|key| key.local_id).collect();
+        self.world.apply(NetEvent::ObjectsKilled { handle, local_ids });
+        let known: Vec<_> = keys.iter().filter(|key| !self.world.objects.is_displaced(key)).collect();
+        self.send(NetCommand::RequestObjects {
+            handle,
+            local_ids: known.iter().map(|key| key.local_id).collect(),
+        });
     }
 
     pub(super) fn release_object_hold(&mut self) {
@@ -774,6 +925,32 @@ mod tests {
                 assert_eq!(left(&world, idx, near), None, "{restriction}, click action {code}");
                 assert_eq!(shown(&world, idx, near), None, "{restriction}, cursor on click action {code}");
             }
+        }
+    }
+
+    /// With Ctrl held, the cursor and the press agree on the touch of an
+    /// object set to sit: both kept, or both refused.
+    #[test]
+    fn rlva_keeps_the_ctrl_touch_and_its_cursor_together() {
+        let near = Vec3::new(100.0, 120.5, 30.0);
+        for (restriction, kept) in [
+            ("@sit=n", true),
+            ("@interact=n", false),
+            ("@fartouch:0.2=n", false),
+            ("@touchall=n", false),
+            ("@touchworld=n", false),
+        ] {
+            let (mut world, idx) = rlva_prim(interaction::code::SIT, HANDLE_TOUCH);
+            restrict(&mut world, restriction);
+            let target = interaction::touch_target(&world, idx).expect("a touch script");
+            let touch = kept.then_some(Action::Touch);
+            let click = rlva_click_target(&world, target, idx, Some(near), None).map(|t| t.action);
+            assert_eq!(click, touch, "{restriction}");
+            assert_eq!(
+                rlva_hover_action(&world, target, idx, Some(near), None),
+                touch,
+                "{restriction}, cursor"
+            );
         }
     }
 

@@ -81,9 +81,11 @@ fn fs_ssr(in: SsrOut) -> @location(0) vec4<f32> {
     if (hit.a <= 0.0) {
         discard;
     }
-    let k = reflection_weight(p, n, v, r, roughness, g.w, hit.a);
+    // (dimmed as the lit colour it takes the place of)
+    let held = metal_left_of(g.w);
+    let k = reflection_weight(p, n, v, r, roughness, held.x, hit.a);
     // premultiplied: mix the reflection over the lit color
-    return vec4<f32>(hit.rgb * k, k);
+    return vec4<f32>(hit.rgb * (k * held.y), k);
 }
 
 // The share of a mirror ray's reflection a surface of this roughness
@@ -108,6 +110,18 @@ fn gloss_share(roughness: f32) -> f32 {
     return (1.0 - traced_share(roughness)) * (1.0 - smoothstep(0.45, 0.6, roughness));
 }
 
+// A pixel's traced reflection `brought` laid over its lit colour `lit`, where
+// the reflection its shading gave, `given`, covers it by the share `traced`.
+// What the lights below zero take dimmed that one with the rest of the pixel
+// (common.wgsl `darkened`): `left` of it is there to take away, and `left` of
+// this one comes in its place. Premultiplied: the light added, then the share
+// of the lit colour that goes.
+fn traced_over(lit: vec3<f32>, given: vec3<f32>, brought: vec3<f32>, traced: f32, left: f32) -> vec4<f32> {
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let given_share = clamp(dot(given, luma) * left / max(dot(lit, luma), 1e-6), 0.0, 1.0);
+    return vec4<f32>(brought * left, clamp(traced * given_share, 0.0, 1.0));
+}
+
 // The ray-traced reflections in SSR's place. They take the place of the
 // reflection the shading gave the pixel (common.wgsl `shade_pbr`: the
 // probes' radiance by the environment's share of the light), and of that
@@ -120,6 +134,12 @@ fn gloss_share(roughness: f32) -> f32 {
 // as a share of the lit colour (the scene copy's): what the
 // G-buffer does not tell (a material's own occlusion) can only make that
 // share too large, which a share of 1 bounds, the plain mix of before.
+// What a mirror ray met takes the reflection whole, as the Second Life
+// viewer's screen-space reflections do from a glossiness of 0.9
+// (reflectionProbeF.glsl `doProbeSample`: `mix(glossenv, ssr.rgb, ssr.a)`).
+// Aurora's own weight of (1 - 2 x roughness)², SSR's (`reflection_weight`),
+// left at least 12 % of the probes' to the smoothest mirror, whose roughness
+// is held at 0.03: in a dim room, the clouds of the bright sky outside.
 @fragment
 fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.clip.xy);
@@ -132,17 +152,17 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     }
     let sharp = textureLoad(rt_reflect_tex, px, 0);
     let gloss = textureLoad(rt_gloss_tex, px, 0);
-    let smooth_k = clamp(1.0 - roughness * 2.0, 0.0, 1.0);
     // (a hit's alpha is 1 and more: rt_reflect.wgsl keeps its distance there)
-    let k_sharp = traced_share(roughness) * smooth_k * smooth_k * min(sharp.a, 1.0);
+    let k_sharp = traced_share(roughness) * min(sharp.a, 1.0);
     let k_gloss = gloss_share(roughness);
     let traced = k_sharp + k_gloss * gloss.a;
     if (traced <= 0.0) {
         discard;
     }
     let n = oct_decode(g.xy);
-    let p = world_from_depth(uv, d);
-    let v = normalize(frame.camera_pos.xyz - p);
+    let away = view_ray_to(in.clip.xy, d);
+    let p = frame.camera_pos.xyz + away;
+    let v = -normalize(away);
     let r = reflect(-v, n);
     let nv = max(dot(n, v), 1e-4);
     // the planar mirror wins over the traced reflections as over SSR
@@ -151,7 +171,8 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     // the environment's share of the light, as `shade_pbr` has it; a metal
     // whose base colour was not found mirrors as a white one
     let base = textureLoad(rt_base_tex, px, 0);
-    let f0 = mix(vec3<f32>(0.04), mix(vec3<f32>(1.0), base.rgb * base.rgb, base.a), g.w);
+    let held = metal_left_of(g.w);
+    let f0 = mix(vec3<f32>(0.04), mix(vec3<f32>(1.0), base.rgb * base.rgb, base.a), held.x);
     let rough = clamp(roughness, 0.04, 1.0);
     let share = env_brdf(f0, rough, nv);
     // the reflection the shading gave, at the most
@@ -163,7 +184,7 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     // `shade_pbr` darkens it)
     var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, rough) * (1.0 - 0.75 * rough) * screen_sky(in.clip.xy);
     if (probes_on()) {
-        let s = sample_probes(p, in.clip.xy, r, rough * probe_max_lod());
+        let s = sample_probes(probe_point(p, n), in.clip.xy, r, rough * probe_max_lod());
         if (s.w > 0.0) {
             env = s.rgb * probe_pass_radiance();
         }
@@ -173,10 +194,7 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     let through = apply_fog_known(vec3<f32>(1.0), p, in_water) - apply_fog_known(vec3<f32>(0.0), p, in_water);
     let given = env * share * spec_ao * through;
     let lit = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
-    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
-    let given_share = clamp(dot(given, luma) / max(dot(lit, luma), 1e-6), 0.0, 1.0);
     let brought = (sharp.rgb * k_sharp + gloss.rgb * k_gloss) * share * through * ssr_w;
-    // premultiplied: the lit colour less the reflection it had, and the
-    // traced one
-    return vec4<f32>(brought, clamp(traced * given_share * ssr_w, 0.0, 1.0));
+    // the lit colour less the reflection it had, and the traced one
+    return traced_over(lit, given, brought, traced * ssr_w, held.y);
 }

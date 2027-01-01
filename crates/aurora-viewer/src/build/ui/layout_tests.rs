@@ -731,8 +731,9 @@ fn manipulation_choices_use_individual_columns_and_keep_the_text_size() {
     assert!(move_rect.bottom() < rotate_rect.top());
     assert!(stretch_rect.bottom() < align_rect.top());
     assert!(move_rect.bottom() < stretch_rect.top());
-    assert_eq!(move_rect.width(), row(&i, Item::RootAxis, Panel::Footer).width());
-    assert_eq!(move_rect.height(), row(&i, Item::RootAxis, Panel::Footer).height());
+    // a box whose name takes one line in every language
+    assert_eq!(move_rect.width(), row(&i, Item::StretchTextures, Panel::Footer).width());
+    assert_eq!(move_rect.height(), row(&i, Item::StretchTextures, Panel::Footer).height());
     for (item, mode) in [
         (Item::RotateMode, EditMode::Rotate),
         (Item::StretchMode, EditMode::Stretch),
@@ -773,7 +774,8 @@ fn snap_checkbox_and_inline_choices_fit_one_column_without_changing_row_height()
         .place_in_footer(Item::Snap, FooterColumn::Right, Some(Item::Actions), false);
     settle(&mut i);
     let size = row(&i, Item::Snap, Panel::Footer).size();
-    assert_eq!(size, row(&i, Item::RootAxis, Panel::Footer).size());
+    // a box whose name takes one line in every language
+    assert_eq!(size, row(&i, Item::StretchTextures, Panel::Footer).size());
     let choice = |i: &Inspector, index: usize| {
         i.ctx
             .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("build_snap_choice", index))))
