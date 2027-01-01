@@ -26,7 +26,7 @@
 
 use crate::AssetConnections;
 use crate::fetch_hosts::{AssetClients, Bounded, HostLimits, bounded_host};
-use crate::fetch_pace::{Answer, Pace};
+use crate::fetch_pace::{self, Answer, Pace};
 use crate::http_body::{self, BodyError};
 use crate::probe::{self, HttpKind};
 use crate::stats::NetStats;
@@ -891,9 +891,15 @@ async fn dispatcher(
         probe::http_queue(queue.len());
         let interrupted = *link.borrow();
         let ready = queue.next().is_some() && !interrupted && !link.has_changed().unwrap_or(false);
-        let full = jobs.len() >= paced.pace.lock().limit();
+        let (limit, again) = paced.pace.lock().limit_at(Instant::now());
+        let full = jobs.len() >= limit;
         if ready && full {
             paced.pace.lock().note_saturated();
+            // (a measurement that no answer ends)
+            if let Some(at) = again {
+                let at = now + at.saturating_duration_since(Instant::now());
+                wake = Some(wake.map_or(at, |due| due.min(at)));
+            }
         }
         if !ready || full || now < next {
             if ready && !full {
@@ -955,12 +961,22 @@ async fn dispatcher(
         let (key, priority) = (req.key, req.priority);
         let stats = stats.clone();
         let paced = paced.clone();
+        let idle = fetch_pace::leaves_idle(jobs.len());
         let tap = replies.tap.clone();
         let worker = jobs.spawn(async move {
             let (_bake, _place) = (bake, place);
             let _active = InFlight::start(&stats);
             let timed = kind.and_then(probe::HttpRequest::start);
-            let result = match attempt(&http, &req, asset_kind, retry + 1, Some(&paced), tap.get().map(|tap| &**tap)).await {
+            let result = match attempt(
+                &http,
+                &req,
+                asset_kind,
+                retry + 1,
+                Some((&paced, idle)),
+                tap.get().map(|tap| &**tap),
+            )
+            .await
+            {
                 Attempt::Done(result) => result,
                 Attempt::Retry { retry_after, .. } if retry < policy.retries => {
                     return WorkerResult::Retry(req, Deadline::now() + policy.delay(retry, retry_after), retry + 1, kind);
@@ -1079,7 +1095,8 @@ async fn attempt(
     req: &FetchRequest,
     kind: HttpKind,
     attempts: u32,
-    paced: Option<&Paced>,
+    // The pace to tell, and whether the request leaves with few under way.
+    paced: Option<(&Paced, bool)>,
     tap: Option<&dyn Tap>,
 ) -> Attempt {
     // Like llcorehttp's GET: Accept from the caller, Range when asked, and
@@ -1106,7 +1123,7 @@ async fn attempt(
     let resp = match rb.send().await {
         Ok(resp) => resp,
         Err(e) => {
-            if let Some(p) = paced {
+            if let Some((p, _)) = paced {
                 p.answer(Answer::Refused);
             }
             let host = host_of(&url);
@@ -1127,12 +1144,12 @@ async fn attempt(
     let host = resp.url().host_str().unwrap_or("?").to_string();
     note_protocol(&host, resp.version());
     let ttfb = sent.elapsed();
-    if let Some(p) = paced {
+    if let Some((p, idle)) = paced {
         // (a refusal for load slows the pace; other statuses are answers)
         p.answer(if status == 429 || status == 503 {
             Answer::Refused
         } else {
-            Answer::Headers(ttfb)
+            Answer::Headers { after: ttfb, idle }
         });
     }
     if classify_status(status) != StatusClass::Success {
@@ -1752,6 +1769,32 @@ mod tests {
             gate.add_permits(1000);
             assert_eq!(arrived(rx).await, 200, "{host}: none lost");
         }
+    }
+
+    /// A full connection: the answers leave one after the other, so each
+    /// download under way makes the next one wait longer. What the limit
+    /// must not do is take that wait for the hosts' own (`fetch_pace.rs`).
+    #[tokio::test]
+    async fn a_full_connection_is_not_given_ever_more_downloads() {
+        const ANSWERS: u64 = 1500;
+        let gate = Arc::new(Semaphore::new(0));
+        let (addr, counts) = crate::test_http::gated_server(gate.clone()).await;
+        let (fetcher, rx) = ask_at(addr, &[CDN], AssetConnections::Adaptive);
+        for key in 200..ANSWERS {
+            fetcher.request(FetchRequest {
+                url: format!("http://{CDN}:{}/?texture_id={key}", addr.port()),
+                ..request(key, 1.0, Lane::Bulk)
+            });
+        }
+        let mut each = tokio::time::interval(Duration::from_millis(3));
+        let mut answers = 0;
+        while answers < ANSWERS {
+            each.tick().await;
+            gate.add_permits(1);
+            answers += rx.try_iter().filter(|r| r.data.is_ok()).count() as u64;
+        }
+        let most = counts.busy_peak.load(Ordering::SeqCst);
+        assert!((fetch_pace::MIN..=64).contains(&most), "{most} downloads at once");
     }
 
     /// Every download arrives, and the connections do not outlive them long:
