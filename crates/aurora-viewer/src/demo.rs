@@ -238,6 +238,9 @@ pub mod grounding;
 /// The demo group server (AURORA_DEMO_GROUP_PROFILE).
 #[path = "demo_group.rs"]
 pub mod group;
+/// The group chat service failing on our messages (AURORA_DEMO_GROUP_ERROR).
+#[path = "demo_group_error.rs"]
+pub mod group_error;
 /// The Group titles window and the title worn by region
 /// (AURORA_DEMO_GROUP_REGION).
 #[path = "demo_group_region.rs"]
@@ -4756,6 +4759,10 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
         aurora_net::NetCommand::SendImDialog {
             dialog: 16, id, bucket, ..
         } => calls::legacy_conference(*id, bucket),
+        // a line of ours in a group chat (AURORA_DEMO_GROUP_ERROR)
+        aurora_net::NetCommand::SendImDialog {
+            dialog: 17, id, message, ..
+        } => group_error::reply(*id, message),
         // opening a group chat ourselves
         aurora_net::NetCommand::SendImDialog { dialog: 15, id, .. } => vec![NetEvent::SessionStarted {
             temp_session: *id,

@@ -9644,6 +9644,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
 | `AURORA_DEMO_UNREAD_MARK=tick\|pulse\|glow` | How the Conversations column marks an unread conversation, for the run |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
+| `AURORA_DEMO_GROUP_ERROR=kept\|late\|lost` | We write in a group chat and the server answers with its "message" error, with or without its copy of our message: no notice, or the notice a minute later |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_LINE_MENU=1\|object` | Open a visible message's context menu in Aurora or Compact (with `AURORA_DEMO_CONV`), or an object line's in any style (with `AURORA_DEMO_OBJECT_CHAT`) |
@@ -12079,6 +12080,18 @@ Viewer's upload window.
   `AURORA_FPS_LIMIT=60`: the chat at frame 780, gone at 1500, back at
   2280 with the message of the 34th second. With `ask`, the dialog shows
   from frame 840 until it is answered.
+- **`AURORA_DEMO_GROUP_ERROR=kept|late|lost`**: at the 10th second in world,
+  we write "Is the workshop still on tonight?" in the Aurora Builders group
+  chat and the demo server answers with a failed "message" event and a
+  generic code, as the grid's group chat service does when it is slow or
+  loses us (`world/sent_copies.rs`). `kept`: its copy of our message came
+  before the error; `late`: it comes 5 seconds after; no notice in either
+  case. `lost`: no copy; a minute after the error, the chat says that the
+  server did not confirm the message, and quotes it. What is typed in that
+  chat afterwards is answered the same way. The log tells each step
+  (`group message error …`). With `AURORA_DEMO_CONV=aurora:group` and
+  `AURORA_FPS_LIMIT=60`: the message at frame 1200; the notice of `lost` at
+  frame 5400.
 - **`AURORA_DEMO_THUMBNAILS=bar|top|off`**: where the conversations'
   thumbnails stand for the run (`ui/chat/thumbnails.rs`), Preferences ›
   Chat › Conversation thumbnails left alone. `bar` (the default): a glass
