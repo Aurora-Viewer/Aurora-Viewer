@@ -8027,25 +8027,16 @@ impl App {
         }
     }
 
-    /// The toasts or the notification center, their answers and the
-    /// history: in the world, and over the photo mode, where only the
-    /// scripted objects' windows show (`notifications::scripts_in_view`).
-    fn notifications_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        // nothing over the view in mouselook or the photo's full frame,
-        // but the scripted objects' windows in mouselook (#4363) and over
-        // the viewfinder with its interface in sight; in do not disturb
-        // only the script menus come out, in both styles (#491)
-        let aurora = self.notifications_aurora();
-        let dnd = self.world.status.dnd;
-        let full_frame = self.photo_full_frame();
-        let toasts_hidden = self.camera.mouselook() || full_frame;
-        let viewfinder_dialogs =
-            self.viewfinder_on() && self.settings.snapshot.viewfinder.display != crate::snapshot::viewfinder::Display::Hidden;
-        let scripts_in_view = ui::notifications::scripts_in_view(self.camera.mouselook(), full_frame, viewfinder_dialogs);
-        // (clear of the viewfinder's top bar and dock)
-        let room = (full_frame && self.viewfinder_on()).then(|| ui::viewfinder::notices_room(ctx.content_rect()));
-        self.world.notifications.aurora = aurora;
-        let prompt_allowed = !toasts_hidden && !dnd && self.world.notifications.started;
+    /// What shows in the middle of the view while nothing keeps it clear
+    /// (`allowed`): a message to the whole region, then what residents offer,
+    /// one after the other. Returns their answers.
+    fn middle_prompts(
+        &mut self,
+        ctx: &egui::Context,
+        p: &crate::theme::Palette,
+        allowed: bool,
+    ) -> Vec<(u64, crate::world::notifications::Response)> {
+        let prompt_allowed = allowed && self.world.notifications.started;
         // #1404: a message to the whole region in the middle of the
         // view, first: what residents offer waits behind it
         // (AURORA_DEMO_REGION_MESSAGE: on for the run)
@@ -8074,9 +8065,41 @@ impl App {
         let middle = prompt_allowed && region_shown.is_none();
         self.begin_moments(ctx.input(|i| i.time));
         self.show_preview_pictures();
-        let mut moment_answers = self.show_teleport_moment(ctx, p, middle);
-        moment_answers.extend(self.show_friend_moment(ctx, p, middle));
-        moment_answers.extend(self.show_gift_moment(ctx, p, middle));
+        let mut answers = self.show_teleport_moment(ctx, p, middle);
+        answers.extend(self.show_friend_moment(ctx, p, middle));
+        answers.extend(self.show_gift_moment(ctx, p, middle));
+        match region_action {
+            Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
+            Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
+            None => {}
+        }
+        answers
+    }
+
+    /// The toasts or the notification center, their answers and the
+    /// history: in the world, and over the photo mode, where only the
+    /// scripted objects' windows show (`notifications::scripts_in_view`).
+    fn notifications_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        // nothing over the view in mouselook or the photo's full frame,
+        // but the scripted objects' windows in mouselook (#4363) and over
+        // the viewfinder with its interface in sight; in do not disturb
+        // only the script menus come out, in both styles (#491)
+        let aurora = self.notifications_aurora();
+        let dnd = self.world.status.dnd;
+        let full_frame = self.photo_full_frame();
+        let toasts_hidden = self.camera.mouselook() || full_frame;
+        let viewfinder_dialogs =
+            self.viewfinder_on() && self.settings.snapshot.viewfinder.display != crate::snapshot::viewfinder::Display::Hidden;
+        let scripts_in_view = ui::notifications::scripts_in_view(self.camera.mouselook(), full_frame, viewfinder_dialogs);
+        // (clear of the viewfinder's histogram, dock and panels)
+        let room = (full_frame && self.viewfinder_on()).then(|| self.snapshots.vf.notices_room(ctx));
+        self.world.notifications.aurora = aurora;
+        // over the photo mode they wait untouched, for its end
+        let middle_answers = if full_frame {
+            Vec::new()
+        } else {
+            self.middle_prompts(ctx, p, !toasts_hidden && !dnd)
+        };
         let restart = self.restart_bell_info(p);
         // AURORA_DEMO_PRESENCE: a place for this run only
         let presence_at = crate::demo::presence::position()
@@ -8097,6 +8120,7 @@ impl App {
             emoji: &mut self.emoji,
             hidden: toasts_hidden,
             scripts_in_view,
+            held: full_frame,
             room,
             message_seconds: f64::from(self.settings.im_toast_seconds),
             tip_seconds: f64::from(self.settings.tip_toast_seconds),
@@ -8150,11 +8174,9 @@ impl App {
         for ask in asks {
             self.on_notification_ask(ctx, ask);
         }
-        answers.extend(moment_answers);
-        match region_action {
-            Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
-            Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
-            None => {}
+        answers.extend(middle_answers);
+        if self.demo {
+            answers.extend(crate::demo::dialog_press(self.frame_count, &self.world.notifications));
         }
         let had_notifications = self.world.notifications.listed().next().is_some();
         for (id, r) in answers {
@@ -8187,6 +8209,9 @@ impl App {
                 }
                 continue;
             }
+            if matches!(r, crate::world::notifications::Response::OpenExperience(_)) {
+                self.photo_window_waits();
+            }
             let (cmds, url) = self.world.respond_notification(id, r);
             for c in cmds {
                 if matches!(c, NetCommand::AcceptLure { .. }) {
@@ -8214,6 +8239,23 @@ impl App {
             ctx.request_repaint();
         }
         self.world.record_notification_history();
+    }
+
+    /// The photo mode's frame: the scripted objects' windows over the
+    /// viewfinder, so that a furniture's llDialog menu changes the pose
+    /// without leaving the shot (`notifications::scripts_in_view`), and what
+    /// a click on their links and names asks.
+    fn notices_over_photo(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        // (the full list has no bell to close it from here)
+        self.notif_ui.open = false;
+        self.photo_windows_room(ctx);
+        self.notifications_ui(ctx, p);
+        self.snapshots.vf.notices = ui::notifications::drawn(ctx);
+        if let Some((scope, id)) = ui::profile::take_open_request_in(ctx) {
+            self.profile_ui.open_in(&mut self.world, scope, id);
+            self.photo_window_waits();
+        }
+        self.link_question(ctx, p);
     }
 
     /// Aurora's notification center (Preferences › Aurora › Notifications),
@@ -22929,13 +22971,8 @@ impl App {
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
                     // the Build tools, while Edit is on
                     self.build_over_photo(&ctx, &p);
-                    // the scripted objects' windows over the viewfinder: a
-                    // furniture's llDialog menu changes the pose without
-                    // leaving it (`notifications::scripts_in_view`). The
-                    // full list has no bell to close it from here: it closes.
-                    self.notif_ui.open = false;
-                    self.photo_windows_room(&ctx);
-                    self.notifications_ui(&ctx, &p);
+                    // the scripted objects' windows
+                    self.notices_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // the restart's countdown above the window it stands on
@@ -25269,34 +25306,7 @@ impl App {
                 if closed {
                     self.tp_failure_popup = None;
                 }
-                if let Some(ask) = self.url_confirm.as_mut()
-                    && let Some(yes) = ui::context::external_link_confirm(
-                        &ctx,
-                        &p,
-                        &ask.url,
-                        &mut ask.dont_warn,
-                        ask.danger,
-                        ask.launch,
-                        ask.says.as_deref(),
-                    )
-                    && let Some(ask) = self.url_confirm.take()
-                {
-                    let context_menu::UrlConfirm {
-                        url,
-                        dont_warn,
-                        entry,
-                        launch,
-                        ..
-                    } = ask;
-                    if yes {
-                        // (the system browser's question has no such box)
-                        if dont_warn && !launch {
-                            self.settings.warn_external_links = false;
-                            self.settings.save();
-                        }
-                        self.route_web_link(url, entry);
-                    }
-                }
+                self.link_question(&ctx, &p);
                 ui::media::show(
                     &ctx,
                     &p,

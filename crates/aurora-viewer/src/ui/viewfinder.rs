@@ -28,7 +28,7 @@ pub(super) use controls::segmented;
 pub(crate) use controls::top_room;
 pub use controls::{CamMode, Pad, roll_text};
 pub use dock::DockTool;
-pub(crate) use dock::{DOCK_SIDE, dock_face, dock_frame, notices_room, windows_room};
+pub(crate) use dock::{DOCK_SIDE, dock_face, dock_frame, windows_room};
 use dock::{SHUTTER_SIDE, columns_on, dock_left, histogram_place};
 pub use isolate::{Isolate, IsolateRow, RowKind};
 pub use presets::{Preset, PresetForm, anchor_icon};
@@ -100,6 +100,9 @@ pub struct Viewfinder {
     pub recheck: bool,
     /// The first hint was put away (a focus or a photo).
     pub hinted: bool,
+    /// A scripted object's window stood over the picture last frame: the
+    /// first hint, which would cover its buttons in a low window, waits.
+    pub notices: bool,
     /// When the shutter's blackout started.
     pub flash_at: Option<f64>,
     /// The last photo's card shows until then.
@@ -796,7 +799,7 @@ impl Viewfinder {
         }
         // (the last photo's card takes its place while it shows)
         let card = f.now < self.review_until && f.review.is_some();
-        if shows && !self.hinted && !self.menu && !self.help && !card {
+        if shows && !self.hinted && !self.menu && !self.help && !card && !self.notices {
             // (the pad's button named only while the dock has it)
             let pad_hint = ctl && !pad && dock::pad_shown(&s.viewfinder);
             hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, pad_hint);

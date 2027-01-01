@@ -194,6 +194,17 @@ pub enum AppLink {
     Unsupported,
 }
 
+impl AppLink {
+    /// It opens a window of the viewer's, which the photo mode does not draw
+    /// (`App::photo_window_waits`).
+    pub fn opens_window(&self) -> bool {
+        !matches!(
+            self,
+            AppLink::Agent { .. } | AppLink::Chat { .. } | AppLink::Blocked(_) | AppLink::Unsupported
+        )
+    }
+}
+
 /// `%XX` decoded (LLURI::unescape: `+` stays a `+`).
 pub fn unescape(text: &str) -> String {
     let b = text.as_bytes();
@@ -462,6 +473,30 @@ mod tests {
         }
         for path in ["", ".secret", "bad..path", "chat/other", "contains space"] {
             assert!(preference_link(path).is_none(), "{path}");
+        }
+    }
+
+    /// The links that show nothing over the photo mode say so; those that act,
+    /// speak or are refused do not.
+    #[test]
+    fn a_link_that_opens_a_window_is_told_from_one_that_acts() {
+        let id = uid();
+        for link in [
+            AppLink::Group(id),
+            AppLink::Experience(id),
+            AppLink::Parcel(id),
+            AppLink::InventoryShow,
+            AppLink::Preferences("chat".into()),
+        ] {
+            assert!(link.opens_window(), "{link:?}");
+        }
+        let chat = AppLink::Chat {
+            channel: 1,
+            text: "hi".into(),
+        };
+        let mute = AppLink::Agent { id, verb: AgentVerb::Mute };
+        for link in [chat, mute, AppLink::Unsupported] {
+            assert!(!link.opens_window(), "{link:?}");
         }
     }
 

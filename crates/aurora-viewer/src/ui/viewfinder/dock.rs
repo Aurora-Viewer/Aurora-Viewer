@@ -9,7 +9,7 @@
 //! Hiding a button never takes its action away: the menu's names press the
 //! hidden ones too, and the shortcuts are the keyboard's (app/viewfinder.rs).
 
-use super::{Isolate, Out, Viewfinder, bold, icon, keep_keys};
+use super::{Isolate, Out, Viewfinder, bold, icon, keep_keys, side_panel};
 use crate::snapshot::Settings;
 use crate::snapshot::viewfinder::Prefs;
 use crate::theme::Palette;
@@ -562,16 +562,41 @@ pub(crate) fn windows_room(screen: Rect, prefs: &Prefs, inventory: DockTool, edi
     Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom()))
 }
 
-/// The room the viewfinder's controls leave free at the top right, where
-/// the scripted objects' windows unroll over it
-/// (`notifications::ToastEnv::room`): left of the dock, under the top bar
-/// and the histogram (52 + 62 points from the top), above the hints and the
-/// bottom bar.
-pub(crate) fn notices_room(screen: Rect) -> Rect {
-    let right = screen.right() - 20.0 - DOCK_SIDE - 12.0;
-    let top = screen.top() + 122.0;
-    let bottom = (screen.bottom() - 220.0).max(top + DOCK_SIDE);
+/// Between the scripted objects' windows and what they stand beside.
+const NOTICES_GAP: f32 = 8.0;
+/// Kept for the hints, the lens ring and the bottom bar under them.
+const NOTICES_UNDER: f32 = 220.0;
+
+/// The room of the scripted objects' windows over the picture
+/// (`notifications::ToastEnv::room`): left of the dock, or of the `panel`
+/// open beside it (its left edge), under the histogram, above the hints.
+pub(super) fn notices_room(screen: Rect, columns: usize, panel: Option<f32>) -> Rect {
+    let top = histogram_place(screen, columns).bottom() + NOTICES_GAP;
+    let right = panel.map_or(dock_left(screen, columns), |left| left - NOTICES_GAP);
+    let bottom = (screen.bottom() - NOTICES_UNDER).max(top + DOCK_SIDE);
     Rect::from_min_max(Pos2::new(screen.left(), top), Pos2::new(right.max(screen.left()), bottom))
+}
+
+impl Viewfinder {
+    /// `notices_room` for what the viewfinder shows now.
+    pub(crate) fn notices_room(&self, ctx: &egui::Context) -> Rect {
+        let screen = ctx.content_rect();
+        let filters = ctx.memory(|m| m.area_rect(Id::unique("vf_looks")));
+        notices_room(screen, self.columns, self.panel_left(screen, filters))
+    }
+
+    /// The left edge of the panel open where the scripted objects' windows
+    /// unroll: one of `side_panel`'s, or the filters (`filters`: where they
+    /// were moved) while they still stand there.
+    pub(super) fn panel_left(&self, screen: Rect, filters: Option<Rect>) -> Option<f32> {
+        let right = dock_left(screen, self.columns);
+        let left = right - side_panel::OUTER;
+        if self.drawer || self.light || self.isolate || self.presets {
+            return Some(left);
+        }
+        let place = Rect::from_min_max(Pos2::new(left, screen.top() + side_panel::TOP), Pos2::new(right, screen.bottom()));
+        filters.filter(|r| self.looks && r.intersects(place)).map(|r| r.left())
+    }
 }
 
 /// The face of the dock's buttons, shared by everything of photo mode that

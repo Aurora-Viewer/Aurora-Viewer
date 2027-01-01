@@ -4333,7 +4333,7 @@ Transaction windows, with the same variable:
   the next owner.
 - `buy-empty`: offers contents that cannot be sold and disables the purchase.
 
-**`AURORA_DEMO_DIALOG=12|4|long|links|scripted|repeat|emoji|symbols`** — llDialog menu of twelve answers in
+**`AURORA_DEMO_DIALOG=12|4|long|links|url|scripted|repeat|emoji|symbols`** — llDialog menu of twelve answers in
 three columns, arranged from the bottom to the top like Firestorm; `4`: four
 answers, to check the incomplete last row; `long`: long label truncated,
 with the full text on hover. Block and Ignore buttons under the menu.
@@ -4367,8 +4367,15 @@ show too while its interface does: with `AURORA_DEMO_DIALOG=4`,
 `AURORA_DEMO_SNAPSHOT=viewfinder` and a capture after frame 600, the menu
 left of the viewfinder's dock and under its histogram
 (`viewfinder-essential` too, `AURORA_DEMO_NOTIFS=legacy` as a Legacy
-toast); with `viewfinder-hidden` the view stays clear, the menu waiting
-until the interface shows again. `repeat`: a fountain's menu sent three times on one channel, once on
+toast), or left of the panel open beside the dock (`viewfinder-drawer`,
+`viewfinder-light`); with `viewfinder-hidden` the view stays clear, the menu waiting
+until the interface shows again. What else arrives waits for the end of the
+photo mode: with `AURORA_DEMO_TOASTS=click` and
+`AURORA_DEMO_SNAPSHOT=windlight-keep`, which leaves it at frame 960, a capture
+at frame 955 has no card, and one at 1010 has the two messages' and the
+group's. `url`: a
+shop's llLoadURL alone, its button pressed at frame 650: the question about an
+unknown site, over the viewfinder too. `repeat`: a fountain's menu sent three times on one channel, once on
 another, and a game table's menu on the first channel, as a HUD or vendor
 clicked several times. With Preferences › Chat › Notifications › "Script
 dialogs per object" on its default (one per channel) three stay: the

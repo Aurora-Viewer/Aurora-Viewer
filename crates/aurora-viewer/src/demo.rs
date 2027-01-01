@@ -8550,6 +8550,16 @@ fn land_beside_events() -> Vec<NetEvent> {
     }]
 }
 
+/// AURORA_DEMO_DIALOG=url: the link's button, pressed at frame 650.
+pub fn dialog_press(frame: u64, list: &crate::world::notifications::Notifications) -> Option<(u64, crate::world::notifications::Response)> {
+    use crate::world::notifications::{Data, Response};
+    if frame != 650 || !std::env::var("AURORA_DEMO_DIALOG").is_ok_and(|mode| mode == "url") {
+        return None;
+    }
+    let link = list.list.iter().find(|n| matches!(n.data, Data::Url(_)))?;
+    Some((link.id, Response::OpenUrl))
+}
+
 /// Unrelated demos stay quiet; each explicit scenario gets only its fixtures.
 fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option<&str>) -> Vec<NetEvent> {
     let mut ev = Vec::new();
@@ -8688,6 +8698,19 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
         }
         ev.push(dialog(0xF0, fountain, -4243, 4));
         ev.push(dialog(0xF7, aurora_i18n::tr!("demo-game-table"), -4242, 5));
+        return ev;
+    }
+    // `url`: a shop's llLoadURL alone, its button pressed by the demo
+    // (`dialog_press`)
+    if menu == "url" {
+        ev.push(NetEvent::LoadUrl {
+            object_name: aurora_i18n::tr!("demo-shop").into(),
+            object_id: Uuid::from_u128(0xF5),
+            owner_id: DEMO_GIVER,
+            owner_is_group: false,
+            message: aurora_i18n::tr!("demo-scripted-url").into(),
+            url: "https://example.invalid/shop".into(),
+        });
         return ev;
     }
     // `scripted`: every window a scripted object sends (llDialog, llTextBox,

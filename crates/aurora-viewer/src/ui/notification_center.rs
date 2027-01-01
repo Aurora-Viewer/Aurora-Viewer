@@ -121,9 +121,12 @@ pub struct Moment {
     pub dnd: bool,
     /// Mouselook or the photo's full frame: nothing over the view...
     pub hidden: bool,
-    /// ...but what awaits an answer, in mouselook
-    /// (`notifications::clear_view_shows`, #4363).
+    /// ...but what awaits an answer, in mouselook and over the photo
+    /// viewfinder (`notifications::clear_view_shows`, #4363).
     pub scripts_in_view: bool,
+    /// The photo mode: what does not show waits, new, for its end
+    /// (`ToastEnv::held`).
+    pub held: bool,
     /// The full list is open.
     pub open: bool,
     /// The friends' toasts stand at the top right, where the cards unroll:
@@ -180,11 +183,13 @@ pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
 pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds: f64) -> bool {
     let dt = c.last_time.map_or(0.0, |t| (m.now - t).max(0.0));
     c.last_time = Some(m.now);
+    // over the photo mode nothing arrives: it all does, new, as that ends
+    let seen = if m.held { u64::MAX } else { c.last_seen };
     // a friend online: its own small toast, never a card nor a count
     for n in list
         .list
         .iter()
-        .filter(|n| n.id > c.last_seen && n.transient && matches!(n.data, Data::Presence { .. }))
+        .filter(|n| n.id > seen && n.transient && matches!(n.data, Data::Presence { .. }))
     {
         if !m.hidden {
             c.presence.push(presence::Toast {
@@ -194,7 +199,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
             });
         }
     }
-    for n in list.list.iter().filter(|n| n.id > c.last_seen && card(n)) {
+    for n in list.list.iter().filter(|n| n.id > seen && card(n)) {
         if !n.stays_until_answered() && !n.read && !n.quiet && may_show(n, &m) {
             let total = show_seconds(n, message_seconds);
             c.peek.push(Peek {
@@ -206,14 +211,21 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
             });
         }
     }
-    if let Some(last) = list.list.iter().map(|n| n.id).max() {
+    if !m.held
+        && let Some(last) = list.list.iter().map(|n| n.id).max()
+    {
         c.last_seen = c.last_seen.max(last);
     }
-    if m.open || (m.hidden && !m.scripts_in_view) {
+    if m.open || (m.hidden && !m.scripts_in_view && !m.held) {
         // the list shows everything / the view stays clear: no card stays out
         c.peek.clear();
     } else {
-        if m.hidden {
+        if m.held {
+            // the photo mode: a card that was out waits, out of sight, with
+            // the time it had left (`visible`); a scripted window goes in
+            // with the display Hidden and comes back after
+            c.peek.retain(|p| !p.pinned || m.scripts_in_view);
+        } else if m.hidden {
             // mouselook: only what awaits an answer stays out (#4363)
             c.peek.retain(|p| p.pinned);
         }
@@ -245,7 +257,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     for p in c.peek.iter_mut() {
         let gone = !list.list.iter().any(|n| n.id == p.id && (p.pinned || !n.read) && card(n));
         if p.folding.is_none() {
-            if !m.hovered && !p.pinned {
+            if !m.hovered && !p.pinned && !m.held {
                 p.left -= dt;
             }
             if (p.left <= 0.0 && !p.pinned) || gone {
@@ -261,6 +273,10 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     c.presence.retain(|t| list.list.iter().any(|n| n.id == t.id));
     let kept: Vec<u64> = c.presence.iter().map(|t| t.id).collect();
     c.presence_sizes.retain(|id, _| kept.contains(id));
+    if m.held {
+        // (the bell is not drawn: it rings for what came once it is)
+        return c.in_view(true);
+    }
     let count = bell_count(list, c);
     if count > c.shown_count || (folded && count > 0) {
         c.bump_at = Some(m.now);
@@ -287,16 +303,26 @@ pub fn bell_anchor(bell: Option<Rect>, screen: Rect) -> Rect {
     })
 }
 
+impl CenterUi {
+    /// A card is to be drawn: over the photo mode (`held`) a scripted
+    /// window's only, the others wait for its end.
+    fn in_view(&self, held: bool) -> bool {
+        self.peek.iter().any(|p| p.pinned || !held)
+    }
+}
+
 /// The cards shown rolled out (the newest three) and how many wait behind.
-pub fn visible(c: &CenterUi) -> (Vec<Peek>, usize) {
+/// Over the photo mode (`held`) the scripted windows alone.
+pub fn visible(c: &CenterUi, held: bool) -> (Vec<Peek>, usize) {
+    let peek: Vec<&Peek> = c.peek.iter().filter(|p| p.pinned || !held).collect();
     // the script menus waiting for an answer first (the newest three), the
     // newest other cards in the room left; the rest waits behind "+ N more"
-    let mut keep: Vec<usize> = (0..c.peek.len()).rev().filter(|i| c.peek[*i].pinned).take(MAX_PEEK).collect();
+    let mut keep: Vec<usize> = (0..peek.len()).rev().filter(|i| peek[*i].pinned).take(MAX_PEEK).collect();
     let room = MAX_PEEK - keep.len();
-    keep.extend((0..c.peek.len()).rev().filter(|i| !c.peek[*i].pinned).take(room));
+    keep.extend((0..peek.len()).rev().filter(|i| !peek[*i].pinned).take(room));
     keep.sort_unstable();
-    let shown: Vec<Peek> = keep.iter().map(|i| c.peek[*i].clone()).collect();
-    let behind = c.peek.len() - shown.len();
+    let shown: Vec<Peek> = keep.iter().map(|i| peek[*i].clone()).collect();
+    let behind = peek.len() - shown.len();
     (shown, behind)
 }
 
@@ -424,16 +450,18 @@ pub fn show(
             dnd,
             hidden: env.hidden,
             scripts_in_view: env.scripts_in_view,
+            held: env.held,
             open: nui.open,
             under_bell: env.presence_at == PresencePosition::TopRight,
         },
         env.message_seconds,
     );
     // a friend's notice leaves the list with its toast, a message kept out
-    // of the bell with its card
+    // of the bell with its card; over the photo mode those not seen yet wait
     let (presence, peek) = (&nui.center.presence, &nui.center.peek);
+    let seen = if env.held { nui.center.last_seen } else { u64::MAX };
     list.list
-        .retain(|n| !n.transient || presence.iter().any(|t| t.id == n.id) || peek.iter().any(|p| p.id == n.id));
+        .retain(|n| !n.transient || n.id > seen || presence.iter().any(|t| t.id == n.id) || peek.iter().any(|p| p.id == n.id));
     let listed_now = list.listed().next().is_some();
     if nui.open && super::notifications::list_emptied(nui.was_listed, listed_now, nui.center.tab) {
         nui.open = false;
@@ -465,10 +493,12 @@ pub fn show(
     nui.center.inner_width = inner;
     let (anchor_y, above, available) = super::widgets::popup_vertical(screen, bell, screen.height() * 0.65 + 80.0, 6.0);
     let pos = egui::pos2(x, anchor_y);
+    let out = nui.open || nui.center.in_view(env.held);
     let unroll = ctx.animate_bool_with_time_and_easing(
         egui::Id::unique("notification_center_unroll"),
-        nui.open || !nui.center.peek.is_empty(),
-        UNROLL,
+        out,
+        // (the cards held back leave the picture clear at once)
+        if env.held && !out { 0.0 } else { UNROLL },
         egui::emath::easing::cubic_out,
     );
     if unroll <= 0.0 {
@@ -620,7 +650,7 @@ fn rolled_out(
 ) {
     // ToastGap, as between the Legacy toasts
     ui.spacing_mut().item_spacing.y = env.toast_gap;
-    let (shown, behind) = visible(&nui.center);
+    let (shown, behind) = visible(&nui.center, env.held);
     // newest on top
     for peek in shown.iter().rev() {
         let Some(n) = list.list.iter_mut().find(|n| n.id == peek.id) else {

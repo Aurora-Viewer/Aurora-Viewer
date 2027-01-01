@@ -68,6 +68,8 @@ pub struct NotifUi {
     /// wait in the list, not brought back (`update_toasts`).
     hidden: HashSet<u64>,
     last_seen: u64,
+    /// When the toasts were last held back (`hold_toasts`).
+    held_at: Option<f64>,
     /// Profile pictures the cards of friends and messages want.
     pub wanted_pics: HashSet<Uuid>,
     /// Textures the cards want: the insignias of the group notices' groups.
@@ -111,9 +113,15 @@ pub struct ToastEnv<'a> {
     /// (`clear_view_shows`): mouselook, and the photo viewfinder with its
     /// interface in sight (`scripts_in_view`).
     pub scripts_in_view: bool,
+    /// Over the photo mode (`hidden` too): what does not show is held. It
+    /// stays new, whatever it is, and comes out when the photo mode ends,
+    /// where mouselook lets it pass.
+    pub held: bool,
     /// Over the photo viewfinder, the room its controls leave free
-    /// (`ui::viewfinder::notices_room`): the toasts and cards stay inside
-    /// it, at its top right, instead of under the bars' bell.
+    /// (`Viewfinder::notices_room`): the toasts and cards unroll from its
+    /// top right, instead of under the bars' bell. Taller than it (three
+    /// windows, or one in a low window), they go on past its bottom: what
+    /// waits for an answer shows whole.
     pub room: Option<egui::Rect>,
     /// Seconds a message toast stays (NotificationToastLifeTime).
     pub message_seconds: f64,
@@ -174,12 +182,22 @@ pub fn toasts_offset(screen: egui::Rect, anchor_y: f32, room: Option<egui::Rect>
 /// full frame, only in the viewfinder with its interface in sight
 /// (`viewfinder_dialogs`: display Full or Essential), so that a furniture's
 /// llDialog menu can change the pose without leaving the photo mode; the
-/// display Hidden, the photo window's full-frame view and a photo that
-/// takes the interface keep the view clear. Firestorm and the Second Life
-/// viewer never hide them while their snapshot floater is open
-/// (LLFloaterSnapshot is an ordinary floater, indra/newview/llfloatersnapshot.cpp).
+/// display Hidden and the photo window's full-frame view keep the view
+/// clear. The Second Life viewer, Firestorm and Alchemy never hide them
+/// while their snapshot floater is open (LLFloaterSnapshot is an ordinary
+/// floater, indra/newview/llfloatersnapshot.cpp).
 pub fn scripts_in_view(mouselook: bool, full_frame: bool, viewfinder_dialogs: bool) -> bool {
     if full_frame { viewfinder_dialogs } else { mouselook }
+}
+
+/// A toast or a card of either style is drawn: over the photo mode, where
+/// only the scripted windows are, its first hint gives way to them.
+pub fn drawn(ctx: &egui::Context) -> bool {
+    ["notification_toasts", "notification_center"].into_iter().any(|name| {
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name));
+        // (an area with nothing in it is there too)
+        ctx.memory(|m| m.areas().is_visible(&layer) && m.area_rect(layer.id).is_some_and(|r| r.height() > 1.0))
+    })
 }
 
 /// The "+ N more — see all" link under the toasts or cards: not while the
@@ -1180,6 +1198,7 @@ fn script_button_in(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Em
 /// list is open, the view must stay clear (the photo's full frame; mouselook
 /// still draws it, `clear_view_shows`) or do not disturb holds it.
 fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_seconds: f64, tip_seconds: f64, hidden: bool, dnd: bool) {
+    nui.held_at = None;
     // new arrivals become toasts (unless the list is open or the view must
     // stay clear, or they were already seen where they arrived: a card in
     // the conversation in sight)
@@ -1191,23 +1210,7 @@ fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_
     if let Some(last) = list.list.iter().map(|n| n.id).max() {
         nui.last_seen = nui.last_seen.max(last);
     }
-    // a scripted object's window, from its arrival until answered or hidden
-    // by its cross (seen in the list or not, it is still waiting)
-    nui.hidden.retain(|id| list.list.iter().any(|n| n.id == *id));
-    let mut back = false;
-    for n in list
-        .list
-        .iter()
-        .filter(|n| n.stays_until_answered() && !n.quiet && !nui.hidden.contains(&n.id))
-    {
-        if !nui.toasts.iter().any(|(id, _)| *id == n.id) {
-            nui.toasts.push((n.id, now));
-            back = true;
-        }
-    }
-    if back {
-        nui.toasts.sort_by_key(|(id, _)| *id);
-    }
+    script_toasts(list, nui, now);
     nui.toasts.retain(|(id, until)| {
         list.list
             .iter()
@@ -1223,6 +1226,38 @@ fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_
     }
     let toasts = &nui.toasts;
     list.list.retain(|n| !n.transient || toasts.iter().any(|(id, _)| *id == n.id));
+}
+
+/// A scripted object's window, from its arrival until answered or hidden by
+/// its cross (seen in the list or not, it is still waiting).
+fn script_toasts(list: &Notifications, nui: &mut NotifUi, now: f64) {
+    nui.hidden.retain(|id| list.list.iter().any(|n| n.id == *id));
+    let mut back = false;
+    for n in list
+        .list
+        .iter()
+        .filter(|n| n.stays_until_answered() && !n.quiet && !nui.hidden.contains(&n.id))
+    {
+        if !nui.toasts.iter().any(|(id, _)| *id == n.id) {
+            nui.toasts.push((n.id, now));
+            back = true;
+        }
+    }
+    if back {
+        nui.toasts.sort_by_key(|(id, _)| *id);
+    }
+}
+
+/// `update_toasts` over the photo mode (`ToastEnv::held`): the scripted
+/// windows as usual, and everything else waits for its end. What comes stays
+/// new, in the list, and the toasts that were out keep the time they had.
+fn hold_toasts(list: &Notifications, nui: &mut NotifUi, now: f64) {
+    let waited = nui.held_at.replace(now).map_or(0.0, |before| (now - before).max(0.0));
+    script_toasts(list, nui, now);
+    for (_, until) in &mut nui.toasts {
+        *until += waited;
+    }
+    nui.toasts.retain(|(id, _)| list.list.iter().any(|n| n.id == *id));
 }
 
 /// The toasts drawn (oldest first) and how many wait behind them: the
@@ -1272,7 +1307,11 @@ pub fn show(
     // Firestorm's toasts keep their own place: the islands' column is for
     // Aurora's center only (not kept for a later frame of it)
     nui.column = None;
-    update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
+    if env.held {
+        hold_toasts(list, nui, now);
+    } else {
+        update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
+    }
 
     let listed_now = list.listed().next().is_some();
     if nui.open && list_emptied(nui.was_listed, listed_now, nui.center.tab) {
@@ -1485,7 +1524,7 @@ mod tests {
             (false, false, false, false),
             (false, true, true, true),
             (true, true, true, true),
-            // display Hidden, the window's full-frame view, a photo with the interface
+            // display Hidden, the window's full-frame view
             (false, true, false, false),
             (true, true, false, false),
         ] {
@@ -1612,6 +1651,7 @@ mod tests {
                             emoji: &mut emoji,
                             hidden: false,
                             scripts_in_view: false,
+                            held: false,
                             room: None,
                             message_seconds: 30.0,
                             tip_seconds: TOAST_TIP,
@@ -1853,6 +1893,7 @@ mod tests {
                             emoji: &mut emoji,
                             hidden: false,
                             scripts_in_view: false,
+                            held: false,
                             room: None,
                             message_seconds: 30.0,
                             tip_seconds: TOAST_TIP,
@@ -2056,6 +2097,7 @@ mod tests {
                             emoji: &mut emoji,
                             hidden: false,
                             scripts_in_view: false,
+                            held: false,
                             room: None,
                             message_seconds: 30.0,
                             tip_seconds: TOAST_TIP,
@@ -2798,6 +2840,7 @@ mod tests {
             dnd: false,
             hidden: false,
             scripts_in_view: false,
+            held: false,
             open: false,
             under_bell: false,
         };
@@ -2864,6 +2907,148 @@ mod tests {
         update_toasts(&mut list, &mut nui, 0.0, 30.0, TOAST_TIP, true, false);
         assert!(nui.toasts.is_empty());
         assert_eq!(list.list.iter().map(|n| n.id).collect::<Vec<_>>(), vec![message]);
+    }
+
+    /// Frames of the Legacy toasts alone, a tenth of a second each: in the
+    /// world (`photo` None), or over the photo mode, which lets the scripted
+    /// windows through or not (its display Hidden).
+    struct Toasts {
+        ctx: egui::Context,
+        list: Notifications,
+        nui: NotifUi,
+        world: World,
+        emoji: crate::ui::emoji::Emoji,
+        time: f64,
+        photo: Option<bool>,
+    }
+
+    impl Toasts {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                list: Notifications::default(),
+                nui: NotifUi::default(),
+                world: World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load())),
+                emoji: crate::ui::emoji::Emoji::load(),
+                time: 0.0,
+                photo: None,
+            }
+        }
+
+        fn frames(&mut self, n: usize) {
+            let p = crate::theme::Theme::default().palette();
+            let (icons, pics, images) = (Icons::default(), HashMap::new(), HashMap::new());
+            for _ in 0..n {
+                self.time += 0.1;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                    time: Some(self.time),
+                    ..Default::default()
+                };
+                let mut out = self.ctx.run_ui(input, |ui| {
+                    let mut env = ToastEnv {
+                        pics: &pics,
+                        images: &images,
+                        emoji: &mut self.emoji,
+                        hidden: self.photo.is_some(),
+                        scripts_in_view: self.photo == Some(true),
+                        held: self.photo.is_some(),
+                        room: None,
+                        message_seconds: 30.0,
+                        tip_seconds: TOAST_TIP,
+                        restart: None,
+                        presence_at: Default::default(),
+                        classic_bars: true,
+                        toast_gap: crate::settings::TOAST_GAP,
+                    };
+                    let mut hist = Default::default();
+                    show(
+                        ui.ctx(),
+                        &p,
+                        &icons,
+                        &self.world,
+                        &mut self.list,
+                        &mut hist,
+                        &mut self.nui,
+                        &mut env,
+                        false,
+                    );
+                });
+                out.textures_delta.clear();
+            }
+        }
+
+        /// The seconds the toast of `id` has left.
+        fn left(&self, id: u64) -> Option<f64> {
+            self.nui.toasts.iter().find(|t| t.0 == id).map(|t| t.1 - self.time)
+        }
+
+        fn listed(&self, id: u64) -> bool {
+            self.list.list.iter().any(|n| n.id == id)
+        }
+    }
+
+    /// Over the photo mode nothing is lost: a private message (not kept
+    /// under the bell, the default) and a friend's notice that come during a
+    /// long shoot toast when it ends, for their whole time.
+    #[test]
+    fn what_comes_over_the_photo_mode_toasts_when_it_ends() {
+        for scripts in [true, false] {
+            let mut t = Toasts::new();
+            t.frames(1);
+            t.photo = Some(scripts);
+            t.frames(1);
+            let message = t.list.push_message(JANE, JANE, "Jane Doe", "hello", false);
+            let friend = t.list.push_presence(JANE, "Jane Doe is online.", true);
+            t.frames(600);
+            assert!(t.listed(message) && t.listed(friend), "scripts {scripts}: both wait");
+            assert!(t.nui.toasts.is_empty(), "scripts {scripts}: nothing over the picture");
+            t.photo = None;
+            t.frames(1);
+            for (id, whole) in [(message, 30.0), (friend, TOAST_TIP)] {
+                let left = t.left(id).expect("out");
+                assert!((left - whole).abs() < 1e-6, "scripts {scripts}: {left} s of {whole}");
+            }
+        }
+    }
+
+    /// A toast that was out as the photo mode began keeps the time it had.
+    #[test]
+    fn a_toast_out_as_the_photo_mode_begins_keeps_its_time() {
+        let mut t = Toasts::new();
+        let message = t.list.push_message(JANE, JANE, "Jane Doe", "hello", false);
+        t.frames(50);
+        let left = t.left(message).expect("out");
+        t.photo = Some(true);
+        t.frames(600);
+        assert!(shown_toasts(&t.list, &t.nui, false, true).0.is_empty(), "not over the picture");
+        assert!(!drawn(&t.ctx));
+        t.photo = None;
+        t.frames(1);
+        let after = t.left(message).expect("back");
+        assert!((left - after).abs() < 0.25, "{left} s before, {after} s after");
+    }
+
+    /// A script menu that comes over the photo mode is drawn there alone; one
+    /// answered there is gone for good, and the message it came with still
+    /// toasts after.
+    #[test]
+    fn a_script_menu_is_answered_over_the_photo_mode_without_the_rest() {
+        let mut t = Toasts::new();
+        t.photo = Some(true);
+        t.frames(1);
+        let message = t.list.push_message(JANE, JANE, "Jane Doe", "hello", false);
+        let windows = super::super::notification_center::tests::scripted_windows(&mut t.list);
+        t.list.list.retain(|n| n.id == message || n.id == windows[0]);
+        t.frames(3);
+        assert_eq!(shown_toasts(&t.list, &t.nui, false, true), (vec![windows[0]], 0));
+        assert!(drawn(&t.ctx));
+        t.list.list.retain(|n| n.id != windows[0]);
+        t.frames(3);
+        assert!(t.nui.toasts.is_empty() && !drawn(&t.ctx));
+        t.photo = None;
+        t.frames(1);
+        assert_eq!(t.nui.toasts.iter().map(|t| t.0).collect::<Vec<_>>(), vec![message]);
     }
 
     /// In do not disturb only a script menu toasts (#491): a message waits in

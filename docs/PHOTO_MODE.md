@@ -91,6 +91,17 @@ object, for a picture of the HUD itself:
 The buttons of a HUD still work once you have stopped choosing, to open the
 page you want in the picture.
 
+## Menus and messages
+
+**Ctrl + click** a pose ball, a piece of furniture or any scripted object: its
+menu opens over the picture, left of the dock, and your choice is made without
+leaving the shot. The menus of the HUDs you wear open there too. They are never
+in the photo. With the display on **Hidden** they wait until the interface
+shows again.
+
+Messages and the other notices wait too, and come out when you leave the photo
+mode.
+
 ## Free camera
 
 Enable **Free camera** to move the camera with the movement keys while your
