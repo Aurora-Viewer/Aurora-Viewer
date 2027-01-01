@@ -30506,7 +30506,7 @@ impl ApplicationHandler for App {
             && !self.web_has_focus()
             && self.media.focus.is_none();
         let quick_find_press = matches!((&event, bound_key), (WindowEvent::KeyboardInput { event: ke, .. }, Some(code))
-            if self.keep_quick_find_press(code, ke, key_mods));
+            if self.keep_quick_find_press(egui::ViewportId::ROOT, code, ke, key_mods));
         // the hidden cursor the camera holds is the tool's (cursor_hold.rs):
         // it never hovers, clicks or scrolls the windows (#1343)
         let held_pointer = self.cursor_hold.held() && cursor_hold::held_from_ui(&event);

@@ -160,9 +160,9 @@ impl App {
     /// control with the keyboard, whatever the modifiers. Where the palette
     /// cannot open, a question whose button has the keyboard would be
     /// answered (Delete). Its repeats count until the key is let go of, also
-    /// once Ctrl and Shift are up. Not the press of a focused inventory list,
-    /// which reads its own shortcut of that key there.
-    pub(super) fn keep_quick_find_press(&mut self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+    /// once Ctrl and Shift are up. Not the press of a focused inventory list
+    /// in `window`, which reads its own shortcut of that key there.
+    pub(super) fn keep_quick_find_press(&mut self, window: egui::ViewportId, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
         if event.state != ElementState::Pressed {
             return false;
         }
@@ -171,7 +171,12 @@ impl App {
         }
         let keep = clicks_when_given_to_quick_find(&self.settings.keybinds, code, mods)
             && !self.altgr_text_input(event)
-            && !super::inventory_list_keeps(&self.egui_ctx, code, mods, mods.shift, mods.alt, false);
+            && !crate::ui::inventory::list_in_window_keeps_chord(
+                &self.egui_ctx,
+                window,
+                &Input::key(code),
+                (mods.ctrl, mods.shift, mods.alt),
+            );
         if keep && !event.repeat {
             self.command_search.toggled_by(Input::key(code));
         }
@@ -310,6 +315,22 @@ mod tests {
         assert!(!kept(&keys, KeyCode::Space, mods(true, true)), "no longer its key");
         give(&mut keys, KeyCode::Space, mods(false, false));
         assert!(!kept(&keys, KeyCode::Space, mods(false, false)), "Space alone stays the button's");
+    }
+
+    /// A list in the main window keeps egui's focus while another window has
+    /// the keyboard: a press there is not the list's.
+    #[test]
+    fn an_inventory_list_keeps_its_keys_only_in_its_own_window() {
+        use crate::ui::inventory::{focus_list_for_test, list_in_window_keeps_chord};
+        let ctx = egui::Context::default();
+        let keeps = |window| {
+            let refresh = crate::keybinds::Input::key(KeyCode::F5);
+            list_in_window_keeps_chord(&ctx, window, &refresh, (false, false, false))
+        };
+        assert!(!keeps(egui::ViewportId::ROOT), "no list has the keyboard");
+        focus_list_for_test(&ctx, false);
+        assert!(keeps(egui::ViewportId::ROOT));
+        assert!(!keeps(egui::ViewportId::from_hash_of("another window")));
     }
 
     #[test]

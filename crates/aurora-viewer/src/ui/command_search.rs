@@ -239,8 +239,9 @@ impl CommandSearch {
     /// given to [`toggled_by`](Self::toggled_by). Nothing gets that one: egui
     /// takes Space as a click on the control with the keyboard, whatever
     /// the modifiers, and the palette gives it the keyboard back.
+    /// Another key pressed meanwhile (Shift alone) does not end its repeats.
     pub(crate) fn toggle_key_repeats(&mut self, input: &Input, repeat: bool) -> bool {
-        if !repeat {
+        if !repeat && self.toggle_key.as_ref() == Some(input) {
             self.toggle_key = None;
         }
         self.toggle_key.as_ref() == Some(input)
@@ -681,6 +682,8 @@ mod tests {
             assert!(!search.toggle_key_repeats(&a, true));
         }
         assert!(!search.toggle_key_repeats(&a, false));
+        assert!(search.toggle_key_repeats(&space, true), "still held");
+        assert!(!search.toggle_key_repeats(&space, false), "pressed again");
         assert!(!search.toggle_key_repeats(&space, true));
     }
 
