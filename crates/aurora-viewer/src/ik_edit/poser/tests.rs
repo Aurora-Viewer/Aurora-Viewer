@@ -843,6 +843,27 @@ fn moved_joint(world: &World, name: &str, step: Vec3, only: bool) -> data::Sessi
     editor.commit_poser_manipulation(rig, &frame, false);
     editor.poser.sessions[&world.agent_id].clone()
 }
+/// A picture made of a frozen world (the photo mode's true lens, a strobe) is made
+/// again when a pose changes, whatever changed it.
+#[test]
+fn a_pose_changed_by_any_means_is_told() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.move_joint_only = true;
+    editor.select(rig.names["mHead"], rig, &frame);
+    editor.poses_changed();
+    assert!(!editor.poses_changed(), "nothing since");
+    for _ in 0..2 {
+        editor.position += Vec3::X * 0.02;
+        editor.commit_poser_manipulation(rig, &frame, false);
+        assert!(editor.poses_changed());
+        assert!(!editor.poses_changed(), "told once");
+    }
+    let session = editor.poser.sessions.get_mut(&world.agent_id).expect("our own");
+    assert!(session.history(false));
+    assert!(editor.poses_changed(), "a step back is a change");
+}
 /// Every joint of `loaded` stands and turns as in `saved`.
 fn assert_loaded_as_saved(rig: &Rig, what: &str, saved: &SubjectPose, loaded: &SubjectPose) {
     for joint in 0..rig.len() {

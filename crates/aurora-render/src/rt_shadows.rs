@@ -679,6 +679,13 @@ fn pose_budget(ceiling: u64) -> u64 {
         .clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
 }
 
+/// The budget of a frame. A `whole` one is a picture of its own, a pose of a
+/// strobe (strobe.rs), which no frame after it puts right: all its skeletons are
+/// posed, where one that waited would cast the shadow of the pose before.
+fn frame_budget(whole: bool, ceiling: u64) -> u64 {
+    if whole { ceiling.max(POSED_VERTICES) } else { pose_budget(ceiling) }
+}
+
 /// The budget after a measure: the frames posed `posed` vertices each and
 /// the card took `ms` to pose and build them, in frames of `frame_ms`, of
 /// which `share` is theirs ([`POSE_SHARE`]).
@@ -2337,7 +2344,8 @@ impl PoseTracker {
 /// `GpuTable::take_touched`), weighs the placed ones again when the eye
 /// moved ([`EYE_STEP`]), and looks at every face in turn over [`SWEEP`]
 /// frames. Looking at each face on each frame took 3 ms on a busy region.
-/// `ceiling`: [`posed_ceiling`] of the device.
+/// `ceiling`: [`posed_ceiling`] of the device. `whole`: every skeleton is posed,
+/// whatever it takes ([`frame_budget`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather(
     records: &mut RecordStore,
@@ -2348,6 +2356,7 @@ pub(crate) fn gather(
     far: f32,
     shifted: bool,
     ceiling: u64,
+    whole: bool,
     tracker: &mut PoseTracker,
     out: &mut Faces,
 ) {
@@ -2511,7 +2520,7 @@ pub(crate) fn gather(
             }
         }
     }
-    let budget = pose_budget(ceiling);
+    let budget = frame_budget(whole, ceiling);
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
@@ -6119,6 +6128,12 @@ impl Round {
     }
 }
 
+/// How many times over a frame's traced passes a photo's would be run, besides that
+/// frame: it ran `ran` of the photo's `all` rounds.
+pub(crate) fn rounds_left(ran: u32, all: u32) -> u32 {
+    (all / ran.max(1)).saturating_sub(1)
+}
+
 /// The GPU time a photo of a frame's pixels is planned by (ms): the
 /// frame's (`frame_ms`) and the `more` rounds its traced passes run that
 /// the frame did not, each of `traced_ms`.
@@ -9076,6 +9091,22 @@ impl RtShadows {
         }
     }
 
+    /// A frame compared with others (strobe.rs) throws its rays as the `first` of
+    /// them did: where nothing changed, their noise is the same.
+    pub(crate) fn same_rays(&mut self, first: bool, kept: &mut [u32; 2]) {
+        let lights = self.lights.as_mut().map(|l| &mut l.frame);
+        let gi = self.gi.as_mut().map(|g| &mut g.frame);
+        for (now, kept) in [lights, gi].into_iter().zip(kept) {
+            if let Some(now) = now {
+                if first {
+                    *kept = *now;
+                } else {
+                    *now = *kept;
+                }
+            }
+        }
+    }
+
     /// The rounds of a photo's traced passes into `t`: one when none of
     /// them averages over frames (the sun's hard shadow alone).
     pub(crate) fn still_rounds(&self, t: &Targets) -> u32 {
@@ -10402,6 +10433,14 @@ mod tests {
         assert_eq!(still_gpu_ms(4.0, 1.5, 0), 4.0);
         // the view's frame: 4 ms, 1.5 ms of them traced
         assert_eq!(still_gpu_ms(4.0, 1.5, STILL_ROUNDS - 1), 4.0 + 31.0 * 1.5);
+        // the view's frame ran one, a quick frame of a strobe a few in as many
+        // times the time, a photo all of them
+        assert_eq!(rounds_left(1, STILL_ROUNDS), STILL_ROUNDS - 1);
+        assert_eq!(still_gpu_ms(8.5, 6.0, rounds_left(4, STILL_ROUNDS)), 2.5 + 32.0 * 1.5);
+        assert_eq!(
+            (rounds_left(STILL_ROUNDS, STILL_ROUNDS), rounds_left(1, 1), rounds_left(4, 1)),
+            (0, 0, 0)
+        );
     }
 
     /// The indirect light's history lasts as long at every frame rate,
@@ -12391,6 +12430,14 @@ fn rule(v: vec4<f32>) -> f32 {{
             let (rebuilt, motion) = motions(&mut t, &palettes)[0];
             assert!(rebuilt && (motion.pace - expected).abs() < 1e-6, "{rf}: {}", motion.pace);
         }
+    }
+
+    /// Four dancers, more than a frame of the view may pose: in a frame of a
+    /// strobe the last of them would cast the shadow of another pose.
+    #[test]
+    fn a_strobes_bodies_are_all_posed_for_the_rays() {
+        assert_eq!(frame_budget(true, NEAREST_VERTICES), NEAREST_VERTICES);
+        assert_eq!(frame_budget(true, 0), POSED_VERTICES, "the least of any frame");
     }
 
     #[test]

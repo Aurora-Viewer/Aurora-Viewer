@@ -83,6 +83,26 @@ pub struct SnapshotUi {
     pub placed: crate::snapshot::placed_lights::PlacedLights,
     /// The choice of a studio spot's texture.
     pub placed_texture: super::viewfinder::placed_lights::TexturePick,
+    /// The light painting of the session (`app::painting`).
+    pub painting: crate::snapshot::painting::Painting,
+    /// It shows in the photo, which then takes no 360° format, nor a transparent
+    /// background. (Not where it does not show: there would be no way to clear
+    /// it there.)
+    pub painted: bool,
+    /// A drag in the picture paints.
+    pub paint: bool,
+    /// What the stage that is not on screen keeps: the Avatar Studio's, or the
+    /// world's while the Studio is open.
+    away: Exposed,
+    /// The Studio's are those above.
+    studio: bool,
+    /// The strobe's recording (`app::strobe`), what its panel asks, and whether
+    /// its poses show in the photo, as `painted`.
+    pub strobe: crate::snapshot::strobe::Strobe,
+    pub strobe_ask: Option<crate::app::strobe::Ask>,
+    pub strobed: bool,
+    /// The effect of the photo: the page chosen.
+    pub effect: crate::snapshot::Effect,
     /// The free camera's switch and flight (never saved).
     pub free: crate::camera::free::FreeSettings,
     /// The looks editor's state (`ui::looks_editor`).
@@ -101,6 +121,43 @@ pub struct SnapshotUi {
     /// The viewer of the last panorama, and the capture it was made for.
     pano_view: Option<super::panorama::PanoView>,
     pano_serial: u64,
+}
+
+/// What is painted and recorded on a stage, the world or the Avatar Studio.
+#[derive(Default)]
+struct Exposed {
+    painting: crate::snapshot::painting::Painting,
+    strobe: crate::snapshot::strobe::Strobe,
+}
+
+impl SnapshotUi {
+    /// The painting and the recording are those of the Avatar Studio (`studio`), or
+    /// the world's again. False when they are already.
+    pub fn show_exposed(&mut self, studio: bool) -> bool {
+        if self.studio == studio {
+            return false;
+        }
+        self.studio = studio;
+        std::mem::swap(&mut self.painting, &mut self.away.painting);
+        std::mem::swap(&mut self.strobe, &mut self.away.strobe);
+        true
+    }
+
+    /// Nothing recorded is left on either stage.
+    pub fn forget_recordings(&mut self) {
+        self.strobe.clear();
+        self.away.strobe.clear();
+    }
+
+    /// Nothing painted nor recorded is left on either stage.
+    pub fn forget_exposed(&mut self) {
+        let painting = &mut self.painting;
+        if !painting.strokes().is_empty() || painting.can_undo() || painting.can_redo() {
+            painting.forget();
+        }
+        self.away.painting = Default::default();
+        self.forget_recordings();
+    }
 }
 
 /// The tabs of the viewfinder's drawer.
@@ -134,6 +191,18 @@ struct Hint<'a> {
 }
 
 impl SnapshotUi {
+    /// The photo is made of several frames: why it takes no 360° format, nor a
+    /// transparent background.
+    pub fn exposed(&self) -> Option<&'static str> {
+        if self.painted {
+            Some(aurora_i18n::tr!("photo-painting-not-here"))
+        } else if self.strobed {
+            Some(aurora_i18n::tr!("photo-strobe-not-here"))
+        } else {
+            None
+        }
+    }
+
     /// The size of the panorama the shutter will take: the quality's for the
     /// disk, the texture's for the inventory.
     pub fn pano_output(&self, s: &Settings) -> (u32, u32) {
@@ -322,10 +391,12 @@ pub struct ShadowView {
 
 /// What the depth of field's rows show of Preferences' lens until the photo
 /// has its own (`PhotoDof::max_coc`, `quality`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LensView {
     pub max_coc: f32,
     pub quality: f32,
+    /// A true lens, once asked.
+    pub through: Option<crate::snapshot::true_lens::Here>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -854,7 +925,12 @@ impl SnapshotUi {
                     }
                 }
             }
-            if chip(ui, p, aurora_i18n::tr!("photo-format-360"), None, self.pano, true).clicked() {
+            let refused = self.exposed().filter(|_| !self.pano);
+            let mut pano = chip(ui, p, aurora_i18n::tr!("photo-format-360"), None, self.pano, refused.is_none());
+            if let Some(why) = refused {
+                pano = pano.on_hover_text(why);
+            }
+            if pano.clicked() && refused.is_none() {
                 if self.set_pano(!self.pano) {
                     out.push(Action::Freeze(false));
                 }
@@ -1591,6 +1667,23 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: 
         lens_row(ui, p, aurora_i18n::tr!("photo-dof-aperture"), "", 0.0, |ui| {
             ui.add(aperture_slider(&mut d.f_number));
         });
+        switch_setting(
+            ui,
+            p,
+            look,
+            aurora_i18n::tr!("photo-true-lens"),
+            Some(Hint {
+                short: aurora_i18n::tr!("photo-true-lens-short"),
+                long: aurora_i18n::tr!("photo-true-lens-tip"),
+            }),
+            |ui| {
+                widgets::switch(ui, p, &mut d.true_lens);
+            },
+        );
+        for line in base.through.iter().flat_map(crate::snapshot::true_lens::Here::lines) {
+            super::viewfinder::placed_lights::hint(ui, p, &line);
+        }
+        let unlimited = base.through.is_some_and(|here| here.why.is_none());
         const RESET_W: f32 = 30.0;
         // (the drawer's arrows name the value they give back)
         let reset = |value: String| match look {
@@ -1599,14 +1692,18 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: 
         };
         let blur = reset(format!("{} px", aurora_i18n::number(f64::from(base.max_coc), 1)));
         let quality = reset(aurora_i18n::number(f64::from(base.quality), 2));
-        lens_row(
-            ui,
-            p,
-            aurora_i18n::tr!("ui-options-dof-max-blur"),
-            aurora_i18n::tr!("ui-options-dof-max-blur-help"),
-            RESET_W,
-            |ui| own_slider(ui, p, &mut d.max_coc, base.max_coc, &blur, largest_blur_slider),
-        );
+        let help = if unlimited {
+            aurora_i18n::tr!("photo-true-lens-no-limit")
+        } else {
+            aurora_i18n::tr!("ui-options-dof-max-blur-help")
+        };
+        lens_row(ui, p, aurora_i18n::tr!("ui-options-dof-max-blur"), help, RESET_W, |ui| {
+            ui.add_enabled_ui(!unlimited, |ui| {
+                own_slider(ui, p, &mut d.max_coc, base.max_coc, &blur, largest_blur_slider);
+            })
+            .response
+            .on_disabled_hover_text(help);
+        });
         lens_row(
             ui,
             p,
@@ -2719,6 +2816,74 @@ mod tests {
         assert_eq!(ui.destination, Destination::Inventory);
     }
 
+    fn exposed_ui() -> SnapshotUi {
+        use crate::snapshot::strobe::{Moment, Recording};
+        let mut ui = SnapshotUi::default();
+        ui.painting.begin(Default::default(), glam::DVec3::ZERO, glam::DVec3::X);
+        ui.painting.end();
+        let mut recording = Recording::new(&[uuid::Uuid::from_u128(1)]);
+        for k in 0..30 {
+            recording.add(Moment {
+                at: std::time::Duration::from_millis(40 * k),
+                figures: Vec::new(),
+            });
+        }
+        ui.strobe.set(recording);
+        ui
+    }
+
+    /// A painting around a podium means nothing in a street, nor the other way
+    /// round.
+    #[test]
+    fn each_stage_keeps_its_own() {
+        let mut ui = exposed_ui();
+        let has = |ui: &SnapshotUi| (ui.painting.strokes().len(), ui.strobe.recording().is_some());
+        assert_eq!(has(&ui), (1, true));
+        assert!(!ui.show_exposed(false), "it is the world's");
+        assert!(ui.show_exposed(true));
+        assert_eq!(has(&ui), (0, false), "the Studio has none yet");
+        for _ in 0..2 {
+            ui.painting.begin(Default::default(), glam::DVec3::ZERO, glam::DVec3::X);
+            ui.painting.end();
+        }
+        assert!(!ui.show_exposed(true));
+        assert_eq!(has(&ui), (2, false));
+        assert!(ui.show_exposed(false));
+        assert_eq!(has(&ui), (1, true), "the world's are back");
+        assert!(ui.show_exposed(true));
+        assert_eq!(has(&ui), (2, false));
+    }
+
+    #[test]
+    fn a_teleport_forgets_both() {
+        for studio in [false, true] {
+            let mut ui = exposed_ui();
+            ui.show_exposed(true);
+            ui.painting.begin(Default::default(), glam::DVec3::ZERO, glam::DVec3::X);
+            ui.painting.end();
+            ui.show_exposed(studio);
+            ui.forget_exposed();
+            for studio in [studio, !studio] {
+                ui.show_exposed(studio);
+                assert!(ui.painting.strokes().is_empty() && !ui.painting.can_undo() && !ui.painting.can_redo());
+                assert!(ui.strobe.recording().is_none());
+            }
+        }
+    }
+
+    /// The places of a recording are those of the region it was made in.
+    #[test]
+    fn another_region_forgets_the_recordings_of_both_stages() {
+        let mut ui = exposed_ui();
+        ui.show_exposed(true);
+        ui.strobe = exposed_ui().strobe;
+        ui.forget_recordings();
+        assert!(ui.strobe.recording().is_none());
+        ui.show_exposed(false);
+        assert!(ui.strobe.recording().is_none());
+        assert_eq!(ui.painting.strokes().len(), 1);
+    }
+
     fn test_view<'a>(catalog: &'a crate::world::env_select::SettingsCatalog) -> View<'a> {
         View {
             viewfinder: false,
@@ -2753,6 +2918,7 @@ mod tests {
             lens: LensView {
                 max_coc: 10.0,
                 quality: 0.7,
+                through: None,
             },
             env: EnvView {
                 catalog,
@@ -2829,6 +2995,40 @@ mod tests {
         out
     }
 
+    /// The switch of the true lens, on and off again; with one, the largest blur is let
+    /// be (it has none) unless the photo has the quick blur all the same.
+    #[test]
+    fn a_true_lens_has_no_largest_blur() {
+        use crate::snapshot::true_lens::{Here, Why};
+        let mut base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+            through: None,
+        };
+        let start = crate::dof::PhotoDof {
+            enabled: true,
+            ..Default::default()
+        };
+        let switch = aurora_i18n::tr!("photo-true-lens");
+        let on = click_along(switch, &start, base).expect("a switch");
+        assert_eq!(
+            on,
+            crate::dof::PhotoDof {
+                true_lens: true,
+                ..start.clone()
+            }
+        );
+        base.through = Some(Here::default());
+        assert_eq!(click_along(switch, &on, base), Some(start.clone()));
+        let largest = aurora_i18n::tr!("ui-options-dof-max-blur");
+        assert_eq!(click_along(largest, &on, base), None);
+        base.through = Some(Here {
+            why: Some(Why::Effect),
+            ..Default::default()
+        });
+        assert!(click_along(largest, &on, base).is_some());
+    }
+
     /// The photo window's depth of field has the largest blur and the
     /// quality: Preferences' until moved, then the photo's own, and
     /// Preferences' again from the button beside each.
@@ -2838,6 +3038,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let start = PhotoDof::default();
         let blur = aurora_i18n::tr!("ui-options-dof-max-blur");
@@ -2881,6 +3082,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let start = crate::dof::PhotoDof::default();
         let all: Vec<f32> = clicks_along(aurora_i18n::tr!("photo-dof-aperture"), &start, base)
@@ -2899,6 +3101,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let start = PhotoDof::default();
         let made = |label: &str| -> Vec<Bokeh> {
@@ -2951,6 +3154,7 @@ mod tests {
                     let base = LensView {
                         max_coc: 12.345,
                         quality: 0.6789,
+                        through: None,
                     };
                     dof_rows(ui, &p, &mut d, base, Look::Window);
                 });
@@ -3482,6 +3686,7 @@ mod tests {
         // (the decimal separator is that of the run's language)
         let [aperture, blur, quality] = ["2.8", "10.0", "0.70"].map(aurora_i18n::number_text);
         rows.extend([tr!("photo-dof-aperture"), "f/", &aperture].map(label));
+        rows.extend([label(tr!("photo-true-lens")), hint(tr!("photo-true-lens-tip"))]);
         rows.extend([tr!("ui-options-dof-max-blur"), &blur, " px"].map(label));
         rows.extend([tr!("ui-options-dof-quality"), &quality].map(label));
         rows.extend([tr!("photo-dof-focus"), tr!("photo-dof-focus-click"), tr!("photo-dof-focus-pointer")].map(label));
@@ -3549,6 +3754,7 @@ mod tests {
                     ("photo-look-others-short", 268.0),
                     ("photo-look-intensity-short", 141.0),
                     ("photo-dof-enable-short", 268.0),
+                    ("photo-true-lens-short", 268.0),
                 ] {
                     texts.push((aurora_i18n::text_in(language, id).to_owned(), room));
                 }
@@ -3579,6 +3785,7 @@ mod tests {
         let base = LensView {
             max_coc: 10.0,
             quality: 0.7,
+            through: None,
         };
         let tips = |look: Look, label: &str| {
             let mut d = crate::dof::PhotoDof {
@@ -3809,6 +4016,7 @@ mod tests {
                             sides: 7,
                             rim: -21,
                         },
+                        true_lens: true,
                     },
                     ..Default::default()
                 };
