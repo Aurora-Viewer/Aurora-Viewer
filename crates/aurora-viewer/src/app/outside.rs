@@ -65,6 +65,11 @@ impl App {
                 self.outside_demo = None;
             }
         }
+        if self.exit_prompt.open && self.outside.above && (self.focused || self.outside.focused()) {
+            // drawn in the viewer's own window: no panel covers its buttons
+            crate::window_show::raise_together(&[own]);
+        }
+        self.outside.keep_above(self.popouts_above(), false);
         let zoom = self.egui_ctx.zoom_factor();
         let icon = self.window_icon.clone();
         let display_recovery = self.settings.window_display_recovery;
@@ -231,6 +236,12 @@ impl App {
         went == Event::Swallow
     }
 
+    /// `Settings::popouts_above`, where it does something (Windows); not
+    /// while the exit prompt asks, which a panel would cover.
+    pub(super) fn popouts_above(&self) -> bool {
+        cfg!(windows) && self.settings.popouts_above && !self.exit_prompt.open
+    }
+
     /// A drag held in the window `id` goes on over another window of the
     /// viewer, where the system tells where the windows are: that window
     /// reads the pointer as its own (outside/carry.rs).
@@ -243,12 +254,10 @@ impl App {
         let Some(own) = self.gfx.as_ref().map(|g| (g.window.id(), g.window.scale_factor())) else {
             return;
         };
+        // behind them all while they are kept above it, whatever had the focus last
+        let own_front = if self.popouts_above() { 0 } else { self.carry.front(own.0) };
         let target = at.and_then(|at| {
-            let mut windows: Vec<Placed> = self
-                .gfx
-                .iter()
-                .filter_map(|g| Placed::of(&g.window, self.carry.front(own.0)))
-                .collect();
+            let mut windows: Vec<Placed> = self.gfx.iter().filter_map(|g| Placed::of(&g.window, own_front)).collect();
             windows.extend(self.outside.placed(|id| self.carry.front(id)));
             under(&windows, id, at)
         });
@@ -455,6 +464,7 @@ impl App {
             // the keyboard is where the focus is: a field of the viewer's
             // own window lets go of it, as when a window inside is clicked
             WindowEvent::Focused(true) => {
+                self.outside.keep_above(self.popouts_above(), true);
                 self.focused = own_focus_after(event, self.focused);
                 self.egui_ctx.memory_mut(|m| {
                     if let Some(field) = m.focused() {

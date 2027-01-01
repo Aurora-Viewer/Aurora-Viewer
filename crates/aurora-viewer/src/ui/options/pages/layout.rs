@@ -157,6 +157,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-windows-tear-off-help"),
                     &field!(windows_tear_off),
                 );
+                if cfg!(windows) {
+                    cx.toggle(
+                        tr!("ui-options-popouts-above"),
+                        tr!("ui-options-popouts-above-help"),
+                        &field!(popouts_above),
+                    );
+                }
                 // not a setting: the windows' layout (ui_layout.ron), which
                 // "Reset everything…" also forgets with every setting
                 cx.link_as("layout.reset_windows").row_with(

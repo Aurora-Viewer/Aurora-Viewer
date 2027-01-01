@@ -1135,6 +1135,11 @@ pub struct Settings {
     /// once (settings version 54), a choice made since stays. The title
     /// bar's button sends a window outside either way.
     pub windows_tear_off: bool,
+    /// The windows outside the viewer's come in front of other programs
+    /// whenever the viewer is the active program, without staying topmost
+    /// (`outside::Outside::keep_above`; Windows). Aurora's own, on by
+    /// default: the reference viewers' floaters never leave their window.
+    pub popouts_above: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
     /// frame rate of the bars opens it.
@@ -3226,6 +3231,7 @@ impl Default for Settings {
             windows_stop_bottom: false,
             title_buttons: Default::default(),
             windows_tear_off: false,
+            popouts_above: true,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;

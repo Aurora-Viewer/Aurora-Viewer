@@ -142,6 +142,18 @@ pub fn raise(window: &Window) {
     window.focus_window();
 }
 
+/// Brings `windows` in front of the other programs' without taking the
+/// keyboard, keeping their order among themselves; a minimized one stays so.
+/// None becomes topmost, so another program covers them again. Not through
+/// owned windows (Windows' own way to keep a window above another): those
+/// are hidden when the viewer is minimized. Windows only.
+pub fn raise_together(windows: &[&Window]) {
+    #[cfg(windows)]
+    imp::raise_together(windows);
+    #[cfg(not(windows))]
+    let _ = windows;
+}
+
 /// Moves the cursor within `window`; not while it [`stays_behind`], where the
 /// cursor is the user's, in another program.
 pub fn move_cursor(window: &Window, to: impl Into<winit::dpi::Position>) -> Result<(), ExternalError> {
@@ -280,8 +292,9 @@ mod imp {
         UI::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
-                GetForegroundWindow, GetWindowThreadProcessId, HWND_BOTTOM, IsIconic, SHOW_WINDOW_CMD, SW_SHOW, SW_SHOWMAXIMIZED,
-                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+                EnumWindows, GetForegroundWindow, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOP, IsIconic, SHOW_WINDOW_CMD, SW_SHOW,
+                SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+                SetWindowPos, ShowWindow,
             },
         },
     };
@@ -321,6 +334,36 @@ mod imp {
         // window in front the process stays 0, which is not ours.
         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
         process == std::process::id()
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, data: isize) -> i32 {
+        // SAFETY: EnumWindows is synchronous; data is `raise_together`'s live
+        // pair, uniquely borrowed by this callback until it returns.
+        let (wanted, order) = unsafe { &mut *(data as *mut (Vec<HWND>, Vec<HWND>)) };
+        if wanted.contains(&hwnd) {
+            order.push(hwnd);
+        }
+        1
+    }
+
+    pub fn raise_together(windows: &[&winit::window::Window]) {
+        let mut wanted: Vec<HWND> = windows.iter().filter_map(|window| hwnd(window)).collect();
+        // SAFETY: a read-only query on a window of this thread.
+        wanted.retain(|&hwnd| unsafe { IsIconic(hwnd) } == 0);
+        // their order now, front to back, each once: the system lists the
+        // windows for EnumWindows, where a walk with GetWindow can skip or
+        // repeat one that another program moves meanwhile
+        let mut found = (wanted, Vec::new());
+        // SAFETY: `visit` receives this live pair only during EnumWindows.
+        unsafe { EnumWindows(Some(visit), (&raw mut found) as isize) };
+        let order = found.1;
+        let mut after = HWND_TOP;
+        for hwnd in order {
+            // SAFETY: a window of this thread, restacked only: not moved,
+            // sized or activated.
+            unsafe { SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            after = hwnd;
+        }
     }
 
     pub fn put_behind(window: &winit::window::Window) {
