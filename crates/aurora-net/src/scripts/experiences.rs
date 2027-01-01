@@ -47,25 +47,31 @@ fn associated(reply: &Llsd) -> Result<Uuid, String> {
     }
 }
 
-async fn request(request: reqwest::RequestBuilder) -> Result<Llsd, ()> {
+/// A capability's LLSD answer, or why there is none (for the log: never
+/// the capability's URL).
+async fn request(request: reqwest::RequestBuilder) -> Result<Llsd, String> {
     tokio::time::timeout(std::time::Duration::from_secs(15), response(request))
         .await
-        .map_err(|_| ())?
+        .map_err(|_| "no answer within 15 s".to_string())?
 }
 
-async fn response(request: reqwest::RequestBuilder) -> Result<Llsd, ()> {
-    let mut response = request.header("Accept", "application/llsd+xml").send().await.map_err(|_| ())?;
+async fn response(request: reqwest::RequestBuilder) -> Result<Llsd, String> {
+    let mut response = request
+        .header("Accept", "application/llsd+xml")
+        .send()
+        .await
+        .map_err(|e| format!("not sent ({})", e.without_url()))?;
     if !response.status().is_success() {
-        return Err(());
+        return Err(format!("HTTP {}", response.status().as_u16()));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| format!("cut off ({})", e.without_url()))? {
         if bytes.len() + chunk.len() > MAX_SOURCE {
-            return Err(());
+            return Err("answer too large".into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    aurora_llsd::from_xml(&bytes).map_err(|_| ())
+    aurora_llsd::from_xml(&bytes).map_err(|_| "answer is not LLSD".to_string())
 }
 
 pub async fn load(
@@ -76,19 +82,29 @@ pub async fn load(
     info: Option<&str>,
 ) -> ScriptExperiences {
     let association = async {
-        let cap = metadata.ok_or_else(|| aurora_i18n::tr!("script-metadata-failed").to_owned())?;
+        let Some(cap) = metadata else {
+            log::warn!("script experience: the region of object {} offers no GetMetadata", target.object);
+            return Err(aurora_i18n::tr!("script-metadata-failed").to_owned());
+        };
         let reply = request(
             http.post(cap)
                 .header("Content-Type", "application/llsd+xml")
                 .body(aurora_llsd::to_xml(&metadata_body(target))),
         )
         .await
-        .map_err(|_| aurora_i18n::tr!("script-metadata-failed").to_owned())?;
+        .map_err(|why| {
+            log::warn!(
+                "script experience: GetMetadata for item {} in object {} failed: {why}",
+                target.item,
+                target.object
+            );
+            aurora_i18n::tr!("script-metadata-failed").to_owned()
+        })?;
         associated(&reply)
     };
     let creator_list = async {
         let cap = creators.ok_or(())?;
-        let reply = request(http.get(cap)).await?;
+        let reply = request(http.get(cap)).await.map_err(|_| ())?;
         if !matches!(reply["experience_ids"], Llsd::Array(_)) {
             return Err(());
         }

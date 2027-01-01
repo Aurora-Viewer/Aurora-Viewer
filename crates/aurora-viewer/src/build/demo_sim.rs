@@ -139,6 +139,48 @@ fn owner_of(world: &World, id: Uuid) -> Uuid {
         .unwrap_or(crate::demo::DEMO_AGENT)
 }
 
+/// The scripts of a prim of the recompile scenario
+/// (`demo::object_menu::recompiled`), in its order.
+fn recompile_items(object: Uuid) -> Option<Vec<TaskItem>> {
+    use crate::demo::object_menu::{Compiles, recompiled};
+    let prim = recompiled().into_iter().find(|o| crate::demo::action_id(o.local_id) == object)?;
+    let items = prim.scripts.into_iter().enumerate().map(|(n, (name, compiles))| {
+        let mut item = demo_item(object, recompile_item(n), name, 10, 10);
+        match compiles {
+            Compiles::NoCopy => item.owner_mask &= !perm::COPY,
+            // SST_LUA in the low byte of the flags
+            Compiles::Luau => item.flags = 1,
+            Compiles::Yes | Compiles::No(..) => {}
+        }
+        item
+    });
+    Some(items.collect())
+}
+
+/// The number of the scenario's `n`th script in its prim: past those whose
+/// rights `demo_item` narrows.
+fn recompile_item(n: usize) -> u128 {
+    10 + n as u128
+}
+
+/// The texts of the recompile scenario's scripts that do not compile, with
+/// the marker the demo answers with their error.
+pub fn recompile_sources() -> Vec<(aurora_net::scripts::ScriptTarget, String)> {
+    use crate::demo::object_menu::{Compiles, recompiled};
+    let mut out = Vec::new();
+    for prim in recompiled() {
+        let object = crate::demo::action_id(prim.local_id);
+        for (n, (_, compiles)) in prim.scripts.into_iter().enumerate() {
+            if let Compiles::No(source, error) = compiles {
+                let item = demo_item(object, recompile_item(n), "", 10, 10).item_id;
+                let text = format!("{source}// AURORA_DEMO_SYNTAX_ERROR {error}\n");
+                out.push((aurora_net::scripts::ScriptTarget { object, item }, text));
+            }
+        }
+    }
+    out
+}
+
 fn demo_item(object: Uuid, n: u128, name: &str, asset_type: i8, inv_type: i8) -> TaskItem {
     TaskItem {
         item_id: Uuid::from_u128(object.as_u128() ^ (0x17E0 << 64) ^ n),
@@ -330,6 +372,12 @@ impl DemoSim {
                         Vec::new()
                     },
                 );
+            }
+            // AURORA_DEMO_OBJECT_MENU=recompile: only its scripts
+            if crate::demo::object_menu::mode() == Some("recompile")
+                && let Some(items) = recompile_items(id)
+            {
+                return (1, items);
             }
             // A large listing for the Contents list's profiling scenario.
             if let Some(n) = contents_many() {

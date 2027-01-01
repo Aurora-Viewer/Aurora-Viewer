@@ -48,8 +48,16 @@ const PCODE_VOLUME: u8 = 9;
 pub(super) struct ObjectMenu {
     /// The question asked before an action, and its "ignore" box.
     confirm: Option<(Confirm, bool)>,
-    /// The script action under way and its window.
-    queue: Option<ScriptQueue>,
+    /// The script actions under way, each in its own window (Firestorm
+    /// opens a queue floater per action, with an id of its own); but one
+    /// window for recompiles, which takes every object recompiled while it
+    /// is open as a node of its tree.
+    pub(super) queues: Vec<QueueWindow>,
+    /// Recompiles whose window closed while a script's save was sent: kept
+    /// until its answer comes, which is logged and keeps the new asset.
+    pub(super) held: Vec<crate::build::recompile::Recompile>,
+    /// Scripts of a recompile to open once their object is listed again.
+    pub(super) opening: Vec<super::recompile::Opening>,
     /// Nearest captured owner, retained for the offline pick diagnostic.
     pub particle_owner: Option<Uuid>,
     pub particle_only: bool,
@@ -65,6 +73,9 @@ pub(super) struct ObjectMenu {
     /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
     pub near: Option<ObjKey>,
     pub near_take_surface: Option<crate::build::TakeNearSurface>,
+    /// Demo (`recompile`): the saves' answers, each with the frame it comes
+    /// at, so that the window is seen at work.
+    pub(super) demo_saves: Vec<(u64, NetEvent)>,
 }
 
 impl ObjectMenu {
@@ -109,7 +120,18 @@ fn not_replaced(world: &World, region: aurora_net::RegionHandle, objects: &[(u32
     objects.iter().filter(still).map(|&(local_id, _)| local_id).collect()
 }
 
-enum Confirm {
+/// One script queue and its window.
+pub(super) struct QueueWindow {
+    /// The window's number: its id and where it opens. The lowest free one,
+    /// so that the windows' saved places do not pile up.
+    pub(super) slot: usize,
+    pub(super) queue: ScriptQueue,
+    /// A recompile's scripts, one at a time (with `queue`, whose listing
+    /// feeds it).
+    pub(super) recompile: Option<crate::build::recompile::Recompile>,
+}
+
+pub(super) enum Confirm {
     /// The objects to return, saved when asked (LLObjectReturn keeps
     /// mReturnableObjects: the dialog drops the selection), by local id
     /// and with their own.
@@ -326,6 +348,11 @@ impl App {
             && roots
                 .iter()
                 .all(|&r| w.rlva_can_edit(r) && !w.rlva_locked_attachment(r) && within(r));
+        // LLEditableSelectedMono / LLEditableSelectedLua (llviewermenu.cpp):
+        // the agent's region, as there
+        let region = w.main();
+        f.mono = f.scripts && region.is_some_and(|r| r.caps.contains_key("UpdateScriptTask"));
+        f.lua = f.scripts && region.is_some_and(|r| r.lua_scripts);
         let wearer = crate::ui::context::wearer(w, idx);
         // object_is_wearable / object_selected_and_point_valid
         let r = flags_of(root);
@@ -562,7 +589,7 @@ impl App {
         }
     }
 
-    fn object_menu_confirmed(&mut self, c: Confirm) {
+    pub(super) fn object_menu_confirmed(&mut self, c: Confirm) {
         match c {
             Confirm::Return { handle, objects } => {
                 let local_ids = not_replaced(&self.world, handle, &objects);
@@ -588,7 +615,47 @@ impl App {
             }
             Confirm::Drop(key, id) if is_replaced(&self.world, &key, id) => {}
             Confirm::Drop(key, _) => self.drop_attachment(key),
-            Confirm::Scripts(kind, objects) => self.object_menu.queue = Some(ScriptQueue::new(kind, objects)),
+            Confirm::Scripts(kind, objects) => {
+                if let QueueKind::Compile(target) = kind
+                    && let Some(slot) = self.object_menu.queues.iter().find(|w| w.recompile.is_some()).map(|w| w.slot)
+                {
+                    for (id, name) in objects {
+                        self.recompile_queue(slot, id, name, target, crate::build::recompile::Redo::All);
+                    }
+                    return;
+                }
+                let slot = (0..)
+                    .find(|n| !self.object_menu.queues.iter().any(|w| w.slot == *n))
+                    .unwrap_or_default();
+                let window = self.queue_window(slot, kind, objects);
+                self.object_menu.queues.push(window);
+            }
+        }
+    }
+
+    fn queue_window(&self, slot: usize, kind: QueueKind, objects: Vec<(Uuid, String)>) -> QueueWindow {
+        let recompile = match kind {
+            QueueKind::Compile(target) => {
+                let mut r = crate::build::recompile::Recompile::new(
+                    target,
+                    self.settings.script_editor.clone(),
+                    self.world.agent_id,
+                    self.world.social.name_of(&self.world.agent_id),
+                );
+                for (id, name) in &objects {
+                    r.queue_object(*id, name.clone(), target, crate::build::recompile::Redo::All);
+                    if let Some((root, root_name)) = self.recompile_linkset(*id) {
+                        r.set_linkset(*id, root, root_name);
+                    }
+                }
+                Some(r)
+            }
+            _ => None,
+        };
+        QueueWindow {
+            slot,
+            queue: ScriptQueue::new(kind, objects),
+            recompile,
         }
     }
 
@@ -731,9 +798,9 @@ impl App {
         }
     }
 
-    /// Demo: the lines of the script queue window.
+    /// Demo: the lines of the newest script queue window.
     pub(super) fn object_menu_queue_lines(&self) -> Vec<String> {
-        self.object_menu.queue.as_ref().map(|q| q.lines.clone()).unwrap_or_default()
+        self.object_menu.queues.last().map(|w| w.queue.lines.clone()).unwrap_or_default()
     }
 
     /// Each frame: the question, the script queue and its window.
@@ -834,13 +901,77 @@ impl App {
                 self.object_menu_confirmed(confirm);
             }
         }
-        if let Some(queue) = self.object_menu.queue.as_mut() {
-            queue.step(&mut self.build, &self.world, Instant::now());
-            let open = ui::script_queue::show(ctx, p, queue);
+        // the objects a recompile still works on stay listed: it waits for
+        // their listing, and its saves read their scripts' rights from it
+        self.build.contents.pinned = self
+            .object_menu
+            .queues
+            .iter()
+            .filter_map(|w| w.recompile.as_ref())
+            .flat_map(|r| r.objects.iter().map(|o| o.id).filter(|&id| r.needs_contents(id)))
+            .collect();
+        // with no window open too: the last one may have closed on a save
+        self.recompile_expire_held();
+        if self.object_menu.queues.is_empty() {
+            return;
+        }
+        let lua = self.world.main().is_some_and(|r| r.lua_scripts);
+        let slots: Vec<usize> = self.object_menu.queues.iter().map(|w| w.slot).collect();
+        for slot in slots {
+            let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else {
+                continue;
+            };
+            w.queue.step(&mut self.build, &self.world, Instant::now());
+            let found = std::mem::take(&mut w.queue.found);
+            let missed = std::mem::take(&mut w.queue.missed);
+            self.recompile_step(slot, found, missed);
+            let Some(w) = self.object_menu.queues.iter().find(|w| w.slot == slot) else {
+                continue;
+            };
+            let (open, events) = ui::script_queue::show(ctx, p, slot, &w.queue, w.recompile.as_ref(), lua);
             if !open {
-                self.object_menu.queue = None;
+                // closing stops the queue, as the coroutine of a closed floater
+                self.close_queue(ctx, slot);
+                continue;
             }
-            self.flush_build();
+            self.recompile_events(slot, events);
+            // the last object taken out closes the window
+            if self
+                .object_menu
+                .queues
+                .iter()
+                .any(|w| w.slot == slot && w.recompile.as_ref().is_some_and(|r| r.objects.is_empty()))
+            {
+                ui::script_queue::closed_by_user(ctx, slot);
+                self.close_queue(ctx, slot);
+            }
+        }
+        self.recompile_opening();
+        self.flush_build();
+    }
+}
+
+impl App {
+    /// A queue window goes. A recompile that sent a save keeps waiting for
+    /// its answer out of sight (`held`).
+    fn close_queue(&mut self, ctx: &egui::Context, slot: usize) {
+        ui::script_queue::forget_target(ctx, slot);
+        self.object_menu.opening.retain(|o| o.slot != slot);
+        let Some(at) = self.object_menu.queues.iter().position(|w| w.slot == slot) else {
+            return;
+        };
+        let window = self.object_menu.queues.remove(at);
+        if let Some(mut r) = window.recompile {
+            // the item ids given by the saves answered so far: nothing else
+            // lists those objects once the queue is gone
+            for object in r.take_unlisted() {
+                if let Some(idx) = self.world.objects.index_of_uuid(&object) {
+                    self.build.refresh_contents(&self.world, idx);
+                }
+            }
+            if r.closing() {
+                self.object_menu.held.push(r);
+            }
         }
     }
 }

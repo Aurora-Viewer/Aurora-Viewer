@@ -67,6 +67,40 @@ pub struct TaskInventory {
     /// Bumped when the listing is replaced or changed on our side; the
     /// Contents list rebuilds its cached order when it moves.
     pub generation: u64,
+    /// Asked for again while a request was under way (after a save): the
+    /// answer under way may list the contents from before, so they are
+    /// asked once more when it comes.
+    again: bool,
+    /// The last request failed and no listing came since: the items are
+    /// the ones listed before, if any.
+    error: bool,
+    /// The serial of the listing loaded last, once one came with one
+    /// (LLViewerObject::mExpectedInventorySerialNum).
+    loaded_serial: Option<i16>,
+}
+
+impl TaskInventory {
+    /// The listing failed: nothing is under way any more, and no request
+    /// waits behind it. The contents stay as last listed, settled, so that
+    /// the queues go on with them rather than waiting out their time.
+    pub fn failed(&mut self) {
+        self.loading = false;
+        self.again = false;
+        self.error = true;
+    }
+
+    /// The last request failed and nothing was listed since.
+    pub fn listing_failed(&self) -> bool {
+        self.error
+    }
+}
+
+impl TaskInventory {
+    /// A listing answers every request made so far: none under way, none
+    /// waiting to be sent again.
+    pub fn settled(&self) -> bool {
+        !self.loading && !self.again && self.requested.is_some()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -74,7 +108,45 @@ pub struct Contents {
     pub objects: HashMap<Uuid, TaskInventory>,
     /// ScriptRunningReply: (object, item) -> (running, compile target).
     pub running: HashMap<(Uuid, Uuid), (bool, Option<aurora_net::scripts::CompileTarget>)>,
-    pending_running_confirmation: HashMap<(Uuid, Uuid), (bool, bool)>,
+    /// Objects a recompile still works on: kept when the listings are
+    /// trimmed, as its saves read their scripts' rights from them.
+    pub pinned: Vec<Uuid>,
+    /// A Run or Stop asked and not confirmed yet: the state asked, whether
+    /// it may be asked about once more, and when it was asked.
+    pending_running_confirmation: HashMap<(Uuid, Uuid), (bool, bool, Instant)>,
+    /// Saves by an editor answered so far, per object and script name (a
+    /// save gives the script another item id; an empty name: the script was
+    /// not listed, so any of the object's).
+    editor_saves: HashMap<(Uuid, String), u64>,
+}
+
+impl Contents {
+    /// An editor's save of `item` was answered. Counted on its own: a
+    /// listing may leave the asset ids out, and then tells no change.
+    pub fn editor_saved(&mut self, object: Uuid, item: Uuid) {
+        let name = self
+            .objects
+            .get(&object)
+            .and_then(|inv| inv.items.iter().find(|it| it.item_id == item))
+            .map_or_else(String::new, |it| it.name.clone());
+        *self.editor_saves.entry((object, name)).or_default() += 1;
+    }
+
+    /// A script was renamed here: its count goes with it, so that the new
+    /// name alone does not look like another save. Another script may have
+    /// that name already: the higher count stays, as a lower one could hide a
+    /// save of that script's.
+    fn editor_renamed(&mut self, object: Uuid, from: &str, to: &str) {
+        let saves = self.editor_saves.get(&(object, from.to_owned())).copied().unwrap_or(0);
+        let of_name = self.editor_saves.entry((object, to.to_owned())).or_default();
+        *of_name = saves.max(*of_name);
+    }
+
+    /// How many editor saves may have been of the script of that name.
+    pub fn editor_saves(&self, object: Uuid, name: &str) -> u64 {
+        let count = |name: &str| self.editor_saves.get(&(object, name.to_owned())).copied().unwrap_or(0);
+        count("") + if name.is_empty() { 0 } else { count(name) }
+    }
 }
 
 /// "YYYY-MM-DD HH:MM:SS lsl2 script" (LLViewerAssetType::generateDescriptionFor:
@@ -146,6 +218,9 @@ impl BuildTool {
         inv.loading = true;
         inv.requested = Some(Instant::now());
         inv.asked_serial = serial;
+        // `again` stays: answers are not matched to their requests, and a
+        // slow answer to the last one, listing the contents from before a
+        // save, may still come first
         let (handle, local_id) = (o.key.region, o.key.local_id);
         self.send(BuildCmd::RequestTaskInventory {
             handle,
@@ -154,15 +229,55 @@ impl BuildTool {
         });
     }
 
+    /// A listing made after now, for contents just changed on our side (a
+    /// save gives a script another item id): unlike a forced request, one
+    /// under way, even past `RETRY`, does not answer it, as it may list
+    /// the contents from before. Asked once by the caller, never polled:
+    /// each call while a request is under way asks for one more.
+    pub fn refresh_contents(&mut self, world: &World, idx: usize) {
+        let Some(id) = world.objects.get(idx).map(|o| o.full_id) else {
+            return;
+        };
+        let inv = self.contents.objects.entry(id).or_default();
+        let outstanding = inv.loading;
+        if outstanding && inv.requested.is_some_and(|t| t.elapsed() < RETRY) {
+            inv.again = true;
+            return;
+        }
+        self.request_contents(world, idx, true);
+        if outstanding && let Some(inv) = self.contents.objects.get_mut(&id) {
+            inv.again = true;
+        }
+    }
+
     /// NetEvent::TaskInventory.
     pub fn on_task_inventory(&mut self, world: &World, object_id: Uuid, serial: Option<i16>, items: Vec<TaskItem>) {
         let inv = self.contents.objects.entry(object_id).or_default();
-        if let Some(s) = serial {
-            inv.serial = s;
+        // LLViewerObject::fetchInventoryFromCapCoro: every listing is loaded,
+        // and one older than the last (its serial lower), as answers can
+        // come out of order, is asked for once more: it does not settle the
+        // contents. Holding it back could keep a change of the contents (a
+        // copy permission) from the windows that check them, should the
+        // simulator's serial have gone back. Its serial is the one to
+        // compare with from then on, so a serial that went back is asked
+        // for once and not in a loop. The serial is 16 bits and wraps, so
+        // "older" is a wrapping difference, where they compare plainly. An
+        // answer without its serial leaves it as it was.
+        if let Some(serial) = serial {
+            if let Some(last) = inv.loaded_serial
+                && serial.wrapping_sub(last) < 0
+            {
+                log::info!("contents of {object_id}: a listing of serial {serial} came after serial {last}: asked once more");
+                inv.again = true;
+            }
+            inv.serial = serial;
+            inv.loaded_serial = Some(serial);
         }
         inv.items = items;
         inv.loading = false;
+        inv.error = false;
         inv.generation = inv.generation.wrapping_add(1);
+        let again = std::mem::take(&mut inv.again);
         // A newer successful listing supersedes an earlier request error.
         if let Some(job) = self.replacement.job.as_mut()
             && job.inventory_error.as_ref().is_some_and(|(id, _)| *id == object_id)
@@ -204,7 +319,11 @@ impl BuildTool {
             if let Some(job) = self.ui.bulk.deep.as_ref() {
                 keep.extend(job.objects());
             }
+            keep.extend(self.contents.pinned.iter().copied());
             self.contents.objects.retain(|k, _| keep.contains(k));
+        }
+        if again && let Some(idx) = world.objects.index_of_uuid(&object_id) {
+            self.request_contents(world, idx, true);
         }
     }
 
@@ -442,8 +561,11 @@ impl BuildTool {
         if item.name == name {
             return;
         }
-        item.name = name;
+        let before = std::mem::replace(&mut item.name, name);
         let item = Box::new(item.clone());
+        if item.asset_type == AT_LSL_TEXT {
+            self.contents.editor_renamed(object_id, &before, &item.name);
+        }
         self.send(BuildCmd::UpdateTaskInventory { handle, local_id, item });
         self.contents_changed(object_id);
     }
@@ -523,12 +645,26 @@ impl BuildTool {
 
     /// Script running / not running ("Running" of the menu).
     pub fn script_running_for_menu(&self, object_id: Uuid, item_id: Uuid) -> bool {
+        self.script_running_wanted(object_id, item_id).unwrap_or(true)
+    }
+
+    /// What the script's running state is to be: a Run or Stop asked and not
+    /// confirmed yet, else what the simulator last said; None when unknown.
+    pub fn script_running_wanted(&self, object_id: Uuid, item_id: Uuid) -> Option<bool> {
+        let key = (object_id, item_id);
+        self.contents
+            .pending_running_confirmation
+            .get(&key)
+            .map(|(running, ..)| *running)
+            .or_else(|| self.contents.running.get(&key).map(|(running, _)| *running))
+    }
+
+    /// A Run or Stop asked from here and not confirmed yet, and when.
+    pub fn script_running_asked(&self, object_id: Uuid, item_id: Uuid) -> Option<(bool, Instant)> {
         self.contents
             .pending_running_confirmation
             .get(&(object_id, item_id))
-            .map(|(running, _)| *running)
-            .or_else(|| self.contents.running.get(&(object_id, item_id)).map(|(running, _)| *running))
-            .unwrap_or(true)
+            .map(|&(running, _, asked)| (running, asked))
     }
 
     pub fn set_script_running(&mut self, world: &World, idx: usize, item_id: Uuid, running: bool) {
@@ -536,7 +672,7 @@ impl BuildTool {
         let (handle, object_id) = (o.key.region, o.full_id);
         self.contents
             .pending_running_confirmation
-            .insert((object_id, item_id), (running, true));
+            .insert((object_id, item_id), (running, true, Instant::now()));
         self.send(BuildCmd::SetScriptRunning {
             handle,
             object_id,
@@ -552,14 +688,14 @@ impl BuildTool {
 
     pub fn take_running_confirmation_retry(&mut self, object_id: Uuid, item_id: Uuid, running: bool) -> bool {
         let key = (object_id, item_id);
-        let Some((expected, can_retry)) = self.contents.pending_running_confirmation.get(&key).copied() else {
+        let Some((expected, can_retry, asked)) = self.contents.pending_running_confirmation.get(&key).copied() else {
             return false;
         };
         if running == expected {
             self.contents.pending_running_confirmation.remove(&key);
             false
         } else if can_retry {
-            self.contents.pending_running_confirmation.insert(key, (expected, false));
+            self.contents.pending_running_confirmation.insert(key, (expected, false, asked));
             true
         } else {
             self.contents.pending_running_confirmation.remove(&key);
@@ -573,7 +709,7 @@ impl BuildTool {
             .contents
             .pending_running_confirmation
             .get(&key)
-            .is_some_and(|(expected, _)| *expected == running)
+            .is_some_and(|(expected, ..)| *expected == running)
         {
             self.contents.pending_running_confirmation.remove(&key);
         }
@@ -610,6 +746,35 @@ impl BuildTool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn editor_saves_are_counted_by_the_scripts_name() {
+        let (object, item) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut contents = Contents::default();
+        contents.objects.entry(object).or_default().items = vec![TaskItem {
+            item_id: item,
+            name: "Door".into(),
+            ..TaskItem::default()
+        }];
+        contents.editor_saved(object, item);
+        assert_eq!(
+            (contents.editor_saves(object, "Door"), contents.editor_saves(object, "Lamp")),
+            (1, 0)
+        );
+        // listed under another item id since: any of them may be the one
+        contents.editor_saved(object, Uuid::from_u128(3));
+        assert_eq!(
+            (contents.editor_saves(object, "Door"), contents.editor_saves(object, "Lamp")),
+            (2, 1)
+        );
+        assert_eq!(contents.editor_saves(Uuid::from_u128(4), "Door"), 0);
+        // its new name keeps the count
+        contents.editor_renamed(object, "Door", "Lamp");
+        assert_eq!(contents.editor_saves(object, "Lamp"), 2);
+        // a script with fewer saves takes that name too: none is hidden
+        contents.editor_renamed(object, "Chair", "Lamp");
+        assert_eq!(contents.editor_saves(object, "Lamp"), 2);
+    }
+
     /// Our own change (a rename, a removal, a new item) moves the generation,
     /// so the Contents list rebuilds its cached order.
     #[test]
@@ -620,6 +785,185 @@ mod tests {
         let before = tool.contents.objects[&object].generation;
         tool.contents_changed(object);
         assert_eq!(tool.contents.objects[&object].generation, before.wrapping_add(1));
+    }
+
+    #[test]
+    fn contents_asked_again_while_a_listing_is_under_way_are_asked_once_more() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        // a save under way: asked again before the first answer came
+        build.refresh_contents(&world, idx);
+        assert_eq!(requests(&build), 1);
+        assert!(!build.contents.objects[&object].settled());
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert_eq!(requests(&build), 2, "the answer under way may predate the save");
+        assert!(!build.contents.objects[&object].settled());
+        build.on_task_inventory(&world, object, Some(2), Vec::new());
+        assert_eq!(requests(&build), 2);
+        assert!(build.contents.objects[&object].settled());
+    }
+
+    /// A listing that fails while another is asked for behind it leaves
+    /// the contents settled as last listed: the queues go on, as before a
+    /// request could wait behind another.
+    #[test]
+    fn a_failed_listing_with_one_waiting_behind_it_settles() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        build.request_contents(&world, idx, true);
+        build.refresh_contents(&world, idx);
+        assert!(!build.contents.objects[&object].settled());
+        build.replacement_task_inventory_error(object, "refused".into());
+        assert!(build.contents.objects[&object].settled(), "nothing waits for an answer any more");
+        assert!(build.contents.objects[&object].listing_failed());
+        // a listing that comes after clears it
+        build.request_contents(&world, idx, true);
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(!build.contents.objects[&object].listing_failed());
+    }
+
+    /// A caller that polls with `force` until the listing comes (the
+    /// deep permissions' `read`, the replacement's recovery) gets it: a
+    /// forced request while one is under way is not asked once more.
+    #[test]
+    fn a_forced_request_polled_while_one_is_under_way_lets_the_answer_settle() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        for _ in 0..3 {
+            build.request_contents(&world, idx, true);
+        }
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert_eq!(requests(&build), 1);
+        assert!(build.contents.objects[&object].settled());
+    }
+
+    /// A fresh listing asked while an older request is still unanswered
+    /// past RETRY: the older answer may come first and list the contents
+    /// from before, so it does not settle them.
+    #[test]
+    fn a_fresh_listing_past_retry_waits_for_an_answer_after_it() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        let inv = build.contents.objects.get_mut(&object).expect("listing");
+        inv.requested = Some(Instant::now() - RETRY - Duration::from_secs(1));
+        build.refresh_contents(&world, idx);
+        assert_eq!(requests(&build), 2);
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(!build.contents.objects[&object].settled(), "it may answer the older request");
+        assert_eq!(requests(&build), 3);
+        build.on_task_inventory(&world, object, Some(2), Vec::new());
+        assert!(build.contents.objects[&object].settled());
+    }
+
+    /// Answers out of order: a listing older than the one loaded (lower
+    /// serial, from before a save) is loaded but does not settle the
+    /// contents, which are asked for once more.
+    #[test]
+    fn an_older_listing_after_a_newer_one_is_asked_once_more() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let item = |n: u128| TaskItem {
+            item_id: Uuid::from_u128(n),
+            ..Default::default()
+        };
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        let shown = |b: &BuildTool| b.contents.objects[&object].items[0].item_id.as_u128();
+        let settled = |b: &BuildTool| b.contents.objects[&object].settled();
+        build.request_contents(&world, idx, true);
+        build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
+        assert!(settled(&build));
+        // an older one: loaded, but asked once more before it is relied on
+        let before = requests(&build);
+        build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (1, false, before + 1));
+        build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (2, true, before + 1));
+        // the simulator's serial went back for good: its contents show at
+        // once, and are asked for once, not in a loop
+        build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (9, false, before + 2));
+        build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (9, true, before + 2));
+        // without its serial: loaded, the serial left as it was
+        build.on_task_inventory(&world, object, None, vec![item(6)]);
+        assert_eq!((shown(&build), settled(&build)), (6, true));
+        assert_eq!(build.contents.objects[&object].serial, 0);
+        // the serial wraps: 16 bits
+        build.on_task_inventory(&world, object, Some(i16::MAX), vec![item(3)]);
+        build.on_task_inventory(&world, object, Some(i16::MIN), vec![item(4)]);
+        assert_eq!((shown(&build), settled(&build)), (4, true));
+    }
+
+    /// Trimming the listings keeps the objects a recompile works on.
+    #[test]
+    fn trimming_the_listings_keeps_the_pinned_objects() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let pinned = Uuid::from_u128(0x5eed);
+        for n in 0..300u128 {
+            build.contents.objects.entry(Uuid::from_u128(0x1000 + n)).or_default();
+        }
+        build.contents.objects.entry(pinned).or_default();
+        build.contents.pinned = vec![pinned];
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(build.contents.objects.contains_key(&pinned));
+        assert!(!build.contents.objects.contains_key(&Uuid::from_u128(0x1000)));
+    }
+
+    /// A slow answer (past RETRY, a request sent anew after a save changed
+    /// the serial) may list the contents from before the save: it does not
+    /// settle them, the contents are asked once more.
+    #[test]
+    fn a_slow_answer_from_before_a_save_does_not_settle_the_contents() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        // a save: asked again while the first is under way
+        build.refresh_contents(&world, idx);
+        // the first is slow: past RETRY, a request goes out again
+        let inv = build.contents.objects.get_mut(&object).expect("listing");
+        inv.requested = Some(Instant::now() - RETRY - Duration::from_secs(1));
+        build.request_contents(&world, idx, true);
+        assert_eq!(requests(&build), 2);
+        // the first answer comes, from before the save: asked once more
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(!build.contents.objects[&object].settled(), "it may predate the save");
+        assert_eq!(requests(&build), 3);
+        // an answer sent after the save settles them
+        build.on_task_inventory(&world, object, Some(2), Vec::new());
+        assert!(build.contents.objects[&object].settled());
     }
 
     #[test]

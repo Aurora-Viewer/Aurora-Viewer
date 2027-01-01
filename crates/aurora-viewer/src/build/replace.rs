@@ -336,7 +336,7 @@ impl BuildTool {
         self.bulk_inventory_error(object);
         self.deep_inventory_error(object);
         if let Some(inv) = self.contents.objects.get_mut(&object) {
-            inv.loading = false;
+            inv.failed();
         }
         if let Some(job) = self.replacement.job.as_mut()
             && !job.stage.terminal()

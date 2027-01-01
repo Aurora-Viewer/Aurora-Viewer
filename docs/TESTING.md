@@ -4983,7 +4983,7 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|delete-key|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|recompile|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|delete-key|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
 `take-locked` locks the bell and opens Take's mandatory OK/Cancel warning at
 frame 740. `take-other` makes the bell another resident's modifiable and
 transferable object and warns about next-owner permissions. `take-separate`
@@ -5034,7 +5034,30 @@ parser and reply correlation as the live capabilities, reveal the bell and show
 its selected details. Search, select, refresh, Profile, Inspect, Zoom and Copy UUID
 are available; these lists are read-only. `menu-export` opens the seven-profile
 notecard naming dialog; `menu-load` opens the shared searchable COPY-aware picker.
-`reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
+`recompile` recompiles three objects for Mono into one window, their questions
+answered yes, the parts of one product: a vending machine (with a screen and a
+payment terminal), its update server (with a delivery box) and its back end
+(with a web relay), each a linkset with scripts in several prims. A save is answered after 45 frames, so that the window is
+seen at work: at frame 1190 some scripts are done, one compiles and the others
+wait; at frame 1560 all are done. Price list fails on a name that is not
+defined and Package sender on a missing semicolon, Slideshow is skipped for its missing
+copy right and Touch menu for its language; the others compile. Check that the
+linksets with a failure open by themselves, down to the prim it is in, and fold;
+that the linksets have the icon of several objects, their prims that of one,
+scripts theirs (Touch menu the Luau mark), and that the statuses of objects and
+scripts stand in one column. Check that the errors can be selected and copied,
+that Copy and Copy report put plain text on the clipboard, that a row's name or
+its open button opens the script with its error listed (a click on it goes to
+the line), that the split button reads Recompile failed and runs the two
+failures again once all is done, and that choosing LSL Legacy in its menu turns
+it into Recompile (Legacy), which lists every object again and runs every script
+for LSL2 (Touch menu skipped again; the Lua targets are not listed in the demo's
+region). An object's own refresh button recompiles only its failures; LSL on
+Mono in its own chevron menu (the window's target being Legacy by then)
+recompiles all of it at once and shows "· Mono" beside its name; right-click ›
+Recompile on it again adds nothing new but lists it again; its ✕ takes it out,
+and the last one closes the window. Close the window while a script compiles:
+the answer to its save is logged. `reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
 windows at frame 860. On the grid, the human should save menus of several types,
 alter their arrangements, import the notecard and confirm all seven restore,
 locked; an inventory-menu notecard must be rejected without changing scene menus.
