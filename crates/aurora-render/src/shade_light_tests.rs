@@ -673,7 +673,13 @@ fn rule(v: vec4<f32>) -> f32 {
 fn a_glowing_mask_keeps_its_glow_under_a_light_below_zero_gpu() {
     let (common, object) = (common(), object());
     let mut source = surroundings(&common) + &shader_function(&common, "ll_final_scale", &[]);
-    for name in ["ll_light_func", "ll_spec", "legacy_light", "face_glow", "env_covers"] {
+    source += &shader_function(
+        &common,
+        "frame_light_mode_z",
+        &["FOLD_MORE", "MORE_MODES", "FOLD_LIGHT_MODE_Z", "DEBUG_PATH"],
+    );
+    source += &shader_function(&object, "legacy_light", &["LEGACY_NAN_CHECK"]);
+    for name in ["ll_light_func", "ll_spec", "face_glow", "env_covers"] {
         source += &shader_function(&object, name, &[]);
     }
     source += "

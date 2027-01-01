@@ -233,6 +233,10 @@ fn modules() -> Vec<Module> {
         module("depth of field", &["iris.wgsl", "dof.wgsl"], |_| crate::dof::source()),
         module("bokeh", &["iris.wgsl", "bokeh.wgsl"], |_| crate::bokeh::source()),
         plain!("motion_blur.wgsl"),
+        plain!("picture_sum.wgsl"),
+        plain!("strobe.wgsl"),
+        module("light trail", &["iris.wgsl", "light_trail.wgsl"], |_| crate::light_trail::source()),
+        module("true lens", &["iris.wgsl", "true_lens.wgsl"], |_| crate::true_lens::source()),
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
         plain!("exposure.wgsl"),
@@ -242,6 +246,7 @@ fn modules() -> Vec<Module> {
         plain!("looks.wgsl"),
         plain!("look_thumbs.wgsl"),
         plain!("cutout.wgsl"),
+        plain!("hud_layer.wgsl"),
         plain!("fit_clip.wgsl"),
         plain!("clouds.wgsl"),
         plain!("aurora_map.wgsl"),
@@ -302,6 +307,11 @@ fn modules() -> Vec<Module> {
         plain!("far_terrain_cull.wgsl"),
         // the skinning's matrices, worked out once for every view
         plain!("skin_products.wgsl"),
+        plain!("skin_depth.wgsl"),
+        module("scene, shared skin depth", &["skin_weights.wgsl"], move |f| {
+            let scene = crate::renderer::scene_shader_source(f, all);
+            format!("{scene}\n{}", include_str!("shaders/skin_weights.wgsl"))
+        }),
         plain!("pick_bounds.wgsl"),
         // contact shadows: Bend's and the variants, and a photo's sample counts
         module("contact shadows, Bend", &["contact_shadows.wgsl"], |_| {

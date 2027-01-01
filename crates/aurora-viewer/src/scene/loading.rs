@@ -1005,7 +1005,7 @@ impl Scene {
             let body_ready = !s.wait_for_assets || self.gpu.get(idx).is_some_and(|g| g.is_avatar && !g.morph_pending);
             // Leave all slots for skeletons that can actually run. A
             // change of camera or pause on the next frame is harmless.
-            let eligible = !s.wait_for_assets || self.can_pose_remote(&id, idx, loading.pose_eye);
+            let eligible = !s.wait_for_assets || self.can_pose_remote(world, &id, idx, loading.pose_eye);
             let mut no_slots = 0;
             let t = s.tick_with_slots(
                 now,

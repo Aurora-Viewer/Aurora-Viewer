@@ -66,6 +66,7 @@ mod dedicated;
 mod device_lost;
 mod dlss;
 mod dlss_fg;
+mod fg_count;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
 /// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
@@ -157,6 +158,8 @@ mod film_readback;
 mod fit_clip;
 mod local_exposure;
 pub use fit_clip::FitClipParams;
+pub use lens_points::{Opening, joined_by, lens_point, own_blur};
+pub use true_lens::lens_bytes;
 mod fog;
 mod frame_gen;
 mod frame_gen_present;
@@ -179,11 +182,15 @@ mod histogram;
 mod host_memory;
 mod host_pool;
 pub mod hud;
+mod hud_layer;
 mod label_depth;
 mod lamp_casters;
+mod lens_points;
+pub mod light_list;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
+mod light_trail;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
@@ -202,6 +209,7 @@ mod packet;
 pub mod panorama;
 mod part_pick;
 mod pick;
+mod picture_sum;
 pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
@@ -246,6 +254,7 @@ mod shadow_merge;
 mod shadow_occlusion;
 mod shutter;
 mod skin_products;
+pub(crate) mod skin_slots;
 mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
@@ -255,6 +264,7 @@ mod staging_bench;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
+mod strobe;
 mod sun_shafts;
 #[cfg(test)]
 mod terrain_tests;
@@ -265,6 +275,7 @@ pub mod texture_costs;
 pub mod textures;
 pub mod thread_cpu;
 pub mod thumbnail;
+mod true_lens;
 pub mod types;
 mod ui_blur;
 mod ui_frame;
@@ -317,6 +328,7 @@ mod xr_frame;
 pub use water_effects::{RAIN_GROUND_SIZE, RainGround, WaterEffects, WaterEvent, WaterGround};
 
 pub use arena::MeshAlloc;
+pub use skin_slots::{SkinSlotCounts, SkinSlotSample, SkinSlotWeights};
 // What a tile of a photo draws around what it keeps, for the bloom, the
 // depth of field and the contact shadows (snapshot tiles in the viewer).
 pub use bloom::tile_reach as bloom_tile_reach;
@@ -397,6 +409,13 @@ pub use dlss_fg::running as dlss_fg_running;
 pub use dlss_fg::{
     FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, ReflexAlone as DlssReflexAlone,
     reflex_alone as dlss_reflex_alone, status as dlss_fg_status,
+};
+
+/// How many frames DLSS frame generation makes for each one drawn, and why
+/// fewer than chosen (fg_count.rs).
+pub use fg_count::{
+    FG_FRAMES_MOST as DLSS_FG_FRAMES_MOST, FgCount as DlssFgCount, FgFewer as DlssFgFewer, FgLimit as DlssFgLimit, dlss_fg_count,
+    dlss_fg_frames_blocked, dlss_fg_frames_wanted, dlss_fg_limit_offered,
 };
 
 /// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one
@@ -596,11 +615,13 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
     )
 }
 
-/// The common shader of the modules that compile every optional path
-/// (fog, the stochastic transparency's): without their tests, as before
-/// the paths (`ShaderPaths::apply`).
+/// The common shader of the modules that compile every optional path (fog,
+/// the debris): without their tests, as before the paths
+/// (`ShaderPaths::apply`). The long light list alone is left out: they take
+/// the lights of the frame uniform.
 pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
-    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
+    use shader_paths::ShaderPaths;
+    ShaderPaths::ALL.without(ShaderPaths::LIGHTS).apply(&common_shader_text()).into()
 }
 
 /// The line of object.wgsl that lights a legacy face with the local lights
@@ -837,7 +858,7 @@ mod shader_tests {
         let body = &env[env.find("fn rain_veiled(").expect("rain_veiled")..env.find("fn snow_mesh_grid(").expect("after rain_veiled")];
         assert!(
             body.contains("fn rain_veiled(col: vec3<f32>, world: vec3<f32>, portal: bool)")
-                && body.contains("if (!portal)")
+                && body.contains("if (!portal && !(WATER_CLIP == 1u && !water_clip_camera_under())) {")
                 && body.contains("let over = water_drawn_over(world);")
                 && body.contains("if (over == 1 || (over < 0 && world.z < water_clip_level(world))) { return col; }"),
             "rain_veiled must skip underwater faces with the water split's test, except portals"
@@ -847,18 +868,58 @@ mod shader_tests {
             "water-side skip follows the camera-underwater exit"
         );
 
-        // Portal blend entry points pass portal=true; ordinary faces false.
-        let object = crate::object_wgsl().replace("\r\n", "\n");
-        let blend = &object[object.find("fn fs_blend(").expect("fs_blend")..object.find("// ST_BEGIN").expect("after fs_blend")];
-        assert!(
-            blend.contains("rain_veiled(") && blend.contains(", true)") && blend.contains(", false)"),
-            "fs_blend must veil portals with portal=true and ordinary faces with false"
-        );
-        assert!(
-            object.contains("rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true)")
-                && object.contains("rain_veiled(c.rgb, in.world_pos, false)"),
-            "portal and ordinary rain_veiled call sites keep the portal flag"
-        );
+        assert!(body.contains("if (dist < 12.0 || camera_underwater()) { return col; }"));
+
+        // Ordinary faces reach the veil only after the water split.
+        // Portals bypass it in both blend modes.
+        let object = crate::object_wgsl();
+        for entry in ["fs_blend", "fs_blend_once"] {
+            let blend = fn_lines(object, entry).join("\n");
+            let clip = if entry == "fs_blend" {
+                "shows = (WATER_CLIP == 1u) == water_clip_above(in.world_pos);"
+            } else {
+                "if ((WATER_CLIP == 1u) != water_clip_above(in.world_pos)) {"
+            };
+            assert_eq!(blend.matches(clip).count(), 1, "{entry}");
+            let (before, after) = blend.split_once(clip).unwrap();
+            assert!(before.contains("m.color.a < rec.params.w"), "{entry}");
+            assert!(after.contains("rain_veiled(c.rgb, in.world_pos, false)"), "{entry}");
+            let portal = "rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true)";
+            if entry == "fs_blend" {
+                assert!(before.contains(portal) && after.contains("shade_material(in, m)"));
+            } else {
+                assert!(before.contains("if (glow8 == 0u)"));
+                assert!(
+                    before
+                        .trim_end()
+                        .ends_with("if (!portal && WATER_CLIP != 0u && !water_clip_camera_under()) {")
+                );
+                let (water, _) = after.split_once("if (contact_only)").expect("water before contact");
+                assert!(water.contains("return BlendOnce();"), "water must also hide contact depth");
+                assert!(after.contains("let pixel = blend_pixel(in.clip);") && after.contains(portal));
+            }
+        }
+        let reflected = fn_lines(object, "fs_reflect_blend");
+        assert!(reflected.iter().any(|line| line.contains("reflection_clip(in.world_pos)")));
+        assert!(!reflected.iter().any(|line| line.contains("water_clip(")));
+    }
+
+    #[test]
+    fn water_split_prefers_drawn_depth_and_skips_empty_texels() {
+        let object = crate::object_wgsl();
+        let above = fn_lines(object, "water_clip_above").join("\n");
+        let (drawn, fallback) = above.split_once("return drawn == 0;").unwrap();
+        assert!(drawn.contains("let drawn = water_drawn_over(world_pos);") && drawn.contains("if (drawn >= 0)"));
+        assert!(!drawn.contains("water_clip_level("));
+        assert!(fallback.contains("return world_pos.z >= water_clip_level(world_pos);"));
+        for (entry, reject) in [
+            ("depth_contact", "alpha < DEPTH_CONTACT_ALPHA"),
+            ("fs_depth_opaque", "rec.base_color.a < 0.95"),
+        ] {
+            let depth = fn_lines(object, entry).join("\n");
+            let (before, _) = depth.split_once("water_clip(").unwrap();
+            assert!(before.contains(reject), "{entry}");
+        }
     }
 
     /// Use the actual water projection/depth entry points with a constant
@@ -1664,6 +1725,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         assert_eq!(position_steps(src, "vs_depth_normal"), scene);
         // and its masked, portal-clipped and contact faces
         assert_eq!(position_steps(src, "vs_depth_mask_normal"), scene);
+        assert_eq!(position_steps(src, "vs_coverage"), scene);
         assert_eq!(position_steps(src, "vs_fiber_depth"), scene);
         assert_eq!(position_steps(src, "vs_fiber_depth_normal"), scene);
     }
@@ -1682,6 +1744,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         for (stage, entry) in [
             (Compute, "cs_depth_commands"),
+            (Vertex, "vs_coverage"),
             (Vertex, "vs_fiber_depth"),
             (Vertex, "vs_fiber_depth_normal"),
             (Fragment, "fs_opaque"),
@@ -1780,7 +1843,14 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         let src = crate::object_wgsl();
         // the scene pass: alpha of the material, tested against the cutoff
         let material = fn_lines(src, "eval_material_base");
-        has_line(&material, "let base_s = sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        has_line(&material, "var base_s = vec4<f32>(1.0);", "reserved white base texel");
+        has_line(&material, "if (kind == 0u || rec.tex.x != 0u) {", "always sample the generic path");
+        has_line(&material, "base_s = sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        has_line(
+            &material,
+            "m.color = vec4<f32>(base_s.rgb, base_s.a * rec.base_color.a);",
+            "specialized blends keep the same alpha",
+        );
         has_line(
             &material,
             "m.color = vec4<f32>(srgb_to_linear(base_s.rgb), base_s.a) * rec.base_color;",
@@ -1793,7 +1863,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         );
         has_line(
             &material,
-            "if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {",
+            "if (kind == 0u && (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {",
             "eval_material emissive mask",
         );
         has_line(&material, "m.color.a = rec.base_color.a;", "eval_material emissive mask alpha");
@@ -1802,7 +1872,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         let color_assignments: Vec<_> = material.iter().filter(|l| l.starts_with("m.color")).collect();
         assert_eq!(
             color_assignments.len(),
-            4,
+            5,
             "eval_material sets the colour elsewhere: {color_assignments:?}"
         );
         let snow = fn_lines(src, "avatar_snow_on");
@@ -1930,6 +2000,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn cutout_shader_is_valid() {
         validate(include_str!("shaders/cutout.wgsl"));
+        validate(include_str!("shaders/hud_layer.wgsl"));
     }
 
     #[test]

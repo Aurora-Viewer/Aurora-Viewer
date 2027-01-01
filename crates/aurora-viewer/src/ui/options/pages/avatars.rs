@@ -187,7 +187,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             // by relation (me, friends, blocked, Linden Lab) behind a switch,
             // off by default, for the plates and the classic tags alike;
             // then the classic tags' own pair
-            cx.group(tr!("ui-options-name-tag-color"), |cx| {
+            cx.series().group(tr!("ui-options-name-tag-color"), |cx| {
                 cx.note(tr!("ui-options-names-by-relation-note"));
                 cx.toggle(tr!("ui-options-names-by-relation"), "", &field!(colors.relation_names));
                 let off = !cx.s.colors.relation_names;

@@ -395,14 +395,72 @@ impl Default for DrawRecord {
     }
 }
 
+/// Shading available to a blended face in this frame's draw lists.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BlendClass {
+    #[default]
+    Full,
+    Diffuse,
+    Pbr,
+    Legacy,
+}
+
+/// Cached at record writes, before a frame knows which avatars are wet.
+/// Keep the palette index small even for a million mostly opaque records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BlendMaterial {
+    Full,
+    Static(BlendClass),
+    Palette(BlendClass, u16),
+}
+
+impl BlendMaterial {
+    pub(crate) fn of(record: &DrawRecord) -> Self {
+        use flags::{ANCHORED, SKINNED};
+        let class = record.blend_class();
+        if class == BlendClass::Full {
+            return Self::Full;
+        }
+        let [flags, matrix, ..] = record.flags;
+        if flags & (SKINNED | ANCHORED) == 0 {
+            return Self::Static(class);
+        }
+        // avatar_snow_base takes the root on a skin and rounds down
+        // the attachment's joint. Only whole palette slots are tracked.
+        if flags & SKINNED != 0 && !matrix.is_multiple_of(PALETTE_STRIDE) {
+            return Self::Full;
+        }
+        u16::try_from(matrix / PALETTE_STRIDE).map_or(Self::Full, |slot| Self::Palette(class, slot))
+    }
+}
+
 impl DrawRecord {
-    /// Facts baked into the split colour pipelines. Only the reserved
-    /// constant maps qualify, even while a real texture is still loading.
-    pub(crate) fn blend_color_only(&self) -> bool {
+    /// Match the fragment shader assumptions. PBR and legacy keep all
+    /// maps, while diffuse needs constant normal, specular and emissive maps.
+    fn blend_class(&self) -> BlendClass {
+        use crate::textures::{FLAT_NORMAL, WHITE};
         use flags::*;
-        let excluded = PBR | LEGACY_MAT | EMISSIVE_MASK | PORTAL_EFFECT | ALPHA_MASK | TERRAIN;
-        self.flags[0] & (SKINNED | ALPHA_BLEND | excluded) == (SKINNED | ALPHA_BLEND)
-            && self.tex[1..] == [crate::textures::FLAT_NORMAL, crate::textures::WHITE, crate::textures::WHITE]
+        let excluded = EMISSIVE_MASK | PORTAL_EFFECT | PORTAL_CLIP | TERRAIN;
+        if self.flags[0] & (ALPHA_BLEND | excluded) != ALPHA_BLEND || self.rez[1] & 0xff != rez_mode::NONE {
+            return BlendClass::Full;
+        }
+        match self.flags[0] & (PBR | LEGACY_MAT) {
+            PBR if self.legacy[3] >= 0.0 => BlendClass::Pbr,
+            // display_material keeps glTF UVs, linear tint and coverage
+            // when PBR lighting is off. Check the actual record as well as
+            // its marker. TE glow in emissive.w has no effect on glTF here.
+            PBR if self.legacy[3] == -1.0
+                && self.tex[1..] == [FLAT_NORMAL, WHITE, WHITE]
+                && self.params[1] == 0.0
+                && self.params[2] == 1.0
+                && self.emissive[..3] == [0.0; 3] =>
+            {
+                BlendClass::Diffuse
+            }
+            LEGACY_MAT => BlendClass::Legacy,
+            0 if self.tex[1..] == [FLAT_NORMAL, WHITE, WHITE] => BlendClass::Diffuse,
+            _ => BlendClass::Full,
+        }
     }
 
     /// Bit of `identity[2]`: a foliage texture, a Linden tree or grass
@@ -833,15 +891,18 @@ pub struct DrawLists {
     /// Filled at packet submission from this frame's draw records, in
     /// the order of the rigged prefix. Missing entries keep every face.
     pub blend_coverage: Vec<RiggedCoverage>,
-    /// Colour-only material eligibility in the submitted rigged prefix.
-    /// Empty outside the two split passes and before packet submission.
-    pub blend_color_only: Vec<bool>,
+    /// Blend shader classes in draw order. Empty before packet submission.
+    /// Missing entries use full shading.
+    pub blend_materials: Vec<BlendClass>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact` is what is asked, but the faces are given
     /// sorted while the video memory has no room for it
     /// (`RenderStats::blend_exact_refused`): it is tried again.
     pub blend_exact_held: bool,
+    /// The chosen Exact order was unavailable even before allocating
+    /// the fronts (MSAA or a device without the early depth test).
+    pub blend_exact_blocked: bool,
     /// `RiggedBlendDepth::Exact`: from which alpha a fragment is composed
     /// in its exact place.
     pub blend_precision: BlendPrecision,
@@ -967,10 +1028,14 @@ pub struct DrawLists {
 
 /// Impostor atlas: square tiles of `IMPOSTOR_TILE` pixels.
 pub const IMPOSTOR_TILE: u32 = 256;
-pub const IMPOSTOR_TILES_PER_ROW: u32 = 8;
-pub const IMPOSTOR_TILES: u32 = IMPOSTOR_TILES_PER_ROW * IMPOSTOR_TILES_PER_ROW;
-/// At most four 32 MiB atlas pages; offscreen pictures are reclaimed first.
-pub const IMPOSTOR_MAX_TILES: u32 = IMPOSTOR_TILES * 4;
+/// A physical page holds sixteen pictures (8 MiB). Keep this in sync with
+/// `impostor_tiles_per_row` in object.wgsl.
+pub const IMPOSTOR_TILES_PER_ROW: u32 = 4;
+pub(crate) const IMPOSTOR_PAGE_TILES: u32 = IMPOSTOR_TILES_PER_ROW * IMPOSTOR_TILES_PER_ROW;
+/// The initial number of slots in the scene, independent of GPU pages.
+pub const IMPOSTOR_TILES: u32 = 64;
+/// At most 128 MiB of pictures. Offscreen pictures are reclaimed first.
+pub const IMPOSTOR_MAX_TILES: u32 = 256;
 /// A visible avatar waiting for a picture uses a cheap silhouette card.
 pub const IMPOSTOR_PENDING: u32 = 1 << 30;
 /// Impostor pictures taken per frame.
@@ -1019,9 +1084,9 @@ impl DrawLists {
     /// Keep a mixed or incomplete indirect draw on the full shader. Never
     /// turn alternating materials into extra commands to switch pipelines.
     pub(crate) fn color_only_run(&self, run: std::ops::Range<u32>) -> bool {
-        self.blend_color_only
+        self.blend_materials
             .get(run.start as usize..run.end as usize)
-            .is_some_and(|faces| !faces.is_empty() && faces.iter().all(|&plain| plain))
+            .is_some_and(|faces| !faces.is_empty() && faces.iter().all(|&class| class == BlendClass::Diffuse))
     }
 
     /// Remove build object decorations from a photo while retaining HUD
@@ -1092,9 +1157,10 @@ impl DrawLists {
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
         // Classification belongs to the submitted records of this packet.
-        self.blend_color_only.clear();
+        self.blend_materials.clear();
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_exact_held = src.blend_exact_held;
+        self.blend_exact_blocked = src.blend_exact_blocked;
         self.blend_precision = src.blend_precision;
         self.blend_depth_runs.clone_from(&src.blend_depth_runs);
         self.blend_depth_quiet.clone_from(&src.blend_depth_quiet);
@@ -1170,9 +1236,10 @@ impl DrawLists {
         self.blend_under_water.clear();
         self.blend_depth = 0;
         self.blend_coverage.clear();
-        self.blend_color_only.clear();
+        self.blend_materials.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_exact_held = false;
+        self.blend_exact_blocked = false;
         self.blend_precision = BlendPrecision::default();
         self.blend_depth_runs.clear();
         self.blend_depth_quiet.clear();
@@ -1293,7 +1360,7 @@ pub mod particle_flags {
     pub const PILLAR: u32 = 64;
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointLight {
     pub position: Vec3,
     pub radius: f32,
@@ -1492,7 +1559,8 @@ pub struct SnapshotSpec {
     /// The interface drawn over the scene, scaled from the window by
     /// `height / window height` (RenderUIInSnapshot).
     pub interface: bool,
-    /// HUD attachments drawn (RenderHUDInSnapshot).
+    /// HUD attachments drawn (RenderHUDInSnapshot), laid out for the whole
+    /// `photo`.
     pub huds: bool,
     /// The whole photo's size, which a tile's GTAO resolution follows:
     /// tiles of different sizes, at full and half resolution side by
@@ -1509,6 +1577,10 @@ pub struct SnapshotSpec {
     /// A preview, drawn again and again and kept by nobody: what the blended
     /// faces' order has no memory for, it is drawn without, as the window is.
     pub preview: bool,
+    /// Another frame of the same picture follows ([`PictureSum`]): nothing of
+    /// this one is read back, nobody waits for it, and the render targets are
+    /// kept for the next one, as between the faces of a 360° capture.
+    pub more: bool,
 }
 
 /// The GPU time of a photo or capture frame (`RenderStats::gpu_snapshot`).
@@ -2048,9 +2120,12 @@ pub struct RenderSettings {
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
     pub dlss_rr: bool,
-    /// With DLSS: its frame generation shows a frame made between each two
+    /// With DLSS: its frame generation shows frames made between each two
     /// drawn, paced by the screen ([`Self::frame_generation`]).
     pub dlss_fg: bool,
+    /// How many: 1 to 5 for each one drawn (2x to 6x), fewer where they
+    /// cannot be had (fg_count.rs).
+    pub dlss_fg_frames: u32,
     /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
     /// ([`DlssReflex::with_fg`]).
     pub dlss_reflex: DlssReflex,
@@ -2177,7 +2252,8 @@ impl RenderSettings {
     /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
     /// otherwise): DLSS draws the FSR frames and Streamline, started on the
     /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
-    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// draws the frame aside and presents it after the generated ones, under
+    /// Fifo (dlss_fg.rs); on
     /// Windows Streamline, which loaded it at its start, makes the frames
     /// at the present (dlss.rs, `Dlss::fg_present`).
     pub fn frame_generation(&self) -> bool {
@@ -2205,6 +2281,7 @@ impl Default for RenderSettings {
             metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
@@ -2969,7 +3046,15 @@ pub struct FrameParams {
     /// How dark the sun's shadows are, 1 = as before, 0 = no shadow (the
     /// Preferences' value, or the photo's own).
     pub shadow_intensity: f32,
-    pub lights: Vec<PointLight>,
+    /// Shared: the passes of a frame copy its parameters, not the list.
+    pub lights: std::sync::Arc<Vec<PointLight>>,
+    /// Those of `lights` that stand for several lamps at one spot, their
+    /// colours added up ([`crate::light_list::used`]), by their place, and the
+    /// part of that colour that the strongest of the lamps gives.
+    pub lights_merged: std::sync::Arc<Vec<(u32, f32)>>,
+    /// The user allows more lights than the frame's uniform holds, so another
+    /// frame's `lights` may be more, however few these are (lamp_casters.rs).
+    pub lights_long: bool,
     /// The projectors of `lights` that cast shadows (drawn with `shadows`).
     pub spot_shadows: [Option<SpotShadow>; crate::projector_shadows::MAX_PROJECTOR_SHADOWS],
     pub clear_color: Vec4,
@@ -2996,6 +3081,17 @@ pub struct FrameParams {
     pub dof: Option<DepthOfField>,
     /// Motion blur (motion_blur.rs, Aurora's own); None: off, at no cost.
     pub motion_blur: Option<MotionBlur>,
+    /// The frame's part in a picture made of several (picture_sum.rs); None,
+    /// a frame like any other, at no cost.
+    pub sum: Option<PictureSum>,
+    /// The same for the poses of a strobe (strobe.rs); never with `sum`.
+    pub strobe: Option<StrobeFrame>,
+    /// The trails of the lights moved through the photo, laid over the picture
+    /// that `sum` shows (light_trail.rs).
+    pub trails: std::sync::Arc<[TrailSegment]>,
+    /// The same for a picture seen through a true lens (true_lens.rs), `dof` being
+    /// then what is left to each of its points; never with `sum` nor `strobe`.
+    pub lens: Option<LensPicture>,
     /// A cut-out photo (cutout.rs): no sky, terrain or water, no glow, and
     /// what is drawn keeps its coverage, in the snapshot's alpha or over a
     /// checkerboard on the live view.
@@ -3074,6 +3170,32 @@ pub struct FrameParams {
     pub surveying: bool,
 }
 
+impl FrameParams {
+    /// Put `lights` in another order ([`reorder`]).
+    pub(crate) fn reorder_lights(&mut self, order: &[usize]) {
+        reorder(&mut self.lights, &mut self.spot_shadows, &mut self.lights_merged, order);
+    }
+}
+
+/// Put `lights` in another order: the place each had, `order` holding all.
+/// What names a light by its place, a shadow map and one that stands for
+/// several, follows it.
+fn reorder(
+    lights: &mut std::sync::Arc<Vec<PointLight>>,
+    shadows: &mut [Option<SpotShadow>],
+    merged: &mut std::sync::Arc<Vec<(u32, f32)>>,
+    order: &[usize],
+) {
+    *lights = std::sync::Arc::new(order.iter().map(|&from| lights[from]).collect());
+    let place = |was: u32| order.iter().position(|&from| from == was as usize).map_or(was, |at| at as u32);
+    for shadow in shadows.iter_mut().flatten() {
+        shadow.light = place(shadow.light);
+    }
+    if !merged.is_empty() {
+        *merged = std::sync::Arc::new(merged.iter().map(|&(light, part)| (place(light), part)).collect());
+    }
+}
+
 /// The volumetric clouds' inputs that are not in the sky: where the camera
 /// is on the grid, which the pattern is anchored to.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -3136,6 +3258,239 @@ pub struct DepthOfField {
     /// The rim of what is out of focus: -1 a soft edge, 0 even, 1 a bright
     /// ring.
     pub rim: f32,
+}
+
+/// A frame that is part of a picture made of several (picture_sum.rs): the
+/// light of each one that the scene has not is added up. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureSum {
+    /// Which picture: its frames all have the same number, and no other one
+    /// has it.
+    pub id: u64,
+    pub step: SumStep,
+    pub shown: SumShown,
+    /// How many frames were added to the base, with this one if it is one: a
+    /// frame that never came is told by the next (`RenderStats::picture_sum`).
+    pub nth: u32,
+}
+
+/// What a frame of a [`PictureSum`] is for.
+///
+/// The scene shown is a frame of its own, as good as any other. The light is
+/// taken from plain ones ([`SumStep::plain`]), which come out the same, noise
+/// and all, but for the lamps that differ: what differed for another reason
+/// would be added as many times as there are frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SumStep {
+    /// A frame drawn as any other, without the light to add: the scene the
+    /// sum is laid over.
+    Scene,
+    /// The same scene drawn plainly: what the next ones are compared with. The
+    /// sum is empty.
+    Base,
+    /// The base drawn again, the sum kept: other frames came since the last one
+    /// that was compared, and the scene may not be what it was.
+    Rebase,
+    /// As the base, with some of the light: what it has more is added.
+    Add,
+    /// A frame drawn as any other, and not kept.
+    Over,
+}
+
+impl SumStep {
+    /// Drawn without ray tracing, volumetric clouds or anything of the frames
+    /// before it, with the jitter and the noise of its base.
+    pub fn plain(self) -> bool {
+        matches!(self, SumStep::Base | SumStep::Rebase | SumStep::Add)
+    }
+}
+
+/// The picture that comes out of a frame of a [`PictureSum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SumShown {
+    /// None: another frame of the photo follows.
+    Nothing,
+    /// The frame itself.
+    Frame,
+    /// The sum over the scene kept.
+    Sum,
+    /// The last picture shown, while a new one is made.
+    Kept,
+    /// The sum over the scene kept, for the last time: the photo's.
+    Final,
+}
+
+/// Bytes of video memory a pixel of a photo takes for its [`PictureSum`]:
+/// the scene, the one its frames are compared with, and the light.
+pub const SUM_BYTES: u64 = 24;
+
+/// A frame of a strobe (strobe.rs): one picture with several poses of the same
+/// avatars. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrobeFrame {
+    /// Which picture: its frames all have the same number, and no other one
+    /// has it.
+    pub id: u64,
+    pub step: StrobeStep,
+    pub shown: StrobeShown,
+    pub style: StrobeStyle,
+    /// How many poses are in, with this one if it is one: a frame that never
+    /// came is told by the next (`RenderStats::strobe`).
+    pub nth: u32,
+    /// Drawn while the camera moves: a few rays in place of a photo's.
+    pub quick: bool,
+}
+
+/// How the poses of a strobe make one picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrobeStyle {
+    /// As if several dancers stood there: the nearer covers the farther.
+    #[default]
+    Solid,
+    /// Each pose see-through over those before it.
+    Ghosts,
+}
+
+/// What a frame of a strobe shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StrobeStep {
+    /// The scene without the avatars recorded: what the poses are compared
+    /// with.
+    Empty,
+    /// The scene with one of their poses, laid over the others at `strength`
+    /// (Ghosts).
+    Pose { strength: f32 },
+    /// A frame drawn as any other, which joins nothing.
+    Over,
+}
+
+impl StrobeStep {
+    /// Compared with the picture's others: it has nothing of the frames before
+    /// it, and the jitter, the noise and the clocks of the first.
+    pub fn compared(self) -> bool {
+        self != StrobeStep::Over
+    }
+}
+
+/// The picture that comes out of a frame of a strobe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrobeShown {
+    /// None: another frame of the photo follows.
+    Nothing,
+    /// The frame itself.
+    Frame,
+    /// The last whole picture, while a new one is made.
+    Kept,
+    /// The poses joined, this one the last: the picture shown from now on.
+    Whole,
+    /// The poses joined, for the last time: the photo's.
+    Final,
+}
+
+/// Bytes of video memory a pixel of a photo takes for its strobe: what is solid in
+/// the frame, the scene without the avatars, and the poses joined, twice, with the
+/// scene under them for the Ghosts.
+pub fn strobe_bytes(style: StrobeStyle) -> u64 {
+    let layer = match style {
+        StrobeStyle::Solid => 16,
+        StrobeStyle::Ghosts => 24,
+    };
+    4 + 12 + 2 * layer
+}
+
+/// A frame of a picture seen through a true lens (true_lens.rs): the scene from
+/// many points of the lens's opening, averaged. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensPicture {
+    /// Which picture: its frames all have the same number, and no other one
+    /// has it.
+    pub id: u64,
+    pub step: LensStep,
+    pub shown: LensShown,
+    /// How many of its points are in, with this one if it is one: a frame that
+    /// never came is told by the next (`RenderStats::lens`).
+    pub nth: u32,
+}
+
+/// What a frame of a [`LensPicture`] is for. (One a frame, copied with its parameters:
+/// a box would cost more than the bytes it saves.)
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LensStep {
+    /// The scene seen from this point of the lens.
+    Point(LensPoint),
+    /// A frame drawn as any other, which joins nothing.
+    Over,
+}
+
+/// The picture that comes out of a frame of a [`LensPicture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LensShown {
+    /// None: another frame of the photo follows.
+    Nothing,
+    /// The frame itself, the last whole picture let go.
+    Frame,
+    /// The last whole picture, or the frame when there is none.
+    Kept,
+    /// The points averaged, this one the last: the picture shown from now on.
+    Whole,
+    /// The points averaged, for the last time: the photo's.
+    Final,
+}
+
+/// A point of a lens's opening, whose radius is 1 here: x to the right, y up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensPoint {
+    /// How many points the picture has.
+    pub count: u32,
+    pub at: [f32; 2],
+    /// Its share of the light: those of all the points add up to 1.
+    pub weight: f32,
+    /// The points beside it: it stands for the patch of the opening that is
+    /// nearer to it than to these.
+    pub around: [[f32; 2]; LENS_AROUND],
+    /// How large its patch is, against that of a point of a round opening.
+    pub area: f32,
+    /// The opening's sides (round under 3) and its rim, as `DepthOfField`'s.
+    pub blades: u32,
+    pub rim: f32,
+    /// `DepthOfField::highlights` of the whole lens.
+    pub highlights: f32,
+    /// The whole lens's circle: `DepthOfField::coc_scale` and `focus`.
+    pub circle: [f32; 2],
+    /// `DepthOfField::pixel` of the whole lens.
+    pub pixel: f32,
+    /// The lens's radius (m).
+    pub radius: f32,
+    /// The view of the lens's middle, which the shadow maps are fitted to: the
+    /// same for every point.
+    pub middle: Mat4,
+    /// The projection that goes with it: what is drawn over the picture (the sun's
+    /// shafts) is of that view.
+    pub middle_proj: Mat4,
+}
+
+impl LensPoint {
+    /// How far beside the middle's view the lens sees at most, `z` metres away: the views
+    /// of its points meet where it focuses.
+    pub fn beside(&self, z: f32) -> f32 {
+        self.radius * (z / self.circle[1].max(1e-3) - 1.0).abs()
+    }
+}
+
+/// How many neighbours a [`LensPoint`] is told of: more than a patch has sides.
+pub const LENS_AROUND: usize = 16;
+
+/// A piece of the trail a light leaves in a photo (light_trail.rs), in render
+/// space. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailSegment {
+    pub a: Vec3,
+    pub b: Vec3,
+    /// From edge to edge (m).
+    pub width: f32,
+    /// Linear, its brightness included.
+    pub color: Vec3,
 }
 
 /// The motion blur of a frame, worked out by the viewer (motion_blur.rs).
@@ -3382,6 +3737,44 @@ pub struct TargetMemory {
     pub blend_lists: u64,
 }
 
+/// The order used for the scene's transparent faces, independently of
+/// whether its specialised pipelines were ready. Standard is Layers.
+/// A failed Exact frame first draws its nearest-first list in reverse;
+/// later packets arrive sorted while the allocation is held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BlendDraw {
+    #[default]
+    Unmeasured,
+    Empty,
+    Exact(BlendPrecision),
+    Standard,
+    Split,
+    Stochastic,
+    StandardMemory,
+    StandardMsaa,
+    StandardDevice,
+    StandardStochasticFallback,
+    ReversedMemory,
+    ReversedMsaa,
+    ReversedUnavailable,
+    Other(RiggedBlendDepth),
+    Mixed,
+}
+
+impl BlendDraw {
+    /// A summary can receive no result, several together or readbacks
+    /// out of order. Never attribute a mixed average to the last draw.
+    pub fn include(&mut self, draw: Self) {
+        if draw != Self::Unmeasured {
+            *self = if *self == Self::Unmeasured || *self == draw {
+                draw
+            } else {
+                Self::Mixed
+            };
+        }
+    }
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
@@ -3418,10 +3811,18 @@ pub struct RenderStats {
     /// pipelines being made or waiting for others to compile first. False
     /// again once they are there, or cannot be made.
     pub order_pending: bool,
+    /// The second camera's window asks for a picture and has none to show
+    /// yet: its renderer is being made on a worker, or what it needs waits
+    /// for video memory (`second_view::still_to_come`). False once its
+    /// renderer cannot be made at all.
+    pub second_view_preparing: bool,
     /// The video memory refused the targets of the exact order
     /// (`RiggedBlendDepth::Exact`): the blended faces are to come sorted, as
     /// for a device that cannot draw it, until there is room for them.
     pub blend_exact_refused: bool,
+    /// Orders submitted since the last result, independently of GPU
+    /// timestamps. Multiple orders in one result are reported as Mixed.
+    pub blend_draw: BlendDraw,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.
@@ -3447,6 +3848,8 @@ pub struct RenderStats {
     /// The geometry arena's memory, and what the meshes take of it.
     pub geometry_bytes: u64,
     pub geometry_used: u64,
+    /// Successful uploads and most recent cull counts (profiling).
+    pub skin_slots: Option<crate::SkinSlotCounts>,
     pub records: u32,
     /// The GPU time of the newest frame measured, the same until a newer
     /// one comes, as for the other `gpu_*` times: an average takes
@@ -3528,6 +3931,13 @@ pub struct RenderStats {
     /// is traced (ray tracing off, or the Shadows switch off). The traced
     /// reflections are not in it (drawn later, with the scene copy).
     pub gpu_traced: Option<f32>,
+    /// The [`PictureSum`] this frame was part of, and whether every frame of it
+    /// so far is in: one the video memory refused is not. None without one.
+    pub picture_sum: Option<(u64, bool)>,
+    /// The same for the [`StrobeFrame`].
+    pub strobe: Option<(u64, bool)>,
+    /// The same for the [`LensPicture`].
+    pub lens: Option<(u64, bool)>,
     /// This draw submitted the traced mask. Unlike `gpu_traced` this
     /// needs no timestamp and belongs to this frame.
     pub traced: bool,
@@ -3793,42 +4203,125 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// The renderer may put a lamp whose shadow fades in another's place
+    /// (lamp_casters.rs `make_room`): its shadow map and its part come along.
     #[test]
-    fn only_plain_rigged_blends_with_reserved_maps_qualify() {
-        use super::{DrawRecord, flags::*};
+    fn a_light_in_another_place_keeps_its_shadow_map() {
+        use super::{PointLight, SpotShadow, Vec3, reorder};
+        let light = |id: u32| PointLight {
+            position: Vec3::ZERO,
+            radius: 1.0,
+            color: Vec3::ONE,
+            falloff: 0.5,
+            projector: None,
+            source_radius: 0.0,
+            source_id: id,
+        };
+        let mut lights = std::sync::Arc::new((0..5).map(light).collect::<Vec<_>>());
+        let mut shadows = [
+            Some(SpotShadow { light: 1, fade: 0.5 }),
+            None,
+            Some(SpotShadow { light: 4, fade: 1.0 }),
+        ];
+        let mut merged = std::sync::Arc::new(vec![(0, 0.25), (4, 0.5)]);
+        let named = |lights: &[PointLight], shadows: &[Option<SpotShadow>], merged: &[(u32, f32)]| {
+            let id = |at: u32| lights[at as usize].source_id;
+            let maps: Vec<_> = shadows.iter().map(|s| s.map(|s| (id(s.light), s.fade))).collect();
+            let parts: Vec<_> = merged.iter().map(|&(at, part)| (id(at), part)).collect();
+            (maps, parts)
+        };
+        let before = named(&lights, &shadows, &merged);
+        reorder(&mut lights, &mut shadows, &mut merged, &[0, 2, 4, 3, 1]);
+        assert_eq!(lights.iter().map(|l| l.source_id).collect::<Vec<_>>(), [0, 2, 4, 3, 1]);
+        assert_eq!(named(&lights, &shadows, &merged), before);
+        assert_eq!(shadows[2].map(|s| s.light), Some(2));
+    }
+
+    #[test]
+    fn blend_weather_uses_the_same_roots_as_avatar_snow_base() {
+        use BlendClass::{Diffuse, Legacy, Pbr};
+        use BlendMaterial::{Full, Palette, Static};
+        use flags::{ALPHA_BLEND, ANCHORED, LEGACY_MAT, PBR, SKINNED};
+        assert_eq!(std::mem::size_of::<BlendClass>(), 1);
+        assert_eq!(std::mem::size_of::<(BlendMaterial, u32)>(), 8);
+        let classify = |kind, matrix| {
+            BlendMaterial::of(&DrawRecord {
+                flags: [ALPHA_BLEND | kind, matrix, 0, 0],
+                tex: [7, crate::textures::FLAT_NORMAL, crate::textures::WHITE, crate::textures::WHITE],
+                ..Default::default()
+            })
+        };
+        assert_eq!(classify(0, 37), Static(Diffuse));
+        assert_eq!(classify(ANCHORED, PALETTE_STRIDE + 12), Palette(Diffuse, 1));
+        assert_eq!(classify(SKINNED, 2 * PALETTE_STRIDE), Palette(Diffuse, 2));
+        assert_eq!(classify(SKINNED | PBR, 2 * PALETTE_STRIDE), Palette(Pbr, 2));
+        assert_eq!(classify(ANCHORED | LEGACY_MAT, PALETTE_STRIDE + 12), Palette(Legacy, 1));
+        assert_eq!(classify(SKINNED | ANCHORED, PALETTE_STRIDE + 1), Full);
+        assert_eq!(classify(ANCHORED, u32::MAX), Full);
+        assert_eq!(BlendMaterial::of(&DrawRecord::default()), Full);
+    }
+
+    #[test]
+    fn blend_classes_match_the_fragment_guards() {
+        use BlendClass::*;
+        use flags::*;
+        for (kind, class) in [(0, Diffuse), (PBR, Pbr), (LEGACY_MAT, Legacy)] {
+            let mut r = DrawRecord::default();
+            r.flags[0] = SKINNED | ALPHA_BLEND | kind;
+            r.tex[0] = 18;
+            r.emissive[3] = 0.1;
+            r.rez[1] = 1 << 20;
+            assert_eq!(r.blend_class(), class);
+            r.flags[0] |= DOUBLE_SIDED | FULLBRIGHT | TEX_ANIM | PLANAR | ANCHORED | ALPHA_MASK;
+            assert_eq!(r.blend_class(), class);
+            for flag in [EMISSIVE_MASK, PORTAL_EFFECT, PORTAL_CLIP, TERRAIN, ALPHA_BLEND] {
+                let mut changed = r;
+                changed.flags[0] ^= flag;
+                assert_eq!(changed.blend_class(), Full, "{class:?}, flag {flag}");
+            }
+            for map in 1..=3 {
+                let mut changed = r;
+                changed.tex[map] = 23;
+                assert_eq!(
+                    changed.blend_class(),
+                    if class == Diffuse { Full } else { class },
+                    "{class:?}, texture {map}"
+                );
+            }
+            r.rez[1] |= rez_mode::DEREZ;
+            assert_eq!(r.blend_class(), Full);
+        }
         let mut r = DrawRecord::default();
-        r.flags[0] = SKINNED | ALPHA_BLEND;
+        r.flags[0] = ALPHA_BLEND | PBR | LEGACY_MAT;
+        assert_eq!(r.blend_class(), Full);
+        r.flags[0] = ALPHA_BLEND | PBR | TEX_ANIM | DOUBLE_SIDED | ALPHA_MASK;
+        r.emissive[3] = 0.6;
+        r.legacy[3] = -1.0;
+        assert_eq!(r.blend_class(), Full);
+        r.params[2] = 1.0;
+        assert_eq!(r.blend_class(), Diffuse);
         r.tex[0] = 18;
-        assert!(r.blend_color_only());
-        let ordinary = r;
-        for flag in [
-            PBR,
-            LEGACY_MAT,
-            EMISSIVE_MASK,
-            PORTAL_EFFECT,
-            ALPHA_MASK,
-            TERRAIN,
-            SKINNED,
-            ALPHA_BLEND,
-        ] {
-            r = ordinary;
-            r.flags[0] ^= flag;
-            assert!(!r.blend_color_only(), "flag {flag}");
-        }
+        assert_eq!(r.blend_class(), Diffuse);
         for map in 1..=3 {
-            r = ordinary;
-            r.tex[map] = 23;
-            assert!(!r.blend_color_only(), "texture {map}");
+            let mut changed = r;
+            changed.tex[map] = 23;
+            assert_eq!(changed.blend_class(), Full);
         }
-        r = ordinary;
-        r.flags[0] |= DOUBLE_SIDED | FULLBRIGHT | TEX_ANIM | PLANAR | ANCHORED | PORTAL_CLIP;
-        r.emissive[3] = 0.1;
-        assert!(r.blend_color_only());
+        let mut changed = r;
+        changed.params[1] = 0.1;
+        assert_eq!(changed.blend_class(), Full);
+        changed = r;
+        changed.emissive[2] = 0.1;
+        assert_eq!(changed.blend_class(), Full);
+        for unlit in [-0.5, f32::NAN] {
+            r.legacy[3] = unlit;
+            assert_eq!(r.blend_class(), Full);
+        }
     }
 
     #[test]
     fn split_materials_are_local_to_a_complete_draw_and_a_single_packet() {
-        use super::{DrawLists, RiggedBlendDepth::*};
+        use super::{BlendClass::*, DrawLists, RiggedBlendDepth::*};
         let mut packet = DrawLists::default();
         for order in [Write, HalfCovered, Layered, Runs, Split, Layers, Exact] {
             packet.blend_depth_mode = order;
@@ -3837,18 +4330,18 @@ mod tests {
             packet.blend_exact_held = true;
             assert!(!packet.split_materials());
         }
-        packet.blend_color_only.extend([false, true, true, false, true]);
+        packet.blend_materials.extend([Full, Diffuse, Diffuse, Legacy, Diffuse, Pbr]);
         assert!(packet.color_only_run(1..3));
         assert!(packet.color_only_run(4..5));
-        for range in [0..3, 1..4, 2..5, 4..6, 1..1] {
+        for range in [0..3, 1..4, 2..5, 3..4, 4..6, 5..6, 4..7, 1..1] {
             assert!(!packet.color_only_run(range));
         }
         let mut other = DrawLists::default();
-        other.blend_color_only.push(true);
+        other.blend_materials.push(Diffuse);
         packet.copy_from(&other);
-        assert!(packet.blend_color_only.is_empty());
+        assert!(packet.blend_materials.is_empty());
         other.clear();
-        assert!(other.blend_color_only.is_empty());
+        assert!(other.blend_materials.is_empty());
     }
 
     #[test]
@@ -4438,6 +4931,15 @@ mod tests {
         destination.clear();
         assert_eq!(destination.blend_depth_mode, RiggedBlendDepth::default());
         assert_eq!(destination.blend_precision, BlendPrecision::Full);
+        let blocked = DrawLists {
+            blend_depth_mode: RiggedBlendDepth::Layers,
+            blend_exact_blocked: true,
+            ..Default::default()
+        };
+        destination.copy_from(&blocked);
+        assert!(destination.blend_exact_blocked);
+        destination.clear();
+        assert!(!destination.blend_exact_blocked);
     }
 
     #[test]
