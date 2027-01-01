@@ -1,7 +1,7 @@
 // Shared by hit_direct and gi_trace_pixel (rt_shadows.rs, source).
 // Inputs: lit, s, hit, offset, reach and lamps. The caller tests the rays
 // from start in order, then adds the visible contributions to d.
-    var d = Direct(0.0, 0.0, vec3<f32>(0.0));
+    var d = Direct(0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0));
     let pbr = hit_uses_pbr(s.record, record_vec(s.record, RECORD_FLAGS).x);
     // the shadow rays (xyz the direction, w how far), and what each brings
     // if nothing stops it: one loop traces them all, for a pass pays for
@@ -22,6 +22,13 @@
     var all = vec3<f32>(0.0);
     for (var i = 0u; i < count; i++) {
         let l = lamp_light(i, hit, s.normal, pbr);
+        // a light below zero takes its light unshadowed and weighs nothing in
+        // which lamp the ray goes to: among the others, it hid all of them
+        // from the draw where it took more than they give
+        if (dot(l.beam + l.ambiance, LUMA) < 0.0) {
+            d.taken -= l.beam + l.ambiance;
+            continue;
+        }
         all += l.beam;
         d.lamps += l.ambiance;
     }
@@ -34,6 +41,7 @@
         for (var i = 0u; i < count; i++) {
             let c = lamp_light(i, hit, s.normal, pbr).beam;
             let l = dot(c, LUMA);
+            if (l < 0.0) { continue; }
             reached += l;
             if (l > 0.0 && goal < reached) {
                 to[rays] = lamp_ray(i, start);
@@ -49,6 +57,7 @@
         let first = rays;
         for (var i = 0u; i < count; i++) {
             let c = lamp_light(i, hit, s.normal, pbr).beam;
+            if (dot(c, LUMA) < 0.0) { continue; }
             let counts = smoothstep(0.02, 0.1, dot(c, LUMA) / total);
             if (counts > 0.0 && rays < first + LAMP_RAYS) {
                 d.lamps += c * (1.0 - counts);

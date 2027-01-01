@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AO orchestration: inventory work stays on the existing network runtime.
 
 use super::*;
@@ -573,9 +585,7 @@ impl App {
                 // AIS can fail after some operations succeeded. Reload the
                 // server's state; never replay a possibly completed creation.
                 for id in pending.refresh {
-                    if let Some(f) = self.world.inventory.folders.get_mut(&id) {
-                        f.state = FetchState::Unknown;
-                    }
+                    self.world.inventory.mark_unread([id]);
                     self.world.inventory.request(id);
                 }
             }

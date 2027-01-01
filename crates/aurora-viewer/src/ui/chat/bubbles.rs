@@ -349,6 +349,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                                 line,
                                 names: env.names,
                                 menu: env.menu,
+                                color: None,
+                                emphasis: None,
+                                underline: false,
                             },
                             &action,
                             size,
@@ -462,7 +465,9 @@ fn sender_picture(
         }
         return;
     }
-    if !avatar.is_nil() {
+    // asked for once in sight, not while the row is only measured
+    // (`draw_line`)
+    if !avatar.is_nil() && ui.is_visible() {
         env.wanted.insert(avatar);
     }
     super::super::widgets::avatar_disc(ui, p, rect, env.pics.get(&avatar), name, logged);
@@ -583,6 +588,7 @@ mod tests {
                     compact_notices: false,
                     usernames: true,
                     menu: None,
+                    plain: None,
                     bubbles: Some(true),
                     previews: None,
                     moderators: None,

@@ -59,7 +59,9 @@
 use crate::MeshFace;
 
 pub mod deviation;
+mod order;
 pub mod repair;
+mod scratch;
 
 /// The limits of one generated level.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -140,13 +142,15 @@ pub fn simplify(faces: &[MeshFace], targets: &[LodTarget], options: &LodOptions)
     let Some(mut work) = Work::build(faces, options) else {
         return vec![LodLevel::original(faces); targets.len()];
     };
-    targets
+    let levels = targets
         .iter()
         .map(|target| {
             work.reduce(target);
             work.snapshot()
         })
-        .collect()
+        .collect();
+    work.recycle();
+    levels
 }
 
 const NONE: u32 = u32::MAX;
@@ -227,6 +231,20 @@ fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
+/// The original test rejects a cosine of 1/4 or less. A positive dot
+/// product above half the length product clears it with room for rounding.
+/// Leave near-threshold, degenerate and non-finite cases to the same test.
+#[inline]
+fn would_flip(d: f32, squared_lengths: f32) -> bool {
+    const { assert!(FLIP_COS <= 0.25) };
+    let twice = 2.0 * d;
+    let safe = d > 0.0 && squared_lengths < twice * twice;
+    let flipped = !safe && d <= FLIP_COS * squared_lengths.sqrt();
+    #[cfg(test)]
+    assert_eq!(flipped, d <= FLIP_COS * squared_lengths.sqrt());
+    flipped
+}
+
 /// `w` times the squared value of `n·p + d`, added to a quadratic form:
 /// `a` (xx, yy, zz, xy, xz, yz), its linear part `b` and its constant `c`.
 #[inline]
@@ -261,6 +279,8 @@ fn form_at(a: &[f32; 6], b: &V3, c: f32, p: V3) -> f32 {
 /// `s` is `geo + w s·s − 2 s·lin`, with `(geo, lin)` from [`Shading::at`]:
 /// `lin / w` is the normal its triangles lead to at `p`.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[repr(C, align(16))]
 struct Shading {
     a: [f32; 6],
     b: V3,
@@ -309,6 +329,8 @@ impl Shading {
 /// Error quadric of one texture island around a position: the planes of its
 /// triangles, and how its texture coordinates vary over them.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[repr(C, align(16))]
 struct Quadric {
     /// xx, yy, zz, xy, xz, yz
     a: [f32; 6],
@@ -385,6 +407,9 @@ struct Island {
     /// The next island of the same position.
     next: u32,
     face: u16,
+    /// Face-local index of the only vertex. A split normal or an index
+    /// at least u16::MAX takes the full walk. Fits in the island's padding.
+    single: u16,
 }
 
 /// Mixes a position's number, for the sums that tell open edges.
@@ -438,8 +463,9 @@ fn warm<T>(slice: &[T], i: usize) {
 thread_local! {
     /// How often each shortcut of the simplifier was held to the plain way
     /// on this thread: a collapse refused for its fan passed over, a skin
-    /// read from the table, normals averaged, memory asked ahead.
-    static HELD: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+    /// read from the table, normals averaged, memory asked ahead,
+    /// costs measured in batches, triangle quadrics shared between workers.
+    static HELD: std::cell::Cell<[u32; 6]> = const { std::cell::Cell::new([0; 6]) };
 }
 
 #[cfg(test)]
@@ -480,13 +506,13 @@ fn facing(own: V3, other: V3) -> f32 {
 /// ends of the edge. Keep this table for all passes instead of building
 /// a second, larger one with two weights per link. Empty when
 /// no vertex is averaged or the first pass turns no normal.
-fn averaged_normals(mut cells: Vec<Mix>, mut links: Vec<(u32, u32, f32)>, rep: &[u32], passes: usize) -> Vec<V3> {
+fn averaged_normals(cells: &mut [Mix], links: &mut Vec<(u32, u32, f32)>, rep: &[u32], passes: usize) -> Vec<V3> {
     for pass in 0..passes {
         // (an edge between two triangles is met twice: so is the vertex itself)
-        for c in &mut cells {
+        for c in cells.iter_mut() {
             c.next = c.current.map(|v| v * 2.0 * c.area);
         }
-        for &(a, b, share) in &links {
+        for &(a, b, share) in links.iter() {
             let (a, b) = (a as usize, b as usize);
             let (ra, ca) = (cells[a].raw, cells[a].current);
             let (rb, cb) = (cells[b].raw, cells[b].current);
@@ -504,7 +530,7 @@ fn averaged_normals(mut cells: Vec<Mix>, mut links: Vec<(u32, u32, f32)>, rep: &
             }
         }
         let (mut any, mut fixed, mut turn) = (false, false, 0f32);
-        for c in &mut cells {
+        for c in cells.iter_mut() {
             if c.kept || !c.mixed {
                 continue;
             }
@@ -605,11 +631,24 @@ fn averaged_normals_plain(raw: &[V3], area: &[f32], links: &[(u32, u32, f32)], r
         .collect()
 }
 
+/// The two independent outputs of preparing the triangle quadrics.
+/// Each array is allocated once, even when two workers share the work.
+#[derive(Default)]
+struct TriangleForms {
+    quad: Vec<Quadric>,
+    shade: Vec<Shading>,
+    a_live: Vec<bool>,
+    v_live: Vec<bool>,
+}
+
 /// Names used below: a *position* is a welded point of the mesh, an *island*
 /// is the vertices of one position that share a face and texture
 /// coordinates (they differ by their normal at most), a *vertex* is a vertex
 /// of the source, numbered across the faces.
+#[derive(Default)]
 struct Work<'a> {
+    /// Recheck spare workers at each large pass while the scene loads.
+    helpers: Option<fn() -> usize>,
     faces: &'a [MeshFace],
     base: Vec<u32>,
     options: LodOptions,
@@ -624,9 +663,8 @@ struct Work<'a> {
     v_live: Vec<bool>,
     /// Empty when the normals do not count (`shaded`).
     shade: Vec<Shading>,
-    /// The normal of each vertex averaged over the width of detail
-    /// (`LodOptions::normal_detail`); empty when the levels keep the
-    /// normals of the source.
+    /// Normals averaged over `LodOptions::normal_detail`, or a flat copy
+    /// of the originals for parallel measurements. Otherwise empty.
     smooth: Vec<V3>,
 
     // per island
@@ -651,6 +689,9 @@ struct Work<'a> {
     adj_start: Vec<u32>,
     adj_count: Vec<u32>,
     adj: Vec<u32>,
+    /// After computing the border planes, each corner can store two
+    /// 16-bit neighbour indices if it has no duplicate count to look up.
+    direct: bool,
     live: Vec<u32>,
 
     // triangles that take part in the topology
@@ -724,6 +765,10 @@ fn find(parent: &mut [u32], mut x: u32) -> u32 {
 
 impl<'a> Work<'a> {
     fn build(faces: &'a [MeshFace], options: &LodOptions) -> Option<Work<'a>> {
+        Self::build_with_helpers(faces, options, None)
+    }
+
+    fn build_with_helpers(faces: &'a [MeshFace], options: &LodOptions, helpers: Option<fn() -> usize>) -> Option<Work<'a>> {
         if faces.len() > u16::MAX as usize {
             return None;
         }
@@ -770,13 +815,12 @@ impl<'a> Work<'a> {
         let center: V3 = std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5);
 
         // Positions: vertices at exactly the same point.
-        let mut vp = vec![NONE; nv];
+        let mut vp = Vec::with_capacity(nv);
         let mut pos: Vec<Pos> = Vec::with_capacity(nv);
         {
             let size = table_size(nv);
             let mask = size - 1;
             let mut table = vec![NONE; size];
-            let mut x = 0usize;
             for f in faces {
                 for raw in &f.positions {
                     let p: V3 = std::array::from_fn(|k| (raw[k] * scale[k] - center[k]) * inv);
@@ -789,22 +833,22 @@ impl<'a> Work<'a> {
                         let e = table[h];
                         if e == NONE {
                             table[h] = pos.len() as u32;
-                            vp[x] = pos.len() as u32;
+                            vp.push(pos.len() as u32);
                             pos.push(Pos { p, island: NONE });
                             break;
                         }
                         if position_key(pos[e as usize].p) == key {
-                            vp[x] = e;
+                            vp.push(e);
                             break;
                         }
                         h = (h + 1) & mask;
                     }
-                    x += 1;
                 }
             }
         }
 
         let mut w = Work {
+            helpers,
             faces,
             base,
             options: *options,
@@ -830,6 +874,7 @@ impl<'a> Work<'a> {
             adj_start: Vec::new(),
             adj_count: Vec::new(),
             adj: Vec::new(),
+            direct: false,
             live: Vec::new(),
             tri_v: Vec::new(),
             tri_p: Vec::new(),
@@ -848,28 +893,39 @@ impl<'a> Work<'a> {
             stuck: Vec::new(),
             p_skin: Vec::new(),
         };
+        w.reset_positions();
         w.triangles_from_faces();
         if w.tri_v.is_empty() {
             return None;
         }
-        w.reset_positions();
-        w.rebuild_adjacency();
         if w.split_duplicates() {
-            w.rebuild_adjacency();
+            w.recount_corners();
         }
         if w.weld_borders(&face_eps) {
             w.reset_positions();
-            w.rebuild_adjacency();
+            w.recount_corners();
         }
+        w.index_corners();
         w.islands();
         w.quadrics();
+        // Now each corner only needs its two other positions and the
+        // count of duplicates of its triangle. When that count is always
+        // zero, store two 16-bit positions directly, in the same order.
+        if w.pos.len() <= usize::from(u16::MAX) + 1 && w.passive.is_empty() {
+            for c in &mut w.adj {
+                let t = w.tri_p[(*c >> 2) as usize];
+                *c = Self::packed_corner(t, (*c & 3) as usize);
+            }
+            w.direct = true;
+        }
         // Allocate the pass state only after the last weld, and after
         // normal smoothing has released its temporary edges and vertices.
         let np = w.pos.len();
         w.pmap = (0..np as u32).collect();
         w.touched = vec![false; np];
         w.fails = vec![0; np];
-        w.best = vec![NO_CAND; np];
+        w.best = scratch::BEST.filled(np, NO_CAND);
+        w.sorted = scratch::SORTED.take(0);
         w.stale = vec![true; np];
         w.stuck = vec![false; np];
         w.marks = vec![0; np];
@@ -880,13 +936,17 @@ impl<'a> Work<'a> {
     }
 
     fn face_of(&self, x: u32) -> usize {
-        self.base.partition_point(|&b| b <= x) - 1
+        if self.base.len() == 2 {
+            0
+        } else {
+            self.base.partition_point(|&b| b <= x) - 1
+        }
     }
 
     fn triangles_from_faces(&mut self) {
         let total: usize = self.faces.iter().map(|f| f.indices.len() / 3).sum();
-        self.tri_v.reserve(total);
-        self.tri_p.reserve(total);
+        self.tri_v = scratch::TRI_V.take(total);
+        self.tri_p = scratch::TRI_P.take(total);
         for (f, face) in self.faces.iter().enumerate() {
             let count = face.positions.len();
             let base = self.base[f];
@@ -899,6 +959,7 @@ impl<'a> Work<'a> {
                 if p[0] != p[1] && p[1] != p[2] && p[0] != p[2] {
                     self.tri_v.push(v);
                     self.tri_p.push(p);
+                    self.count_corners(p);
                 }
             }
         }
@@ -911,22 +972,42 @@ impl<'a> Work<'a> {
     /// topology. Two such triangles meet at their lowest position, so each
     /// position compares the triangles it is the lowest of.
     fn split_duplicates(&mut self) -> bool {
+        // Only the smallest position needs each triangle here. Store a
+        // one-based chain per position in the arrays used for indexing
+        // all corners afterwards. Zero marks the end of each chain.
+        self.adj = scratch::CORNERS.take(3 * self.tri_p.len());
+        for (i, &[a, b, c]) in self.tri_p.iter().enumerate() {
+            let first = &mut self.adj_start[a.min(b).min(c) as usize];
+            self.adj.push(*first);
+            *first = i as u32 + 1;
+        }
         let mut passive = vec![false; self.tri_v.len()];
         let mut found = false;
         let mut mine: Vec<(u32, u32, u32)> = Vec::new();
+        // For each chain its smallest position is fixed. The largest
+        // and the XOR of the three uniquely determine the middle one.
+        let key = |[x, y, z]: [u32; 3]| (x.max(y).max(z), x ^ y ^ z);
         for &u in &self.live {
-            mine.clear();
-            for &c in self.corners(u) {
-                let tp = self.tri_p[(c >> 2) as usize];
-                let k = (c & 3) as usize;
-                let (a, b) = (tp[NEXT[k]], tp[PREV[k]]);
-                if u < a && u < b {
-                    mine.push((a.min(b), a.max(b), c >> 2));
-                }
-            }
-            if mine.len() < 2 {
+            let mut c = self.adj_start[u as usize];
+            if c == 0 {
                 continue;
             }
+            let previous = self.adj[(c - 1) as usize];
+            if previous == 0 {
+                continue;
+            }
+            if self.adj[(previous - 1) as usize] == 0 && key(self.tri_p[(c - 1) as usize]) != key(self.tri_p[(previous - 1) as usize]) {
+                continue;
+            }
+            mine.clear();
+            while c != 0 {
+                let t = c - 1;
+                let (a, b) = key(self.tri_p[t as usize]);
+                mine.push((a, b, t));
+                c = self.adj[t as usize];
+            }
+            // The input triangle number resolves ties even though the
+            // chain visits the most recent triangle first.
             mine.sort_unstable();
             let mut first = 0;
             for i in 1..mine.len() {
@@ -968,37 +1049,73 @@ impl<'a> Work<'a> {
         self.live = (0..np as u32).collect();
     }
 
-    /// Each position's corners (triangle * 4 + corner), from the triangles,
-    /// and whether all its edges are closed: the sum of its neighbours down
-    /// the edges that leave it, less those of the edges that reach it.
-    fn rebuild_adjacency(&mut self) {
+    /// Recount the corners and open edges after a change of topology.
+    /// No corner needs a triangle number until the last weld is done.
+    fn recount_corners(&mut self) {
         for &p in &self.live {
             self.adj_count[p as usize] = 0;
             self.p_open[p as usize] = 0;
         }
-        for t in &self.tri_p {
-            let h = t.map(mix);
-            for k in 0..3 {
-                let p = t[k] as usize;
-                self.adj_count[p] += 1;
-                self.p_open[p] = self.p_open[p].wrapping_add(h[NEXT[k]]).wrapping_sub(h[PREV[k]]);
-            }
+        for i in 0..self.tri_p.len() {
+            self.count_corners(self.tri_p[i]);
         }
-        let adj_count = &self.adj_count;
-        self.live.retain(|&p| adj_count[p as usize] > 0);
+    }
+
+    /// For an interior position the sums of hashes of the neighbours on
+    /// incoming and outgoing edges cancel each other.
+    #[inline]
+    fn count_corners(&mut self, t: [u32; 3]) {
+        let h = t.map(mix);
+        for k in 0..3 {
+            let p = t[k] as usize;
+            self.adj_count[p] += 1;
+            self.p_open[p] = self.p_open[p].wrapping_add(h[NEXT[k]]).wrapping_sub(h[PREV[k]]);
+        }
+    }
+
+    /// Index each corner by triangle number and slot until the open-edge
+    /// planes have been computed. On later passes a packed pair suffices
+    /// whenever no triangle has copies and the positions fit.
+    fn index_corners(&mut self) {
+        // Count down from each exclusive end. Walking the triangles in
+        // reverse leaves the corners in source order (including cost ties)
+        // and the counts intact, with just one cursor per position.
         let mut offset = 0;
-        for &p in &self.live {
+        self.live.retain(|&p| {
+            let count = self.adj_count[p as usize];
+            offset += count;
             self.adj_start[p as usize] = offset;
-            offset += self.adj_count[p as usize];
-            self.adj_count[p as usize] = 0;
-        }
+            count != 0
+        });
         self.adj.resize(offset as usize, 0);
-        for (t, tp) in self.tri_p.iter().enumerate() {
+        for (t, tp) in self.tri_p.iter().enumerate().rev() {
             for (k, &p) in tp.iter().enumerate() {
-                let p = p as usize;
-                self.adj[(self.adj_start[p] + self.adj_count[p]) as usize] = (t as u32) << 2 | k as u32;
-                self.adj_count[p] += 1;
+                let cursor = &mut self.adj_start[p as usize];
+                *cursor -= 1;
+                self.adj[*cursor as usize] = if self.direct {
+                    Self::packed_corner(*tp, k)
+                } else {
+                    (t as u32) << 2 | k as u32
+                };
             }
+        }
+    }
+
+    #[inline]
+    fn packed_corner(t: [u32; 3], k: usize) -> u32 {
+        debug_assert!(t.iter().all(|&p| u16::try_from(p).is_ok()));
+        t[NEXT[k]] | (t[PREV[k]] << 16)
+    }
+
+    /// The next and previous positions of a triangle at this corner.
+    #[inline]
+    fn neighbours(&self, c: u32) -> [u32; 2] {
+        if self.direct {
+            [c & 0xffff, c >> 16]
+        } else {
+            let t = self.tri_p[(c >> 2) as usize];
+            let k = (c & 3) as usize;
+            [t[NEXT[k]], t[PREV[k]]]
         }
     }
 
@@ -1012,9 +1129,8 @@ impl<'a> Work<'a> {
     fn ring_of(&self, u: u32, ring: &mut Vec<(u32, u8)>) {
         ring.clear();
         for &c in self.corners(u) {
-            let tp = self.tri_p[(c >> 2) as usize];
-            let k = (c & 3) as usize;
-            for (n, bit) in [(tp[NEXT[k]], 1u8), (tp[PREV[k]], 2u8)] {
+            let [a, b] = self.neighbours(c);
+            for (n, bit) in [(a, 1u8), (b, 2u8)] {
                 match ring.iter_mut().find(|e| e.0 == n) {
                     Some(e) => e.1 |= bit,
                     None => ring.push((n, bit)),
@@ -1036,16 +1152,27 @@ impl<'a> Work<'a> {
             return false;
         }
         let np = self.pos.len();
-        // the faces each position belongs to, and the coarsest of their grids
-        let mut mask = vec![0u64; np];
-        let mut tol = vec![(f32::INFINITY, 0f32); np];
-        for (f, &eps) in face_eps.iter().enumerate() {
-            for x in self.base[f]..self.base[f + 1] {
-                let p = self.vp[x as usize] as usize;
-                mask[p] |= 1 << f.min(63);
-                tol[p] = (tol[p].0.min(eps), tol[p].1.max(eps));
+        // Any pair within the finest occupied grid is unconditionally
+        // welded. Most meshes only have such pairs, or none at all.
+        let finest = face_eps
+            .iter()
+            .zip(self.base.windows(2))
+            .filter(|(_, span)| span[0] != span[1])
+            .map(|(&step, _)| step)
+            .fold(f32::INFINITY, f32::min);
+        let mut grids = None;
+        let build_grids = || {
+            let mut mask = vec![0u64; np];
+            let mut tol = vec![(f32::INFINITY, 0f32); np];
+            for (f, &eps) in face_eps.iter().enumerate() {
+                for x in self.base[f]..self.base[f + 1] {
+                    let p = self.vp[x as usize] as usize;
+                    mask[p] |= 1 << f.min(63);
+                    tol[p] = (tol[p].0.min(eps), tol[p].1.max(eps));
+                }
             }
-        }
+            (mask, tol)
+        };
         let cell = reach * 4.0;
         let coord = |v: f32| ((v + 1.0) / cell) as u32;
         let size = table_size(border.len());
@@ -1077,10 +1204,15 @@ impl<'a> Work<'a> {
                             if o > u {
                                 let q = self.pos[o as usize].p;
                                 let d = (0..3).map(|k| (p[k] - q[k]).abs()).fold(0f32, f32::max);
-                                let (tu, to) = (tol[u as usize], tol[o as usize]);
-                                let same = d <= tu.0.min(to.0);
-                                if same || (d <= tu.1.max(to.1) && mask[u as usize] & mask[o as usize] == 0) {
-                                    pairs.push((d, u, o, same));
+                                if d <= finest {
+                                    pairs.push((d, u, o, true));
+                                } else if d <= reach {
+                                    let (mask, tol) = grids.get_or_insert_with(build_grids);
+                                    let (tu, to) = (tol[u as usize], tol[o as usize]);
+                                    let same = d <= tu.0.min(to.0);
+                                    if same || (d <= tu.1.max(to.1) && mask[u as usize] & mask[o as usize] == 0) {
+                                        pairs.push((d, u, o, same));
+                                    }
                                 }
                             }
                             i = next[i as usize];
@@ -1092,26 +1224,39 @@ impl<'a> Work<'a> {
         if pairs.is_empty() {
             return false;
         }
-        pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        // Only a competing cross-face weld depends on distance order.
+        // In the unconditional case every component keeps its minimum.
+        let mut mask = if let Some((mask, _)) = grids {
+            pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            mask
+        } else {
+            Vec::new()
+        };
         let mut parent: Vec<u32> = (0..np as u32).collect();
         for &(_, u, o, same) in &pairs {
             let (ru, ro) = (find(&mut parent, u), find(&mut parent, o));
             if ru != ro && (same || mask[ru as usize] & mask[ro as usize] == 0) {
                 let (keep, gone) = (ru.min(ro), ru.max(ro));
                 parent[gone as usize] = keep;
-                mask[keep as usize] |= mask[gone as usize];
+                if !mask.is_empty() {
+                    mask[keep as usize] |= mask[gone as usize];
+                }
             }
         }
-        let mut renumber = vec![NONE; np];
+        // Parents always precede their children. Renumber in place in
+        // ascending order, so a child's parent already has its final ID.
         let mut positions = Vec::with_capacity(np);
-        for p in 0..np as u32 {
-            let root = find(&mut parent, p) as usize;
-            if renumber[root] == NONE {
-                renumber[root] = positions.len() as u32;
-                positions.push(self.pos[root]);
+        for x in 0..np {
+            let prev = parent[x] as usize;
+            if prev == x {
+                parent[x] = positions.len() as u32;
+                positions.push(self.pos[x]);
+            } else {
+                debug_assert!(prev < x);
+                parent[x] = parent[prev];
             }
-            renumber[p as usize] = renumber[root];
         }
+        let renumber = parent;
         self.pos = positions;
         for p in &mut self.vp {
             *p = renumber[*p as usize];
@@ -1146,7 +1291,6 @@ impl<'a> Work<'a> {
         let capacity = self.pos.len().next_power_of_two().min(self.vp.len());
         self.a_head.reserve_exact(capacity);
         self.isl.reserve_exact(capacity);
-        let mut count = vec![0u8; self.pos.len()];
         self.heavy = vec![false; self.pos.len()];
         for (f, face) in self.faces.iter().enumerate() {
             let textured = self.options.uv_weight > 0.0 && face.uvs.len() == face.positions.len();
@@ -1171,25 +1315,30 @@ impl<'a> Work<'a> {
                 };
                 let p = self.vp[x] as usize;
                 let mut a = self.pos[p].island;
+                // A miss visits the entire chain. Its length on a hit is immaterial.
+                let mut depth = 0u8;
                 while a != NONE && !(usize::from(self.isl[a as usize].face) == f && self.isl[a as usize].uv == uv) {
+                    depth += 1;
                     a = self.isl[a as usize].next;
                 }
                 if a == NONE {
-                    if count[p] == MAX_CHAIN {
+                    if depth == MAX_CHAIN {
                         // too many to tell apart: the position will not move
                         self.heavy[p] = true;
                         self.va[x] = self.pos[p].island;
                         continue;
                     }
-                    count[p] += 1;
                     a = self.a_head.len() as u32;
                     self.a_head.push(NONE);
                     self.isl.push(Island {
                         uv,
                         next: self.pos[p].island,
                         face: f as u16,
+                        single: u16::try_from(i).unwrap_or(u16::MAX),
                     });
                     self.pos[p].island = a;
+                } else {
+                    self.isl[a as usize].single = u16::MAX;
                 }
                 self.v_next[x] = self.a_head[a as usize];
                 self.a_head[a as usize] = x as u32;
@@ -1218,7 +1367,7 @@ impl<'a> Work<'a> {
     /// (`STILL`: a smooth mesh): the normals of the source stand.
     /// A normal that is not a direction (not a number, without a length or
     /// of a length no float holds) counts for nothing in the others.
-    fn smoothed_normals(&self, radius: f32) -> Vec<V3> {
+    fn smoothed_normals(&self, faces: &[MeshFace], radius: f32) -> Vec<V3> {
         // At the finest level it is common for every edge to be wider
         // than the filter. Otherwise the number of short edges gives
         // the space to reserve for links, one per triangle and edge.
@@ -1238,8 +1387,8 @@ impl<'a> Work<'a> {
             return Vec::new();
         }
         let nv = self.vp.len();
-        let mut cells = vec![Mix::default(); nv];
-        for (f, face) in self.faces.iter().enumerate() {
+        let mut cells = scratch::CELLS.filled(nv, Mix::default());
+        for (f, face) in faces.iter().enumerate() {
             if face.normals.len() == face.positions.len() {
                 for (i, n) in face.normals.iter().enumerate() {
                     let len = dot(*n, *n).sqrt();
@@ -1255,6 +1404,12 @@ impl<'a> Work<'a> {
         let mut rep: Vec<u32> = (0..nv as u32).collect();
         let mut here: Vec<u32> = Vec::with_capacity(SEAM_WALK);
         for p in &self.pos {
+            if let Some(a) = self.isl.get(p.island as usize)
+                && a.next == NONE
+                && a.single != u16::MAX
+            {
+                continue;
+            }
             here.clear();
             let mut a = p.island;
             'point: while a != NONE {
@@ -1286,33 +1441,37 @@ impl<'a> Work<'a> {
         };
         // the edges that mix two vertices and their share (once per triangle
         // that holds them), the area around each vertex, the mean edge
-        let mut links = Vec::with_capacity(short_edges);
+        let mut links = scratch::EDGES.take(short_edges);
 
         let (mut total, mut edges) = (0f64, 0usize);
         for i in 0..count {
             let tv = triangle(i);
             let p = tv.map(|x| self.pos[self.vp[x as usize] as usize].p);
+            let d = sub(p[1], p[0]);
+            let n = cross(d, sub(p[2], p[0]));
+            let squared = [d, sub(p[2], p[1]), sub(p[0], p[2]), n].map(|v| dot(v, v));
+            let lengths = squared.map(f32::sqrt);
+            let groups = tv.map(|x| rep[x as usize]);
             for k in 0..3 {
-                let d = sub(p[NEXT[k]], p[k]);
-                let len2 = dot(d, d);
+                let len2 = squared[k];
                 if len2.is_finite() {
-                    total += f64::from(len2.sqrt());
+                    total += f64::from(lengths[k]);
                     edges += 1;
-                    let (a, b) = (rep[tv[k] as usize], rep[tv[NEXT[k]] as usize]);
+                    let (a, b) = (groups[k], groups[NEXT[k]]);
                     if len2 < r2 && a != b {
                         links.push((a, b, 1.0 - len2 / r2));
                     }
                 }
             }
-            let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-            let a = dot(n, n).sqrt();
-            if a.is_finite() {
-                for x in tv {
-                    cells[rep[x as usize] as usize].area += a;
+            if lengths[3].is_finite() {
+                for a in groups {
+                    cells[a as usize].area += lengths[3];
                 }
             }
         }
         if links.is_empty() {
+            scratch::CELLS.give(&mut cells);
+            scratch::EDGES.give(&mut links);
             return Vec::new();
         }
         let mean = (total / edges.max(1) as f64) as f32;
@@ -1323,7 +1482,9 @@ impl<'a> Work<'a> {
             let (raw, area): (Vec<_>, Vec<_>) = cells.iter().map(|c| (c.raw, c.area)).unzip();
             averaged_normals_plain(&raw, &area, &links, &rep, passes)
         };
-        let smooth = averaged_normals(cells, links, &rep, passes);
+        let smooth = averaged_normals(&mut cells, &mut links, &rep, passes);
+        scratch::CELLS.give(&mut cells);
+        scratch::EDGES.give(&mut links);
         #[cfg(test)]
         {
             held(2);
@@ -1344,84 +1505,202 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// Geometry and texture coordinates accumulate per island, normals
+    /// per vertex. A spare worker can build the first set while the owner
+    /// builds the second. Both visit the triangles in source order.
     fn quadrics(&mut self) {
-        // The large per-vertex and per-island arrays are not needed
-        // until the smoothing pass is over.
-        if self.shaded {
-            let detail = self.options.normal_detail;
-            if detail.is_finite() && detail > 0.0 {
-                self.smooth = self.smoothed_normals(detail * 0.5);
+        let detail = self.options.normal_detail;
+        let filter = self.shaded && detail.is_finite() && detail > 0.0;
+        let forms = if self.shaded && self.triangles() >= 1_536 && self.helpers.is_some_and(|available| available() > 0) {
+            #[cfg(test)]
+            held(5);
+            // Geometry needs only positions and UVs. Start it before
+            // averaging normals, which only the shading terms read.
+            let ((smooth, shade), mut tasks) = self.share_work(
+                1,
+                [()],
+                |w, ()| w.triangle_forms::<true, false>(&[], &[]),
+                move |w, faces| {
+                    let smooth = if filter {
+                        w.smoothed_normals(faces, detail * 0.5)
+                    } else {
+                        Vec::new()
+                    };
+                    let shade = w.triangle_forms::<false, true>(faces, &smooth).shade;
+                    (smooth, shade)
+                },
+            );
+            self.smooth = smooth;
+            let mut forms = tasks.pop().expect("one geometry task");
+            forms.shade = shade;
+            forms
+        } else {
+            if filter {
+                self.smooth = self.smoothed_normals(self.faces, detail * 0.5);
             }
-            self.shade = vec![Shading::default(); self.vp.len()];
+            self.triangle_forms::<true, true>(self.faces, &self.smooth)
+        };
+        self.quad = forms.quad;
+        self.shade = forms.shade;
+        self.a_live = forms.a_live;
+        self.v_live = forms.v_live;
+    }
+
+    /// Only the owner may read the borrowed faces. Rayon's workers can
+    /// take pending tasks on the owned tables. Always drain the queue on
+    /// this thread too. Waiting for a join could run unrelated asset jobs
+    /// recursively on the current stack, and waiting for a queued task
+    /// could stall a pool already occupied by other mesh owners.
+    fn share_work<T, R, O>(
+        &mut self,
+        helpers: usize,
+        tasks: impl IntoIterator<Item = T>,
+        task: impl Fn(&Work<'static>, T) -> R + Copy + Send + std::panic::UnwindSafe + 'static,
+        owner: impl FnOnce(&Work<'static>, &[MeshFace]) -> O + std::panic::UnwindSafe,
+    ) -> (O, Vec<R>)
+    where
+        T: Send + std::panic::UnwindSafe + 'static,
+        R: Send + 'static,
+    {
+        use std::sync::{Arc, Mutex, mpsc};
+        let faces = self.faces;
+        let work = Arc::new(Work {
+            faces: &[],
+            ..std::mem::take(self)
+        });
+        let (send, results) = mpsc::channel();
+        let tasks: Vec<_> = tasks.into_iter().map(|input| (input, work.clone(), send.clone())).collect();
+        drop(send);
+        let several = tasks.len() > 1;
+        let tasks = Arc::new(Mutex::new(tasks));
+        let drain = move |rank: usize| {
+            loop {
+                let item = tasks.lock().expect("mesh work queue").pop();
+                let Some((input, work, send)) = item else { break };
+                // A new mesh or texture may have arrived in the meantime.
+                // Recheck outside the lock and before dropping the sender.
+                // Never let an empty, late helper call back into the viewer.
+                let output = std::panic::catch_unwind(move || {
+                    let result = task(&work, input);
+                    let retire = rank != 0 && several && work.helpers.is_some_and(|available| available() < rank);
+                    (result, retire)
+                });
+                let (output, retire) = match output {
+                    Ok((result, retire)) => (Ok(result), retire),
+                    // The owner always drains the queue, even after a failure.
+                    Err(error) => (Err(error), rank != 0),
+                };
+                let _ = send.send(output);
+                if retire {
+                    break;
+                }
+            }
+        };
+        for rank in 1..=helpers {
+            let assist = drain.clone();
+            rayon::spawn(move || assist(rank));
         }
-        self.v_live = vec![false; self.vp.len()];
-        self.a_live = vec![false; self.isl.len()];
-        self.quad = vec![Quadric::default(); self.isl.len()];
+        let local = std::panic::catch_unwind(|| owner(&work, faces));
+        drain(0);
+        // Only active tasks still have a sender. Each reference to the
+        // source drops before the corresponding sender can be dropped.
+        let outputs: Vec<_> = results.into_iter().collect();
+        let work = Arc::into_inner(work).expect("all mesh work finished");
+        *self = Work { faces, ..work };
+        // Observe panics only after all started work has stopped and
+        // all borrowed faces are back in place.
+        let local = local.unwrap_or_else(|e| std::panic::resume_unwind(e));
+        let outputs = outputs
+            .into_iter()
+            .map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect();
+        (local, outputs)
+    }
+
+    /// The fused loop and its two independent halves traverse all triangles
+    /// in exactly the same order, including back sides and open edges.
+    fn triangle_forms<const GEOMETRY: bool, const NORMALS: bool>(&self, faces: &[MeshFace], smooth: &[V3]) -> TriangleForms {
+        let mut tables = TriangleForms::default();
+        if NORMALS && self.shaded {
+            tables.shade = scratch::SHADING.filled(self.vp.len(), Shading::default());
+        }
+        if GEOMETRY {
+            tables.v_live = vec![false; self.vp.len()];
+            tables.a_live = vec![false; self.isl.len()];
+            tables.quad = scratch::QUADRICS.filled(self.isl.len(), Quadric::default());
+        }
         for i in 0..self.tri_v.len() + self.passive.len() {
             let tv = if i < self.tri_v.len() {
                 self.tri_v[i]
             } else {
                 self.passive[i - self.tri_v.len()]
             };
-            for x in tv {
-                self.v_live[x as usize] = true;
+            if GEOMETRY {
+                for x in tv {
+                    tables.v_live[x as usize] = true;
+                }
             }
-            let islands = tv.map(|x| self.va[x as usize]);
             let [p0, p1, p2] = tv.map(|x| self.pos[self.vp[x as usize] as usize].p);
             let (e1, e2) = (sub(p1, p0), sub(p2, p0));
             let n = cross(e1, e2);
             let len = dot(n, n).sqrt();
             if len <= 0.0 || !len.is_finite() {
-                for a in islands {
-                    self.a_live[a as usize] = true;
-                }
                 continue;
             }
             let area = len * 0.5;
-            let unit = n.map(|v| v / len);
-            let mut q = Quadric::default();
-            q.plane(unit, -dot(unit, p0), area);
-            // How each texture coordinate varies over the triangle. Its
-            // weight turns texture units into lengths of the surface, by the
-            // ratio of the two areas the triangle covers: a slide of the
-            // texture then counts the same wherever the texture is dense.
-            let s = islands.map(|a| self.isl[a as usize].uv);
-            let (du1, du2) = ([s[1][0] - s[0][0], s[1][1] - s[0][1]], [s[2][0] - s[0][0], s[2][1] - s[0][1]]);
-            let uv_area = (du1[0] * du2[1] - du1[1] * du2[0]).abs() * 0.5;
             let (d11, d12, d22) = (dot(e1, e1), dot(e1, e2), dot(e2, e2));
             let det = d11 * d22 - d12 * d12;
-            if uv_area > 0.0 && det > 0.0 {
-                let mut textured = true;
-                let mut steepest = 0f32;
-                let mut grads = [([0f32; 3], 0f32); 2];
-                for (k, grad) in grads.iter_mut().enumerate() {
-                    let (ga, gb) = ((du1[k] * d22 - du2[k] * d12) / det, (du2[k] * d11 - du1[k] * d12) / det);
-                    let g: V3 = std::array::from_fn(|i| ga * e1[i] + gb * e2[i]);
-                    let d = s[0][k] - dot(g, p0);
-                    textured &= d.is_finite() && g.iter().all(|v| v.is_finite());
-                    steepest = steepest.max(dot(g, g));
-                    *grad = (g, d);
-                }
-                // (a texture stretched to a sliver counts at most UV_STRETCH slides)
-                let weight = (area * area / uv_area).min(UV_STRETCH * area / steepest) * self.options.uv_weight.powi(2);
-                if textured && weight.is_finite() && weight > 0.0 {
-                    for (k, (g, d)) in grads.into_iter().enumerate() {
-                        q.attribute(k, g, d, weight);
+            if GEOMETRY {
+                let islands = tv.map(|x| self.va[x as usize]);
+                let unit = n.map(|v| v / len);
+                let mut q = Quadric::default();
+                q.plane(unit, -dot(unit, p0), area);
+                // How each texture coordinate varies over the triangle. Its
+                // weight turns texture units into lengths of the surface, by the
+                // ratio of the two areas the triangle covers: a slide of the
+                // texture then counts the same wherever the texture is dense.
+                let s = islands.map(|a| self.isl[a as usize].uv);
+                let (du1, du2) = ([s[1][0] - s[0][0], s[1][1] - s[0][1]], [s[2][0] - s[0][0], s[2][1] - s[0][1]]);
+                let uv_area = (du1[0] * du2[1] - du1[1] * du2[0]).abs() * 0.5;
+                if uv_area > 0.0 && det > 0.0 {
+                    let mut textured = true;
+                    let mut steepest = 0f32;
+                    let mut grads = [([0f32; 3], 0f32); 2];
+                    for (k, grad) in grads.iter_mut().enumerate() {
+                        let (ga, gb) = ((du1[k] * d22 - du2[k] * d12) / det, (du2[k] * d11 - du1[k] * d12) / det);
+                        let g: V3 = std::array::from_fn(|i| ga * e1[i] + gb * e2[i]);
+                        let d = s[0][k] - dot(g, p0);
+                        textured &= d.is_finite() && g.iter().all(|v| v.is_finite());
+                        steepest = steepest.max(dot(g, g));
+                        *grad = (g, d);
                     }
-                    q.wa = weight;
+                    // (a texture stretched to a sliver counts at most UV_STRETCH slides)
+                    let weight = (area * area / uv_area).min(UV_STRETCH * area / steepest) * self.options.uv_weight.powi(2);
+                    if textured && weight.is_finite() && weight > 0.0 {
+                        for (k, (g, d)) in grads.into_iter().enumerate() {
+                            q.attribute(k, g, d, weight);
+                        }
+                        q.wa = weight;
+                    }
                 }
-            }
-            for a in islands {
-                self.quad[a as usize].add(&q);
-                self.a_live[a as usize] = true;
+                for a in islands {
+                    tables.quad[a as usize].add(&q);
+                }
             }
             // How the normal varies over the triangle, for each of its
             // vertices: a turn of the normals counts as a length of the
             // surface (`normal_weight`).
-            let f = self.face_of(tv[0]);
-            let face = &self.faces[f];
-            if self.shaded && det > 0.0 && face.normals.len() == face.positions.len() {
-                let [n0, n1, n2] = tv.map(|x| self.normal_of(f, x).unwrap_or([0.0; 3]));
+            if NORMALS && self.shaded && det > 0.0 {
+                let f = self.face_of(tv[0]);
+                let face = &faces[f];
+                if face.normals.len() != face.positions.len() {
+                    continue;
+                }
+                let [n0, n1, n2] = if smooth.is_empty() {
+                    tv.map(|x| face.normals[(x - self.base[f]) as usize])
+                } else {
+                    tv.map(|x| smooth[x as usize])
+                };
                 let weight = area * self.options.normal_weight.powi(2);
                 let mut shading = Shading::default();
                 let mut lit = weight.is_finite() && weight > 0.0;
@@ -1436,40 +1715,44 @@ impl<'a> Work<'a> {
                 if lit {
                     shading.w = weight;
                     for x in tv {
-                        self.shade[x as usize].add(&shading);
+                        tables.shade[x as usize].add(&shading);
                     }
                 }
             }
         }
-        // An open edge holds its line: a plane through it, square to its triangle.
-        let mut ring = Vec::new();
-        for i in 0..self.live.len() {
-            let u = self.live[i];
-            if self.p_open[u as usize] == 0 || self.adj_count[u as usize] > MAX_FAN {
-                continue;
-            }
-            self.ring_of(u, &mut ring);
-            for j in 0..self.adj_count[u as usize] {
-                let c = self.adj[(self.adj_start[u as usize] + j) as usize];
-                let (t, k) = ((c >> 2) as usize, (c & 3) as usize);
-                let (tp, tv) = (self.tri_p[t], self.tri_v[t]);
-                // each open edge once, from the end it leaves
-                let n = tp[NEXT[k]];
-                if ring.iter().any(|e| e.0 == n && e.1 == 1) {
-                    let [pu, pn, po] = [u, n, tp[PREV[k]]].map(|p| self.pos[p as usize].p);
-                    let edge = sub(pn, pu);
-                    let side = cross(edge, cross(edge, sub(po, pu)));
-                    let len = dot(side, side).sqrt();
-                    if len > 0.0 && len.is_finite() {
-                        let unit = side.map(|v| v / len);
-                        let weight = self.options.border_weight * dot(edge, edge);
-                        for x in [tv[k], tv[NEXT[k]]] {
-                            self.quad[self.va[x as usize] as usize].plane(unit, -dot(unit, pu), weight);
+        if GEOMETRY {
+            Self::mark_islands(&self.va, &tables.v_live, &mut tables.a_live);
+            // An open edge holds its line: a plane through it, square to its triangle.
+            let mut ring = Vec::new();
+            for i in 0..self.live.len() {
+                let u = self.live[i];
+                if self.p_open[u as usize] == 0 || self.adj_count[u as usize] > MAX_FAN {
+                    continue;
+                }
+                self.ring_of(u, &mut ring);
+                for j in 0..self.adj_count[u as usize] {
+                    let c = self.adj[(self.adj_start[u as usize] + j) as usize];
+                    let (t, k) = ((c >> 2) as usize, (c & 3) as usize);
+                    let (tp, tv) = (self.tri_p[t], self.tri_v[t]);
+                    // each open edge once, from the end it leaves
+                    let n = tp[NEXT[k]];
+                    if ring.iter().any(|e| e.0 == n && e.1 == 1) {
+                        let [pu, pn, po] = [u, n, tp[PREV[k]]].map(|p| self.pos[p as usize].p);
+                        let edge = sub(pn, pu);
+                        let side = cross(edge, cross(edge, sub(po, pu)));
+                        let len = dot(side, side).sqrt();
+                        if len > 0.0 && len.is_finite() {
+                            let unit = side.map(|v| v / len);
+                            let weight = self.options.border_weight * dot(edge, edge);
+                            for x in [tv[k], tv[NEXT[k]]] {
+                                tables.quad[self.va[x as usize] as usize].plane(unit, -dot(unit, pu), weight);
+                            }
                         }
                     }
                 }
             }
         }
+        tables
     }
 
     fn triangles(&self) -> usize {
@@ -1643,7 +1926,7 @@ impl<'a> Work<'a> {
     fn skin_distance(&self, u: u32, n: u32) -> f32 {
         let (a, b) = (self.p_skin[u as usize], self.p_skin[n as usize]);
         #[cfg(test)]
-        {
+        if !self.faces.is_empty() {
             held(1);
             let bits = |s: Skin| s.map(|(joints, weights)| (joints, weights.map(f32::to_bits)));
             assert!(
@@ -1681,26 +1964,26 @@ impl<'a> Work<'a> {
         (face.weights.len() == face.positions.len() && face.joints.len() == face.positions.len()).then(|| (face.joints[i], face.weights[i]))
     }
 
-    /// Measure and sort the collapses. False if every error is over
-    /// `limit`: this pass cannot change the mesh.
+    /// Measure and sort the collapses. Return the number of candidates
+    /// that still need to be considered by this pass.
     ///
     /// A position's collapse depends on its own fan, its islands and their
     /// quadrics, the shading of its vertices and its failures: what changes
     /// only at the positions a pass touched, their neighbours, and those a
-    /// collapse refused (`mark_stale`). The others keep the collapse
+    /// collapse refused. The others keep the collapse
     /// measured before, the same to the bit; later passes, which touch a
     /// few positions, cost those few.
-    fn evaluate(&mut self, limit: f32) -> bool {
+    fn evaluate(&mut self, limit: f32, needed: usize) -> usize {
+        if let Some(available) = self.helpers {
+            self.measure_together(available);
+        }
         // Stable counting sort by exponent and leading bits of the cost.
         // Count as we measure. The cached result is already available in
         // live order for the scatter, so no second list needs to be built.
-        const BUCKETS: usize = 1 << 12;
-        let bucket = |c: &Cand| (c.key.max(0.0).to_bits() >> 19) as usize;
-        let mut count = [0u32; BUCKETS + 1];
+        let mut bins = order::Histogram::new(self.live.len(), limit);
         let mut best_of = std::mem::take(&mut self.best);
         let mut stale = std::mem::take(&mut self.stale);
         let mut ring = std::mem::take(&mut self.ring);
-        let mut eligible = false;
         for &u in &self.live {
             let c = if stale[u as usize] {
                 let fresh = self.measure(u, &mut ring);
@@ -1720,33 +2003,93 @@ impl<'a> Work<'a> {
                 }
                 cached
             };
-            if c.n != NONE {
-                // Even a candidate over the limit counts towards the cost
-                // at the rank used by reduce. Only skip the entire sort.
-                eligible |= c.err <= limit;
-                count[bucket(&c) + 1] += 1;
-            }
+            bins.add(c);
         }
 
         self.best = best_of;
         self.stale = stale;
         self.ring = ring;
-        if !eligible {
-            return false;
+        bins.scatter(&self.live, &self.best, needed, &mut self.sorted)
+    }
+
+    /// A large mesh can borrow idle workers for independent edge costs.
+    /// Only return fresh costs. A batch carries the source position even
+    /// for missing candidates. The stable sort reads in live order no
+    /// matter which worker finished first.
+    fn measure_together(&mut self, available: fn() -> usize) {
+        // Demand can change while we work. Keep batches short enough to
+        // give a worker back, with enough fresh costs to pay for sharing.
+        const BLOCK: usize = 256;
+        // Keep the extra normal table and returned candidates under
+        // 4 MiB in total, even for an asset with many material slots.
+        if self.live.len() < 2 * BLOCK || self.vp.len() > 131_072 {
+            return;
         }
-        for i in 0..BUCKETS {
-            count[i + 1] += count[i];
+        let spare = available().min(3);
+        if spare == 0 {
+            return;
         }
-        self.sorted.resize(count[BUCKETS] as usize, NO_CAND);
-        for &u in &self.live {
-            let c = self.best[u as usize];
-            if c.n != NONE {
-                let slot = &mut count[bucket(&c)];
-                self.sorted[*slot as usize] = c;
-                *slot += 1;
+        let fresh = self.live.iter().filter(|&&u| self.stale[u as usize]).count();
+        let helpers = spare.min((fresh / BLOCK).saturating_sub(1));
+        if helpers == 0 {
+            return;
+        }
+        // Measurement only reads source normals. When smoothing did not
+        // supply a flat table, gather those once. Keep partial faces on
+        // the general path where absent normals are looked up individually.
+        if self.shaded && self.smooth.is_empty() {
+            if self.faces.iter().any(|f| f.normals.len() != f.positions.len()) {
+                return;
+            }
+            self.smooth.reserve_exact(self.vp.len());
+            for face in self.faces {
+                self.smooth.extend_from_slice(&face.normals);
             }
         }
-        true
+        let chunk = self.live.len().div_ceil(4 * (helpers + 1)).max(BLOCK);
+        let starts = (0..self.live.len()).step_by(chunk).rev();
+        let (_, batches) = self.share_work(
+            helpers,
+            starts,
+            move |work, start| {
+                let end = (start + chunk).min(work.live.len());
+                let mut ring = Vec::new();
+                let mut costs = Vec::with_capacity(end - start);
+                let batch = &work.live[start..end];
+                for (i, &u) in batch.iter().enumerate() {
+                    // A worker visits distant tables for each live position.
+                    // Keep the first island and its shading four costs ahead.
+                    if cfg!(target_arch = "x86_64")
+                        && let Some(&next) = batch.get(i + 4)
+                        && work.stale[next as usize]
+                    {
+                        let a = work.pos[next as usize].island as usize;
+                        warm(&work.quad, a);
+                        if work.shaded {
+                            warm(&work.shade, work.a_head[a] as usize);
+                        }
+                    }
+                    if work.stale[u as usize] {
+                        costs.push(Cand {
+                            u,
+                            ..work.measure(u, &mut ring)
+                        });
+                    }
+                }
+                costs
+            },
+            |_, _| (),
+        );
+        #[cfg(test)]
+        held(4);
+        for costs in batches {
+            for c in costs {
+                let i = c.u as usize;
+                self.best[i] = if c.n == NONE { NO_CAND } else { c };
+                self.stale[i] = false;
+                self.stuck[i] = false;
+            }
+        }
     }
 
     /// Four edges from one lit vertex on a single island. Grouping
@@ -1754,26 +2097,22 @@ impl<'a> Work<'a> {
     /// forms without changing the order of sums, comparisons or ties.
     /// A seam or a split normal sends the group through `cost` instead.
     #[inline]
-    fn single_costs(&self, pu: V3, ids: [u32; 4], (face, q, shade): (u16, &Quadric, &Shading)) -> Option<[(f32, f32); 4]> {
+    fn single_costs(&self, pu: V3, ids: [u32; 4], (face, q, shade, normals): (u16, &Quadric, &Shading, &[V3])) -> Option<[(f32, f32); 4]> {
         let targets = ids.map(|n| self.pos[n as usize]);
         let islands = targets.map(|p| self.isl[p.island as usize]);
-        if islands.iter().any(|a| a.next != NONE || a.face != face) {
-            return None;
-        }
-        let vertices = targets.map(|p| self.a_head[p.island as usize]);
-        if vertices.iter().any(|&v| self.v_next[v as usize] != NONE) {
-            return None;
-        }
-        let f = usize::from(face);
-        let start = self.base[f];
-        let normals = self
-            .smooth
-            .get(start as usize..self.base[f + 1] as usize)
-            .unwrap_or(&self.faces[f].normals);
-        if normals.len() != self.faces[f].positions.len() {
-            return None;
-        }
-        let normals = vertices.map(|v| normals[(v - start) as usize]);
+        let normals = if self.isl.len() == self.vp.len() && normals.len() == self.vp.len() && normals.len() <= usize::from(u16::MAX) {
+            // One island per vertex in input order, all in this face.
+            // Fetch normals and UVs by the same index, even near seams.
+            if islands.iter().any(|a| a.next != NONE) {
+                return None;
+            }
+            targets.map(|p| normals[p.island as usize])
+        } else {
+            if islands.iter().any(|a| a.next != NONE || a.face != face || a.single == u16::MAX) {
+                return None;
+            }
+            islands.map(|a| normals[usize::from(a.single)])
+        };
         Some(std::array::from_fn(|i| {
             let p = targets[i].p;
             let (geo, lin) = q.at(p);
@@ -1804,7 +2143,7 @@ impl<'a> Work<'a> {
         let skin = if self.p_skin.is_empty() { 0.0 } else { self.options.skin_weight };
         let mut best = [(f32::INFINITY, 0f32, NONE); MAX_FAILS as usize + 1];
         let keep = usize::from(fails) + 1;
-        let mut offer = |n: u32, err: f32, len2: f32| {
+        let offer = |best: &mut [(f32, f32, u32)], n: u32, err: f32, len2: f32| {
             let mut key = err + TIE * len2;
             if skin > 0.0 {
                 // A skin difference can only increase the cost.
@@ -1834,8 +2173,17 @@ impl<'a> Work<'a> {
             let single = if count == 1 && self.shaded {
                 let a = islands[0] as usize;
                 let x = self.a_head[a] as usize;
-                (self.v_next[x] == NONE && self.v_live[x] && self.shade[x].w > 0.0)
-                    .then(|| (self.isl[a].face, &self.quad[a], &self.shade[x]))
+                if self.v_next[x] == NONE && self.v_live[x] && self.shade[x].w > 0.0 {
+                    // Every group in this fan draws from the same material.
+                    let face = self.isl[a].face;
+                    let f = usize::from(face);
+                    let start = self.base[f] as usize;
+                    let end = self.base[f + 1] as usize;
+                    let normals = self.smooth.get(start..end).unwrap_or_else(|| &self.faces[f].normals);
+                    (normals.len() == end - start).then(|| (face, &self.quad[a], &self.shade[x], normals))
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -1844,7 +2192,7 @@ impl<'a> Work<'a> {
                 // Only real neighbours are offered, in their original order.
                 let ids = std::array::from_fn(|i| {
                     let &c = chunk.get(i).unwrap_or(&chunk[0]);
-                    self.tri_p[(c >> 2) as usize][NEXT[(c & 3) as usize]]
+                    self.neighbours(c)[0]
                 });
                 if let Some(costs) = single.and_then(|source| self.single_costs(pu, ids, source)) {
                     for i in 0..chunk.len() {
@@ -1854,12 +2202,21 @@ impl<'a> Work<'a> {
                             let (e, d) = cost(ids[i]).expect("single island");
                             assert_eq!((err.to_bits(), len2.to_bits()), (e.to_bits(), d.to_bits()));
                         }
-                        offer(ids[i], err, len2);
+                        if keep == 1 && skin == 0.0 {
+                            // Strict comparison keeps the first equal edge and rejects
+                            // NaN and infinity (both terms are non-negative).
+                            let key = err + TIE * len2;
+                            if key < best[0].0 {
+                                best[0] = (key, err, ids[i]);
+                            }
+                        } else {
+                            offer(&mut best, ids[i], err, len2);
+                        }
                     }
                 } else {
                     for &n in &ids[..chunk.len()] {
                         if let Some((err, len2)) = cost(n) {
-                            offer(n, err, len2);
+                            offer(&mut best, n, err, len2);
                         }
                     }
                 }
@@ -1871,7 +2228,7 @@ impl<'a> Work<'a> {
                 if bits != 3
                     && let Some((err, len2)) = cost(n)
                 {
-                    offer(n, err, len2);
+                    offer(&mut best, n, err, len2);
                 }
             }
         }
@@ -1926,8 +2283,10 @@ impl<'a> Work<'a> {
         }
         if let Some((u, n)) = at(2).filter(open) {
             for p in [u, n] {
-                for &c in self.corners(p as u32).iter().take(WARM_FAN) {
-                    warm(&self.tri_p, (c >> 2) as usize);
+                if !self.direct {
+                    for &c in self.corners(p as u32).iter().take(WARM_FAN) {
+                        warm(&self.tri_p, (c >> 2) as usize);
+                    }
                 }
                 let a = self.pos[p].island;
                 if a != NONE {
@@ -1947,7 +2306,7 @@ impl<'a> Work<'a> {
         }
         if let Some((u, _)) = at(1).filter(open) {
             for &c in self.corners(u as u32).iter().take(WARM_FAN) {
-                for q in self.tri_p[(c >> 2) as usize] {
+                for q in self.neighbours(c) {
                     warm(&self.pmap, q as usize);
                     warm(&self.pos, q as usize);
                     warm(&self.stale, q as usize);
@@ -1971,32 +2330,44 @@ impl<'a> Work<'a> {
         let (mut removed, mut dups) = (0u32, 0u32);
         let mut thirds = [NONE; 2];
         let mut flipped = false;
-        // Count each neighbour once, even across a non-manifold edge.
+        // The link test below counts each neighbour once, even across a
+        // non-manifold edge.
         if self.marker == u16::MAX {
             self.marks.fill(0);
             self.marker = 0;
         }
         self.marker += 1;
+        let mut neighbours = [0; RING];
         let mut ring_len = 0;
+        let small = self.adj_count[u as usize] as usize <= RING / 2;
         let corners = |p: u32| {
             let start = self.adj_start[p as usize] as usize;
             &self.adj[start..start + self.adj_count[p as usize] as usize]
         };
         for &c in corners(u) {
-            let (t, k) = ((c >> 2) as usize, (c & 3) as usize);
-            let tp = self.tri_p[t];
-            let (a, b) = (self.pmap[tp[NEXT[k]] as usize], self.pmap[tp[PREV[k]] as usize]);
+            let [a, b] = self.neighbours(c).map(|p| self.pmap[p as usize]);
             if a == b {
                 continue;
             }
-            for m in [a, b] {
-                if m != n && self.marks[m as usize] != self.marker {
-                    if ring_len == RING {
-                        self.stuck[u as usize] = true;
-                        return None;
+            // Small fans fit even counting repeats and the destination.
+            // Repeated entries only repeat a write of the same mark.
+            if small {
+                self.marks[a as usize] = self.marker;
+                self.marks[b as usize] = self.marker;
+                neighbours[ring_len] = a;
+                neighbours[ring_len + 1] = b;
+                ring_len += 2;
+            } else {
+                for m in [a, b] {
+                    if m != n && self.marks[m as usize] != self.marker {
+                        if ring_len == RING {
+                            self.stuck[u as usize] = true;
+                            return None;
+                        }
+                        self.marks[m as usize] = self.marker;
+                        neighbours[ring_len] = m;
+                        ring_len += 1;
                     }
-                    self.marks[m as usize] = self.marker;
-                    ring_len += 1;
                 }
             }
             if a == n || b == n {
@@ -2004,13 +2375,15 @@ impl<'a> Work<'a> {
                     thirds[removed as usize] = if a == n { b } else { a };
                 }
                 removed += 1;
-                dups += u32::from(self.dups[t]);
+                if !self.direct {
+                    dups += u32::from(self.dups[(c >> 2) as usize]);
+                }
                 continue;
             }
             let (pa, pb) = (self.pos[a as usize].p, self.pos[b as usize].p);
             let before = cross(sub(pa, pu), sub(pb, pu));
             let after = cross(sub(pa, pn), sub(pb, pn));
-            flipped |= dot(before, after) <= FLIP_COS * (dot(before, before) * dot(after, after)).sqrt();
+            flipped |= would_flip(dot(before, after), dot(before, before) * dot(after, after));
         }
         if removed == 0 || removed > 2 {
             self.stuck[u as usize] = true;
@@ -2025,19 +2398,19 @@ impl<'a> Work<'a> {
         // the triangles that go: the surface would fold onto itself.
         // Clear the mark on the first match, so that a second triangle
         // cannot count the same shared neighbour twice.
+        // The small fan may also have marked the destination itself.
+        self.marks[n as usize] = 0;
         let mut common = 0;
         for &c in corners(n) {
-            let tp = self.tri_p[(c >> 2) as usize];
-            let k = (c & 3) as usize;
-            let (a, b) = (self.pmap[tp[NEXT[k]] as usize], self.pmap[tp[PREV[k]] as usize]);
+            let [a, b] = self.neighbours(c).map(|p| self.pmap[p as usize]);
             if a == b {
                 continue;
             }
+            // A consumed mark is dead, including an older timestamp.
             for m in [a, b] {
-                if self.marks[m as usize] == self.marker {
-                    common += 1;
-                    self.marks[m as usize] = 0;
-                }
+                let mark = &mut self.marks[m as usize];
+                common += usize::from(*mark == self.marker);
+                *mark = 0;
             }
         }
         let expected = if removed == 2 && thirds[0] != thirds[1] { 2 } else { 1 };
@@ -2092,17 +2465,20 @@ impl<'a> Work<'a> {
                 x = self.v_next[x as usize];
             }
         }
-        // what measured the collapses of `u`'s fan changes: its triangles,
-        // the vertices they draw, the quadrics and shading `n` takes
-        let start = self.adj_start[u as usize] as usize;
-        for i in start..start + self.adj_count[u as usize] as usize {
-            let t = (self.adj[i] >> 2) as usize;
-            for q in self.tri_p[t] {
-                self.stale[q as usize] = true;
-                self.stale[self.pmap[q as usize] as usize] = true;
+        // Only the neighbours just marked, and the two ends of the edge,
+        // need another measurement. When two corners already coincide,
+        // the earlier collapse marked their shared destination stale.
+        for &p in &neighbours[..ring_len] {
+            self.stale[p as usize] = true;
+        }
+        self.stale[u as usize] = true;
+        self.stale[n as usize] = true;
+        #[cfg(test)]
+        for &c in corners(u) {
+            for p in self.neighbours(c) {
+                assert!(self.stale[p as usize] && self.stale[self.pmap[p as usize] as usize]);
             }
         }
-        self.stale[n as usize] = true;
         self.pmap[u as usize] = n;
         self.touched[u as usize] = true;
         self.touched[n as usize] = true;
@@ -2137,11 +2513,31 @@ impl<'a> Work<'a> {
         pick
     }
 
+    /// An island is live if at least one of its vertices is drawn.
+    fn mark_islands(va: &[u32], v_live: &[bool], a_live: &mut [bool]) {
+        // Islands are allocated in vertex order, at most one per vertex.
+        // With no split normals the two masks are identical, including
+        // UV seams and vertices on different materials.
+        if a_live.len() == v_live.len() {
+            debug_assert!(va.iter().enumerate().all(|(x, &a)| x == a as usize));
+            a_live.copy_from_slice(v_live);
+        } else {
+            a_live.fill(false);
+            for (&a, &drawn) in va.iter().zip(v_live) {
+                a_live[a as usize] |= drawn;
+            }
+        }
+    }
+
     /// Drop the triangles that collapsed and renew what is derived from them.
     fn compact(&mut self) {
         // Only triangles that survive this pass keep their vertices live.
         self.v_live.fill(false);
-        self.a_live.fill(false);
+        for &p in &self.live {
+            self.touched[p as usize] = false;
+            self.adj_count[p as usize] = 0;
+            self.p_open[p as usize] = 0;
+        }
         let mut kept = 0;
         for t in 0..self.tri_v.len() {
             let p = self.tri_p[t].map(|p| self.pmap[p as usize]);
@@ -2149,14 +2545,15 @@ impl<'a> Work<'a> {
                 continue;
             }
             let v = self.tri_v[t].map(|x| self.vmap[x as usize]);
-            // the islands and the vertices still drawn
             for x in v {
-                self.a_live[self.va[x as usize] as usize] = true;
                 self.v_live[x as usize] = true;
             }
             self.tri_v[kept] = v;
             self.tri_p[kept] = p;
-            self.dups[kept] = self.dups[t];
+            self.count_corners(p);
+            if !self.direct {
+                self.dups[kept] = self.dups[t];
+            }
             kept += 1;
         }
         self.tri_v.truncate(kept);
@@ -2177,17 +2574,14 @@ impl<'a> Work<'a> {
                 continue;
             }
             for x in v {
-                self.a_live[self.va[x as usize] as usize] = true;
                 self.v_live[x as usize] = true;
             }
             self.passive[kept] = v;
             kept += 1;
         }
         self.passive.truncate(kept);
-        for &p in &self.live {
-            self.touched[p as usize] = false;
-        }
-        self.rebuild_adjacency();
+        Self::mark_islands(&self.va, &self.v_live, &mut self.a_live);
+        self.index_corners();
     }
 
     fn reduce(&mut self, target: &LodTarget) {
@@ -2202,7 +2596,9 @@ impl<'a> Work<'a> {
                 break;
             }
             let budget = (count - target.max_triangles) as u32;
-            if !self.evaluate(limit) {
+            let needed = (budget / 2) as usize;
+            let end = self.evaluate(limit, needed);
+            if end == 0 {
                 break;
             }
             let sorted = std::mem::take(&mut self.sorted);
@@ -2218,11 +2614,10 @@ impl<'a> Work<'a> {
             // pass frees: under a ceiling with no error bound, the two
             // triangles of a picture over its frame's backing (human report
             // of 2026-12-08: frames drawn black from a few metres).
-            let needed = (budget / 2) as usize;
             let goal = sorted.get(needed).map_or(f32::INFINITY, |c| c.key * PASS_BAND);
             let (mut removed, mut applied) = (0u32, false);
             let ahead = cfg!(target_arch = "x86_64") && self.pos.len() >= WARM_FROM;
-            for (i, c) in sorted.iter().enumerate() {
+            for (i, c) in sorted[..end].iter().enumerate() {
                 if ahead {
                     #[cfg(test)]
                     held(3);
@@ -2269,12 +2664,28 @@ impl<'a> Work<'a> {
         }
     }
 
+    fn recycle_forms(&mut self) {
+        scratch::QUADRICS.give(&mut self.quad);
+        scratch::SHADING.give(&mut self.shade);
+        scratch::TRI_P.give(&mut self.tri_p);
+        scratch::BEST.give(&mut self.best);
+        scratch::SORTED.give(&mut self.sorted);
+        scratch::CORNERS.give(&mut self.adj);
+    }
+
+    /// A caller already gathered all its levels, or declined the last.
+    fn recycle(mut self) {
+        self.recycle_forms();
+        scratch::TRI_V.give(&mut self.tri_v);
+    }
+
     /// Gather a single final level. The two large arrays of quadrics can
     /// give their memory back before the output faces are allocated.
     fn finish(mut self) -> LodLevel {
-        self.quad = Vec::new();
-        self.shade = Vec::new();
-        self.snapshot()
+        self.recycle_forms();
+        let level = self.snapshot();
+        scratch::TRI_V.give(&mut self.tri_v);
+        level
     }
 
     fn snapshot(&self) -> LodLevel {
@@ -2402,6 +2813,427 @@ mod tests {
             max_triangles,
             max_error: f32::INFINITY,
         }
+    }
+
+    #[test]
+    fn direct_corners_follow_the_same_order_through_multiple_passes() {
+        let source = [plane(16), MeshFace::default(), sphere([3.0, 0.0, 0.0], 0.5, 24, 12)];
+        let options = LodOptions::default();
+        let mut packed = Work::build(&source, &options).expect("two materials");
+        assert!(packed.direct);
+        let mut indexed = Work::build(&source, &options).expect("same geometry");
+        indexed.direct = false;
+        indexed.index_corners();
+        for target in [usize::MAX, 700, 300, 128] {
+            packed.reduce(&count_only(target));
+            indexed.reduce(&count_only(target));
+            assert_eq!(packed.live, indexed.live);
+            for &p in &packed.live {
+                let a = packed.corners(p).iter().map(|&c| [c & 65535, c >> 16]);
+                let b = indexed.corners(p).iter().map(|&c| {
+                    let t = indexed.tri_p[(c >> 2) as usize];
+                    let k = (c & 3) as usize;
+                    [t[NEXT[k]], t[PREV[k]]]
+                });
+                assert!(a.eq(b));
+            }
+            let (a, b) = (packed.snapshot(), indexed.snapshot());
+            assert_eq!(a.source_vertices, b.source_vertices);
+            assert_eq!(a.faces, b.faces);
+            assert_eq!(a.error.to_bits(), b.error.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_direct_corner_can_hold_the_last_u16_position() {
+        let face = MeshFace {
+            positions: (0..=u16::MAX)
+                .map(|x| [f32::from(x), if x == 32768 { 65535.0 } else { 0.0 }, 0.0])
+                .collect(),
+            indices: vec![0, 32768, 65535],
+            ..MeshFace::default()
+        };
+        let options = LodOptions::default();
+        {
+            let work = Work::build(std::slice::from_ref(&face), &options).expect("wide triangle");
+            assert!(work.direct);
+            assert_eq!(work.corners(0), &[0xffff_8000]);
+            assert_eq!(work.corners(32768), &[0x0000_ffff]);
+        }
+        let extra = MeshFace {
+            positions: vec![[65536.0, 0.0, 0.0]],
+            ..MeshFace::default()
+        };
+        let faces = [face, extra];
+        let work = Work::build(&faces, &options).expect("extra position");
+        assert!(!work.direct);
+    }
+
+    #[test]
+    fn a_tied_edge_keeps_first_place_when_its_normal_uses_the_last_u16_index() {
+        // The last valid vertex index is also the sentinel for the fast
+        // normal lookup. All four edges have the same cost on this plane.
+        let first = |last: u16| {
+            let len = usize::from(last) + 1;
+            let mut fan = MeshFace {
+                positions: vec![[0.5, 0.5, 0.0]; len],
+                normals: vec![[0.0, 0.0, 1.0]; len],
+                indices: vec![0, last, 1, 0, 1, 2, 0, 2, 3, 0, 3, last],
+                ..MeshFace::default()
+            };
+            fan.positions[0] = [0.0, 0.0, 0.0];
+            fan.positions[1] = [0.0, 1.0, 0.0];
+            fan.positions[2] = [-1.0, 0.0, 0.0];
+            fan.positions[3] = [0.0, -1.0, 0.0];
+            fan.positions[usize::from(last)] = [1.0, 0.0, 0.0];
+            let work = Work::build(std::slice::from_ref(&fan), &LodOptions::default()).expect("flat fan");
+            let chosen = work.measure(0, &mut Vec::new());
+            assert_eq!(chosen.n, work.vp[usize::from(last)]);
+            (chosen.err.to_bits(), chosen.key.to_bits())
+        };
+        assert_eq!(first(4), first(u16::MAX));
+    }
+
+    #[test]
+    fn the_neighbour_limit_excludes_repeats_and_the_destination() {
+        // The small path fits 32 pairs including the target. For 33 pairs
+        // the general path must accept exactly 64 neighbours and reject 65.
+        for (degree, repeat, accepted) in [(RING / 2, false, true), (RING / 2 + 1, true, true), (RING / 2 + 1, false, false)] {
+            let mut fan = MeshFace {
+                positions: vec![[0.0; 3], [0.01, 0.0, 0.0], [0.0, -1.0, 0.0]],
+                indices: vec![0, 1, 2],
+                ..MeshFace::default()
+            };
+            for i in 1..degree {
+                let a = fan.positions.len() as u16 - u16::from(repeat && i == degree - 1);
+                while fan.positions.len() <= usize::from(a + 1) {
+                    let angle = fan.positions.len() as f32 * 0.02;
+                    fan.positions.push([angle.cos(), angle.sin(), 0.0]);
+                }
+                fan.indices.extend([0, a, a + 1]);
+            }
+            let mut work = Work::build(std::slice::from_ref(&fan), &LodOptions::default()).expect("fan");
+            assert_eq!(work.adj_count[0], degree as u32);
+            work.marker = u16::MAX;
+            work.marks.fill(1);
+            assert_eq!(work.collapse(0, 1), accepted.then_some(1));
+            assert_eq!(work.stuck[0], !accepted);
+        }
+    }
+
+    #[test]
+    fn reversed_and_rotated_copies_keep_the_first_valid_triangle() {
+        let mut face = MeshFace {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            // Invalid indices and zero-length edges do not participate.
+            indices: vec![0, 1, 7, 0, 1, 1, 2, 0, 1, 1, 3, 2],
+            ..MeshFace::default()
+        };
+        for i in 0..256 {
+            face.indices.extend(if i % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] });
+        }
+        face.indices.extend([2, 0]);
+        let w = Work::build(std::slice::from_ref(&face), &LodOptions::default()).expect("front and backs");
+        assert!(!w.direct);
+        assert_eq!(w.tri_v, [[2, 0, 1], [1, 3, 2]]);
+        assert_eq!(w.dups, [u8::MAX, 0]);
+        assert_eq!(w.passive.len(), 256);
+        assert_eq!(w.passive[0], [0, 1, 2]);
+        assert_eq!(w.passive[255], [2, 1, 0]);
+    }
+
+    #[test]
+    fn mesh_tasks_drain_and_restore_the_owner_before_resuming_a_panic() {
+        use std::{
+            panic::{AssertUnwindSafe, catch_unwind},
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+        // There is no helper here. Draining the queue is also required
+        // when the owner's own computation has failed.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("one worker");
+        pool.install(|| {
+            let source = [plane(2)];
+            let mut work = Work::build(&source, &LodOptions::default()).expect("grid");
+            let triangles = work.tri_v.clone();
+            static POLLS: AtomicUsize = AtomicUsize::new(0);
+            work.helpers = Some(|| POLLS.fetch_add(1, Ordering::Relaxed));
+            for fail_task in [true, false] {
+                let attempts = Arc::new(AtomicUsize::new(0));
+                let tasks = (0..4).map(|i| (i, attempts.clone()));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    work.share_work(
+                        1,
+                        tasks,
+                        move |w, (i, count)| {
+                            assert!(w.faces.is_empty());
+                            count.fetch_add(1, Ordering::Relaxed);
+                            assert!(!(i == 3 && fail_task), "worker panic");
+                        },
+                        |_, _| assert!(fail_task, "owner panic"),
+                    );
+                }));
+                assert!(result.is_err());
+                assert_eq!(attempts.load(Ordering::Relaxed), 4);
+                assert!(std::ptr::eq(work.faces, source.as_slice()));
+                assert_eq!(work.tri_v, triangles);
+            }
+            // Only empty queues remain. Late helpers must not re-enter the viewer.
+            while rayon::yield_now() == Some(rayon::Yield::Executed) {}
+            assert_eq!(POLLS.load(Ordering::Relaxed), 0);
+        });
+    }
+
+    #[test]
+    fn a_helper_panic_returns_the_mesh_to_its_owner() {
+        use std::{
+            panic::{AssertUnwindSafe, catch_unwind, panic_any},
+            sync::mpsc,
+            time::Duration,
+        };
+
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("workers");
+        pool.install(|| {
+            let input = [plane(2)];
+            let mut work = Work::build(&input, &LodOptions::default()).expect("plane");
+            let vertices = work.vp.as_ptr();
+            let (send, started) = mpsc::channel();
+            let error = catch_unwind(AssertUnwindSafe(|| {
+                let _: ((), Vec<()>) = work.share_work(
+                    1,
+                    [send],
+                    |worker, send| {
+                        send.send(()).expect("owner waiting");
+                        assert!(worker.faces.is_empty());
+                        panic_any(17u32);
+                    },
+                    move |_, _| {
+                        // The owner cannot take this job until the helper starts.
+                        started.recv_timeout(Duration::from_secs(10)).expect("helper started");
+                    },
+                );
+            }))
+            .expect_err("helper panic lost");
+            assert_eq!(error.downcast_ref::<u32>(), Some(&17));
+            assert!(std::ptr::eq(work.faces, input.as_slice()));
+            assert_eq!(work.vp.as_ptr(), vertices);
+            assert_eq!(work.triangles(), 8);
+        });
+    }
+
+    #[test]
+    fn helpers_yield_between_batches_and_the_owner_finishes_the_queue() {
+        use std::{
+            panic::{AssertUnwindSafe, catch_unwind, panic_any},
+            sync::mpsc,
+            thread,
+            time::Duration,
+        };
+
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("workers");
+        pool.install(|| {
+            let input = [plane(2)];
+            let mut work = Work::build(&input, &LodOptions::default()).expect("plane");
+            let owner = thread::current().id();
+            let vertices = work.vp.as_ptr();
+            for fail in [false, true] {
+                work.helpers = Some(if fail { || panic_any(19u32) } else { || 0 });
+                let (send, released) = mpsc::channel();
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    work.share_work(
+                        1,
+                        (0..4).map(|_| send.clone()),
+                        move |_, send| {
+                            let helper = thread::current().id() != owner;
+                            if helper {
+                                // This can run only after the helper leaves the drain loop.
+                                rayon::spawn(move || {
+                                    let _ = send.send(());
+                                });
+                            }
+                            helper
+                        },
+                        move |_, _| released.recv_timeout(Duration::from_secs(10)).expect("helper released"),
+                    )
+                }));
+                if fail {
+                    let error = result.expect_err("callback panic lost");
+                    assert_eq!(error.downcast_ref::<u32>(), Some(&19));
+                } else {
+                    let ((), batches) = result.expect("no panic");
+                    assert_eq!(batches.len(), 4);
+                    assert_eq!(batches.iter().filter(|&&other| other).count(), 1);
+                }
+                assert!(std::ptr::eq(work.faces, input.as_slice()));
+                assert_eq!(work.vp.as_ptr(), vertices);
+            }
+        });
+    }
+
+    #[test]
+    fn a_second_worker_needs_enough_fresh_costs_and_a_flat_normal_table() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("workers");
+        pool.install(|| {
+            let options = LodOptions::default();
+            let source = [grid(31, 15, |u, v| ([u, v, 0.0], [0.0, 0.0, 1.0]))];
+            let mut work = Work::build(&source, &options).expect("plane");
+            let paths = || HELD.with(|count| count.get()[4]);
+            let before = paths();
+            assert_eq!(work.live.len(), 512);
+            work.measure_together(|| 0);
+            assert_eq!(paths(), before);
+            assert!(work.smooth.is_empty());
+            work.measure_together(|| usize::MAX);
+            assert_eq!(paths(), before + 1);
+            assert_eq!(work.smooth, source[0].normals);
+            assert!(work.stale.iter().all(|&stale| !stale));
+            // One unchanged entry puts the next pass below the threshold.
+            work.stale[1..].fill(true);
+            work.measure_together(|| usize::MAX);
+            assert_eq!(paths(), before + 1);
+            assert!(work.stale[1..].iter().all(|&stale| stale));
+
+            let mut partial = plane(1);
+            partial.normals.pop();
+            for p in &mut partial.positions {
+                p[2] += 0.5;
+            }
+            let source = [grid(31, 15, |u, v| ([u, v, 0.0], [0.0, 0.0, 1.0])), partial];
+            let mut work = Work::build(&source, &options).expect("two faces");
+            assert!(work.shaded && work.live.len() > 512);
+            work.measure_together(|| usize::MAX);
+            assert_eq!(paths(), before + 1);
+            assert!(work.smooth.is_empty());
+            assert!(work.stale.iter().all(|&stale| stale));
+        });
+    }
+
+    #[test]
+    fn a_missing_candidate_keeps_its_source_in_a_sparse_batch() {
+        // Gaps in live order separate batch offsets from position numbers.
+        // A point with too many texture islands has no edge to offer.
+        let mut face = grid(40, 24, |u, v| ([u, v, 0.0], [0.0, 0.0, 1.0]));
+        face.indices = face
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|t| t.iter().all(|i| *i % 41 != 0))
+            .flatten()
+            .copied()
+            .collect();
+        let heavy = 337;
+        for i in 0..=MAX_CHAIN {
+            face.positions.push(face.positions[heavy]);
+            face.normals.push(face.normals[heavy]);
+            face.uvs.push([2.0 + f32::from(i), 0.0]);
+        }
+        let source = [face];
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("workers");
+        pool.install(|| {
+            let mut work = Work::build(&source, &LodOptions::default()).expect("plane");
+            assert!(work.heavy[heavy]);
+            assert_eq!(work.live.len(), 1000);
+            let before = HELD.with(|c| c.get()[4]);
+            work.measure_together(|| 1);
+            assert_eq!(HELD.with(|c| c.get()[4]), before + 1);
+            assert_eq!(work.best[heavy].n, NONE);
+            for &u in &work.live {
+                assert!(!work.stale[u as usize]);
+            }
+            // evaluate checks each cached cost against a fresh one.
+            work.reduce(&count_only(300));
+        });
+    }
+
+    #[test]
+    fn parallel_forms_keep_back_faces_and_ignore_incomplete_normals() {
+        let mut grid = grid(32, 24, |u, v| ([u, v, 0.0], [0.0, 0.0, 1.0]));
+        let mut patch = plane(2);
+        for p in &mut patch.positions {
+            p[2] = 0.5;
+        }
+        patch.normals.pop();
+        let short = grid.indices.len() - 3;
+        let last = grid.indices.split_off(short);
+        let options = LodOptions {
+            normal_detail: 0.1,
+            ..LodOptions::default()
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("pool");
+        let check = |source: &[MeshFace], enabled: bool| {
+            let mut serial = Work::build(source, &options).expect("serial");
+            pool.install(|| {
+                let before = HELD.with(|c| c.get()[5]);
+                let mut parallel = Work::build_with_helpers(source, &options, Some(|| 1)).expect("shared");
+                let after = HELD.with(|c| c.get()[5]);
+                assert_eq!(after - before, u32::from(enabled));
+                assert_eq!(parallel.v_live, serial.v_live);
+                assert_eq!(parallel.a_live, serial.a_live);
+                assert_eq!(parallel.smooth, serial.smooth);
+                assert_eq!(parallel.quad, serial.quad);
+                assert_eq!(parallel.shade, serial.shade);
+                // The spare worker may be needed for another job by the
+                // time costs are measured.
+                parallel.helpers = Some(|| 0);
+                let target = count_only(1024);
+                serial.reduce(&target);
+                parallel.reduce(&target);
+                let (a, b) = (serial.snapshot(), parallel.snapshot());
+                assert_eq!(a.source_vertices, b.source_vertices);
+                assert_eq!(a.faces, b.faces);
+                assert_eq!(a.error.to_bits(), b.error.to_bits());
+            });
+        };
+        check(std::slice::from_ref(&grid), false);
+        grid.indices.extend(last);
+        check(std::slice::from_ref(&grid), true);
+        grid.indices.extend([34, 1, 0]);
+        check(&[MeshFace::default(), grid, patch], true);
+    }
+
+    #[test]
+    fn parallel_costs_keep_smoothed_normals_across_a_seam_and_an_incomplete_face() {
+        let mut face = relief(48, 6.0, 0.0015);
+        // Keep a back face. Split one of the central corners at a UV seam.
+        face.indices.extend([50, 1, 0]);
+        let middle = 24 * 49 + 24;
+        let split = face.positions.len() as u16;
+        face.positions.push(face.positions[middle]);
+        face.normals.push(face.normals[middle]);
+        face.uvs.push([1.5, 0.5]);
+        *face
+            .indices
+            .iter_mut()
+            .find(|i| usize::from(**i) == middle)
+            .expect("central corner") = split;
+        let mut partial = plane(2);
+        for p in &mut partial.positions {
+            p[2] += 0.5;
+        }
+        partial.normals.pop();
+        let source = [face, partial];
+        let options = LodOptions {
+            normal_detail: 0.1,
+            ..LodOptions::default()
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("workers");
+        pool.install(|| {
+            let mut serial = Work::build(&source, &options).expect("serial");
+            let mut shared = Work::build_with_helpers(&source, &options, Some(|| 3)).expect("shared");
+            assert_eq!(shared.smooth.len(), shared.vp.len());
+            assert_eq!(shared.smooth, serial.smooth);
+            serial.reduce(&count_only(1024));
+            let before = HELD.with(|c| c.get()[4]);
+            shared.reduce(&count_only(1024));
+            assert!(HELD.with(|c| c.get()[4]) > before);
+            let (a, b) = (serial.snapshot(), shared.snapshot());
+            assert_eq!(a.source_vertices, b.source_vertices);
+            assert_eq!(a.faces, b.faces);
+            assert_eq!(a.error.to_bits(), b.error.to_bits());
+        });
     }
 
     fn bits(p: V3) -> [u32; 3] {
@@ -3012,6 +3844,34 @@ mod tests {
         let (a, b) = (on_cut(&level.faces[0]), on_cut(&level.faces[1]));
         assert!(a.len() >= 2 && a.len() < 25, "{}", a.len());
         assert_eq!(a, b, "the cut opened");
+    }
+
+    #[test]
+    fn chains_within_one_grid_keep_the_first_position() {
+        // Each adjacent pair lies within a grid step. The two outer
+        // sheets do not. Include an empty material slot between them.
+        let sheet = |z: f32| grid(1, 1, |u, v| ([u, v, z], [0.0, 0.0, 1.0]));
+        for offsets in [[0., 1., 2.], [2., 0., 1.], [1., 2., 0.]] {
+            let [a, b, c] = offsets.map(|z| sheet(z * 1.6e-5));
+            let source = [a, MeshFace::default(), b, c];
+            let work = Work::build(&source, &LodOptions::default()).expect("three sheets");
+            assert_eq!(work.pos.len(), 4);
+            assert_eq!(work.vp, [0, 1, 2, 3].repeat(3));
+            let expected = (offsets[0] - 1.) * 1.6e-5;
+            assert!(work.pos.iter().all(|p| (p.p[2] - expected).abs() < 1e-10));
+        }
+    }
+
+    #[test]
+    fn normal_turns_match_the_square_root_test_at_both_boundaries() {
+        for p in [0., f32::from_bits(1), f32::MIN_POSITIVE, 0.1, 1., f32::MAX, f32::INFINITY, f32::NAN] {
+            for factor in [0., FLIP_COS, 0.5, 1.] {
+                let d = p.sqrt() * factor;
+                for dot in [d.next_down(), d, d.next_up(), -d] {
+                    assert_eq!(would_flip(dot, p), dot <= FLIP_COS * p.sqrt());
+                }
+            }
+        }
     }
 
     #[test]

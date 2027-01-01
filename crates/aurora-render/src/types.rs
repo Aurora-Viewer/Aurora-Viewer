@@ -859,6 +859,10 @@ pub struct DrawLists {
     pub blend_glow: Vec<bool>,
     /// Per `blend` entry: select the unculled twin only for double-sided faces.
     pub blend_double_sided: Vec<bool>,
+    /// Per `blend` entry: the avatar it belongs to is marked with water or
+    /// snow. Filled as the frame is handed over, with the marks its palettes
+    /// went out with; empty where nobody is.
+    pub blend_weather: Vec<bool>,
     /// Per `blend_under_water` entry: the same sidedness rule before water.
     pub blend_under_double_sided: Vec<bool>,
     pub shadow_casters: Vec<ShadowCaster>,
@@ -1083,6 +1087,7 @@ impl DrawLists {
         self.blend_under_water.clone_from(&src.blend_under_water);
         self.blend_glow.clone_from(&src.blend_glow);
         self.blend_double_sided.clone_from(&src.blend_double_sided);
+        self.blend_weather.clone_from(&src.blend_weather);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
@@ -1191,6 +1196,7 @@ impl DrawLists {
         self.glow.clear();
         self.blend_glow.clear();
         self.blend_double_sided.clear();
+        self.blend_weather.clear();
         self.blend_under_double_sided.clear();
         self.glow_alpha.clear();
         self.lens_lights.clear();
@@ -1307,6 +1313,14 @@ pub struct PointLight {
     /// rays pass (rt_lights.wgsl `light_blocked`). 0 for lights of no prim,
     /// which stay where they are.
     pub source_id: u32,
+}
+
+impl PointLight {
+    /// Whether it takes light away instead of giving it: its colour is below
+    /// zero, a studio light's that darkens.
+    pub fn takes_light(&self) -> bool {
+        self.color.min_element() < 0.0
+    }
 }
 
 /// Frustum and texture of a projector (a prim light with a light texture),
@@ -1478,7 +1492,8 @@ pub struct SnapshotSpec {
     /// The interface drawn over the scene, scaled from the window by
     /// `height / window height` (RenderUIInSnapshot).
     pub interface: bool,
-    /// HUD attachments drawn (RenderHUDInSnapshot).
+    /// HUD attachments drawn (RenderHUDInSnapshot), laid out for the whole
+    /// `photo`.
     pub huds: bool,
     /// The whole photo's size, which a tile's GTAO resolution follows:
     /// tiles of different sizes, at full and half resolution side by
@@ -2034,9 +2049,12 @@ pub struct RenderSettings {
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
     pub dlss_rr: bool,
-    /// With DLSS: its frame generation shows a frame made between each two
+    /// With DLSS: its frame generation shows frames made between each two
     /// drawn, paced by the screen ([`Self::frame_generation`]).
     pub dlss_fg: bool,
+    /// How many: 1 to 5 for each one drawn (2x to 6x), fewer where they
+    /// cannot be had (fg_count.rs).
+    pub dlss_fg_frames: u32,
     /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
     /// ([`DlssReflex::with_fg`]).
     pub dlss_reflex: DlssReflex,
@@ -2093,6 +2111,9 @@ pub struct RenderSettings {
     /// The precision of the normals they read.
     pub normal_precision: NormalPrecision,
     pub ray_tracing: RayTracing,
+    /// Set by the renderer alone (rt_aside.rs): `ray_tracing` is what the user
+    /// asks, and nothing is traced while the video memory has no room for it.
+    pub ray_tracing_aside: bool,
     /// The traced shadows' softness and lamps.
     pub rt_tuning: RtTuning,
     /// The reflection probes' irradiance captures keep the cloud cover's
@@ -2160,7 +2181,8 @@ impl RenderSettings {
     /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
     /// otherwise): DLSS draws the FSR frames and Streamline, started on the
     /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
-    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// draws the frame aside and presents it after the generated ones, under
+    /// Fifo (dlss_fg.rs); on
     /// Windows Streamline, which loaded it at its start, makes the frames
     /// at the present (dlss.rs, `Dlss::fg_present`).
     pub fn frame_generation(&self) -> bool {
@@ -2188,6 +2210,7 @@ impl Default for RenderSettings {
             metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
@@ -2210,6 +2233,7 @@ impl Default for RenderSettings {
             ssr: false,
             normal_precision: NormalPrecision::default(),
             ray_tracing: RayTracing::default(),
+            ray_tracing_aside: false,
             rt_tuning: RtTuning::default(),
             probe_cloud_ambient: true,
             exposure_steady_dark: true,
@@ -2946,7 +2970,15 @@ pub struct FrameParams {
     /// How dark the sun's shadows are, 1 = as before, 0 = no shadow (the
     /// Preferences' value, or the photo's own).
     pub shadow_intensity: f32,
-    pub lights: Vec<PointLight>,
+    /// Shared: the passes of a frame copy its parameters, not the list.
+    pub lights: std::sync::Arc<Vec<PointLight>>,
+    /// Those of `lights` that stand for several lamps at one spot, their
+    /// colours added up ([`crate::light_list::used`]), by their place, and the
+    /// part of that colour that the strongest of the lamps gives.
+    pub lights_merged: std::sync::Arc<Vec<(u32, f32)>>,
+    /// The user allows more lights than the frame's uniform holds, so another
+    /// frame's `lights` may be more, however few these are (lamp_casters.rs).
+    pub lights_long: bool,
     /// The projectors of `lights` that cast shadows (drawn with `shadows`).
     pub spot_shadows: [Option<SpotShadow>; crate::projector_shadows::MAX_PROJECTOR_SHADOWS],
     pub clear_color: Vec4,
@@ -3043,6 +3075,38 @@ pub struct FrameParams {
     /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
     /// none, at no cost.
     pub far_terrain: Option<crate::far_terrain::FarFrame>,
+    /// A square of the land around to draw from above with this frame
+    /// (far_survey.rs), for the far terrain or the maps.
+    pub survey: Option<std::sync::Arc<crate::far_survey::Survey>>,
+    /// Whether squares are surveyed at all: the surveyor stays, its pictures
+    /// still on their way are delivered. Off, it is dropped.
+    pub surveying: bool,
+}
+
+impl FrameParams {
+    /// Put `lights` in another order ([`reorder`]).
+    pub(crate) fn reorder_lights(&mut self, order: &[usize]) {
+        reorder(&mut self.lights, &mut self.spot_shadows, &mut self.lights_merged, order);
+    }
+}
+
+/// Put `lights` in another order: the place each had, `order` holding all.
+/// What names a light by its place, a shadow map and one that stands for
+/// several, follows it.
+fn reorder(
+    lights: &mut std::sync::Arc<Vec<PointLight>>,
+    shadows: &mut [Option<SpotShadow>],
+    merged: &mut std::sync::Arc<Vec<(u32, f32)>>,
+    order: &[usize],
+) {
+    *lights = std::sync::Arc::new(order.iter().map(|&from| lights[from]).collect());
+    let place = |was: u32| order.iter().position(|&from| from == was as usize).map_or(was, |at| at as u32);
+    for shadow in shadows.iter_mut().flatten() {
+        shadow.light = place(shadow.light);
+    }
+    if !merged.is_empty() {
+        *merged = std::sync::Arc::new(merged.iter().map(|&(light, part)| (place(light), part)).collect());
+    }
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera
@@ -3389,6 +3453,11 @@ pub struct RenderStats {
     /// pipelines being made or waiting for others to compile first. False
     /// again once they are there, or cannot be made.
     pub order_pending: bool,
+    /// The second camera's window asks for a picture and has none to show
+    /// yet: its renderer is being made on a worker, or what it needs waits
+    /// for video memory (`second_view::still_to_come`). False once its
+    /// renderer cannot be made at all.
+    pub second_view_preparing: bool,
     /// The video memory refused the targets of the exact order
     /// (`RiggedBlendDepth::Exact`): the blended faces are to come sorted, as
     /// for a device that cannot draw it, until there is room for them.
@@ -3478,8 +3547,9 @@ pub struct RenderStats {
     pub blend_early_discard: bool,
     /// The frame lit each pixel of its solid faces once (shade_once.rs).
     pub shade_once: bool,
-    /// Triangles of the solid faces in view and not hidden (a frame or two
-    /// late), which that choice follows.
+    /// Triangles of the solid faces in view and not hidden, without those
+    /// drawn apart for the water or snow on them (a frame or two late), which
+    /// that choice follows.
     pub solid_triangles: u64,
     /// GPU time of the depth prepasses alone (ms), both part of
     /// [`GpuElement::ShadowsDepth`]: the single-sample prepass with the
@@ -3591,6 +3661,9 @@ pub struct RenderStats {
     /// The render targets could not be made: video memory is full, the
     /// frame shows the interface alone, and they are tried again.
     pub video_memory_full: bool,
+    /// Ray tracing is put aside: the video memory has room for the world but
+    /// not for its targets, and it is tried again (rt_aside.rs).
+    pub ray_tracing_aside: bool,
     /// wgpu refused to show the window again after DLSS frame generation,
     /// try after try (renderer.rs `configure_first`): nothing more can be
     /// drawn to it, the viewer closes.
@@ -3760,6 +3833,40 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// The renderer may put a lamp whose shadow fades in another's place
+    /// (lamp_casters.rs `make_room`): its shadow map and its part come along.
+    #[test]
+    fn a_light_in_another_place_keeps_its_shadow_map() {
+        use super::{PointLight, SpotShadow, Vec3, reorder};
+        let light = |id: u32| PointLight {
+            position: Vec3::ZERO,
+            radius: 1.0,
+            color: Vec3::ONE,
+            falloff: 0.5,
+            projector: None,
+            source_radius: 0.0,
+            source_id: id,
+        };
+        let mut lights = std::sync::Arc::new((0..5).map(light).collect::<Vec<_>>());
+        let mut shadows = [
+            Some(SpotShadow { light: 1, fade: 0.5 }),
+            None,
+            Some(SpotShadow { light: 4, fade: 1.0 }),
+        ];
+        let mut merged = std::sync::Arc::new(vec![(0, 0.25), (4, 0.5)]);
+        let named = |lights: &[PointLight], shadows: &[Option<SpotShadow>], merged: &[(u32, f32)]| {
+            let id = |at: u32| lights[at as usize].source_id;
+            let maps: Vec<_> = shadows.iter().map(|s| s.map(|s| (id(s.light), s.fade))).collect();
+            let parts: Vec<_> = merged.iter().map(|&(at, part)| (id(at), part)).collect();
+            (maps, parts)
+        };
+        let before = named(&lights, &shadows, &merged);
+        reorder(&mut lights, &mut shadows, &mut merged, &[0, 2, 4, 3, 1]);
+        assert_eq!(lights.iter().map(|l| l.source_id).collect::<Vec<_>>(), [0, 2, 4, 3, 1]);
+        assert_eq!(named(&lights, &shadows, &merged), before);
+        assert_eq!(shadows[2].map(|s| s.light), Some(2));
+    }
+
     #[test]
     fn only_plain_rigged_blends_with_reserved_maps_qualify() {
         use super::{DrawRecord, flags::*};
@@ -4153,6 +4260,7 @@ mod tests {
         scene.blend_under_double_sided.push(true);
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
+        scene.blend_weather.extend([false, true, true]);
         scene.blend_depth = 1;
         scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
@@ -4227,6 +4335,7 @@ mod tests {
         assert_eq!(packet.blend_under_double_sided, [true]);
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
+        assert_eq!(packet.blend_weather, [false, true, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));

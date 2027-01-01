@@ -14,6 +14,9 @@
 //! and LLViewerWindow::mousePointHUD (Firestorm, originally LGPL 2.1).
 use glam::{Mat4, Vec3, Vec4};
 
+/// How much of the area a HUD that fills it takes ([`HudView::filling`]).
+pub const FILL: f32 = 0.92;
+
 #[derive(Debug, Clone, Copy)]
 pub struct HudView {
     /// The window, in pixels: what the matrix maps to.
@@ -57,6 +60,33 @@ impl HudView {
                 area[3].clamp(top + 1.0, self.height),
             ];
         }
+        self
+    }
+
+    /// The same view over another depth range.
+    pub fn in_depth(mut self, min_x: f32, max_x: f32) -> Self {
+        self.min_x = min_x;
+        self.max_x = max_x.max(min_x + 1.0);
+        self
+    }
+
+    /// The view enlarged (or reduced) and moved so that `rect` (left, top,
+    /// right, bottom pixels of this view) is centred in the area and fills
+    /// it, but for a margin: a photo whose only subject is a HUD. The area
+    /// it is then laid out in goes past the window.
+    pub fn filling(mut self, rect: [f32; 4]) -> Self {
+        let [w, h] = self.area_size();
+        let size = [(rect[2] - rect[0]).max(1.0), (rect[3] - rect[1]).max(1.0)];
+        let k = (w / size[0]).min(h / size[1]) * FILL;
+        if !k.is_finite() || rect.iter().any(|v| !v.is_finite()) {
+            return self;
+        }
+        let zero = self.pixel(Vec3::ZERO);
+        let unit = self.unit() * k;
+        let center = [0, 1].map(|i| (self.area[i] + self.area[i + 2]) * 0.5 + (zero[i] - (rect[i] + rect[i + 2]) * 0.5) * k);
+        let half = [unit * w / h * 0.5, unit * 0.5];
+        self.area = [center[0] - half[0], center[1] - half[1], center[0] + half[0], center[1] + half[1]];
+        self.zoom = 1.0;
         self
     }
 
@@ -168,6 +198,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A HUD that fills the photo's frame: centred, its larger side at the
+    /// frame's but for the margin, and still picked where it is drawn.
+    #[test]
+    fn a_hud_fills_the_area_centred_and_is_picked_where_it_is_drawn() {
+        for zoom in [0.4, 1.0] {
+            let view = HudView::new([1600, 900], zoom, -1.0, 1.0).in_area([350.0, 0.0, 1250.0, 900.0]);
+            // a wide bar near the bottom right, then a tall one at the top left
+            for (min, max) in [
+                (Vec3::new(0.0, -0.45, -0.48), Vec3::new(0.0, -0.05, -0.40)),
+                (Vec3::new(0.0, 0.40, 0.10), Vec3::new(0.0, 0.45, 0.50)),
+            ] {
+                // (+Y is to the left, +Z up)
+                let rect = |v: HudView| {
+                    let ([l, t], [r, b]) = (v.pixel(Vec3::new(0.0, max.y, max.z)), v.pixel(Vec3::new(0.0, min.y, min.z)));
+                    [l, t, r, b]
+                };
+                let filled = view.filling(rect(view));
+                let [l, t, r, b] = rect(filled);
+                assert!(((l + r) * 0.5 - 800.0).abs() < 0.1 && ((t + b) * 0.5 - 450.0).abs() < 0.1);
+                assert!(((r - l).max(b - t) - 900.0 * FILL).abs() < 0.1, "{l} {t} {r} {b}");
+                let was = rect(view);
+                let ratio = (was[2] - was[0]) / (was[3] - was[1]);
+                assert!(((r - l) / (b - t) - ratio).abs() < 0.01, "not stretched");
+                let (origin, dir) = filled.ray(l, b);
+                assert!((origin.y - max.y).abs() < 1e-3 && (origin.z - min.z).abs() < 1e-3);
+                let clip = filled.matrix() * (origin + dir).extend(1.0);
+                assert!((clip.x - (l / 1600.0 * 2.0 - 1.0)).abs() < 1e-3);
+                assert!((clip.y - (1.0 - b / 900.0 * 2.0)).abs() < 1e-3);
+            }
+        }
+        // nothing to measure keeps the view
+        let view = HudView::new([1600, 900], 1.0, -1.0, 1.0);
+        assert_eq!(view.filling([f32::NAN; 4]).area, view.area);
     }
 
     /// The Legacy Viewer's HUDs fill the world view rectangle, not the

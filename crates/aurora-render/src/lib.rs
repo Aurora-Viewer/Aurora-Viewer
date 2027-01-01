@@ -52,6 +52,8 @@ mod contact_shadows;
 pub mod curvature;
 mod cutout;
 #[cfg(test)]
+mod shade_light_tests;
+#[cfg(test)]
 mod shadow_plane_tests;
 #[cfg(test)]
 mod softbox_shadow_tests;
@@ -64,6 +66,7 @@ mod dedicated;
 mod device_lost;
 mod dlss;
 mod dlss_fg;
+mod fg_count;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
 /// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
@@ -177,8 +180,10 @@ mod histogram;
 mod host_memory;
 mod host_pool;
 pub mod hud;
+mod hud_layer;
 mod label_depth;
 mod lamp_casters;
+pub mod light_list;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
@@ -220,6 +225,7 @@ mod render_thread;
 pub use render_thread::{ON_HANDED, ON_PRESENTED};
 mod renderer;
 mod rlva;
+mod rt_aside;
 #[cfg(test)]
 mod rt_flags_tests;
 mod rt_gi_counts;
@@ -394,6 +400,13 @@ pub use dlss_fg::running as dlss_fg_running;
 pub use dlss_fg::{
     FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, ReflexAlone as DlssReflexAlone,
     reflex_alone as dlss_reflex_alone, status as dlss_fg_status,
+};
+
+/// How many frames DLSS frame generation makes for each one drawn, and why
+/// fewer than chosen (fg_count.rs).
+pub use fg_count::{
+    FG_FRAMES_MOST as DLSS_FG_FRAMES_MOST, FgCount as DlssFgCount, FgFewer as DlssFgFewer, FgLimit as DlssFgLimit, dlss_fg_count,
+    dlss_fg_frames_blocked, dlss_fg_frames_wanted, dlss_fg_limit_offered,
 };
 
 /// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one
@@ -593,11 +606,13 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
     )
 }
 
-/// The common shader of the modules that compile every optional path
-/// (fog, the stochastic transparency's): without their tests, as before
-/// the paths (`ShaderPaths::apply`).
+/// The common shader of the modules that compile every optional path (fog,
+/// the debris): without their tests, as before the paths
+/// (`ShaderPaths::apply`). The long light list alone is left out: they take
+/// the lights of the frame uniform.
 pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
-    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
+    use shader_paths::ShaderPaths;
+    ShaderPaths::ALL.without(ShaderPaths::LIGHTS).apply(&common_shader_text()).into()
 }
 
 /// The line of object.wgsl that lights a legacy face with the local lights
@@ -1687,7 +1702,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             (Fragment, "fs_blend_glow"),
             (Fragment, "fs_blend_both"),
         ] {
-            let constants = [("DEPTH_FACE_CULL", 1.0), ("FOLD_AVATAR_DRY", 1.0)];
+            let constants = [
+                ("DEPTH_FACE_CULL", 1.0),
+                ("FOLD_AVATAR_NO_WATER", 1.0),
+                ("FOLD_AVATAR_NO_SNOW", 1.0),
+            ];
             crate::shader_prune::staged(&module, &info, stage, entry, &constants);
         }
     }
@@ -1923,6 +1942,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn cutout_shader_is_valid() {
         validate(include_str!("shaders/cutout.wgsl"));
+        validate(include_str!("shaders/hud_layer.wgsl"));
     }
 
     #[test]

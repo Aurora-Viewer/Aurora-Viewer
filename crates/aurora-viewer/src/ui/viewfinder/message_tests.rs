@@ -42,6 +42,43 @@ fn a_long_message_after_a_short_one_stays_on_one_line() {
     assert_eq!(rows(&frame(long), long), 1);
 }
 
+/// #7166: what a photo lacks, both things named, in the smallest window: it
+/// takes a second row and stays inside.
+#[test]
+fn a_message_wider_than_the_window_takes_more_rows() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
+    let mut time = 0.0;
+    let mut frame = |text: &str| {
+        time += 0.1;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| message(ui.ctx(), &p, screen, text, false),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    for _ in 0..3 {
+        frame("AF-S");
+    }
+    for language in ["en", "fr", "ja"] {
+        let long = aurora_i18n::text_in(language, "picture-order-without-ray-tracing-film");
+        frame(long);
+        let output = frame(long);
+        assert!(rows(&output, long) <= 2, "{language}");
+        let line = ctx.memory(|m| m.area_rect(Id::unique("vf_message"))).expect("message shown");
+        assert!(screen.contains_rect(line), "{language}: {line:?}");
+        assert!((line.center().x - screen.center().x).abs() < 1.0, "{language}: {line:?}");
+    }
+}
+
 /// A line said during an upload (a refused file dialog, an error) is not
 /// replaced by the upload's progress, written again every frame, until its
 /// time is over.
@@ -234,4 +271,38 @@ fn what_a_photo_lacks_keeps_its_time_under_a_refusal() {
     vf.say_outcome("LUT imported", false, 43.5);
     vf.unsay(refusal, None, 44.0);
     assert_eq!(line(&vf), Some(("LUT imported".to_owned(), false, 46.6)));
+}
+
+/// What comes over the picture from elsewhere (the region restart's
+/// countdown) stands under the self-timer, whose height follows the text size.
+#[test]
+fn the_room_at_the_top_clears_the_self_timer_at_every_text_size() {
+    for size in [crate::settings::FONT_SCALE_MIN, 1.0, crate::settings::FONT_SCALE_MAX] {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, size);
+        let p = theme.palette();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let vf = Viewfinder {
+            countdown: Some(10.0),
+            ..Default::default()
+        };
+        let mut room = 0.0;
+        // (an area is measured on its first frame, placed on the next)
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                vf.countdown(ui.ctx(), &p, screen, 0.0);
+                room = top_room(ui.ctx());
+            }));
+        }
+        let timer = ctx
+            .memory(|m| m.area_rect(Id::unique("vf_countdown")))
+            .expect("the self-timer shows");
+        let under = room - timer.bottom();
+        assert!((4.0..=16.0).contains(&under), "text {size}: {under} under the self-timer");
+    }
 }
