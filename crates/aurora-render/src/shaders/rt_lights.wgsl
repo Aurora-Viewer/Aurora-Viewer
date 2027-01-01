@@ -683,8 +683,9 @@ fn lamp_trace(
                 let under = rayQueryGetCommittedIntersection(&rq);
                 var mine = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
                 if (mine) {
-                    // and no face of what stands before it
-                    rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t, origin, -flat));
+                    // and no face of what stands before it, as far as
+                    // the ray's own lift past it (rt_sun_ray.wgsl `sun_ray`)
+                    rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(distance(origin, params.camera.xyz)), origin, -flat));
                     while (rayQueryProceed(&rq)) {
                     }
                     mine = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
@@ -755,8 +756,9 @@ fn lamp_trace(
                 let under = rayQueryGetCommittedIntersection(&rq);
                 var mine = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
                 if (mine) {
-                    // and no face of what stands before it
-                    rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t, origin, -flat));
+                    // and no face of what stands before it, as far as
+                    // the ray's own lift past it (rt_sun_ray.wgsl `sun_ray`)
+                    rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(distance(origin, params.camera.xyz)), origin, -flat));
                     while (rayQueryProceed(&rq)) {
                     }
                     mine = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;

@@ -441,6 +441,17 @@ fn late_passes(custom: u32, t: f32) -> bool {
     return late_own != 0u && caster_body(custom) == late_own && late_lets_by(custom, t);
 }
 
+// Whether a candidate that `late_passes` does not let by is a face its
+// level holds opaque (`flags`: its record's), asked about only because the
+// level is traced again with every face a candidate: it stops the ray as
+// it did the first time, when no rule of the candidates was put to it (a
+// layer lying on the pixel's surface, rt_view.wgsl `lies_on`). `asked`:
+// the ray's own traversal makes every face a candidate already (a curved
+// pixel's), and nothing changes.
+fn late_stops(flags: u32, asked: bool) -> bool {
+    return late_own != 0u && !asked && (flags & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;
+}
+
 fn motion_row(w: u32) -> vec4<f32> {
     return vec4<f32>(
         bitcast<f32>(posed_records[w]),

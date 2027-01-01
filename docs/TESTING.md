@@ -17997,10 +17997,12 @@ What the inventory must show with these scenarios:
     skin drawn over it (rt_common.wgsl `late_lets_by`, rt_shadows.rs
     `Skeleton::late`): a frame with no time to pose every avatar of a crowd
     leaves some traced in the pose of an earlier frame, and a face of such
-    a level lets a shadow ray by no further from the ray's start than its
-    pose went since, for a ray that starts on that avatar, its skin or
-    what it wears (`late_passes`: the nearest traced face under the ray's
-    start is of the same body). A ray that starts anywhere else (a floor,
+    a level lets a shadow ray by no further from the ray's start than 2 cm
+    and twice as far as its pose went since (`LATE_MARGIN`, `LATE_REACH`:
+    12 cm for a pose 5 cm off), for a ray that starts on that avatar, its
+    skin or what it wears (`late_passes`: the nearest traced face under the
+    ray's start is of the same body, and no still face stands between
+    them or within the ray's lift past it). A ray that starts anywhere else (a floor,
     the ground, another avatar) is stopped by the old pose as before, so
     the avatar keeps its shadow about it. Taken out, the old pose stands
     through the skin and shadows it, in dark patches over a face, a chest,

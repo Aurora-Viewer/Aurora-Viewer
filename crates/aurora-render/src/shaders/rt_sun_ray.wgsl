@@ -159,8 +159,11 @@ fn sun_ray(
             var own = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
             if (own) {
                 // and no face of what stands before it: a floor over the
-                // room an avatar is in, a wall it stands behind
-                rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t, origin, -n));
+                // room an avatar is in, a wall it stands behind. As far
+                // as the ray's own lift past it, under which the pixel's
+                // surface is: a floor whose ray starts over a sole of the
+                // old pose is the floor's.
+                rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(dist), origin, -n));
                 while (rayQueryProceed(&rq)) {
                 }
                 own = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
@@ -288,6 +291,10 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
         *glass *= pane.rgb;
         glass_weighed += u32(pane.a > 0.0);
         return false;
+    }
+    // (an opaque face of the level traced again: as the first time)
+    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {
+        return true;
     }
     if (lies_on(c, posed, dir, flat, lying)) {
         // (`sun_ray` asks for the front this ray entered by, which the

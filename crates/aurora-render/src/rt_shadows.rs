@@ -13036,7 +13036,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             "            var own = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;\n"
         ));
         assert!(sun.contains(
-            "rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t, origin, -n));"
+            "rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(dist), origin, -n));"
         ));
         // then the level is traced again, every face a candidate, and what
         // the first traversal changed is put back (the glass is weighed
@@ -13045,6 +13045,16 @@ fn rule(v: vec4<f32>) -> f32 {{
             "                glass = glass_before;\n                glass_weighed = weighed_before;\n                way = way_before;\n                late_own = body;\n                rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, ray.cull_mask, 0.0, reach, origin, dir));"
         ));
         assert_eq!(sun.matches("late_own = 0u;").count(), 1);
+        // and on that traversal a face the level holds opaque stops the
+        // sun's ray before the rule of the layers is put to it, as on the
+        // first, where it was no candidate (a lamp's ray puts no such
+        // rule to an opaque face: rt_common.wgsl `shadows_at`)
+        assert!(sun.contains(
+            "    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {\n        return true;\n    }\n    if (lies_on(c, posed, dir, flat, lying)) {\n"
+        ));
+        assert!(common.contains(
+            "fn late_stops(flags: u32, asked: bool) -> bool {\n    return late_own != 0u && !asked && (flags & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;\n}"
+        ));
         assert_eq!(
             lamps.matches("            if (hit.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(hit.instance_custom_data, hit.t)) {\n                let body = caster_body(hit.instance_custom_data);\n").count(),
             2
@@ -13056,7 +13066,9 @@ fn rule(v: vec4<f32>) -> f32 {{
             2
         );
         assert_eq!(
-            lamps.matches("rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t, origin, -flat));").count(),
+            lamps
+                .matches("rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(distance(origin, params.camera.xyz)), origin, -flat));")
+                .count(),
             2
         );
         assert_eq!(
