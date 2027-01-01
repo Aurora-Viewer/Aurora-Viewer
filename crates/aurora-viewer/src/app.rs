@@ -14463,7 +14463,7 @@ impl App {
         // what the second camera sees is listed too (its terrain, water and
         // blended faces: our avatar's hair seen from the front)
         self.second_camera_frame(now, dt);
-        cull.second = self.second_camera_planes();
+        cull = self.with_second_camera(cull);
         // (and what a point of a lens sees beside the view)
         let through = self.true_lens_reach();
         if let Some((radius, focus)) = through {
@@ -14999,7 +14999,7 @@ impl App {
                     texture_aspect,
                     camera_fast,
                 );
-                cull.second = self.second_camera_planes();
+                cull = self.with_second_camera(cull);
                 if let Some((radius, focus)) = through {
                     cull = cull.through_lens(radius, focus);
                 }
@@ -15878,8 +15878,17 @@ impl App {
         let light_view = in_world.then(|| crate::scene::lights::LightView {
             eye: self.camera.position,
             forward: self.camera.forward(),
-            // the frame's own view, even when the culling is frozen
-            frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+            // the frame's own view, even when the culling is frozen, and
+            // the second camera's: the lights it sees light its picture (a
+            // photo's part draws none: its lights are the photo's alone)
+            frustum: {
+                let main = CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y);
+                if self.snapshots.capturing.is_some() {
+                    main
+                } else {
+                    self.with_second_camera(main)
+                }
+            },
             range: self.settings.draw_distance,
             dt,
             projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,

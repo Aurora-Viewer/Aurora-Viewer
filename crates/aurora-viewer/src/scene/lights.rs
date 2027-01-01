@@ -81,7 +81,10 @@ const PLACED_PRIORITY: f32 = 100.0;
 pub struct LightView {
     pub eye: Vec3,
     pub forward: Vec3,
-    /// The main view's frustum: the lights that reach it come first.
+    /// The main view's frustum: the lights that reach it come first. With
+    /// the second camera's (`CullView::second`), those that reach its view
+    /// count as in view too, at their distance from the nearer of the two
+    /// eyes (`seen_dist`).
     pub frustum: CullView,
     /// The draw distance: lights whose sphere starts beyond it are left out
     /// (calcNearbyLights' max_dist, RenderFarClip).
@@ -130,6 +133,18 @@ struct Candidate {
 /// light's sphere, 0 inside it.
 fn light_dist(center: Vec3, radius: f32, eye: Vec3) -> f32 {
     (center.distance(eye) - radius).max(0.0)
+}
+
+/// `light_dist` from the main camera, or from the second camera when its
+/// view reaches the light's sphere (`reach`) and it is nearer. Aurora's
+/// own: the Legacy Viewer has one camera. From the main camera alone, a
+/// facelight worn by our avatar went out of the second camera's close-up
+/// once the main camera was past the draw distance (#6890).
+fn seen_dist(view: &LightView, center: Vec3, radius: f32, reach: f32) -> f32 {
+    let d = light_dist(center, radius, view.eye);
+    view.frustum
+        .second_sees(center, reach)
+        .map_or(d, |s| d.min(light_dist(center, radius, s.eye)))
 }
 
 /// Whether a light gives any light: calc_light_dist leaves out an intensity
@@ -498,9 +513,9 @@ pub struct WorldLights {
 /// LLVOVolume::updateSpotLightPriority: apparent size of a sphere of the
 /// light's radius, one radius down its beam and one radius towards the
 /// camera (LLPipeline::calcPixelArea's angle; only the order matters).
-fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView) -> f32 {
-    let center = position + direction * radius - view.forward * radius;
-    let mut dist = center.distance(view.eye);
+fn spot_priority(position: Vec3, direction: Vec3, radius: f32, eye: Vec3, forward: Vec3) -> f32 {
+    let center = position + direction * radius - forward * radius;
+    let mut dist = center.distance(eye);
     if dist < 16.0 {
         // calcPixelArea ramps the distance down for nearby objects
         dist = (dist / 16.0).powi(2) * 16.0;
@@ -510,8 +525,11 @@ fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView)
 
 /// What a light of the list weighs for a shadow map; None for one that casts
 /// none: a light all round, a projector of the world with their shadows off
-/// or behind the half-space in front of the camera. A studio spot or softbox
-/// weighs wherever it is: a front light stands behind the camera.
+/// or behind the half-space in front of the camera. One that reaches the
+/// second camera's view weighs there too, the larger of the two: its picture
+/// shares the maps, and drew the light through the walls without one. A
+/// studio spot or softbox weighs wherever it is: a front light stands behind
+/// the camera.
 fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
     let projector = light.projector?;
     if lamps::is_painted(light) {
@@ -521,8 +539,17 @@ fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
     if is_placed(light) {
         return view.placed_shadows.then_some(PLACED_PRIORITY);
     }
+    if !view.projector_shadows {
+        return None;
+    }
+    let weight = |eye, forward| spot_priority(light.position, projector.direction, light.radius / 1.5, eye, forward);
     let ahead = view.forward.dot(light.position - view.eye) > -light.radius;
-    (view.projector_shadows && ahead).then(|| spot_priority(light.position, projector.direction, light.radius / 1.5, view))
+    let main = ahead.then(|| weight(view.eye, view.forward));
+    let second = view
+        .frustum
+        .second_sees(light.position, light.radius)
+        .map(|s| weight(s.eye, s.forward));
+    main.into_iter().chain(second).reduce(f32::max)
 }
 
 /// The avatar that wears the light, if any: a parent up its link is one
@@ -832,6 +859,11 @@ impl Scene {
         let from = LightView {
             eye: capture.origin,
             range: if capture.sky_only { view.range } else { capture.reach },
+            // (from the probe alone: the second camera's eye is not its own)
+            frustum: CullView {
+                second: None,
+                ..view.frustum
+            },
             ..*view
         };
         let mut objects = if view.max_lights > 0 {
@@ -862,7 +894,6 @@ impl Scene {
             objects.clear();
             return;
         }
-        let eye = view.eye;
         for idx in objects.drain(..) {
             if !world.parcel_object_visible(idx) {
                 continue;
@@ -888,14 +919,14 @@ impl Scene {
             if filtered && !light_visible(worn(world, o), world.agent_id, photo_attached, view.others_attached_lights) {
                 continue;
             }
-            let dist = light_dist(center, l.radius, eye);
-            if dist >= view.range {
-                continue;
-            }
             // deferred SL lights reach 1.5x their radius with half the
             // falloff (pipeline.cpp: getLightRadius() * 1.5,
             // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
             let radius = (l.radius * 1.5).clamp(0.1, 30.0);
+            let dist = seen_dist(view, center, l.radius, radius);
+            if dist >= view.range {
+                continue;
+            }
             let mut position = center;
             let mut projector = None;
             let mut texture = None;
@@ -1129,6 +1160,61 @@ mod tests {
         assert_eq!(slots.lights, targets);
         assert_eq!(slots.fade[..2], [1.0, 1.0]);
         assert!(slots.fade[2..].iter().all(|&fade| fade == 0.0));
+    }
+
+    #[test]
+    fn the_second_camera_keeps_the_lights_it_sees() {
+        // the main camera 300 m off, past the 128 m draw distance; the
+        // second camera 1.2 m before the face (camera/second.rs)
+        let mut view = camera(Vec3::new(300.0, 0.0, 1.5), Vec3::NEG_X);
+        let face = Vec3::new(0.0, 0.0, 1.6);
+        let light = face + Vec3::new(-0.3, 0.0, 0.0);
+        assert!(seen_dist(&view, light, 2.0, 3.0) >= view.range);
+        let second_eye = Vec3::new(-1.2, 0.0, 1.6);
+        let fov = 30f32.to_radians();
+        let look = glam::camera::rh::view::look_to_mat4(second_eye, Vec3::X, Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 0.75, 0.05);
+        view.frustum = view.frustum.with_second(look, proj, second_eye, fov, [360, 480]);
+        // #6890: the facelight lights the second camera's close-up
+        assert_eq!(seen_dist(&view, light, 2.0, 3.0), 0.0);
+        assert!(view.frustum.sphere_visible(light, 3.0));
+        // a light behind the second camera keeps the main camera's distance
+        let behind = Vec3::new(-20.0, 0.0, 1.6);
+        assert_eq!(seen_dist(&view, behind, 1.0, 1.5), light_dist(behind, 1.0, view.eye));
+    }
+
+    #[test]
+    fn a_projector_the_second_camera_sees_casts_shadows_there() {
+        // behind the main camera, before the second one
+        let mut view = camera(Vec3::new(300.0, 0.0, 1.5), Vec3::X);
+        view.projector_shadows = true;
+        let at = Vec3::new(3.0, 0.0, 1.6);
+        let mut light = candidate(&view, 0, at, 2.0).light;
+        assert_eq!(shadow_weight(&light, &view), None, "a bulb");
+        let params = Vec3::new(1.5, 10.0, 0.0);
+        light.projector = Some(Projector::new(at, glam::Quat::IDENTITY, Vec3::ONE, light.radius, params, 0));
+        assert_eq!(shadow_weight(&light, &view), None, "behind the only camera");
+        let (eye, fov) = (Vec3::new(-1.2, 0.0, 1.6), 30f32.to_radians());
+        let second = |forward: Vec3| {
+            let look = glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z);
+            let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 0.75, 0.05);
+            LightView {
+                frustum: view.frustum.with_second(look, proj, eye, fov, [360, 480]),
+                ..view
+            }
+        };
+        let seen = shadow_weight(&light, &second(Vec3::X)).expect("seen by the second camera");
+        assert_eq!(shadow_weight(&light, &second(Vec3::NEG_X)), None, "behind both");
+        // the larger of the two views
+        let ahead = |v: LightView| LightView { forward: Vec3::NEG_X, ..v };
+        let far = shadow_weight(&light, &ahead(view)).expect("ahead of the main camera");
+        assert!(seen > far);
+        assert_eq!(shadow_weight(&light, &ahead(second(Vec3::X))), Some(seen));
+        let off = LightView {
+            projector_shadows: false,
+            ..second(Vec3::X)
+        };
+        assert_eq!(shadow_weight(&light, &off), None);
     }
 
     /// A camera at `eye` looking along `forward`, 60° of vertical field, 16:9.
@@ -1639,9 +1725,9 @@ mod tests {
     fn the_projector_that_weighs_most_on_screen_comes_first() {
         let view = camera(Vec3::ZERO, Vec3::X);
         let down = Vec3::NEG_Z;
-        let near = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 10.0, &view);
-        let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, &view);
-        let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, &view);
+        let near = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 10.0, view.eye, view.forward);
+        let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, view.eye, view.forward);
+        let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, view.eye, view.forward);
         assert!(near > far && near > small, "{near} {far} {small}");
     }
 
