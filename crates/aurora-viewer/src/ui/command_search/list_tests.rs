@@ -9,6 +9,7 @@ use aurora_i18n::UiUpper;
 use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, pos2};
 
 mod answers;
+mod help;
 mod timers;
 
 struct Bench {
@@ -26,6 +27,8 @@ struct Bench {
     time: f64,
     /// The viewer's window has the focus.
     focused: bool,
+    /// The region lets the avatar live here.
+    can_set_home: bool,
     action: Option<Action>,
     /// What an entry of the menus did at once.
     bar: Option<BarAction>,
@@ -54,6 +57,7 @@ impl Bench {
             environments: Default::default(),
             time: 0.0,
             focused: true,
+            can_set_home: false,
             action: None,
             bar: None,
             shapes: Vec::new(),
@@ -71,7 +75,8 @@ impl Bench {
             events,
             ..Default::default()
         };
-        let status = crate::ui::bars::islands::tests::status(false, false);
+        let mut status = crate::ui::bars::islands::tests::status(false, false);
+        status.can_set_home = self.can_set_home;
         let out = crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
             if self.search.is_open() {
                 let preferences = Preferences {
@@ -1349,6 +1354,61 @@ fn log_out_and_teleport_home_ask_first() {
         assert_eq!(b.action, Some(asks));
         assert!(b.bar.is_none(), "{name} waits for the answer");
     }
+}
+
+/// The home there was before is lost: the second press sets the new one.
+#[test]
+fn set_home_to_here_asks_in_its_row() {
+    let (name, question) = (tr!("world-set-home-here"), tr!("command-search-asks-home"));
+    let used = |b: &Bench| !b.search.usage.most_used(usage::now()).is_empty();
+    let set = |b: &Bench| matches!(b.bar, Some(BarAction::SetHome));
+    let mut b = Bench::new();
+    b.can_set_home = true;
+    b.type_in(name);
+    if b.search.lit().is_none() {
+        b.press(Key::ArrowDown);
+    }
+    assert_eq!(b.lit(), name);
+    // held down, it only asks; and so does a double one
+    for _ in 0..90 {
+        b.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    }
+    b.let_go(Key::Enter);
+    assert!(b.text_at(question).is_some(), "asked");
+    assert!(b.bar.is_none() && b.search.is_open() && !used(&b), "nothing is done yet");
+    b.press(Key::Escape);
+    assert!(b.text_at(question).is_none() && b.search.is_open(), "Escape ends the question only");
+    b.press(Key::Enter);
+    b.press(Key::Enter);
+    assert!(b.text_at(question).is_some() && b.bar.is_none(), "a double Enter");
+    b.press(Key::ArrowDown);
+    b.press(Key::ArrowUp);
+    assert_eq!(b.lit(), name);
+    assert!(b.text_at(question).is_none(), "an arrow");
+    // Ctrl+Enter, which leads a setting to its page, asks too
+    for modifiers in [Modifiers::NONE, Modifiers::COMMAND] {
+        b.press_with(Key::Enter, modifiers);
+        assert!(b.text_at(question).is_some() && b.bar.is_none(), "{modifiers:?}");
+        b.press(Key::Escape);
+    }
+    b.press(Key::Enter);
+    b.wait();
+    b.press(Key::Enter);
+    assert!(set(&b) && !b.search.is_open() && used(&b), "the second one sets it");
+
+    // with the pointer
+    let mut b = Bench::new();
+    b.can_set_home = true;
+    b.type_in(name);
+    // (until the row is not greyed any more)
+    b.wait();
+    // (its name is in the field too)
+    let row = b.text_at(tr!("common-world")).expect("where it lives, in its row");
+    b.click(row);
+    assert!(b.text_at(question).is_some() && b.bar.is_none(), "asked");
+    b.wait();
+    b.click(row);
+    assert!(set(&b) && !b.search.is_open());
 }
 
 #[test]

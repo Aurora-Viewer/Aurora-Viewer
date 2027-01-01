@@ -662,6 +662,12 @@ pub fn format(key: &'static str, args: &FluentArgs<'_>) -> String {
     wrap_owned(format_catalog(current(), key, args))
 }
 
+/// As [`format`], with nothing replaced in what the user typed: an `L$` in it
+/// stays on a grid with a money of its own. For a message without money.
+pub fn format_typed(key: &'static str, args: &FluentArgs<'_>) -> String {
+    format_catalog(current(), key, args)
+}
+
 pub fn format_in(language: &str, key: &'static str, args: &FluentArgs<'_>) -> String {
     wrap_owned(format_catalog(catalog_for(language), key, args))
 }
@@ -740,6 +746,16 @@ macro_rules! tr {
         let mut args = $crate::Args::new();
         $(args.set(stringify!($name), $value);)+
         $crate::format($key, &args)
+    }};
+}
+
+/// `tr!` around what the user typed ([`format_typed`]).
+#[macro_export]
+macro_rules! tr_typed {
+    ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {{
+        let mut args = $crate::Args::new();
+        $(args.set(stringify!($name), $value);)+
+        $crate::format_typed($key, &args)
     }};
 }
 

@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use super::blend_order::{self, BlendEntry};
-use super::{CullView, Scene};
+use super::{CullView, ObjGpu, Scene};
 
 /// Half size of the framed square around an avatar (m): body, hair, worn
 /// objects.
@@ -92,6 +92,7 @@ pub struct Far {
     pub idx: usize,
     /// One of the avatar's face records, for camera clicks only.
     pub record: u32,
+    /// Where it is drawn (`ObjGpu::body_place`): its picture's middle.
     pub center: Vec3,
     pub distance: f32,
     pub in_view: bool,
@@ -229,7 +230,13 @@ impl Scene {
     /// There is only one full-avatar limit.
     pub(super) fn full_avatars(&self, avatars: &[(f32, usize)], view: &CullView) -> Vec<bool> {
         let adaptive = self.geometry_pressure != 0;
-        let in_view = |i: usize| Some(i) == self.agent_idx || self.gpu.get(i).is_some_and(|g| view.sphere_visible(g.center, 1.6));
+        // (with a place for everyone, their order changes nothing)
+        let worn = if avatars.len() > self.max_avatars {
+            self.worn_in_view(view)
+        } else {
+            Default::default()
+        };
+        let in_view = |i: usize| Some(i) == self.agent_idx || self.gpu.get(i).is_some_and(|g| g.body_in_view(view)) || worn.contains(&i);
         let mut ranked: Vec<(f32, usize)> = if !adaptive && self.loading.deferred.is_empty() {
             avatars.to_vec()
         } else {
@@ -273,6 +280,43 @@ impl Scene {
             &self.avatar_keep_full,
             self.avatar_keep_full_within,
         )
+    }
+
+    /// How far avatar `i` is from the eye, for its rank: ours comes first.
+    pub(super) fn avatar_distance(&self, i: usize, g: &ObjGpu, eye: Vec3) -> f32 {
+        if Some(i) == self.agent_idx {
+            -1.0
+        } else {
+            g.body_place().distance(eye)
+        }
+    }
+
+    /// The avatars of `avatars` (distance, slot) drawn as a card: those not
+    /// in `full`, within the draw distance. As when drawn in full, one still
+    /// loading is a cloud until it is complete, and one over the complexity
+    /// limit is its silhouette.
+    pub(super) fn carded_avatars(&self, avatars: &[(f32, usize)], full: &[bool], view: &CullView) -> Vec<Far> {
+        avatars
+            .iter()
+            .filter(|(_, index)| !full.get(*index).copied().unwrap_or(false))
+            .filter(|(_, index)| !self.portals.planes.contains_key(index))
+            .filter_map(|&(d, i)| {
+                let g = self.gpu.get(i)?;
+                let loading = self.loading.blocks(i, self.hide_loading);
+                (d < self.draw_distance && !g.faces.is_empty() && !loading).then(|| Far {
+                    idx: i,
+                    record: if self.geometry_pressure > 0 && self.ready_for_focus(i) {
+                        g.faces[0].record
+                    } else {
+                        u32::MAX
+                    },
+                    center: g.body_place(),
+                    distance: d,
+                    in_view: g.body_in_view(view),
+                    silhouette: self.too_complex.contains(&i),
+                })
+            })
+            .collect()
     }
 }
 
@@ -570,7 +614,7 @@ pub fn add_blend(captures: &mut [ImpostorCapture], mut entries: Vec<(usize, Blen
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use aurora_render::DrawCmd;
     use std::time::Duration;
@@ -633,6 +677,158 @@ mod tests {
         // the view still takes none (Aurora issue 5184)
         scene.geometry_pressure = 0;
         assert_eq!(selected(&scene), [0, 2, 3, 4], "those in view by distance");
+    }
+
+    /// An eye at 1 m turned by `turn` degrees from +X, in a 16:9 window.
+    pub(in crate::scene) fn turned_view(turn: f32) -> CullView {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let fov = std::f32::consts::FRAC_PI_3;
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 16.0 / 9.0, 0.1);
+        let look = glam::camera::rh::view::look_at_mat4(Vec3::Z, Vec3::Z + Vec3::new(cos, sin, 0.0), Vec3::Z);
+        CullView::new(proj * look, Vec3::Z, 900.0, fov)
+    }
+
+    /// Ours (slot 0) behind the eye, a couple (slots 1 and 2) that dances 4 m
+    /// before it while their seats are `away` from where they are drawn, and
+    /// 14 people standing behind them.
+    fn seated_couple(away: Vec3) -> (Scene, [Vec3; 2]) {
+        use crate::scene::{AvatarLibrary, Pass, tests::test_face};
+        let mut scene = Scene::new(Default::default(), std::sync::Arc::new(AvatarLibrary::load()));
+        scene.agent_idx = Some(0);
+        scene.geometry_pressure = 0;
+        scene.draw_distance = 128.0;
+        scene.max_avatars = 11;
+        scene.gpu.resize_with(17, ObjGpu::default);
+        let dancers = [Vec3::new(4.0, 0.3, 1.0), Vec3::new(4.0, -0.3, 1.0)];
+        for (i, g) in scene.gpu.iter_mut().enumerate() {
+            let (body, seat) = match i {
+                0 => (Vec3::new(-3.0, 0.0, 1.0), Vec3::ZERO),
+                1 | 2 => (dancers[i - 1], away),
+                _ => (Vec3::new(13.0 + i as f32 * 0.5, (i % 5) as f32 - 2.0, 1.0), Vec3::ZERO),
+            };
+            g.is_avatar = true;
+            g.center = body + seat;
+            g.posed_sphere = Some((body, 1.1));
+            g.faces.push(test_face(Pass::Opaque, false));
+        }
+        (scene, dancers)
+    }
+
+    /// Who is drawn in full and who has a card in `view`, as the lists ask.
+    pub(in crate::scene) fn drawn(scene: &Scene, view: &CullView) -> (Vec<bool>, Vec<Far>) {
+        let mut avatars: Vec<(f32, usize)> = scene
+            .gpu
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (scene.avatar_distance(i, g, view.eye), i))
+            .collect();
+        avatars.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let full = scene.full_avatars(&avatars, view);
+        let cards = scene.carded_avatars(&avatars, &full, view);
+        (full, cards)
+    }
+
+    #[test]
+    fn a_seated_dancer_never_vanishes_while_their_body_is_on_screen() {
+        for away in [Vec3::ZERO, Vec3::Y * -2.5, Vec3::Y * 2.5, Vec3::Y * -6.0, Vec3::new(3.0, 5.0, -1.0)] {
+            let (scene, dancers) = seated_couple(away);
+            for turn in -60..=60 {
+                let view = turned_view(turn as f32);
+                let (full, cards) = drawn(&scene, &view);
+                for (i, body) in [1, 2].into_iter().zip(dancers) {
+                    let shown = full[i] || cards.iter().any(|c| c.idx == i && c.in_view);
+                    assert!(
+                        shown || !view.sphere_visible(body, 0.3),
+                        "seat {away} from the body, camera turned {turn} degrees: dancer {i} is on screen and not drawn"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_seat_on_screen_takes_no_place_for_a_body_out_of_it() {
+        // the seats straight ahead, their dancers drawn behind the camera
+        let (mut scene, _) = seated_couple(Vec3::ZERO);
+        for i in [1, 2] {
+            scene.gpu[i].posed_sphere = Some((Vec3::new(-4.0, 0.0, 1.0), 1.1));
+        }
+        scene.max_avatars = 5;
+        let (full, cards) = drawn(&scene, &turned_view(0.0));
+        assert!(!full[1] && !full[2], "nobody sees them");
+        assert_eq!(full.iter().filter(|f| **f).count(), 5);
+        assert!(cards.iter().filter(|c| c.idx <= 2).all(|c| !c.in_view));
+    }
+
+    #[test]
+    fn a_card_is_framed_on_the_body_not_on_its_seat() {
+        let (mut scene, dancers) = seated_couple(Vec3::new(0.0, -2.5, 0.4));
+        // (ours alone in full)
+        scene.max_avatars = 1;
+        let view = turned_view(0.0);
+        let (_, cards) = drawn(&scene, &view);
+        let pair: Vec<Far> = cards.into_iter().filter(|c| c.idx <= 2).collect();
+        assert_eq!(pair.len(), 2);
+        let plan = Impostors::default().plan(&pair, view.eye, Instant::now());
+        assert_eq!((plan.captures.len(), plan.sprites.len()), (2, 2));
+        for (i, body) in [1, 2].into_iter().zip(dancers) {
+            let capture = &plan.captures[plan.capture[&i]];
+            let seen = capture.view.transform_point3(body);
+            // (a body 1.1 m around fits in the frame, give or take its corners)
+            assert!(
+                seen.truncate().abs().max_element() <= HALF - 1.0,
+                "dancer {i} is {seen} from the middle of their picture"
+            );
+            assert!(
+                plan.sprites.iter().any(|s| Vec3::from(s.center).distance(body) <= HALF - 1.0),
+                "dancer {i} has no card where they dance"
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_at_its_place_keeps_its_card_there() {
+        let (mut scene, _) = seated_couple(Vec3::ZERO);
+        scene.max_avatars = 1;
+        // an arm raised: the middle of the body moves, the avatar does not
+        let (body, r) = scene.gpu[1].posed_sphere.expect("posed");
+        scene.gpu[1].posed_sphere = Some((body + Vec3::new(0.0, 0.15, 0.2), r));
+        // not posed yet: where the region says
+        scene.gpu[2].posed_sphere = None;
+        let (_, cards) = drawn(&scene, &turned_view(0.0));
+        for i in [1, 2] {
+            let card = cards.iter().find(|c| c.idx == i).expect("a card");
+            assert_eq!(card.center, scene.gpu[i].center);
+        }
+    }
+
+    #[test]
+    fn a_body_is_measured_as_far_as_an_animation_takes_it() {
+        let (mut scene, _) = seated_couple(Vec3::ZERO);
+        let id = uuid::Uuid::from_u128(0xDA);
+        let rig = scene.avatar_lib.rig.clone();
+        let (palette, binds) = (scene.palette_base(id), scene.skin_binds.system(&rig));
+        scene.system_bounds = vec![crate::scene::animesh::JointBounds {
+            joint: 0,
+            min: Vec3::splat(-0.5),
+            max: Vec3::splat(0.5),
+        }];
+        let bind = scene.skin_binds.list()[binds as usize];
+        let seat = Vec3::new(128.0, 128.0, 25.0);
+        let mut measured = |away: Vec3, size: f32| {
+            let drawn = glam::Mat4::from_scale_rotation_translation(Vec3::splat(size), glam::Quat::IDENTITY, away);
+            let pose = drawn * glam::Mat4::from_cols_array_2d(&bind.inverse_bind).inverse();
+            scene.palettes[palette as usize + bind.joint[0] as usize] = pose.to_cols_array_2d();
+            scene.posed_avatar_sphere(id, palette, binds, glam::Mat4::from_translation(seat), seat)
+        };
+        // an animation moves a body by 5 m at most on each axis
+        // (LL_MAX_PELVIS_OFFSET)
+        for away in [Vec3::ZERO, Vec3::Y * 3.0, Vec3::Y * 5.0, Vec3::new(5.0, -5.0, 5.0)] {
+            let (c, _) = measured(away, 1.0).unwrap_or_else(|| panic!("a body {away} from its seat is not measured"));
+            assert!(c.distance(seat + away) < 1e-3, "{c}");
+        }
+        assert_eq!(measured(Vec3::X * 40.0, 1.0), None, "thrown away by a palette not posed yet");
+        assert_eq!(measured(Vec3::ZERO, 0.0), None, "collapsed by it");
     }
 
     #[test]

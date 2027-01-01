@@ -51,6 +51,39 @@ With Standard, Photo quality uses MSAA, up to 8×. If the video memory has no
 room for Exact, the photo is taken in Standard and the viewer says so. A Mac
 cannot draw Exact: photos there are sorted as in Standard and keep their MSAA.
 
+## True lens
+
+The usual depth of field blurs a finished picture, which shows around hair, in
+mirrors and through glass. **True lens**, under **Depth of field**, makes the
+photo of 32 to 256 pictures taken from all over the lens instead. Turn on
+**Freeze world** to see it in the viewfinder: the usual blur shows while
+anything moves, the true one about half a second after the camera stops. The
+panel says how long a photo of the chosen size takes, and why the photo has
+the usual blur when a true lens cannot make it: with a light painting, a
+strobe or a 360° photo. **Largest blur** is greyed, as a true lens has none.
+With **Highlights** up, every lamp out of focus is an even disc.
+
+## Open shutter: light painting and strobe
+
+The **Open shutter** button of the dock opens a panel with two pages; the page
+chosen is the effect the photo has. Both work in the Avatar Studio too, which
+has a painting and a recording of its own. Nothing of them is sent nor saved:
+they last until you clear them, teleport, change region or log out.
+
+- **Light painting**: the world freezes. Turn **Paint** on and drag with the
+  left button to draw with a light; the mouse wheel pushes it away or brings
+  it closer meanwhile. **Orb** shines all round and leaves a trail, **Torch**
+  points at your subject and casts shadows. Each stroke of the list can be
+  recolored, hidden or removed, and Undo and Redo go back and forth. Escape
+  ends a stroke, then turns **Paint** off.
+- **Strobe**: **Record** takes up to 10 seconds of you, or of the avatars you
+  focus on (four at most). Then choose how many **Poses** the photo shows, from
+  where to where on the timeline, and **Solid** or **Ghosts**, whose earlier
+  poses can fade. Move the camera around them before the photo.
+
+A 360° photo and a transparent background are greyed while either shows. A
+large photo takes longer, with its progress shown; Escape stops it.
+
 ## Filters and effects
 
 **Filters and effects**: the dock's three-circle button (or the **Filters**
@@ -77,6 +110,12 @@ add or remove them (a whole avatar with its attachments, a whole linkset),
 listed by name with a cross each. With a transparent background (the
 default) the photo has no sky, ground or water and is saved as a PNG whose
 transparency follows the real edges, soft hair included.
+
+A large photo is drawn in several parts and can take a few seconds. It keeps
+what was isolated when you pressed the shutter, so you can go on and change
+the choice for the next one. Leave photo mode meanwhile and it closes once the
+photo is finished (a photo with light painting, strobe or the true lens stops
+instead).
 
 **My choice** also takes the HUDs you wear: they all show while you choose,
 and a click on one adds or removes it without pressing its buttons. Once you

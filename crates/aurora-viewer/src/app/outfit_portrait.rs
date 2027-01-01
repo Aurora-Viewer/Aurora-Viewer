@@ -236,6 +236,7 @@ impl App {
             // the square viewfinder, not the Photo floater: a minimized
             // Photo panel stays as it was
             self.panels.snapshot = true;
+            self.snapshots.mode_stays();
         } else if !batch {
             crate::ui::widgets::open_floater(&self.egui_ctx, window::WINDOW, &mut true);
         }

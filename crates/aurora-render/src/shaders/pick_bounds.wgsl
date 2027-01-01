@@ -1,6 +1,6 @@
 // The 2x2 camera for a drawn pick is usually much narrower than the
 // scene. Keep each command in its slot, including equal-depth ties.
-// Never change the commands for the main camera or the next frame.
+// The late hover pass borrows the spent shadow and reflection bins.
 struct Bounds {
     planes: array<vec4<f32>, 4>,
     eye: vec4<f32>,
@@ -47,14 +47,14 @@ const FACE_OLD_LEVEL: u32 = 32u;
 @group(0) @binding(1) var<storage, read> faces: array<CullFace>;
 @group(0) @binding(2) var<storage, read> objects: array<CullObject>;
 @group(0) @binding(3) var<storage, read> spheres: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read> bins: array<Draw>;
+@group(0) @binding(4) var<storage, read_write> bins: array<Draw>;
 @group(0) @binding(5) var<storage, read> counts: array<u32>;
 @group(0) @binding(6) var<storage, read> blended: array<Draw>;
-@group(0) @binding(7) var<storage, read_write> picked: array<Draw>;
 
 // The main bins, then those of the faces with water or snow on them
 // (cull.wgsl BIN_WEATHER).
 const BINS: u32 = 8u;
+const BIN_SHADOW: u32 = 4u;
 const BIN_WEATHER: u32 = 31u;
 
 fn misses(d: Draw) -> bool {
@@ -111,5 +111,6 @@ fn trim_pick(@builtin(global_invocation_id) id: vec3<u32>) {
     if (d.instances == 1u && d.count != 0u && misses(d)) {
         d.count = 0u;
     }
-    picked[at] = d;
+    // The host checks that the output ends before the projector bins.
+    bins[BIN_SHADOW * view.sizes.x + at] = d;
 }

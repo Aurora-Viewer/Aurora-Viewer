@@ -1069,12 +1069,15 @@ impl FrameGen {
     /// thread. `labelled`: the generated frame with the world labels moved
     /// onto it and the window's image after those labels (fg_labels.rs), in
     /// the place of the generated frame and the scene before the interface.
+    /// `over`: for a real frame whose alpha holds what its interface covers
+    /// (fg_interface.rs).
     pub(crate) fn present(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: u64,
         labelled: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        over: crate::fg_interface::Over,
     ) {
         let generated = self.generated.take();
         let wanted = self.wanted(frame);
@@ -1083,7 +1086,7 @@ impl FrameGen {
         };
         let picture = generated.and_then(|slot| self.frames.as_ref().map(|s| labelled.unwrap_or((&s.result.1, &s.scene[slot].1))));
         let shown_generated = picture.is_some();
-        let handed = pr.present(device, queue, frame, picture);
+        let handed = pr.present(device, queue, frame, picture, over);
         // the test modes' files: the frames as shown, the images moving
         // the labels
         if handed && wanted {
