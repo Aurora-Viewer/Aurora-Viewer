@@ -133,14 +133,10 @@ impl<'a> Wardrobe<'a> {
                 let full = self.full && item.asset_type == CLOTHING && !single;
                 let replaces = full || single;
                 let goes = self.in_its_place(item).filter(|_| replaces);
-                let free = if full {
-                    // (a lock on a layer under it does not keep the top one)
-                    wear.add && goes.is_some_and(|top| self.locks.can_remove(top.id))
-                } else if single {
-                    wear.replace
-                } else {
-                    wear.add
-                };
+                // (without room a lock on any layer of its type keeps it off, as
+                // in Firestorm, though only the top one would go)
+                let free = if replaces { wear.replace } else { wear.add };
+                let free = free && (!full || goes.is_some());
                 acts.locked = !free;
                 let label = if replaces { tr!("common-wear") } else { tr!("common-add") };
                 acts.enter = Deed::new("plus", label, free, act(ItemDo::Add));
@@ -297,9 +293,9 @@ mod tests {
         assert_eq!(acts(&world, &worn[1..], &shirt).again, None, "room for one");
     }
 
-    /// Only the top layer goes then: a lock on one under it keeps nothing.
+    /// As in Firestorm, also where the locked one is under the one that goes.
     #[test]
-    fn with_every_layer_worn_only_a_lock_on_the_top_one_greys_the_row() {
+    fn with_every_layer_worn_a_lock_on_any_of_its_type_greys_the_row() {
         let mut world = demo();
         let agent = Uuid::from_u128(1);
         crate::world::appearance::seed_demo_layers(&mut world.inventory, agent);
@@ -324,17 +320,20 @@ mod tests {
         }
         world.rlva_configure(true);
         world.rlva_console_input("@detachallthis:Kept=n");
-        for (kept, free) in [(lowest, true), (top, false)] {
+        for kept in [None, Some(lowest), Some(top)] {
             for id in [lowest, top] {
-                let parent = if id == kept { Uuid::from_u128(9201) } else { root };
+                let parent = if Some(id) == kept { Uuid::from_u128(9201) } else { root };
                 world.inventory.items.get_mut(&id).expect("a tattoo").parent = parent;
             }
             world.inventory.generation += 1;
             let wardrobe = Wardrobe::wearing(&world, worn.clone());
-            assert!(!wardrobe.locks.can_remove(kept), "{kept}: it is locked");
+            for id in [lowest, top] {
+                assert_eq!(wardrobe.locks.can_remove(id), Some(id) != kept, "{id}");
+            }
             let acts = wardrobe.item(&tattoo);
             assert_eq!(acts.goes, Some(top));
-            assert_eq!((acts.enter.enabled, acts.locked), (free, !free), "{kept}");
+            let free = kept.is_none();
+            assert_eq!((acts.enter.enabled, acts.locked), (free, !free), "{kept:?}");
             assert!(wardrobe.item(&physics).enter.enabled, "it has a place of its own");
         }
     }
