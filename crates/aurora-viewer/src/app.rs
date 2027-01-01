@@ -3667,14 +3667,6 @@ impl App {
                         let _ = self.world.apply(NetEvent::Appearance(a));
                     }
                 }
-                NetCommand::RequestServerAppearance { cof_version } => {
-                    log::info!("demo UpdateAvatarAppearance: COF version {cof_version}");
-                    let agent = self.world.agent_id;
-                    if let Some(mut a) = self.world.appearance_watch.take_dropped(&agent) {
-                        a.cof_version = *cof_version;
-                        let _ = self.world.apply(NetEvent::Appearance(a));
-                    }
-                }
                 NetCommand::IncrementCofVersion => {
                     // the server's answer: the folder's version, one step on
                     let version = self
@@ -3686,6 +3678,14 @@ impl App {
                         .map(|f| f.info.version + 1);
                     log::info!("demo IncrementCOFVersion: {version:?}");
                     let _ = self.world.apply(NetEvent::CofVersionIncremented(version));
+                }
+                NetCommand::RequestServerAppearance { cof_version } => {
+                    log::info!("demo UpdateAvatarAppearance: COF version {cof_version}");
+                    let agent = self.world.agent_id;
+                    if let Some(mut a) = self.world.appearance_watch.take_dropped(&agent) {
+                        a.cof_version = *cof_version;
+                        let _ = self.world.apply(NetEvent::Appearance(a));
+                    }
                 }
                 _ => {}
             }
@@ -13317,7 +13317,6 @@ impl App {
         if self.in_world() {
             self.session_heartbeat(now);
         }
-        self.end_timers(now);
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
@@ -13458,9 +13457,13 @@ impl App {
             self.inventory_ui.expand_all = Some(true);
         }
         self.sync_chat_log();
+        let held_back = self.world.status.dnd;
         if !still {
             self.pump_network_events(t_ev);
         }
+        // (after the events: a logout among them takes the notices it finds,
+        // and do not disturb with them)
+        self.end_timers(now, held_back);
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
         self.world.inventory.material_variants.poll();
@@ -13740,6 +13743,21 @@ impl App {
                 // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
                 for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
                     self.world.apply(event);
+                }
+                // AURORA_DEMO_CHATLOG=restore:senders: the member speaks (#6539)
+                let transcripts = self.world.chat_log.dir();
+                if let Some(event) = crate::demo::chatlog::restore_senders_event(self.frame_count, self.world.agent_id, transcripts) {
+                    self.world.apply(event);
+                }
+                // restore:senders:history: its History window, once the group
+                // has the name its file is under
+                if self.world.groups.group(&crate::demo::DEMO_GROUP2).is_some() && crate::demo::chatlog::restore_senders_history_due() {
+                    let (title, source) = self.world.transcript_of(Some(crate::demo::DEMO_GROUP2));
+                    ui::widgets::place_floater(&self.egui_ctx, "chat_history", egui::pos2(680.0, 44.0), egui::vec2(560.0, 560.0));
+                    self.open_history(None, title, source);
+                    if crate::demo::chatlog::restore_senders_alone() {
+                        self.panels.chat = false;
+                    }
                 }
             }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
@@ -24674,6 +24692,7 @@ impl App {
                     &self.avatar_pics,
                     &self.world,
                     &mut self.chat_ui.wanted_names,
+                    &mut self.chat_ui.wanted_pics,
                 ) && let Err(e) = crate::logging::open_directory(&dir)
                 {
                     log::warn!("cannot open the transcripts folder: {e}");
@@ -28312,7 +28331,10 @@ impl ApplicationHandler for App {
                 match mode {
                     Mode::Restore => {
                         if let Some(dir) = self.world.chat_log.dir() {
-                            chatlog::clear_restore_echo(dir, self.world.agent_id);
+                            chatlog::clear_restore_group(dir, self.world.agent_id);
+                            if let Err(e) = chatlog::seed_restore_senders(dir, self.world.agent_id, &self.world.own_name()) {
+                                log::warn!("demo transcripts not written: {e}");
+                            }
                         }
                         chatlog::seed_restore(&mut self.world);
                         self.world.restore_open_ims(true);

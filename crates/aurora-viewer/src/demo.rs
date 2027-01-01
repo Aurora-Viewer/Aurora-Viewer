@@ -3886,6 +3886,8 @@ fn demo_profile(id: Uuid) -> aurora_net::AvatarProfile {
             p.sl_image = tags::picture_texture(3);
         } else if id == DEMO_AGENT {
             p.sl_image = tags::picture_texture(0);
+        } else if chatlog::has_sender_picture(&id) {
+            p.sl_image = tags::picture_texture(2);
         }
     }
     // AURORA_DEMO_PEOPLE: what the rows and the sheet show of them
@@ -4308,7 +4310,7 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                         if let Some(name) = minimap_name_for(id) {
                             return (*id, name.legacy_first, name.legacy_last);
                         }
-                        if let Some((first, last, _)) = group::member_name(id) {
+                        if let Some((first, last, _)) = group::member_name(id).or_else(|| chatlog::sender_name(id)) {
                             return (*id, first.to_owned(), last.to_owned());
                         }
                         let n = (id.as_u128() & 0xFF) as usize % names.len();
@@ -4342,7 +4344,7 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                             resident
                         } else if let Some(resident) = tags::name(id) {
                             resident
-                        } else if let Some(member) = group::member_name(id) {
+                        } else if let Some(member) = group::member_name(id).or_else(|| chatlog::sender_name(id)) {
                             member
                         } else if let Some((first, sample)) = &glyphs {
                             (first.as_str(), "Resident", sample.display_name)
@@ -5857,6 +5859,11 @@ fn caps() -> std::collections::HashMap<String, String> {
         .chain(region::open_settings_caps())
         .chain(chatlog::service_caps())
         .collect();
+    // AURORA_DEMO_REBAKE=1: a region with IncrementCOFVersion, so a rebake
+    // steps the outfit version and then asks for its bake (both logged)
+    if std::env::var_os("AURORA_DEMO_REBAKE").is_some() {
+        caps.insert("IncrementCOFVersion".to_owned(), "demo://cof-version".to_owned());
+    }
     // a region that bakes, to try `world/appearance_watch`
     if std::env::var_os("AURORA_DEBUG_DROP_APPEARANCE").is_some() {
         for name in ["UpdateAvatarAppearance", "IncrementCOFVersion"] {

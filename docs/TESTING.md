@@ -2689,8 +2689,22 @@ when unfocused") is ignored during a screenshot.
   Check also: `avatars` then Enter opens Preferences, Avatars and `appearance`
   the Appearance window (no switch of Rendering types is run by its name);
   `log` then Enter opens the exit dialog and `teleport home` then Enter asks
-  under "Ask before teleporting"; with many landmarks or presets their
+  under "Ask before teleporting"; `set home` with
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=enter` shows "Press Enter again to set
+  your home here" in its row, and `enter,left,enter` sets it (at
+  `AURORA_FPS_LIMIT=60`: an answer counts half a second after the question);
+  with many landmarks or presets their
   sub-menus scroll and "Show on map" stays reachable.
+  The help: `'AURORA_DEMO_COMMAND_SEARCH=?'` (quoted: a shell reads a bare `?`)
+  shows it in place of the list, as the `?` at the field's right end does. With
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=down,enter` the second example, `world map`,
+  goes into the field and its row is lit; with `escape` the field is empty
+  again, with `escape,escape` Quick Find is closed. An example never runs its
+  row: that takes another Enter, half a second later at the earliest. A saved
+  place is an example where the avatar has a landmark
+  (`AURORA_DEMO_MAP=landmarks`), and `t` can be chosen while a timer runs
+  (`AURORA_DEMO_TIMERS=5m tea`). Everything fits without scrolling, except with
+  a larger text (Preferences › Accessibility).
   The calculator: `AURORA_DEMO_COMMAND_SEARCH=1+1` lists "= 2" first, lit, and
   `1234567*2` lists "= 2,469,134" (`2 469 134` with `--language fr`, where
   `1,5+2` is 3,5). `1+1,run` copies it: "Copied: 2" stands where the palette
@@ -2718,7 +2732,11 @@ when unfocused") is ignored during a screenshot.
   keyboard when the menu opens). Capture frame
   620: the matching entries of every sub-menu under their path heading
   (`home`: Teleport home under Me, Set home to here under World), or the "No
-  entry matches" line. A broad query (`e`) scrolls under the field, and a
+  entry matches" line. The entry closest to the query stands first and is
+  lit, by Quick Find's rules (`log`: Conversation log above Log out, which is
+  first by its whole name), and the others follow in the menus' order. With
+  nothing found as typed, a letter off (`proprty`: Property lines) and a few
+  letters in order (`wmap`: World map) find entries too. A broad query (`e`) scrolls under the field, and a
   path met again (Me after Me › Avatar health) gets a divider, not its
   heading a second time. With `AURORA_DEMO_TOOLBAR=aurora-menu-bottom`
   (`aurora-menu-left`, `aurora-menu-right`) the button is in that bar, for
@@ -3008,6 +3026,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_MOVEMENT=surface\|underwater\|breaststroke\|backstroke\|crawl\|independent\|float-low\|float-high\|off\|run-fall\|run-ao\|run-drop\|passage-blocked\|passage-reached\|passage-pending\|passage-refused` | Movement options, local swimming poses, synthetic passage feedback and a refused passage |
 | `AURORA_DEMO_FLEXIBLE=1\|missing-params` | Flexible prims: gravity, tension, wind, force, moving parent and default-parameter fallback |
 | `AURORA_DEMO_TEXREFRESH=1\|auto` | "Refresh textures" on a panel whose cached texture is stale |
+| `AURORA_DEMO_REBAKE=1` (with `AURORA_DEMO_APPEARANCE=1`) | A region with `IncrementCOFVersion`: a rebake logs the version step and the bake request |
 | `AURORA_DEMO_SCULPT_ZERO=1` | Subtype-zero sculpt classification beside torus and sphere controls |
 | `AURORA_DEMO_SCULPT_MISSING=1\|late` | A sculpt whose map is missing: the sphere placeholder, then its torus with `late` |
 | `AURORA_DEMO_TEXTURE_MISSING=1` | Boxes whose texture is missing: the Legacy Viewer's grey, never the rez grid for ever |
@@ -3637,6 +3656,11 @@ bits`. All scenarios
 write `demo world click` / `demo world click result`; the camera's final
 focus can be compared with the visible cube/pane. Use the usual `blend-zero`,
 `mask-zero`, invisible build/menu and HUD scenarios for neighbouring behavior.
+
+`AURORA_DEMO_REBAKE=1` with `AURORA_DEMO_APPEARANCE=1` (which seeds the
+Current Outfit folder): the demo region offers `IncrementCOFVersion`. "Force
+appearance update (rebake)" logs `demo IncrementCOFVersion: Some(<n>)` and then
+`demo UpdateAvatarAppearance: COF version <n>`.
 
 `AURORA_DEMO_TEXREFRESH=1|auto`: a panel right of the avatar wears a texture
 whose file in the disk cache is stale, a grey picture crossed in red written
@@ -14116,7 +14140,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `other-grid` the warning of a grid whose folders cannot be told apart. The
   four lists are in memory during the run; no transcript is written or
   removed.
-- **`AURORA_DEMO_CHATLOG=im|find|history[:find]|offline|service[:skew|refine|self]|restore[:slow|echo]|import[:run|again|login|same|none]|shared[:on[:log]]|long:<n>[:scroll]`**:
+- **`AURORA_DEMO_CHATLOG=im|find|history[:find]|offline|service[:skew|refine|self]|restore[:slow|echo|senders[:history[:alone]]]|import[:run|again|login|same|none]|shared[:on[:log]]|long:<n>[:scroll]`**:
   the conversation history without a grid. The demo is its own
   "grid": its files are in
   `config\demo\accounts\<demo account uuid>\chat_logs\demo\`, never in
@@ -14222,8 +14246,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     run removes the group chat's undated and dated transcripts
     (`…-YYYY-MM.txt`) first, so the last run's lines do not come back as
     history, but only from the demo account's own transcript folder above
-    and only when the removal succeeds (`restore:echo: removed …` in the
-    log). With a folder picked in Preferences (`restore:echo: transcripts
+    and only when the removal succeeds (`restore: removed …` in the
+    log). With a folder picked in Preferences (`restore: transcripts
     in …` warning) or a file that could not be removed (`… not removed`
     warning), the files are kept and the earlier runs' lines come back as
     history above the new ones: count the lines from frame 600 only, or
@@ -14233,6 +14257,22 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     lines of this run, the first message shows once, the repeated sentence
     twice, and the log has one `dropped the invitation copy` line. Before
     the fix the first message showed twice.
+    `restore:senders` (#6539) gives the reopened group chat a history of
+    Wren, a member whose name is not cached, of ours, and of a resident
+    whose name never comes (Ash Meadow); its transcript is removed and
+    written again at each run, under the same conditions as `restore:echo`
+    (one that is not removed is never written over: the log says so).
+    Wren speaks at frame 900, and their name is then looked up. Capture at
+    frames 760 and 1300 with `AURORA_FPS_LIMIT=60`: Wren's two history lines
+    have no picture in the first image; in the second they have it and
+    their name opens the profile. Ash Meadow stays a bare name in both.
+    Where the transcript was not written, or once the transcripts folder was
+    changed, Wren says nothing.
+    `restore:senders:history` opens the group's History window beside the
+    conversation, where the same lines change the same way.
+    `restore:senders:history:alone` closes the conversation, and at frame
+    900 only Wren's name comes, without a message: nothing but the History
+    window draws them, and their two lines there must still get the picture.
   - `shared`: sharing the Legacy Viewer's folder (Preferences › Chat ›
     History). A synthetic Legacy Viewer folder,
     `chat_logs\demo-legacy-viewer\<first_last>.demo\`, rewritten at each

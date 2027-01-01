@@ -2896,6 +2896,12 @@ it stands for, a setting's key or a landmark's asset), so a list that changes
 under the same query never lets Enter run another row, not even a namesake: a
 lit row that goes lights nothing. An Enter typed with the query's last key runs
 the row that query selects.
+`ui/command_search/help.rs` draws the help in place of the rows, asked for by the
+`?` of the field or by `?` typed alone. Its words to try are one table
+(`EXAMPLES`), and `list_tests/help.rs` types each to check the row it brings: a
+new kind of word is a line in both. A word chosen goes into the field only; the
+press that chose it, held down or doubled, does nothing to the row it brings
+(`List::just_tried`).
 `ui/command_search/entries.rs` lists everything but the settings; the menus list
 their own entries (`ui/toolbar/commands.rs`, `scope`) and run the one chosen, so a
 command keeps its rules and its handler.
@@ -2908,7 +2914,11 @@ high as the 16 rows a long sub-menu shows at most.
 `ui/command_search/rank.rs` says how an entry fits what is typed: the whole name,
 the whole of another name of it, the start of its name, its words, the start of
 another name, inside its name, where it lives, its help or choices, and when next
-to nothing fits, a few letters in order. The other names
+to nothing fits, a few letters in order. The search of the Aurora menu
+(`ui/menu.rs`, `searchable`) asks it too which of its entries is the closest:
+that one is drawn above the others, which keep the menus' order, and is the
+one lit; the letters are tried there, with one letter off, once nothing is
+found as typed. The other names
 are words of the catalogues (`ui/search_words.rs`: `menu-keywords-<command key>`,
 `prefs-keywords-<label key>`, `page-keywords-<label key>`), looked up in the
 interface's language and in English; a row found by one says which.
@@ -2932,7 +2942,8 @@ asks in the row first otherwise (`asks`), also when nothing is said of it. What
 edits no saved setting and is not marked at all leads to its page.
 Log Out comes after everything else until its whole name is typed (`entries.rs`,
 `leaves`); it and Teleport home ask first when chosen there
-(`ui/command_search.rs`, `asks_first`), not in the wolf menu.
+(`ui/command_search.rs`, `ask_first`), not in the wolf menu. Set home to here,
+which has no window of its own to ask in, asks in its row there (`Entry::asks`).
 `ui/command_search/calc.rs` answers what reads as math with its result, a row
 in front of the ranked ones (`List::answers`) that is never counted as used:
 the grammar is the chat command's (`cmdline/calc.rs`), which computes in `f32`

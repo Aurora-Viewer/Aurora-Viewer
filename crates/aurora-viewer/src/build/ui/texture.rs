@@ -1136,7 +1136,13 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
         });
         let mut values = shown;
         values[4] = values[4].to_degrees();
-        let write = uv_controls(ui, p, &mut values, mixed, 5, editable && inherited.is_some(), ["U", "V"]);
+        // The placement belongs to the face, not to the material's asset:
+        // the rights of the material's item do not hold it back, only the
+        // object's, which every selected face has passed (`selected`), and
+        // a face without PBR (the `new_state` of LLPanelFace::updateUIGLTF,
+        // the same in Firestorm and Alchemy).
+        let placeable = has_all && inherited.is_some();
+        let write = uv_controls(ui, p, &mut values, mixed, 5, placeable, ["U", "V"]);
         if let Some(inherited) = inherited.as_deref()
             && write.contains(&true)
         {
@@ -1912,13 +1918,12 @@ fn repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &m
 fn pbr_repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
     let has_all = sel.iter().all(|x| BuildTool::gltf_asset(world, x.idx, x.face).is_some());
-    let faces: Vec<(usize, u8)> = sel.iter().map(|x| (x.idx, x.face)).collect();
-    // The placement fields' rule (LLMaterialEditor::canModifyObjectsMaterial),
-    // and a material still loading has no value to show yet. Deliberately
-    // stricter than LLPanelFace, which enables it on a modifiable object with
-    // any PBR face: every face must have PBR and the material may be edited.
+    // The placement fields' rule: the object's rights (`selected`), not the
+    // material's, and a material still loading has no value to show yet.
+    // Deliberately stricter than LLPanelFace, which enables it on a
+    // modifiable object with any PBR face: every face must have PBR.
     let loaded = sel.iter().all(|x| face_server_pbr_transforms(world, env, x).is_some());
-    let editable = has_all && loaded && tool.material_edit_allowed(world, &faces);
+    let editable = has_all && loaded;
     let channels = pbr_placement_channels(tool.ui.pbr_channel);
     // getSelectedGLTFMaterialMaxRepeats reads the base color under "All".
     let shown_channel = channels.start;

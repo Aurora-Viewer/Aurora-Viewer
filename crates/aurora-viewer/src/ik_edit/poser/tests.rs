@@ -1043,6 +1043,22 @@ fn poser_mirror_undo_hand_presets_reset_and_native_export_use_real_bento_channel
     let native = storage::native(&rig, &session.authored(&rig, frame.model).unwrap(), "Pose".into(), 4).unwrap();
     assert!(native.animation.looping);
     assert_eq!(native.animation.base_priority, 4);
+    let pose = session.authored(&rig, frame.model).unwrap();
+    let bvh = bvh::encode(&rig, &pose, false).unwrap();
+    let from_file = aurora_assets::import_animation::parse_bvh(bvh.as_bytes(), world.avatar_lib.skeleton.as_ref().unwrap()).unwrap();
+    assert_eq!(native.animation.duration, 1.0, "a held pose, not the editor's blank half minute");
+    assert_eq!(native.animation.duration, from_file.animation.duration, "as long as its BVH file");
+    assert_eq!((native.animation.loop_in, native.animation.loop_out), (0.0, 1.0));
+    for joint in &native.animation.joints {
+        assert!(
+            joint
+                .rot_keys
+                .iter()
+                .map(|k| k.time)
+                .chain(joint.pos_keys.iter().map(|k| k.time))
+                .all(|t| t <= 1.0)
+        );
+    }
     assert!(native.animation.joints.iter().any(|j| j.joint_name == "mHandIndex1Left"));
     editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
     assert!((0..rig.len()).all(|b| !editor.poser.sessions[&world.agent_id].edited(b)));
