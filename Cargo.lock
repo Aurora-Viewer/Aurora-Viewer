@@ -577,6 +577,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-dlss-nr-forwarder"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "aurora-editor-sync"
 version = "0.1.0"
 dependencies = [
@@ -735,6 +742,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "pollster 1.0.3",
  "rayon",
+ "sha2",
  "spirv",
  "thiserror 2.0.21",
  "wgpu",
