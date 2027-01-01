@@ -28,15 +28,15 @@
     Ends with 0, with 1 when an offline scene failed or the viewer crashed or
     closed with an error, with 2 when it could not do what was asked.
 .EXAMPLE
-    ./scripts/qa-pr.ps1 7711
+    ./scripts/qa-pr.ps1 1234
 .EXAMPLE
-    ./scripts/qa-pr.ps1 7711 build
+    ./scripts/qa-pr.ps1 1234 build
 .EXAMPLE
-    ./scripts/qa-pr.ps1 7711 demo -Step 2 -With "AURORA_DEMO_WATER=high:sea;AURORA_AA=1"
+    ./scripts/qa-pr.ps1 1234 demo -Step 2 -With "AURORA_DEMO_WATER=high:sea;AURORA_AA=1"
 .EXAMPLE
-    ./scripts/qa-pr.ps1 7711 open
+    ./scripts/qa-pr.ps1 1234 open
 .EXAMPLE
-    ./scripts/qa-pr.ps1 7711 result -Step 2 -Result failed -Note "No sound after ten seconds"
+    ./scripts/qa-pr.ps1 1234 result -Step 2 -Result failed -Note "No sound after ten seconds"
 #>
 param(
     [Parameter(Mandatory, Position = 0)][ValidateRange(1, 9999999)][int]$Pr,

@@ -846,7 +846,7 @@ through the steps of its "How to test" with you, one at a time. In Claude Code,
 with the pull request's number:
 
 ```
-/qa 7711
+/qa 1234
 ```
 
 Claude shows you the steps before anything is built, does the offline ones it
@@ -855,12 +855,12 @@ makes a report like the beta's. **You** log in when a step needs the grid, and
 nothing is posted until you say yes. Without Claude:
 
 ```powershell
-./scripts/qa-pr.ps1 7711              # who wrote it, its steps; builds nothing
-./scripts/qa-pr.ps1 7711 build        # 10 to 40 minutes the first time
-./scripts/qa-pr.ps1 7711 open         # the viewer, for the steps; -Offline: the demo
-./scripts/qa-pr.ps1 7711 result -Step 1 -Result ok      # or failed, unsure, skipped, with -Note "what you saw"
-./scripts/qa-pr.ps1 7711 report
-./scripts/qa-pr.ps1 7711 clean        # deletes the build and the test's profile, keeps the report
+./scripts/qa-pr.ps1 1234              # who wrote it, its steps; builds nothing
+./scripts/qa-pr.ps1 1234 build        # 10 to 40 minutes the first time
+./scripts/qa-pr.ps1 1234 open         # the viewer, for the steps; -Offline: the demo
+./scripts/qa-pr.ps1 1234 result -Step 1 -Result ok      # or failed, unsure, skipped, with -Note "what you saw"
+./scripts/qa-pr.ps1 1234 report
+./scripts/qa-pr.ps1 1234 clean        # deletes the build and the test's profile, keeps the report
 ```
 
 - **Only the team's pull requests**, as with `build-release.bat <number>`,
