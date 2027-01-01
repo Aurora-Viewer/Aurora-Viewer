@@ -484,7 +484,7 @@ impl App {
                     // in it (`Outside::reconcile`)
                     crate::ui::widgets::close_window(&self.egui_ctx, viewport.0);
                     if viewport.0 == egui::Id::unique(crate::ui::chat::popout::floater_id(None)) {
-                        self.chat_ui.nearby_put_away(&self.egui_ctx);
+                        self.chat_ui.nearby_closed_outside(&self.egui_ctx, &mut self.world);
                     }
                 }
                 Went::Outside

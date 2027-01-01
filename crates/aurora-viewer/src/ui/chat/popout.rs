@@ -1440,7 +1440,7 @@ mod tests {
             for _ in 0..toggles {
                 crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
             }
-            kit.st.answer_asked_open(&ctx, &kit.world, kit.main_open, contacts_tab);
+            kit.st.answer_asked_open(&ctx, &mut kit.world, kit.main_open, contacts_tab);
             let mut settings = crate::settings::Settings::default();
             kit.st.remember_layout(&mut settings);
             assert_eq!(settings.nearby_chat_window, saved, "{case}");
@@ -1464,7 +1464,7 @@ mod tests {
         // as the cross of its window outside (`app/outside.rs`)
         fn close_outside(kit: &mut Kit, ctx: &egui::Context) {
             crate::ui::widgets::close_floater(ctx, &floater_id(None));
-            kit.st.nearby_put_away(ctx);
+            kit.st.nearby_closed_outside(ctx, &mut kit.world);
         }
         fn call(kit: &mut Kit, ctx: &egui::Context) {
             kit.st.popped.remove(Some(JANE));
@@ -1473,7 +1473,7 @@ mod tests {
             kit.st.open_unasked(ctx, &mut kit.main_open);
             crate::ui::widgets::asked_open(ctx, "conversations", true);
         }
-        let cases: [(&str, bool, Steps, NearbyChatWindow); 8] = [
+        let cases: [(&str, bool, Steps, NearbyChatWindow); 10] = [
             ("a call's own window", true, call, NearbyChatWindow::Detached),
             ("a call in Conversations", false, call, NearbyChatWindow::Hidden),
             (
@@ -1524,6 +1524,30 @@ mod tests {
                 NearbyChatWindow::Detached,
             ),
             ("closed outside alone", true, close_outside, NearbyChatWindow::Hidden),
+            (
+                "a notification clicked, then closed outside",
+                true,
+                |kit, ctx| {
+                    kit.world.social.focus_im = Some(Uuid::nil());
+                    kit.world.social.focus_im_to_type = true;
+                    close_outside(kit, ctx);
+                },
+                NearbyChatWindow::Hidden,
+            ),
+            (
+                "asked, a detached conference getting its id",
+                true,
+                |kit, ctx| {
+                    let conference = Uuid::from_u128(0xC0F);
+                    for session in kit.world.social.ims.iter_mut().filter(|s| s.other == JANE) {
+                        session.other = conference;
+                    }
+                    kit.world.social.conference_rekeys.push((JANE, conference));
+                    kit.st.popped.set_hidden(None, true);
+                    ask(kit, ctx);
+                },
+                NearbyChatWindow::Detached,
+            ),
         ];
         for (case, own_windows, steps, saved) in cases {
             for draw in [false, true] {
@@ -1537,7 +1561,7 @@ mod tests {
                 if draw {
                     settle(&mut frames, &mut kit);
                 }
-                kit.st.answer_asked_open(&ctx, &kit.world, kit.main_open, false);
+                kit.st.answer_asked_open(&ctx, &mut kit.world, kit.main_open, false);
                 let mut settings = crate::settings::Settings::default();
                 kit.st.remember_layout(&mut settings);
                 // (as `App::remember_chat_windows`)

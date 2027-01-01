@@ -892,6 +892,17 @@ impl ChatUi {
         super::widgets::answer_open(ctx, "conversations");
     }
 
+    /// The nearby chat's window outside the viewer's is closed by its cross:
+    /// put away, and a notification clicked before, not read yet, does not
+    /// bring it back either.
+    pub fn nearby_closed_outside(&self, ctx: &egui::Context, world: &mut World) {
+        self.nearby_put_away(ctx);
+        if world.social.focus_im.is_some_and(|f| f.is_nil()) {
+            world.social.focus_im = None;
+            world.social.focus_im_to_type = false;
+        }
+    }
+
     /// A notification of the nearby chat clicked: its own window, when it has
     /// one, is shown from now on, the keyboard left where it is. Not at its
     /// next draw: a logout may come first, and the window's state is saved
@@ -1000,9 +1011,12 @@ impl ChatUi {
     /// that draw (`select_main` in [`conversations`]). A logout or a quit may
     /// come first, and the window's state is saved there
     /// (`App::remember_chat_windows`).
-    pub fn answer_asked_open(&mut self, ctx: &egui::Context, world: &World, open: bool, contacts_tab: bool) {
+    pub fn answer_asked_open(&mut self, ctx: &egui::Context, world: &mut World, open: bool, contacts_tab: bool) {
         if !open || self.main_open || contacts_tab || !super::widgets::open_is_asked(ctx, "conversations") {
             return;
+        }
+        for (from, to) in world.social.conference_rekeys.drain(..) {
+            self.rekey_conference(ctx, from, to);
         }
         // a conversation asked to show is opened first by that draw: in its
         // own window, or in this one, which then has something to show
