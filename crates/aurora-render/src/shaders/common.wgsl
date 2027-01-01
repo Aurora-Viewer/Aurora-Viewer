@@ -267,6 +267,9 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // rt_hit_light.rs sky_air: sun, ambient, combined density (before
+    // distance scaling), air and directional light.
+    sky_air: array<vec4<f32>, 5>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -334,6 +337,11 @@ fn deferred_emissive_off() -> bool {
     return (frame_features_x() & FEATURE_NO_EMISSIVE) != 0u;
 }
 
+// True only in pipeline_fold::diffuse_source, for the two transparent
+// fragment entries on dry faces with a colour texture alone. Under a sky
+// with probe ambiance they take irradiance, never probe radiance.
+const BLEND_DIFFUSE: bool = false;
+
 // ------------------------------------------- the frame's switches, folded
 //
 // What a frame turns on or off (which shadows, which ambient occlusion, the
@@ -353,6 +361,7 @@ fn deferred_emissive_off() -> bool {
 // scene's shaders read these fields through the accessors only (a test of
 // pipeline_fold.rs fails on a direct read).
 const FOLD_FRAME: bool = false;
+const FOLD_BLEND_POINTS: bool = false;
 const FOLD_LIGHT_MODE_W: u32 = 0u;
 const FOLD_SKY_LL_X: f32 = 0.0;
 const FOLD_SKY_LL_Z: f32 = 0.0;
@@ -1067,7 +1076,7 @@ fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
     if (frame.light_mode.x != 0u) {
         held = light_set(world_pos, frag);
     }
-    let projectors = frame.light_projectors.xy;
+    let projectors = select(frame.light_projectors.xy, vec2<u32>(0u), FOLD_BLEND_POINTS);
     var walk: LightWalk;
     walk.held = held & ~projectors;
     walk.projectors = held & projectors;
@@ -1466,8 +1475,10 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             let texel = textureSampleLevel(probe_irr_tex, probe_sampler, v, i32(p.slot.x), 0.0);
             let irr = texel.rgb * p.params.x;
             refcol = mix(amblit, irr, min(p.params.x, 1.0));
-            let lit = irradiance_lit(texel) * p.params.x * min(p.params.x, 1.0) * w;
-            if (manual) { lit1 += lit; } else { lit0 += lit; }
+            if (larger_bounce()) {
+                let lit = irradiance_lit(texel) * p.params.x * min(p.params.x, 1.0) * w;
+                if (manual) { lit1 += lit; } else { lit0 += lit; }
+            }
         } else {
             refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y;
             if (i == 0u) {
@@ -1483,7 +1494,9 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             w0 += w;
         }
     }
-    walk_lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
+    if (larger_bounce() && irradiance) {
+        walk_lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
+    }
     // mix automatic and manual probes
     if (sample_automatic && w0 > 0.0) {
         col0 /= w0;
@@ -1536,10 +1549,12 @@ var<private> walk_lit: vec3<f32> = vec3<f32>(0.0);
 fn probe_tap(i: u32, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outside: vec4<f32>) -> vec3<f32> {
     let slot = i32(probe_set.probes[i].slot.x);
     let scale = probe_set.probes[i].params;
-    if (lookup.irradiance) {
+    if (BLEND_DIFFUSE || lookup.irradiance) {
         let texel = textureSampleLevel(probe_irr_tex, probe_sampler, v, slot, 0.0);
         let irr = texel.rgb * scale.x;
-        tap_lit = irradiance_lit(texel) * scale.x * min(scale.x, 1.0);
+        if (larger_bounce()) {
+            tap_lit = irradiance_lit(texel) * scale.x * min(scale.x, 1.0);
+        }
         return mix(amblit, irr, min(scale.x, 1.0));
     }
     let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y;
@@ -1632,14 +1647,19 @@ fn probe_mix(col0_in: vec3<f32>, col1_in: vec3<f32>, w0: f32, w1: f32, dw1: f32,
 // `automatic`: false for water, which only samples the default probe and
 // the manual ones. Same sums, in the same order, as sample_probes_ex, which
 // AURORA_PROBE_WALK=0 brings back to compare.
-fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool, amblit: vec3<f32>) -> ProbePair {
+fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, second: bool, automatic: bool, amblit: vec3<f32>) -> ProbePair {
     var out: ProbePair;
     out.b = vec4<f32>(0.0);
     let walk = frame_light_mode_w() & 0xffu;
-    let outside = default_probe_outside(frag);
+    let want_b = !BLEND_DIFFUSE && second;
+    let want_lit = larger_bounce() && a.irradiance;
+    var outside = vec4<f32>(0.0);
+    if (!BLEND_DIFFUSE) {
+        outside = default_probe_outside(frag);
+    }
     if (walk == PROBE_WALK_PER_LOOKUP) {
         out.a = sample_probes_ex(pos, a.dir, a.lod, a.irradiance, amblit, !automatic, outside);
-        out.lit = walk_lit;
+        if (want_lit) { out.lit = walk_lit; }
         if (want_b) {
             out.b = sample_probes_ex(pos, b.dir, b.lod, b.irradiance, amblit, !automatic, outside);
         }
@@ -1650,7 +1670,32 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
         out.b = out.a;
         return out;
     }
-    // the probes of the fragment's sets or, without the sets, the list
+    // The folded view has just the default sky. It belongs to every
+    // tile, has no box or parallax correction and is never excluded.
+    // Keep its weight and the divide in probe_mix, even beyond its radius.
+    if (FOLD_PROBES_ENABLED == 2u) {
+        let sphere = probe_set.probes[0].center_radius;
+        let r = sphere.w;
+        let r1 = r * 0.5;
+        let d = max(length(pos - sphere.xyz), 0.001);
+        let atten = 1.0 - max(d - r1, 0.0) / max(r - r1, 0.001);
+        let w = (probe_set.probes[0].params.z / d) * atten;
+        // Only a positive sum is divided out. A negative weight still
+        // multiplies the sample, whose alpha then stays at zero.
+        let sum = max(w, 0.0);
+        let none = vec3<f32>(0.0);
+        let ca = probe_tap(0u, a.dir, a, amblit, outside) * w;
+        out.a = probe_mix(ca, none, sum, 0.0, 0.0, true);
+        if (want_lit) {
+            out.lit = probe_mix(tap_lit * w, none, sum, 0.0, 0.0, true).rgb;
+        }
+        if (want_b) {
+            let cb = probe_tap(0u, b.dir, b, amblit, outside) * w;
+            out.b = probe_mix(cb, none, sum, 0.0, 0.0, true);
+        }
+        return out;
+    }
+    // The probes of the fragment's sets or, without the sets, the list.
     let count = min(probe_set.count, MAX_PROBES);
     let words = (count + 31u) >> 5u;
     let tiles = walk >= PROBE_WALK_TILES && probe_tiles_apply(pos);
@@ -1730,9 +1775,12 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
                 dw = base * atten * max(r, 1.0) * 4.0;
                 w = base * atten;
             }
-            tap_lit = vec3<f32>(0.0);
             let ca = probe_tap(i, va, a, amblit, outside) * w;
-            let la = tap_lit * w;
+            // Only an irradiance lookup writes tap_lit. Take its value before b.
+            if (want_lit) {
+                let la = tap_lit * w;
+                if (manual) { lit1 += la; } else { lit0 += la; }
+            }
             var cb = vec3<f32>(0.0);
             if (want_b) {
                 cb = probe_tap(i, vb, b, amblit, outside) * w;
@@ -1740,34 +1788,38 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
             if (manual) {
                 a1 += ca;
                 b1 += cb;
-                lit1 += la;
                 w1 += w;
                 dw1 += dw;
             } else {
                 a0 += ca;
                 b0 += cb;
-                lit0 += la;
                 w0 += w;
             }
         }
     }
     out.a = probe_mix(a0, a1, w0, w1, dw1, sample_automatic);
-    out.lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
+    if (want_lit) {
+        out.lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
+    }
     if (want_b) {
         out.b = probe_mix(b0, b1, w0, w1, dw1, sample_automatic);
     }
     return out;
 }
 
-// Radiance of the environment along `r` for a surface of the given
-// perceptual roughness (glossiness = 1 - roughness): the probes when they
-// cover `pos`, else `fallback` (sky reflection).
-fn probe_radiance(pos: vec3<f32>, frag: vec2<f32>, r: vec3<f32>, roughness: f32, fallback: vec3<f32>) -> vec3<f32> {
-    if (!probes_on()) {
-        return fallback;
+// The classic PBR reflection takes the probe's full radiance. Only a
+// surface outside the probes needs the reflected sky and its occlusion.
+fn probe_radiance(pos: vec3<f32>, frag: vec2<f32>, r: vec3<f32>, roughness: f32, n: vec3<f32>) -> vec3<f32> {
+    var s = vec4<f32>(0.0);
+    if (probes_on()) {
+        s = sample_probes(pos, frag, r, clamp(roughness, 0.0, 1.0) * probe_max_lod());
+        if (s.w > 0.0 && read_skip()) { return s.rgb; }
     }
-    let s = sample_probes(pos, frag, r, clamp(roughness, 0.0, 1.0) * probe_max_lod());
-    return select(fallback, s.rgb, s.w > 0.0);
+    let up = n.z * 0.5 + 0.5;
+    let hemi = mix(mix(frame.ground_color.rgb, frame.sky_horizon.rgb, clamp(up * 2.0, 0.0, 1.0)),
+                   frame.sky_zenith.rgb, clamp(up * 2.0 - 1.0, 0.0, 1.0));
+    let sky = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, roughness) * screen_sky(frag);
+    return select(sky, s.rgb, s.w > 0.0);
 }
 
 // The largest value of the Rgba16Float scene targets (HDR_FORMAT).
@@ -2726,22 +2778,32 @@ fn shadow_casters_biased() -> bool {
 // from the region's origin (a skybox) its rounding is as large as a pixel's
 // step, and the plane would shake from pixel to pixel.
 fn set_shadow_surface(clip: vec4<f32>, world_pos: vec3<f32>, normal: vec3<f32>) {
+    set_shadow_surface_for(clip, world_pos, normal, true);
+}
+
+fn set_shadow_surface_for(clip: vec4<f32>, world_pos: vec3<f32>, normal: vec3<f32>, needed: bool) {
     if (!SHADOW_PATH || frame_params_z() < 0.5) {
         return;
     }
     // the size of the pass's target (the water's reflection and the mirror
     // have their own)
     let size = select(frame.screen, frame.sky_star_pass, frame.sky_star_pass.x > 0.0);
-    let gx = dpdx(clip.w) * size.x * 0.5;
-    let gy = -dpdy(clip.w) * size.y * 0.5;
+    let x = dpdx(clip.w);
+    let y = dpdy(clip.w);
     // how much the smooth normal turns per metre of surface: nothing over a
     // flat face, whatever the rounding of the position
     let n = normal * inverseSqrt(max(dot(normal, normal), 1e-30));
-    let turn = vec2<f32>(length(dpdx(n)), length(dpdy(n)));
-    let step = vec2<f32>(length(dpdx(world_pos)), length(dpdy(world_pos)));
-    if (shadow_casters_biased()) {
+    let nx = dpdx(n);
+    let ny = dpdy(n);
+    let px = dpdx(world_pos);
+    let py = dpdy(world_pos);
+    if (!needed || shadow_casters_biased()) {
         return;
     }
+    let gx = x * size.x * 0.5;
+    let gy = -y * size.y * 0.5;
+    let turn = vec2<f32>(length(nx), length(ny));
+    let step = vec2<f32>(length(px), length(py));
     let at = vec2<f32>(clip.x * size.z * 2.0 - 1.0, 1.0 - clip.y * size.w * 2.0);
     let gw = clip.w - gx * at.x - gy * at.y;
     let m = frame.view_proj;
@@ -3187,6 +3249,13 @@ fn traced_mode(bits: u32) -> bool {
     return TRACE_PATH && (frame_light_mode_w() & bits) != 0u;
 }
 
+// Only the larger-bounce comparison needs to separate the lit part of
+// the irradiance. Keep the bit here so folding can resolve it without
+// propagating arguments through traced_mode.
+fn larger_bounce() -> bool {
+    return TRACE_PATH && (frame_light_mode_w() & TRACED_LARGER) != 0u;
+}
+
 // How much of its shadow light `i` of the frame casts in the traced share: 0
 // for a light the share is not of, less than 1 while its shadow comes or goes
 // (lamp_casters.rs). The tracer weighs the light by as much (rt_shadows.rs
@@ -3202,6 +3271,9 @@ fn light_cast(i: i32) -> f32 {
 // by as much as the share is of it.
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
     var lt = frame_light(i);
+    // In this module local_share is always white, so no caster can
+    // change the light. Leave its colour alone.
+    if (!TRACE_PATH) { return lt; }
     let s = mix(vec3<f32>(1.0), share, light_cast(i));
     lt.color_falloff = vec4<f32>(lt.color_falloff.rgb * s, lt.color_falloff.w);
     return lt;
@@ -3620,7 +3692,7 @@ fn larger_of(p: vec3<f32>, t: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
 // which the result is multiplied by. Aurora's own: the Second Life viewer
 // has no traced light.
 fn ambient_with_bounce(kept: vec3<f32>, lit: vec3<f32>, bounced: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
-    if (!traced_mode(TRACED_LARGER)) {
+    if (!larger_bounce()) {
         return kept + bounced;
     }
     return kept - lit + larger_of(lit, bounced, base);
@@ -3863,7 +3935,8 @@ fn capture_alpha(alpha: f32) -> f32 {
 // (without what the lights below zero take: the surface's own shader adds what
 // else it shows, then `darkened`)
 fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in: f32, mat_ao: f32, n: vec3<f32>, v: vec3<f32>,
-             world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, legacy: bool) -> vec3<f32> {
+             world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, legacy_face: bool) -> vec3<f32> {
+    let legacy = BLEND_DIFFUSE || legacy_face;
     let roughness = clamp(roughness_in, 0.04, 1.0);
     // the lights' highlights take `roughness_in`, the reflection of the
     // surroundings `env_roughness_in`
@@ -3915,10 +3988,12 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             }
         }
     }
-    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        let at = projector_at(i, world_pos, n, frag);
-        spots.at += beam_counts(spots.at, at.beam);
-        local += lamp_given(pbr_local_light(at, n, v, f0, a, nv, diffuse_color));
+    if (!FOLD_BLEND_POINTS) {
+        for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+            let at = projector_at(i, world_pos, n, frag);
+            spots.at += beam_counts(spots.at, at.beam);
+            local += lamp_given(pbr_local_light(at, n, v, f0, a, nv, diffuse_color));
+        }
     }
     col += local;
     shade_pbr_local = local;
@@ -3942,7 +4017,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     // reflected ray's occlusion is looked up for it; and the sky along `r`
     // waits for the probes, which give the place's reflection instead
     // wherever a reflection probe reaches.
-    let lazy = read_skip();
+    let lazy = BLEND_DIFFUSE || read_skip();
     var env = hemi;
     var spec_ao = ao;
     var occl = 0.0;
@@ -3968,7 +4043,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let s = sample_probes_pair(probe_point(world_pos, n), frag, ProbeLookup(n, 0.0, true), ProbeLookup(r, env_rough * probe_max_lod(), false), !legacy, true, hemi);
         if (s.a.w > 0.0) {
             amb = s.a.rgb * probe_pass_ambiance();
-            lit = s.lit * probe_pass_ambiance();
+            if (larger_bounce()) { lit = s.lit * probe_pass_ambiance(); }
         }
         if (s.b.w > 0.0) {
             env = s.b.rgb * probe_pass_radiance();
@@ -4094,14 +4169,12 @@ fn normal_map_occlusion_of(n: vec3<f32>, nm: vec3<f32>, dp1: vec3<f32>, dp2: vec
     let a = dot(jx, nm);
     let b = dot(jy, nm);
     let rise = sqrt(a * a + b * b);
-    if (rise < 1e-7) {
-        return 0.0;
-    }
+    let scale = min(500.0 / max(view_z, 1e-3), 200.0);
+    // The eighth tap is the highest. Keep a little margin at the
+    // division boundary where all eight angles are acos(1).
+    if (scale * rise < 0.04999) { return 0.0; }
     let dir = (jx * a + jy * b) / rise;
     let dist2 = max(dot(dir, dir), 1e-12);
-    // RenderSSAOScale, RenderSSAOMaxScale and RenderSSAOFactor, as the pass
-    // (renderer.rs), and getKern's eight squared distances
-    let scale = min(500.0 / max(view_z, 1e-3), 200.0);
     let factor = 0.3;
     var hidden = 0.0;
     for (var i = 1; i <= 8; i++) {
@@ -4480,6 +4553,7 @@ var<private> softbox_taken: array<f32, 16>;
 // And other normals than `n` may take the light: `everywhere`. `frag` is the pixel
 // drawn, which turns the reads.
 fn softbox_prepare(world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>, mirrored: vec3<f32>, everywhere: bool) {
+    if (FOLD_BLEND_POINTS) { return; }
     if (!SHADOW_PATH || frame_params_z() < 0.5 || distance(world_pos, frame.camera_pos.xyz) >= frame.cascade_splits.z) {
         return;
     }
@@ -4890,44 +4964,27 @@ fn ll_eye_axes(v: vec3<f32>, right: vec3<f32>, up: vec3<f32>, forward: vec3<f32>
 // `glow_light` the two vectors of the haze glow.
 fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>) -> LLAtmos {
     var rel_pos = rel_in;
-    let max_y = frame.sky_glow.w;
+    let max_y = frame.sky_air[2].w;
     let rel_up = dot(rel_pos, up_axis);
     if (abs(rel_up) > max_y) {
         rel_pos *= max_y / abs(rel_up);
     }
     let rel_pos_norm = normalize(rel_pos + up_axis * 1e-6);
     let rel_pos_len = length(rel_pos);
-    let blue_density = frame.sky_blue_density.rgb;
-    let haze_density = frame.sky_blue_density.w;
-    let density_multiplier = frame.sky_ambient.w;
-    let lightnorm = frame.sky_light.xyz;
-    // sunlight_color / moonlight_color as LLPipeline::bindDeferredShader sets
-    // them: normalized, and the moon without skyV's 0.7
-    var sunlight = frame.sky_obj_light.rgb;
-    let cloud_shadow = frame.sky_sunlight.w;
-    let light_atten = (blue_density + vec3<f32>(haze_density * 0.25)) * (density_multiplier * max_y);
-    let combined = max(blue_density + vec3<f32>(haze_density), vec3<f32>(1e-6));
-    let blue_weight = blue_density / combined;
-    let haze_weight = vec3<f32>(haze_density) / combined;
-    sunlight *= exp(-light_atten * (1.0 / max(1e-6, lightnorm.z)));
-    let density_dist = rel_pos_len * density_multiplier;
+    // Preserve the order of the extinction products. At very low
+    // density a large forward glow can magnify one ulp of attenuation.
+    let combined = frame.sky_air[2].rgb;
+    let density_dist = rel_pos_len * frame.sky_ambient.w;
     let atten = exp(-combined * density_dist * frame_sky_ll().y);
     var haze_glow = dot(rel_pos_norm, glow_norm);
     haze_glow *= max(0.0, dot(glow_light, rel_pos_norm));
-    haze_glow = max(1.0 - haze_glow, 0.001) * frame.sky_glow.x;
+    haze_glow = max(1.0 - haze_glow, 0.001) * frame.sky_air[4].w;
     haze_glow = clamp(pow(haze_glow, frame.sky_glow.z), -100000.0, 100000.0) + 0.25;
     haze_glow *= frame.sky_light.w;
-    let amb = frame.sky_ambient.rgb;
-    let tmp_ambient = amb + (vec3<f32>(1.0) - amb) * cloud_shadow * 0.5;
-    let cs = sunlight * (1.0 - cloud_shadow);
-    var additive = frame.sky_blue_horizon.rgb * blue_weight * (cs + tmp_ambient)
-        + frame.sky_blue_horizon.w * haze_weight * (cs * haze_glow + tmp_ambient);
+    let additive = frame.sky_air[3].rgb + frame.sky_air[4].rgb * haze_glow;
     var o: LLAtmos;
-    o.sunlit = sunlight;
-    o.amblit = pow(max(tmp_ambient, vec3<f32>(0.0)), vec3<f32>(0.9)) * 0.57;
-    if (colored_sky_ambient()) {
-        o.amblit = max(tmp_ambient, vec3<f32>(0.0)) * 0.7;
-    }
+    o.sunlit = frame.sky_air[0].rgb;
+    o.amblit = frame.sky_air[1].rgb;
     o.additive = min(additive * (vec3<f32>(1.0) - atten), vec3<f32>(10.0));
     o.atten = atten;
     return o;
@@ -4951,7 +5008,12 @@ fn ll_ambient_lighting(n: vec3<f32>) -> f32 {
 
 // hazeF.glsl applied to a lit color.
 fn ll_haze(col: vec3<f32>, a: LLAtmos) -> vec3<f32> {
-    return col * a.atten + srgb_to_linear(a.additive * 2.0) * frame.sky_cloud_pd2.w;
+    // Nearby layers usually stay on the linear segment in all channels.
+    let glow = a.additive * 2.0;
+    if (all(glow <= vec3<f32>(0.04045))) {
+        return col * a.atten + (glow / 12.92) * frame.sky_cloud_pd2.w;
+    }
+    return col * a.atten + srgb_to_linear(glow) * frame.sky_cloud_pd2.w;
 }
 
 // adjustIrradiance (SSAO only darkens the ambient): RenderSSAOIrradianceScale
@@ -4985,11 +5047,15 @@ fn ll_local_scale() -> f32 {
 fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
     let nl_sun = max(dot(n, frame.sun_dir.xyz), 0.0);
     if (ll_classic_mode()) {
-        let sunlit = a.sunlit * 1.35 * sun_glass;
         let irr = ll_ssao(a.amblit * ll_ambient_lighting(n), frag);
-        let sun_contrib = vec3<f32>(classic_shadowed(pow(nl_sun, 1.2), shadow));
+        var sun = vec3<f32>(0.0);
+        if (nl_sun > 0.0) {
+            let sunlit = a.sunlit * 1.35 * sun_glass;
+            let sun_contrib = vec3<f32>(classic_shadowed(pow(nl_sun, 1.2), shadow));
+            sun = ll_linear_to_srgb(sun_contrib) * sunlit * 0.7;
+        }
         // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag) * traced_bounced()) * base;
+        return (srgb_to_linear(irr * 0.9 + sun) + screen_indirect(frag) * traced_bounced()) * base;
     }
     // linear mode: grey sky ambient, linear sunlight, plain lambert
     let amb_lin = srgb_to_linear(a.amblit * ll_ambient_lighting(n));
@@ -5021,10 +5087,12 @@ fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: v
             }
         }
     }
-    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        let at = projector_at(i, world_pos, n, frag);
-        spots.at += beam_counts(spots.at, at.beam);
-        local += lamp_given(ll_diffuse_light(at, n, base));
+    if (!FOLD_BLEND_POINTS) {
+        for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+            let at = projector_at(i, world_pos, n, frag);
+            spots.at += beam_counts(spots.at, at.beam);
+            local += lamp_given(ll_diffuse_light(at, n, base));
+        }
     }
     lamps_taken *= ll_local_scale();
     return local * ll_local_scale();
@@ -5077,14 +5145,8 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     // (F0 x brdf.x + brdf.y) x ao) on classic skies too. LL samples its
     // reflection probes; without them the radiance is the sky reflection,
     // blurred toward the hemisphere with roughness, or the mirror.
-    let up = n.z * 0.5 + 0.5;
-    let hemi = mix(mix(frame.ground_color.rgb, frame.sky_horizon.rgb, clamp(up * 2.0, 0.0, 1.0)),
-                   frame.sky_zenith.rgb, clamp(up * 2.0 - 1.0, 0.0, 1.0));
     let r = reflect(-v, n);
-    // (the sky's reflection, where no reflection probe gives the place's,
-    // takes the traced probes' sight of the sky, as `shade_pbr`'s)
-    let sky_env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough) * screen_sky(frag);
-    var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);
+    var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, n);
     let m = mirror_tap(world_pos, r, 1.0 - clamp(env_roughness_in, 0.0, 1.0));
     env = mix(env, m.rgb, m.a);
     // pbrIbl scales the specular by the material's occlusion only (ORM red);
@@ -5128,10 +5190,12 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
             }
         }
     }
-    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
-        let at = projector_at(i, world_pos, n, frag);
-        spots.at += beam_counts(spots.at, at.beam);
-        col += lamp_given(ll_pbr_light(at, n, v, f0, ra, nv, diffuse_color));
+    if (!FOLD_BLEND_POINTS) {
+        for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+            let at = projector_at(i, world_pos, n, frag);
+            spots.at += beam_counts(spots.at, at.beam);
+            col += lamp_given(ll_pbr_light(at, n, v, f0, ra, nv, diffuse_color));
+        }
     }
     lamps_taken *= ll_local_scale();
     return col * ll_local_scale();

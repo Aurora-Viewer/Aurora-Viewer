@@ -375,7 +375,7 @@ pub fn exact_supported() -> bool {
 }
 
 /// The video memory has no room for the exact order: the faces are sorted
-/// until it has ([`exact_held`]).
+/// until it has ([`set_order`]).
 static EXACT_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Every frame, with [`set_user`]: `RenderStats::blend_exact_refused`.
@@ -391,14 +391,6 @@ pub fn set_user(level: u8, exact_supported: bool, msaa: bool) {
     EXACT_SUPPORTED.store(exact_supported, std::sync::atomic::Ordering::Relaxed);
     USER.store(level, std::sync::atomic::Ordering::Relaxed);
     EXACT_AVAILABLE.store(exact_available, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// From which alpha the exact order composes a fragment in its exact place
-/// (`BlendPrecision`): the level of the user's setting, every layer from
-/// 3 % of alpha when the setting asks for the sorted order and
-/// AURORA_RIGGED_BLEND for the exact one.
-pub fn precision() -> aurora_render::BlendPrecision {
-    precision_at(USER.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The precision of a level of the user's setting.
@@ -423,22 +415,18 @@ pub fn rigged_apart() -> bool {
     mode() != Mode::Sorted
 }
 
-/// How the rigged faces write their depth this frame (see the module).
-pub fn depth_mode() -> RiggedBlendDepth {
-    drawable(asked_mode(), !EXACT_REFUSED.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// The exact order is the one to draw, but for the video memory
-/// (`DrawLists::blend_exact_held`).
-pub fn exact_held() -> bool {
-    asked_mode() == RiggedBlendDepth::Exact && depth_mode() != RiggedBlendDepth::Exact
-}
-
-/// The order asked, where the renderer can draw it.
-fn asked_mode() -> RiggedBlendDepth {
+/// Keep the reason for drawing a sorted list with the list itself.
+/// The settings may already have changed by the time it is rendered.
+pub fn set_order(lists: &mut aurora_render::DrawLists) {
     use std::sync::atomic::Ordering::Relaxed;
-    let mode = chosen_mode(mode(), mode_named(), USER.load(Relaxed));
-    drawable(depth_mode_in(mode, OLD_NOW.load(Relaxed)), EXACT_AVAILABLE.load(Relaxed))
+    let user = USER.load(Relaxed);
+    let mode = chosen_mode(mode(), mode_named(), user);
+    let wanted = depth_mode_in(mode, OLD_NOW.load(Relaxed));
+    let available = drawable(wanted, EXACT_AVAILABLE.load(Relaxed));
+    lists.blend_depth_mode = drawable(available, !EXACT_REFUSED.load(Relaxed));
+    lists.blend_exact_blocked = wanted != available;
+    lists.blend_exact_held = available != lists.blend_depth_mode;
+    lists.blend_precision = precision_at(user);
 }
 
 /// The order of this run: the one AURORA_RIGGED_BLEND names, else the exact

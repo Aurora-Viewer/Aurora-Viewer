@@ -656,6 +656,30 @@ GPU-culling growth validates all replacement buffers before installing them,
 respects the complete storage binding and dispatch limits, and retains its
 working allocation with backoff after failure. Scenes beyond those limits
 select the existing CPU draw lists before list construction.
+
+For the first depth draw, `aurora-render/src/skin_slots.rs` groups vertices
+of a large imported face by their exact joint indices and weights. The
+import job keeps a local index and one representative per group within a
+shared 2 MiB budget. A face needs at least 16 vertices per group on
+average and at most 2,048 groups. Removing a mesh invalidates its table
+even if the next allocation reuses the same offsets.
+
+On supported NVIDIA Vulkan devices, `depth_choice.rs` uses the existing
+asynchronous GPU timings to compare ordinary and shared skinning in two
+pairs of blocks when the depth pass is expensive. During the comparison
+a triangle counter travels with each frame's timestamps. The choice
+requires actual shared draws, a consistent depth saving and a shorter
+total GPU time. A different workload or a substantial camera change
+can trigger another comparison. `skin_depth.rs` and
+`shaders/skin_depth.wgsl` split the first depth commands into ordered
+runs. For a selected face, `shaders/skin_weights.wgsl` reads each
+representative with the regular vertex format and evaluates its transform
+using this frame's joint palette. The matrices reuse indirect storage
+after the shadow passes, outside commands still needed by rain and fog.
+Draws that need normals or motion and views with separate weather bins
+use the ordinary pipelines. Memory pressure releases the optional GPU
+table.
+
 A reflection-probe capture lights its surfaces from the other probes and has
 one sun shadow map of its own, centred on the probe (`probes::shadow_matrix`),
 and a list of local lights of its own, the nearest to the probe, chosen at the
@@ -2524,8 +2548,12 @@ The background of the update and exit dialogs is blurred by
 `aurora-render/src/ui_blur.rs` and `shaders/ui_blur.wgsl`: an egui marker
 separates the background layers from the dialog. The scene and these layers
 are rendered into a texture, blurred horizontally then vertically on the
-GPU; the dialog stays sharp. These targets exist only while the dialog is
-displayed. Preferences › Accessibility › Disable glass skips this pass.
+GPU. The dialog stays sharp. When size, scale and format agree,
+`ui_glass.rs` shares the source and intermediate blur textures with the dialog.
+Labels use the output before windows overwrite it. A generated frame
+that can read the labels again keeps a separate label output. A window
+resize or a fallback to drawing the interface alone releases unused
+backdrops. Preferences › Accessibility › Disable glass skips this pass.
 
 ```
 aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Viewer)
@@ -4236,7 +4264,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/describe.rs` | The Dev Toolbox's "Debug to log / clipboard" (J1, J2), read-only: textures, lights and materials of the objects within 12 m, a summary line per attachment of the avatars within 10 m (faces drawn and left out), and for each of them its worn objects against the simulator's list (`world/worn_listed.rs`), and for the avatars within 3 m or the target every face of every prim: texture entry as received, legacy or glTF alpha mode and cutoff, texture alpha class, pass, or why `rebuild_faces` left the face out, and for an object that is not rigged how its blended faces lie on one another (`blended faces of prim`: vertices at the same place, gap in millimetres); for L1 / L2, one prim face by face and each attachment's faces drawn and left out |
 | `scene/sculpt_watch.rs` | Optional `AURORA_SCULPT_WATCH` diagnostic: changed attachment classification, geometry binding and sculpt-map streaming state for one avatar; no rendering or network behavior changes. |
 | `scene/blend_order.rs` | Order of the frame's blended faces: those of rigged meshes first, back to front, drawn writing depth (`DrawLists::blend_depth`, the Legacy Viewer's rigged alpha pass), then the others back to front; a fixed order for faces at the same distance; nearest first instead for the exact blend order, whose passes need no order and leave early behind what is already filed; `AURORA_RIGGED_BLEND` |
-| `aurora-render/src/blend_exact.rs`, `blend_exact_tests.rs` | The exact blend order (`RiggedBlendDepth::Exact`), the default of the setting "Order of transparent surfaces": the fronts of the pixels (a buffer of slots and of pages from a pool that follows what the views take) and the two targets of their haze, which the pass of the blended faces fills (`fs_blend_once`, `fs_blend_cut` of `shaders/object.wgsl`) and the pass over the screen composes (`blend_compose`, `fs_blend_over`, `fs_blend_glow`, `fs_blend_both`); their sizes and layout, the precision of the setting (`BlendPrecision`), the shader source for devices without the early depth test or the blending from two sources; the GPU tests draw layers in every order through the production shaders and compare with a sort |
+| `aurora-render/src/blend_exact.rs`, `blend_exact_tests.rs` | The exact blend order (`RiggedBlendDepth::Exact`), the default of the setting "Order of transparent surfaces": the fronts of the pixels (a buffer of slots and of pages from a pool that follows what the views take) and the two targets of their haze, which the pass of the blended faces fills (`fs_blend_once`, `fs_blend_cut` of `shaders/object.wgsl`) and the pass over the screen composes (`blend_compose`, `fs_blend_over`, `fs_blend_glow`, `fs_blend_both`); their sizes and layout, the precision of the setting (`BlendPrecision`), the shader source for devices without the early depth test or the blending from two sources; the GPU tests draw layers in every order through the production shaders and compare with a sort. Before the next draw, `PageClear` clears the heads, the previous draw’s occupied key planes and all reserved pages. Devices outside its limits clear every key and the whole pool. A failed count readback leaves the last measurement intact and allows an idle pool to be released in Standard. |
 | `aurora-render/src/water_gate.rs` | The planar water reflection's gate: after the depth prepass, the main view's water is tested against that depth (`fs_water_seen` in env.wgsl, the depth test before the shader) and the first visible fragment opens a small buffer, which the reflection's draws read as their counts (`multi_draw_indexed_indirect_count`). With no water in view, the reflection's sky alone is drawn, on the GPU in the same frame; the image is the same, as only the water reads the reflection. `AURORA_REFL_GATE=0|alt` for the A/B |
 | `demo_veils.rs` | `AURORA_DEMO_VEILS`: a hall of lace curtains that cross one another and glowing strings, for the order and the cost of many blended layers |
 | `scene/sync_plan.rs` | Parallel placement (`frame_par.rs`) of the frame's objects, level by level of the parent chains: transform, LOD, bounds; update of the matrix alone or full sync |
@@ -4272,7 +4300,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/meshes/idle.rs` | The files of the meshes that nothing uses any more: they stay in memory for a return, up to a part of the PC's memory; past it those unused for the longest leave. Their header and skin stay, and the file is read from the disk cache when something wants the mesh again. `AURORA_MESH_IDLE_MB` |
 | `scene/texture_importance.rs` | Size a face's textures are loaded for, as the Second Life viewer computes it (LLViewerTextureList::updateImageDecodePriority, LLFace::calcPixelArea, calcImportanceToCamera): the circle around the object from its nearest point, boosted up to eight times in area near the camera and in the middle of the view (none while the camera moves fast, nor under the pressure of `AURORA_TEXTURE_SHARE=steps`), divided by the repeats squared; the same size for every map of the face. `AURORA_TEXTURE_SIZING=screen` brings the former sizing back |
 | `scene/texture_ui.rs` | Bounded, revisioned worker decoding of interface thumbnails for assets already resident on the GPU or in the texture cache; retries missing progressive cache files with backoff. Reserved white/transparent textures supply their known pixels without a download |
-| `scene/texture_share.rs`, `scene/texture_fit.rs` | What each texture has of a video memory that lacks room for all of them. A level of a texture has a score: the pixels that it covers for the bytes that the level takes of the card (`texture_costs.rs`); one cut for all the scores, found at once from the bytes of each, is the best use of the room. What is out of view fades, a level on the card stays half a level longer than one that is not there comes, and nothing is lowered before its room is needed. With room for everything there is no cut and the levels are those of the size on screen. `texture_share.rs` decides from numbers alone; `texture_fit.rs` plugs it into the streamer: the pass over the textures, the reading of the card, the limit of a texture between two passes, the turn of a finer picture. `AURORA_TEXTURE_SHARE=steps` goes back to the steps of `texture_budget.rs` |
+| `scene/texture_share.rs`, `scene/texture_fit.rs` | What each texture has of a video memory that lacks room for all of them. A level of a texture has a score: the pixels that it covers for the bytes that the level takes of the card (`texture_costs.rs`); one cut for all the scores, found at once from the bytes of each, is the best use of the room. What is out of view fades, a level on the card stays half a level longer than one that is not there comes, and nothing is lowered before its room is needed. With room for everything there is no cut and the levels are those of the size on screen. `texture_share.rs` decides from numbers alone; `texture_fit.rs` plugs it into the streamer: the pass over the textures, the reading of the card, the limit of a texture between two passes, the turn of a finer picture. With more than 4,000 textures (`IN_TURN`) a pass takes some of them in each frame, first a look at each, then the cut, then their levels (`TextureStreamer::recompute_wants_in_turns`): all of them in one frame was a spike of 5 ms twice a second in a crowd. `AURORA_TEXTURE_SHARE=steps` goes back to the steps of `texture_budget.rs` |
 | `aurora-render/src/texture_costs.rs` | What a texture takes of the card with its mip chain: the driver gives each level whole tiles and each texture whole blocks, so that a small one takes several times its texels. `dedicated.rs` asks it once for each size, when the table of the textures is made; the pages are sized and counted by it, and the share (`scene/texture_share.rs`) compares the levels by it. The texels alone where the pages are wgpu's own (macOS) |
 | `scene/texture_budget.rs` | The texture memory target accounts for other GPU allocations and the driver budget (`aurora-render/src/vram.rs`). The process keeps to four fifths of that budget; on a small card it also leaves half a gigabyte, as the reference viewers do, unless the memory of the meshes grows by blocks (`geometry_memory.rs`): nothing then takes a large amount at once. What is taken for a moment only (a buffer that grows by copies is there twice, and a block of meshes on its way to memory of its size) lowers no texture (`Passing`). It also tells when a window behind gives its textures back. With `AURORA_TEXTURE_SHARE=steps`, its steps and recovery stages say what is reduced under pressure: textures finer than their on-screen size, off-screen ones first. Either way, once the render thread is ready, the streamer rechecks usage and texture revisions before `TextureTable::try_shrink` reserves a smaller layer. If a layer is unavailable, lower-ranked textures can still contribute to the byte goal. Only accepted copies count. The GPU copies existing levels before compacting pages. `AURORA_TEXTURE_BUDGET_MB` overrides the budget. |
 | `scene/geometry_budget.rs` | Select the adaptive policy before growing the arena. Distant outfits that lost their detail to a full card have it back once the card has room for what they gave back (`texture_budget::room_for_meshes`), and later each time that it does not hold: without that count, a crowd on a small card lost and loaded it in turn. Keep the ordinary wearer extent and revisit the previous and current camera targets on a focus change. The target's meshes request the source high level. `scene/impostors.rs` gives the target and ready people in view priority within the full-avatar setting. The camera picks visible impostors by the alpha mask of their card and the wearer's face record. |
@@ -4280,7 +4308,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/rest.rs` | Between two sessions, the frames of the login screen give the card back what the last place left on it, as those of a world do: at once when the card was short of memory, after two minutes otherwise (a login back to the same place finds its meshes). The next session's textures begin without the cut of the last one. |
 | `scene/meshes/rebuilds.rs` | Count preparations by asset, level and variant. The scene tracks desired and substitute levels separately from draw references. Withdraw unstarted work after the last request goes away. Keep live requests across slow downloads. Within the existing idle budget, small rebuilt levels get extra time for reuse. |
 | `scene/geometry_need.rs` | Geometry each region needed at its last visit (peak use of the geometry arena while the agent was there, `cache/geometry-needs.txt`): behind a loading or teleport screen the arena grows at once to it, or ahead of need beyond three quarters full, so that its buffers are not replaced in the middle of the scene (`GeometryArena::grow_ahead`; nothing to do where the arena grows in place) |
-| `aurora-render/src/arena.rs`, `arena/in_place.rs`, `arena/in_place/squeeze.rs`, `geometry_memory.rs`, `present_apart.rs` | Where the meshes lie: one buffer of vertices, one of their second stream, one of indices. With NVIDIA's driver on Vulkan the three are made once, as large as they may ever be, and `in_place.rs` says which of their blocks hold memory (12 MB of vertices, 18 with their second stream, 8 of indices): a few ahead of the meshes that arrive, and an empty one goes back to the driver. Where memory is short, `squeeze.rs` picks those that are half empty, which then have memory behind their pages in use only: there are two sets of the three buffers over the same memory, the blocks change theirs behind the set that no frame uses, and a frame copies those pages and goes over to it (`GoOver`). No mesh changes its place. `geometry_memory.rs` gives and takes that memory (sparse binding) on the thread `aurora-geometry`, through a queue of its own, which it asks for when the device is opened (`open_hal`); whoever makes wgpu wait for the whole device holds `geometry_memory::paused`. The driver holds a display that meets one of those orders for several frames, so every window shows its pictures through `present_apart::show`, which keeps the two apart (a test sees to it). Elsewhere, or when the driver refuses it, a full buffer is made again larger and copied. `AURORA_GEOMETRY_IN_PLACE`, `AURORA_GEOMETRY_SQUEEZE` |
+| `aurora-render/src/arena.rs`, `arena/in_place.rs`, `arena/in_place/squeeze.rs`, `geometry_memory.rs`, `present_apart.rs` | The arena holds vertices, a second vertex stream and indices. On NVIDIA Vulkan, the buffers keep their virtual addresses. `in_place.rs` allocates backing memory in runs. Under severe pressure it gives new runs a fraction of a block so even a full card can return an empty run without copying. For partially occupied runs, `squeeze.rs` selects the pages to keep, starting with the smallest copy under severe pressure. Two sets of buffers share the memory. The geometry thread binds replacement memory to the idle set. A frame copies the retained pages, switches sets (`GoOver`) and lets the old memory go after the GPU finishes. Mesh offsets stay unchanged. `geometry_memory.rs` handles sparse binding on `aurora-geometry` using its own queue, requested at device creation (`open_hal`). Code that waits for the entire device holds `geometry_memory::paused`. The driver holds a display that meets one of those orders for several frames, so every window shows its pictures through `present_apart::show`, which keeps the two apart (a test sees to it). Elsewhere, or when the driver refuses it, a full buffer is made again larger and copied. `AURORA_GEOMETRY_IN_PLACE`, `AURORA_GEOMETRY_SQUEEZE` |
 | `aurora-render/src/frame_priority.rs` | Priority of the threads a frame waits for (main, render, frame helpers, the sea's maps, the memory of the texture pages and of the meshes), and of the voice's: one step above normal, applied by each thread at its next turn (the voice's as they start); `AURORA_FRAME_PRIORITY=normal` or `alt` to compare. The workers of `scene/jobs.rs` are behind them: level with the other programs on a PC of up to twelve logical processors, below normal elsewhere (`AURORA_JOBS_PRIORITY`) |
 | `aurora-render/src/upload.rs`, `host_memory.rs`, `host_pool.rs`, `chunk_pool.rs` | The staging memory, where the workers write what the GPU is to copy (`StagingPool`, `Staged`), and the copies of a frame (`UploadQueue`). On Vulkan, one buffer in the memory of the PC, mapped for its whole life (`HostMemory`): a region can be copied as soon as it is written, and is free again once the GPU has copied it (`HostPool`); textures and meshes have a share each. Elsewhere, or when the driver refuses it, chunks that wgpu maps and unmaps (`ChunkPool`). On a card with little memory a producer that can choose is told to keep to 16 MB (`max_region_bytes`: bakes and the painted terrain of 1024²), whichever memory it is. `AURORA_STAGING_MB` |
 | `aurora-render/src/adapter_choice.rs` | Which GPU the renderer opens (#894): every Vulkan adapter listed with its type, memory and whether it can present, then tried in order (the one asked for by `AURORA_GPU` or Preferences › Graphics, then discrete before integrated, the most video memory first), the next one if one fails to open; the log hint when only an integrated GPU is visible; `software`: why a software renderer (Mesa's llvmpipe) draws when it does (#3740: chosen, a card that failed to open, one that cannot present, none visible), `Lack` the feature a failed card's driver lacks in Aurora's words, `public_line` the crash report's copy of that line without a driver's error text nor the name asked for. The hybrid-GPU exports `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` are in aurora-viewer's `main.rs` (export table: `build.rs`) |
@@ -4603,7 +4631,19 @@ its joint palette read by `vs_main`: gathering on what faces the sky in the
 open, melting under cover, in rain or turned away, sliding off what turns steep) and the terrain's dips the puddles
 gather in and the lying snow follows by `scene/rain_ground.rs` (the heightmap
 around the camera, only while rain or snow falls and a while after). The footprints and the snow on avatars run only while snow
-falls or lies (`RenderStats::snow_lying`). The fog (the Fog card) is
+falls or lies (`RenderStats::snow_lying`).
+
+On wet ground the renderer uses the same snow and sand thresholds as the
+shader to choose the rain-only pass. The full pass remains available for
+mixed weather, debug views and devices that refuse the faster pipeline.
+During rain, `fs_rain_rings` computes the drop parameters once per grid cell
+and layer for the current view and time. The wet pass reads the 256 × 384
+RGBA32F texture (1.5 MiB) and computes the ripple at the pixel. It evaluates
+the drops directly outside the grid or if the cache cannot be made. The
+cache is released when the wetness memory goes idle or a required target
+runs out of memory.
+
+The fog (the Fog card) is
 `weather/fog.rs` (its settings made into `aurora_render::FogLook`, the wind's
 drift, `AURORA_FOG`), `scene/fog_ground.rs` (the terrain and the water around
 the camera, smoothed, which the fog pools on) and `aurora-render`'s `fog.rs`
@@ -4683,26 +4723,114 @@ indirect commands for the three receiver depth passes into the spent
 prepass buffer. Colour and shadow draws keep their original commands.
 The vertex path makes the same decision for smaller lists. Devices without
 the extra vertex storage binding keep the regular depth shaders.
+
 `pipeline_fold.rs` keys the colour passes by transparency mode and sample
-count. The main thread tracks the uploaded joint palettes and tells the
-renderer whether some avatar is marked with water, and with snow. The GPU
-culling then decides object by object which show any (`gpu_cull.rs`
-`WeatherTables`, cull.wgsl `weathered`) and gives their solid faces bins of
-their own (`BIN_WEATHER`), drawn last by the full material shader until a
-folded set that knows the marks is made; the rest of the scene is drawn
-without the code for either. Blended faces stay in one sorted list; the
-main thread says which belong to a marked avatar (`DrawLists::blend_weather`)
-and the runs of those draw with that code. With the CPU's culling
-there are no such bins: one mark, and the whole scene has the code.
-For Layers and Split, the packet marks rigged blends with only a colour
-texture after the last material edits. Each folded set can shade a whole
-solid or fringe draw with those inputs fixed. Mixed draws keep the full
-shader, with the same order, coverage, culling and glow.
+count. The main thread tracks the uploaded joint palettes and reports
+whether any avatar carries water or snow. GPU culling classifies each
+object (`gpu_cull.rs` `WeatherTables`, cull.wgsl `weathered`). Solid faces
+with either mark go into separate bins (`BIN_WEATHER`) and draw last
+with a shader that supports those marks. CPU culling keeps the weather
+code for the whole scene whenever an avatar has a mark. Blended faces
+stay in one sorted list. `DrawLists::blend_weather` identifies the runs
+that need weather effects.
+
+The record store classifies blends at material edits. When it builds
+the packet, the main thread checks the texture placements and the weather
+of the uploaded joint palettes. Exact, Layers and Split can specialise a
+dry face while another avatar is wet. A diffuse face has at most a colour
+map. With PBR lighting off, a glTF face can join it only when the material
+has no other maps, emission or metal and its roughness is one. The shader
+keeps the glTF UVs and multiplies the linear tint after converting the
+texel. The usual face tint multiplies the texel in sRGB. A run that needs
+weather effects always uses the full shader. Mapped PBR
+and Legacy retain the scene vertex shader, map coordinates, normals and
+highlights. Their specialised shaders convert the base colour
+after the coverage test and any depth cut. An ambiguous material, a loading
+texture, a portal or a rez effect keeps the full shader.
+
+After four stable frames a worker can compile the two Exact pipelines
+for one visible material class (single and double sided). The larger
+sets still wait 15 frames. The classes share one compiler with the scene
+and water, and each keeps its two most recent sets. The point-light
+variant requires both projector masks to be empty. A projector on either
+mask restores general lighting on the same frame. A material set may omit
+the rain veil only while `cam_right.w` is zero, the frame's switch for
+distant precipitation. This is independent of moisture on the avatar or
+ground. A set that still checks for rain or projectors can stand in for
+one that skips those checks. A missing or refused variant always has the
+regular shader as a fallback.
+
+Adjacent runs can change shaders without changing face order, culling,
+coverage or glow. With many transitions in one batch, keep the long
+runs on specialised shaders and use the full shader for the rest. Exact
+can split those remaining stretches at material changes, up to 1,024
+extra draws across all sides and depth cuts of a view. The draw selects
+a pipeline for the actual pass, so a change of order after a failed
+allocation cannot send a sorted face to an Exact pipeline.
+
+The mask prepasses without normals and the rigged transparency depth
+passes use `vs_coverage` for the same clip position, world position and
+base map coordinates. They never test the layer against the surface behind
+it, so they need no normal. A replacement shader without that vertex
+entry keeps `vs_main`.
+
+With a single Depth32Float sample and a blendable RGBA32Float range,
+Exact can keep the nearest rigged depth in the third channel of the
+range. The mask uses the base alpha before lighting and fading, including
+a texel exactly half covered. The prefix of rigged faces uses this mode.
+The remaining faces still contribute colour, with no change to the mask.
+A stack of thin layers can block all light without any single layer
+covering half a pixel. During the prefix such a cut can reject colour
+in the shader but cannot raise hardware depth past a known contact.
+A screen pass writes the mask into scene depth before particles when
+the rigged half-coverage draw reaches one triangle per 16 pixels and
+at least 16,384 triangles. Smaller batches and devices without the extra pipeline or
+bind group draw the rigged geometry again as before.
+
+Exact still keeps six slots per pixel and six more per pool page. The cut
+and composition passes sort six keys in registers, merge two sorted groups
+directly for up to twelve layers and compare the heads of sorted groups for
+deeper pixels. Beyond 42 layers, each group tracks its farthest key. Only
+the group that loses a key needs to update that minimum. The slot breaks
+ties and stays with its replacement. The tail is mixed in visit order.
+The view shares the sun, ambient and haze terms of `rt_hit_light::sky_air`
+between raster and ray-traced lighting.
+
+With local reflection probes off, the renderer requests one cube slot
+for the sky and needs no probe shadow atlas. A refused resize keeps the
+old resources together. When that single slot is the only active probe,
+a folded shader samples the sky directly with its usual weight and fade.
+A new cube becomes usable only after all six sky faces have been submitted
+and filtered. A refresh that misses a face leaves the previous filtered
+sky in place. Each eye tracks its own captures.
+
 `shade_once.rs` chooses, from the solid triangles in view for each pixel,
 whether the depth prepass also writes what the lighting reads of the
 surface (object.wgsl `fs_thin`), so that one full-screen pass (`fs_once`)
 lights each pixel once in place of the opaque and masked draws, with the
 G-buffer beside it where the frame has one (`fs_once_g`).
+The vertex stage reads just the fields needed to pose the mesh. A
+skinned attachment uses its skeleton's anchor for placement. For plain
+rigged meshes the thin pass and the diffuse blend vertex shader share
+the same placement and normal calculation. Both keep the direct joint
+path when prepared matrices are unavailable. Lip morphs, terrain,
+planar coordinates and animated UVs keep the full vertex path.
+
+On small discrete GPUs, placing a pair of full-size targets after a burst
+of mesh uploads can make the depth prepass much slower. In automatic mode
+the main view can prepare the targets while the scene loads, once Exact
+has measured its pool. A fresh memory sample must cover the pair and the
+normal upload margin. The same density, delay and frame limits still
+select the lighting pass. Unused targets yield to a competing allocation
+or a loss of headroom. Once used, they have the normal lifetime of the pass.
+
+The in-place mesh allocator gives waiting meshes priority after a refusal.
+It asks for smaller blocks and pauses prefetch during the first retry.
+When the render thread returns unused targets for an upload, the frame
+result carries the time of that decision. The scene can retry up to two
+eligible mesh levels per quarter second from that wave. A mesh whose
+request timed out can also retry when its own block arrives. Another
+refusal keeps the normal delay.
 
 `joystick/` owns persisted NDOF settings, native input and the six-axis flycam
 pose. `backend.rs` reads generic joysticks through gilrs-core and SpaceMouse

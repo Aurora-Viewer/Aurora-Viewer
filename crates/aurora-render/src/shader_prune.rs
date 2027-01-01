@@ -828,6 +828,37 @@ pub fn create_shader_module_read(
     (module, read.map(|(module, _)| std::sync::Arc::new(module)))
 }
 
+/// Optional parts of the embedded scene that an older reload can lack.
+/// The parsed shader distinguishes declarations from comments and ignores
+/// WGSL whitespace. With pruning off, only parse again for external sources.
+pub(crate) struct SceneEntries(Option<std::sync::Arc<naga::Module>>);
+
+impl SceneEntries {
+    pub(crate) fn new(src: &str, read: Option<&std::sync::Arc<naga::Module>>) -> Self {
+        Self(read.cloned().or_else(|| {
+            if crate::shader_reload::active() || std::env::var("AURORA_DEMO_WATER_SHADERS").as_deref() == Ok("1") {
+                naga::front::wgsl::parse_str(src).ok().map(std::sync::Arc::new)
+            } else {
+                None
+            }
+        }))
+    }
+
+    /// Check only entry points known to exist in the embedded scene.
+    pub(crate) fn has_entry(&self, stage: naga::ShaderStage, name: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|m| m.entry_points.iter().any(|e| e.stage == stage && e.name == name))
+    }
+
+    /// Check only named overrides known to exist in the embedded scene.
+    pub(crate) fn has_override(&self, name: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|m| m.overrides.iter().any(|(_, o)| o.id.is_none() && o.name.as_deref() == Some(name)))
+    }
+}
+
 /// [`create_shader_module_read`], for a module that has no folded sets.
 pub fn create_shader_module(device: &wgpu::Device, label: &str, wgsl: &str) -> wgpu::ShaderModule {
     // (`alt:all`: as before this pass, in both halves)
@@ -1447,6 +1478,23 @@ mod tests {
         assert_eq!(ifs(&module), 4);
     }
 
+    #[test]
+    fn reloaded_entries_ignore_spacing_and_commented_out_declarations() {
+        let source = r#"
+            // @vertex fn vs_rain_far(
+            // override RAIN_BUILD_UNORM: bool = false;
+            override RAIN_ONLY : bool = false;
+            @vertex fn vs_rain_wet () -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+            @fragment fn fs_rain_rings () -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+        "#;
+        let module = std::sync::Arc::new(parsed(source));
+        let entries = SceneEntries::new(source, Some(&module));
+        assert_eq!(crate::renderer::rain_far_vertex(&entries), "vs_rain_wet");
+        assert!(entries.has_entry(naga::ShaderStage::Fragment, "fs_rain_rings"));
+        assert!(!entries.has_entry(naga::ShaderStage::Vertex, "fs_rain_rings"));
+        assert!(entries.has_override("RAIN_ONLY") && !entries.has_override("RAIN_BUILD_UNORM"));
+    }
+
     /// The scene's own module: every entry point is still translated once
     /// pruned, whatever the optional paths, and a path compiled out is code
     /// the drivers are no longer given.
@@ -1456,15 +1504,21 @@ mod tests {
         let mut results = Vec::new();
         for (name, paths) in [("all paths", ShaderPaths::ALL), ("no path", ShaderPaths::NONE)] {
             let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), paths);
-            let plain = parsed(&source);
+            let plain = std::sync::Arc::new(parsed(&source));
             let plain_info = validated(&plain);
-            let mut module = plain.clone();
+            let mut module = (*plain).clone();
             let started = std::time::Instant::now();
             let stats = prune(&mut module);
             let took = started.elapsed();
             let info = validated(&module);
             assert_eq!(module.overrides.len(), plain.overrides.len());
             assert_eq!(module.entry_points.len(), plain.entry_points.len());
+            // The distant rain shares its vertex output type with its
+            // fragment input. A module can validate with an incompatible pair.
+            let stage = |name: &str| &module.entry_points.iter().find(|e| e.name == name).unwrap().function;
+            let entries = SceneEntries::new(&source, Some(&plain));
+            let vs = stage(crate::renderer::rain_far_vertex(&entries));
+            assert_eq!(vs.result.as_ref().unwrap().ty, stage("fs_rain_far").arguments[0].ty);
             let (mut was_total, mut now_total) = ((0, 0), (0, 0));
             for entry in &plain.entry_points {
                 let was = staged(&plain, &plain_info, entry.stage, &entry.name, &[]);
@@ -1572,6 +1626,12 @@ mod tests {
         let (module, info) =
             naga::back::pipeline_constants::process_overrides(&module, &info, None, &constants).expect("the pipeline's constants");
         msl::write_string(&module, &info, &options, &pipeline).expect("Metal's shader").0
+    }
+
+    #[test]
+    fn exact_blend_reads_the_precomputed_atmosphere_on_metal() {
+        let text = on_metal("fs_blend_once", &[("WATER_CLIP", 1.0)]);
+        assert!(text.contains(".sky_air"));
     }
 
     /// The waves' test stays a function of its own on Metal, called and not

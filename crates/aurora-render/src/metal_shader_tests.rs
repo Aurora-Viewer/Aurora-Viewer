@@ -307,6 +307,11 @@ fn modules() -> Vec<Module> {
         plain!("far_terrain_cull.wgsl"),
         // the skinning's matrices, worked out once for every view
         plain!("skin_products.wgsl"),
+        plain!("skin_depth.wgsl"),
+        module("scene, shared skin depth", &["skin_weights.wgsl"], move |f| {
+            let scene = crate::renderer::scene_shader_source(f, all);
+            format!("{scene}\n{}", include_str!("shaders/skin_weights.wgsl"))
+        }),
         plain!("pick_bounds.wgsl"),
         // contact shadows: Bend's and the variants, and a photo's sample counts
         module("contact shadows, Bend", &["contact_shadows.wgsl"], |_| {
