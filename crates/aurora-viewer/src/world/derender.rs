@@ -228,10 +228,8 @@ pub struct Derender {
     path: Option<PathBuf>,
     /// "Show Friends Only" is on: avatars that are not friends are hidden.
     friends_only: bool,
-    /// The temporary location-menu filter hides every other resident, including friends.
-    hide_other_avatars: bool,
-    /// Avatars hidden by either filter (their attachments hang from them in `hidden`).
-    avatar_filter_hid: HashSet<Uuid>,
+    /// The avatars it hid (their attachments hang from them in `hidden`).
+    friends_only_hid: HashSet<Uuid>,
     /// The avatars kept out of the world whose own snapshot is held in
     /// `hidden` (by either policy): the scene keeps their loading and rez
     /// history while they are away. A kill or a region leaving ends it, so
@@ -562,14 +560,15 @@ impl Derender {
         self.filter_avatar(region, u, false)
     }
 
-    /// `filter`, with `hide_avatar` when either temporary visibility filter
-    /// hides this update's avatar: the caller knows the friends.
+    /// `filter`, and `hide_avatar` when "Show Friends Only" hides this
+    /// update's avatar (isNonFriendDerendered): the caller knows the
+    /// friends.
     pub fn filter_avatar(&mut self, region: RegionHandle, u: &ObjectUpdate, hide_avatar: bool) -> Option<Dropped> {
         if self.is_empty() && !hide_avatar {
             return None;
         }
         if hide_avatar {
-            self.avatar_filter_hid.insert(u.full_id);
+            self.friends_only_hid.insert(u.full_id);
         }
         let key = ObjKey {
             region,
@@ -641,7 +640,7 @@ impl Derender {
     }
 
     /// An avatar the simulator killed or whose region left is gone for
-    /// good: neither temporary visibility filter has anything to bring back.
+    /// good: "Show Friends Only" has nothing of it to bring back either.
     /// Killed in the region it left while the next one already sent it, it
     /// is still there: its marks stay, so switching off brings it back.
     fn forget_departed(&mut self, h: &Hidden) {
@@ -652,7 +651,7 @@ impl Derender {
             return;
         }
         self.unkeep(h);
-        self.avatar_filter_hid.remove(&u.full_id);
+        self.friends_only_hid.remove(&u.full_id);
     }
 
     /// A terse update of an object kept out of the world: its snapshot
@@ -794,45 +793,34 @@ impl Derender {
         self.friends_only
     }
 
-    pub(super) fn hide_other_avatars(&self) -> bool {
-        self.hide_other_avatars
-    }
-
-    pub(super) fn set_hide_other_avatars(&mut self, on: bool) {
-        self.hide_other_avatars = on;
-    }
-
     /// Start hiding the avatars that are not friends; the caller takes out
     /// those already in the world (`World::set_friends_only`).
     pub(super) fn begin_friends_only(&mut self) {
         self.friends_only = true;
     }
 
-    /// An avatar taken out by either temporary visibility filter.
-    pub(super) fn avatar_filter_hides(&mut self, id: Uuid) {
-        self.avatar_filter_hid.insert(id);
+    /// An avatar taken out by "Show Friends Only".
+    pub(super) fn friends_only_hides(&mut self, id: Uuid) {
+        self.friends_only_hid.insert(id);
     }
 
-    /// The avatars currently hidden by either temporary visibility filter.
-    pub(super) fn avatar_filter_hidden(&self) -> Vec<Uuid> {
-        self.avatar_filter_hid.iter().copied().collect()
+    /// The avatars "Show Friends Only" hides.
+    pub(super) fn friends_only_hidden(&self) -> Vec<Uuid> {
+        self.friends_only_hid.iter().copied().collect()
     }
 
-    /// Switched off: avatars come back except those a derender entry or
-    /// the all-other-avatars filter also hides.
+    /// Switched off: every avatar it hid comes back at once, except those a
+    /// derender entry also hides.
     pub(super) fn end_friends_only(&mut self) -> Restore {
         self.friends_only = false;
-        if self.hide_other_avatars {
-            return Restore::default();
-        }
-        let ids: Vec<Uuid> = std::mem::take(&mut self.avatar_filter_hid).into_iter().collect();
+        let ids: Vec<Uuid> = std::mem::take(&mut self.friends_only_hid).into_iter().collect();
         self.release(&ids)
     }
 
-    /// An avatar is no longer hidden by either filter: it comes back unless
-    /// a separate derender entry hides it too.
-    pub(super) fn avatar_filter_spares(&mut self, id: Uuid) -> Restore {
-        if self.avatar_filter_hid.remove(&id) {
+    /// An avatar is a friend now: it (and what it wears) comes back at once
+    /// unless a derender entry hides it too.
+    pub(super) fn friends_only_spares(&mut self, id: Uuid) -> Restore {
+        if self.friends_only_hid.remove(&id) {
             self.release(&[id])
         } else {
             Restore::default()
@@ -842,11 +830,11 @@ impl Derender {
     fn release(&mut self, ids: &[Uuid]) -> Restore {
         let mut restore = Restore::default();
         // an entry removed from the list does not bring back an avatar
-        // either temporary avatar filter still hides; an entry also stays
+        // "Show Friends Only" still hides; one that has an entry stays
         let ids: Vec<Uuid> = ids
             .iter()
             .copied()
-            .filter(|id| !self.avatar_filter_hid.contains(id) && !self.contains(id))
+            .filter(|id| !self.friends_only_hid.contains(id) && !self.contains(id))
             .collect();
         let keys: Vec<ObjKey> = self.hidden.iter().filter(|(_, h)| ids.contains(&h.by)).map(|(k, _)| *k).collect();
         for key in keys {

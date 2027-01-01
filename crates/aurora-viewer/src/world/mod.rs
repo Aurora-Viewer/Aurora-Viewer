@@ -4389,7 +4389,7 @@ impl World {
                 let mut land_changed = false;
                 let land_watches = self.land.watches(handle);
                 for u in objects {
-                    let hide_avatar = self.hides_avatar(&u);
+                    let hide_avatar = self.hides_non_friend(&u);
                     if let Some(dropped) = self.derender.filter_avatar(handle, &u, hide_avatar) {
                         if dropped.newly {
                             self.hide_key(dropped.key, dropped.by);
