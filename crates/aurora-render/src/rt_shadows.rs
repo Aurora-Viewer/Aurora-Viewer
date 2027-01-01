@@ -8994,6 +8994,13 @@ fn is_sun_direct(soft: f32, points: bool, noted: bool, noise: bool, target_note:
     soft <= 0.0 && !points && !noted && !noise && !target_note
 }
 
+/// Translucent SSAO (`layer_ambient` in rt_lights.wgsl) measures depth along
+/// the view axis even when the direct sun pass skips the lamp tiles.
+fn light_set_params(sets: &crate::light_tiles::LightSets, direct: bool) -> [f32; 4] {
+    let [x, y, z, _] = sets.forward;
+    [x, y, z, if direct { 0.0 } else { sets.mode[0] as f32 }]
+}
+
 impl RtShadows {
     /// Follows `options` with what it has: drops what an effect turned off
     /// held. What an effect turned on lacks is made apart
@@ -9192,6 +9199,7 @@ impl RtShadows {
         let (Some(l), Some(tlas), Some(lt)) = (self.lights.as_mut(), self.tlas.as_ref(), t.lights.as_ref()) else {
             return;
         };
+        let sets = light_set_params(&light.light_sets, direct);
         if direct {
             // `rt_shadows.wgsl` already wrote the final sharp mask and glass
             // directly into `t.result` and `t.glass`. Only run the translucent
@@ -9220,7 +9228,7 @@ impl RtShadows {
                             u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off()),
                         ),
                     ],
-                    sets: [0.0; 4],
+                    sets,
                     columns: [[0; 4]; 16],
                     rows: [[0; 4]; 16],
                     slices: [[0; 4]; 16],
@@ -9330,12 +9338,7 @@ impl RtShadows {
                 changed.flags()[2],
                 f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off())),
             ],
-            sets: [
-                light.light_sets.forward[0],
-                light.light_sets.forward[1],
-                light.light_sets.forward[2],
-                light.light_sets.mode[0] as f32,
-            ],
+            sets,
             columns: columns_of(light.light_sets.columns, casters.set()),
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
@@ -16289,6 +16292,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(read(half(kept(3.3, 2.0))), (3.25, 2.0));
         assert_eq!(read(half(kept(0.2, 0.0))), (1.0, 0.0));
         assert_eq!(read(half(kept(40.0, 9.0))), (15.0, 6.0));
+    }
+
+    #[test]
+    fn translucent_ao_keeps_the_view_axis_without_traced_lamps() {
+        let mut tiles = crate::light_tiles::LightSets::whole();
+        tiles.forward = [0.6, 0.0, -0.8, 0.0];
+        for mode in [0, 1] {
+            tiles.mode[0] = mode;
+            let direct = light_set_params(&tiles, true);
+            let filtered = light_set_params(&tiles, false);
+            assert_eq!(direct, [0.6, 0.0, -0.8, 0.0]);
+            assert_eq!(filtered, [0.6, 0.0, -0.8, mode as f32]);
+        }
     }
 
     #[test]
