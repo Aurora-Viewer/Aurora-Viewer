@@ -45,10 +45,22 @@ pub(super) fn start_listener(
     });
     let worker = shared.clone();
     let thread = std::thread::Builder::new().name("blender-live".into()).spawn(move || {
+        let mut failed = None;
         while !worker.stop.load(Ordering::Acquire) {
-            match listener.accept() {
+            let accepted = listener.accept();
+            if accepted.as_ref().is_ok() || accepted.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
+                recovered(&mut failed, &mut worker.status.lock().error, &ctx);
+            }
+            match accepted {
                 Ok((mut stream, _)) => {
-                    if let Err(error) = serve(&mut stream, &secret, &worker, &supported, &rest_axes, &ctx)
+                    // (served only once the handle that ends it is kept:
+                    // without it, `Shared::close` could not end at once a
+                    // read that waits for the add-on)
+                    let served = stream.try_clone().and_then(|other| {
+                        *worker.stream.lock() = Some(other);
+                        serve(&mut stream, &secret, &worker, &supported, &rest_axes, &ctx)
+                    });
+                    if let Err(error) = served
                         && !worker.stop.load(Ordering::Acquire)
                         && !matches!(
                             error.kind(),
@@ -57,6 +69,8 @@ pub(super) fn start_listener(
                     {
                         worker.status.lock().error = Some(error.to_string());
                     }
+                    // (its other handle would keep the connection open)
+                    worker.stream.lock().take();
                     worker.staging.lock().clear_images();
                     worker.status.lock().connected = false;
                     worker.status.lock().shape_capable = false;
@@ -71,14 +85,44 @@ pub(super) fn start_listener(
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(30)),
                 Err(e) => {
-                    worker.status.lock().error = Some(e.to_string());
+                    // a connection reset before it was accepted, or no free
+                    // socket for a moment: the next one may work
+                    not_listening(&mut failed, &mut worker.status.lock().error, e.to_string());
                     ctx.request_repaint();
-                    break;
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             }
         }
     })?;
     Ok((shared, thread))
+}
+
+/// The listener's own error, shown until it listens again, and the error of
+/// the last connection it took the place of.
+struct Failed {
+    error: String,
+    before: Option<String>,
+}
+
+/// The listener could not take a connection.
+fn not_listening(failed: &mut Option<Failed>, shown: &mut Option<String>, error: String) {
+    let before = match failed.take() {
+        Some(earlier) if shown.as_ref() == Some(&earlier.error) => earlier.before,
+        _ => shown.take(),
+    };
+    *shown = Some(error.clone());
+    *failed = Some(Failed { error, before });
+}
+
+/// The listener listens again: its error goes, unless another one took its
+/// place, and the last connection's is shown again.
+fn recovered(failed: &mut Option<Failed>, shown: &mut Option<String>, ctx: &egui::Context) {
+    if let Some(Failed { error, before }) = failed.take()
+        && shown.as_ref() == Some(&error)
+    {
+        *shown = before;
+        ctx.request_repaint();
+    }
 }
 
 fn read(stream: &mut TcpStream, mut target: &mut [u8], shared: &Shared, idle: Duration) -> io::Result<()> {
@@ -100,6 +144,45 @@ fn read(stream: &mut TcpStream, mut target: &mut [u8], shared: &Shared, idle: Du
     Ok(())
 }
 
+/// How long a reply waits for an add-on that reads nothing of it. (So long in
+/// the tests that only the stop can end one there, however slow the computer.)
+const REPLY_IDLE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 2 });
+
+/// Writes one line, in pieces, and gives up at once when the server stops.
+/// `Shared::close` cannot free a write that waits on Windows: a write under
+/// way there ends at its time limit, whatever its socket was told meanwhile.
+fn send(stream: &mut TcpStream, line: &impl std::fmt::Display, shared: &Shared) -> io::Result<()> {
+    let text = format!("{line}\n");
+    stream.set_nonblocking(true)?;
+    let sent = send_pieces(stream, text.as_bytes(), shared);
+    stream.set_nonblocking(false)?;
+    sent
+}
+
+fn send_pieces(stream: &mut TcpStream, mut bytes: &[u8], shared: &Shared) -> io::Result<()> {
+    let mut last = Instant::now();
+    while !bytes.is_empty() {
+        if shared.stop.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        // (Windows takes a write of any size whole, and keeps it)
+        match stream.write(&bytes[..bytes.len().min(64 << 10)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                bytes = &bytes[n..];
+                last = Instant::now();
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && last.elapsed() < REPLY_IDLE => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 fn serve(
     stream: &mut TcpStream,
     secret: &str,
@@ -108,13 +191,15 @@ fn serve(
     rest_axes: &std::collections::HashMap<String, [f32; 16]>,
     ctx: &egui::Context,
 ) -> io::Result<()> {
+    // On macOS and Windows an accepted socket inherits the listener's
+    // non-blocking mode, under which the timeout below does nothing.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(150)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     stream.set_nodelay(true)?;
     let mut magic = [0; 8];
     read(stream, &mut magic, shared, Duration::from_secs(3))?;
     if &magic == OLD_MAGIC {
-        let _ = writeln!(stream, "{}", serde_json::json!({ "protocol": protocol::VERSION + 1 }));
+        let _ = send(stream, &serde_json::json!({ "protocol": protocol::VERSION + 1 }), shared);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             aurora_i18n::tr!("livemesh-addon-outdated").to_string(),
@@ -134,7 +219,7 @@ fn serve(
     let mut joints: Vec<_> = supported.iter().collect();
     joints.sort();
     let hello = serde_json::json!({ "protocol": protocol::VERSION, "joints": joints, "rest_axes": rest_axes, "max_bytes": protocol::MAX_BYTES, "max_decoded_bytes": protocol::MAX_DECODED_BYTES, "features": ["pbr-materials", "source-ids", "shape-transfer", "shape-apply", "import-lods", "static-meshes", "object-links", "compressed-snapshots", "packed-geometry", "object-warnings", "compressed-lods", "lod-inputs", "import-revision"] });
-    writeln!(stream, "{hello}")?;
+    send(stream, &hello, shared)?;
     {
         let mut status = shared.status.lock();
         // counted for the whole run, not per server: a server started again
@@ -320,7 +405,7 @@ fn reply(stream: &mut TcpStream, shared: &Shared, mut reply: serde_json::Value) 
     if capable && let Some(id) = shared.shape_cancel.lock().take() {
         reply["shape_cancel"] = serde_json::json!(id);
     }
-    writeln!(stream, "{reply}")
+    send(stream, &reply, shared)
 }
 
 #[cfg(test)]
@@ -474,5 +559,31 @@ mod tests {
         let hello = first_line(port, &[MAGIC.as_slice(), secret.as_bytes()].concat());
         assert!(hello.contains("\"joints\""), "the secret still works after refusals: {hello}");
         shared.stop.store(true, Ordering::Release);
+    }
+
+    /// The listener's error goes once it listens again; the last
+    /// connection's, which it had taken the place of, comes back.
+    #[test]
+    fn the_listeners_error_gives_way_to_the_connections() {
+        let ctx = egui::Context::default();
+        let (mut failed, mut shown) = (None, Some("refused key".to_owned()));
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown.as_deref(), Some("refused key"));
+        for error in ["reset", "reset", "no free socket"] {
+            not_listening(&mut failed, &mut shown, error.to_owned());
+            assert_eq!(shown.as_deref(), Some(error));
+        }
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown.as_deref(), Some("refused key"));
+        // (nothing to bring back)
+        shown = None;
+        not_listening(&mut failed, &mut shown, "reset".to_owned());
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown, None);
+        // another error took its place
+        not_listening(&mut failed, &mut shown, "reset".to_owned());
+        shown = Some("bad snapshot".to_owned());
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown.as_deref(), Some("bad snapshot"));
     }
 }
