@@ -101,13 +101,26 @@ impl SentCopies {
     }
 
     /// The server's copy of one of our messages: how long it took, and
-    /// whether an error had put it in doubt. The oldest of several alike.
+    /// whether an error had put it in doubt. It confirms the oldest of
+    /// several alike that no error is about, and settles those in doubt or
+    /// told: the notice says to send the message again, and the copy of that
+    /// second try shows that the others have the text.
     pub fn returned(&mut self, text: &str, now: Instant) -> Option<(Duration, bool)> {
         let text = text.trim();
-        let sent = self.recent.iter_mut().find(|s| s.state != State::Returned && s.text == text)?;
-        let doubted = matches!(sent.state, State::Doubted(_) | State::Told);
-        sent.state = State::Returned;
-        Some((now.saturating_duration_since(sent.at), doubted))
+        let mut confirmed = None;
+        if let Some(s) = self.recent.iter_mut().find(|s| s.state == State::Sent && s.text == text) {
+            s.state = State::Returned;
+            confirmed = Some(s.at);
+        }
+        let mut settled = None;
+        for s in &mut self.recent {
+            if matches!(s.state, State::Doubted(_) | State::Told) && s.text == text {
+                s.state = State::Returned;
+                settled = Some(s.at);
+            }
+        }
+        let at = confirmed.or(settled)?;
+        Some((now.saturating_duration_since(at), confirmed.is_none()))
     }
 
     /// The server failed on one of our messages, without saying which: all
@@ -127,9 +140,10 @@ impl SentCopies {
         }
     }
 
-    /// The server refused what we said (muted, removed…), which the chat
-    /// tells at once: those messages are not waited for.
-    pub fn refused(&mut self) {
+    /// The messages that no error is about are not waited for any more: the
+    /// server refused them (muted, removed…), which the chat tells at once, or
+    /// their session ended. Those already in doubt are still told.
+    pub fn give_up(&mut self) {
         self.recent.retain(|s| s.state != State::Sent);
     }
 
@@ -279,6 +293,52 @@ mod tests {
         assert_eq!(s.returned("something else", t + SECOND * 4), None);
     }
 
+    /// The notice says to send the message again: the copy of that second
+    /// try is the second try's, not the first one's.
+    #[test]
+    fn the_copy_of_a_message_sent_again_confirms_it() {
+        let t = Instant::now();
+        let mut s = SentCopies::default();
+        s.sent("hello", t);
+        assert_eq!(s.failed(t + SECOND), Failure::Waiting);
+        assert_eq!(s.overdue(t + SECOND + WINDOW), ["hello"]);
+        let again = t + SECOND * 2 + WINDOW;
+        s.sent("hello", again);
+        assert_eq!(s.returned("hello", again + SECOND), Some((SECOND, false)));
+        assert_eq!(s.failed(again + SECOND * 2), Failure::Settled);
+        assert!(s.overdue(again + WINDOW * 2).is_empty());
+    }
+
+    /// Sent again before the notice: the others have the text, which nothing
+    /// says was lost any more.
+    #[test]
+    fn a_message_in_doubt_sent_again_is_settled_by_its_copy() {
+        let t = Instant::now();
+        let mut s = SentCopies::default();
+        s.sent("hello", t);
+        assert_eq!(s.failed(t + SECOND), Failure::Waiting);
+        s.sent("hello", t + SECOND * 5);
+        assert_eq!(s.returned("hello", t + SECOND * 6), Some((SECOND, false)));
+        assert_eq!(s.failed(t + SECOND * 7), Failure::Settled);
+        assert!(s.overdue(t + WINDOW * 3).is_empty());
+    }
+
+    /// Told, sent again, and the server fails on that one too before its
+    /// copy comes: the copy settles the second try.
+    #[test]
+    fn a_late_copy_of_a_message_sent_again_settles_it() {
+        let t = Instant::now();
+        let mut s = SentCopies::default();
+        s.sent("hello", t);
+        assert_eq!(s.failed(t + SECOND), Failure::Waiting);
+        assert_eq!(s.overdue(t + SECOND + WINDOW), ["hello"]);
+        let again = t + SECOND * 2 + WINDOW;
+        s.sent("hello", again);
+        assert_eq!(s.failed(again + SECOND), Failure::Waiting);
+        assert_eq!(s.returned("hello", again + SECOND * 3), Some((SECOND * 3, true)));
+        assert!(s.overdue(again + WINDOW * 2).is_empty());
+    }
+
     /// A message sent after the error is not the one it is about.
     #[test]
     fn a_message_sent_after_the_error_is_not_in_doubt() {
@@ -308,7 +368,7 @@ mod tests {
         s.sent("in doubt", t);
         assert_eq!(s.failed(t + SECOND), Failure::Waiting);
         s.sent("refused", t + SECOND * 2);
-        s.refused();
+        s.give_up();
         assert_eq!(s.failed(t + SECOND * 3), Failure::Waiting);
         assert_eq!(s.overdue(t + SECOND + WINDOW), ["in doubt"]);
         assert!(s.overdue(t + WINDOW * 3).is_empty());

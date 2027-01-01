@@ -12088,8 +12088,10 @@ Viewer's upload window.
   before the error; `late`: it comes 5 seconds after; no notice in either
   case. `lost`: no copy; a minute after the error, the chat says that the
   server did not confirm the message, and quotes it. What is typed in that
-  chat afterwards is answered the same way. The log tells each step
-  (`group message error …`). With `AURORA_DEMO_CONV=aurora:group` and
+  chat afterwards is answered the same way. The log tells each step:
+  `group message error …` for the error and what follows it, and, with
+  `RUST_LOG=info,aurora_viewer::world::sent_copies=debug`, `chat session …: our
+  message came back after … ms` for a copy that came before any error. With `AURORA_DEMO_CONV=aurora:group` and
   `AURORA_FPS_LIMIT=60`: the message at frame 1200; the notice of `lost` at
   frame 5400.
 - **`AURORA_DEMO_THUMBNAILS=bar|top|off`**: where the conversations'

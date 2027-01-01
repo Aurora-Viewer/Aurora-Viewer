@@ -33,9 +33,9 @@ fn mode() -> Option<Mode> {
 /// The copies of `late`, each with its time.
 static LATE: Mutex<Vec<(Instant, NetEvent)>> = Mutex::new(Vec::new());
 
-/// The demo server's answer to a line of ours in a session.
+/// The demo server's answer to a line of ours in the Aurora Builders chat.
 pub fn reply(session: Uuid, text: &str) -> Vec<NetEvent> {
-    let Some(mode) = mode() else {
+    let Some(mode) = mode().filter(|_| session == DEMO_GROUP1) else {
         return Vec::new();
     };
     let copy = NetEvent::InstantMessage(aurora_net::InstantMessage {

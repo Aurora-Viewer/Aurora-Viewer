@@ -128,11 +128,13 @@ impl SessionInfo {
     /// failed start reply, the group left, a conference whose start request
     /// failed, `calls.rs`) and the record stays for its
     /// conversation. A rejoin with the same id is a new session: none of
-    /// this one's messages may be taken for the other copy of its (#6319).
+    /// this one's messages may be taken for the other copy of its (#6319), nor
+    /// wait for a copy that comes in it (`sent_copies`).
     pub(super) fn end(&mut self) {
         self.closed = true;
         self.joining = None;
         self.echoes = Default::default();
+        self.sent.give_up();
     }
 }
 
@@ -1092,7 +1094,7 @@ impl World {
                     && !lost
                     && let Some(s) = self.groups.sessions.get_mut(&session)
                 {
-                    s.sent.refused();
+                    s.sent.give_up();
                 }
                 // a message the server only lost track of may have reached
                 // everyone: its copy tells (`sent_copies`)
@@ -2310,6 +2312,40 @@ mod tests {
         w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW * 2);
         let unknown = (false, aurora_i18n::tr!("world-groups-message-unconfirmed-unknown").to_string());
         assert_eq!(chat_lines(&w, group), [(true, "hello".into()), refused, unknown]);
+    }
+
+    /// The session ended: a rejoin is a new one, and a message of the last
+    /// one never answered does not take the copy of the same text sent in it.
+    #[test]
+    fn a_new_session_does_not_wait_for_the_messages_of_the_last_one() {
+        let (mut w, group) = said("hello");
+        let closed = NetEvent::SessionClosed {
+            session: group,
+            reason: String::new(),
+        };
+        assert!(w.on_group_event(closed).is_none());
+        w.send_session_im(group, "hello");
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        let before = chat_lines(&w, group);
+        let copy = own_copy(&w, group, "hello");
+        w.apply(copy);
+        w.apply(message_error(group, "generic"));
+        w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW * 2);
+        assert_eq!(chat_lines(&w, group), before);
+    }
+
+    /// A message already in doubt when the session ended is still told.
+    #[test]
+    fn a_message_in_doubt_is_told_after_the_session_ended() {
+        let (mut w, group) = said("hello");
+        w.apply(message_error(group, "generic"));
+        let closed = NetEvent::SessionClosed {
+            session: group,
+            reason: String::new(),
+        };
+        assert!(w.on_group_event(closed).is_none());
+        w.expire_unconfirmed_messages(Instant::now() + super::super::sent_copies::WINDOW);
+        assert_eq!(chat_lines(&w, group).pop(), Some(unconfirmed("hello")));
     }
 
     /// A group we no longer belong to has nothing to join: the message
