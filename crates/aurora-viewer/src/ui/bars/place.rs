@@ -553,15 +553,15 @@ fn place(
             }
             rx += RIGHT_GAP;
         }
-        let group = group.on_hover_text(aurora_i18n::tr!("ui-bars-parcel-rights"));
+        let label = aurora_i18n::tr!("ui-bars-parcel-rights");
+        group.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, group.enabled(), label));
+        let group = group.on_hover_text(label);
         menu::dropdown_placed(
             &group,
             p,
             egui::PopupCloseBehavior::CloseOnClickOutside,
             Some((egui::RectAlign::BOTTOM_END, 10.0)),
-            |ui| {
-                menu::fixed_width(ui, 260.0, |ui| parcel_rights(ui, p, st));
-            },
+            |ui| parcel_rights_popup(ui, p, st),
         );
     }
     demo_open(ui.ctx(), &resp, super::demo::Open::Place);
@@ -718,10 +718,17 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, _icons: &Icons, panels: &mut Panel
     }
 }
 
+/// The address and action faces share a height that fits the actual scaled fonts.
+fn place_menu_row_height(ui: &egui::Ui) -> f32 {
+    let control = crate::ui::widgets::control_font(ui, 12.5);
+    let control_height = ui.fonts_mut(|fonts| fonts.row_height(&control));
+    MENU_ROW_H.max(menu::row_height(ui)).max((control_height + 6.0).ceil())
+}
+
 /// Conservative height of the action rows and the optional recent section.
 fn place_menu_content_height(ui: &egui::Ui, stacked: bool, recent: usize) -> f32 {
     let rows = if stacked { 5.0 } else { 2.0 };
-    let actions = rows * (MENU_ROW_H + MENU_GAP);
+    let actions = rows * (place_menu_row_height(ui) + MENU_GAP);
     if recent == 0 {
         actions
     } else {
@@ -734,13 +741,14 @@ fn place_menu_content_height(ui: &egui::Ui, stacked: bool, recent: usize) -> f32
 fn place_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, width: f32, enabled: bool) -> egui::Response {
     let content = crate::ui::widgets::action_button_keyed_content(ui, icon, label, None);
     let shown = if width >= content + 12.0 { label } else { "" };
+    let height = place_menu_row_height(ui);
     let resp = crate::ui::widgets::action_button_if(
         ui,
         p,
         icon,
         shown,
         crate::ui::widgets::ActionKind::Flat,
-        Vec2::new(width, MENU_ROW_H),
+        Vec2::new(width, height),
         enabled,
     );
     if shown.is_empty() {
@@ -754,7 +762,8 @@ fn place_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, wi
 fn place_menu_address(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, width: f32) {
     // The full address remains on hover; Copy uses the unmodified value,
     // including the sanitized SLURL when location restrictions are active.
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MENU_ROW_H), Sense::hover());
+    let height = place_menu_row_height(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     crate::ui::widgets::pills::paint_field_face(ui, p, rect);
     if width >= 46.0 {
         let mut child = ui.new_child(
@@ -766,7 +775,7 @@ fn place_menu_address(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, width: f3
         crate::ui::widgets::glyph(&mut child, "link", p.muted, 14.0);
         let remaining = child.available_width().max(1.0);
         child.add_sized(
-            Vec2::new(remaining, MENU_ROW_H),
+            Vec2::new(remaining, height),
             egui::Label::new(egui::RichText::new(&st.slurl).size(12.5).color(p.ink)).truncate(),
         );
     }
@@ -836,6 +845,26 @@ fn place_menu_content(
         }
     }
     action
+}
+
+/// Keep the existing permission popup compact, and scroll only when its rows do not fit.
+fn parcel_rights_popup(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo) {
+    let width = 260.0_f32.min((crate::ui::bar_scale::screen(ui.ctx()).width() - 24.0).max(1.0));
+    let room = menu::list_room(ui);
+    let height = (st.parcel_icons.len() + 1) as f32 * (menu::row_height(ui) + ui.spacing().item_spacing.y);
+    if height > room {
+        let strip = crate::ui::widgets::reserved_scroll_style().allocated_width();
+        menu::fixed_width(ui, width, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .max_height(room)
+                .auto_shrink([true, true])
+                .show(ui, |ui| {
+                    menu::fixed_width(ui, (width - strip).max(1.0), |ui| parcel_rights(ui, p, st));
+                });
+        });
+    } else {
+        menu::fixed_width(ui, width, |ui| parcel_rights(ui, p, st));
+    }
 }
 
 /// Parcel permissions have their own popup, independent of the address.
@@ -972,6 +1001,7 @@ mod address_tests {
         let theme = crate::theme::Theme::default();
         let p = theme.palette();
         let mut frames = super::super::super::widgets::elide_tests::Frames::new();
+        frames.ctx.enable_accesskit();
         theme.apply(&frames.ctx, 1.0);
         let ctx = frames.ctx.clone();
         let mut st = super::super::islands::tests::status(true, false);
@@ -989,15 +1019,22 @@ mod address_tests {
         let mut panels = Panels::from_settings(&crate::settings::Settings::default());
         let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(1100.0, SLOT));
         let mut frame = |events| {
-            frames.run(events, |ui| {
+            let (_, platform) = frames.run_with_output(events, |ui| {
                 assert_eq!(layout(ui, &st, rect).1, Detail::Position);
                 place(ui, &p, &Icons::default(), &mut panels, &st, rect, Detail::Position);
             });
             assert!(panels.nav_edit.is_none());
+            platform.accesskit_update.is_some_and(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(aurora_i18n::tr!("ui-bars-parcel-rights"))
+                })
+            })
         };
+        let mut named = false;
         for _ in 0..4 {
-            frame(vec![]);
+            named |= frame(vec![]);
         }
+        assert!(named, "the permission group should be named for accessibility");
         let r = ctx
             .read_response(Id::unique("bars_place_rights_group"))
             .expect("one permission button");
@@ -1156,6 +1193,118 @@ mod tests {
         let narrow = PlaceMenuColumns::new(320.0, long.about, long.places, long.history, long.copy);
         assert!(narrow.stacked);
         assert_eq!(narrow.width, 296.0);
+    }
+
+    #[test]
+    fn location_rows_fit_combined_skin_and_preference_font_scales() {
+        for (skin, preference) in [(1.0, 1.0), (1.0, 2.0), (2.0, 2.0)] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme {
+                font_scale: skin,
+                ..Default::default()
+            };
+            theme.apply(&ctx, preference);
+            let p = theme.palette();
+            let mut st = super::super::islands::tests::status(true, false);
+            st.slurl = "http://maps.secondlife.com/secondlife/Aurora/1/2/3".into();
+            let mut buttons = Vec::new();
+            let mut address = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let height = place_menu_row_height(ui);
+                    if skin * preference == 1.0 {
+                        assert_eq!(height, MENU_ROW_H);
+                    }
+                    if skin * preference == 4.0 {
+                        assert!(height > MENU_ROW_H, "maximum combined scale must grow the face");
+                    }
+                    assert_eq!(place_menu_content_height(ui, false, 0), 2.0 * (height + MENU_GAP));
+                    assert_eq!(place_menu_content_height(ui, true, 0), 5.0 * (height + MENU_GAP));
+                    for (icon, label) in [
+                        ("info-circle-filled", "About Land"),
+                        ("map-pin-filled", "Places"),
+                        ("history", "Teleport history"),
+                        ("copy-filled", "Copy"),
+                    ] {
+                        let width = crate::ui::widgets::action_button_keyed_content(ui, icon, label, None) + crate::ui::widgets::KEYED_PAD;
+                        let rect = place_menu_button(ui, &p, icon, label, width, true).rect;
+                        assert!((rect.height() - height).abs() < 0.1);
+                        buttons.push((label, rect));
+                    }
+                    address = ui.scope(|ui| place_menu_address(ui, &p, &st, 600.0)).response.rect;
+                    assert!(address.height() >= height - 0.1);
+                },
+            );
+            output.textures_delta.clear();
+            for (label, rect) in buttons {
+                let text = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(Rect::from_min_size(text.pos, text.galley.size())),
+                        _ => None,
+                    })
+                    .expect("visible button text");
+                assert!(
+                    rect.contains_rect(text),
+                    "{label}: {text:?} outside {rect:?}, scale {}",
+                    skin * preference
+                );
+            }
+            let address_text = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with("http://") => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .expect("visible address text");
+            assert!(
+                address.contains_rect(address_text),
+                "address text {address_text:?} outside {address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parcel_permissions_scroll_when_scaled_rows_exceed_viewport() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme {
+            font_scale: 2.0,
+            ..Default::default()
+        };
+        theme.apply(&ctx, 2.0);
+        let mut st = super::super::islands::tests::status(true, false);
+        for i in 0..7 {
+            st.parcel_icons.push(crate::ui::parcel_icons::ParcelIcon {
+                icon: "plane",
+                ok: true,
+                strike: false,
+                label: None,
+                tip: format!("Permission {i}"),
+                name: "Flight",
+            });
+        }
+        let p = theme.palette();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0))),
+                ..Default::default()
+            },
+            |ui| {
+                assert!((st.parcel_icons.len() + 1) as f32 * menu::row_height(ui) > menu::list_room(ui));
+                let used = ui.scope(|ui| parcel_rights_popup(ui, &p, &st)).response.rect;
+                assert!(used.height() <= 240.0, "permission popup exceeds viewport: {used:?}");
+                assert!(used.width() <= 320.0, "permission popup exceeds viewport: {used:?}");
+            },
+        );
+        output.textures_delta.clear();
     }
 
     #[test]
