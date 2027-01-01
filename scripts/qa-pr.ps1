@@ -122,15 +122,15 @@ function Read-Session([string]$Dir) {
 }
 
 # Keeps every other command of this test out until what it returns is disposed of.
-# With $Run another lock, for as long as a build or a viewer runs and until what
-# came of it is written down: 'shared' by those (results are written down and
-# scenes drawn while a viewer is open), 'alone' for "clean". Taken before the
-# first one, never after it.
-function Lock-Session([string]$Dir, [string]$Run) {
+# Other locks last as long as a build or a viewer runs and until what came of it
+# is written down: 'run', -Shared by those (results are written down and scenes
+# drawn while a viewer is open) and taken alone by "clean"; 'demo' and 'open' for
+# the folder of that name under "work". In this order: run, demo or open, session.
+function Lock-Session([string]$Dir, [string]$What = 'session', [switch]$Shared) {
     for ($i = 0; ; $i++) {
         try {
-            if (-not $Run) { return Open-Alone (Join-Path $Dir 'session.lock') }
-            return New-Object IO.FileStream (Join-Path $Dir 'run.lock'), ([IO.FileMode]::OpenOrCreate), ([IO.FileAccess]::ReadWrite), $(if ($Run -eq 'shared') { [IO.FileShare]::ReadWrite } else { [IO.FileShare]::None })
+            if ($What -ne 'run') { return Open-Alone (Join-Path $Dir "$What.lock") }
+            return New-Object IO.FileStream (Join-Path $Dir 'run.lock'), ([IO.FileMode]::OpenOrCreate), ([IO.FileAccess]::ReadWrite), $(if ($Shared) { [IO.FileShare]::ReadWrite } else { [IO.FileShare]::None })
         }
         catch { if ($i -ge 300) { throw "Another command is still at work in $Dir. Try again when it is done. ($($_.Exception.Message))" }; Start-Sleep -Milliseconds 100 }
     }
@@ -202,8 +202,9 @@ function Invoke-Plan {
     $text = Read-QaPrText $info.body
     $script:dir = Join-Path $home_ "$Pr-$($info.sha.Substring(0, 9))"
     New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
-    # from before it is read: another command can write down the first result
-    $script:held += Lock-Session $dir
+    # from before it is read: another command can write down the first result, or
+    # still draw a scene for a step as it was
+    foreach ($what in 'demo', 'session') { $script:held += Lock-Session $dir $what }
     $session = if (Test-Path -LiteralPath (Join-Path $dir 'session.json')) { Read-Session $dir }
     $kept = @()
     if ($session -and (@($session.results).Count -or @($session.runs).Count)) {
@@ -417,7 +418,7 @@ function Invoke-Clean {
     $left = @(); $all = @(Get-SessionDir)
     $look = { foreach ($one in $all) { if (Test-InUse $one) { throw "A viewer of this test is still open (in $one), so nothing was deleted. Close it and try again." } } }
     & $look
-    foreach ($run in 'alone', '') { foreach ($one in $all) { $script:held += Lock-Session $one $run } }
+    foreach ($what in 'run', 'session') { foreach ($one in $all) { $script:held += Lock-Session $one $what } }
     # again: one can outlive the command that started it
     & $look
     # the one used last goes last, so that it stays the one that goes on
@@ -449,7 +450,8 @@ try {
     $code = 0
     if ($Do -ne 'plan') { $dir = @(Get-SessionDir)[0] }
     if ($dir) { $work = Join-Path $dir 'work'; $results = Join-Path $dir 'report' }
-    if ($dir -and $Do -in 'build', 'demo', 'open') { $held += Lock-Session $dir 'shared' }
+    if ($dir -and $Do -in 'build', 'demo', 'open') { $held += Lock-Session $dir run -Shared }
+    if ($dir -and ($Do -eq 'demo' -or ($Do -eq 'open' -and $Offline))) { $held += Lock-Session $dir $Do }
     switch ($Do) {
         'plan' { Invoke-Plan }
         'build' { Invoke-Build }

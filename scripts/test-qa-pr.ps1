@@ -141,6 +141,13 @@ if ($fault -eq 'elsewhere') { [IO.File]::WriteAllText($env:QA_PID, "$PID"); Star
 New-Item -ItemType Directory -Force $logs | Out-Null
 [IO.File]::WriteAllText("$logs/aurora-$(if ($env:AURORA_DEMO) { 'demo-' })test.log", "[t INFO  aurora_viewer::logging] Aurora Viewer $([IO.File]::ReadAllText("$PSScriptRoot/version.txt")) starting (stand-in), log: x`n[t INFO  a] GPU: Stand-in card (Vulkan, driver 1)`n[t INFO  a] teleport to Secret Place`n")
 if ($env:AURORA_CAPTURE -and $fault -ne 'no picture') { [IO.File]::WriteAllBytes($env:AURORA_CAPTURE, [byte[]](1, 2, 3)) }
+if ($fault -eq 'slow') { Start-Sleep 3 }
+# the tester has a scene drawn while this viewer is open
+if ($fault -eq 'scene beside' -and -not $env:AURORA_DEMO) {
+    $env:QA_STAND_IN = ''
+    & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/scripts/qa-pr.ps1" 7 demo -Step 2 -Folder "$PSScriptRoot/qa" | Out-Null
+    [IO.File]::WriteAllText("$PSScriptRoot/beside.txt", "$LASTEXITCODE")
+}
 if ($fault -eq 'late crash') { Start-Sleep 1; $fault = 'crash' }
 if ($fault -eq 'crash') {
     $to = if ($env:AURORA_DEMO) { $env:AURORA_DEMO_CRASH_DIR } else { "$logs/crashes/sessions/1" }
@@ -215,7 +222,7 @@ try {
 function Get-Computer { if ($global:QaTest) { Invoke-QaMeanwhile '' }; 'Stand-in computer' }
 function Write-Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text; if ($global:QaTest) { Invoke-QaMeanwhile $Text } }
 $first = @{ Text = ${function:Read-Text}; Alone = ${function:Open-Alone}; Viewer = ${function:Invoke-Viewer} }
-function Read-Text([string]$Path) { & $first.Text $Path; if ($global:QaTest) { Invoke-QaMeanwhile "(read $Path)" } }
+function Read-Text([string]$Path) { if ($global:QaTest -and $global:QaTest.Touch -and $Path -like '*session.json') { $global:QaTest.Late = $true }; & $first.Text $Path; if ($global:QaTest) { Invoke-QaMeanwhile "(read $Path)" } }
 function Invoke-Viewer { & $first.Viewer @args; if ($global:QaTest) { Invoke-QaMeanwhile '(closed)' } }
 function Open-Alone([string]$Path) {
     if ($global:QaTest -and $global:QaTest.Touch) { [IO.File]::SetLastWriteTimeUtc($global:QaTest.Touch, [DateTime]::UtcNow); $global:QaTest.Touch = '' }
@@ -226,7 +233,7 @@ function Open-Alone([string]$Path) {
     $env:QA_SYSTEM = $system; $env:QA_PID = "$root/hang.pid"; $env:QA_STAND_IN = ''; $env:AURORA_STRAY = 'mine'
 
     # GitHub, replaced: a function is found before the program of that name
-    $global:QaTest = @{ Sha = $sha; Body = $body; Association = 'MEMBER'; Type = 'User'; Fails = ''; Meanwhile = $null; Touch = ''; Root = $root; Shell = $shell; Asked = (New-Object Collections.Generic.List[string]) }
+    $global:QaTest = @{ Sha = $sha; Body = $body; Association = 'MEMBER'; Type = 'User'; Fails = ''; Meanwhile = $null; Touch = ''; Late = $false; Root = $root; Shell = $shell; Asked = (New-Object Collections.Generic.List[string]) }
     function global:gh {
         $t = $global:QaTest; $t.Asked.Add("$args")
         $global:LASTEXITCODE = 0
@@ -282,6 +289,19 @@ function Open-Alone([string]$Path) {
     [void](Invoke-Qa 'plan')
     [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000); $global:QaTest.Meanwhile = $null
     Test-Is 'a plan again does not wipe out a result of that moment' @(([IO.File]::ReadAllText("$dir/session.json") | ConvertFrom-Json).results).Count 1
+
+    # the steps were changed on GitHub, and the plan is shown again while the first scene is drawn
+    $saved = [IO.File]::ReadAllText("$dir/session.json")
+    [IO.File]::WriteAllText("$dir/session.json", ($saved -replace '(?s)"results":\s*\[.*?\]', '"results": []'))
+    $env:QA_STAND_IN = 'slow'; $starts = (Get-Lines 'starts.txt').Count
+    $scene = Start-Process $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root/scripts/qa-pr.ps1`" 7 demo -Step 2 -Folder `"$root/qa`"" -NoNewWindow -PassThru -RedirectStandardOutput "$root/scene.txt"
+    for ($i = 0; $i -lt 300 -and (Get-Lines 'starts.txt').Count -eq $starts; $i++) { Start-Sleep -Milliseconds 100 }
+    $global:QaTest.Body = $body.Replace('Open the map', 'Open the door')
+    [void](Invoke-Qa 'plan')
+    [void]$scene.WaitForExit(30000); $env:QA_STAND_IN = ''; $global:QaTest.Body = $body
+    $json = [IO.File]::ReadAllText("$dir/session.json") | ConvertFrom-Json
+    Test-Is 'a scene stays with the step it was drawn for' "$(@($json.runs).Count) $([regex]::Match($json.steps[1].Step, '^Open the \w+'))" '1 Open the map'
+    [IO.File]::WriteAllText("$dir/session.json", $saved)
 
     # an offline scene
     $run = Invoke-Qa 'demo' @{ Step = 1; With = 'AURORA_AA=1' }
@@ -390,9 +410,17 @@ function Open-Alone([string]$Path) {
     # a scene drawn and written down while the viewer is open
     $runs = { param($d) @(([IO.File]::ReadAllText("$d/session.json") | ConvertFrom-Json).runs).Count }
     $before = & $runs $dir
-    Set-Meanwhile 'Close it when you are done*' 'demo -Step 2' { [void]$global:QaTest.Meanwhile.Process.WaitForExit(60000); @(([IO.File]::ReadAllText("$($global:QaTest.Root)/qa/pr/7-abcdef012/session.json") | ConvertFrom-Json).runs).Count }
-    [void](Invoke-Qa 'open')
-    Test-Is 'an open viewer does not keep a scene waiting' "$($global:QaTest.Meanwhile.Saw - $before) $((& $runs $dir) - $before)" '1 2'
+    $env:QA_STAND_IN = 'scene beside'
+    $run = Invoke-Qa 'open'
+    $env:QA_STAND_IN = ''
+    Test-Is 'an open viewer does not keep a scene waiting' "$($run.Code) $(Get-Lines 'beside.txt') $((& $runs $dir) - $before) $(@(([IO.File]::ReadAllText("$dir/session.json") | ConvertFrom-Json).runs | Select-Object -Last 2 | ForEach-Object { $_.kind }))" '0 0 2 demo window'
+
+    # two scenes at once, which use the same folder
+    Set-Meanwhile 'A viewer window opens and closes by itself*' 'demo -Step 2'
+    $run = Invoke-Qa 'demo' @{ Step = 2 }
+    [void]$global:QaTest.Meanwhile.Process.WaitForExit(30000); $global:QaTest.Meanwhile = $null
+    $two = @(([IO.File]::ReadAllText("$dir/session.json") | ConvertFrom-Json).runs | Select-Object -Last 2 | ForEach-Object { $_.picture })
+    Test-Is 'two scenes at once do not share a picture' "$($run.Code) $(@($two | Select-Object -Unique).Count) $(@($two | Where-Object { Test-Path -LiteralPath "$dir/report/$_" }).Count)" '0 2 2'
 
     # cleaning up at the moment the viewer has closed
     $env:QA_STAND_IN = 'late crash'
@@ -411,7 +439,7 @@ function Open-Alone([string]$Path) {
     $before = (& $runs $dir), (& $runs $other)
     $global:QaTest.Touch = "$other/session.json"
     $run = Invoke-Qa 'open' @{ Offline = $true }
-    Test-Is 'a command stays with the test it began with' "$($run.Code) $((& $runs $dir) - $before[0]) $((& $runs $other) - $before[1]) $(([IO.File]::ReadAllText("$dir/report/results.json") | ConvertFrom-Json).commit)" "0 1 0 $sha"
+    Test-Is 'a command stays with the test it began with' "$($run.Code) $((& $runs $dir) - $before[0]) $((& $runs $other) - $before[1]) $($global:QaTest.Late) $(([IO.File]::ReadAllText("$dir/report/results.json") | ConvertFrom-Json).commit)" "0 1 0 False $sha"
     Remove-Item -LiteralPath $other -Recurse -Force
 
     # session.json is always there for those who only read it
