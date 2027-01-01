@@ -145,9 +145,8 @@ fn resolved(world: &World, want_names: &mut HashSet<Uuid>, link: &AppLink) -> Op
         },
         AppLink::Experience(id) if id.is_nil() => aurora_i18n::tr!("ui-chat-applink-experience-none").to_owned(),
         AppLink::Experience(id) => {
-            let name = world
-                .land
-                .known_experience(id)
+            let land = world.land.known_experience(id);
+            let name = land
                 .filter(|d| !d.invalid())
                 .map(|d| d.name.clone())
                 .or_else(|| world.experiences.details.get(id).map(|d| d.name.clone()));
@@ -158,7 +157,11 @@ fn resolved(world: &World, want_names: &mut HashSet<Uuid>, link: &AppLink) -> Op
                     want(|w| {
                         w.experiences.insert(*id);
                     });
-                    "…".to_owned()
+                    if land.is_some_and(|d| d.invalid()) {
+                        aurora_i18n::tr!("ui-chat-applink-experience-untitled").to_owned()
+                    } else {
+                        "…".to_owned()
+                    }
                 }
             }
         }
@@ -590,5 +593,25 @@ mod tests {
             resolved(&world, &mut wants, &AppLink::Experience(id)).as_deref(),
             Some("Known experience")
         );
+    }
+
+    /// An experience that cannot be read shows Firestorm's untitled text,
+    /// and the link keeps asking for its details.
+    #[test]
+    fn a_failed_land_experience_without_a_known_name_reads_untitled_and_asks_again() {
+        use aurora_net::NetEvent;
+        use aurora_net::experience::ExperienceDetails;
+        use aurora_net::land::LandEvent;
+
+        take_wanted();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = Uuid::from_u128(0xE2);
+        world.apply(NetEvent::Land(LandEvent::ExperienceInfo(vec![ExperienceDetails::unknown(id)])));
+        let mut wants = HashSet::new();
+        assert_eq!(
+            resolved(&world, &mut wants, &AppLink::Experience(id)).as_deref(),
+            Some(aurora_i18n::tr!("ui-chat-applink-experience-untitled"))
+        );
+        assert!(take_wanted().experiences.contains(&id));
     }
 }

@@ -1234,11 +1234,11 @@ fn experiences(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
                 }
             });
             for id in list {
-                let name = world
-                    .land
-                    .experience_name(id)
-                    .unwrap_or_else(|| aurora_i18n::tr!("common-loading").into());
-                rows.row(e, Line::plain(&name, ""), |ui| {
+                let (name, creator) = super::experiences::describe(world, *id);
+                let by = creator
+                    .map(|creator| aurora_i18n::tr!("ui-experiences-by", creator = creator.as_str()))
+                    .unwrap_or_default();
+                rows.row(e, Line::plain(&name, &by), |ui| {
                     if button(ui, p, "", aurora_i18n::tr!("ui-land-m-remove"), can).clicked() {
                         remove = Some(*id);
                     }

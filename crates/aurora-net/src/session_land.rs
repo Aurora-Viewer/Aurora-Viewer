@@ -708,36 +708,12 @@ impl Session<'_> {
     /// LLExperienceCache::requestExperiences: GetExperienceInfo's `id/`
     /// resource with public_id parameters (crate::experience::info_urls).
     fn request_experience_info(&mut self, ids: Vec<Uuid>) {
-        let Some(base) = self.main_cap("GetExperienceInfo") else {
-            return;
-        };
+        let base = self.main_cap("GetExperienceInfo");
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            for (url, batch) in crate::experience::info_urls(&base, &ids) {
-                let reply = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                    Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
-                        .await
-                        .ok()
-                        .and_then(|b| aurora_llsd::from_xml(&b).ok()),
-                    Ok(r) => {
-                        log::warn!("GetExperienceInfo: HTTP {}", r.status().as_u16());
-                        None
-                    }
-                    Err(e) => {
-                        log::warn!("GetExperienceInfo failed: {}", e.without_url());
-                        None
-                    }
-                };
-                let list = match reply {
-                    Some(v) => crate::experience::parse_info(&v, &batch),
-                    // LLExperienceCache::requestExperiencesCoro leaves a dummy
-                    // entry for a failed request, so its row does not wait for
-                    // ever.
-                    None => batch.iter().copied().map(crate::experience::ExperienceDetails::unknown).collect(),
-                };
-                let _ = events.send(NetEvent::Land(LandEvent::ExperienceInfo(list)));
-            }
+            let list = crate::experience::fetch_info(&http, base.as_deref(), &ids).await;
+            let _ = events.send(NetEvent::Land(LandEvent::ExperienceInfo(list)));
         });
     }
 

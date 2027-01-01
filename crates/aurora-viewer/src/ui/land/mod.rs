@@ -8,7 +8,8 @@
 //   newview/llfloatersellland.h, newview/llfloaterurlentry.cpp,
 //   newview/llfloaterurlentry.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
 //   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
-//   newview/llpanelenvironment.cpp, newview/llpanellandaudio.cpp,
+//   newview/llpanelenvironment.cpp, newview/llpanelexperiencepicker.cpp,
+//   newview/llpanelexperiencepicker.h, newview/llpanellandaudio.cpp,
 //   newview/llpanellandmedia.cpp, llui/llresmgr.cpp, llui/llresmgr.h,
 //   newview/llslurl.cpp, newview/llslurl.h, newview/llviewerparcelmgr.cpp,
 //   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
@@ -1516,7 +1517,7 @@ pub(crate) fn creator_name(world: &mut World, owner: Uuid) -> Option<String> {
         return None;
     }
     world.social.want_name(owner);
-    Some(world.social.display_name_of(&owner))
+    Some(world.social.display_name_in(crate::world::names::NameScope::Roster, &owner))
 }
 
 /// A flat button, greyed when `enabled` is false.
