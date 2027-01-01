@@ -196,7 +196,7 @@ impl AvatarPicker {
             let focused = ui.memory(|m| m.focused());
             if self.multiple
                 && !rows.is_empty()
-                && ui.ctx().top_layer_id() == Some(ui.layer_id())
+                && crate::ui::notifications::top_window_layer(ui.ctx()) == Some(ui.layer_id())
                 && ui.memory(|m| m.allows_interaction(ui.layer_id()))
                 && !focused.is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some())
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A))

@@ -116,7 +116,7 @@ impl Lightbox {
         self.poll(ctx);
         let id = Id::unique("link_preview_image");
         let layer = egui::LayerId::new(egui::Order::Middle, id);
-        if ctx.top_layer_id() == Some(layer)
+        if crate::ui::notifications::top_window_layer(ctx) == Some(layer)
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {

@@ -586,29 +586,20 @@ impl App {
         }
     }
 
-    /// The alert above the toasts, below the list opened from the bell (the
-    /// mockup's order: dialogs, menus, the open center, the alert, toasts,
-    /// windows, the world).
+    /// The list opened from the bell stays over the alert (the mockup's
+    /// order: dialogs, menus, the open center, the alert, then the windows,
+    /// with the toasts among them). The alert's layer is above the toasts'
+    /// by itself.
     pub(super) fn order_region_restart(&self, ctx: &egui::Context, aurora: bool) {
         let Some(alert) = self.region_restart.ui.layer else {
             return;
         };
-        let layer = |name: &str| egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name));
-        ctx.memory_mut(|m| {
-            let areas = m.areas_mut();
-            if aurora {
-                let center = layer("notification_center");
-                if self.notif_ui.open {
-                    areas.set_sublayer(alert, center);
-                } else {
-                    areas.set_sublayer(center, alert);
-                }
-            } else if self.notif_ui.open {
-                areas.set_sublayer(alert, layer("notification_list"));
-            } else {
-                areas.set_sublayer(layer("notification_toasts"), alert);
-            }
-        });
+        if !self.notif_ui.open {
+            return;
+        }
+        let list = if aurora { "notification_center" } else { "notification_list" };
+        let list = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(list));
+        ctx.memory_mut(|m| m.areas_mut().set_sublayer(alert, list));
     }
 
     /// AURORA_DEMO_RESTART: the demo region announces its restart.

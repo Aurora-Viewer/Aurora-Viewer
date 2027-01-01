@@ -1327,7 +1327,7 @@ impl Imports {
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && self.window_layer.is_some()
-            && ctx.top_layer_id() == self.window_layer
+            && crate::ui::notifications::top_window_layer(ctx) == self.window_layer
     }
 
     /// Open the queue without requesting a native file picker.

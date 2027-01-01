@@ -493,6 +493,16 @@ pub(super) fn menu_options(
     });
 }
 
+fn layers_id() -> Id {
+    Id::unique("bars_island_layers")
+}
+
+/// The layers the islands have been drawn on: the notification cards, which
+/// share the windows' layer as they do, stay over them.
+pub(crate) fn layers(ctx: &egui::Context) -> std::collections::HashSet<egui::LayerId> {
+    ctx.data(|d| d.get_temp(layers_id())).unwrap_or_default()
+}
+
 /// One island in an area of its own at `rect`, its surface under what
 /// `body` draws there (in screen coordinates).
 pub(crate) fn area<R>(ctx: &egui::Context, p: &Palette, name: &'static str, rect: Rect, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -509,7 +519,7 @@ pub(crate) fn area_surface<R>(
 ) -> R {
     // (the windows keep their title clear of it: `layout::clear_of_islands`)
     crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, rect));
-    egui::Area::new(Id::unique(("bars_island", name)))
+    let shown = egui::Area::new(Id::unique(("bars_island", name)))
         .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
@@ -525,8 +535,12 @@ pub(crate) fn area_surface<R>(
             let out = body(ui);
             crate::ui::surface_opacity::fade_after(ui.ctx(), ui.layer_id(), surface, p, crate::ui::surface_opacity::bars());
             out
-        })
-        .inner
+        });
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::HashSet<egui::LayerId>>(layers_id())
+            .insert(shown.response.layer_id);
+    });
+    shown.inner
 }
 
 /// The account's picture.
