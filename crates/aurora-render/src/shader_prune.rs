@@ -1663,6 +1663,25 @@ mod tests {
         }
     }
 
+    /// The probes' walk that only AURORA_PROBE_WALK=0 asks for stays a call
+    /// in every lit face. Copied in for each of its two lookups, it made
+    /// Apple's compiler die on the opaque faces and on the avatars' pictures
+    /// (`XPC_ERROR_CONNECTION_INTERRUPTED` on an M4) once the sun's shadows
+    /// were off and their path left out: the Medium preset lost its smaller
+    /// shaders for the rest of the session.
+    #[test]
+    fn the_probes_comparison_walk_is_never_inlined_on_metal() {
+        for entry in ["fs_opaque", "fs_mask", "fs_blend", "fs_terrain", "fs_once"] {
+            let text = on_metal(entry, &[]);
+            assert!(
+                text.contains("__attribute__((noinline)) metal::float4 sample_probes_ex_noinline("),
+                "`{entry}`: the comparison walk is not a call"
+            );
+            // its definition, and the two lookups of `sample_probes_pair`
+            assert_eq!(text.matches("sample_probes_ex_noinline(").count(), 3, "`{entry}`");
+        }
+    }
+
     /// The shade-once pass reads its material by a call. With the material's
     /// code copied in beside the lighting, Apple's compiler died on the pass
     /// (`XPC_ERROR_CONNECTION_INTERRUPTED` on an M4) once the paths a scene

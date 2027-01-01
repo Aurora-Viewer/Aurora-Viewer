@@ -1401,7 +1401,12 @@ fn probe_tiles_miss(pos: vec3<f32>, frag: vec2<f32>) -> bool {
     return count > 0u && (probe_word(0u, count, tiles, cell) & 1u) == 0u;
 }
 
-fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, amblit: vec3<f32>, water: bool, outside: vec4<f32>) -> vec4<f32> {
+// One lookup by two walks of the whole list, for AURORA_PROBE_WALK=0 alone.
+// (`_noinline`: our naga keeps it a call on Metal. Copied in twice, for a
+// walk no normal frame takes, it left the lit faces with more code than
+// Apple's shader compiler can encode, "Failed to encode.", on an M4 with the
+// sun's shadows off: it died, and every pipeline compiling then was refused.)
+fn sample_probes_ex_noinline(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, amblit: vec3<f32>, water: bool, outside: vec4<f32>) -> vec4<f32> {
     let count = min(probe_set.count, MAX_PROBES);
     // never let automatic probes encroach on box probes
     var sample_automatic = true;
@@ -1540,7 +1545,7 @@ fn irradiance_lit(texel: vec4<f32>) -> vec3<f32> {
 }
 
 // The lit part of the last `probe_tap` of an irradiance, and of the last
-// `sample_probes_ex`.
+// `sample_probes_ex_noinline`.
 var<private> tap_lit: vec3<f32> = vec3<f32>(0.0);
 var<private> walk_lit: vec3<f32> = vec3<f32>(0.0);
 
@@ -1645,8 +1650,8 @@ fn probe_mix(col0_in: vec3<f32>, col1_in: vec3<f32>, w0: f32, w1: f32, dw1: f32,
 // fragment, far more than the samples of the two or three that cover it.
 //
 // `automatic`: false for water, which only samples the default probe and
-// the manual ones. Same sums, in the same order, as sample_probes_ex, which
-// AURORA_PROBE_WALK=0 brings back to compare.
+// the manual ones. Same sums, in the same order, as
+// sample_probes_ex_noinline, which AURORA_PROBE_WALK=0 brings back to compare.
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, second: bool, automatic: bool, amblit: vec3<f32>) -> ProbePair {
     var out: ProbePair;
     out.b = vec4<f32>(0.0);
@@ -1658,10 +1663,10 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
         outside = default_probe_outside(frag);
     }
     if (walk == PROBE_WALK_PER_LOOKUP) {
-        out.a = sample_probes_ex(pos, a.dir, a.lod, a.irradiance, amblit, !automatic, outside);
+        out.a = sample_probes_ex_noinline(pos, a.dir, a.lod, a.irradiance, amblit, !automatic, outside);
         if (want_lit) { out.lit = walk_lit; }
         if (want_b) {
-            out.b = sample_probes_ex(pos, b.dir, b.lod, b.irradiance, amblit, !automatic, outside);
+            out.b = sample_probes_ex_noinline(pos, b.dir, b.lod, b.irradiance, amblit, !automatic, outside);
         }
         return out;
     }

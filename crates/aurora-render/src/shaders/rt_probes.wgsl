@@ -24,7 +24,7 @@
 // light inside a room: a metal's reflection of what stands behind the
 // camera came out in the sky's colour.
 //
-// Port of common.wgsl `sample_probes_ex`, the walk of the whole list (a hit
+// Port of common.wgsl `sample_probes_ex_noinline`, the walk of the whole list (a hit
 // is no fragment of the view: it has no screen tile), without water's case.
 // Each shader that takes it declares `probe_set` (probes.rs `Probes::buffer`),
 // `probe_tex`, `probe_sampler` and `probe_irr_tex`. The structs are
