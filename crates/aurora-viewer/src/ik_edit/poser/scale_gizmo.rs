@@ -180,12 +180,13 @@ impl Editor {
         }
         self.mirrors.initialize(rig);
         let scale = data::bounded_scale(scale);
-        let followers = self.followers();
+        let followers = self.posed_followers();
+        // a joint switched off follows the animation and takes no edit
         let Some(session) = self
             .poser
             .sessions
             .get_mut(&self.poser.subject)
-            .filter(|s| s.enabled && s.pose.scales[bone] != scale)
+            .filter(|s| s.enabled && s.pose.enabled[bone] && s.pose.scales[bone] != scale)
         else {
             return;
         };
@@ -203,6 +204,7 @@ impl Editor {
                 if let Some(other) = self.mirrors.counterpart(changed)
                     && other != bone
                     && !followers.contains(&other)
+                    && pose.enabled[other]
                 {
                     pose.scales[other] =
                         data::bounded_scale(session.base.scales[other] * pose.scales[changed] / session.base.scales[changed]);

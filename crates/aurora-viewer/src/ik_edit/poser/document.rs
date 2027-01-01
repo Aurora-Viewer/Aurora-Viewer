@@ -41,6 +41,18 @@ pub(super) struct Joint {
     /// a deliberate T-pose; absence keeps older files sparse on upload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     change: Option<bool>,
+    /// Absent in existing pose files; all joints used to be enabled. A joint
+    /// without it loads posed, so a load with "All" switches it on with the
+    /// file's values (Firestorm leaves a joint as it was when its file has no
+    /// `enabled`; showing what the file holds is deliberate).
+    #[serde(default = "enabled_by_default", skip_serializing_if = "is_enabled")]
+    enabled: bool,
+}
+fn enabled_by_default() -> bool {
+    true
+}
+fn is_enabled(enabled: &bool) -> bool {
+    *enabled
 }
 impl Joint {
     pub fn new(name: String, rotation: Quat, translation: Vec3, scale: Vec3, locked: bool, change: bool) -> Self {
@@ -51,7 +63,16 @@ impl Joint {
             scale: scale.to_array(),
             locked,
             change: change.then_some(true),
+            enabled: true,
         }
+    }
+    /// The joint left out of the posing, or in it: a Firestorm file's `enabled`.
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 }
 #[cfg(test)]
@@ -89,6 +110,16 @@ pub(super) enum Channels {
 impl Channels {
     fn is_aurora(&self) -> bool {
         *self == Self::Aurora
+    }
+    /// Whether a joint's translation and scale are within the poser's bounds.
+    pub fn accept(self, translation: Vec3, scale: Vec3) -> bool {
+        translation.is_finite()
+            && translation.abs().max_element() <= 100.0
+            && match self {
+                // an added scale is zero where nothing changed
+                Self::LegacyDelta => scale.is_finite() && scale.abs().max_element() <= 100.0,
+                Self::Aurora | Self::LegacyAbsolute => data::scale_valid(scale),
+            }
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -144,6 +175,7 @@ impl Document {
                         } else {
                             (!complete).then_some(true)
                         },
+                        enabled: session.pose.enabled[bone],
                     }
                 })
                 .collect(),
@@ -161,19 +193,11 @@ impl Document {
             && self.joints.len() <= rig.len()
             && self.joints.iter().all(|j| {
                 let q = Quat::from_array(j.rotation);
-                let p = Vec3::from_array(j.translation);
-                let s = Vec3::from_array(j.scale);
                 rig.names.contains_key(&j.name)
                     && seen.insert(&j.name)
                     && q.is_finite()
                     && (0.99..=1.01).contains(&q.length_squared())
-                    && p.is_finite()
-                    && p.abs().max_element() <= 100.0
-                    && match self.channels {
-                        // an added scale is zero where nothing changed
-                        Channels::LegacyDelta => s.is_finite() && s.abs().max_element() <= 100.0,
-                        Channels::Aurora | Channels::LegacyAbsolute => data::scale_valid(s),
-                    }
+                    && self.channels.accept(Vec3::from_array(j.translation), Vec3::from_array(j.scale))
             })
     }
     pub fn apply(&self, rig: &Rig, session: &mut data::Session, mode: LoadMode, model: Mat4) -> bool {
@@ -182,13 +206,14 @@ impl Document {
         }
         let selective = matches!(mode, LoadMode::Selective | LoadMode::SelectiveRotations);
         let rotations_only = matches!(mode, LoadMode::Rotations | LoadMode::SelectiveRotations);
+        let held = session.held_by(selective);
         let mut pose = (*session.pose).clone();
         let mut lock = Vec::new();
         let mut released = vec![false; rig.len()];
         let mut whole = vec![false; rig.len()];
         for joint in &self.joints {
             let Some(&bone) = rig.names.get(&joint.name) else { continue };
-            if selective && session.edited(bone) {
+            if held[bone] {
                 continue;
             }
             let rotation = Quat::from_array(joint.rotation).normalize();
@@ -209,14 +234,25 @@ impl Document {
                     Channels::LegacyAbsolute if bone == rig.pelvis => (base.0 + translation, scale),
                     Channels::LegacyAbsolute => (translation, scale),
                 };
-                pose.positions[bone] = position;
+                // the bound the file met can be passed once added to this
+                // body's place: a joint left out of the posing then keeps the
+                // body's, rather than refusing the pose of the others
+                pose.positions[bone] = if joint.enabled || data::position_valid(position) {
+                    position
+                } else {
+                    base.0
+                };
                 whole[bone] = self.channels == Channels::LegacyAbsolute;
                 // a scale the poser cannot keep leaves the joint's own, not
                 // the whole pose refused
                 pose.scales[bone] = if data::scale_valid(scale) { scale } else { base.1 };
             }
             pose.locks.remove(&bone);
-            if joint.locked {
+            // Firestorm's selective load re-enables each loaded joint.
+            pose.enabled[bone] = if selective { true } else { joint.enabled };
+            // a joint left to the animation holds no place, as when it is
+            // switched off in the window (`Session::set_joints_enabled`)
+            if joint.locked && pose.enabled[bone] {
                 lock.push(bone);
             }
         }
@@ -226,7 +262,7 @@ impl Document {
         // a joint kept in a selective load keeps its lock, unless the file
         // now drives its chain (`Pose::forget_locks`)
         pose.forget_locks(rig, &released);
-        pose.keep_offsets(rig, &session.base, &whole);
+        pose.keep_offsets(rig, &session.base, &whole, &held);
         let world = pose.matrices(rig, model);
         for bone in lock {
             pose.locks.insert(bone, model * world[bone]);

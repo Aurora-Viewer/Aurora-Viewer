@@ -2,7 +2,7 @@
 // Firestorm sources (indra/):
 //   [Firestorm] newview/fsfloaterposer.cpp, newview/fsjointpose.cpp,
 //   newview/fsjointpose.h, newview/fsposeranimator.cpp,
-//   newview/fsposeranimator.h
+//   newview/fsposeranimator.h, newview/fsposingmotion.cpp
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/fsmaniprotatejoint.cpp
@@ -30,6 +30,8 @@ pub(crate) struct Pose {
     /// undo restores it with the rotations. Port of FSJointState::mBaseRotation
     /// (indra/newview/fsjointpose.h, originally LGPL 2.1).
     pub origin: Vec<Quat>,
+    /// True for posed joints; false leaves rotation and position to live animation.
+    pub enabled: Vec<bool>,
     /// The user chose a complete T-pose. Its rotations are authored even
     /// where numerically equal to rest; a joint reset can release one again.
     pub hold_rotation: Vec<bool>,
@@ -44,6 +46,7 @@ impl Pose {
             positions: pose.positions,
             scales,
             locks: HashMap::new(),
+            enabled: vec![true; rig.len()],
         })
     }
     pub fn valid(&self, rig: &Rig) -> bool {
@@ -51,18 +54,37 @@ impl Pose {
             && self.positions.len() == rig.len()
             && self.scales.len() == rig.len()
             && self.origin.len() == rig.len()
+            && self.enabled.len() == rig.len()
             && self.hold_rotation.len() == rig.len()
             && self
                 .rotations
                 .iter()
                 .chain(&self.origin)
                 .all(|q| q.is_finite() && (0.99..=1.01).contains(&q.length_squared()))
-            && self.positions.iter().all(|p| p.is_finite() && p.abs().max_element() <= 100.0)
+            && self.positions.iter().all(|p| position_valid(*p))
             && self.scales.iter().all(|s| scale_valid(*s))
             && self.locks.iter().all(|(b, m)| *b < rig.len() && m.is_finite())
     }
+    /// The joints switched off as `before` keeps them: a change of the whole
+    /// pose leaves them, as an edit of one joint does. Firestorm's T-pose and
+    /// hand presets write them too (FSPosingMotion::
+    /// setAllRotationsToZeroAndClearUndo, FSPoserAnimator::loadJointRotation),
+    /// unseen until the joint is switched on again and its pose is gone.
+    pub fn leave_switched_off(&mut self, before: &Self) {
+        for b in (0..before.enabled.len()).filter(|b| !before.enabled[*b]) {
+            self.enabled[b] = false;
+            self.rotations[b] = before.rotations[b];
+            self.positions[b] = before.positions[b];
+            self.scales[b] = before.scales[b];
+            self.origin[b] = before.origin[b];
+            self.hold_rotation[b] = before.hold_rotation[b];
+            self.locks.remove(&b);
+        }
+    }
     /// Bake the displayed world locks into skeleton-local channels before I/O.
     /// Export must never mistake another subject's world coordinates for a pose.
+    /// A joint switched off keeps its stored channels: a lock's solve can bend
+    /// one above it, which follows the animation on screen.
     pub fn snapshot(&self, rig: &Rig, model: Mat4) -> Option<Self> {
         let resolved = self.resolved(rig, model);
         let joints = rig.world_with(&resolved.rotations, Vec3::ZERO, &resolved.positions, &self.scales);
@@ -72,8 +94,10 @@ impl Pose {
             scales: self.scales.clone(),
             locks: HashMap::new(),
             origin: self.origin.clone(),
+            enabled: self.enabled.clone(),
             hold_rotation: self.hold_rotation.clone(),
         };
+        pose.keep_switched_off(self);
         for bone in self.locks.keys() {
             pose.locks.insert(*bone, joints[*bone]);
         }
@@ -91,8 +115,10 @@ impl Pose {
     /// Whether `bone` carries a change of the user on a rotation it took
     /// from the capture: what `release_changed` releases. The measure is the
     /// export's own (`storage::native` writes a track from the same distance).
+    /// Not a joint switched off: an export writes nothing of it, and its
+    /// stored pose stays as it is until it is switched on again.
     fn holds_captured(&self, rig: &Rig, bone: usize) -> bool {
-        !self.exports_in_full(rig, bone) && apart(self.rotations[bone], self.origin[bone])
+        self.enabled[bone] && !self.exports_in_full(rig, bone) && apart(self.rotations[bone], self.origin[bone])
     }
     /// A lock on a chain that still counts from the capture is part of it:
     /// its solve bends that chain on screen, and the export would write the
@@ -107,21 +133,27 @@ impl Pose {
         std::iter::successors(Some(bone), move |&b| if b == root { None } else { rig.parent[b] }).take(12)
     }
     /// The joints the lock of `bone` bends that still count from the
-    /// capture, root first: what keeps that lock from holding while the
+    /// capture or are switched off, root first: what keeps that lock from holding while the
     /// pose shows what an export writes (`keep_exported_locks`). A move of
     /// the joint does not always reach them (its chain stops before the
     /// torso, and some joints move directly), so the window names them.
     pub(super) fn lock_holders(&self, rig: &Rig, bone: usize) -> Vec<usize> {
-        let mut held: Vec<usize> = Self::lock_chain(rig, bone).filter(|&b| !self.exports_in_full(rig, b)).collect();
+        let mut held: Vec<usize> = Self::lock_chain(rig, bone).filter(|&b| !self.exports_solved(rig, b)).collect();
         held.reverse();
         held
     }
     /// Whether a lock bends a joint that still counts from its captured
-    /// rotation.
+    /// rotation, or one switched off.
     fn locks_on_captured(&self, rig: &Rig) -> bool {
         self.locks
             .keys()
-            .any(|&bone| Self::lock_chain(rig, bone).any(|b| !self.exports_in_full(rig, b)))
+            .any(|&bone| Self::lock_chain(rig, bone).any(|b| !self.exports_solved(rig, b)))
+    }
+    /// Whether an export holds what a lock's solve does to `bone`: written in
+    /// full, and not switched off, since an export writes nothing of a joint
+    /// left to the animation.
+    fn exports_solved(&self, rig: &Rig, bone: usize) -> bool {
+        self.enabled[bone] && self.exports_in_full(rig, bone)
     }
     /// While the pose shows what an export writes, a lock holds only a chain
     /// that exports in full: the others go. Port of the rule of
@@ -129,12 +161,14 @@ impl Pose {
     /// fsposeranimator.cpp, originally LGPL 2.1): with "Also save BVH"
     /// ticked, a pin whose joint, parent or grandparent still has a base
     /// rotation is cleared at its first solve, so that no captured rotation
-    /// is rewritten by a pin. True when a lock went.
+    /// is rewritten by a pin. Nor one with a joint switched off, whose share
+    /// of the solve the export leaves out. True when a lock went.
     fn keep_exported_locks(&mut self, rig: &Rig) -> bool {
         let before = self.locks.len();
-        let origin = &self.origin;
+        let (origin, enabled) = (&self.origin, &self.enabled);
+        // (`exports_solved`)
         self.locks
-            .retain(|&bone, _| Self::lock_chain(rig, bone).all(|b| !apart(origin[b], rig.local_rot[b])));
+            .retain(|&bone, _| Self::lock_chain(rig, bone).all(|b| enabled[b] && !apart(origin[b], rig.local_rot[b])));
         self.locks.len() != before
     }
     /// `forget_locks` for whatever made a joint count from the rest rotation
@@ -222,6 +256,30 @@ impl Pose {
         let pose = self.resolved(rig, model);
         rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales)
     }
+    /// Compose switched-off joints from the live animation before applying
+    /// this pose, following FSPosingMotion::removeJointFromState
+    /// (indra/newview/fsposingmotion.cpp, originally LGPL 2.1).
+    pub fn matrices_with_animation(
+        &self,
+        rig: &Rig,
+        model: Mat4,
+        rotations: &[Quat],
+        positions: &[Vec3],
+        pelvis_offset: Vec3,
+    ) -> Vec<Mat4> {
+        // Live channels take priority over pins. A pinned child can drift below
+        // an animated ancestor: solving again could pose that off ancestor or
+        // detach the shaped parent offsets. See docs/POSER.md.
+        let mut pose = self.resolved(rig, model);
+        for bone in 0..rig.len() {
+            if !self.enabled[bone] && bone < rotations.len() && bone < positions.len() {
+                pose.rotations[bone] = rotations[bone];
+                pose.positions[bone] = positions[bone];
+            }
+        }
+        let pelvis_offset = if self.enabled[rig.pelvis] { Vec3::ZERO } else { pelvis_offset };
+        rig.world_with(&pose.rotations, pelvis_offset, &pose.positions, &self.scales)
+    }
 }
 
 /// Two rotations that differ, whichever sign their quaternions carry.
@@ -245,6 +303,26 @@ pub(super) fn reference(base: &Pose, pose: &Pose) -> Pose {
     let mut reference = base.clone();
     reference.rotations.clone_from(&pose.origin);
     reference
+}
+
+/// The places of `reference`, drawn as the avatar is: a joint switched off
+/// stands where the animation puts it (`Pose::drawn`), for the values of the
+/// joints under it to count their own change only.
+pub(super) fn reference_drawn(base: &Pose, pose: &Pose, rig: &Rig, frame: &Frame) -> Vec<Mat4> {
+    let mut reference = reference(base, pose);
+    if pose.enabled.contains(&false) {
+        let drawn = pose.drawn(rig, frame);
+        for bone in (0..rig.len()).filter(|b| !pose.enabled[*b]) {
+            reference.rotations[bone] = drawn.rotations[bone];
+            reference.positions[bone] = drawn.positions[bone];
+        }
+    }
+    reference.matrices(rig, frame.model)
+}
+
+/// A joint place the poser keeps.
+pub(super) fn position_valid(position: Vec3) -> bool {
+    position.is_finite() && position.abs().max_element() <= 100.0
 }
 
 /// A joint scale the poser keeps. Its sign is the shape's: some sliders
@@ -379,6 +457,21 @@ impl Session {
         self.undo.push(self.pose.clone());
         self.redo.clear();
     }
+    /// Switch these joints on or off in one undo step; their pins go. The
+    /// values they keep come back when they are switched on again
+    /// (FSPosingMotion::removeJointFromState keeps the joint's state).
+    pub fn set_joints_enabled(&mut self, joints: impl IntoIterator<Item = usize>, on: bool) {
+        let joints: Vec<usize> = joints.into_iter().filter(|b| *b < self.pose.enabled.len()).collect();
+        if joints.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let pose = Arc::make_mut(&mut self.pose);
+        for bone in joints {
+            pose.enabled[bone] = on;
+            pose.locks.remove(&bone);
+        }
+    }
     /// One step back, or forward again. False when there was none.
     pub fn history(&mut self, redo: bool) -> bool {
         let (from, to) = if redo {
@@ -391,9 +484,17 @@ impl Session {
         true
     }
     pub fn edited(&self, bone: usize) -> bool {
-        self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
+        self.pose.enabled[bone] != self.base.enabled[bone]
+            || self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
             || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
             || self.pose.scales[bone].distance_squared(self.base.scales[bone]) > 1e-10
+    }
+    /// The joints a load leaves as the user posed them: in a selective one,
+    /// those edited and still posed.
+    pub fn held_by(&self, selective: bool) -> Vec<bool> {
+        (0..self.pose.enabled.len())
+            .map(|b| selective && self.pose.enabled[b] && self.edited(b))
+            .collect()
     }
     /// The pose an export writes: the user's changes on the rest skeleton,
     /// without what the captured pose brought (FSPoserAnimator::
@@ -410,6 +511,7 @@ impl Session {
             scales: rig.scale.clone(),
             locks: HashMap::new(),
             origin: rig.local_rot.clone(),
+            enabled: self.pose.enabled.clone(),
             hold_rotation: resolved.hold_rotation,
         };
         pose.valid(rig).then_some(pose)

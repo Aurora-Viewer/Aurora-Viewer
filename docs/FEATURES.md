@@ -331,9 +331,10 @@ simulator's physics.
 - **A poser for photos**: pose yourself, your own animesh, or nearby avatars
   who agree to it, joint by joint: body, face, hands, other bones and
   physics, with a Left / Right / Mirror side choice, a finger grid and
-  whole-pose actions. Save poses to a library, export them as BVH or import
-  them as an animation, with Ctrl+Z / Ctrl+Y as you go. The pose is seen by
-  you only ([details](POSER.md)).
+  whole-pose actions; any single joint can be left to the animation. Save
+  poses to a library, export them as BVH or import them as an animation, with
+  Ctrl+Z / Ctrl+Y as you go. The pose is seen by you only
+  ([details](POSER.md)).
 - **An IK workbench**: pose your own skeleton bone by bone, with IK chains,
   limb holds and animation layers, as a base for the animation creator
   ([details](IK_EDIT.md)).
