@@ -439,9 +439,1323 @@ fn from_eye(m: mat4x4<f32>, eye: vec3<f32>) -> mat4x4<f32> {
 // first, a worn prim holds its placement relative to its point. The eye is
 // taken away from the translation of the matrix that holds the place in
 // the world (the record's, or its anchor's) before anything is multiplied.
+// Soft-tissue vertex deformation (shared by current and previous palettes for motion vectors).
+fn st_pal(idx: u32, use_prev: bool) -> mat4x4<f32> {
+    if (use_prev) {
+        return prev_palettes[idx];
+    }
+    return palettes[idx];
+}
+
+fn st_pal_len(use_prev: bool) -> u32 {
+    if (use_prev) {
+        return arrayLength(&prev_palettes);
+    }
+    return arrayLength(&palettes);
+}
+
+fn st_zone_weights(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>, vol: vec4<u32>) -> vec4<f32> {
+    var zw = vec4<f32>(0.0);
+    let ws = max(w.x + w.y + w.z + w.w, 1e-4);
+    let j_arr = array<u32, 4>(j.x, j.y, j.z, j.w);
+    let w_arr = array<f32, 4>(w.x, w.y, w.z, w.w);
+    for (var k = 0u; k < 4u; k++) {
+        let wk = w_arr[k];
+        if (wk <= 0.0) {
+            continue;
+        }
+        let sj = skin_binds[rec.flags.z + j_arr[k]].joint.x;
+        if (sj == vol.x) { zw.x += wk; }
+        else if (sj == vol.y) { zw.y += wk; }
+        else if (sj == vol.z) { zw.z += wk; }
+        else if (sj == vol.w) { zw.w += wk; }
+    }
+    return zw * (1.0 / ws);
+}
+
+fn st_parent_basis(base: u32, parent_j: u32, use_prev: bool) -> mat3x3<f32> {
+    let m = st_pal(base + parent_j, use_prev);
+    let x = normalize(m[0].xyz);
+    let y = normalize(m[1].xyz);
+    let z = normalize(m[2].xyz);
+    return mat3x3<f32>(x, y, z);
+}
+
+// Returns vec3(fat_depth, bone_floor, muscle_stiffness) for a vertex.
+fn st_anatomical_layers(
+    has_classic: bool,
+    dom_z: u32,
+    dom_ez: u32,
+    rad_dir: vec3<f32>,
+    bias_dir: vec3<f32>,
+    backing: f32,
+    zr: f32,
+    r_dist: f32,
+) -> vec3<f32> {
+    if (has_classic) {
+        if (dom_z < 2u) {
+            let fat_d = zr * mix(0.32, 0.24, backing);
+            let bone_d = zr * mix(0.62, 0.48, backing);
+            let mk = mix(1.05, 1.35, backing);
+            return vec3<f32>(fat_d, bone_d, mk);
+        } else if (dom_z == 2u) {
+            let fat_d = zr * mix(0.28, 0.20, backing);
+            let bone_d = zr * mix(0.58, 0.46, backing);
+            return vec3<f32>(fat_d, bone_d, 1.45);
+        } else {
+            let fat_d = zr * 0.26;
+            let bone_d = zr * mix(0.56, 0.48, backing);
+            return vec3<f32>(fat_d, bone_d, 1.30);
+        }
+    }
+    let r_loc = clamp(r_dist, zr * 0.55, zr * 1.65);
+    let b_dot = dot(rad_dir, bias_dir);
+    if (dom_ez <= 1u) {
+        let soft_t = smoothstep(-0.85, 0.85, b_dot);
+        return vec3<f32>(r_loc * mix(0.09, 0.24, soft_t), r_loc * mix(0.26, 0.54, soft_t), mix(1.85, 1.35, soft_t));
+    } else if (dom_ez == 2u || dom_ez == 3u) {
+        return vec3<f32>(zr * 0.16, zr * 0.36, 1.55);
+    } else if (dom_ez == 4u || dom_ez == 5u) {
+        let soft_t = smoothstep(-0.75, 0.70, b_dot);
+        return vec3<f32>(r_loc * mix(0.07, 0.20, soft_t), r_loc * mix(0.22, 0.45, soft_t), mix(1.90, 1.35, soft_t));
+    } else {
+        let shin_free = smoothstep(-0.08, 0.48, b_dot);
+        return vec3<f32>(r_loc * 0.12 * shin_free, r_loc * 0.42 * shin_free, 1.75);
+    }
+}
+
+// Two-stage fat/muscle compression clamped at bone_d; returns vec2(push, overflow).
+fn st_compress_flesh(pen: f32, fat_d: f32, bone_d: f32, muscle_k: f32, indent_str: f32) -> vec2<f32> {
+    if (bone_d <= 1e-4 || pen <= 0.0) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let eff = pen * min(indent_str, 1.35);
+    let s1 = min(eff, fat_d);
+    let push1 = s1 * 0.91;
+    let rem = max(eff - fat_d, 0.0);
+    let m_room = max(bone_d - push1, 1e-5);
+    let push2 = m_room * (1.0 - exp(-0.91 * rem / (m_room * max(muscle_k, 0.5))));
+    let push = min(push1 + push2, bone_d);
+    let overflow = max(eff * 0.91 - push, 0.0);
+    return vec2<f32>(push, overflow);
+}
+
+fn st_vec4_comp(v: vec4<f32>, idx: u32) -> f32 {
+    return select(select(v.x, v.y, idx == 1u), select(v.z, v.w, idx == 3u), idx >= 2u);
+}
+
+// 288-bit joint mask packed into 16 18-bit ints.
+fn st_face_bit_set(m: mat4x4<f32>, sj: u32) -> bool {
+    if (sj >= 288u) {
+        return false;
+    }
+    let chunk = sj / 18u;
+    let bit = sj - chunk * 18u;
+    let col_i = chunk >> 2u;
+    let col = select(select(m[0], m[1], col_i == 1u), select(m[2], m[3], col_i == 3u), col_i >= 2u);
+    let word = u32(max(st_vec4_comp(col, chunk & 3u), 0.0) + 0.5);
+    return ((word >> bit) & 1u) != 0u;
+}
+
+// Returns vec3(fat_depth, floor, stiffness) for facial zones.
+fn st_face_layers(fz: u32, zr: f32, ear_cant: f32) -> vec3<f32> {
+    if (fz <= 1u) {
+        return vec3<f32>(zr * 0.22, zr * 0.44, 1.35);
+    } else if (fz == 2u) {
+        return vec3<f32>(zr * 0.24, zr * 0.40, 1.40);
+    } else if (fz == 3u) {
+        return vec3<f32>(zr * 0.10, zr * 0.36, 1.95);
+    } else {
+        let flex_scale = clamp(ear_cant, 0.25, 2.1);
+        return vec3<f32>(zr * 0.08 * flex_scale, zr * 0.55 * flex_scale, 1.65);
+    }
+}
+
+fn soft_tissue_skin(rec: DrawRecord, in: VsIn, skin: mat4x4<f32>, use_prev: bool) -> mat4x4<f32> {
+    let base = rec.flags.y;
+    let st_base = base + AVATAR_SOFT_TISSUE;
+    if (st_base + 32u >= st_pal_len(use_prev)) {
+        return skin;
+    }
+    let head = st_pal(st_base, use_prev);
+    if (head[3][3] != AVATAR_SNOW_MARK) {
+        return skin;
+    }
+
+    let vol = vec4<u32>(
+        u32(head[0].x + 0.5),
+        u32(head[0].y + 0.5),
+        u32(head[0].z + 0.5),
+        u32(head[0].w + 0.5),
+    );
+    let chest_j = u32(max(head[3].x, 0.0) + 0.5);
+    let pelvis_j = u32(max(head[3].y, 0.0) + 0.5);
+
+    let extra_head = st_pal(st_base + 10u, use_prev);
+    let extra_mask = u32(max(extra_head[3].w, 0.0) + 0.5);
+    let eh0 = vec4<u32>(
+        u32(max(extra_head[0].x, 0.0) + 0.5),
+        u32(max(extra_head[0].y, 0.0) + 0.5),
+        u32(max(extra_head[0].z, 0.0) + 0.5),
+        u32(max(extra_head[0].w, 0.0) + 0.5),
+    );
+    let eh1 = vec4<u32>(
+        u32(max(extra_head[1].x, 0.0) + 0.5),
+        u32(max(extra_head[1].y, 0.0) + 0.5),
+        u32(max(extra_head[1].z, 0.0) + 0.5),
+        u32(max(extra_head[1].w, 0.0) + 0.5),
+    );
+    let eh2 = vec4<u32>(
+        u32(max(extra_head[2].x, 0.0) + 0.5),
+        u32(max(extra_head[2].y, 0.0) + 0.5),
+        u32(max(extra_head[2].z, 0.0) + 0.5),
+        u32(max(extra_head[2].w, 0.0) + 0.5),
+    );
+    let l_handle_j = u32(max(extra_head[3].x, 0.0) + 0.5);
+    let r_handle_j = u32(max(extra_head[3].y, 0.0) + 0.5);
+    let pelvis_vol_j = u32(max(extra_head[3].z, 0.0) + 0.5);
+
+    let g0 = st_pal(st_base + 30u, use_prev);
+    let groin_active = g0[3].z > 0.5;
+    let groin_j = u32(max(g0[3].x, 0.0) + 0.5);
+    let groin_att_j = u32(max(g0[3].y, 0.0) + 0.5);
+
+    var zw = vec4<f32>(0.0);
+    var ew = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var groin_w = 0.0;
+    var groin_pelvis_w = 0.0;
+    let ws = max(in.weights.x + in.weights.y + in.weights.z + in.weights.w, 1e-4);
+    let j_arr = array<u32, 4>(in.joints.x, in.joints.y, in.joints.z, in.joints.w);
+    let w_arr = array<f32, 4>(in.weights.x, in.weights.y, in.weights.z, in.weights.w);
+    for (var k = 0u; k < 4u; k++) {
+        let wk = w_arr[k];
+        if (wk <= 0.0) {
+            continue;
+        }
+        let sj = skin_binds[rec.flags.z + j_arr[k]].joint.x;
+        if (sj == vol.x) { zw.x += wk; }
+        else if (sj == vol.y) { zw.y += wk; }
+        else if (sj == vol.z) { zw.z += wk; }
+        else if (sj == vol.w) { zw.w += wk; }
+
+        if (extra_mask != 0u) {
+            if (sj == eh0.x || sj == eh0.y) { ew[0] += wk; }
+            if (sj == eh0.z || sj == eh0.w) { ew[1] += wk; }
+            if (sj == l_handle_j || sj == pelvis_j || sj == pelvis_vol_j) { ew[2] += wk; }
+            if (sj == r_handle_j || sj == pelvis_j || sj == pelvis_vol_j) { ew[3] += wk; }
+            if (sj == eh1.x || sj == eh1.y) { ew[4] += wk; }
+            if (sj == eh1.z || sj == eh1.w) { ew[5] += wk; }
+            if (sj == eh2.x || sj == eh2.y) { ew[6] += wk; }
+            if (sj == eh2.z || sj == eh2.w) { ew[7] += wk; }
+        }
+        if (groin_active) {
+            if (sj == groin_j || (groin_att_j < 65000u && sj == groin_att_j)) { groin_w += wk; }
+            if (sj == pelvis_j || sj == pelvis_vol_j) { groin_pelvis_w += wk; }
+        }
+    }
+    let inv_ws = 1.0 / ws;
+    zw = zw * inv_ws;
+    groin_w = groin_w * inv_ws;
+    groin_pelvis_w = groin_pelvis_w * inv_ws;
+    var ew_sum = 0.0;
+    for (var ez = 0u; ez < 8u; ez++) {
+        ew[ez] = ew[ez] * inv_ws;
+        ew_sum += ew[ez];
+    }
+    let zw_sum = zw.x + zw.y + zw.z + zw.w;
+
+    // Self-only mGroin (slots +30..+32).
+    if (groin_active && groin_w > 1e-3) {
+        let g1 = st_pal(st_base + 31u, use_prev);
+        let g2 = st_pal(st_base + 32u, use_prev);
+        let p_g = (skin * vec4<f32>(in.pos, 1.0)).xyz;
+        let g_base = g0[0].xyz;
+        let g_r = max(g0[0].w, 0.015);
+        let g_len = max(g0[1].w, 0.045);
+        let g_axis = normalize(g0[2].xyz + vec3<f32>(0.0, 0.0, -1e-5));
+        let g_elev = clamp(g0[2].w, 0.0, 1.0);
+        let g_pri = g1[0].xyz;
+        let g_sec = g1[1].xyz;
+        let g_indent = g1[1].w;
+        let g_pfwd = normalize(g1[2].xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let g_rim = g1[2].w;
+        let g_pup = normalize(g1[3].xyz + vec3<f32>(0.0, 0.0, 1e-5));
+        let g_modal = g1[3].w;
+        let g_headroom = g2[0].x;
+        let g_soft = max(g2[0].z, 0.2);
+        let g_poiss = g2[0].w;
+        let g_rip = g2[1].w;
+        let g_mask = smoothstep(0.02, 0.25, groin_w);
+
+        let rel_g = p_g - g_base;
+        let s_raw = dot(rel_g, g_axis) / g_len;
+        let s = clamp(s_raw, 0.0, 1.35);
+        let rad_v = rel_g - g_axis * (s_raw * g_len);
+        let rad_l = length(rad_v);
+        let rad_dir = select(g_pfwd, rad_v / rad_l, rad_l > 1e-5);
+
+        var g_delta = vec3<f32>(0.0);
+        var g_tilt_acc = vec3<f32>(0.0);
+        var g_tilt_w = 0.0;
+
+        if (g_modal > 1e-4) {
+            let pri_ax = dot(g_pri, g_axis);
+            let pri_lat = g_pri - g_axis * pri_ax;
+            let flex_curve = max(s * s - 0.45 * s, 0.0) * (0.48 - 0.16 * g_elev);
+            g_delta += pri_lat * (flex_curve * g_modal * g_mask);
+            let ax_strain = clamp(pri_ax / g_len, -0.35, 0.35);
+            let bulge = -ax_strain * g_poiss * sin(clamp(s, 0.0, 1.0) * 3.14159) * g_r * 0.85;
+            g_delta += (g_axis * (pri_ax * 0.18 * s) + rad_dir * bulge) * (g_modal * g_mask);
+        }
+
+        let base_c = g_base - g_pfwd * 0.008 - g_pup * 0.024;
+        let base_d = length(p_g - base_c);
+        let base_env = exp(-pow(base_d / max(g_r * 1.65, 0.032), 2.0)) * (1.0 - smoothstep(0.18, 0.60, s_raw));
+        g_delta += g_sec * (base_env * 0.85 * g_mask);
+
+        if (g_indent > 1e-4) {
+            let g_cap_n = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
+            let g_pln_n = min(u32(max(head[1].y, 0.0) + 0.5), 4u);
+            let p_cur = p_g + g_delta;
+            for (var ci = 0u; ci < 8u; ci++) {
+                if (ci >= g_cap_n) { break; }
+                let cm = st_pal(st_base + 4u + (ci >> 1u), use_prev);
+                let c0 = (ci & 1u) * 2u;
+                let raw_ra = cm[c0].w;
+                if (raw_ra < 0.0) { continue; }
+                let ca = cm[c0].xyz;
+                let cb = cm[c0 + 1u].xyz;
+                let ab = cb - ca;
+                let tv = clamp(dot(p_cur - ca, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
+                let cl = ca + ab * tv;
+                let cap_r = mix(raw_ra, abs(cm[c0 + 1u].w), tv);
+                let diff = p_cur - cl;
+                let dist = length(diff);
+                let eff_r = cap_r + 0.0035 * g_soft;
+                if (dist < eff_r && dist > 1e-5) {
+                    let n = diff / dist;
+                    let pen = min((eff_r - dist) * g_indent * g_headroom, g_r * 0.85);
+                    g_delta += n * (pen * 0.85 * g_mask);
+                    let tang = rad_dir - n * dot(rad_dir, n);
+                    let tl = length(tang);
+                    if (tl > 1e-4) {
+                        g_delta += (tang / tl) * (pen * g_poiss * 0.72 * g_rim * g_mask);
+                    }
+                    let tw = clamp((pen / g_r) * 0.55 * g_mask, 0.0, 0.55);
+                    g_tilt_acc += n * tw;
+                    g_tilt_w += tw;
+                }
+            }
+            let p_cur2 = p_g + g_delta;
+            let g_bit = 1u << 18u;
+            for (var pi = 0u; pi < 4u; pi++) {
+                if (pi >= g_pln_n) { break; }
+                let pm = st_pal(st_base + select(3u, 19u, pi >= 2u), use_prev);
+                let pcol = (pi & 1u) * 2u;
+                let pt = pm[pcol].xyz;
+                let disk_r = pm[pcol].w;
+                let pn = pm[pcol + 1u].xyz;
+                let p_zmask = u32(max(pm[pcol + 1u].w, 0.0) + 0.5);
+                if ((p_zmask & g_bit) == 0u) { continue; }
+                let rel_p = p_cur2 - pt;
+                let sd = dot(rel_p, pn);
+                let tang = rel_p - pn * sd;
+                let tl = length(tang);
+                if (tl < disk_r && sd < 0.003 * g_soft) {
+                    let fade = 1.0 - smoothstep(disk_r * 0.65, disk_r, tl);
+                    let pen = min((0.003 * g_soft - sd) * g_indent * g_headroom, g_r * 0.85);
+                    g_delta += pn * (pen * 0.88 * fade * g_mask);
+                    if (tl > 1e-4) {
+                        g_delta += (tang / tl) * (pen * g_poiss * 0.68 * g_rim * fade * g_mask);
+                    }
+                    let tw = clamp((pen / g_r) * 0.50 * fade * g_mask, 0.0, 0.50);
+                    g_tilt_acc += pn * tw;
+                    g_tilt_w += tw;
+                }
+            }
+        }
+
+        if (g_rip > 1e-4) {
+            let wm = st_pal(st_base + 8u, use_prev);
+            let p_gw = p_g + g_delta;
+            for (var wi = 0u; wi < 2u; wi++) {
+                let w0 = wm[wi * 2u];
+                let w1 = wm[wi * 2u + 1u];
+                let amp2 = dot(w1.xyz, w1.xyz);
+                if (amp2 < 1e-10) { continue; }
+                let amp = min(sqrt(amp2), 0.026);
+                let wn = w1.xyz * inverseSqrt(amp2);
+                let w_rad = clamp(w0.w, 0.018, 0.065);
+                let rel_w = p_gw - w0.xyz;
+                let u = length(rel_w) / w_rad;
+                if (u < 2.6) {
+                    let env = exp(-u * u * 1.05);
+                    let arg = u * 4.6 - w1.w;
+                    let osc = cos(arg);
+                    g_delta += wn * (amp * env * osc * g_mask);
+                    let rt = rel_w - wn * dot(rel_w, wn);
+                    let rtl = length(rt);
+                    if (rtl > 1e-4) {
+                        let slope = clamp((amp * env * (-2.1 * u * osc - 4.6 * sin(arg)) / w_rad) * 1.3, -0.75, 0.75);
+                        let tw = clamp(abs(slope) * 0.65 * g_mask, 0.0, 0.50);
+                        g_tilt_acc += normalize((-wn) + (rt / rtl) * slope) * tw;
+                        g_tilt_w += tw;
+                    }
+                }
+            }
+        }
+
+        let max_gd = g_r * 1.65;
+        let gd_l = length(g_delta);
+        g_delta = select(g_delta, g_delta * (max_gd / gd_l), gd_l > max_gd);
+        if (g_tilt_w > 1e-4) {
+            let n_raw = mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz) * in.normal.xyz;
+            if (dot(n_raw, n_raw) > 1e-8 && dot(g_tilt_acc, g_tilt_acc) > 1e-8) {
+                let n0 = normalize(n_raw);
+                let n1 = normalize(mix(n0, normalize(g_tilt_acc), clamp(g_tilt_w, 0.0, 0.55)));
+                let c = clamp(dot(n0, n1), -1.0, 1.0);
+                if (c < 0.99995 && c > -0.95) {
+                    let v = cross(n0, n1);
+                    let s2 = dot(v, v);
+                    if (s2 > 1e-10) {
+                        let k = (1.0 - c) / s2;
+                        let rot = mat3x3<f32>(
+                            vec3<f32>(c + v.x * v.x * k, v.z + v.x * v.y * k, -v.y + v.x * v.z * k),
+                            vec3<f32>(-v.z + v.y * v.x * k, c + v.y * v.y * k, v.x + v.y * v.z * k),
+                            vec3<f32>(v.y + v.z * v.x * k, -v.x + v.z * v.y * k, c + v.z * v.z * k),
+                        );
+                        let t_out = p_g + g_delta - rot * (p_g - skin[3].xyz);
+                        return mat4x4<f32>(
+                            vec4<f32>(rot * skin[0].xyz, 0.0),
+                            vec4<f32>(rot * skin[1].xyz, 0.0),
+                            vec4<f32>(rot * skin[2].xyz, 0.0),
+                            vec4<f32>(t_out, 1.0),
+                        );
+                    }
+                }
+            }
+        }
+        var g_skin = skin;
+        g_skin[3] = vec4<f32>(skin[3].xyz + g_delta, skin[3].w);
+        return g_skin;
+    }
+
+    let groin_pelvis_fallback = groin_active && groin_pelvis_w > 0.25 && groin_w <= 1e-3;
+    if (zw_sum < 1e-3 && ew_sum < 1e-3 && !groin_pelvis_fallback) {
+        // Phase 4: Identity-preserving facial & cartilage evaluation (slots +20..+29).
+        let face_meta = st_pal(st_base + 22u, use_prev);
+        let face_mask = u32(max(face_meta[1].w, 0.0) + 0.5);
+        if (face_mask == 0u) {
+            return skin;
+        }
+        let face_lock_m = st_pal(st_base + 20u, use_prev);
+        let face_allow_m = st_pal(st_base + 21u, use_prev);
+        let ear1_l_j = u32(max(face_meta[3].x, 0.0) + 0.5);
+        let ear2_l_j = u32(max(face_meta[3].y, 0.0) + 0.5);
+        let ear1_r_j = u32(max(face_meta[3].z, 0.0) + 0.5);
+        let ear2_r_j = u32(max(face_meta[3].w, 0.0) + 0.5);
+
+        var lock_w = 0.0;
+        var allow_w = 0.0;
+        var ear_l_w = 0.0;
+        var ear_r_w = 0.0;
+        for (var k = 0u; k < 4u; k++) {
+            let wk = w_arr[k];
+            if (wk <= 0.0) {
+                continue;
+            }
+            let sj = skin_binds[rec.flags.z + j_arr[k]].joint.x;
+            if (st_face_bit_set(face_lock_m, sj)) { lock_w += wk; }
+            if (st_face_bit_set(face_allow_m, sj)) { allow_w += wk; }
+            if (sj == ear1_l_j || sj == ear2_l_j) { ear_l_w += wk; }
+            if (sj == ear1_r_j || sj == ear2_r_j) { ear_r_w += wk; }
+        }
+        lock_w = lock_w * inv_ws;
+        allow_w = allow_w * inv_ws;
+        ear_l_w = ear_l_w * inv_ws;
+        ear_r_w = ear_r_w * inv_ws;
+
+        // Hard-lock eyes, eyelids, brows, teeth, tongue, forehead, nasal bridge, and skull to 0.0.
+        if (lock_w > 0.015 || allow_w < 1e-3) {
+            return skin;
+        }
+        let lock_guard = 1.0 - smoothstep(0.0, 0.015, lock_w);
+        let p_f = (skin * vec4<f32>(in.pos, 1.0)).xyz;
+        let eye_l = face_meta[0].xyz;
+        let eye_rad = max(face_meta[0].w, 0.020);
+        let eye_r = face_meta[1].xyz;
+        let skull_c = face_meta[2].xyz;
+        let skull_r = max(face_meta[2].w, 0.062);
+        let min_eye_d = min(length(p_f - eye_l), length(p_f - eye_r));
+        let eye_guard = smoothstep(eye_rad, eye_rad + 0.016, min_eye_d);
+
+        let f_frame = st_pal(st_base + 23u, use_prev);
+        let head_fwd = f_frame[0].xyz;
+        let head_up = f_frame[1].xyz;
+        let lip_press = f_frame[1].w;
+        let lip_mid = f_frame[2].xyz;
+        let lip_puff = f_frame[2].w;
+        let lip_up = f_frame[3].xyz;
+
+        var f_delta = vec3<f32>(0.0);
+        var f_tilt = vec3<f32>(0.0);
+        var f_tilt_w = 0.0;
+        var dom_fz = 0u;
+        var dom_f_mask = 0.0;
+        var dom_f_r = 0.025;
+        var dom_f_out = head_fwd;
+        var dom_f_ear_cant = 1.0;
+        var dom_f_scale = 1.0;
+        let ear_any = ear_l_w + ear_r_w;
+
+        for (var fz = 0u; fz < 2u; fz++) {
+            if ((face_mask & (1u << fz)) == 0u || ear_any > 0.25 || eye_guard < 1e-3) {
+                continue;
+            }
+            let fm = st_pal(st_base + 24u + fz, use_prev);
+            let zc = fm[0].xyz;
+            let zr = max(fm[0].w, 0.022);
+            let bone_c = fm[1].xyz;
+            let disp_v = fm[2].xyz;
+            let squish = clamp(fm[2].w, 0.0, 2.4);
+            let d = length(p_f - zc);
+            let u = d / (zr * 1.48);
+            if (u < 1.0) {
+                let w_c = (1.0 - smoothstep(0.22, 1.0, u)) * allow_w * lock_guard * eye_guard;
+                f_delta += disp_v * w_c;
+                let out_c = normalize(p_f - bone_c + vec3<f32>(1e-5, 0.0, 0.0));
+                if (squish > 1e-4) {
+                    var spill_c = out_c - head_up * max(dot(out_c, head_up), 0.0);
+                    if (dot(spill_c, spill_c) > 1e-6) {
+                        f_delta += normalize(spill_c) * (squish * zr * 0.14 * w_c);
+                    }
+                }
+                if (w_c > dom_f_mask) {
+                    dom_fz = fz;
+                    dom_f_mask = w_c;
+                    dom_f_r = zr;
+                    dom_f_out = out_c;
+                    dom_f_scale = clamp(fm[3].w, 0.35, 2.6);
+                }
+            }
+        }
+
+        if ((face_mask & 4u) != 0u && ear_any <= 0.20 && eye_guard > 1e-3) {
+            let fm = st_pal(st_base + 26u, use_prev);
+            let pa = fm[0].xyz;
+            let pb = fm[1].xyz;
+            let zr = max(fm[0].w, 0.013);
+            let ab = pb - pa;
+            let ab2 = max(dot(ab, ab), 1e-7);
+            let t_s = clamp(dot(p_f - pa, ab) / ab2, 0.0, 1.0);
+            let cl = pa + ab * t_s;
+            let d = length(p_f - cl);
+            if (d < zr * 1.75) {
+                let corner_w = smoothstep(0.0, 0.20, t_s) * smoothstep(1.0, 0.80, t_s);
+                let w_l = (1.0 - smoothstep(0.35, 1.75, d / zr)) * (0.25 + 0.75 * corner_w) * allow_w * lock_guard * eye_guard;
+                f_delta += fm[2].xyz * w_l;
+                if (lip_press > 1e-4 && lip_puff > 1e-4) {
+                    let sd_seal = dot(p_f - lip_mid, lip_up);
+                    let lip_side = select(-1.0, 1.0, sd_seal >= 0.0);
+                    let seal_band = exp(-(sd_seal / 0.011) * (sd_seal / 0.011));
+                    let pw = lip_press * lip_puff * seal_band * corner_w * w_l;
+                    f_delta += lip_up * (lip_side * 0.0040 * pw);
+                    f_delta += head_fwd * (0.0030 * pw);
+                    let tw_l = clamp(pw * 0.45, 0.0, 0.42);
+                    f_tilt += normalize(head_fwd + lip_up * (lip_side * 0.35)) * tw_l;
+                    f_tilt_w += tw_l;
+                }
+                if (w_l > dom_f_mask) {
+                    dom_fz = 2u;
+                    dom_f_mask = w_l;
+                    dom_f_r = zr;
+                    dom_f_out = head_fwd;
+                    dom_f_scale = clamp(fm[3].w, 0.35, 2.6);
+                }
+            }
+        }
+
+        if ((face_mask & 8u) != 0u && ear_any <= 0.20 && eye_guard > 1e-3) {
+            let fm = st_pal(st_base + 27u, use_prev);
+            let pa = fm[0].xyz;
+            let pb = fm[1].xyz;
+            let zr = max(fm[0].w, 0.013);
+            let ab = pb - pa;
+            let ab2 = max(dot(ab, ab), 1e-7);
+            let t_n = clamp(dot(p_f - pa, ab) / ab2, 0.0, 1.45);
+            let bridge_free = smoothstep(0.10, 0.45, t_n);
+            let cl = pa + ab * min(t_n, 1.15);
+            let d = length(p_f - cl);
+            if (d < zr * 1.55 && bridge_free > 1e-3) {
+                let w_n = (1.0 - smoothstep(0.28, 1.55, d / zr)) * bridge_free * allow_w * lock_guard * eye_guard;
+                f_delta += fm[2].xyz * ((0.45 + 0.55 * min(t_n, 1.2)) * w_n);
+                if (w_n > dom_f_mask) {
+                    dom_fz = 3u;
+                    dom_f_mask = w_n;
+                    dom_f_r = zr;
+                    dom_f_out = normalize(fm[3].xyz + vec3<f32>(1e-5, 0.0, 0.0));
+                    dom_f_scale = clamp(fm[3].w, 0.35, 2.6);
+                }
+            }
+        }
+
+        for (var fz = 4u; fz < 6u; fz++) {
+            if ((face_mask & (1u << fz)) == 0u) {
+                continue;
+            }
+            let ew_ear = select(ear_r_w, ear_l_w, fz == 4u);
+            if (ew_ear < 0.02) {
+                continue;
+            }
+            let fm = st_pal(st_base + 24u + fz, use_prev);
+            let root_e = fm[0].xyz;
+            let ear_len = max(fm[0].w, 0.030);
+            let ear_axis = fm[1].xyz;
+            let ear_rad = max(fm[1].w, 0.020);
+            let along = dot(p_f - root_e, ear_axis);
+            let t_e = clamp(along / ear_len, 0.0, 2.8);
+            let root_weld = smoothstep(0.06, 0.30, t_e);
+            if (root_weld < 1e-3) {
+                continue;
+            }
+            let cant = root_weld * min(0.55 + 0.45 * t_e * t_e, 2.35);
+            let w_e = smoothstep(0.02, 0.28, ew_ear) * lock_guard * root_weld;
+            f_delta += fm[2].xyz * (cant * smoothstep(0.02, 0.28, ew_ear) * lock_guard);
+            if (w_e > dom_f_mask) {
+                dom_fz = fz;
+                dom_f_mask = w_e;
+                dom_f_r = ear_rad;
+                dom_f_out = normalize(fm[3].xyz + vec3<f32>(1e-5, 0.0, 0.0));
+                dom_f_ear_cant = cant;
+                dom_f_scale = clamp(fm[3].w, 0.35, 2.6);
+            }
+        }
+
+        let f_cap_count = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
+        let f_plane_count = min(u32(max(head[1].y, 0.0) + 0.5), 4u);
+        let f_indent_str = head[1].z;
+        let f_poisson = head[2].x;
+        let f_softness = head[2].y;
+        let f_rim_scale = head[2].z;
+
+        if (dom_f_mask > 1e-3 && f_indent_str > 1e-4) {
+            let f_layer_boost = mix(1.0, dom_f_scale, 0.35);
+            let layers_raw = st_face_layers(dom_fz, dom_f_r, dom_f_ear_cant);
+            let layers = vec3<f32>(
+                layers_raw.x * f_layer_boost,
+                min(layers_raw.y * f_layer_boost, dom_f_r * 0.82),
+                layers_raw.z,
+            );
+            let f_eff_indent = f_indent_str * dom_f_scale;
+            let spill_g = (0.24 + 0.34 * f_poisson) * clamp(f_rim_scale, 0.0, 2.0) * f_layer_boost;
+            let p_f_cur = p_f + f_delta;
+            for (var k = 0u; k < 8u; k++) {
+                if (k >= f_cap_count) {
+                    break;
+                }
+                let cm = st_pal(st_base + 4u + (k >> 1u), use_prev);
+                let c0 = (k & 1u) * 2u;
+                let raw_ra = cm[c0].w;
+                if (raw_ra < 0.0) {
+                    continue;
+                }
+                let a = cm[c0].xyz;
+                let ra = raw_ra;
+                let b = cm[c0 + 1u].xyz;
+                let rb = abs(cm[c0 + 1u].w);
+                let ab = b - a;
+                let ab2 = max(dot(ab, ab), 1e-8);
+                let tv = clamp(dot(p_f_cur - a, ab) / ab2, 0.0, 1.0);
+                let cl = a + ab * tv;
+                let cap_r = mix(ra, rb, tv);
+                let diff = p_f_cur - cl;
+                let dist = length(diff);
+                let eff_r = cap_r + 0.0022 * f_softness;
+                if (dist < eff_r && dist > 1e-5) {
+                    let n = diff / dist;
+                    let comp = st_compress_flesh(eff_r - dist, layers.x, layers.y, layers.z, f_eff_indent);
+                    f_delta += n * (comp.x * dom_f_mask);
+                    if (comp.y > 1e-5) {
+                        var tang_f = dom_f_out - n * dot(dom_f_out, n);
+                        if (dom_fz <= 1u) {
+                            tang_f -= head_up * max(dot(tang_f, head_up), 0.0);
+                        }
+                        let tl = length(tang_f);
+                        if (tl > 1e-4) {
+                            f_delta += (tang_f / tl) * (min(comp.y, dom_f_r * 0.55) * spill_g * dom_f_mask);
+                        }
+                    }
+                    let tw_f = clamp((comp.x / max(dom_f_r, 0.015)) * 0.85 * dom_f_mask, 0.0, 0.55);
+                    f_tilt += (-n) * tw_f;
+                    f_tilt_w += tw_f;
+                }
+            }
+
+            if (f_plane_count > 0u) {
+                let p_f2 = p_f + f_delta;
+                let f_zone_bit = 1u << (12u + dom_fz);
+                for (var pi = 0u; pi < 4u; pi++) {
+                    if (pi >= f_plane_count) {
+                        break;
+                    }
+                    let pm = st_pal(st_base + select(3u, 19u, pi >= 2u), use_prev);
+                    let pcol = (pi & 1u) * 2u;
+                    let pt = pm[pcol].xyz;
+                    let disk_r = pm[pcol].w;
+                    let n = pm[pcol + 1u].xyz;
+                    let p_zmask = u32(max(pm[pcol + 1u].w, 0.0) + 0.5);
+                    if ((p_zmask & f_zone_bit) == 0u) {
+                        continue;
+                    }
+                    let rel = p_f2 - pt;
+                    let sd = dot(rel, n);
+                    let tang = rel - n * sd;
+                    let t_len = length(tang);
+                    if (t_len < disk_r) {
+                        let fade = 1.0 - smoothstep(disk_r * 0.65, disk_r, t_len);
+                        let soft_m = 0.002 * f_softness;
+                        if (sd < soft_m) {
+                            let comp = st_compress_flesh(soft_m - sd, layers.x, layers.y, layers.z, f_eff_indent);
+                            f_delta += n * (comp.x * fade * dom_f_mask);
+                            if (comp.y > 1e-5 && t_len > 1e-4) {
+                                var td = tang / t_len;
+                                if (dom_fz <= 1u) {
+                                    td -= head_up * max(dot(td, head_up), 0.0);
+                                }
+                                if (dot(td, td) > 1e-6) {
+                                    f_delta += normalize(td) * (min(comp.y, dom_f_r * 0.55) * spill_g * fade * dom_f_mask);
+                                }
+                            }
+                            let tw_p = clamp((comp.x / max(dom_f_r, 0.015)) * 0.80 * fade * dom_f_mask, 0.0, 0.55);
+                            f_tilt += (-n) * tw_p;
+                            f_tilt_w += tw_p;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (dom_f_mask > 1e-3 && dom_fz < 4u && eye_guard > 1e-3) {
+            let wm = st_pal(st_base + 8u, use_prev);
+            let p_fw = p_f + f_delta;
+            for (var wi = 0u; wi < 2u; wi++) {
+                let w0 = wm[wi * 2u];
+                let w1 = wm[wi * 2u + 1u];
+                let amp2 = dot(w1.xyz, w1.xyz);
+                if (amp2 < 1e-10) {
+                    continue;
+                }
+                let amp = min(sqrt(amp2), 0.024);
+                let wn = w1.xyz * inverseSqrt(amp2);
+                let w_rad = clamp(w0.w, 0.014, 0.045);
+                let rel = p_fw - w0.xyz;
+                let u = length(rel) / w_rad;
+                if (u < 2.4) {
+                    let env = exp(-u * u * 1.15);
+                    let osc = cos(u * 4.6 - w1.w);
+                    f_delta += wn * (amp * env * osc * dom_f_mask * eye_guard);
+                }
+            }
+        }
+
+        // Keep ears from folding into the skull.
+        if (dom_fz >= 4u) {
+            let p_ear_new = p_f + f_delta;
+            let from_skull = p_ear_new - skull_c;
+            let ds = length(from_skull);
+            if (ds < skull_r && ds > 1e-4) {
+                f_delta += (from_skull / ds) * (skull_r - ds);
+            }
+        }
+
+        if (dot(f_delta, f_delta) < 1e-12 && f_tilt_w < 1e-4) {
+            return skin;
+        }
+        var f_skin = skin;
+        if (f_tilt_w > 1e-4) {
+            let n_lin = mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);
+            let n_raw = n_lin * in.normal.xyz;
+            if (dot(n_raw, n_raw) > 1e-8 && dot(f_tilt, f_tilt) > 1e-8) {
+                let n0 = normalize(n_raw);
+                let n1 = normalize(mix(n0, normalize(f_tilt), clamp(f_tilt_w, 0.0, 0.45)));
+                let c = clamp(dot(n0, n1), -1.0, 1.0);
+                if (c < 0.99995 && c > -0.95) {
+                    let v = cross(n0, n1);
+                    let s2 = dot(v, v);
+                    if (s2 > 1e-10) {
+                        let k_r = 1.0 / (1.0 + c);
+                        let vx = mat3x3<f32>(
+                            vec3<f32>(0.0, v.z, -v.y),
+                            vec3<f32>(-v.z, 0.0, v.x),
+                            vec3<f32>(v.y, -v.x, 0.0),
+                        );
+                        let rot = mat3x3<f32>(
+                            vec3<f32>(1.0, 0.0, 0.0),
+                            vec3<f32>(0.0, 1.0, 0.0),
+                            vec3<f32>(0.0, 0.0, 1.0),
+                        ) + vx + vx * vx * k_r;
+                        let r_lin = rot * n_lin;
+                        f_skin[0] = vec4<f32>(r_lin[0], skin[0].w);
+                        f_skin[1] = vec4<f32>(r_lin[1], skin[1].w);
+                        f_skin[2] = vec4<f32>(r_lin[2], skin[2].w);
+                        f_delta += p_f - (r_lin * in.pos + skin[3].xyz);
+                    }
+                }
+            }
+        }
+        f_skin[3] = vec4<f32>(skin[3].xyz + f_delta, skin[3].w);
+        return f_skin;
+    }
+
+    let cap_count = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
+    let plane_count = min(u32(max(head[1].y, 0.0) + 0.5), 4u);
+    let indent_str = head[1].z;
+    let modal_str = head[1].w;
+    let poisson = head[2].x;
+    let softness = head[2].y;
+    let rim_bulge_scale = head[2].z;
+    let valid_mask = u32(max(head[2].w, 0.0) + 0.5);
+    let free_push = head[3].z;
+
+    let centers = st_pal(st_base + 1u, use_prev);
+    let modes = st_pal(st_base + 2u, use_prev);
+    let glute = st_pal(st_base + 9u, use_prev);
+
+    let p_skel = (skin * vec4<f32>(in.pos, 1.0)).xyz;
+    var delta = vec3<f32>(0.0);
+
+    var dom_z = 0u;
+    var dom_w = zw.x;
+    if (zw.y > dom_w) { dom_z = 1u; dom_w = zw.y; }
+    if (zw.z > dom_w) { dom_z = 2u; dom_w = zw.z; }
+    if (zw.w > dom_w) { dom_z = 3u; dom_w = zw.w; }
+
+    let chest_rot = st_parent_basis(base, chest_j, use_prev);
+    let pelvis_rot = st_parent_basis(base, pelvis_j, use_prev);
+
+    // Glutes (slot +9).
+    let glute_l_c = glute[0].xyz;
+    let glute_r = max(glute[0].w, 0.045);
+    let glute_r_c = glute[1].xyz;
+    let glute_mid_half = max(glute[1].w, 0.025);
+    let glute_diff = glute[2].xyz;
+    let glute_active = glute[2].w > 0.5 && (valid_mask & 4u) != 0u;
+    let glute_avg = glute[3].xyz;
+    let glute_diff_mode = glute[3].w;
+
+    let butt_w = smoothstep(0.01, 0.22, zw.z);
+    var glute_t = 0.5;
+    var glute_side = 0.0;
+    var glute_tail_keep = 1.0;
+    if (glute_active && butt_w > 1e-4) {
+        let glute_mid = 0.5 * (glute_l_c + glute_r_c);
+        let g_rel = transpose(pelvis_rot) * (p_skel - glute_mid);
+        glute_t = smoothstep(-glute_mid_half, glute_mid_half, g_rel.y);
+        glute_side = glute_t * 2.0 - 1.0;
+        let tail_zone = smoothstep(0.035, 0.095, g_rel.z) * (1.0 - smoothstep(0.025, 0.075, abs(g_rel.y)));
+        glute_tail_keep = 1.0 - 0.85 * tail_zone;
+        let rear_mask = smoothstep(0.06, -0.02, g_rel.x);
+        let cheek_mask = butt_w * glute_tail_keep * (0.35 + 0.65 * rear_mask);
+        let sym_comp = max(0.0, butt_w - zw.z) * 0.92 * glute_tail_keep;
+        let glute_d = glute_avg * sym_comp + glute_diff * (glute_side * cheek_mask);
+        let max_gd = glute_r * 1.45;
+        let gd_len = length(glute_d);
+        delta += select(glute_d, glute_d * (max_gd / gd_len), gd_len > max_gd);
+    }
+
+    // Extra zones (slots +11..+18: thighs, flanks, upper arms, calves).
+    var dom_ez = 0u;
+    var dom_ez_mask = 0.0;
+    var dom_ez_wave_mask = 0.0;
+    var dom_ez_c = vec3<f32>(0.0);
+    var dom_ez_r = 0.065;
+    var dom_ez_pa = vec3<f32>(0.0);
+    var dom_ez_pb = vec3<f32>(0.0);
+    var dom_ez_back = vec3<f32>(0.0, 0.0, 1.0);
+    var dom_ez_bias = vec3<f32>(-1.0, 0.0, 0.0);
+    var dom_ez_rlen = 0.065;
+    var dom_ez_is_limb = false;
+
+    if (extra_mask != 0u && ew_sum >= 1e-3) {
+        for (var ez = 0u; ez < 8u; ez++) {
+            let we = ew[ez];
+            if (we < 1e-3 || (extra_mask & (1u << ez)) == 0u) {
+                continue;
+            }
+            let em = st_pal(st_base + 11u + ez, use_prev);
+            let pa = em[0].xyz;
+            let zr = max(em[0].w, 0.038);
+            let pb = em[1].xyz;
+            let side = em[1].w;
+            let edisp = em[2].xyz;
+            let squish = clamp(em[2].w, 0.0, 1.0);
+            let bias_dir = em[3].xyz;
+            let bias_str = clamp(em[3].w, 0.0, 1.0);
+
+            var mask = 0.0;
+            var w_mask = 0.0;
+            var zc = pa;
+            var rad_dir = bias_dir;
+            var is_limb = true;
+            var ed = vec3<f32>(0.0);
+
+            if (ez == 2u || ez == 3u) {
+                is_limb = false;
+                let rel_p = p_skel - pa;
+                let d_flank = length(rel_p);
+                let pl = transpose(pelvis_rot) * rel_p;
+                let lat_side = smoothstep(-0.025, 0.045, pl.y * side);
+                let r_env = 1.0 - smoothstep(zr * 0.45, zr * 1.45, d_flank);
+                let core_fade = 1.0 - 0.65 * clamp(zw.z + zw.w, 0.0, 1.0);
+                let tail_guard = 1.0 - 0.90 * smoothstep(0.03, 0.09, pl.z) * smoothstep(-0.01, -0.06, pl.x);
+                mask = smoothstep(0.05, 0.35, we) * lat_side * r_env * core_fade * tail_guard;
+                w_mask = mask;
+                rad_dir = select(bias_dir, normalize(rel_p), d_flank > 1e-4);
+                if (mask > 1e-4) {
+                    let c_rad = dot(edisp, rad_dir);
+                    let d_tang = edisp - rad_dir * c_rad;
+                    let rad_resp = select(c_rad * 0.42, c_rad * 0.85, c_rad < 0.0);
+                    ed = (d_tang * 0.88 + rad_dir * rad_resp) * mask;
+                }
+            } else {
+                let ab = pb - pa;
+                let ab2 = max(dot(ab, ab), 1e-6);
+                let ab_len = sqrt(ab2);
+                let axis_u = ab / ab_len;
+                let t_seg = dot(p_skel - pa, ab) / ab2;
+
+                var t_min = 0.08;
+                var t_max = 0.90;
+                var skew = 0.84;
+                if (ez == 4u || ez == 5u) {
+                    t_min = 0.14;
+                    t_max = 0.88;
+                    skew = 0.92;
+                } else if (ez >= 6u) {
+                    t_min = 0.10;
+                    t_max = 0.83;
+                    skew = 0.78;
+                }
+                let u_t = clamp((t_seg - t_min) / (t_max - t_min), 0.0, 1.0);
+                if (u_t <= 1e-4 || u_t >= 0.9999) {
+                    continue;
+                }
+                let w_bell = pow(u_t, skew);
+                let s_bell = sin(3.14159265 * w_bell);
+                let t_env = s_bell * s_bell;
+                let bell_deriv = sin(6.28318530 * w_bell);
+
+                zc = pa + ab * clamp(t_seg, 0.0, 1.0);
+                let rv = p_skel - zc;
+                let rlen = length(rv);
+                rad_dir = select(bias_dir, rv / rlen, rlen > 1e-4);
+                let r_env = 1.0 - smoothstep(zr * 1.55, zr * 2.75, rlen);
+                let depth_scale = clamp(rlen / zr, 0.55, 1.35);
+
+                let b_dot = dot(rad_dir, bias_dir);
+                var anat = 1.0;
+                var wave_anat = 1.0;
+                if (ez <= 1u) {
+                    anat = mix(0.42, 1.12, smoothstep(-0.85, 0.85, b_dot));
+                    wave_anat = mix(0.55, 1.10, smoothstep(-0.85, 0.75, b_dot));
+                } else if (ez == 4u || ez == 5u) {
+                    anat = mix(0.28, 1.05, smoothstep(-0.75, 0.70, b_dot));
+                    wave_anat = mix(0.42, 1.05, smoothstep(-0.75, 0.65, b_dot));
+                } else {
+                    anat = smoothstep(-0.10, 0.55, b_dot);
+                    wave_anat = smoothstep(-0.08, 0.45, b_dot);
+                }
+
+                let w_joint = smoothstep(0.05, 0.35, we);
+                mask = w_joint * t_env * r_env * anat * depth_scale;
+                w_mask = w_joint * t_env * r_env * wave_anat;
+
+                if (mask > 1e-4) {
+                    let d_ax = dot(edisp, axis_u);
+                    let ax_shift = axis_u * (d_ax * mask);
+                    let pear_bulge = rad_dir * (-d_ax * bell_deriv * (0.28 + 0.35 * poisson) * mask);
+
+                    let d_perp = edisp - axis_u * d_ax;
+                    let dp_len = length(d_perp);
+                    var trans_d = vec3<f32>(0.0);
+                    if (dp_len > 1e-6) {
+                        let c_rad = dot(d_perp, rad_dir);
+                        let d_theta = d_perp - rad_dir * c_rad;
+                        let cos_p = clamp(c_rad / dp_len, -1.0, 1.0);
+                        let sin2_p = max(0.0, 1.0 - cos_p * cos_p);
+                        let rad_in = max(c_rad * 0.92, -rlen * 0.38);
+                        let rad_comp = select(c_rad * 0.20, rad_in, c_rad < 0.0);
+                        let flank_bulge = dp_len * sin2_p * (0.28 + 0.42 * poisson);
+                        trans_d = (rad_dir * (rad_comp + flank_bulge) + d_theta * 0.48) * mask;
+                    }
+
+                    ed = ax_shift + pear_bulge + trans_d;
+
+                    if (squish > 1e-3) {
+                        let perp_r = rad_dir - axis_u * dot(rad_dir, axis_u);
+                        let pr_len = length(perp_r);
+                        if (pr_len > 1e-4) {
+                            let spread_dir = perp_r / pr_len;
+                            let dp_n = select(vec3<f32>(0.0, 0.0, 1.0), d_perp / dp_len, dp_len > 1e-4);
+                            let orth = max(0.0, 1.0 - abs(dot(spread_dir, dp_n)));
+                            ed += spread_dir * (zr * 0.26 * squish * orth * mask * (0.45 + 0.55 * poisson));
+                        }
+                    }
+                }
+            }
+
+            if (mask > 1e-4 || w_mask > 1e-4) {
+                let max_ed = zr * 1.25;
+                let ed_l = length(ed);
+                delta += select(ed, ed * (max_ed / ed_l), ed_l > max_ed);
+
+                if (max(mask, w_mask) > max(dom_ez_mask, dom_ez_wave_mask)) {
+                    dom_ez = ez;
+                    dom_ez_mask = mask;
+                    dom_ez_wave_mask = w_mask;
+                    dom_ez_c = zc;
+                    dom_ez_r = zr;
+                    dom_ez_pa = pa;
+                    dom_ez_pb = pb;
+                    dom_ez_back = -rad_dir;
+                    dom_ez_bias = bias_dir;
+                    dom_ez_rlen = length(p_skel - zc);
+                    dom_ez_is_limb = is_limb;
+                }
+            }
+        }
+    }
+    // Chest, glutes, and belly modal deformation.
+    if (modal_str > 1e-4 && zw_sum >= 1e-3) {
+        let zw_arr = array<f32, 4>(zw.x, zw.y, zw.z, zw.w);
+        for (var z = 0u; z < 4u; z++) {
+            var wz = zw_arr[z];
+            if (z == 2u && glute_active) {
+                wz = max(wz, butt_w * 0.90) * glute_tail_keep;
+            }
+            if (wz < 1e-3 || (valid_mask & (1u << z)) == 0u) {
+                continue;
+            }
+            var zc = centers[z].xyz;
+            var zr = max(centers[z].w, 0.035);
+            var mv = modes[z];
+            if (z == 2u && glute_active) {
+                zc = mix(glute_r_c, glute_l_c, glute_t);
+                zr = glute_r;
+                mv = vec4<f32>(
+                    clamp(mv.x + glute_side * glute_diff_mode, -1.25, 1.25),
+                    clamp(mv.y + glute_side * glute_diff_mode * 0.75, -1.25, 1.25),
+                    mv.z,
+                    mv.w,
+                );
+            }
+            if (dot(mv, mv) < 1e-8) {
+                continue;
+            }
+            var rot = pelvis_rot;
+            if (z < 2u) { rot = chest_rot; }
+            let q = (transpose(rot) * (p_skel - zc)) / zr;
+            let fwd = select(q.x, -q.x, z == 2u);
+            let apex = clamp(fwd * 0.65 + 0.35, 0.0, 1.4);
+            let apex2 = apex * apex;
+
+            let phi_droop = vec3<f32>(0.22 * apex * clamp(-q.z, 0.0, 1.2), 0.0, -0.85 * apex2);
+            let phi_lag = vec3<f32>(0.18 * q.z * apex, 0.0, 0.90 * apex2);
+            let r_fall = clamp(1.0 - 0.35 * dot(q, q), 0.0, 1.0);
+            let phi_bulge = vec3<f32>(0.0, q.y, q.z) * (0.45 * r_fall);
+            let phi_sway = vec3<f32>(0.0, 0.80 * apex2, -0.18 * q.y * apex);
+
+            let mode_gain = select(0.16, 0.28, z == 2u);
+            let local_d = (phi_droop * mv.x + phi_lag * mv.y + phi_bulge * mv.z + phi_sway * mv.w)
+                * (wz * modal_str * zr * mode_gain);
+            let max_d = zr * (0.35 + 0.35 * clamp(modal_str - 1.0, 0.0, 2.0));
+            let l_len = length(local_d);
+            let clamped = select(local_d, local_d * (max_d / l_len), l_len > max_d);
+            delta += rot * clamped;
+        }
+    }
+
+    let has_classic = zw_sum >= 1e-3 && (valid_mask & (1u << dom_z)) != 0u;
+    let has_extra = dom_ez_mask >= 1e-3;
+    var tilt_accum = vec3<f32>(0.0);
+    var tilt_weight = 0.0;
+
+    if (indent_str > 1e-4 && (cap_count > 0u || plane_count > 0u) && (has_classic || has_extra)) {
+        var indent_mask = 0.0;
+        var zc = vec3<f32>(0.0);
+        var zr = 0.05;
+        var back_dir = vec3<f32>(-1.0, 0.0, 0.0);
+        var zone_bit = 0u;
+        var use_self_cap_guard = false;
+
+        if (has_classic) {
+            let eff_zw_sum = select(zw_sum, max(zw_sum, butt_w), dom_z == 2u && glute_active);
+            indent_mask = smoothstep(0.03, 0.35, eff_zw_sum) * select(1.0, glute_tail_keep, dom_z == 2u && glute_active);
+            zc = select(centers[dom_z].xyz, mix(glute_r_c, glute_l_c, glute_t), dom_z == 2u && glute_active);
+            zr = max(select(centers[dom_z].w, glute_r, dom_z == 2u && glute_active), 0.035);
+            let dom_parent_j = select(pelvis_j, chest_j, dom_z < 2u);
+            let dom_rot = st_parent_basis(base, dom_parent_j, use_prev);
+            back_dir = -dom_rot[0];
+            if (dom_z == 2u) {
+                back_dir = normalize(dom_rot[0] * 0.78 + dom_rot[2] * 0.62);
+            }
+            zone_bit = 1u << dom_z;
+        } else {
+            indent_mask = dom_ez_mask;
+            zc = dom_ez_c;
+            zr = max(dom_ez_r, 0.038);
+            back_dir = dom_ez_back;
+            zone_bit = 1u << (4u + dom_ez);
+            use_self_cap_guard = dom_ez_is_limb;
+        }
+
+        let p_cur = p_skel + delta;
+        let rel_z = p_cur - zc;
+        let rel_z_len = length(rel_z);
+        let out_dir = select(vec3<f32>(1.0, 0.0, 0.0), rel_z / rel_z_len, rel_z_len > 1e-4);
+
+        let rim_w = max(0.030, zr * 0.68);
+        let bulge_gain = (0.28 + 0.38 * poisson) * clamp(indent_str, 0.0, 1.8) * rim_bulge_scale;
+        let spill_gain = (0.30 + 0.42 * poisson) * clamp(rim_bulge_scale, 0.0, 2.5);
+        let own_mid = 0.5 * (dom_ez_pa + dom_ez_pb);
+        let own_axis = normalize(dom_ez_pb - dom_ez_pa + vec3<f32>(0.0, 0.0, 1e-5));
+        let vert_rad_dir = select(-dom_ez_back, out_dir, has_classic);
+        let vert_rlen = select(dom_ez_rlen, rel_z_len, has_classic);
+
+        // Capsule contacts.
+        for (var k = 0u; k < 8u; k++) {
+            if (k >= cap_count) {
+                break;
+            }
+            let cm = st_pal(st_base + 4u + (k >> 1u), use_prev);
+            let c0 = (k & 1u) * 2u;
+            let a = cm[c0].xyz;
+            let raw_ra = cm[c0].w;
+            // Negative ra flags the own-torso capsule (only affects upper arms).
+            if (raw_ra < 0.0 && (has_classic || (dom_ez != 4u && dom_ez != 5u))) {
+                continue;
+            }
+            let ra = abs(raw_ra);
+            let b = cm[c0 + 1u].xyz;
+            let rb = abs(cm[c0 + 1u].w);
+
+            let ab = b - a;
+            let ab2 = max(dot(ab, ab), 1e-8);
+            if (use_self_cap_guard) {
+                let cap_mid = 0.5 * (a + b);
+                let cap_axis = ab * inverseSqrt(ab2);
+                if (length(cap_mid - own_mid) < 0.065 && abs(dot(cap_axis, own_axis)) > 0.88) {
+                    continue;
+                }
+            }
+            let tv = clamp(dot(p_cur - a, ab) / ab2, 0.0, 1.0);
+            let closest = a + ab * tv;
+            let cap_r = mix(ra, rb, tv);
+            let diff = p_cur - closest;
+            let dist = length(diff);
+            let n = select(vec3<f32>(1.0, 0.0, 0.0), diff / dist, dist > 1e-5);
+            let backing = clamp(dot(n, back_dir), 0.0, 1.0);
+            let layers = st_anatomical_layers(has_classic, dom_z, dom_ez, vert_rad_dir, dom_ez_bias, backing, zr, vert_rlen);
+
+            let soft_margin = (0.0018 + 0.0042 * backing) * softness;
+            let eff_r = cap_r + soft_margin;
+            if (dist < eff_r && dist > 1e-5) {
+                let pen = eff_r - dist;
+                let comp = st_compress_flesh(pen, layers.x, layers.y, layers.z, indent_str);
+                delta += n * (comp.x * indent_mask);
+                if (comp.y > 1e-5) {
+                    let tang_raw = out_dir - n * dot(out_dir, n);
+                    let tl = length(tang_raw);
+                    if (tl > 1e-4) {
+                        let spill = min(comp.y, zr * 0.42) * spill_gain * indent_mask;
+                        delta += (tang_raw / tl) * spill;
+                    }
+                }
+                let tw = clamp((comp.x / max(cap_r, 0.025)) * mix(0.75, 1.05, backing) * indent_mask, 0.0, 0.65);
+                tilt_accum += (-n) * tw;
+                tilt_weight += tw;
+            } else if (dist < cap_r + rim_w && rel_z_len < zr * 1.75 && layers.y > 1e-4) {
+                let tz = clamp(dot(zc - a, ab) / ab2, 0.0, 1.0);
+                let cz = a + ab * tz;
+                let rz = mix(ra, rb, tz);
+                let lobe_diff = zc - cz;
+                let lobe_dist = length(lobe_diff);
+                let lobe_pen = (rz + zr) - lobe_dist;
+                if (lobe_pen > 0.0) {
+                    let lobe_n = select(n, lobe_diff / lobe_dist, lobe_dist > 1e-4);
+                    let lobe_back = clamp(dot(lobe_n, back_dir), 0.0, 1.0);
+                    let dir_bulge = mix(0.55 + 0.45 * (1.0 - free_push), 1.40, lobe_back);
+                    let u = (dist - cap_r) / rim_w;
+                    let rim = exp(-u * u * 2.4) * smoothstep(0.0, 0.22, u);
+                    let b_mag = min(lobe_pen, 0.044) * bulge_gain * dir_bulge * rim * indent_mask;
+                    delta += out_dir * b_mag;
+                }
+            }
+        }
+
+        // World contact planes (slots +3 and +19).
+        if (plane_count > 0u) {
+            let p_cur2 = p_skel + delta;
+            for (var pi = 0u; pi < 4u; pi++) {
+                if (pi >= plane_count) {
+                    break;
+                }
+                let pm = st_pal(st_base + select(3u, 19u, pi >= 2u), use_prev);
+                let pcol = (pi & 1u) * 2u;
+                let pt = pm[pcol].xyz;
+                let disk_r = pm[pcol].w;
+                let n = pm[pcol + 1u].xyz;
+                let p_zone_mask = u32(max(pm[pcol + 1u].w, 0.0) + 0.5);
+                if ((p_zone_mask & zone_bit) == 0u) {
+                    continue;
+                }
+                let rel = p_cur2 - pt;
+                let sd = dot(rel, n);
+                let tang = rel - n * sd;
+                let t_len = length(tang);
+                if (t_len < disk_r) {
+                    let edge_fade = 1.0 - smoothstep(disk_r * 0.65, disk_r, t_len);
+                    let backing = clamp(dot(n, back_dir), 0.0, 1.0);
+                    let layers = st_anatomical_layers(has_classic, dom_z, dom_ez, vert_rad_dir, dom_ez_bias, backing, zr, vert_rlen);
+                    let soft_margin = 0.003 * softness;
+                    if (sd < soft_margin) {
+                        let pen = soft_margin - sd;
+                        let comp = st_compress_flesh(pen, layers.x, layers.y, layers.z, indent_str);
+                        delta += n * (comp.x * edge_fade * indent_mask);
+                        if (comp.y > 1e-5) {
+                            let tang_dir = select(out_dir, tang / t_len, t_len > 1e-4);
+                            let spill = min(comp.y, zr * 0.45) * spill_gain * edge_fade * indent_mask;
+                            delta += tang_dir * spill;
+                        }
+                        let tw = clamp((comp.x / max(zr, 0.035)) * 0.90 * edge_fade * indent_mask, 0.0, 0.65);
+                        tilt_accum += (-n) * tw;
+                        tilt_weight += tw;
+                    } else if (sd < rim_w * 0.90 && layers.y > 1e-4) {
+                        let u = sd / (rim_w * 0.90);
+                        let rim = exp(-u * u * 2.4) * smoothstep(0.0, 0.25, u) * edge_fade;
+                        let tang_dir = select(out_dir, tang / t_len, t_len > 1e-4);
+                        delta += tang_dir * (0.015 * bulge_gain * rim * indent_mask);
+                    }
+                }
+            }
+        }
+    }
+    // Surface ripples (slot +8).
+    if (has_classic || dom_ez_wave_mask >= 1e-3) {
+        let eff_wave_w = select(zw_sum, max(zw_sum, butt_w), dom_z == 2u && glute_active);
+        let classic_wave = select(
+            0.0,
+            smoothstep(0.02, 0.30, eff_wave_w) * select(1.0, glute_tail_keep, dom_z == 2u && glute_active),
+            has_classic,
+        );
+        let use_classic_wave = has_classic && classic_wave >= dom_ez_wave_mask;
+        let wave_mask = max(classic_wave, dom_ez_wave_mask);
+        if (wave_mask > 1e-3) {
+            let wm = st_pal(st_base + 8u, use_prev);
+            let p_wave = p_skel + delta;
+            let zc_w = select(centers[dom_z].xyz, mix(glute_r_c, glute_l_c, glute_t), dom_z == 2u && glute_active);
+            let out_w = select(-dom_ez_back, normalize(p_wave - zc_w + vec3<f32>(1e-5, 0.0, 0.0)), use_classic_wave);
+            for (var wi = 0u; wi < 2u; wi++) {
+                let w0 = wm[wi * 2u];
+                let w1 = wm[wi * 2u + 1u];
+                let amp2 = dot(w1.xyz, w1.xyz);
+                if (amp2 < 1e-10) {
+                    continue;
+                }
+                let amp = sqrt(amp2);
+                let wn = w1.xyz * (1.0 / amp);
+                let align = dot(out_w, -wn);
+                let hemi = select(
+                    smoothstep(-0.18, 0.35, align),
+                    smoothstep(-0.35, 0.25, align),
+                    use_classic_wave,
+                );
+                if (hemi < 1e-3) {
+                    continue;
+                }
+                let w_dir = select(normalize(mix(wn, -out_w, 0.58)), wn, use_classic_wave);
+                let w_rad = max(w0.w, 0.025);
+                let phase = w1.w;
+                let rel = p_wave - w0.xyz;
+                let r = length(rel);
+                let u = r / w_rad;
+                if (u < 2.8) {
+                    let env = exp(-u * u * 0.98);
+                    let arg = u * 4.6 - phase;
+                    let osc = cos(arg);
+                    let eff_m = wave_mask * hemi;
+                    delta += w_dir * (amp * env * osc * eff_m);
+
+                    let r_tang = rel - w_dir * dot(rel, w_dir);
+                    let rt_len = length(r_tang);
+                    if (rt_len > 1e-4) {
+                        let dh_du = amp * env * (-1.96 * u * osc - 4.6 * sin(arg));
+                        let slope = clamp((dh_du / w_rad) * 1.45, -0.85, 0.85);
+                        let wave_n = normalize((-w_dir) + (r_tang / rt_len) * slope);
+                        let tw_w = clamp(abs(slope) * 0.78 * eff_m, 0.0, 0.60);
+                        tilt_accum += wave_n * tw_w;
+                        tilt_weight += tw_w;
+                    }
+                }
+            }
+        }
+    }
+    if (groin_active && groin_pelvis_w > 0.25 && groin_w <= 1e-3) {
+        let g1 = st_pal(st_base + 31u, use_prev);
+        let g_r = max(g0[0].w, 0.015);
+        let g_pfwd = normalize(g1[2].xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let g_pup = normalize(g1[3].xyz + vec3<f32>(0.0, 0.0, 1e-5));
+        let base_c = g0[0].xyz - g_pfwd * 0.008 - g_pup * 0.024;
+        let bd = length(p_skel - base_c);
+        let env_r = max(g_r * 1.45, 0.032);
+        if (bd < env_r * 1.6 && dot(p_skel - g0[0].xyz, g_pfwd) > -0.045) {
+            let env = exp(-pow(bd / env_r, 2.0)) * smoothstep(0.25, 0.65, groin_pelvis_w);
+            delta += g1[1].xyz * (env * 0.72);
+        }
+    }
+    if (dot(delta, delta) < 1e-12 && tilt_weight < 1e-4) {
+        return skin;
+    }
+
+    if (tilt_weight > 1e-4) {
+        let n_lin = mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);
+        let n_raw = n_lin * in.normal.xyz;
+        if (dot(n_raw, n_raw) > 1e-8 && dot(tilt_accum, tilt_accum) > 1e-8) {
+            let n0 = normalize(n_raw);
+            let tilt_dir = normalize(tilt_accum);
+            let n1 = normalize(mix(n0, tilt_dir, clamp(tilt_weight, 0.0, 0.60)));
+            let c = clamp(dot(n0, n1), -1.0, 1.0);
+            if (c < 0.99995 && c > -0.95) {
+                let v = cross(n0, n1);
+                let s2 = dot(v, v);
+                if (s2 > 1e-10) {
+                    let k = (1.0 - c) / s2;
+                    let r0 = vec3<f32>(c + v.x * v.x * k, v.z + v.x * v.y * k, -v.y + v.x * v.z * k);
+                    let r1 = vec3<f32>(-v.z + v.y * v.x * k, c + v.y * v.y * k, v.x + v.y * v.z * k);
+                    let r2 = vec3<f32>(v.y + v.z * v.x * k, -v.x + v.z * v.y * k, c + v.z * v.z * k);
+                    let rot = mat3x3<f32>(r0, r1, r2);
+                    let l0 = rot * skin[0].xyz;
+                    let l1 = rot * skin[1].xyz;
+                    let l2 = rot * skin[2].xyz;
+                    let t_out = p_skel + delta - rot * (p_skel - skin[3].xyz);
+                    return mat4x4<f32>(
+                        vec4<f32>(l0, 0.0),
+                        vec4<f32>(l1, 0.0),
+                        vec4<f32>(l2, 0.0),
+                        vec4<f32>(t_out, 1.0),
+                    );
+                }
+            }
+        }
+    }
+
+    var out_skin = skin;
+    out_skin[3] = vec4<f32>(skin[3].xyz + delta, skin[3].w);
+    return out_skin;
+}
 fn placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>, invariant_position: bool) -> mat4x4<f32> {
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
-        let skin = skin_matrix(rec, in.joints, in.weights, invariant_position);
+        let skin = soft_tissue_skin(rec, in, skin_matrix(rec, in.joints, in.weights, invariant_position), false);
         if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
             return from_eye(palettes[rec.flags.y + SKELETON_ANCHOR], eye) * skin;
         }
@@ -476,7 +1790,7 @@ fn prev_skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> 
 fn prev_placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
     let model = prev_models[in.instance];
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
-        let skin = prev_skin_matrix(rec, in.joints, in.weights);
+        let skin = soft_tissue_skin(rec, in, prev_skin_matrix(rec, in.joints, in.weights), true);
         if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
             return from_eye(prev_palettes[rec.flags.y + SKELETON_ANCHOR], eye) * skin;
         }

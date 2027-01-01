@@ -2428,6 +2428,9 @@ pub struct Settings {
     /// RenderAvatarPhysicsLODFactor, 0 to 1: at 1 every avatar moves; below,
     /// avatars small on screen keep their shape; 0 stops the physics.
     pub avatar_physics_detail: f32,
+    /// Client-side soft-tissue physics settings.
+    #[serde(default)]
+    pub soft_tissue: crate::scene::soft_tissue::SoftTissueSettings,
     /// Per-avatar exceptions (LLRenderMuteList): avatar id -> 1 never render
     /// fully (silhouette), 2 always render fully.
     pub render_exceptions: Vec<(String, u8)>,
@@ -3655,6 +3658,7 @@ impl Default for Settings {
             complexity_mode: 0,
             avatar_physics: saved.avatar_physics,
             avatar_physics_detail: saved.quality.avatar_physics_detail,
+            soft_tissue: crate::scene::soft_tissue::SoftTissueSettings::default(),
             render_exceptions: Vec::new(),
             tag_complexity: true,
             tag_complexity_too_complex_only: true,
@@ -4680,6 +4684,7 @@ impl Settings {
         } else {
             1.0
         };
+        self.soft_tissue.sanitize();
         self.loading_avatars = self.loading_avatars.min(2);
         if self.avatar_loading_mode > 2 {
             self.avatar_loading_mode = 0;

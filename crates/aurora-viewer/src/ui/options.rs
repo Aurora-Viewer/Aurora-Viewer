@@ -1081,6 +1081,8 @@ pub struct OptionsResult {
     pub open_chat_logs: bool,
     /// Open the World filters window (Graphics › Image).
     pub open_world_look: bool,
+    /// Open the Soft-Tissue Physics Tuner window (Graphics).
+    pub open_soft_tissue: bool,
     /// Open the far terrain's Saved regions window (Graphics).
     pub open_far_regions: bool,
     /// Choose another folder for the cache or the transcripts, or go back

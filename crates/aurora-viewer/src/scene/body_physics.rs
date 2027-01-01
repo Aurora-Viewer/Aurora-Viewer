@@ -202,6 +202,40 @@ impl PhysicsRig {
     pub fn joints(&self) -> [usize; 2] {
         self.joints
     }
+
+    pub(super) fn motion_user(&self, index: usize) -> f32 {
+        self.motions.get(index).map_or(0.5, |m| m.user)
+    }
+
+    pub(super) fn motion_volume_span(&self, index: usize, joint: usize, male: bool) -> Vec3 {
+        let Some(motion) = self.motions.get(index) else {
+            return Vec3::ZERO;
+        };
+        let mut span = Vec3::ZERO;
+        for d in &motion.driven {
+            if !(if male { d.male } else { d.female }) {
+                continue;
+            }
+            let half_range = 0.5 * (d.max - d.min).abs();
+            for &(j, offset) in &d.offsets {
+                if j == joint {
+                    span += offset * half_range;
+                }
+            }
+        }
+        span
+    }
+
+    pub(super) fn driven_weights_for(&self, index: usize, position: f32, max_effect: f32, male: bool, out: &mut Vec<(i32, f32)>) {
+        let Some(motion) = self.motions.get(index) else {
+            return;
+        };
+        for &(id, min, max, female_ok, male_ok) in &motion.weights {
+            if if male { male_ok } else { female_ok } {
+                out.push((id, rescale(position, max_effect, min, max)));
+            }
+        }
+    }
 }
 
 /// Behaviour of one motion (LLPhysicsMotion::getParamValue).
@@ -266,6 +300,55 @@ impl Params {
     #[cfg(test)]
     pub fn with(male: bool, motions: [Option<Behavior>; 6]) -> Params {
         Params { motions, male }
+    }
+
+    pub(super) fn motions(&self) -> &[Option<Behavior>; 6] {
+        &self.motions
+    }
+
+    pub(super) fn is_male(&self) -> bool {
+        self.male
+    }
+
+    /// Fallback physics parameters for avatars without a worn physics layer.
+    pub(super) fn fallback(male: bool) -> Params {
+        let chest = (!male).then_some(Behavior {
+            mass: 0.25,
+            gravity: 0.0,
+            drag: 0.15,
+            max_effect: 0.65,
+            spring: 14.0,
+            gain: 7.5,
+            damping: 0.45,
+        });
+        let chest_sway = chest.map(|b| Behavior {
+            max_effect: 0.5,
+            spring: 16.0,
+            gain: 6.5,
+            ..b
+        });
+        let butt = Some(Behavior {
+            mass: if male { 0.32 } else { 0.30 },
+            gravity: 0.0,
+            drag: 0.16,
+            max_effect: if male { 0.42 } else { 0.72 },
+            spring: if male { 21.0 } else { 14.5 },
+            gain: if male { 6.2 } else { 7.8 },
+            damping: if male { 0.62 } else { 0.44 },
+        });
+        let belly = Some(Behavior {
+            mass: 0.28,
+            gravity: 0.0,
+            drag: 0.18,
+            max_effect: 0.45,
+            spring: 18.0,
+            gain: 5.5,
+            damping: 0.55,
+        });
+        Params {
+            motions: [chest_sway, chest, chest_sway, butt, butt, belly],
+            male,
+        }
     }
 }
 

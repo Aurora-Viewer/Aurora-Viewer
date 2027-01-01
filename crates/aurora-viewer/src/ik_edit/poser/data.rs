@@ -222,6 +222,31 @@ impl Pose {
         let pose = self.resolved(rig, model);
         rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales)
     }
+
+    /// True if the user edited `bone` away from both session baseline and skeleton rest.
+    pub fn bone_edited_from(&self, base: &Self, rig: &Rig, rest: &SkeletonBase, bone: usize) -> bool {
+        if bone >= self.rotations.len()
+            || bone >= base.rotations.len()
+            || bone >= self.positions.len()
+            || bone >= base.positions.len()
+            || bone >= self.scales.len()
+            || bone >= base.scales.len()
+            || bone >= rig.local_rot.len()
+            || bone >= rest.local_pos.len()
+            || bone >= rest.scale.len()
+        {
+            return false;
+        }
+        if self.locks.contains_key(&bone) {
+            return true;
+        }
+        let rot_edited = apart(self.rotations[bone], base.rotations[bone]) && apart(self.rotations[bone], rig.local_rot[bone]);
+        let pos_edited = (self.positions[bone] - base.positions[bone]).length_squared() > 1e-6
+            && (self.positions[bone] - rest.local_pos[bone]).length_squared() > 1e-6;
+        let scale_edited = (self.scales[bone] - base.scales[bone]).length_squared() > 1e-4
+            && (self.scales[bone] - rest.scale[bone]).length_squared() > 1e-4;
+        rot_edited || pos_edited || scale_edited
+    }
 }
 
 /// Two rotations that differ, whichever sign their quaternions carry.
