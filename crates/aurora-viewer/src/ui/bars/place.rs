@@ -591,11 +591,8 @@ fn place(
         Some((egui::RectAlign::BOTTOM_START, 10.0)),
         |ui| {
             if let Some(a) = place_menu(ui, p, icons, panels, st) {
-                let keep_open = matches!(a, BarAction::ToggleHideAvatars);
                 action = Some(a);
-                if !keep_open {
-                    ui.close();
-                }
+                ui.close();
             }
         },
     );
@@ -637,10 +634,13 @@ fn place(
 const MENU_GAP: f32 = 4.0;
 const MENU_ROW_H: f32 = 28.0;
 const MIN_ADDRESS_WIDTH: f32 = 210.0;
+const PREFERRED_MENU_WIDTH: f32 = 370.0;
 
 #[derive(Clone, Copy, Debug)]
 struct PlaceMenuColumns {
-    action: f32,
+    about: f32,
+    places: f32,
+    history: f32,
     address: f32,
     copy: f32,
     width: f32,
@@ -648,27 +648,29 @@ struct PlaceMenuColumns {
 }
 
 impl PlaceMenuColumns {
-    fn new(available: f32, action: f32, copy: f32) -> Self {
-        let natural = (2.0 * action + MENU_GAP).max(MIN_ADDRESS_WIDTH + copy + MENU_GAP);
-        let width = natural.min((available - 24.0).max(1.0));
-        let stacked = width < (2.0 * action + MENU_GAP).max(copy + 46.0 + MENU_GAP);
+    fn new(available: f32, about: f32, places: f32, history: f32, copy: f32) -> Self {
+        let actions = about + places + history + 2.0 * MENU_GAP;
+        let required = actions.max(MIN_ADDRESS_WIDTH + copy + MENU_GAP);
+        let width = required.max(PREFERRED_MENU_WIDTH).min((available - 24.0).max(1.0));
+        // Share only the remaining space so longer translations get wider buttons.
+        let extra = (width - actions).max(0.0) / 3.0;
         Self {
-            action: (width - MENU_GAP).max(1.0) / 2.0,
+            about: about + extra,
+            places: places + extra,
+            history: history + extra,
             address: (width - copy - MENU_GAP).max(1.0),
             copy,
             width,
-            stacked,
+            stacked: width < required,
         }
     }
 }
 
 struct PlaceMenuLabels<'a> {
     about: &'a str,
-    history: String,
+    history: &'a str,
     places: &'a str,
     copy: &'a str,
-    hide: &'a str,
-    show: &'a str,
 }
 
 impl PlaceMenuLabels<'_> {
@@ -676,24 +678,22 @@ impl PlaceMenuLabels<'_> {
         let button = |icon: &str, label: &str| {
             crate::ui::widgets::action_button_keyed_content(ui, icon, label, None) + crate::ui::widgets::KEYED_PAD
         };
-        // Include both states so toggling visibility never moves the menu.
-        let action = button("info-circle-filled", self.about)
-            .max(button("history", &self.history))
-            .max(button("map-pin-filled", self.places))
-            .max(button("user-off", self.hide))
-            .max(button("user-check", self.show));
-        PlaceMenuColumns::new(available, action, button("copy-filled", self.copy))
+        PlaceMenuColumns::new(
+            available,
+            button("info-circle-filled", self.about),
+            button("map-pin-filled", self.places),
+            button("history", self.history),
+            button("copy-filled", self.copy),
+        )
     }
 }
 
 fn place_menu(ui: &mut egui::Ui, p: &Palette, _icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
     let labels = PlaceMenuLabels {
         about: aurora_i18n::tr!("common-about-land"),
-        history: format!("{}  Alt+H", aurora_i18n::tr!("common-teleport-history")),
+        history: aurora_i18n::tr!("common-teleport-history"),
         places: aurora_i18n::tr!("common-places"),
         copy: aurora_i18n::tr!("ui-bars-copy"),
-        hide: aurora_i18n::tr!("ui-bars-hide-avatars"),
-        show: aurora_i18n::tr!("ui-bars-show-avatars"),
     };
     let p = &p.window();
     let available = crate::ui::bar_scale::screen(ui.ctx()).width();
@@ -720,7 +720,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, _icons: &Icons, panels: &mut Panel
 
 /// Conservative height of the action rows and the optional recent section.
 fn place_menu_content_height(ui: &egui::Ui, stacked: bool, recent: usize) -> f32 {
-    let rows = if stacked { 6.0 } else { 3.0 };
+    let rows = if stacked { 5.0 } else { 2.0 };
     let actions = rows * (MENU_ROW_H + MENU_GAP);
     if recent == 0 {
         actions
@@ -731,7 +731,7 @@ fn place_menu_content_height(ui: &egui::Ui, stacked: bool, recent: usize) -> f32
 
 /// Use the existing action face and centering. On exceptionally narrow
 /// viewports retain the icon and the full localized accessible label.
-fn place_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, width: f32, enabled: bool, active: bool) -> egui::Response {
+fn place_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, width: f32, enabled: bool) -> egui::Response {
     let content = crate::ui::widgets::action_button_keyed_content(ui, icon, label, None);
     let shown = if width >= content + 12.0 { label } else { "" };
     let resp = crate::ui::widgets::action_button_if(
@@ -739,11 +739,7 @@ fn place_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, wi
         p,
         icon,
         shown,
-        if active {
-            crate::ui::widgets::ActionKind::SoftAccent
-        } else {
-            crate::ui::widgets::ActionKind::Flat
-        },
+        crate::ui::widgets::ActionKind::Flat,
         Vec2::new(width, MENU_ROW_H),
         enabled,
     );
@@ -788,57 +784,46 @@ fn place_menu_content(
     let mut action = None;
     ui.spacing_mut().item_spacing = Vec2::splat(MENU_GAP);
     let about = |ui: &mut egui::Ui, panels: &mut Panels, width: f32| {
-        if place_menu_button(ui, p, "info-circle-filled", labels.about, width, true, false).clicked() {
+        if place_menu_button(ui, p, "info-circle-filled", labels.about, width, true).clicked() {
             let id = crate::ui::land::window_id(panels.about_land_classic);
             crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
             ui.close();
         }
     };
     let copy = |ui: &mut egui::Ui, width: f32| {
-        if place_menu_button(ui, p, "copy-filled", labels.copy, width, slurl_copy_enabled(st), false).clicked() {
+        if place_menu_button(ui, p, "copy-filled", labels.copy, width, slurl_copy_enabled(st)).clicked() {
             ui.ctx().copy_text(st.slurl.clone());
         }
     };
     let places = |ui: &mut egui::Ui, panels: &mut Panels, width: f32| {
-        if place_menu_button(ui, p, "map-pin-filled", labels.places, width, true, false).clicked() {
+        if place_menu_button(ui, p, "map-pin-filled", labels.places, width, true).clicked() {
             crate::ui::widgets::toggle_floater(ui.ctx(), "places", &mut panels.places);
             ui.close();
         }
     };
-    let mut travel = |ui: &mut egui::Ui, width: f32| {
-        if place_menu_button(ui, p, "history", &labels.history, width, true, false).clicked() {
+    let mut history = |ui: &mut egui::Ui, width: f32| {
+        if place_menu_button(ui, p, "history", labels.history, width, true).clicked() {
             action = Some(BarAction::TeleportHistory);
         }
-        let (icon, label, tip) = if st.hide_other_avatars {
-            ("user-check", labels.show, aurora_i18n::tr!("ui-bars-show-avatars-tip"))
-        } else {
-            ("user-off", labels.hide, aurora_i18n::tr!("ui-bars-hide-avatars-tip"))
-        };
-        if place_menu_button(ui, p, icon, label, width, true, st.hide_other_avatars)
-            .on_hover_text(tip)
-            .clicked()
-        {
-            action = Some(BarAction::ToggleHideAvatars);
-        }
     };
-    // The address and Copy share their own row; four equal-width actions
-    // form two aligned rows. On very narrow screens every action stays reachable.
+    // Address and Copy on the first row; the three existing actions on the second.
+    // Use the vertical fallback when translated labels cannot fit the viewport.
     if columns.stacked {
         place_menu_address(ui, p, st, columns.width);
         copy(ui, columns.width);
         about(ui, panels, columns.width);
         places(ui, panels, columns.width);
-        travel(ui, columns.width);
+        history(ui, columns.width);
     } else {
         ui.horizontal(|ui| {
             place_menu_address(ui, p, st, columns.address);
             copy(ui, columns.copy);
         });
         ui.horizontal(|ui| {
-            about(ui, panels, columns.action);
-            places(ui, panels, columns.action);
+            about(ui, panels, columns.about);
+            places(ui, panels, columns.places);
+            history(ui, columns.history);
         });
-        ui.horizontal(|ui| travel(ui, columns.action));
     }
     if !st.recent.is_empty() {
         menu::separator(ui, p);
@@ -973,7 +958,7 @@ mod address_tests {
                 crate::ui::bar_scale::scope(&ctx, || {
                     let local = crate::ui::bar_scale::screen(&ctx).width();
                     assert!((local - 1000.0 / 1.5).abs() < 1.0);
-                    let columns = PlaceMenuColumns::new(local, 340.0, 180.0);
+                    let columns = PlaceMenuColumns::new(local, 160.0, 180.0, 340.0, 90.0);
                     assert!((columns.width + 24.0) * 1.5 <= 1000.1);
                     assert!(columns.stacked);
                 });
@@ -1140,10 +1125,6 @@ mod tests {
         };
         let short = width(&st, &mut panels);
         assert!(short < 680.0, "compact short names: {short}");
-        st.hide_other_avatars = true;
-        let active = width(&st, &mut panels);
-        assert!((active - short).abs() < 0.5, "visibility toggle moved the menu: {active}");
-        st.hide_other_avatars = false;
         st.recent = vec![visit(
             "Northern Outfitters - Main Store / Seasonal Collection & Gifts / Gallery, Boreal Lagoon",
             1.0,
@@ -1160,17 +1141,19 @@ mod tests {
 
     #[test]
     fn place_menu_columns_use_the_larger_localized_label_and_fit_the_screen() {
-        let en = PlaceMenuColumns::new(1280.0, 160.0, 90.0);
+        let en = PlaceMenuColumns::new(1280.0, 100.0, 70.0, 140.0, 60.0);
         assert!(!en.stacked);
+        assert_eq!(en.width, PREFERRED_MENU_WIDTH);
         assert!(en.address >= MIN_ADDRESS_WIDTH);
-        assert_eq!(en.width, en.action * 2.0 + MENU_GAP);
+        assert!(en.places < en.about && en.about < en.history);
+        assert!((en.width - en.about - en.places - en.history - 2.0 * MENU_GAP).abs() < 0.1);
         assert_eq!(en.width, en.address + en.copy + MENU_GAP);
 
-        let long = PlaceMenuColumns::new(1280.0, 280.0, 130.0);
+        let long = PlaceMenuColumns::new(1280.0, 165.0, 130.0, 280.0, 100.0);
         assert!(!long.stacked);
         assert!(long.width > en.width);
-        assert!(long.action >= 280.0);
-        let narrow = PlaceMenuColumns::new(320.0, long.action, long.copy);
+        assert_eq!(long.history, 280.0);
+        let narrow = PlaceMenuColumns::new(320.0, long.about, long.places, long.history, long.copy);
         assert!(narrow.stacked);
         assert_eq!(narrow.width, 296.0);
     }
@@ -1184,7 +1167,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let columns = PlaceMenuColumns::new(320.0, 220.0, 100.0);
+                let columns = PlaceMenuColumns::new(320.0, 125.0, 100.0, 220.0, 60.0);
                 assert!(columns.stacked);
                 let height = place_menu_content_height(ui, columns.stacked, 2);
                 assert!(height > menu::list_room(ui));

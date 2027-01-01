@@ -173,7 +173,6 @@ pub enum BarAction {
     ToggleChatBar,
     /// Show Friends Only switched (RFO, FSRenderFriendsOnly).
     ToggleFriendsOnly,
-    ToggleHideAvatars,
     ToggleNameTags,
     /// The toolbar's HUDs button: Show HUDs switched.
     ToggleHuds,
@@ -412,8 +411,6 @@ pub struct StatusInfo<'a> {
     pub quickjump: bool,
     /// Show Friends Only is on (World › Show Friends only).
     pub friends_only: bool,
-    /// All other avatars are hidden by the temporary location menu filter.
-    pub hide_other_avatars: bool,
     pub show_name_tags: bool,
     /// The fly override is on (Me › Fly override).
     pub fly_override: bool,

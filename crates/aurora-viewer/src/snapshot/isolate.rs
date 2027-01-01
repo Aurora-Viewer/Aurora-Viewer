@@ -81,8 +81,6 @@ pub struct Isolation {
     /// 360° snapshot's "Hide all avatars", LLFloater360Capture's
     /// RENDER_TYPE_AVATAR toggle).
     pub hide_avatars: bool,
-    /// The location menu uses the existing OthersHidden visibility rule.
-    hide_other_avatars: bool,
 }
 
 impl Default for Isolation {
@@ -98,7 +96,6 @@ impl Default for Isolation {
             open: false,
             version: 0,
             hide_avatars: false,
-            hide_other_avatars: false,
         }
     }
 }
@@ -111,26 +108,13 @@ impl Isolation {
 
     /// Something is left out now: the choice, or every avatar.
     pub fn hides(&self) -> bool {
-        self.applied() || self.hide_avatars || self.hide_other_avatars
+        self.applied() || self.hide_avatars
     }
 
     /// Every avatar left out (the 360° snapshot's capture), or back.
     pub fn set_hide_avatars(&mut self, on: bool) {
         if self.hide_avatars != on {
             self.hide_avatars = on;
-            self.bump();
-        }
-    }
-
-    /// Quick access to the portrait's existing OthersHidden rule, independent
-    /// of the active photo mode and its choices.
-    pub fn hide_other_avatars(&self) -> bool {
-        self.hide_other_avatars
-    }
-
-    pub fn set_hide_other_avatars(&mut self, on: bool) {
-        if self.hide_other_avatars != on {
-            self.hide_other_avatars = on;
             self.bump();
         }
     }
@@ -143,14 +127,10 @@ impl Isolation {
     /// Whether the avatar or linkset whose root is `root` is drawn;
     /// `avatar`: that root is an avatar.
     pub fn root_visible(&self, root: &Uuid, avatar: bool) -> bool {
-        if self.hide_other_avatars && !self.visible_in_mode(Mode::OthersHidden, root, avatar) {
-            return false;
+        if !self.applied() {
+            return true;
         }
-        !self.applied() || self.visible_in_mode(self.mode, root, avatar)
-    }
-
-    fn visible_in_mode(&self, mode: Mode, root: &Uuid, avatar: bool) -> bool {
-        match mode {
+        match self.mode {
             Mode::Off => true,
             Mode::Own => *root == self.own,
             Mode::Chosen => self.chosen.contains(root),
@@ -241,7 +221,7 @@ impl Isolation {
     pub fn set_own(&mut self, own: Uuid) {
         if self.own != own {
             self.own = own;
-            if self.hide_other_avatars || (self.applied() && matches!(self.mode, Mode::Own | Mode::OthersHidden)) {
+            if self.applied() && matches!(self.mode, Mode::Own | Mode::OthersHidden) {
                 self.bump();
             }
         }
@@ -701,57 +681,6 @@ mod tests {
         assert!(!iso.root_visible(&id(1), true), "another avatar");
         assert!(iso.root_visible(&id(2), false), "a linkset of the region");
         assert!(!iso.empty_background());
-    }
-
-    #[test]
-    fn location_toggle_reuses_others_hidden_without_changing_photo_mode() {
-        let mut iso = opened();
-        iso.set_open(false);
-        iso.set_mode(Mode::Chosen);
-        iso.toggle(id(1));
-        let previous = iso.clone();
-        iso.set_hide_other_avatars(true);
-        assert!(iso.hides());
-        assert!(iso.root_visible(&id(9), true));
-        assert!(!iso.root_visible(&id(1), true));
-        assert!(iso.root_visible(&id(2), false));
-        assert!(!iso.empty_background());
-        assert_eq!(iso.mode, previous.mode);
-        assert_eq!(iso.chosen(), previous.chosen());
-        iso.set_open(true);
-        assert!(!iso.root_visible(&id(1), true), "hidden even when chosen");
-        iso.set_hide_other_avatars(false);
-        assert!(iso.root_visible(&id(1), true), "existing photo selection resumes");
-        iso.set_open(false);
-        assert!(!iso.hides());
-        assert!(iso.root_visible(&id(1), true));
-    }
-
-    #[test]
-    fn location_toggle_only_hides_drawing_not_world_objects() {
-        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-        for event in crate::demo::events() {
-            world.apply(event);
-        }
-        let agent = world.agent_id;
-        world.photo_isolation.set_own(agent);
-        let objects = world.objects.iter().map(|(_, o)| (o.full_id, o.parent_id)).collect::<Vec<_>>();
-        world.photo_isolation.set_hide_other_avatars(true);
-        let mut hidden = 0;
-        for (index, _) in world.objects.iter() {
-            if let Some((root_index, root)) = root_of(&world, index) {
-                let other_avatar = root != agent && world.objects.get(root_index).is_some_and(|o| o.is_avatar());
-                assert_eq!(object_view(&world, index), if other_avatar { View::Gone } else { View::Drawn });
-                hidden += usize::from(other_avatar);
-            }
-        }
-        assert!(hidden > 0);
-        assert_eq!(
-            objects,
-            world.objects.iter().map(|(_, o)| (o.full_id, o.parent_id)).collect::<Vec<_>>()
-        );
-        world.photo_isolation.set_hide_other_avatars(false);
-        assert!(world.objects.iter().all(|(index, _)| object_view(&world, index) == View::Drawn));
     }
 
     #[test]
