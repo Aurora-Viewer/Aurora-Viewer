@@ -1162,7 +1162,7 @@ mod tests {
         }
         let end = primitives.len();
         let moving = Moving {
-            windows: vec![end - 1..end],
+            windows: std::iter::once(end - 1..end).collect(),
             went: [24, 8],
             at: [0, 0, size.width as i32, size.height as i32],
             over: None,
