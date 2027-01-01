@@ -533,9 +533,13 @@ impl App {
                     crate::ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
                 }
                 Some(Open::NearbyChat) => {
-                    self.world.social.focus_im = Some(uuid::Uuid::nil());
-                    self.world.social.focus_im_to_type = false;
-                    crate::ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
+                    // its own window is shown at once, with nothing left for
+                    // the next draw: what the user does after it stays
+                    if !self.chat_ui.show_nearby_window(&self.egui_ctx) {
+                        self.world.social.focus_im = Some(uuid::Uuid::nil());
+                        self.world.social.focus_im_to_type = false;
+                        crate::ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
+                    }
                 }
                 Some(Open::Notifications) => self.notif_ui.open = true,
                 Some(Open::Window) | None => {}

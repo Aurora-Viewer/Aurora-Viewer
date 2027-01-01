@@ -7,9 +7,12 @@
 //! (rt_gi.wgsl `other_side`); a ray over a stretch of its line, which meets
 //! the face that stands in it and none before or past it (rt_gi.wgsl
 //! `follows`); a bottom level updated in place, as the
-//! skeletons' are (rt_levels.rs `blas_update`); and how far a ray from a
+//! skeletons' are (rt_levels.rs `blas_update`); how far a ray from a
 //! face turned from the light goes through its own rounded mesh
-//! (rt_common.wgsl `own_rounding`). Ignored by default, like the
+//! (rt_common.wgsl `own_rounding`); and the old pose of an avatar left
+//! waiting, which a shadow ray from that avatar goes by near its start
+//! and no further (rt_common.wgsl `late_lets_by`, `late_passes`). Ignored
+//! by default, like the
 //! crate's other GPU tests: run with
 //! `cargo test --workspace rt_flags -- --ignored --nocapture`.
 //!
@@ -137,7 +140,12 @@ fn device(backend: wgpu::Backends) -> Result<(wgpu::Device, wgpu::Queue, String)
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("rt flags test"),
         required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
-        required_limits: wgpu::Limits::default().using_minimum_supported_acceleration_structure_values(),
+        // (two top levels to a pass, the still faces' and the posed ones',
+        // as the viewer's passes bind them)
+        required_limits: wgpu::Limits {
+            max_acceleration_structures_per_shader_stage: 2,
+            ..wgpu::Limits::default().using_minimum_supported_acceleration_structure_values()
+        },
         // SAFETY: a test of the experimental ray query API itself; the
         // device lives only for this test.
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
@@ -984,6 +992,631 @@ fn rt_flags_a_ray_passes_its_own_rounding_and_no_further_on_every_backend() {
     for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
         match check_own(backend) {
             Ok(report) => eprintln!("rt own rounding, {backend:?}: {report}"),
+            Err(failure) => failures.push(failure),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// What the test of `late_lets_by` stands on, before the rule's own text
+/// (`late_shader`): the still and the posed top levels, the posed one's
+/// records, here two words an instance (how far its level stands from its
+/// pose, then its body), and a shadow ray traced as the sun's and the
+/// lamps' are through the posed level (rt_sun_ray.wgsl `sun_ray`,
+/// rt_lights.wgsl `lamp_trace`): stopped by the first face that stops it,
+/// an opaque one without being a candidate; where the old pose of a late
+/// level stopped it near its start, the pixel's own body is looked for
+/// under where the ray starts, and for a pixel of the body that stopped
+/// the ray the level is traced again with every face a candidate.
+const LATE_SHADER: &str = r#"
+enable wgpu_ray_query;
+
+struct Ray {
+    origin: vec4<f32>,
+    // (w: how far the ray goes, m)
+    dir: vec4<f32>,
+}
+
+@group(0) @binding(0) var posed_tlas: acceleration_structure;
+@group(0) @binding(1) var scene_tlas: acceleration_structure;
+@group(0) @binding(2) var<storage, read> posed_records: array<u32>;
+@group(0) @binding(3) var<storage, read> rays: array<Ray>;
+// x: 1 where a face stopped the ray, y: how far along it (mm), z: 1 where
+// the level was traced again, plus 2 where the pixel's body was looked
+// for, w: the instance that stopped it
+@group(0) @binding(4) var<storage, read_write> results: array<vec4<u32>>;
+
+fn caster_body(custom: u32) -> u32 {
+    return posed_records[custom - 1u];
+}
+
+// The flags of a level's faces (rt_common.wgsl `FLAG_ALPHA_MASK`): after
+// the `LEVELS` pairs of words of the posed level.
+const LEVELS: u32 = 4u;
+const FLAG_ALPHA_MASK: u32 = 2u;
+const FLAG_ALPHA_BLEND: u32 = 4u;
+fn flags_of(custom: u32) -> u32 {
+    return posed_records[LEVELS * 2u + (custom - 2u) / 2u];
+}
+
+// How far off its surface a ray starts (rt_view.wgsl `ray_lift`).
+fn ray_lift(dist: f32) -> f32 {
+    return 0.005;
+}
+
+// A rule put to the candidates alone, as the layers lying on the pixel's
+// surface are to the sun's ray (rt_view.wgsl `lies_on`): a face nearer
+// than this lets the ray by (m).
+const LYING: f32 = 0.02;
+
+fn meets(c: RayIntersection) -> bool {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return false;
+    }
+    if (late_passes(c.instance_custom_data, c.t)) {
+        return false;
+    }
+    // (an opaque face of the level traced again: as the first time)
+    if (late_stops(flags_of(c.instance_custom_data), false)) {
+        return true;
+    }
+    return c.t >= LYING;
+}
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let origin = rays[id.x].origin.xyz;
+    let dir = rays[id.x].dir.xyz;
+    let reach = rays[id.x].dir.w;
+    // (the pixel's own face is turned to the light)
+    let n = dir;
+    let dist = 0.0;
+    let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT;
+    var rq: ray_query;
+    rayQueryInitialize(&rq, posed_tlas, RayDesc(flags, 0xffu, 0.0, reach, origin, dir));
+    while (rayQueryProceed(&rq)) {
+        if (meets(rayQueryGetCandidateIntersection(&rq))) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    var worn = rayQueryGetCommittedIntersection(&rq);
+    var did = 0u;
+    if (worn.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(worn.instance_custom_data, worn.t)) {
+        let body = caster_body(worn.instance_custom_data);
+        did = 2u;
+        rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -n));
+        while (rayQueryProceed(&rq)) {
+        }
+        let under = rayQueryGetCommittedIntersection(&rq);
+        var own = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;
+        if (own) {
+            rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(dist), origin, -n));
+            while (rayQueryProceed(&rq)) {
+            }
+            own = rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+        }
+        if (own) {
+            did = 3u;
+            late_own = body;
+            rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, 0xffu, 0.0, reach, origin, dir));
+            while (rayQueryProceed(&rq)) {
+                if (meets(rayQueryGetCandidateIntersection(&rq))) {
+                    rayQueryConfirmIntersection(&rq);
+                }
+            }
+            late_own = 0u;
+            worn = rayQueryGetCommittedIntersection(&rq);
+        }
+    }
+    var out = vec4<u32>(0u, 0u, did, 0u);
+    if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
+        out = vec4<u32>(1u, u32(worn.t * 1000.0 + 0.5), did, worn.instance_custom_data);
+    }
+    results[id.x] = out;
+}
+"#;
+
+/// `LATE_SHADER` and the rule's own text, from rt_common.wgsl:
+/// `caster_late`, `LATE_REACH` and `LATE_MARGIN`, `LATE_UNDER`,
+/// `late_lets_by`, `late_own`, `late_passes` and `late_stops`.
+fn late_shader() -> String {
+    let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    fn block<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+        let start = text.find(from).expect("the block's first line");
+        let end = start + text[start..].find(to).expect("the block's last line") + to.len();
+        &text[start..end]
+    }
+    [
+        LATE_SHADER,
+        block(&common, "fn caster_late(", "\n}"),
+        block(&common, "const LATE_REACH: f32 = ", "const LATE_MARGIN: f32 = 0.02;"),
+        block(&common, "const LATE_UNDER: f32 = ", ";"),
+        block(&common, "fn late_lets_by(", "\n}"),
+        block(&common, "var<private> late_own: u32;", ";"),
+        block(&common, "fn late_passes(", "\n}"),
+        block(&common, "fn late_stops(", "\n}"),
+    ]
+    .join("\n")
+}
+
+/// How far the levels of the test's late avatar stand from its pose (m):
+/// a dancer left waiting a few frames. The rule lets its faces by as far
+/// as 0.02 + 2 x 0.05 = 0.12 m from a ray's start.
+const LATE_BY: f32 = 0.05;
+
+/// One level of the test's scene: its faces (column, height over the
+/// rays' start in m, turned from the ray?), whether they are opaque, how
+/// far it stands from its pose (m), and the body it is part of.
+struct LateLevel {
+    faces: &'static [(u32, f32, bool)],
+    opaque: bool,
+    late: f32,
+    body: u32,
+}
+
+/// The columns of the test's scene, a ray up each.
+const LATE_COLUMNS: u32 = 18;
+
+/// The body of the test's late avatar, and another avatar's.
+const LATE_BODY: u32 = 7;
+const OTHER_BODY: u32 = 9;
+
+/// The test's posed level: each ray has a column of its own, `STEP` apart
+/// along x, starts at z = 0 and goes up. The late avatar is three levels
+/// of one body: its old pose, opaque (what it wears) or not (its skin),
+/// and a part of it in its pose, which is what a pixel of that avatar has
+/// under it, a millimetre under where its rays start (columns 0 to 8) or
+/// the far side of the old pose the skin went into, 30 cm under (12).
+///
+/// - 0, 1: the old pose alone, 3 cm over the skin, opaque or not.
+/// - 2, 7: the old pose 3 cm over the skin and another part of it 50 cm
+///   off (the arm before the chest), opaque or not.
+/// - 3: another avatar's level in its pose, 3 cm off.
+/// - 4, 5: the old pose 10 cm and 14 cm off, either side of the reach.
+/// - 6: the old pose 3 cm off, and another avatar in its pose 30 cm off.
+/// - 8: the old pose 3 cm off, its face turned from the ray (a ray that
+///   starts under the old skin).
+/// - 9, 10: the old pose 3 cm over a floor (`LATE_STILL`), opaque or not.
+/// - 11: the old pose 3 cm over nothing that is traced (the ground).
+/// - 12: the old pose 3 cm off, the pixel's skin gone into it.
+/// - 13: the old pose 3 cm over another avatar's skin.
+/// - 14: the old pose 3 cm over a floor, the late avatar under that floor.
+/// - 15: a floor and nothing over it.
+/// - 16: the old pose 3 cm over a floor whose ray starts 4 mm over it, a
+///   sole of the old pose in between.
+/// - 17: the old pose 1 cm over the skin, and another avatar's opaque
+///   face 18 mm over it, which the candidates' own rule (`LYING`) would
+///   let by.
+const LATE_SCENE: [LateLevel; 4] = [
+    LateLevel {
+        faces: &[
+            (0, 0.03, false),
+            (2, 0.03, false),
+            (2, 0.5, false),
+            (4, 0.10, false),
+            (5, 0.14, false),
+            (6, 0.03, false),
+            (8, 0.03, true),
+            (9, 0.03, false),
+            (11, 0.03, false),
+            (12, 0.03, false),
+            (12, -0.3, false),
+            (13, 0.03, false),
+            (14, 0.03, false),
+            (16, 0.03, false),
+            (16, -0.002, false),
+            (17, 0.01, false),
+        ],
+        opaque: true,
+        late: LATE_BY,
+        body: LATE_BODY,
+    },
+    LateLevel {
+        faces: &[(1, 0.03, false), (7, 0.03, false), (7, 0.5, false), (10, 0.03, false)],
+        opaque: false,
+        late: LATE_BY,
+        body: LATE_BODY,
+    },
+    LateLevel {
+        faces: &[
+            (0, -0.001, false),
+            (1, -0.001, false),
+            (2, -0.001, false),
+            (3, -0.001, false),
+            (4, -0.001, false),
+            (5, -0.001, false),
+            (6, -0.001, false),
+            (7, -0.001, false),
+            (8, -0.001, false),
+            (14, -0.2, false),
+            (17, -0.001, false),
+        ],
+        opaque: true,
+        late: 0.0,
+        body: LATE_BODY,
+    },
+    LateLevel {
+        faces: &[(3, 0.03, false), (6, 0.3, false), (13, -0.001, false), (17, 0.018, false)],
+        opaque: true,
+        late: 0.0,
+        body: OTHER_BODY,
+    },
+];
+
+/// The test's still level: a floor a millimetre under where the rays of
+/// columns 9, 10, 14 and 15 start, and 4 mm under column 16's.
+const LATE_STILL: LateLevel = LateLevel {
+    faces: &[
+        (9, -0.001, false),
+        (10, -0.001, false),
+        (14, -0.001, false),
+        (15, -0.001, false),
+        (16, -0.004, false),
+    ],
+    opaque: true,
+    late: 0.0,
+    body: 0,
+};
+
+/// The posed records' place of level `n`'s instance, as the top level's
+/// instances carry it (rt_common.wgsl `caster_late`: two words before).
+fn late_custom(n: usize) -> u32 {
+    2 * n as u32 + 2
+}
+
+/// What a ray of the test came to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LateSeen {
+    stopped: bool,
+    /// How far along the ray (mm), and by which instance of the posed level.
+    at: u32,
+    by: u32,
+    /// The pixel's own body was looked for, and the posed level traced
+    /// again.
+    asked: bool,
+    again: bool,
+}
+
+/// Traces one ray up each column of `LATE_SCENE`, its levels as late as
+/// `told` says of each (`None`: as the scene has them).
+fn late_trace(device: &wgpu::Device, queue: &wgpu::Queue, told: Option<f32>) -> Vec<LateSeen> {
+    use crate::pipeline_cache::CachedPipelines;
+    let mut corners: Vec<[f32; 4]> = Vec::new();
+    let mut spans = Vec::new();
+    for level in LATE_SCENE.iter().chain([&LATE_STILL]) {
+        let first = corners.len() as u32;
+        for &(column, z, turned) in level.faces {
+            let x = column as f32 * STEP;
+            let at = |dx: f32, dy: f32| [x + dx, dy, z, 1.0];
+            let mut quad = [
+                at(-1.0, -1.0),
+                at(1.0, -1.0),
+                at(1.0, 1.0),
+                at(-1.0, -1.0),
+                at(1.0, 1.0),
+                at(-1.0, 1.0),
+            ];
+            if turned {
+                quad.swap(1, 2);
+                quad.swap(4, 5);
+            }
+            corners.extend(quad);
+        }
+        spans.push((first, corners.len() as u32 - first, level.opaque));
+    }
+    let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("rt late corners"),
+        contents: bytemuck::cast_slice(&corners),
+        usage: wgpu::BufferUsages::BLAS_INPUT,
+    });
+    let sizes: Vec<_> = spans
+        .iter()
+        .map(|&(_, count, opaque)| wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3,
+            vertex_count: count,
+            index_format: None,
+            index_count: None,
+            flags: if opaque {
+                wgpu::AccelerationStructureGeometryFlags::OPAQUE
+            } else {
+                wgpu::AccelerationStructureGeometryFlags::empty()
+            },
+        })
+        .collect();
+    let levels: Vec<_> = sizes
+        .iter()
+        .map(|size| {
+            device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("rt late level"),
+                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: vec![size.clone()],
+                },
+            )
+        })
+        .collect();
+    let top = |label, instances: u32| {
+        device.create_tlas(&wgpu::CreateTlasDescriptor {
+            label: Some(label),
+            max_instances: instances,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        })
+    };
+    let placed = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let (posed_levels, still_level) = levels.split_at(LATE_SCENE.len());
+    let mut posed = top("rt late posed", posed_levels.len() as u32);
+    // (either side of a posed face stops a ray, as in the viewer:
+    // rt_shadows.rs `Poser::build`)
+    for (n, level) in posed_levels.iter().enumerate() {
+        posed[n] = Some(
+            wgpu::TlasInstance::new(level, placed, late_custom(n), 0xff).with_flags(wgpu::TlasInstanceFlags::TRIANGLE_FACING_CULL_DISABLE),
+        );
+    }
+    let mut still = top("rt late still", 1);
+    still[0] = Some(wgpu::TlasInstance::new(&still_level[0], placed, 0, 0xff));
+    let entries: Vec<_> = levels
+        .iter()
+        .zip(&sizes)
+        .zip(&spans)
+        .map(|((blas, size), &(first, _, _))| wgpu::BlasBuildEntry {
+            blas,
+            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                size,
+                vertex_buffer: &vertices,
+                first_vertex: first,
+                vertex_stride: std::mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
+                index_buffer: None,
+                first_index: None,
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        })
+        .collect();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.build_acceleration_structures(&entries, [&posed, &still]);
+    queue.submit([encoder.finish()]);
+
+    // (a pair of words a level, then the flags of each: `LATE_SHADER`'s
+    // `flags_of`; 2 is rt_common.wgsl `FLAG_ALPHA_MASK`)
+    let words: Vec<u32> = LATE_SCENE
+        .iter()
+        .flat_map(|level| [told.unwrap_or(level.late).to_bits(), level.body])
+        .chain(LATE_SCENE.iter().map(|level| if level.opaque { 0 } else { 2 }))
+        .collect();
+    let records = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("rt late records"),
+        contents: bytemuck::cast_slice(&words),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let rays: Vec<OwnRay> = (0..LATE_COLUMNS)
+        .map(|column| OwnRay {
+            origin: [column as f32 * STEP, 0.0, 0.0, 0.0],
+            dir: [0.0, 0.0, 1.0, 10.0],
+        })
+        .collect();
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("rt late rays"),
+        contents: bytemuck::cast_slice(&rays),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let bytes = (rays.len() * 16) as u64;
+    let output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rt late results"),
+        size: bytes,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rt late read"),
+        size: crate::readback::readback_size(bytes),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rt late shader"),
+        source: wgpu::ShaderSource::Wgsl(late_shader().into()),
+    });
+    let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("rt late pipeline"),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("rt late bind"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::AccelerationStructure(&posed),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::AccelerationStructure(&still),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: records.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: input.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: output.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(rays.len() as u32, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &read, 0, bytes);
+    queue.submit([encoder.finish()]);
+    read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    let data = read.slice(..bytes).get_mapped_range().expect("mapped");
+    bytemuck::cast_slice::<u8, [u32; 4]>(&data)
+        .iter()
+        .map(|r| LateSeen {
+            stopped: r[0] == 1,
+            at: r[1],
+            by: r[3],
+            asked: r[2] & 2 != 0,
+            again: r[2] & 1 != 0,
+        })
+        .collect()
+}
+
+/// The rule for the old pose of an avatar left waiting on one backend
+/// (rt_common.wgsl `late_lets_by`, `late_passes`); `Err` names the first
+/// check that failed.
+///
+/// The skin of such an avatar is drawn in its pose of now and traced in
+/// the one of frames ago, which stands through it: a shadow ray from that
+/// avatar's skin goes by the faces of its old pose near its start, opaque
+/// or not, from either side, and is stopped as ever by a part of the old
+/// pose further off, by what stands past the reach, and by any level in
+/// its pose. A ray from a floor, from the ground, from another avatar is
+/// stopped by the old pose as by any other: its shadow there is a moment
+/// late and nothing else. With no level said to be late (`AURORA_RT_AB`'s
+/// `late` taken out), the old pose stops the ray at the skin: the dark
+/// patches of the grid report (2026-12-31, a club under lamps).
+fn check_late(backend: wgpu::Backends) -> Result<String, String> {
+    let (device, queue, name) = match device(backend) {
+        Ok(d) => d,
+        Err(why) => return Ok(format!("skipped: {why}")),
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let with = late_trace(&device, &queue, None);
+    let without = late_trace(&device, &queue, Some(0.0));
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(format!("{name}: validation error: {e}"));
+    }
+    let (late, late_masked, other) = (late_custom(0), late_custom(1), late_custom(3));
+    // (stopped, how far in mm, by which instance)
+    let met = |seen: &[LateSeen]| seen.iter().map(|s| (s.stopped, s.at, s.by)).collect::<Vec<_>>();
+    let by = (false, 0, 0);
+    let wanted = [
+        by,                       // 0: the old pose alone, opaque
+        by,                       // 1: and not opaque
+        (true, 500, late),        // 2: another part of the old pose, far
+        (true, 30, other),        // 3: a level in its pose
+        by,                       // 4: within the reach
+        (true, 140, late),        // 5: past it
+        (true, 300, other),       // 6: an avatar in its pose behind
+        (true, 500, late_masked), // 7: as 2, not opaque
+        by,                       // 8: met from behind
+        (true, 30, late),         // 9: as 0, from a floor
+        (true, 30, late_masked),  // 10: as 1, from a floor
+        (true, 30, late),         // 11: from the ground, which is not traced
+        by,                       // 12: the skin gone into the old pose
+        (true, 30, late),         // 13: from another avatar's skin
+        (true, 30, late),         // 14: from a floor over the late avatar
+        by,                       // 15: a floor, nothing over it
+        (true, 30, late),         // 16: from a floor, a sole of the old pose under the ray's start
+        (true, 18, other),        // 17: another avatar's opaque face, near
+    ];
+    if met(&with) != wanted {
+        return Err(format!(
+            "{name}: the old pose of a late level: rays came to {:?}, for {wanted:?}",
+            met(&with)
+        ));
+    }
+    // The pixel's body is looked for only where the old pose stopped the
+    // ray near its start (2, 6, 7, 17: as the traversal went), and the posed
+    // level traced again only for a pixel of that body.
+    let asked: Vec<bool> = with.iter().map(|s| s.asked).collect();
+    let again: Vec<bool> = with.iter().map(|s| s.again).collect();
+    let (t, f) = (true, false);
+    let pays = |of: &[bool], sure: [(usize, bool); 14]| sure.iter().all(|&(column, wanted)| of[column] == wanted);
+    if !pays(
+        &asked,
+        [
+            (0, t),
+            (1, t),
+            (3, f),
+            (4, t),
+            (5, f),
+            (8, t),
+            (9, t),
+            (10, t),
+            (11, t),
+            (12, t),
+            (13, t),
+            (14, t),
+            (15, f),
+            (16, t),
+        ],
+    ) || !pays(
+        &again,
+        [
+            (0, t),
+            (1, t),
+            (3, f),
+            (4, t),
+            (5, f),
+            (8, t),
+            (9, f),
+            (10, f),
+            (11, f),
+            (12, t),
+            (13, f),
+            (14, f),
+            (15, f),
+            (16, f),
+        ],
+    ) {
+        return Err(format!("{name}: what the rays paid for: asked {asked:?}, again {again:?}"));
+    }
+    // With no level said to be late, the first face met stops every ray:
+    // either of two that stand on its way (`RAY_FLAG_TERMINATE_ON_FIRST_HIT`
+    // takes whichever the traversal comes to first).
+    let before: [&[(bool, u32, u32)]; LATE_COLUMNS as usize] = [
+        &[(true, 30, late)],
+        &[(true, 30, late_masked)],
+        &[(true, 30, late), (true, 500, late)],
+        &[(true, 30, other)],
+        &[(true, 100, late)],
+        &[(true, 140, late)],
+        &[(true, 30, late), (true, 300, other)],
+        &[(true, 30, late_masked), (true, 500, late_masked)],
+        &[(true, 30, late)],
+        &[(true, 30, late)],
+        &[(true, 30, late_masked)],
+        &[(true, 30, late)],
+        &[(true, 30, late)],
+        &[(true, 30, late)],
+        &[(true, 30, late)],
+        &[by],
+        &[(true, 30, late)],
+        &[(true, 10, late), (true, 18, other)],
+    ];
+    let as_before = met(&without).iter().zip(before).all(|(seen, either)| either.contains(seen));
+    if without.len() != before.len() || !as_before || without.iter().any(|s| s.asked || s.again) {
+        return Err(format!("{name}: with no level late: rays came to {without:?}, for {before:?}"));
+    }
+    Ok(format!("{name}: ok, {} rays", with.len() + without.len()))
+}
+
+#[test]
+#[ignore]
+fn rt_flags_a_ray_passes_the_old_pose_of_a_late_level_near_its_start_on_every_backend() {
+    let _gpu = crate::test_gpu::lock();
+    let mut failures = Vec::new();
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
+        match check_late(backend) {
+            Ok(report) => eprintln!("rt late level, {backend:?}: {report}"),
             Err(failure) => failures.push(failure),
         }
     }

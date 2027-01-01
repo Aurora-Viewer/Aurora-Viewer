@@ -43,11 +43,23 @@ struct Charge {
     protected: bool,
 }
 
+/// Why one or more levels can be tried before the usual delay.
+#[derive(Clone, Copy)]
+pub(super) enum Retry {
+    /// The exact block that missed one streamed upload's deadline.
+    Late(Instant),
+    /// Targets gave way to an upload: tickets from the refusal until
+    /// the first retry, excluding the retry itself.
+    Returned(Instant, Instant),
+}
+
 struct RefusedLevel {
     key: GeomKey,
     stamp: u32,
     at: Instant,
     space: MeshSpace,
+    /// Timeout of the failed face, not a refusal or another face's wait.
+    wait: Option<Instant>,
 }
 
 const UPLOAD_CHECKS: usize = super::GEOM_FREED_PER_FRAME / 8;
@@ -63,6 +75,10 @@ pub(super) struct IdleGeometry {
     /// Pace retries together. Hundreds of meshes can all have failed in
     /// the same frame and a retry builds the faces again on the CPU.
     retry_window: Option<Instant>,
+    /// Last time a delayed grant actually advanced a retry.
+    late_retry: Option<Instant>,
+    late_retries: u64,
+    after_release: u64,
     retry_slots: usize,
     retry_cursor: usize,
     retry_checks: usize,
@@ -268,7 +284,11 @@ impl IdleGeometry {
 
     #[cfg(test)]
     fn retry(&mut self, now: Instant) -> Option<(GeomKey, u32)> {
-        self.retry_in_room(now, &mut None, 2, &FastMap::default())
+        self.retry_in_room(now, &mut None, 2, &FastMap::default(), None)
+    }
+
+    pub(super) fn waiting_for_block(&self) -> bool {
+        self.refused.len() == 1 && self.refused[0].wait.is_some()
     }
 
     pub(super) fn retry_in_room(
@@ -277,9 +297,33 @@ impl IdleGeometry {
         room: &mut Option<MeshSpace>,
         pressure: u8,
         geoms: &FastMap<GeomKey, super::GeomEntry>,
+        grant: Option<Retry>,
     ) -> Option<(GeomKey, u32)> {
-        let due = |level: &RefusedLevel| now.saturating_duration_since(level.at) >= Duration::from_secs(8);
-        if !due(self.refused.front()?) {
+        const RETRY: Duration = Duration::from_secs(8);
+        let first = self.refused.front()?;
+        let due = |level: &RefusedLevel| now.saturating_duration_since(level.at) >= RETRY;
+        let early = !due(first);
+        // A second refusal can move the lower bound past the front.
+        // Leave older tickets in order, at their original deadlines.
+        let after_return = match grant {
+            Some(Retry::Returned(from, until)) if early && room.is_none() => {
+                // Skip older refusals in one search. A face waiting on its own
+                // block cannot use the return, but its neighbours still can.
+                let start = self.refused.partition_point(|level| level.at < from);
+                self.refused
+                    .range(start..)
+                    .take(32)
+                    .take_while(|level| level.at < until)
+                    .position(|level| level.wait.is_none() && matches!(level.key, GeomKey::Mesh { .. }))
+                    .map(|offset| start + offset)
+            }
+            _ => None,
+        };
+        let late = matches!(grant, Some(Retry::Late(wait)) if first.wait == Some(wait))
+            && self.waiting_for_block()
+            && now.saturating_duration_since(first.at) >= Duration::from_millis(250)
+            && self.late_retry.is_none_or(|at| now.saturating_duration_since(at) >= RETRY);
+        if early && (room.is_some() || (after_return.is_none() && !late)) {
             return None;
         }
         // Keep probing a full arena, but leave the workers to first
@@ -298,10 +342,24 @@ impl IdleGeometry {
             // same old failure 32 times while newer ones are too young.
             self.retry_checks = self.refused.partition_point(due).min(32);
         }
+        // The driver can still be returning the memory. Never spend the
+        // extra slots from freed geometry on an accelerated retry.
+        if early {
+            self.retry_slots = self.retry_slots.min(2);
+        }
         if self.retry_slots == 0 {
             return None;
         }
 
+        // A stale generation or an unwanted level needs no vertices.
+        // Retiring it costs neither room nor the next late grant.
+        let rebuild = |level: &RefusedLevel, idle: &Self| {
+            geoms.get(&level.key).is_some_and(|entry| {
+                entry.zero_since == level.stamp
+                    && matches!(entry.state, super::GeomState::Refused)
+                    && (entry.refs != 0 || idle.wanted(&level.key))
+            })
+        };
         // Fast path: growth is possible again. Resume in original order.
         if let Some(room) = room {
             // Bound the search even when every waiting level is too big.
@@ -313,15 +371,7 @@ impl IdleGeometry {
                     self.retry_cursor = 0;
                 }
                 let level = &self.refused[self.retry_cursor];
-                let key = &level.key;
-                // Stale generations and unwanted entries can be retired
-                // without preparing any vertices, even with no free room.
-                let rebuild = geoms.get(key).is_some_and(|entry| {
-                    entry.zero_since == level.stamp
-                        && matches!(entry.state, super::GeomState::Refused)
-                        && (entry.refs != 0 || self.wanted(key))
-                });
-                if !rebuild || room.admit(level.space) {
+                if !rebuild(level, self) || room.admit(level.space) {
                     break;
                 }
                 self.retry_cursor += 1;
@@ -331,7 +381,15 @@ impl IdleGeometry {
         } else {
             self.retry_cursor = 0;
         }
-        let level = self.refused.remove(self.retry_cursor)?;
+        let level = self.refused.remove(after_return.unwrap_or(self.retry_cursor))?;
+        if early && rebuild(&level, self) {
+            if late {
+                self.late_retry = Some(now);
+                self.late_retries += 1;
+            } else {
+                self.after_release += 1;
+            }
+        }
         self.retry_slots -= 1;
         self.changed = true;
         Some((level.key, level.stamp))
@@ -345,7 +403,8 @@ impl IdleGeometry {
             self.logged = Some(Instant::now());
             log::info!(
                 "mesh cache: pressure={pressure} idle_kb={} reused_kb={} released_kb={} refused={} retry_queue={} repeated_hits={} \
-                 adaptive_reuse={} mesh_hits={} protected_hits={} protected_kb={} retry_deferred={} released_for_upload={}",
+                 adaptive_reuse={} mesh_hits={} protected_hits={} protected_kb={} retry_deferred={} released_for_upload={} \
+                 retries_after_release={} retries_after_late_block={}",
                 self.idle >> 10,
                 self.reused >> 10,
                 self.released >> 10,
@@ -357,7 +416,9 @@ impl IdleGeometry {
                 self.protected_hits,
                 self.protected >> 10,
                 self.retry_deferred,
-                self.released_for_upload
+                self.released_for_upload,
+                self.after_release,
+                self.late_retries
             );
         }
     }
@@ -431,6 +492,7 @@ impl super::Scene {
         key: GeomKey,
         faces: Vec<Option<aurora_render::MeshAlloc>>,
         space: MeshSpace,
+        wait: Option<Instant>,
         mut free: impl FnMut(aurora_render::MeshAlloc),
     ) {
         for face in faces.into_iter().flatten() {
@@ -451,6 +513,7 @@ impl super::Scene {
                 stamp: e.zero_since,
                 at: Instant::now(),
                 space,
+                wait,
             });
             self.meshes.level_refused(key);
             self.idle_geometry.refusals += 1;
@@ -476,6 +539,7 @@ mod tests {
             key,
             stamp,
             at,
+            wait: None,
             space: MeshSpace::default(),
         }
     }
@@ -852,6 +916,178 @@ mod tests {
     }
 
     #[test]
+    fn only_a_grant_covering_the_lone_mesh_can_bring_its_retry_forward_once() {
+        let start = Instant::now();
+        let refused = start + Duration::from_millis(50);
+        let one = GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(1),
+            lod: 3,
+            alt: 0,
+        };
+        let mut idle = IdleGeometry::default();
+        let delayed = |stamp, at| RefusedLevel {
+            wait: Some(at),
+            ..ticket(one, stamp, at)
+        };
+        let mut geoms = FastMap::default();
+        geoms.insert(
+            one,
+            super::super::GeomEntry {
+                state: GeomState::Refused,
+                refs: 1,
+                zero_since: 1,
+            },
+        );
+        let try_at =
+            |idle: &mut IdleGeometry, at, grant: Option<Instant>| idle.retry_in_room(at, &mut None, 2, &geoms, grant.map(Retry::Late));
+        idle.refused.push_back(delayed(1, refused));
+        let soon = refused + Duration::from_millis(249);
+        assert!(try_at(&mut idle, soon, Some(refused)).is_none());
+        let next = refused + Duration::from_millis(7700);
+        for grant in [None, Some(start), Some(soon)] {
+            assert!(try_at(&mut idle, next, grant).is_none());
+        }
+        let mut full = Some(MeshSpace::default());
+        assert!(
+            idle.retry_in_room(next, &mut full, 2, &FastMap::default(), Some(Retry::Late(refused)))
+                .is_none()
+        );
+        idle.retry_window = Some(next);
+        idle.retry_slots = 0;
+        assert!(try_at(&mut idle, next, Some(refused)).is_none(), "no slot");
+        assert!(idle.late_retry.is_none());
+        let ready = next + Duration::from_millis(250);
+        assert!(try_at(&mut idle, ready, None).is_none(), "the grant must still be valid");
+        idle.refused.push_back(ticket(key(2), 3, ready));
+        assert!(try_at(&mut idle, ready, Some(refused)).is_none(), "a queue keeps its pace");
+        idle.refused.pop_back();
+        // A superseded ticket consumes a check, not the next eight
+        // seconds of late grants. Only the current generation needs work.
+        idle.refused[0].stamp = 0;
+        assert_eq!(try_at(&mut idle, ready, Some(refused)), Some((one, 0)));
+        assert!(idle.late_retry.is_none());
+        idle.refused.push_back(delayed(1, refused));
+        assert_eq!(try_at(&mut idle, ready, Some(refused)), Some((one, 1)));
+        assert_eq!(idle.late_retry, Some(ready));
+        idle.refused.push_back(delayed(2, ready));
+        let later = ready + Duration::from_secs(1);
+        assert!(try_at(&mut idle, later, Some(ready)).is_none(), "a failed retry keeps its delay");
+        assert_eq!(idle.retry(ready + Duration::from_secs(8)), Some((one, 2)));
+    }
+
+    #[test]
+    fn a_returned_pair_only_advances_the_first_wave_and_two_retries_at_a_time() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(2);
+        let mesh = |n: u32| GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(u128::from(n)),
+            lod: 3,
+            alt: 0,
+        };
+        let mut idle = IdleGeometry::default();
+        for n in 1..=5 {
+            idle.refused.push_back(ticket(mesh(n), n, start + Duration::from_millis(70)));
+        }
+        idle.refused.push_back(ticket(mesh(6), 6, now));
+        let retry = |idle: &mut IdleGeometry, at, mut room| {
+            idle.retry_in_room(at, &mut room, 0, &FastMap::default(), Some(Retry::Returned(start, now)))
+        };
+        assert_eq!(retry(&mut idle, now, Some(MeshSpace::default())), None);
+        let turn = Duration::from_millis(250);
+        for n in 0..=2 {
+            let at = now + turn * n;
+            let available = (0..4)
+                .filter_map(|_| retry(&mut idle, at, None))
+                .map(|(_, stamp)| stamp)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                available,
+                match n {
+                    0 => vec![1, 2],
+                    1 => vec![3, 4],
+                    _ => vec![5],
+                }
+            );
+        }
+        assert!(idle.late_retry.is_none());
+        assert_eq!(retry(&mut idle, now + turn * 3, None), None, "a failed retry keeps its delay");
+        let later = now + Duration::from_secs(8);
+        assert_eq!(idle.retry(later), Some((mesh(6), 6)));
+        idle.refused.push_back(ticket(mesh(7), 7, later));
+        assert!(
+            idle.retry_in_room(
+                later,
+                &mut None,
+                2,
+                &FastMap::default(),
+                Some(Retry::Returned(later + turn, later + turn * 2))
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_second_refusal_does_not_hide_the_levels_that_can_try_again() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mesh = |n: u32| GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(u128::from(n)),
+            lod: 3,
+            alt: 0,
+        };
+        let mut idle = IdleGeometry::default();
+        for (n, ms) in [(1, 10), (2, 30), (3, 40), (4, 50), (5, 100)] {
+            idle.refused.push_back(ticket(mesh(n), n, at(ms)));
+        }
+        let retry = |idle: &mut IdleGeometry, ms, mut room| {
+            idle.retry_in_room(at(ms), &mut room, 2, &FastMap::default(), Some(Retry::Returned(at(20), at(100))))
+        };
+        assert_eq!(retry(&mut idle, 100, Some(MeshSpace::default())), None);
+        // Keep the earlier refusal. Only the next three tickets are in the interval.
+        assert_eq!(retry(&mut idle, 100, None), Some((mesh(2), 2)));
+        assert_eq!(retry(&mut idle, 100, None), Some((mesh(3), 3)));
+        assert_eq!(retry(&mut idle, 100, None), None);
+        assert_eq!(retry(&mut idle, 350, None), Some((mesh(4), 4)));
+        assert_eq!(retry(&mut idle, 350, None), None);
+        assert_eq!(idle.refused.len(), 2);
+        assert!(idle.late_retry.is_none());
+        assert_eq!(idle.retry(at(8009)), None);
+        assert_eq!(idle.retry(at(8010)), Some((mesh(1), 1)));
+        assert_eq!(idle.retry(at(8099)), None);
+        assert_eq!(idle.retry(at(8100)), Some((mesh(5), 5)));
+    }
+
+    #[test]
+    fn a_return_skips_unrelated_requests_and_an_older_batch() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mesh = |n: u32| GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(u128::from(n)),
+            lod: 3,
+            alt: 0,
+        };
+        let mut idle = IdleGeometry::default();
+        for n in 0..40 {
+            idle.refused.push_back(ticket(mesh(n), n, at(10)));
+        }
+        let mut waiting = ticket(mesh(40), 40, at(20));
+        waiting.wait = Some(at(19));
+        idle.refused.push_back(waiting);
+        idle.refused.push_back(ticket(key(41), 41, at(30)));
+        for (n, ms) in [(42, 40), (43, 45), (44, 50)] {
+            idle.refused.push_back(ticket(mesh(n), n, at(ms)));
+        }
+        let retry = |idle: &mut IdleGeometry, ms| {
+            idle.retry_in_room(at(ms), &mut None, 2, &FastMap::default(), Some(Retry::Returned(at(20), at(50))))
+        };
+        assert_eq!(retry(&mut idle, 100), Some((mesh(42), 42)));
+        assert_eq!(retry(&mut idle, 100), Some((mesh(43), 43)));
+        assert_eq!(retry(&mut idle, 350), None);
+        assert!(idle.refused.iter().map(|t| t.stamp).eq((0..42).chain([44])));
+        assert_eq!(idle.refused[40].wait, Some(at(19)));
+    }
+
+    #[test]
     fn a_full_arena_does_not_restart_the_whole_mesh_queue_at_once() {
         let mut idle = IdleGeometry::default();
         let start = Instant::now();
@@ -890,12 +1126,12 @@ mod tests {
                 scene.geom_ref(key);
             }
             let need = MeshSpace::from_faces([(if i == 0 { 900 } else { 6 }, 9)]);
-            scene.refuse_mesh(key, Vec::new(), need, |_| unreachable!());
+            scene.refuse_mesh(key, Vec::new(), need, None, |_| unreachable!());
             scene.idle_geometry.refused[i].at = start;
         }
         let due = start + Duration::from_secs(8);
         let small = MeshSpace::from_faces([(9, 12)]);
-        scene.collect_geometry(due, Some(small), |_| unreachable!());
+        scene.collect_geometry(due, Some(small), None, |_| unreachable!());
         assert_eq!(scene.idle_geometry.refused.len(), 3);
         assert_eq!(scene.geom_pending, 1);
         assert!(matches!(scene.geoms[&levels[1]].state, GeomState::Pending));
@@ -904,11 +1140,11 @@ mod tests {
         assert_eq!(scene.idle_geometry.refused[0].at, start);
         // The large unpinned level must wake its waiters once growth
         // is possible. Its existing deadline has already elapsed.
-        scene.collect_geometry(due + Duration::from_millis(1), None, |_| unreachable!());
+        scene.collect_geometry(due + Duration::from_millis(1), None, None, |_| unreachable!());
         assert!(!scene.geoms.contains_key(&levels[0]));
         assert_eq!(scene.idle_geometry.refused.len(), 2);
         // A newly freed range makes one more level viable during cooldown.
-        scene.collect_geometry(due + Duration::from_millis(250), Some(small), |_| unreachable!());
+        scene.collect_geometry(due + Duration::from_millis(250), Some(small), None, |_| unreachable!());
         assert_eq!(scene.geom_pending, 2);
         assert!(matches!(scene.geoms[&levels[2]].state, GeomState::Pending));
         assert_eq!(scene.idle_geometry.refused.len(), 1);
@@ -934,14 +1170,17 @@ mod tests {
         idle.refused.extend((2..40).map(|i| ticket(key(i), 0, due)));
         let mut full = Some(MeshSpace::default());
         for _ in 0..5 {
-            assert_eq!(idle.retry_in_room(due, &mut full, 2, &geoms), None);
+            assert_eq!(idle.retry_in_room(due, &mut full, 2, &geoms, None), None);
         }
         assert_eq!(idle.retry_deferred, 1);
-        assert_eq!(idle.retry_in_room(due + Duration::from_millis(250), &mut full, 2, &geoms), None);
+        assert_eq!(
+            idle.retry_in_room(due + Duration::from_millis(250), &mut full, 2, &geoms, None),
+            None
+        );
         assert_eq!(idle.retry_deferred, 2);
         let mut free = Some(MeshSpace::from_faces([(23, 4)]));
         assert_eq!(
-            idle.retry_in_room(due + Duration::from_millis(500), &mut free, 2, &geoms),
+            idle.retry_in_room(due + Duration::from_millis(500), &mut free, 2, &geoms, None),
             Some((key(1), 0))
         );
     }
@@ -957,6 +1196,7 @@ mod tests {
                 key,
                 stamp: 5,
                 at: start,
+                wait: None,
                 space: MeshSpace::from_faces([(900, 3)]),
             });
             geoms.insert(
@@ -971,13 +1211,13 @@ mod tests {
         let mut full = Some(MeshSpace::default());
         let due = start + Duration::from_secs(8);
         for _ in 0..100 {
-            assert!(idle.retry_in_room(due, &mut full, 2, &geoms).is_none());
+            assert!(idle.retry_in_room(due, &mut full, 2, &geoms, None).is_none());
         }
         assert_eq!(idle.retry_deferred, 32);
         let later = due + Duration::from_millis(250);
         // An outdated ticket, followed by a level with no more users.
         for n in [49, 50] {
-            assert_eq!(idle.retry_in_room(later, &mut full, 2, &geoms), Some((key(n), 5)));
+            assert_eq!(idle.retry_in_room(later, &mut full, 2, &geoms, None), Some((key(n), 5)));
         }
         assert_eq!(idle.refused.len(), 68);
         assert_eq!(idle.retry(later + Duration::from_millis(250)), Some((key(0), 5)));
@@ -996,14 +1236,14 @@ mod tests {
             (3, &mut None, 0, 32),
         ] {
             let now = start + Duration::from_secs(8) + Duration::from_millis(250) * window;
-            let come = (0..100).filter(|_| idle.retry_in_room(now, room, pressure, &FastMap::default()).is_some());
+            let come = (0..100).filter(|_| idle.retry_in_room(now, room, pressure, &FastMap::default(), None).is_some());
             assert_eq!(come.count(), back, "in window {window}");
         }
         assert_eq!(idle.refused.len(), 2);
         // a prim as well: dropped, so that what waits for it asks again
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
         scene.geom_insert(key(9), GeomState::Pending);
-        scene.refuse_mesh(key(9), vec![], MeshSpace::default(), |_| unreachable!());
+        scene.refuse_mesh(key(9), vec![], MeshSpace::default(), None, |_| unreachable!());
         scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
         scene.collect_unused_geometry(|_| unreachable!());
         assert!(!scene.geoms.contains_key(&key(9)) && scene.geom_pending == 0);
@@ -1034,7 +1274,7 @@ mod tests {
         }
         let GeomState::Ready(uploaded) = ready(6) else { unreachable!() };
         scene.install_uploaded_geometry(there, uploaded);
-        scene.refuse_mesh(refused, vec![], MeshSpace::default(), |_| unreachable!());
+        scene.refuse_mesh(refused, vec![], MeshSpace::default(), None, |_| unreachable!());
         scene.collect_unused_geometry(|_| unreachable!());
         assert!(scene.geoms.contains_key(&refused), "not at once");
         scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
@@ -1075,7 +1315,7 @@ mod tests {
         scene.geom_insert(key, GeomState::Pending);
         let GeomState::Ready(first) = ready(9) else { unreachable!() };
         let mut released = 0;
-        scene.refuse_mesh(key, first.faces.clone(), MeshSpace::default(), |f| released += f.vertex_count);
+        scene.refuse_mesh(key, first.faces.clone(), MeshSpace::default(), None, |f| released += f.vertex_count);
         assert_eq!(released, 9);
         assert!(!scene.geom_failed(&key));
         assert_eq!(scene.stand_in(key, None), Some(lesser));
@@ -1086,7 +1326,7 @@ mod tests {
         scene.collect_unused_geometry(|_| panic!("released twice"));
         assert!(!scene.geoms.contains_key(&key));
         scene.geom_insert(key, GeomState::Pending);
-        scene.refuse_mesh(key, Vec::new(), MeshSpace::default(), |_| unreachable!());
+        scene.refuse_mesh(key, Vec::new(), MeshSpace::default(), None, |_| unreachable!());
         scene.geom_insert(key, ready(12));
         scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
         scene.collect_unused_geometry(|_| panic!("dropped a replacement"));
@@ -1104,7 +1344,7 @@ mod tests {
             };
             scene.geom_insert(key, GeomState::Pending);
             scene.geom_ref(key);
-            scene.refuse_mesh(key, vec![], MeshSpace::default(), |_| unreachable!());
+            scene.refuse_mesh(key, vec![], MeshSpace::default(), None, |_| unreachable!());
             scene.frame += 1;
             if !pinned {
                 scene.geom_unref(key);
