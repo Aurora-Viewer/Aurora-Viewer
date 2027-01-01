@@ -1424,6 +1424,45 @@ fn upload_export_ends_at_the_last_authored_key_when_last_key_looping_is_selected
     assert_eq!(document.end, 900, "the editor timeline remains at its original length");
 }
 
+/// A photo of a frozen world is drawn in several frames, of one pose.
+#[test]
+fn a_clip_waits_while_the_world_is_frozen() {
+    let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let world = World::new(lib);
+    let mut document = Document::new();
+    document.range(0, 300);
+    let mut editor = Editor {
+        clip: State {
+            active: true,
+            document: Some(Arc::new(document)),
+            cursor: 10.0,
+            frame: 10,
+            playing: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let (jobs, _) = Jobs::new();
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let tick = |editor: &mut Editor, seconds: f32| {
+        // (as if the last frame was so long ago)
+        editor.clip.at = Instant::now().checked_sub(std::time::Duration::from_secs_f32(seconds));
+        editor.tick_clip(&jobs, &ctx, &world);
+        editor.clip.cursor
+    };
+    let start = tick(&mut editor, 0.1);
+    assert!(start > 10.5, "it plays");
+    editor.hold_clip(true);
+    for _ in 0..3 {
+        assert_eq!(tick(&mut editor, 1.0), start);
+    }
+    assert!(editor.clip.playing);
+    editor.hold_clip(false);
+    let after = tick(&mut editor, 0.1);
+    assert!(after > start && after < start + 6.0, "from there, without a jump: {start} {after}");
+}
+
 #[test]
 fn playback_pause_resumes_fractional_time_and_restarts_from_clip_start_at_the_end() {
     let mut document = Document::new();

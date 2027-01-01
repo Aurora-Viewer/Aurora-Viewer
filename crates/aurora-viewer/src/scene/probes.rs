@@ -363,6 +363,11 @@ pub struct ProbeManager {
     /// (the renderer's `irr_capture`); without one a probe draws both
     /// passes together, the irradiance one being empty.
     pub irradiance: bool,
+    /// The frame is compared with another one (a light painting's sum): no
+    /// capture changes the reflections meanwhile.
+    pub held: bool,
+    /// `waits`, as of the last frame.
+    waiting: bool,
     /// `AURORA_PROBE_SPLIT` (`split_mode`).
     split_mode: u8,
     last_scan: Option<Instant>,
@@ -401,6 +406,8 @@ impl Default for ProbeManager {
             min_interval: min_interval_env(std::env::var("AURORA_PROBE_MIN_INTERVAL").ok().as_deref()),
             refresh_budget: 0.0,
             irradiance: true,
+            held: false,
+            waiting: false,
             split_mode: split_mode(),
             last_scan: None,
             pass: None,
@@ -792,6 +799,10 @@ impl ProbeManager {
                 .take(keep)
                 .filter_map(live)
                 .any(|p| !p.complete || p.last_update.is_none());
+        self.waiting = waiting;
+        if self.held {
+            return None;
+        }
         self.refresh_budget = (self.refresh_budget + dt * self.refresh_per_sec).min(2.0);
         if !waiting && self.refresh_budget < 1.0 {
             return None;
@@ -816,6 +827,11 @@ impl ProbeManager {
     /// sky and the terrain only, too.
     fn split_for(&self, key: Option<Key>, now: std::time::SystemTime) -> bool {
         key.is_some_and(|k| self.probes.get(&k).is_some_and(|p| p.complete)) && self.split_now(now)
+    }
+
+    /// A probe the view needs has no capture yet, or one of a sky that is gone.
+    pub fn waits(&self) -> bool {
+        self.waiting
     }
 
     /// The default probe's capture holds a sky that is gone (`sky_changed`).
@@ -1445,6 +1461,24 @@ mod tests {
         (m, (0..n).map(cell_key).collect())
     }
 
+    /// What the pictures of a photo mode wait for: while they are made no probe is
+    /// captured, and one made before is not of this sky, nor of this place.
+    #[test]
+    fn a_probe_to_capture_is_told_while_they_are_held() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 2);
+        let mut t = start;
+        captures_over(&mut m, &order, &mut t, 2, 0.016);
+        assert!(!m.waits());
+        m.sky_changed();
+        m.held = true;
+        assert!(captures_over(&mut m, &order, &mut t, 3, 0.016).iter().all(Option::is_none));
+        assert!(m.waits());
+        m.held = false;
+        captures_over(&mut m, &order, &mut t, 60, 0.016);
+        assert!(!m.waits());
+    }
+
     #[test]
     fn a_set_made_late_is_captured_again_though_the_slots_stay() {
         let start = Instant::now();
@@ -1490,6 +1524,21 @@ mod tests {
 
     fn slots(captures: &[Option<(u32, u32)>]) -> Vec<Option<u32>> {
         captures.iter().map(|c| c.map(|(slot, _)| slot)).collect()
+    }
+
+    #[test]
+    fn frames_that_are_compared_have_the_same_reflections() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 2);
+        m.refresh();
+        let mut t = start;
+        m.held = true;
+        assert_eq!(captures_over(&mut m, &order, &mut t, 10, 1.0 / 60.0), [None; 10]);
+        m.held = false;
+        assert!(
+            captures_over(&mut m, &order, &mut t, 1, 1.0 / 60.0)[0].is_some(),
+            "they wait, no more"
+        );
     }
 
     #[test]

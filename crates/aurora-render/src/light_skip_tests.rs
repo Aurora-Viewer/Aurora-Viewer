@@ -50,6 +50,7 @@ var<private> lamps_share: vec3<f32> = vec3<f32>(1.0);
 var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
+var<private> lamps_left: f32 = 1.0;
 var<private> classic_mode: bool = true;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;
@@ -71,8 +72,20 @@ const PI: f32 = 3.14159265359;
     }
     source += "
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
-    return LightWalk(vec2<u32>(lamps.x, 0u), vec2<u32>(lamps.y, 0u));
+    return LightWalk(vec2<u32>(lamps.x, 0u), vec2<u32>(lamps.y, 0u), 0u, 0u, 0u, 0u);
 }
+// (the frame uniform's lights: no long list, light_list.rs)
+const LIGHTS_PATH: bool = false;
+const WALK_PROJECTORS: u32 = 0x10000000u;
+fn lights_listed() -> bool { return false; }
+fn next_listed(walk: ptr<function, LightWalk>) -> i32 { return -1; }
+fn first_lights(walk: ptr<function, LightWalk>) {}
+fn walk_first(walk: LightWalk, i: i32) -> bool { return true; }
+fn highlight_most(i: i32, color: vec3<f32>) -> f32 { return 1.0; }
+fn strongest_of(i: i32) -> f32 { return 1.0; }
+fn beam_counts(at: u32, beam: u32) -> u32 { return 0u; }
+fn frame_light(i: i32) -> Light { return frame.lights[i]; }
+fn frame_projector(i: i32) -> ProjectorLight { return frame.projectors[i]; }
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return lamps_share; }
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
     var lt = frame.lights[i];

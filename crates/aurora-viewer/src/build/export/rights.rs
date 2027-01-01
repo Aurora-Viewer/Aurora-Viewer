@@ -134,7 +134,7 @@ impl<'a> Context<'a> {
         self.grid == ExportGrid::SecondLife
             && !self.agent.is_nil()
             && !id.is_nil()
-            && (sculpt || (id != aurora_prim::te::BLANK_TEXTURE && !self.items_of(id).is_empty()))
+            && (sculpt || (!is_blank(id) && !self.items_of(id).is_empty()))
             && !self.some_item_allows(id)
     }
 
@@ -179,11 +179,18 @@ pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
     }
 }
 
+/// The white blank and the flat normal map: the viewer draws both itself and
+/// never downloads them, so no file is written and nothing is waited for.
+fn is_blank(id: Uuid) -> bool {
+    use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE};
+    [BLANK_TEXTURE, BLANK_NORMAL].contains(&id)
+}
+
 /// The name a texture is written under, when it may be: the first item
 /// holding it, its name made safe for a file (getScrubbedFileName, spaces
 /// to underscores). `uploader` is the texture's J2C comment, when read.
 pub fn texture(cx: &Context, id: Uuid, uploader: Option<Uuid>) -> Option<String> {
-    if id.is_nil() || id == aurora_prim::te::BLANK_TEXTURE || cx.agent.is_nil() {
+    if id.is_nil() || is_blank(id) || cx.agent.is_nil() {
         return None;
     }
     let items = cx.items_of(id);
@@ -700,12 +707,12 @@ mod tests {
             None,
             "no item: no name, as the Legacy Viewer"
         );
-        let blank = inventory(vec![item(1, "Blank", aurora_prim::te::BLANK_TEXTURE, ME, ME, FULL, 0, false)]);
-        assert_eq!(
-            texture(&cx(SL, &blank), aurora_prim::te::BLANK_TEXTURE, Some(ME)),
-            None,
-            "never the blank texture"
-        );
+        for id in [aurora_prim::te::BLANK_TEXTURE, aurora_prim::te::BLANK_NORMAL] {
+            let ours = inventory(vec![item(1, "Blank", id, ME, ME, FULL, 0, false)]);
+            assert_eq!(texture(&cx(SL, &ours), id, Some(ME)), None, "never a blank texture");
+            let others = inventory(vec![item(1, "Blank", id, ME, OTHER, FULL, 0, false)]);
+            assert!(!cx(SL, &others).needs_comment(id, false), "no uploader to wait for");
+        }
     }
 
     #[test]

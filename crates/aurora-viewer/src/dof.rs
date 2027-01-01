@@ -197,6 +197,9 @@ pub struct PhotoDof {
     /// Preferences' own.
     pub quality: Option<f32>,
     pub bokeh: Bokeh,
+    /// A true lens (`snapshot::true_lens`): the photo is seen from all over it, not
+    /// blurred afterwards.
+    pub true_lens: bool,
 }
 
 impl Default for PhotoDof {
@@ -211,6 +214,7 @@ impl Default for PhotoDof {
             max_coc: None,
             quality: None,
             bokeh: Bokeh::default(),
+            true_lens: false,
         }
     }
 }
@@ -679,6 +683,7 @@ mod tests {
             max_coc: None,
             quality: None,
             bokeh: Bokeh::default(),
+            true_lens: false,
         };
         let (s, distance) = photo.applied(&global);
         assert!(s.enabled && s.in_edit);

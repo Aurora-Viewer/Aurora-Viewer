@@ -152,6 +152,13 @@ pub enum PickTarget {
     PbrMap(usize),
 }
 
+impl PickTarget {
+    /// Whether the slot holds a normal map, whose "Blank" is a flat one.
+    pub fn is_normal_map(self) -> bool {
+        matches!(self, Self::Normal | Self::PbrMap(1))
+    }
+}
+
 /// One face copied with "Copy" of the Texture tab (FSPanelFace::onCopyFaces).
 #[derive(Debug, Clone)]
 pub struct FaceClip {
