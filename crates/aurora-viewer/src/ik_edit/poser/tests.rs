@@ -563,6 +563,38 @@ fn poser_shoulder_chains_stop_before_the_spine_and_joint_only_moves_no_other_joi
     assert_eq!(pose.rotations, base.rotations);
 }
 
+/// #7657: a face joint moves by itself (jointShouldMoveByItself), to where it
+/// is asked; the tongue bends neither the teeth nor the jaw, and its tip
+/// follows its base.
+#[test]
+fn a_face_joint_moves_without_bending_the_jaw() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    for name in [
+        "mFaceTongueBase",
+        "mFaceTongueTip",
+        "mFaceTeethLower",
+        "mFaceJaw",
+        "mFaceLipCornerLeft",
+    ] {
+        let bone = rig.names[name];
+        assert!(kinematics::bent_by_move(rig, bone).is_empty(), "{name} bends no joint");
+        let mut pose = (*base).clone();
+        let placed = pose.matrices(rig, Mat4::IDENTITY);
+        let target = placed[bone].w_axis.truncate() + Vec3::new(0.02, 0.0, 0.01);
+        assert!(pose.move_joint(rig, bone, target, false));
+        assert_eq!(pose.rotations, base.rotations, "{name} turns no joint");
+        for other in (0..rig.len()).filter(|b| *b != bone) {
+            assert_eq!(pose.positions[other], base.positions[other], "{name} moves no other joint");
+        }
+        let after = pose.matrices(rig, Mat4::IDENTITY);
+        assert!(after[bone].w_axis.truncate().abs_diff_eq(target, 1e-4), "{name} reaches its place");
+    }
+    // a limb still bends
+    assert!(!kinematics::bent_by_move(rig, rig.names["mWristLeft"]).is_empty());
+}
+
 /// Both shoulders selected, the switch on: Mirror must not replace the
 /// follower's own move with the reflection of the leader.
 #[test]
@@ -1317,6 +1349,27 @@ fn the_subject_name_cache_keeps_only_requested_names_of_objects_still_there() {
     assert!(world.objects.index_of_uuid(&id).is_none());
     draw_subject_menu(&mut editor, &world);
     assert!(editor.poser.subject_names.is_empty(), "the name of an object gone is dropped");
+}
+/// #7656: the save name belongs to the person posed, also when the window
+/// falls back to the user because that person can no longer be posed.
+#[test]
+fn each_person_posed_keeps_their_own_save_name() {
+    let (mut world, mut editor) = fixture();
+    let (index, id) = owned_animesh(&mut world, true);
+    editor.poser.name = "pose-A".to_owned();
+    editor.pick_subject(&world, id);
+    assert_eq!(editor.poser.name, aurora_i18n::tr!("poser-new-name"), "not the other person's");
+    editor.poser.name = "pose-B".to_owned();
+    editor.pick_subject(&world, id);
+    assert_eq!(editor.poser.name, "pose-B", "the same person picked again");
+    editor.pick_subject(&world, world.agent_id);
+    assert_eq!(editor.poser.name, "pose-A");
+    editor.pick_subject(&world, id);
+    assert_eq!(editor.poser.name, "pose-B");
+    world.objects.get_mut(index).unwrap().owner_id = Uuid::nil();
+    editor.pose_layers(&world);
+    assert_eq!(editor.poser.subject, world.agent_id);
+    assert_eq!(editor.poser.name, "pose-A");
 }
 #[test]
 fn a_pick_in_the_world_asks_for_the_animesh_name_without_the_menu() {

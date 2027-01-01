@@ -185,7 +185,9 @@ relative to the captured initial pose. Children follow their parent with
 the normal skeleton scale rules. Parent offsets are retained during positional
 edits: moving a wrist bends its shoulder/elbow chain, without detaching or
 stretching the hand away from the forearm. A target beyond the chain's reach
-is clamped. Only the unparented skeleton root translates freely. Explicit
+is clamped. The joints of the face (the tongue, the lips, the ears…) move by
+themselves, as in Firestorm, and bend nothing; so do the skeleton's root and a
+joint that hangs from the spine (the neck, a collar). Explicit
 scale edits still change proportions through the normal skeleton rules.
 A world lock attempts to hold a joint's position and orientation when its
 ancestors or subject move, yielding at reach limits to preserve attachments.
@@ -233,6 +235,9 @@ poser. Poses affect only this viewer, including poses of other residents.
 Save reports the saved file’s full path. Load > Pose library opens the saved
 poses directly; its Open folder button opens their directory in the file manager.
 File pickers start in that same directory.
+
+Each person you pose has their own save name: choosing another person shows
+theirs, or the name of a new pose the first time.
 
 Save writes a named `*.aurora-pose.json` under the current account's local
 `poses/` directory. It retains rotation, relative translation, scale and
