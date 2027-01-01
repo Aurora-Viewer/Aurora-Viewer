@@ -1921,6 +1921,9 @@ struct Pipelines {
     blend_under_depth_ss: SidedPipelines,
     blend_under_depth_msaa: Option<SidedPipelines>,
     particles: wgpu::RenderPipeline,
+    /// Particle glow into the scene alpha (`fs_particle_glow`), matching
+    /// LLVOPartGroup's emissive stream / emissiveF.
+    particles_glow: wgpu::RenderPipeline,
     water_particles: wgpu::RenderPipeline,
     water_particles_under: wgpu::RenderPipeline,
     water_crest_mist: wgpu::RenderPipeline,
@@ -9917,6 +9920,29 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("particles", "vs_particle", "fs_particle")
         });
+        // After the particle colour (which dims glow behind by its alpha):
+        // add texture coverage x glow to the scene alpha, as emissiveF does
+        // for faces. Aurora's glow extract / bloom then pick it up.
+        let particles_glow = pipe(PipeDesc {
+            vb: Vb::Particle,
+            cull: None,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+            write_mask: wgpu::ColorWrites::ALPHA,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base("particle glow", "vs_particle", "fs_particle_glow")
+        });
         let water_particles = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -11167,6 +11193,7 @@ impl Backend {
             blend_under_depth_ss: blend_under_depth_ss.resolve(&mut done),
             blend_under_depth_msaa: blend_under_depth_msaa.resolve(&mut done),
             particles: particles.resolve(&mut done),
+            particles_glow: particles_glow.resolve(&mut done),
             water_particles: water_particles.resolve(&mut done),
             water_particles_under: water_particles_under.resolve(&mut done),
             water_crest_mist: water_crest_mist.resolve(&mut done),
@@ -19086,9 +19113,12 @@ impl Backend {
             };
             self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
         }
-        // glow passes only when some visible face glows (RenderGlow)
+        // glow passes only when some visible face or particle glows (RenderGlow)
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
-        let glow_on = f.glow && !f.cutout && (!lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true));
+        let particle_has_glow = lists.particles.iter().any(|p| p.glow > 0.0 || p.prev_glow > 0.0);
+        let glow_on = f.glow
+            && !f.cutout
+            && (!lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true) || particle_has_glow);
         // diagnostic: AURORA_GLOW_SKIP bits leave out a family of glowing faces
         // (2 opaque, 4 alpha pool, 8 blended)
         static GLOW_SKIP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -23207,6 +23237,14 @@ impl Backend {
                 pass.set_pipeline(&self.pipelines.particles);
                 pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
                 pass.draw(0..6, 0..n_particles);
+                // Glow after colour: the colour pass already dimmed glow
+                // behind the particle; add this particle's own glow
+                // (emissiveF / mGlow.a) into the scene alpha.
+                if glow_on {
+                    pass.set_pipeline(&self.pipelines.particles_glow);
+                    pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                    pass.draw(0..6, 0..n_particles);
+                }
             }
         };
         // The moving water over the wet ground, ice or snow refracts a copy
