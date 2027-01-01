@@ -560,7 +560,10 @@ impl State {
             self.color_picker.close();
             self.color_session = None;
         }
-        if pending || !can_modify {
+        // An import in flight writes the same tint channels the picker
+        // previews, so the picker does not open until it lands; closing an
+        // already-open picker still works (above).
+        if pending || !can_modify || self.xml.busy() {
             return;
         }
         self.color_picker.open_from(rgb, false, egui::Id::unique("wearable_editor"));

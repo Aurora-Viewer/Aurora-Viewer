@@ -453,6 +453,32 @@ fn full_color_picker_writes_tint_on_every_preview_and_restores_on_cancel() {
 }
 
 #[test]
+fn the_tint_picker_refuses_to_open_while_an_xml_import_runs() {
+    // An XML import writes the draft's tint channels: while it runs, the
+    // picker must stay closed, or its Cancel would restore the captured
+    // tint over the imported one.
+    let (mut world, mut state, _) = fixture(4);
+    let rgb = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    // Control: with no import running, the picker opens.
+    state.toggle_color_picker(&mut world, rgb);
+    assert!(state.color_picker.is_open());
+    state.color_event(&mut world, crate::ui::color_picker::Event::Cancel);
+    assert!(!state.color_picker.is_open());
+    // spawn sets the job synchronously, so busy() stays true until poll
+    // consumes the outcome; the path need not exist.
+    let draft = state.draft.take().expect("draft");
+    state.xml.start_file(
+        &egui::Context::default(),
+        &draft,
+        std::path::PathBuf::from("nonexistent-appearance.xml"),
+    );
+    state.draft = Some(draft);
+    assert!(state.xml.busy());
+    state.toggle_color_picker(&mut world, rgb);
+    assert!(!state.color_picker.is_open());
+}
+
+#[test]
 fn suspending_for_shape_restores_the_tint_and_rebakes_it() {
     // Shape keeps the draft and its bake, so restoring the tint must start a
     // new generation: the completed bake would otherwise keep the previewed one.

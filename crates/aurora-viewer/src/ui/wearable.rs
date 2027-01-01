@@ -236,15 +236,21 @@ pub fn show(
                     // `color_params` channels on every Preview. Read-only
                     // layers are kept out by the `add_enabled_ui` guard.
                     if let Some(rgb) = editor::tint_rgb(draft) {
-                        ui.horizontal(|ui| {
-                            ui.label(aurora_i18n::tr!("wearable-tint"));
-                            let response = crate::build::ui::common::color_swatch(ui, p, rgb, "", 32.0, true);
-                            if st.color_picker.is_open() {
-                                st.color_picker.set_origin(response.rect);
-                            }
-                            if response.clicked() {
-                                tint_click = Some(rgb);
-                            }
+                        // The XML import writes the tint channels, so the
+                        // swatch stays closed while one runs, mirroring the
+                        // Import button's own `!st.xml.busy()` guard; the
+                        // texture rows below are untouched by imports.
+                        ui.add_enabled_ui(!st.xml.busy(), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(aurora_i18n::tr!("wearable-tint"));
+                                let response = crate::build::ui::common::color_swatch(ui, p, rgb, "", 32.0, true);
+                                if st.color_picker.is_open() {
+                                    st.color_picker.set_origin(response.rect);
+                                }
+                                if response.clicked() {
+                                    tint_click = Some(rgb);
+                                }
+                            });
                         });
                     }
                     widgets::section_header(ui, p, "photo-filled", aurora_i18n::tr!("wearable-textures"));
