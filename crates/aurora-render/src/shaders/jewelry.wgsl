@@ -1,6 +1,6 @@
 // Shared by raster passes, the previous pose for motion vectors and ray tracing.
 // Five world-space frames per wearer: left/right ear, neck, left/right wrist.
-const AVATAR_JEWELRY: u32 = 368u;
+const AVATAR_JEWELRY: u32 = 370u;
 const JEWELRY_MARK: f32 = -5.0;
 
 struct JewelryPose {

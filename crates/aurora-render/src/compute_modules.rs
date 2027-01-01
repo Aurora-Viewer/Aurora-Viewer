@@ -793,6 +793,12 @@ mod tests {
             "`next_light`, as above",
         ),
         (
+            "shaders/common.wgsl",
+            "while (bits == 0u && k < end)",
+            1,
+            "`k` goes up by one at each pass, to `end` at most, 128",
+        ),
+        (
             "shaders/env.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
             2,

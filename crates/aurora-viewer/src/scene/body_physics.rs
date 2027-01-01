@@ -1043,8 +1043,7 @@ impl BodyPhysics {
         self.enhanced.cage.as_deref()
     }
 
-    /// Write GPU soft-tissue contact deformation matrices into `palette` when
-    /// running in [`Mode::Enhanced`] with active contact indenters.
+    /// Write contact and secondary surface motion into the Enhanced palette.
     pub fn write_soft_deform(
         &mut self,
         rig: &PhysicsRig,
