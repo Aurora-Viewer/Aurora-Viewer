@@ -285,7 +285,7 @@ impl Stage {
             } else {
                 (Vec3::new(16384.0, 16384.0, 1.0), floor + Vec3::Z * WATER_OFFSET)
             };
-            renderer.records.set(
+            renderer.records.set_if_changed(
                 *record,
                 DrawRecord {
                     model: Mat4::from_scale_rotation_translation(scale, rotation, center).to_cols_array_2d(),

@@ -150,6 +150,8 @@ pub(super) struct State {
     cursor: f64,
     playing: bool,
     at: Option<Instant>,
+    /// The world holds still: so does the clip.
+    held: bool,
     revision: u64,
     timeline_tracks: Option<(u64, Arc<Vec<TimelineTrack>>)>,
     preview_revision: Option<u64>,
@@ -228,6 +230,7 @@ impl Default for State {
             cursor: 0.0,
             playing: false,
             at: None,
+            held: false,
             revision: 0,
             timeline_tracks: None,
             preview_revision: None,
@@ -575,7 +578,7 @@ impl State {
             let now = Instant::now();
             let dt = self.at.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f64());
             self.at = Some(now);
-            if self.active && self.playing {
+            if self.active && self.playing && !self.held {
                 (self.cursor, self.playing) =
                     advance_playhead(self.cursor, dt, document, self.timeline_looping, self.timeline_loop_last_key);
                 self.frame = (self.cursor.round() as u32).clamp(document.start, document.end);
@@ -1017,6 +1020,12 @@ impl Editor {
         self.open_from_avatar_studio(world);
         self.clip.active
     }
+    /// The photo mode holds the world still, or lets it go: a clip that plays waits
+    /// meanwhile, and goes on from there.
+    pub fn hold_clip(&mut self, held: bool) {
+        self.clip.held = held;
+    }
+
     pub fn tick_clip(&mut self, jobs: &Jobs, ctx: &egui::Context, world: &World) {
         self.prepare_couple_files(world);
         let clear = self

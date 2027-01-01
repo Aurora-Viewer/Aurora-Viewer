@@ -1897,6 +1897,8 @@ struct Pipelines {
     blend_depth_fringe: SidedPipelines,
     /// `Layers`: after each object's fringes, their depth from 1/255.
     blend_depth_fringe_depth: SidedPipelines,
+    /// With MSAA, the same into the depth of one sample (a true lens).
+    blend_depth_fringe_ss: Option<SidedPipelines>,
     /// `Exact`: every blended face once, lit and filed in the front of its
     /// pixels (`fs_blend_once`), into the targets of the haze.
     blend_once: SidedPipelines,
@@ -3626,6 +3628,32 @@ pub(crate) struct Backend {
     sub_frames: crate::shutter::Ahead<wgpu::SubmissionIndex>,
     /// Frames drawn since the last film frame (`SHUTTER_KEPT_FRAMES`).
     shutter_idle: u32,
+    /// The picture made of several frames, and the trails laid over it: made
+    /// the first time one is asked (picture_sum.rs, light_trail.rs).
+    sums: Option<crate::picture_sum::Sums>,
+    trails: Option<crate::light_trail::Trails>,
+    /// The points of a lens made one picture, the first time one is asked
+    /// (true_lens.rs).
+    lens: Option<crate::true_lens::TrueLens>,
+    /// The poses of a strobe made one picture, the first time one is asked
+    /// (strobe.rs), and whether something glowed in one of them.
+    strobe: Option<crate::strobe::Strobe>,
+    strobe_glow: bool,
+    /// This frame is a plain one of a sum.
+    sum_plain: bool,
+    /// This frame is compared with others, of a sum or of a strobe; and it has
+    /// none before it, being one or following one (`begin_compared`).
+    compared: bool,
+    fresh: bool,
+    /// `frame_index` of the first of them: the others have its jitter and its
+    /// noise.
+    compared_seed: u64,
+    /// The clocks of the first of them: the weather's fog moves its grain by
+    /// them. And where the noise of its rays began.
+    compared_anim: [u32; 4],
+    compared_rays: [u32; 2],
+    /// This snapshot is followed by another frame of its picture.
+    snapshot_more: bool,
     /// The six faces of a 360° capture are drawn one after the other: the
     /// snapshot size stays (the render targets are made once, not twice per
     /// face) from the first face to the frame after the last.
@@ -5875,6 +5903,9 @@ impl Backend {
         }
         let now = Instant::now();
         self.debris_dt = self.debris_last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        if self.compared {
+            self.debris_dt = 0.0;
+        }
         self.debris_last = Some(now);
     }
 
@@ -6496,8 +6527,108 @@ fn cloud_targets(
 /// nor an offline film's frame (drawn at their own size, a frame apart
 /// from the last one the window drew), nor on a cut-out frame, whose empty
 /// background keeps its coverage.
+/// Nor on a painted view or a strobe's, whose world holds still.
 fn motion_blur_wanted(f: &FrameParams, snapshot: bool) -> bool {
-    f.motion_blur.is_some_and(|m| m.scale > 0.0) && !snapshot && !f.cutout
+    let still = crate::packet::of_several(f);
+    f.motion_blur.is_some_and(|m| m.scale > 0.0) && !snapshot && !f.cutout && !still
+}
+
+/// Whether what a frame's light painting needs may be asked of the video memory
+/// now. `ready`: no optional image was refused a moment ago. Only the window
+/// waits between its tries, as for the blended faces' targets ([`blend_target`]):
+/// a photo refused is planned again in smaller parts, each of them tried.
+fn may_make(photo: bool, ready: bool) -> bool {
+    photo || ready
+}
+
+/// The targets of a frame's [`crate::PictureSum`] are made, checked: false
+/// while refused or waiting (its sum misses the frame, which the caller is
+/// told). A `photo` cannot go without them: refused, its part is not drawn.
+#[allow(clippy::too_many_arguments)]
+fn sum_targets(
+    oom: &mut crate::gpu_alloc::Refusals,
+    sums: &mut Option<crate::picture_sum::Sums>,
+    device: &wgpu::Device,
+    what: &crate::PictureSum,
+    post: &crate::dof::PostInputs,
+    size: (u32, u32),
+    photo: bool,
+    lost: bool,
+) -> bool {
+    let s = sums.get_or_insert_with(|| crate::picture_sum::Sums::new(device));
+    if !s.needs(what, size) {
+        return true;
+    }
+    if !may_make(photo, oom.extras_ready(Instant::now())) {
+        return false;
+    }
+    let (_, refused) = crate::gpu_alloc::scoped(device, || s.ensure_targets(device, what, size, post));
+    if first_use(oom, "picture sum", photo, refused && !lost) {
+        s.release();
+        return false;
+    }
+    true
+}
+
+/// The trails' images, the same way: the view goes without them, a `photo` does
+/// not. `own`: the picture under them must stay as it is.
+#[allow(clippy::too_many_arguments)]
+fn trail_targets(
+    oom: &mut crate::gpu_alloc::Refusals,
+    trails: &mut Option<crate::light_trail::Trails>,
+    device: &wgpu::Device,
+    own: Option<&crate::dof::PostInputs>,
+    size: (u32, u32),
+    photo: bool,
+    lost: bool,
+) -> bool {
+    let t = trails.get_or_insert_with(|| crate::light_trail::Trails::new(device));
+    if t.has_targets(size, own.is_some()) {
+        return true;
+    }
+    if !may_make(photo, oom.extras_ready(Instant::now())) {
+        return false;
+    }
+    let (_, refused) = crate::gpu_alloc::scoped(device, || t.ensure_targets(device, size, own));
+    if first_use(oom, "light trail", photo, refused && !lost) {
+        t.release();
+        return false;
+    }
+    true
+}
+
+/// A frame (its colours and its depth) joined to its strobe as `what` says:
+/// whether no pose is missing, and the picture to go on with. Its targets are made
+/// first, checked. Refused or waiting, the poses under way are let go
+/// (the frame says that one is missing), not the picture shown.
+#[allow(clippy::too_many_arguments)]
+fn join_strobe<'a>(
+    oom: &mut crate::gpu_alloc::Refusals,
+    strobe: &'a mut Option<crate::strobe::Strobe>,
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    encoder: &mut wgpu::CommandEncoder,
+    what: &crate::StrobeFrame,
+    (color, depth): (&wgpu::TextureView, &wgpu::TextureView),
+    post: &crate::dof::PostInputs,
+    size: (u32, u32),
+    rays: crate::strobe::Rays,
+    (photo, lost): (bool, bool),
+) -> (bool, Option<crate::strobe::Joined<'a>>) {
+    let s = strobe.get_or_insert_with(|| crate::strobe::Strobe::new(device));
+    if s.needs(what, size) && may_make(photo, oom.extras_ready(Instant::now())) {
+        let (_, refused) = crate::gpu_alloc::scoped(device, || s.ensure_targets(device, what, size, post));
+        if first_use(oom, "strobe", photo, refused && !lost) {
+            s.refused(what);
+        }
+    }
+    let solid = s.take_solid().unwrap_or(depth).clone();
+    let input = crate::strobe::Input {
+        color,
+        depth,
+        solid: &solid,
+    };
+    let whole = s.join(device, queue, encoder, input, size, what, rays);
+    (whole, s.picture())
 }
 
 /// The motion blur's targets for `size` are made, checked: false while
@@ -6524,6 +6655,96 @@ fn motion_blur_targets(
     }
     true
 }
+
+/// The place of a frame among those it is compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Compared {
+    First,
+    Later,
+}
+
+/// None for a frame like any other.
+fn compared(sum: Option<crate::PictureSum>, strobe: Option<crate::StrobeFrame>) -> Option<Compared> {
+    use crate::{StrobeStep, SumStep};
+    let sum = sum.and_then(|s| match s.step {
+        SumStep::Base | SumStep::Rebase => Some(Compared::First),
+        SumStep::Add => Some(Compared::Later),
+        SumStep::Scene | SumStep::Over => None,
+    });
+    sum.or_else(|| match strobe?.step {
+        StrobeStep::Empty => Some(Compared::First),
+        StrobeStep::Pose { .. } => Some(Compared::Later),
+        StrobeStep::Over => None,
+    })
+}
+
+/// The place of a point of a lens among those of its picture. They are averaged, not
+/// compared: their clocks are the first one's, their jitter and their noise their own.
+fn through_lens(lens: Option<crate::LensPicture>) -> Option<Compared> {
+    let what = lens.filter(|what| matches!(what.step, crate::LensStep::Point(_)))?;
+    Some(if what.nth <= 1 { Compared::First } else { Compared::Later })
+}
+
+/// The rounds each of `count` pictures traces, which share those of a `still` out: at
+/// least one, and their average has as many or more.
+fn lens_rounds(still: u32, count: u32) -> u32 {
+    still.div_ceil(count.max(1)).max(1)
+}
+
+/// Where the `nth` point of a lens has its pixels, within one of them: no two alike,
+/// and their average smooths the edges.
+fn lens_jitter(nth: u32) -> glam::Vec2 {
+    let i = u64::from(nth % 1024) + 1;
+    glam::Vec2::new(halton(i, 2), halton(i, 3))
+}
+
+/// The view the shadow maps are fitted to: that of the middle of the lens, or each of
+/// its points would have other shadows.
+fn shadows_view(f: &FrameParams) -> Mat4 {
+    match f.lens.map(|what| what.step) {
+        Some(crate::LensStep::Point(point)) => point.middle,
+        _ => f.view,
+    }
+}
+
+/// A point of a lens taken into its picture (true_lens.rs): whether none is missing.
+/// Its targets are made first, checked.
+#[allow(clippy::too_many_arguments)]
+fn lens_targets(
+    oom: &mut crate::gpu_alloc::Refusals,
+    lens: &mut crate::true_lens::TrueLens,
+    device: &wgpu::Device,
+    what: &crate::LensPicture,
+    post: &crate::dof::PostInputs,
+    (size, scene): ((u32, u32), (u32, u32)),
+    cutout: bool,
+    (photo, lost): (bool, bool),
+) {
+    if lens.needs(what, size, scene, cutout) && may_make(photo, oom.extras_ready(Instant::now())) {
+        let (_, refused) = crate::gpu_alloc::scoped(device, || lens.ensure_targets(device, what, size, scene, cutout, post));
+        if first_use(oom, "true lens", photo, refused && !lost) {
+            lens.refused(what);
+        }
+    }
+}
+
+/// `now`, or for a frame compared with others what it was for the `first`: the
+/// number a frame's jitter and noise go by, its clocks.
+fn of_the_first<T: Copy>(place: Option<Compared>, first: &mut T, now: T) -> T {
+    match place {
+        Some(Compared::First) => {
+            *first = now;
+            now
+        }
+        Some(Compared::Later) => *first,
+        None => now,
+    }
+}
+
+/// The rounds of a still's traced passes in the view of a camera that moves, in
+/// place of a photo's (rt_shadows.rs `STILL_ROUNDS`): the poses of a strobe go by
+/// as fast as they can.
+const QUICK_ROUNDS: u32 = 4;
 
 /// Frames without a film frame after which the shutter's sum is let go.
 const SHUTTER_KEPT_FRAMES: u32 = 600;
@@ -7289,6 +7510,53 @@ impl Impostors {
 /// `cascade_matrices`).
 fn shadow_anchor(center: Vec3, radius: f32) -> Vec3 {
     (center / radius).floor() * radius
+}
+
+/// The square of a cascade: around what `inv_view` sees from `near` to `far`, `th` the
+/// tangent of half its height, along the light. With a `lens`, around what any of its
+/// points sees: the same square for all of them.
+fn cascade_square(
+    inv_view: Mat4,
+    (th, aspect): (f32, f32),
+    (near, far): (f32, f32),
+    light_dir: Vec3,
+    shadow_size: u32,
+    lens: Option<&crate::LensPoint>,
+) -> Mat4 {
+    // frustum slice corners in view space
+    let mut corners = Vec::with_capacity(8);
+    for &d in &[near, far] {
+        let beside = lens.map_or(0.0, |lens| lens.beside(d));
+        let h = d * th;
+        let w = h * aspect + beside;
+        let h = h + beside;
+        for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            corners.push(inv_view.transform_point3(Vec3::new(sx * w, sy * h, -d)));
+        }
+    }
+    let center = corners.iter().fold(Vec3::ZERO, |a, c| a + *c) / 8.0;
+    let radius = corners.iter().map(|c| c.distance(center)).fold(0.0f32, f32::max).max(1.0);
+    let radius = (radius * 16.0).ceil() / 16.0;
+    let up = if light_dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+    let eye = center - light_dir * (radius + crate::shadow_cull::CASCADE_DEPTH_PAD);
+    let mut view = glam::camera::rh::view::look_at_mat4(eye, center, up);
+    // snap to texel grid to avoid shimmering when the camera moves.
+    // The grid is anchored on a world point near the cascade (its
+    // center rounded to a lattice of the cascade's radius), not on
+    // the region origin: the grid turns with the sun around its
+    // anchor, and from ~200 m away it swept the shadows by up to
+    // ~12 texels a second near the camera (visible jumps as the EEP
+    // sun moves); from the cell it is 20-80 times slower, a slow
+    // glide like Firestorm (which does not snap). The anchor only
+    // changes when the camera crosses a cell.
+    let texel = 2.0 * radius / shadow_size as f32;
+    let anchor = shadow_anchor(center, radius);
+    let origin = view.transform_point3(anchor);
+    let snapped = Vec3::new((origin.x / texel).round() * texel, (origin.y / texel).round() * texel, origin.z);
+    view = Mat4::from_translation(snapped - origin) * view;
+    let depth = radius * 2.0 + 2.0 * crate::shadow_cull::CASCADE_DEPTH_PAD;
+    let proj = glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.1, depth);
+    proj * view
 }
 
 /// The projection of the whole image a frame draws with `proj`: the
@@ -8671,6 +8939,18 @@ impl Backend {
             shutter_now: None,
             sub_frames: Default::default(),
             shutter_idle: 0,
+            sums: None,
+            trails: None,
+            lens: None,
+            strobe: None,
+            strobe_glow: false,
+            sum_plain: false,
+            compared: false,
+            fresh: false,
+            compared_seed: 0,
+            compared_anim: [0; 4],
+            compared_rays: [0; 2],
+            snapshot_more: false,
             cube_hold: false,
             cube_keep: false,
             cube_step: None,
@@ -9798,6 +10078,16 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             constants: &[("DEPTH_CONTACT_ALPHA", 0.004), ("WATER_CLIP", 1.0)],
             ..base("blend rigged fringe depth", "vs_main", "fs_blend")
+        });
+        let blend_depth_fringe_ss = (samples > 1).then(|| {
+            sided_pipe(PipeDesc {
+                fs: Some("fs_depth_contact"),
+                samples: 1,
+                format: None,
+                depth_compare: wgpu::CompareFunction::Greater,
+                constants: &[("DEPTH_CONTACT_ALPHA", 0.004), ("WATER_CLIP", 1.0)],
+                ..base("blend rigged fringe depth of one sample", "vs_main", "fs_opaque")
+            })
         });
         // `RiggedBlendDepth::Exact` (blend_exact.rs): the fronts of the
         // blended fragments in group 3, written by the first pass and read
@@ -11158,6 +11448,7 @@ impl Backend {
             blend_depth_solid: blend_depth_solid.resolve(&mut done),
             blend_depth_fringe: blend_depth_fringe.resolve(&mut done),
             blend_depth_fringe_depth: blend_depth_fringe_depth.resolve(&mut done),
+            blend_depth_fringe_ss: blend_depth_fringe_ss.resolve(&mut done),
             blend_once: blend_once.resolve(&mut done),
             blend_cut: blend_cut.resolve(&mut done),
             blend_over: blend_over.resolve(&mut done),
@@ -11536,14 +11827,16 @@ impl Backend {
                 h,
                 DEPTH_FORMAT,
                 1,
-                sampled | wgpu::TextureUsages::COPY_DST,
+                // (copied for a strobe's frames, strobe.rs)
+                sampled | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             )
         });
         // (its depth is read too: the rays the waves send off are followed
         // through the picture, env.wgsl `water_mirror`)
         let water_refl = refl("water reflection", s.water_reflection_scale, true);
         let water_air = refl("water exterior", crate::water_optics::scale(s.water_effects), true);
-        let mirror = refl("mirror", s.mirror_scale, false);
+        // (and the mirror's by a true lens, true_lens.rs `TrueLens::seen`)
+        let mirror = refl("mirror", s.mirror_scale, true);
         let post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("post"),
             layout: post_layout,
@@ -13035,6 +13328,18 @@ impl Backend {
         self.fg_depth = None;
         if let Some(accum) = &mut self.shutter {
             accum.release();
+        }
+        if let Some(sums) = &mut self.sums {
+            sums.release();
+        }
+        if let Some(trails) = &mut self.trails {
+            trails.release();
+        }
+        if let Some(strobe) = &mut self.strobe {
+            strobe.release();
+        }
+        if let Some(lens) = &mut self.lens {
+            lens.release();
         }
         if let Some(looks) = &mut self.looks {
             looks.release();
@@ -15123,44 +15428,17 @@ impl Backend {
         // on the view axis and as narrow as the tile, left the receivers of
         // the tiles off that axis outside them
         let aspect = (self.config.width as f32 * f.photo_tile.x_axis.x) / (self.config.height.max(1) as f32 * f.photo_tile.y_axis.y);
-        let inv_view = f.view.inverse();
+        let inv_view = shadows_view(f).inverse();
+        let lens = f.lens.and_then(|what| match what.step {
+            crate::LensStep::Point(point) => Some(point),
+            _ => None,
+        });
         let light_dir = -f.sun_dir.normalize_or(Vec3::Z);
         let mut out = [Mat4::IDENTITY; CASCADES];
         let mut near = f.near;
         for (i, &split) in splits.iter().enumerate() {
-            // frustum slice corners in view space
             let th = (f.fov_y * 0.5).tan();
-            let mut corners = Vec::with_capacity(8);
-            for &d in &[near, split] {
-                let h = d * th;
-                let w = h * aspect;
-                for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    corners.push(inv_view.transform_point3(Vec3::new(sx * w, sy * h, -d)));
-                }
-            }
-            let center = corners.iter().fold(Vec3::ZERO, |a, c| a + *c) / 8.0;
-            let radius = corners.iter().map(|c| c.distance(center)).fold(0.0f32, f32::max).max(1.0);
-            let radius = (radius * 16.0).ceil() / 16.0;
-            let up = if light_dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
-            let eye = center - light_dir * (radius + crate::shadow_cull::CASCADE_DEPTH_PAD);
-            let mut view = glam::camera::rh::view::look_at_mat4(eye, center, up);
-            // snap to texel grid to avoid shimmering when the camera moves.
-            // The grid is anchored on a world point near the cascade (its
-            // center rounded to a lattice of the cascade's radius), not on
-            // the region origin: the grid turns with the sun around its
-            // anchor, and from ~200 m away it swept the shadows by up to
-            // ~12 texels a second near the camera (visible jumps as the EEP
-            // sun moves); from the cell it is 20-80 times slower, a slow
-            // glide like Firestorm (which does not snap). The anchor only
-            // changes when the camera crosses a cell.
-            let texel = 2.0 * radius / self.shadow_size as f32;
-            let anchor = shadow_anchor(center, radius);
-            let origin = view.transform_point3(anchor);
-            let snapped = Vec3::new((origin.x / texel).round() * texel, (origin.y / texel).round() * texel, origin.z);
-            view = Mat4::from_translation(snapped - origin) * view;
-            let depth = radius * 2.0 + 2.0 * crate::shadow_cull::CASCADE_DEPTH_PAD;
-            let proj = glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.1, depth);
-            out[i] = proj * view;
+            out[i] = cascade_square(inv_view, (th, aspect), (near, split), light_dir, self.shadow_size, lens.as_ref());
             near = split;
         }
         (out, splits)
@@ -15505,7 +15783,9 @@ impl Backend {
         let film = self.film_reads.end_frame();
         // (nor is a sub-frame of a shutter: nothing answers it)
         let sub_frame = self.shutter_now.take().is_some_and(|s| !s.last());
-        let snapshot = self.end_snapshot() && !cube_face && !film && !sub_frame;
+        // (nor is a frame of a photo's sum before its last)
+        let more = std::mem::take(&mut self.snapshot_more);
+        let snapshot = self.end_snapshot() && !cube_face && !film && !sub_frame && !more;
         // the shutter's sum goes some frames after the last render's
         // (the window's own frames come between a render's sub-frames)
         self.shutter_idle = if film || sub_frame {
@@ -15604,9 +15884,10 @@ impl Backend {
             // capture's)
             cube.reset();
         }
-        self.cube_keep = s
-            .cube
-            .is_some_and(|step| usize::from(step) + 1 < crate::equirect::CAPTURE_CAMERAS.len());
+        self.snapshot_more = s.more;
+        self.cube_keep = s.more
+            || s.cube
+                .is_some_and(|step| usize::from(step) + 1 < crate::equirect::CAPTURE_CAMERAS.len());
         if same {
             // the face before left its images in the history of the passes
             // that remember the last frame: each face starts afresh (the
@@ -15801,6 +16082,31 @@ impl Backend {
             self.oom.targets_made();
         }
         true
+    }
+
+    /// A frame compared with others has nothing of the frames before it, and the
+    /// next frame has nothing of it: an accumulation that went through one
+    /// would carry the light of its lamps on (picture_sum.rs), or its pose
+    /// (strobe.rs). Nor has a point of a lens (true_lens.rs). Returns the frame's
+    /// number for the jitter and the noise: the first one's for each of those that are
+    /// compared, whose noise then cancels out in their differences.
+    fn begin_compared(&mut self, f: &FrameParams) -> u64 {
+        let place = compared(f.sum, f.strobe);
+        let lens = through_lens(f.lens);
+        self.sum_plain = f.sum.is_some_and(|s| s.step.plain());
+        let alone = place.or(lens).is_some();
+        self.fresh = std::mem::replace(&mut self.compared, alone) || alone;
+        if self.fresh {
+            self.prev_view_proj = None;
+            self.prev_motion_view = None;
+            if let Some(taa) = &mut self.taa {
+                taa.reset = true;
+            }
+            if let Some(gtao) = &mut self.targets.gtao {
+                gtao.start_afresh();
+            }
+        }
+        of_the_first(place, &mut self.compared_seed, self.frame_index)
     }
 
     /// Back to the window's size after a photo frame, however it ended; a
@@ -16911,7 +17217,8 @@ impl Backend {
             Some(Capture::Film(_, Some(_), Some(shutter))) => Some(shutter),
             _ => None,
         };
-        if self.shutter_now.is_some() {
+        let more = matches!(&wanted, Some(Capture::Snapshot(s)) if s.more);
+        if self.shutter_now.is_some() || more {
             self.wait_for_sub_frames();
         }
         self.motion_cut |= motion_cut;
@@ -16927,11 +17234,17 @@ impl Backend {
         self.drawn_pick.harvest();
         self.part_pick.harvest();
         self.drawn_pick.ask(drawn, &drawn_forgotten);
+        // (a strobe's picture has a depth of its own: a click on one of its poses
+        // is a click on that pose)
         let previous_scene = self.scene_size();
+        // (placed with the camera that picture was drawn with, where this one moved)
+        let shown = self.strobe.as_ref().and_then(crate::strobe::Strobe::shown_depth);
+        let last = (self.last_inv_vp, self.last_curvature);
+        let (clicked, clicked_size, (clicked_inv_vp, clicked_curvature)) = shown.unwrap_or((&self.targets.depth_ss, previous_scene, last));
         let picks = picks
             .into_iter()
             .map(|(ticket, x, y)| {
-                let (x, y) = crate::rlva::resolution::pixel((x, y), (self.config.width, self.config.height), previous_scene);
+                let (x, y) = crate::rlva::resolution::pixel((x, y), (self.config.width, self.config.height), clicked_size);
                 (ticket, x, y)
             })
             .collect();
@@ -16940,15 +17253,17 @@ impl Backend {
         self.depth_pick.submit_clicks(
             &self.device,
             &self.queue,
-            &self.targets.depth_ss,
-            previous_scene,
-            self.last_inv_vp,
-            self.last_curvature,
+            clicked,
+            clicked_size,
+            clicked_inv_vp,
+            clicked_curvature,
             picks,
         );
         // a 360° capture's faces share the snapshot targets; any other frame
         // ends the hold (the capture was given up, or it is over)
-        let cube_face = matches!(&wanted, Some(Capture::Snapshot(s)) if s.width > 0 && s.height > 0 && s.cube.is_some());
+        // (so do the frames of a photo made of several)
+        let cube_face = matches!(&wanted, Some(Capture::Snapshot(s))
+            if s.width > 0 && s.height > 0 && (s.cube.is_some() || crate::packet::of_several(&params)));
         if self.cube_hold && !cube_face {
             // the capture was given up between its faces: no projection will
             // come for these
@@ -17106,6 +17421,7 @@ impl Backend {
             let (x, y) = crate::rlva::resolution::pixel((x, y), (self.config.width, self.config.height), self.scene_size());
             self.depth_pick.hover(x, y);
         }
+        let seed = self.begin_compared(&params);
         let world_size = self.scene_size();
         // the image after the anti-aliasing: FSR's output size, larger than
         // the world's when it upscales
@@ -17904,7 +18220,9 @@ impl Backend {
         // one animation time for every pass of the frame
         let effects = self.anim_clock.now(f.anim_at.unwrap_or_else(Instant::now));
         let textures = f.tex_anim_at.map_or(effects, |at| self.anim_clock.now(at));
-        self.anim_now = [effects[0], effects[1], textures[0], textures[1]];
+        let clocks = [effects[0], effects[1], textures[0], textures[1]];
+        let place = compared(f.sum, f.strobe).or(through_lens(f.lens));
+        self.anim_now = of_the_first(place, &mut self.compared_anim, clocks);
         self.shadow_path = crate::shadow_cull::current_path();
         let (cascades, splits) = self.cascade_matrices(f);
         let unjittered_vp = f.proj * f.view;
@@ -17922,7 +18240,7 @@ impl Backend {
             // Ray Reconstruction wants a sequence of 32 phases or more (its guide)
             let rr_on = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.rr_on());
             let period = if rr_on { period.max(32) } else { period };
-            let i = (self.frame_index % period) + 1;
+            let i = (seed % period) + 1;
             self.taa_jitter = glam::Vec2::new(halton(i, 2), -halton(i, 3));
             let jx = halton(i, 2) * 2.0 / world_size.0 as f32;
             let jy = halton(i, 3) * 2.0 / world_size.1 as f32;
@@ -17935,6 +18253,15 @@ impl Backend {
             j.proj = Mat4::from_translation(Vec3::new(jx, jy, 0.0)) * f.proj;
             jittered = j;
             &jittered
+        } else if let Some(what) = f.lens.filter(|what| matches!(what.step, crate::LensStep::Point(_))) {
+            // (no history, and no mip levels chosen for one: a shift of the image)
+            self.taa_jitter = glam::Vec2::ZERO;
+            let by = lens_jitter(what.nth) * 2.0 / glam::Vec2::new(world_size.0 as f32, world_size.1 as f32);
+            clip_jitter = by;
+            let mut j = f.clone();
+            j.proj = Mat4::from_translation(by.extend(0.0)) * f.proj;
+            jittered = j;
+            &jittered
         } else {
             // (none this frame: MetalFX's frame generation and the far
             // terrain's dither read it without TAA or FSR too, and took
@@ -17943,6 +18270,7 @@ impl Backend {
             f
         };
         self.frame_index = self.frame_index.wrapping_add(1);
+        let seed = seed.wrapping_add(1);
 
         // ---- planar reflections this frame
         // LLViewerCamera::cameraUnderWater uses a flat region plane. Our
@@ -17984,7 +18312,9 @@ impl Backend {
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
+        // (nor in a plain frame of a sum: its noise would not cancel out)
         self.rt_now = sun_shadows
+            && !self.sum_plain
             && self.shader_paths.traced()
             && self.targets.rt.is_some()
             && self
@@ -18074,7 +18404,7 @@ impl Backend {
                 self.remake_frame_groups();
             }
         }
-        let still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY;
+        let still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY || self.compared;
         if !still && self.targets.thin.is_some() && self.shade_once.lets_go(Instant::now()) {
             self.targets.thin = None;
         }
@@ -18192,7 +18522,7 @@ impl Backend {
                 let planes = crate::gpu_cull::view_planes(fu.proj * fu.view);
                 self.lamp_casters.update(&f.lights, f.lights_long, most, &planes, Instant::now());
             }
-        } else {
+        } else if !self.compared {
             self.lamp_casters.clear();
         }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
@@ -18631,7 +18961,8 @@ impl Backend {
         // cut-out photo (no sky), nor with the sky hidden. A photo, a tile of one or any other still
         // is traced once in full (clouds.rs `StillSpec`), with no history.
         // Until the noise is made the sky shader keeps the Legacy layer.
-        let rt_still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY;
+        // (nor in a plain frame of a sum, whose sky is not looked at)
+        let rt_still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY || self.compared;
         let still = rt_still.then(|| {
             let photo = self.gtao.photo.unwrap_or((self.config.width, self.config.height));
             crate::clouds::StillSpec {
@@ -18641,7 +18972,10 @@ impl Backend {
         let cloud_params = f
             .clouds
             .as_ref()
-            .filter(|_| clouds_wanted(f.cutout, f.hide_sky, f.camera_pos.z, (!f.hide_water).then_some(camera_water_level)))
+            .filter(|_| {
+                let water = (!f.hide_water).then_some(camera_water_level);
+                !self.sum_plain && clouds_wanted(f.cutout, f.hide_sky, f.camera_pos.z, water)
+            })
             .and_then(|c| {
                 let rotation = Mat4::from_mat3(glam::Mat3::from_mat4(f.view));
                 crate::clouds::Params::new(f, c, f.proj * rotation, inv_view_proj_rot(f.proj, f.view))
@@ -19088,7 +19422,18 @@ impl Backend {
         }
         // glow passes only when some visible face glows (RenderGlow)
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
-        let glow_on = f.glow && !f.cutout && (!lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true));
+        // (so do the trails of a light painting, light_trail.rs)
+        let trails_glow = !f.trails.is_empty() && f.sum.is_some_and(|what| what.shown != crate::SumShown::Nothing);
+        let glows = !lists.glow.is_empty() || !lists.glow_alpha.is_empty() || lists.blend_glow.contains(&true);
+        // (and what an avatar wears may glow in one pose of a strobe, out of
+        // sight in the last)
+        match f.strobe.map(|what| what.step) {
+            Some(crate::StrobeStep::Empty) => self.strobe_glow = glows,
+            Some(crate::StrobeStep::Pose { .. }) => self.strobe_glow |= glows,
+            Some(crate::StrobeStep::Over) | None => {}
+        }
+        let strobe_glows = self.strobe_glow && f.strobe.is_some();
+        let glow_on = f.glow && !f.cutout && (glows || trails_glow || strobe_glows);
         // diagnostic: AURORA_GLOW_SKIP bits leave out a family of glowing faces
         // (2 opaque, 4 alpha pool, 8 blended)
         static GLOW_SKIP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -19240,7 +19585,7 @@ impl Backend {
         if let (true, Some(t)) = (self.targets.gtao_shown, &mut self.targets.gtao) {
             let intensity = crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity);
             let frame = crate::gtao::Frame {
-                index: self.frame_index,
+                index: seed,
                 temporal: gtao_temporal_now(),
                 previous_camera: self.prev_view_proj.is_some(),
             };
@@ -19324,12 +19669,7 @@ impl Backend {
                 receivers = Some(crate::shadow_cull::receiver_cone(proj * f.view, near, texel, reach));
             }
             crate::shadow_cull::cascade_caster_planes(
-                &crate::shadow_cull::ReceiverView {
-                    inv_view: f.view.inverse(),
-                    tan_x: 1.0 / proj.x_axis.x.abs().max(1e-6),
-                    tan_y: 1.0 / proj.y_axis.y.abs().max(1e-6),
-                    near: f.near,
-                },
+                &crate::shadow_cull::ReceiverView::new(f.view, proj, f.near),
                 -f.sun_dir.normalize_or(Vec3::Z),
                 near,
                 far,
@@ -19793,8 +20133,12 @@ impl Backend {
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let snapshot = (self.snapshot_id, (self.config.width, self.config.height));
             t.slot_snapshot[slot].set(self.snapshot_window.is_some().then_some(snapshot));
-            let rounds = match (self.rt_now && !rt_still, &self.rt, &self.targets.rt) {
-                (true, Some(rt), Some(targets)) => rt.still_rounds(targets) - 1,
+            let quick = f.strobe.is_some_and(|what| what.quick);
+            let rounds = match (self.rt_now && (!rt_still || quick), &self.rt, &self.targets.rt) {
+                (true, Some(rt), Some(targets)) => {
+                    let ran = if quick { QUICK_ROUNDS } else { 1 };
+                    crate::rt_shadows::rounds_left(ran, rt.still_rounds(targets))
+                }
                 _ => 0,
             };
             t.slot_rounds[slot].set(rounds);
@@ -21288,6 +21632,24 @@ impl Backend {
             }
             self.contact.encode(&mut encoder, t, more);
         }
+        // what is solid in a frame of a strobe (strobe.rs), before the
+        // see-through faces are drawn: some of their orders write the depth,
+        // the view's and a photo's not the same
+        if f.strobe.is_some_and(|what| what.step.compared()) {
+            let contact = self.contact_now && contact_blend && !blend_in_ao_depth;
+            let depth = match &self.targets.solid_depth {
+                Some((solid, _)) if n_blend > 0 && (blend_in_ao_depth || contact) => solid,
+                _ => &self.targets.depth_ss_tex,
+            };
+            let strobe = self.strobe.get_or_insert_with(|| crate::strobe::Strobe::new(&self.device));
+            if strobe.needs_solid(depth.size()) && may_make(snapshot.is_some(), self.oom.extras_ready(Instant::now())) {
+                let (_, refused) = crate::gpu_alloc::scoped(&self.device, || strobe.make_solid(&self.device, depth.size()));
+                if first_use(&mut self.oom, "strobe solid depth", snapshot.is_some(), refused && !self.lost.get()) {
+                    strobe.refused_solid();
+                }
+            }
+            strobe.keep_solid(&mut encoder, depth);
+        }
         mark(&mut encoder, MARK_TRACE_BEGIN);
         // Ray Reconstruction denoises the traced passes itself
         let rr_on = self
@@ -21396,8 +21758,15 @@ impl Backend {
             let rounds = match rt_still {
                 false => 1,
                 true if f.photo_context == crate::types::PhotoContext::Record => 1,
-                true => rt.still_rounds(t),
+                true if f.strobe.is_some_and(|what| what.quick) => rt.still_rounds(t).min(QUICK_ROUNDS),
+                true => match f.lens.map(|what| what.step) {
+                    Some(crate::LensStep::Point(point)) => lens_rounds(rt.still_rounds(t), point.count),
+                    _ => rt.still_rounds(t),
+                },
             };
+            if let Some(place) = compared(f.sum, f.strobe) {
+                rt.same_rays(place == Compared::First, &mut self.compared_rays);
+            }
             if !rt_still && !rt_gi_now {
                 rt.release_screen();
             }
@@ -21511,11 +21880,7 @@ impl Backend {
                     softness: f.shadow_softness,
                     // the TAA accumulates a new pattern each frame (a photo
                     // keeps one, which its tiles share)
-                    phase: if self.taa.is_some() && !photo {
-                        (self.frame_index % 16) as u32
-                    } else {
-                        0
-                    },
+                    phase: if self.taa.is_some() && !photo { (seed % 16) as u32 } else { 0 },
                     photo,
                     tile: photo_part(f.photo_tile),
                 },
@@ -21745,7 +22110,7 @@ impl Backend {
                         // (enhanced water's waves read the water's, env.wgsl
                         // `water_mirror`. Kept with the waves off too: it stays
                         // bound, and wgpu clears a discarded texture that is)
-                        store: if bin == BIN_REFL_WATER {
+                        store: if bin == BIN_REFL_WATER || through_lens(f.lens).is_some() {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -22329,7 +22694,7 @@ impl Backend {
                 let jitter = if self.taa_jitter == glam::Vec2::ZERO {
                     0.0
                 } else {
-                    (self.frame_index % 64) as f32 * 0.618_034 % 1.0
+                    (seed % 64) as f32 * 0.618_034 % 1.0
                 };
                 self.far_terrain
                     .get_or_insert_with(|| crate::far_terrain::FarTerrain::new(&self.device, &self.queue))
@@ -23002,7 +23367,8 @@ impl Backend {
                 reproj: main.motion_reproj,
                 glow: !st_glow.is_empty(),
                 history,
-                cut: self.motion_cut,
+                cut: self.motion_cut || self.fresh,
+                seed: self.compared.then_some(seed as u32),
             };
             let step = Self::ensure_st(
                 &mut self.st,
@@ -23753,6 +24119,77 @@ impl Backend {
             }
             rest(&mut pass);
         }
+        // ---- the lamps a true lens draws apart (true_lens.rs): seen through what is
+        // see-through before them, so before its depth is written
+        if let Some(what) = &f.lens {
+            let post = crate::dof::PostInputs {
+                layout: &self.post_layout,
+                sampler: &self.post_sampler,
+                buffer: &self.post_buffer,
+                glow: &self.glow.views[1],
+            };
+            let lens = self.lens.get_or_insert_with(|| crate::true_lens::TrueLens::new(&self.device));
+            let joining = (snapshot.is_some(), self.lost.get());
+            let sizes = (post_size, world_size);
+            lens_targets(&mut self.oom, lens, &self.device, what, &post, sizes, f.cutout, joining);
+            let point = match &what.step {
+                crate::LensStep::Point(point) => Some(point),
+                crate::LensStep::Over => None,
+            };
+            if let Some(lights) = point.and_then(|point| lens.lights(point, f.cutout)) {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("lens lights"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: lights,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.targets.depth_ss,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                bind_mesh(&mut pass, &self.groups.b);
+                draw(&mut pass, &self.pipelines.lens_light, rg.lens_lights);
+            }
+        }
+        // A true lens joins its pictures by how far what each pixel shows is: the rigged
+        // see-through faces, down to their faintest texels, and not what is behind them.
+        // By that, hair in focus was blurred in front of a far wall.
+        if n_depth > 0 && through_lens(f.lens).is_some() {
+            // (a mirror's glints go by the depth of its image: `mirror_seen`)
+            if let Some(lens) = self.lens.as_mut().filter(|_| mirror.is_none()) {
+                lens.keep_depth(&self.device, &mut encoder, &self.targets.depth_ss);
+            }
+            // (into the depth of one sample, which the depth of field reads: with MSAA
+            // the scene has another)
+            if let Some(fringes) = &self.pipelines.blend_depth_fringe_ss {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("lens rigged blend depth"),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.targets.depth_ss,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                draw_covered(&mut pass, fringes, (b0, n_depth), 0, Coverage::All);
+            } else {
+                let mut pass = begin_scene_b(&mut encoder, &self.targets, "lens rigged blend depth", false, true);
+                bind_mesh(&mut pass, &self.groups.a);
+                draw_covered(&mut pass, &self.pipelines.blend_depth_fringe_depth, (b0, n_depth), 0, Coverage::All);
+            }
+        }
 
         prof.mark("scene_b");
         let st_ran = st_on && self.st.is_some() && self.st_pipes.is_some();
@@ -24009,8 +24446,123 @@ impl Backend {
                 post_src = &taa.history[w];
             }
         }
+        // ---- one picture made of several frames (picture_sum.rs): the light
+        // each has more, in linear light. The passes below read the picture
+        // it shows
+        let mut picture_missing = false;
+        match &f.sum {
+            Some(what) => {
+                let post = crate::dof::PostInputs {
+                    layout: &self.post_layout,
+                    sampler: &self.post_sampler,
+                    buffer: &self.post_buffer,
+                    glow: &self.glow.views[1],
+                };
+                let ready = sum_targets(
+                    &mut self.oom,
+                    &mut self.sums,
+                    &self.device,
+                    what,
+                    &post,
+                    post_size,
+                    snapshot.is_some(),
+                    self.lost.get(),
+                );
+                if ready && let Some(sums) = &mut self.sums {
+                    sums.encode(&self.device, &mut encoder, post_src, post_size, what);
+                }
+                let sums = self.sums.as_ref();
+                // (a frame shown as it is needs none before it)
+                let alone = !what.step.plain() && !matches!(what.shown, crate::SumShown::Sum | crate::SumShown::Final);
+                stats.picture_sum = Some((what.id, ready && (alone || sums.is_some_and(|s| s.complete(what.id, what.nth)))));
+                match sums.filter(|_| ready).and_then(crate::picture_sum::Sums::picture) {
+                    Some(shown) => (post_bg, post_src) = shown,
+                    // (the photo's last frame without the light before it is no
+                    // photo)
+                    None => picture_missing = what.shown == crate::SumShown::Final,
+                }
+            }
+            None => {
+                if let Some(sums) = &mut self.sums {
+                    sums.release();
+                }
+            }
+        }
+        // ---- the poses of a strobe made one picture (strobe.rs): in Solid they
+        // are one scene, with a depth of its own for the passes below; as Ghosts
+        // each has its own lens, after it
+        let rays = match f.strobe {
+            _ if !self.rt_now => crate::strobe::Rays::None,
+            Some(what) if what.quick => crate::strobe::Rays::Few,
+            _ => crate::strobe::Rays::All,
+        };
+        let strobe = &mut self.strobe;
+        let (solid, ghosts) = match &f.strobe {
+            Some(what) if what.style == crate::StrobeStyle::Solid => (Some((what, strobe)), None),
+            Some(what) => (None, Some((what, strobe))),
+            None => {
+                if let Some(strobe) = strobe {
+                    strobe.release();
+                }
+                (None, None)
+            }
+        };
+        let joining = (snapshot.is_some(), self.lost.get());
+        if let Some((what, strobe)) = solid {
+            let post = crate::dof::PostInputs {
+                layout: &self.post_layout,
+                sampler: &self.post_sampler,
+                buffer: &self.post_buffer,
+                glow: &self.glow.views[1],
+            };
+            let gpu = (&self.device, &self.queue);
+            let input = (post_src, post_depth);
+            let (whole, shown) = join_strobe(
+                &mut self.oom,
+                strobe,
+                gpu,
+                &mut encoder,
+                what,
+                input,
+                &post,
+                post_size,
+                rays,
+                joining,
+            );
+            stats.strobe = Some((what.id, whole));
+            match shown {
+                Some(shown) => (post_bg, post_src, post_depth) = shown,
+                None => picture_missing |= what.shown == crate::StrobeShown::Final,
+            }
+        }
+        // (as it is before the lens: a true one tells the lamps in it)
+        let sharp = post_src.clone();
+        // (which goes by the depth of what a mirror shows, where there is one and the
+        // scene is drawn at the image's own size)
+        let mirror_seen = match (through_lens(f.lens), &mirror, &self.targets.mirror) {
+            (Some(_), Some(mirror), Some(image)) if post_size == world_size => {
+                let lens = self.lens.get_or_insert_with(|| crate::true_lens::TrueLens::new(&self.device));
+                if lens.needs_seen(world_size) && may_make(snapshot.is_some(), self.oom.extras_ready(Instant::now())) {
+                    let device = &self.device;
+                    let (_, refused) = crate::gpu_alloc::scoped(device, || lens.make_seen(device, world_size));
+                    // (a photo goes without too: it is a detail)
+                    if first_use(&mut self.oom, "true lens depth", false, refused && !self.lost.get()) {
+                        lens.refused_seen();
+                    }
+                }
+                let seen = crate::true_lens::MirrorSeen {
+                    depth: &image.depth,
+                    mirror,
+                    inv_view_proj: (fu.proj * fu.view).inverse(),
+                };
+                lens.seen(&self.device, &self.queue, &mut encoder, post_depth, &seen).cloned()
+            }
+            _ => None,
+        };
+        let mut post_depth = mirror_seen.as_ref().unwrap_or(post_depth);
         // ---- depth of field, on the resolved (and TAA-steady) image,
         // before the glow and the tone mapping (not in probe captures)
+        let lens_drawn = std::cell::Cell::new(false);
         match &f.dof {
             Some(params)
                 if dof_targets(
@@ -24030,6 +24582,7 @@ impl Backend {
                 ) =>
             {
                 let dof = self.dof.as_mut().expect("made by dof_targets");
+                lens_drawn.set(true);
                 // the lights of the scene, which its discs are drawn for
                 if let Some(lights) = dof.lights() {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -24079,6 +24632,33 @@ impl Backend {
                 if let Some(dof) = &mut self.dof {
                     dof.release();
                 }
+            }
+        }
+        if let Some((what, strobe)) = ghosts {
+            let post = crate::dof::PostInputs {
+                layout: &self.post_layout,
+                sampler: &self.post_sampler,
+                buffer: &self.post_buffer,
+                glow: &self.glow.views[1],
+            };
+            let gpu = (&self.device, &self.queue);
+            let input = (post_src, post_depth);
+            let (whole, shown) = join_strobe(
+                &mut self.oom,
+                strobe,
+                gpu,
+                &mut encoder,
+                what,
+                input,
+                &post,
+                post_size,
+                rays,
+                joining,
+            );
+            stats.strobe = Some((what.id, whole));
+            match shown {
+                Some(shown) => (post_bg, post_src, post_depth) = shown,
+                None => picture_missing |= what.shown == crate::StrobeShown::Final,
             }
         }
         // ---- motion blur, on the resolved image and its depth of field,
@@ -24140,6 +24720,75 @@ impl Backend {
                 }
             }
         }
+        // ---- the points of a lens made one picture (true_lens.rs)
+        match &f.lens {
+            Some(what) => {
+                let lens = self.lens.get_or_insert_with(|| crate::true_lens::TrueLens::new(&self.device));
+                let input = crate::true_lens::Input {
+                    picture: post_src,
+                    sharp: &sharp,
+                    depth: post_depth,
+                    lights: None,
+                    proj: fu.proj,
+                    cutout: f.cutout,
+                };
+                let whole = lens.take(&self.device, &self.queue, &mut encoder, &input, post_size, what);
+                stats.lens = Some((what.id, whole));
+                match lens.picture() {
+                    Some(shown) => (post_bg, post_src) = shown,
+                    None => picture_missing |= what.shown == crate::LensShown::Final,
+                }
+            }
+            None => {
+                if let Some(lens) = &mut self.lens {
+                    lens.release();
+                }
+            }
+        }
+        // ---- the trails of the lights moved through the photo, over the
+        // picture and its depth of field (light_trail.rs)
+        match &f.sum {
+            Some(what) if !f.trails.is_empty() && what.shown != crate::SumShown::Nothing && !picture_missing => {
+                let post = crate::dof::PostInputs {
+                    layout: &self.post_layout,
+                    sampler: &self.post_sampler,
+                    buffer: &self.post_buffer,
+                    glow: &self.glow.views[1],
+                };
+                // (the view's picture is shown again next frame, unless the
+                // lens made another of it)
+                let own = (!lens_drawn.get() && what.shown != crate::SumShown::Final).then_some(&post);
+                if trail_targets(
+                    &mut self.oom,
+                    &mut self.trails,
+                    &self.device,
+                    own,
+                    post_size,
+                    snapshot.is_some(),
+                    self.lost.get(),
+                ) && let Some(trails) = &mut self.trails
+                {
+                    let frame = crate::light_trail::TrailFrame {
+                        picture: post_src,
+                        depth: post_depth,
+                        view: f.view,
+                        proj: f.proj,
+                        size: post_size,
+                        lens: f.dof.as_ref().filter(|_| lens_drawn.get()),
+                    };
+                    if let Some(over) = trails.encode(&self.device, &self.queue, &mut encoder, &frame, &f.trails) {
+                        (post_bg, post_src) = over;
+                    }
+                }
+            }
+            // (between the frames of a photo they wait for its last one)
+            Some(what) if what.shown == crate::SumShown::Nothing => {}
+            _ => {
+                if let Some(trails) = &mut self.trails {
+                    trails.release();
+                }
+            }
+        }
         self.prev_view_proj = Some(unjittered_vp);
         self.prev_motion_view = Some(motion_camera);
         // the camera the depth was drawn with, jitter included: unprojected
@@ -24193,6 +24842,7 @@ impl Backend {
         // the viewfinder's histogram, of the live view only
         if let Some(exposure) = histogram
             && snapshot.is_none()
+            && !self.compared
         {
             self.histogram.encode(&self.queue, &mut encoder, exposure);
         }
@@ -24220,8 +24870,13 @@ impl Backend {
             };
             let ready = shafts_targets(&mut self.oom, &mut self.sun_shafts, &self.device, &post, post_size, self.lost.get());
             let forward = crate::light_tiles::view_forward(f.view);
+            // (over a picture seen through a lens: as its middle sees them)
+            let image_vp = match f.lens.map(|what| what.step) {
+                Some(crate::LensStep::Point(point)) => point.middle_proj * point.middle,
+                _ => unjittered_vp,
+            };
             if ready
-                && let Some(sun) = crate::sun_shafts::sun_on_image(unjittered_vp, forward, f.sun_dir, f.sun_visible)
+                && let Some(sun) = crate::sun_shafts::sun_on_image(image_vp, forward, f.sun_dir, f.sun_visible)
                 && let Some(s) = &self.sun_shafts
                 && let Some(bg) = s.encode(&self.device, &self.queue, &mut encoder, post_bg, post_depth, sun, shafts * sun.fade)
             {
@@ -25348,7 +26003,7 @@ impl Backend {
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
             self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout, false);
-        } else if snapshot.is_some() {
+        } else if snapshot.is_some() && !self.snapshot_more && !picture_missing {
             capture = self.encode_capture(&mut encoder, surface_tex.texture(), true);
         }
         // finish() validates, tracks and encodes every command of its
@@ -25692,13 +26347,23 @@ impl Backend {
         );
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
+        if let Some(strobe) = &mut self.strobe {
+            strobe.seen((self.last_inv_vp, self.last_curvature));
+        }
+        if rejected || draw_rejected {
+            // (nor what it added to a picture made of several, which would be saved
+            // without it once its last frame is drawn)
+            self.sums.iter_mut().for_each(crate::picture_sum::Sums::spoiled);
+            self.strobe.iter_mut().for_each(crate::strobe::Strobe::spoiled);
+            self.lens.iter_mut().for_each(crate::true_lens::TrueLens::spoiled);
+        }
         if self.rt_now
             && let Some(rt) = &mut self.rt
         {
             stats.traced = !draw_rejected;
             self.rt_retired.submit(&self.queue, rt.submitted(!draw_rejected));
         }
-        if self.shutter_now.is_some() {
+        if self.shutter_now.is_some() || self.snapshot_more {
             self.sub_frames.submitted(submission.clone());
         }
         self.gpu_frames.submitted(index, submission);
@@ -27319,6 +27984,112 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(reprojected > 0.3, "reprojection, rounded: {reprojected} px");
     }
 
+    /// A photo refused is planned again in smaller parts at once: told to wait
+    /// for the ones before, each of them would be refused without being tried.
+    #[test]
+    fn a_photo_does_not_wait_for_what_it_needs() {
+        assert!(may_make(true, false) && may_make(true, true));
+        assert!(may_make(false, true) && !may_make(false, false), "the view does");
+        assert!(crate::SumStep::Rebase.plain());
+    }
+
+    /// The plain frames of a sum have one jitter and one noise, the base's:
+    /// they are compared pixel by pixel. The others go on.
+    #[test]
+    fn the_frames_of_one_sum_share_their_jitter() {
+        use crate::SumStep::{Add, Base, Over, Rebase, Scene};
+        let mut first = 0;
+        let mut number = |step: Option<crate::SumStep>, frame: u64| {
+            let shown = crate::SumShown::Kept;
+            let sum = |step| crate::PictureSum {
+                id: 1,
+                step,
+                shown,
+                nth: 1,
+            };
+            of_the_first(compared(step.map(sum), None), &mut first, frame)
+        };
+        assert_eq!(number(Some(Scene), 39), 39);
+        assert_eq!(number(Some(Base), 40), 40);
+        assert_eq!(number(Some(Add), 41), 40);
+        // (the window's own frame, between two of a photo's)
+        assert_eq!(number(Some(Over), 42), 42);
+        assert_eq!(number(None, 43), 43);
+        assert_eq!(number(Some(Add), 57), 40);
+        assert_eq!(number(Some(Rebase), 58), 58);
+        assert_eq!(number(Some(Add), 59), 58);
+        assert_eq!(number(Some(Base), 60), 60);
+        assert_eq!(number(Some(Add), 61), 60);
+        assert!(Base.plain() && Add.plain());
+        assert!(!Scene.plain() && !Over.plain(), "the scene shown is a frame as good as any");
+    }
+
+    /// So do the poses of a strobe, from the scene without them on.
+    #[test]
+    fn the_frames_of_a_strobe_share_the_first_ones_noise() {
+        use crate::StrobeStep::{Empty, Over, Pose};
+        let pose = Pose { strength: 0.5 };
+        let mut first = 0;
+        let mut number = |step: Option<crate::StrobeStep>, frame: u64| {
+            let what = |step| crate::StrobeFrame {
+                id: 1,
+                step,
+                shown: crate::StrobeShown::Kept,
+                style: crate::StrobeStyle::Solid,
+                nth: 1,
+                quick: false,
+            };
+            of_the_first(compared(None, step.map(what)), &mut first, frame)
+        };
+        assert_eq!(number(Some(Over), 9), 9);
+        assert_eq!(number(Some(Empty), 10), 10);
+        assert_eq!(number(Some(pose), 11), 10);
+        // (the window's own frame, between two of a photo's)
+        assert_eq!(number(Some(Over), 12), 12);
+        assert_eq!(number(None, 13), 13);
+        assert_eq!(number(Some(pose), 14), 10);
+        assert_eq!(number(Some(Empty), 15), 15);
+        assert!(Empty.compared() && pose.compared() && !Over.compared());
+    }
+
+    /// The points of a lens show one instant, and each has a jitter and a noise of its
+    /// own, which their average smooths out.
+    #[test]
+    fn the_points_of_a_lens_share_the_first_ones_clock() {
+        let point = crate::lens_point(32, 0, Default::default());
+        let what = |nth, step| crate::LensPicture {
+            id: 1,
+            step,
+            shown: crate::LensShown::Kept,
+            nth,
+        };
+        let mut first = 0;
+        let mut clock = |what: Option<crate::LensPicture>, now: u64| of_the_first(through_lens(what), &mut first, now);
+        assert_eq!(clock(Some(what(1, crate::LensStep::Point(point))), 10), 10);
+        assert_eq!(clock(Some(what(2, crate::LensStep::Point(point))), 11), 10);
+        // (the window's own frame, between two of a photo's)
+        assert_eq!(clock(Some(what(0, crate::LensStep::Over)), 12), 12);
+        assert_eq!(clock(None, 13), 13);
+        assert_eq!(clock(Some(what(32, crate::LensStep::Point(point))), 14), 10);
+        assert_eq!(clock(Some(what(1, crate::LensStep::Point(point))), 15), 15);
+        // over a pixel, evenly
+        let all: Vec<glam::Vec2> = (1..=64).map(lens_jitter).collect();
+        assert!(all.iter().all(|j| j.abs().max_element() <= 0.5));
+        let middle = all.iter().sum::<glam::Vec2>() / 64.0;
+        assert!(middle.length() < 0.03, "{middle}");
+        let spread = all.iter().map(|j| j.x * j.x + j.y * j.y).sum::<f32>() / 64.0;
+        assert!((spread - 1.0 / 6.0).abs() < 0.02, "{spread}");
+    }
+
+    #[test]
+    fn the_pictures_of_a_lens_share_a_photos_rays_out() {
+        assert_eq!([32, 128, 256].map(|n| lens_rounds(32, n)), [1, 1, 1]);
+        assert_eq!((lens_rounds(32, 10), lens_rounds(1, 64)), (4, 1));
+        for count in 32..=256 {
+            assert!(lens_rounds(32, count) * count >= 32);
+        }
+    }
+
     #[test]
     fn taa_static_reprojection_follows_the_camera_from_the_jittered_sample() {
         use glam::{DMat4, DVec3, DVec4, Vec2};
@@ -28232,6 +29003,47 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // from region positions the sky shook by about a pixel (#1059)
         assert!(world > 0.3, "{world}");
         assert!(rotation < 0.02, "{rotation}");
+    }
+
+    /// The shadow maps are those of the middle of a true lens: they hold what any of its
+    /// points sees, beside the view too, or it would be in the sun there.
+    #[test]
+    fn the_shadow_maps_cover_what_a_lens_sees() {
+        let eye = Vec3::new(120.0, 130.0, 25.0);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(0.6, 1.8, 0.1);
+        let splits = [7.68, 28.8, 96.0];
+        let (radius, focus) = (0.1, 2.0);
+        for turn in 0..24 {
+            let ahead = glam::Vec2::from_angle(turn as f32 * 0.26).extend(-0.1);
+            let middle = glam::camera::rh::view::look_at_mat4(eye, eye + ahead, Vec3::Z);
+            let lens = crate::LensPoint {
+                radius,
+                circle: [40.0, focus],
+                middle,
+                ..crate::lens_point(32, 0, Default::default())
+            };
+            let light = Vec3::new(0.3, -0.2, -0.8).normalize();
+            let mut near = 0.1;
+            for (c, far) in splits.into_iter().enumerate() {
+                let square = cascade_square(middle.inverse(), (0.3_f32.tan(), 1.8), (near, far), light, 2048, Some(&lens));
+                for k in 0..32 {
+                    let by = glam::Vec2::from_angle(k as f32 * 0.7) * radius;
+                    // (aurora-viewer, snapshot/true_lens.rs `aim`)
+                    let view = glam::Mat4::from_translation(-by.extend(0.0)) * middle;
+                    let mut seen = proj;
+                    seen.z_axis.x -= proj.x_axis.x * by.x / focus;
+                    seen.z_axis.y -= proj.y_axis.y * by.y / focus;
+                    for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                        // (a slice's corners are what is farthest from its middle)
+                        let through = seen.inverse().project_point3(Vec3::new(x, y, 0.5));
+                        let p = view.inverse().transform_point3(through * (far / -through.z));
+                        let at = square.project_point3(p);
+                        assert!(at.x.abs() <= 1.0 && at.y.abs() <= 1.0, "cascade {c}, turned {turn}, by {by}: {at}");
+                    }
+                }
+                near = far;
+            }
+        }
     }
 
     #[test]

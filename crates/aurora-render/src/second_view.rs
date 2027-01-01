@@ -276,6 +276,11 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.photo_job = None;
     params.film_job = None;
     params.film_dt = None;
+    // (the window's picture is the one that is painted in)
+    params.sum = None;
+    params.strobe = None;
+    params.lens = None;
+    params.trails = Default::default();
     params.part_pick = None;
     // focused for the window's camera
     params.dof = None;
