@@ -21,10 +21,12 @@
 //! indra/newview/llvoavatar.cpp; Firestorm and Alchemy the same).
 //!
 //! Here each part is tested on its own instead of one box around all of
-//! them, and only those that reach out of the body's ball, a few in a crowd:
-//! the sync, which visits each worn object at least every
-//! `sync_sets::LOD_SECONDS`, keeps their list (`Scene::note_worn_reach`).
-//! They only matter while there are more avatars than places. A part that
+//! them, so that someone behind the camera takes no place for wings that are
+//! behind it too, and only those that reach out of the body's ball, a few in
+//! a crowd. The sync keeps their list (`Scene::note_worn_reach`): it comes
+//! back to each worn object every `sync_sets::LOD_SECONDS` or so, and what
+//! was just put on counts from then. They only matter while there are more
+//! avatars than places. A part that
 //! draws nothing (transparent faces) does not count, where the reference
 //! viewers stretch the extents by it: it would take a place for nothing on
 //! screen.
