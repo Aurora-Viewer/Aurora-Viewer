@@ -1148,7 +1148,7 @@ impl Scene {
         include_hidden: bool,
         mode: FacePick,
     ) -> Option<pick::FaceHit> {
-        self.face_hit_in(world, idx, ray, now, include_hidden, mode, None)
+        self.face_hit_in(world, idx, ray, now, include_hidden, mode, None, f32::INFINITY)
     }
 
     pub(super) fn geometry_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), now: Instant) -> Option<pick::FaceHit> {
@@ -1182,9 +1182,20 @@ impl Scene {
     /// `face_hit` against the full-detail geometry held for foot placement
     /// (`foot_support`) once it is built, the drawn one until then.
     pub(super) fn support_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), now: Instant) -> Option<pick::FaceHit> {
+        self.support_hit_bounded(world, idx, ray, f32::INFINITY, now)
+    }
+
+    pub(super) fn support_hit_bounded(
+        &self,
+        world: &World,
+        idx: usize,
+        ray: (Vec3, Vec3),
+        max_t: f32,
+        now: Instant,
+    ) -> Option<pick::FaceHit> {
         let id = world.objects.get(idx)?.full_id;
         let held = self.foot_support.key(idx, id).filter(|key| self.geom_ready(key).is_some());
-        self.face_hit_in(world, idx, ray, now, true, FacePick::Geometry, held)
+        self.face_hit_in(world, idx, ray, now, true, FacePick::Geometry, held, max_t)
     }
 
     /// `face_hit_mode` against `geometry` (another detail level of the
@@ -1199,6 +1210,7 @@ impl Scene {
         include_hidden: bool,
         mode: FacePick,
         geometry: Option<GeomKey>,
+        max_t: f32,
     ) -> Option<pick::FaceHit> {
         let o = world.objects.get(idx)?;
         let g = self.gpu.get(idx)?;
@@ -1224,7 +1236,10 @@ impl Scene {
         let inv = model.inverse();
         let counts = &self.exact_tests;
         counts.objects.fetch_add(1, Relaxed);
-        ray_box(inv.transform_point3(ray.0), inv.transform_vector3(ray.1), geom.min, geom.max)?;
+        let box_t = ray_box(inv.transform_point3(ray.0), inv.transform_vector3(ray.1), geom.min, geom.max)?;
+        if box_t > max_t {
+            return None;
+        }
         counts.boxes.fetch_add(1, Relaxed);
         let faces = geom.pick_faces.iter().enumerate().filter_map(|(face, f)| {
             if mode == FacePick::Inventory {
@@ -1438,7 +1453,7 @@ impl Scene {
         // Collisions still use both sides; interactions follow what is drawn.
         let mut best: Option<pick::FaceHit> = None;
         for f in faces {
-            let bound = best.as_ref().map_or(f32::INFINITY, |b| b.t);
+            let bound = best.as_ref().map_or(max_t, |b| b.t);
             let two_sided = mode == FacePick::Geometry || self.face_double_sided(world, o, f.face);
             if let Some((hit, tri)) = self.face_nearest_in(&geom, idx, &f, origin, dir, two_sided, bound, legacy_linear) {
                 best = Some(build_hit(&f, tri, &hit));

@@ -6882,7 +6882,7 @@ impl Scene {
     /// Sphere of an avatar's system body as posed by its current palette
     /// (joint boxes of the skinned vertices, as `animesh::posed_bounds`),
     /// for culling and occlusion; None before a sane pose exists.
-    fn posed_avatar_sphere(&mut self, _id: Uuid, palette_base: u32, binds: u32, model: Mat4, pos: Vec3) -> Option<(Vec3, f32)> {
+    fn posed_avatar_sphere(&mut self, id: Uuid, palette_base: u32, binds: u32, model: Mat4, pos: Vec3) -> Option<(Vec3, f32)> {
         if self.system_bounds.is_empty() {
             let mut boxes = HashMap::<u8, (Vec3, Vec3)>::new();
             for i in 0..self.avatar_lib.parts.len() {
@@ -6897,11 +6897,21 @@ impl Scene {
                 .map(|(joint, (min, max))| animesh::JointBounds { joint, min, max })
                 .collect();
         }
-        let (c, r) = animesh::posed_bounds(&self.system_bounds, |j| {
+        let (c, mut r) = animesh::posed_bounds(&self.system_bounds, |j| {
             let b = self.skin_binds.list().get(binds as usize + j as usize)?;
             let p = self.palettes.get(palette_base as usize + b.joint[0] as usize)?;
             Some(model * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&b.inverse_bind))
         })?;
+        let st_active = self
+            .palettes
+            .get(palette_base as usize + anim::AVATAR_SOFT_TISSUE)
+            .is_some_and(|m| m[3][3] == aurora_render::AVATAR_SNOW_MARK)
+            || (self.soft_tissue.tier == soft_tissue::SoftTissueTier::ModalRom
+                && self.soft_tissue.active()
+                && self.soft_tissue_states.contains_key(&id));
+        if st_active {
+            r += aurora_render::SOFT_TISSUE_MARGIN;
+        }
         // a palette not posed yet collapses the body (or throws it away)
         (c.is_finite() && (0.3..8.0).contains(&r) && c.distance(pos) < 4.0).then_some((c, r))
     }
@@ -9783,21 +9793,23 @@ impl Scene {
             let (_, sr, sp) = model.to_scale_rotation_translation();
             (sp, sr.normalize())
         };
-        let own = owner == world.agent_id || self.watched.contains(&owner);
+        let is_self = owner == world.agent_id;
+        let prioritized = is_self || self.watched.contains(&owner);
         let distance = position.distance(eye);
-        let is_impostor = !own && self.far_avatars.contains_key(&idx);
+        let is_impostor = !prioritized && self.far_avatars.contains_key(&idx);
         let use_enhanced =
-            self.soft_tissue_rig.is_some() && !is_impostor && self.soft_tissue.applies_to(own, distance, self.soft_tissue_active_frame);
-        let params = worn_params
-            .or_else(|| (use_enhanced && self.soft_tissue.allows_fallback(own)).then(|| Arc::new(body_physics::Params::fallback(male))));
+            self.soft_tissue_rig.is_some() && !is_impostor && self.soft_tissue.applies_to(is_self, distance, self.soft_tissue_active_frame);
+        let params = worn_params.or_else(|| {
+            (use_enhanced && self.soft_tissue.allows_fallback(is_self)).then(|| Arc::new(body_physics::Params::fallback(male)))
+        });
         let Some(params) = params else {
             self.physics.remove(&owner);
             self.soft_tissue_states.remove(&owner);
             return None;
         };
-        let update = self.body_physics.updates(own, distance);
+        let update = self.body_physics.updates(prioritized, distance);
         if use_enhanced {
-            if !own {
+            if !is_self {
                 self.soft_tissue_active_frame += 1;
             }
             self.physics.remove(&owner);
@@ -9805,7 +9817,7 @@ impl Scene {
                 .soft_tissue_states
                 .remove(&owner)
                 .unwrap_or_else(|| soft_tissue::SoftTissueState::new(now));
-            state.set_own(own);
+            state.set_own(is_self);
             let water_z = world.main_water_height();
             let submersion = ((water_z - (position.z - 0.15)) / 0.70).clamp(0.0, 1.0);
             state.set_submersion(submersion);

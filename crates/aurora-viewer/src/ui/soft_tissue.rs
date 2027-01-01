@@ -539,10 +539,10 @@ fn show_tab_general(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                     tr!("soft-tissue-tip-max-distance"),
                     &mut s.max_distance,
                     d.max_distance,
-                    8.0..=96.0,
+                    SoftTissueSettings::MAX_DISTANCE_RANGE,
                     1.0,
                     0,
-                    " m",
+                    tr!("soft-tissue-unit-m-suffix"),
                 ) {
                     changed = true;
                 }
@@ -671,7 +671,7 @@ fn show_tab_general(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                 0.15..=2.0,
                 0.05,
                 2,
-                " m",
+                tr!("soft-tissue-unit-m-suffix"),
             );
         },
     );
@@ -948,7 +948,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                     tr!("soft-tissue-tip-collision-softness"),
                     &mut s.collision_softness,
                     d.collision_softness,
-                    0.0..=1.0,
+                    SoftTissueSettings::COLLISION_SOFTNESS_RANGE,
                     0.02,
                     2,
                     "",
@@ -1107,7 +1107,7 @@ fn show_tab_contact(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
                 0.025..=0.14,
                 0.005,
                 3,
-                " m",
+                tr!("soft-tissue-unit-m-suffix"),
             );
         });
     });
@@ -1875,6 +1875,26 @@ fn body_part_card(
     extra_dirty: bool,
     extra: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
+    let mut extra = Some(extra);
+    body_part_card_impl(ui, p, id, title, tip, z, dz, extra_dirty, &mut |ui, enabled| {
+        if let Some(f) = extra.take() {
+            f(ui, enabled);
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn body_part_card_impl(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: &str,
+    title: &str,
+    tip: &str,
+    z: &mut ZoneTuning,
+    dz: &ZoneTuning,
+    extra_dirty: bool,
+    extra: &mut dyn FnMut(&mut egui::Ui, bool),
+) -> bool {
     let mut edited = false;
     let dirty = extra_dirty
         || z.enabled != dz.enabled
@@ -2004,7 +2024,7 @@ fn fit_part_card(
                         -max_cm..=max_cm,
                         0.1,
                         1,
-                        " cm",
+                        tr!("soft-tissue-unit-cm-suffix"),
                         preview,
                         ring_target,
                     ) {
@@ -2022,7 +2042,7 @@ fn fit_part_card(
                         -max_cm..=max_cm,
                         0.1,
                         1,
-                        " cm",
+                        tr!("soft-tissue-unit-cm-suffix"),
                         preview,
                         ring_target,
                     ) {
@@ -2040,7 +2060,7 @@ fn fit_part_card(
                         -max_cm..=max_cm,
                         0.1,
                         1,
-                        " cm",
+                        tr!("soft-tissue-unit-cm-suffix"),
                         preview,
                         ring_target,
                     ) {

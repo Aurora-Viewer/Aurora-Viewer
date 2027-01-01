@@ -840,7 +840,8 @@ fn soft_tissue_skin(rec: DrawRecord, in: VsIn, skin: mat4x4<f32>, use_prev: bool
         return g_skin;
     }
 
-    if (zw_sum < 1e-3 && ew_sum < 1e-3) {
+    let groin_pelvis_fallback = groin_active && groin_pelvis_w > 0.25 && groin_w <= 1e-3;
+    if (zw_sum < 1e-3 && ew_sum < 1e-3 && !groin_pelvis_fallback) {
         // Phase 4: Identity-preserving facial & cartilage evaluation (slots +20..+29).
         let face_meta = st_pal(st_base + 22u, use_prev);
         let face_mask = u32(max(face_meta[1].w, 0.0) + 0.5);

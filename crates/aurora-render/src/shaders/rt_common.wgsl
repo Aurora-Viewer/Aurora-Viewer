@@ -270,12 +270,58 @@ fn st_rt_face_layers(fz: u32, zr: f32, ear_cant: f32) -> vec3<f32> {
     }
 }
 
+fn st_rt_apply_tilt(
+    skin: mat4x4<f32>,
+    p_skel: vec3<f32>,
+    local_n: vec3<f32>,
+    delta: vec3<f32>,
+    tilt_acc: vec3<f32>,
+    tilt_w: f32,
+    max_w: f32,
+) -> mat4x4<f32> {
+    if (dot(delta, delta) < 1e-12 && tilt_w < 1e-4) {
+        return skin;
+    }
+    if (tilt_w > 1e-4) {
+        let n_lin = mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);
+        let n_raw = n_lin * local_n;
+        if (dot(n_raw, n_raw) > 1e-8 && dot(tilt_acc, tilt_acc) > 1e-8) {
+            let n0 = normalize(n_raw);
+            let n1 = normalize(mix(n0, normalize(tilt_acc), clamp(tilt_w, 0.0, max_w)));
+            let c = clamp(dot(n0, n1), -1.0, 1.0);
+            if (c < 0.99995 && c > -0.95) {
+                let v = cross(n0, n1);
+                let s2 = dot(v, v);
+                if (s2 > 1e-10) {
+                    let k = (1.0 - c) / s2;
+                    let rot = mat3x3<f32>(
+                        vec3<f32>(c + v.x * v.x * k, v.z + v.x * v.y * k, -v.y + v.x * v.z * k),
+                        vec3<f32>(-v.z + v.y * v.x * k, c + v.y * v.y * k, v.x + v.y * v.z * k),
+                        vec3<f32>(v.y + v.z * v.x * k, -v.x + v.z * v.y * k, c + v.z * v.z * k),
+                    );
+                    let t_out = p_skel + delta - rot * (p_skel - skin[3].xyz);
+                    return mat4x4<f32>(
+                        vec4<f32>(rot * skin[0].xyz, 0.0),
+                        vec4<f32>(rot * skin[1].xyz, 0.0),
+                        vec4<f32>(rot * skin[2].xyz, 0.0),
+                        vec4<f32>(t_out, 1.0),
+                    );
+                }
+            }
+        }
+    }
+    var out_skin = skin;
+    out_skin[3] = vec4<f32>(skin[3].xyz + delta, skin[3].w);
+    return out_skin;
+}
+
 fn soft_tissue_skin_rt(
     flags: vec4<u32>,
     j: vec4<u32>,
     w: vec4<f32>,
     ws: f32,
     pos: vec3<f32>,
+    norm: vec3<f32>,
     skin: mat4x4<f32>,
 ) -> mat4x4<f32> {
     let base = flags.y;
@@ -415,6 +461,8 @@ fn soft_tissue_skin_rt(
         let base_env = exp(-pow(base_d / max(g_r * 1.65, 0.032), 2.0)) * (1.0 - smoothstep(0.18, 0.60, s_raw));
         g_delta += g_sec * (base_env * 0.85 * g_mask);
 
+        var g_tilt_acc = vec3<f32>(0.0);
+        var g_tilt_w = 0.0;
         if (g_indent > 1e-4) {
             let g_cap_n = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
             let g_pln_n = min(u32(max(head[1].y, 0.0) + 0.5), 4u);
@@ -443,6 +491,9 @@ fn soft_tissue_skin_rt(
                     if (tl > 1e-4) {
                         g_delta += (tang / tl) * (pen * g_poiss * 0.72 * g_rim * g_mask);
                     }
+                    let tw = clamp((pen / g_r) * 0.55 * g_mask, 0.0, 0.55);
+                    g_tilt_acc += n * tw;
+                    g_tilt_w += tw;
                 }
             }
             let p_cur2 = p_g + g_delta;
@@ -467,6 +518,9 @@ fn soft_tissue_skin_rt(
                     if (tl > 1e-4) {
                         g_delta += (tang / tl) * (pen * g_poiss * 0.68 * g_rim * fade * g_mask);
                     }
+                    let tw = clamp((pen / g_r) * 0.50 * fade * g_mask, 0.0, 0.50);
+                    g_tilt_acc += pn * tw;
+                    g_tilt_w += tw;
                 }
             }
         }
@@ -482,9 +536,21 @@ fn soft_tissue_skin_rt(
                 let amp = min(sqrt(amp2), 0.026);
                 let wn = w1.xyz * inverseSqrt(amp2);
                 let w_rad = clamp(w0.w, 0.018, 0.065);
-                let u = length(p_gw - w0.xyz) / w_rad;
+                let rel_w = p_gw - w0.xyz;
+                let u = length(rel_w) / w_rad;
                 if (u < 2.6) {
-                    g_delta += wn * (amp * exp(-u * u * 1.05) * cos(u * 4.6 - w1.w) * g_mask);
+                    let env = exp(-u * u * 1.05);
+                    let arg = u * 4.6 - w1.w;
+                    let osc = cos(arg);
+                    g_delta += wn * (amp * env * osc * g_mask);
+                    let rt = rel_w - wn * dot(rel_w, wn);
+                    let rtl = length(rt);
+                    if (rtl > 1e-4) {
+                        let slope = clamp((amp * env * (-2.1 * u * osc - 4.6 * sin(arg)) / w_rad) * 1.3, -0.75, 0.75);
+                        let tw = clamp(abs(slope) * 0.65 * g_mask, 0.0, 0.50);
+                        g_tilt_acc += normalize((-wn) + (rt / rtl) * slope) * tw;
+                        g_tilt_w += tw;
+                    }
                 }
             }
         }
@@ -492,12 +558,11 @@ fn soft_tissue_skin_rt(
         let max_gd = g_r * 1.65;
         let gd_l = length(g_delta);
         g_delta = select(g_delta, g_delta * (max_gd / gd_l), gd_l > max_gd);
-        var g_skin = skin;
-        g_skin[3] = vec4<f32>(skin[3].xyz + g_delta, skin[3].w);
-        return g_skin;
+        return st_rt_apply_tilt(skin, p_g, norm, g_delta, g_tilt_acc, g_tilt_w, 0.55);
     }
 
-    if (zw_sum < 1e-3 && ew_sum < 1e-3) {
+    let groin_pelvis_fallback = groin_active && groin_pelvis_w > 0.25 && groin_w <= 1e-3;
+    if (zw_sum < 1e-3 && ew_sum < 1e-3 && !groin_pelvis_fallback) {
         // Facial zones (slots +20..+29).
         let face_meta = palettes[st_base + 22u];
         let face_mask = u32(max(face_meta[1].w, 0.0) + 0.5);
@@ -581,6 +646,8 @@ fn soft_tissue_skin_rt(
             }
         }
 
+        var f_tilt = vec3<f32>(0.0);
+        var f_tilt_w = 0.0;
         if ((face_mask & 4u) != 0u && ear_any <= 0.20 && eye_guard > 1e-3) {
             let fm = palettes[st_base + 26u];
             let pa = fm[0].xyz;
@@ -599,6 +666,9 @@ fn soft_tissue_skin_rt(
                     let seal_band = exp(-(sd_seal / 0.011) * (sd_seal / 0.011));
                     let pw = lip_press * lip_puff * seal_band * corner_w * w_l;
                     f_delta += lip_up * (lip_side * 0.0040 * pw) + head_fwd * (0.0030 * pw);
+                    let tw_l = clamp(pw * 0.45, 0.0, 0.42);
+                    f_tilt += normalize(head_fwd + lip_up * (lip_side * 0.35)) * tw_l;
+                    f_tilt_w += tw_l;
                 }
                 if (w_l > dom_f_mask) { dom_fz = 2u; dom_f_mask = w_l; dom_f_r = zr; dom_f_out = head_fwd; dom_f_scale = clamp(fm[3].w, 0.35, 2.6); }
             }
@@ -696,6 +766,9 @@ fn soft_tissue_skin_rt(
                             f_delta += (tang_f / tl) * (min(comp.y, dom_f_r * 0.55) * spill_g * dom_f_mask);
                         }
                     }
+                    let tw_f = clamp((comp.x / max(dom_f_r, 0.015)) * 0.85 * dom_f_mask, 0.0, 0.55);
+                    f_tilt += (-n) * tw_f;
+                    f_tilt_w += tw_f;
                 }
             }
             if (f_plane_count > 0u) {
@@ -727,6 +800,9 @@ fn soft_tissue_skin_rt(
                                     f_delta += normalize(td) * (min(comp.y, dom_f_r * 0.55) * spill_g * fade * dom_f_mask);
                                 }
                             }
+                            let tw_p = clamp((comp.x / max(dom_f_r, 0.015)) * 0.80 * fade * dom_f_mask, 0.0, 0.55);
+                            f_tilt += (-n) * tw_p;
+                            f_tilt_w += tw_p;
                         }
                     }
                 }
@@ -759,9 +835,7 @@ fn soft_tissue_skin_rt(
             }
         }
 
-        var f_skin = skin;
-        f_skin[3] = vec4<f32>(skin[3].xyz + f_delta, skin[3].w);
-        return f_skin;
+        return st_rt_apply_tilt(skin, p_f, norm, f_delta, f_tilt, f_tilt_w, 0.45);
     }
 
     let cap_count = min(u32(max(head[1].x, 0.0) + 0.5), 8u);
@@ -769,6 +843,8 @@ fn soft_tissue_skin_rt(
     let indent_str = head[1].z;
     let modal_str = head[1].w;
     let poisson = head[2].x;
+    var tilt_accum = vec3<f32>(0.0);
+    var tilt_weight = 0.0;
     let softness = head[2].y;
     let rim_bulge_scale = head[2].z;
     let valid_mask = u32(max(head[2].w, 0.0) + 0.5);
@@ -1118,6 +1194,9 @@ fn soft_tissue_skin_rt(
                         delta += (tang_raw / tl) * (min(comp.y, zr * 0.42) * spill_gain * indent_mask);
                     }
                 }
+                let tw = clamp((comp.x / max(cap_r, 0.025)) * mix(0.75, 1.05, backing) * indent_mask, 0.0, 0.65);
+                tilt_accum += (-n) * tw;
+                tilt_weight += tw;
             } else if (dist < cap_r + rim_w && rel_z_len < zr * 1.75 && layers.y > 1e-4) {
                 let tz = clamp(dot(zc - a, ab) / ab2, 0.0, 1.0);
                 let cz = a + ab * tz;
@@ -1168,6 +1247,9 @@ fn soft_tissue_skin_rt(
                             let tang_dir = select(out_dir, tang / t_len, t_len > 1e-4);
                             delta += tang_dir * (min(comp.y, zr * 0.45) * spill_gain * edge_fade * indent_mask);
                         }
+                        let tw = clamp((comp.x / max(zr, 0.035)) * 0.90 * edge_fade * indent_mask, 0.0, 0.65);
+                        tilt_accum += (-n) * tw;
+                        tilt_weight += tw;
                     } else if (sd < rim_w * 0.90 && layers.y > 1e-4) {
                         let u = sd / (rim_w * 0.90);
                         let rim = exp(-u * u * 2.4) * smoothstep(0.0, 0.25, u) * edge_fade;
@@ -1213,12 +1295,25 @@ fn soft_tissue_skin_rt(
                 let w_dir = select(normalize(mix(wn, -out_w, 0.58)), wn, use_classic_wave);
                 let w_rad = max(w0.w, 0.025);
                 let phase = w1.w;
-                let r = length(p_wave - w0.xyz);
+                let rel = p_wave - w0.xyz;
+                let r = length(rel);
                 let u = r / w_rad;
                 if (u < 2.8) {
                     let env = exp(-u * u * 0.98);
-                    let osc = cos(u * 4.6 - phase);
-                    delta += w_dir * (amp * env * osc * wave_mask * hemi);
+                    let arg = u * 4.6 - phase;
+                    let osc = cos(arg);
+                    let eff_m = wave_mask * hemi;
+                    delta += w_dir * (amp * env * osc * eff_m);
+                    let r_tang = rel - w_dir * dot(rel, w_dir);
+                    let rt_len = length(r_tang);
+                    if (rt_len > 1e-4) {
+                        let dh_du = amp * env * (-1.96 * u * osc - 4.6 * sin(arg));
+                        let slope = clamp((dh_du / w_rad) * 1.45, -0.85, 0.85);
+                        let wave_n = normalize((-w_dir) + (r_tang / rt_len) * slope);
+                        let tw_w = clamp(abs(slope) * 0.78 * eff_m, 0.0, 0.60);
+                        tilt_accum += wave_n * tw_w;
+                        tilt_weight += tw_w;
+                    }
                 }
             }
         }
@@ -1236,9 +1331,7 @@ fn soft_tissue_skin_rt(
             delta += g1[1].xyz * (env * 0.72);
         }
     }
-    var out_skin = skin;
-    out_skin[3] = vec4<f32>(skin[3].xyz + delta, skin[3].w);
-    return out_skin;
+    return st_rt_apply_tilt(skin, p_skel, norm, delta, tilt_accum, tilt_weight, 0.60);
 }
 
 fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
@@ -1259,7 +1352,7 @@ fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
         if (weights.z > 0.0) { sm += joint_matrix(flags, joints.z) * weights.z; }
         if (weights.w > 0.0) { sm += joint_matrix(flags, joints.w) * weights.w; }
         sm = sm * (1.0 / ws);
-        sm = soft_tissue_skin_rt(flags, joints, weights, ws, vertex_pos(v), sm);
+        sm = soft_tissue_skin_rt(flags, joints, weights, ws, vertex_pos(v), vertex_normal(v), sm);
         if ((flags.x & FLAG_ANCHORED) != 0u) {
             return palettes[flags.y + SKELETON_ANCHOR] * sm;
         }

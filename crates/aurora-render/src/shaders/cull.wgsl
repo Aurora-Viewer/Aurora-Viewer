@@ -313,15 +313,21 @@ fn world_sphere(o: CullObject) -> vec4<f32> {
             hi = max(hi, p);
         }
     }
+    var st_pad = 0.0;
+    if (base + AVATAR_SOFT_TISSUE < arrayLength(&palettes)
+        && palettes[base + AVATAR_SOFT_TISSUE][3][3] == AVATAR_SNOW_MARK) {
+        st_pad = SOFT_TISSUE_MARGIN;
+    }
+    let rest_padded = vec4<f32>(rest.xyz, rest.w + st_pad);
     if (!sane) {
-        return rest;
+        return rest_padded;
     }
     let center = (lo + hi) * 0.5;
-    let radius = max(length((hi - lo) * 0.5), 0.05);
+    let radius = max(length((hi - lo) * 0.5), 0.05) + st_pad;
     if (radius < POSED_RADIUS_MAX && distance(center, rest.xyz) < POSED_RADIUS_MAX) {
         return vec4<f32>(center, radius);
     }
-    return rest;
+    return rest_padded;
 }
 
 // ---- which objects show water or snow (enhanced water's wet avatars, Aurora
@@ -335,6 +341,7 @@ const WEATHER_SIGN: u32 = 0x80000000u;
 const PALETTE_STRIDE: u32 = 310u;
 const AVATAR_SNOW: u32 = 260u;
 const AVATAR_WATER: u32 = 276u;
+const AVATAR_SOFT_TISSUE: u32 = 277u;
 const AVATAR_SNOW_MARK: f32 = -2.0;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // What a vertex may stand below its object's bounds (m): a moving mouth, the
@@ -342,6 +349,7 @@ const AVATAR_WET_JOINTS: u32 = 256u;
 // body, whose sphere the scene measures itself, a pose behind.
 const WATER_MARGIN: f32 = 0.05;
 const BODY_MARGIN: f32 = 0.25;
+const SOFT_TISSUE_MARGIN: f32 = 0.25;
 
 // The lowest point of a sphere is above the water line `line` and its ramp
 // (object.wgsl avatar_wet_on; a value that is no number is not).

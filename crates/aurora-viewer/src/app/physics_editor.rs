@@ -247,7 +247,9 @@ impl App {
         if changed {
             self.settings.save();
         }
-        if let Some(target) = preview_ring {
+        if self.in_world()
+            && let Some(target) = preview_ring
+        {
             self.draw_soft_tissue_preview_rings(ctx, p, target);
         }
     }
@@ -266,7 +268,8 @@ impl App {
             egui::Order::Background,
             egui::Id::unique("soft-tissue-preview-rings"),
         ));
-        let cam_pos = self.camera.position;
+        let cam = &self.world_cam;
+        let cam_pos = cam.eye;
         let stroke_main = egui::Stroke::new(2.0, p.violet);
         let stroke_eq = egui::Stroke::new(1.25, p.violet.gamma_multiply(0.65));
         let fill = p.violet.gamma_multiply(0.12);
@@ -288,7 +291,7 @@ impl App {
                     for k in 0..SEGS {
                         let a = (k as f32) * std::f32::consts::TAU / (SEGS as f32);
                         let world_p = c + (u * a.cos() + v * a.sin()) * ring.radius;
-                        if let Some(sp) = self.build.cam.project(world_p) {
+                        if let Some(sp) = cam.project(world_p) {
                             pts.push(sp);
                         }
                     }
@@ -304,7 +307,7 @@ impl App {
                     for sgn in [-1.0_f32, 1.0_f32] {
                         let p0 = ring.center.lerp(end, 0.15) + side * (sgn * ring.radius);
                         let p1 = ring.center.lerp(end, 0.85) + side * (sgn * ring.radius);
-                        if let (Some(s0), Some(s1)) = (self.build.cam.project(p0), self.build.cam.project(p1)) {
+                        if let (Some(s0), Some(s1)) = (cam.project(p0), cam.project(p1)) {
                             painter.line_segment([s0, s1], stroke_eq);
                         }
                     }
@@ -324,7 +327,7 @@ impl App {
             for k in 0..SEGS {
                 let a = (k as f32) * std::f32::consts::TAU / (SEGS as f32);
                 let world_p = ring.center + (right * a.cos() + up * a.sin()) * ring.radius;
-                if let Some(sp) = self.build.cam.project(world_p) {
+                if let Some(sp) = cam.project(world_p) {
                     pts.push(sp);
                 }
             }
@@ -339,7 +342,7 @@ impl App {
             for k in 0..SEGS {
                 let a = (k as f32) * std::f32::consts::TAU / (SEGS as f32);
                 let world_p = ring.center + Vec3::new(a.cos(), a.sin(), 0.0) * ring.radius;
-                if let Some(sp) = self.build.cam.project(world_p) {
+                if let Some(sp) = cam.project(world_p) {
                     eq.push(sp);
                 }
             }

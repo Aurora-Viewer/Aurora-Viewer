@@ -265,6 +265,8 @@ pub const AVATAR_SNOW_MARK: f32 = -2.0;
 /// Soft-tissue GPU block appended after `AVATAR_WATER` (packed in `scene/soft_tissue.rs`).
 pub const AVATAR_SOFT_TISSUE: u32 = AVATAR_WATER + 1;
 pub const AVATAR_SOFT_TISSUE_ENTRIES: u32 = 33;
+/// Conservative displacement margin (m) added to posed culling bounds when soft-tissue GPU deformation is active.
+pub const SOFT_TISSUE_MARGIN: f32 = 0.25;
 /// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
 pub const PALETTE_STRIDE: u32 = AVATAR_SOFT_TISSUE + AVATAR_SOFT_TISSUE_ENTRIES;
 

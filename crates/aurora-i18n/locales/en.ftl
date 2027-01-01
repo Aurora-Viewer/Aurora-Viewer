@@ -19413,4 +19413,6 @@ soft-tissue-tip-groin-pose-stiffness = Stiffens cantilever rebound when mGroin i
 soft-tissue-tip-zone-groin = Pose-aware Bento mGroin physics for your own masculine shape. Never affects other avatars.
 soft-tissue-zone-groin = Masculine Groin
 soft-tissue-glute-bridge = Cheek bridge
-soft-tissue-tip-glute-bridge = Couples left and right glutes across the midline (0 = independent, 1 = move together).
+soft-tissue-tip-glute-bridge = Couples left and right glutes across the midline (0 = weaker coupling, 1 = stronger coupling).
+soft-tissue-unit-cm-suffix = { " cm" }
+soft-tissue-unit-m-suffix = { " m" }

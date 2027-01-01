@@ -219,10 +219,21 @@ impl Scene {
             if !Self::foot_support_candidate(gpu, object) {
                 continue;
             }
-            let Some(hit) = self.support_hit(world, idx, ray, now) else {
+            let cur_max_t = best.map_or(max_t, |(bt, ..)| bt);
+            let (obj_c, obj_r) = gpu.sphere();
+            if obj_c.is_finite() && obj_r.is_finite() && obj_r > 0.0 {
+                let to = obj_c - start;
+                let along = to.dot(dir).clamp(0.0, cur_max_t);
+                let closest = start + dir * along;
+                let pad_r = obj_r * 1.10 + 0.25;
+                if closest.distance_squared(obj_c) > pad_r * pad_r {
+                    continue;
+                }
+            }
+            let Some(hit) = self.support_hit_bounded(world, idx, ray, cur_max_t, now) else {
                 continue;
             };
-            if !hit.t.is_finite() || !(0.0..=max_t).contains(&hit.t) || !hit.normal.is_finite() {
+            if !hit.t.is_finite() || !(0.0..=cur_max_t).contains(&hit.t) || !hit.normal.is_finite() {
                 continue;
             }
             let n = hit.normal.normalize_or_zero();
@@ -239,17 +250,17 @@ impl Scene {
             }
         }
 
-        if dir.z < -0.35
-            && let Some(gz) = world.ground_height(origin).filter(|z| z.is_finite())
+        let terrain_max_t = best.map_or(max_t, |(bt, ..)| bt);
+        if let Some((t_terr, hit_p, tn)) = terrain_segment_hit_with(
+            |p| world.ground_height(p),
+            |p| terrain_normal(world, p),
+            start,
+            dir,
+            terrain_max_t,
+            back_offset,
+        ) && best.is_none_or(|(bt, ..)| t_terr < bt)
         {
-            let dz = origin.z - gz;
-            if dz <= reach && dz >= -back_offset {
-                let tn = terrain_normal(world, origin).normalize_or(Vec3::Z);
-                let t_terr = back_offset + dz / (-dir.z).max(0.35);
-                if best.is_none_or(|(bt, ..)| t_terr < bt) {
-                    best = Some((t_terr, origin.with_z(gz), tn, Vec3::ZERO));
-                }
-            }
+            best = Some((t_terr, hit_p, tn, Vec3::ZERO));
         }
 
         best.map(|(_, p, n, v)| (p, n, v))
@@ -701,5 +712,108 @@ mod tests {
         world.animation_preview_clock = Some((Uuid::nil(), now, now));
         assert!(scene.grounding_frame(&world, idx, now).is_none());
         assert!(scene.legacy_grounding_frame(&world, idx, now).is_none());
+    }
+}
+
+/// Intersects the finite segment `start + dir * t` (`t` in `0..=max_t`) with a
+/// heightfield, returning `(t, hit_point, normal)` for the first downward entry.
+fn terrain_segment_hit_with(
+    height: impl Fn(Vec3) -> Option<f32>,
+    normal: impl Fn(Vec3) -> Vec3,
+    start: Vec3,
+    dir: Vec3,
+    max_t: f32,
+    back_offset: f32,
+) -> Option<(f32, Vec3, Vec3)> {
+    if !max_t.is_finite() || max_t <= 0.0 {
+        return None;
+    }
+    let signed_z = |t: f32| -> Option<f32> {
+        let p = start + dir * t;
+        height(p).filter(|z| z.is_finite()).map(|gz| p.z - gz)
+    };
+
+    const STEPS: usize = 8;
+    let mut prev: Option<(f32, f32)> = None;
+    if let Some(f0) = signed_z(0.0) {
+        if f0 <= 0.0 {
+            if f0 >= -(back_offset + 0.05) {
+                let p0 = start.with_z(start.z - f0);
+                let tn = normal(p0).normalize_or(Vec3::Z);
+                if tn.dot(dir) < -0.15 {
+                    return Some((0.0, p0, tn));
+                }
+            }
+        }
+        prev = Some((0.0, f0));
+    }
+
+    for i in 1..=STEPS {
+        let t_cur = max_t * (i as f32 / STEPS as f32);
+        let Some(f_cur) = signed_z(t_cur) else {
+            prev = None;
+            continue;
+        };
+        if let Some((mut lo, f_lo)) = prev
+            && f_lo > 0.0
+            && f_cur <= 0.0
+        {
+            let mut hi = t_cur;
+            for _ in 0..10 {
+                let mid = 0.5 * (lo + hi);
+                match signed_z(mid) {
+                    Some(fm) if fm > 0.0 => lo = mid,
+                    Some(_) => hi = mid,
+                    None => break,
+                }
+            }
+            let t_hit = 0.5 * (lo + hi);
+            let p_ray = start + dir * t_hit;
+            let gz = height(p_ray).filter(|z| z.is_finite()).unwrap_or(p_ray.z);
+            let hit_p = p_ray.with_z(gz);
+            let tn = normal(hit_p).normalize_or(Vec3::Z);
+            if tn.dot(dir) < -0.15 && (0.0..=max_t).contains(&t_hit) {
+                return Some((t_hit, hit_p, tn));
+            }
+        }
+        prev = Some((t_cur, f_cur));
+    }
+    None
+}
+
+#[cfg(test)]
+mod soft_tissue_terrain_tests {
+    use super::*;
+
+    #[test]
+    fn terrain_segment_hit_enforces_range_and_slope_ordering() {
+        let back_offset = 0.055_f32;
+        let reach = 0.085_f32;
+        let max_t = back_offset + reach;
+
+        // Angled probe that does not reach flat terrain within 0..=max_t must miss.
+        let origin = Vec3::new(0.0, 0.0, 0.07);
+        let angled = Vec3::new((1.0_f32 - 0.16).sqrt(), 0.0, -0.4).normalize();
+        let start = origin - angled * back_offset;
+        assert!(terrain_segment_hit_with(|_| Some(0.0), |_| Vec3::Z, start, angled, max_t, back_offset).is_none());
+
+        // Vertical control hits at t = 0.055 + 0.07 = 0.125.
+        let v_dir = -Vec3::Z;
+        let v_start = origin - v_dir * back_offset;
+        let (tv, pv, _) = terrain_segment_hit_with(|_| Some(0.0), |_| Vec3::Z, v_start, v_dir, max_t, back_offset).expect("vertical hit");
+        assert!((tv - 0.125).abs() < 1e-3, "tv={tv}");
+        assert!(pv.z.abs() < 1e-3);
+
+        // Sloped terrain z = x with origin (0,0,0.04) and dir (0.8,0,-0.6): exact hit at t = 0.117 / 1.4 = 0.08357.
+        let s_origin = Vec3::new(0.0, 0.0, 0.04);
+        let s_dir = Vec3::new(0.8, 0.0, -0.6);
+        let s_start = s_origin - s_dir * back_offset;
+        let slope_n = Vec3::new(-1.0, 0.0, 1.0).normalize();
+        let (ts, ps, ns) = terrain_segment_hit_with(|p| Some(p.x), |_| slope_n, s_start, s_dir, max_t, back_offset).expect("slope hit");
+        let expected_t = 0.117_f32 / 1.4;
+        assert!((ts - expected_t).abs() < 1e-3, "ts={ts}, expected={expected_t}");
+        assert!(ts < 0.100, "slope hit should precede an object at t=0.100");
+        assert!((ps.z - ps.x).abs() < 1e-3);
+        assert!(ns.dot(slope_n) > 0.999);
     }
 }

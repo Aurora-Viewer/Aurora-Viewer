@@ -1692,6 +1692,7 @@ pub struct App {
     shape_camera: Option<Camera>,
     physics_ui: crate::physics_editor::State,
     soft_tissue_open: bool,
+    world_cam: crate::build::geom::Cam,
     wearable_ui: crate::wearable_editor::State,
     /// Our own bakes on a grid that does not bake (local_bakes.rs).
     local_bakes: crate::local_bakes::LocalBakes,
@@ -3206,6 +3207,7 @@ impl App {
             shape_camera: None,
             physics_ui: Default::default(),
             soft_tissue_open: false,
+            world_cam: Default::default(),
             wearable_ui: Default::default(),
             local_bakes: Default::default(),
             avatar_health: Default::default(),
@@ -14713,7 +14715,7 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::for_world(
+            self.world_cam = crate::build::geom::Cam::for_world(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
                 view,
@@ -14722,6 +14724,7 @@ impl App {
                 [w as f32, h as f32],
                 self.egui_ctx.pixels_per_point(),
             );
+            self.build.cam = self.world_cam.clone();
             if self.build.tool == crate::build::Tool::Edit
                 && self.build.hud_selected(&self.world)
                 && let Some(view) = drag_view
@@ -14744,7 +14747,7 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = crate::build::geom::Cam::for_world(
+                self.world_cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
                     self.camera.view(),
@@ -14753,6 +14756,7 @@ impl App {
                     [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
+                self.build.cam = self.world_cam.clone();
             }
             let over_ui = self.ui_takes_pointer();
             let mods = crate::build::Mods {
@@ -14927,7 +14931,7 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = crate::build::geom::Cam::for_world(
+                self.world_cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
                     view,
@@ -14936,6 +14940,7 @@ impl App {
                     [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
+                self.build.cam = self.world_cam.clone();
             }
             self.scene.update_beacons(&mut self.world, &self.settings.beacons, &cull);
             if studio_view.is_some() {
@@ -22573,6 +22578,7 @@ impl App {
                 {
                     self.apply_script_action(action);
                 }
+                self.soft_tissue_window(&ctx, &p);
             }
             Screen::Loading { since } => {
                 let stats = self.scene.textures.stats;

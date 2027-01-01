@@ -1,6 +1,14 @@
-// Copyright (C) 2026 Polyhistor Serpente.
+// Original copyright notices of the data this file derives values from, from
+// the Second Life viewer and Firestorm sources (indra/):
+//   newview/character/avatar_skeleton.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Client-side soft-tissue physics written by Polyhistor Serpente
+// (Copyright (C) 2026 Polyhistor Serpente). LGPL 2.1 code is distributed here
+// under GPL-3.0-or-later.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Distributed under GPL-3.0-or-later. See NOTICE.md.
+// See NOTICE.md.
 
 //! Enhanced client-side soft-tissue physics (Tier 1.5 coupled multi-DOF solver
 //! with 3D directional contact deformation and Tier 2 canonical modal ROM output).
@@ -511,9 +519,17 @@ impl SoftTissueSettings {
         self.sanitize();
     }
 
+    pub const MAX_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = 4.0..=64.0;
+    pub const COLLISION_SOFTNESS_RANGE: std::ops::RangeInclusive<f32> = 0.1..=1.0;
+
     pub fn sanitize(&mut self) {
         self.max_avatars = self.max_avatars.clamp(1, 64);
-        self.max_distance = finite_clamp(self.max_distance, 4.0, 64.0, 24.0);
+        self.max_distance = finite_clamp(
+            self.max_distance,
+            *Self::MAX_DISTANCE_RANGE.start(),
+            *Self::MAX_DISTANCE_RANGE.end(),
+            24.0,
+        );
         self.intensity = finite_clamp(self.intensity, 0.0, 3.0, 1.0);
         self.stiffness = finite_clamp(self.stiffness, 0.2, 3.0, 1.0);
         self.damping = finite_clamp(self.damping, 0.2, 3.0, 1.0);
@@ -539,7 +555,12 @@ impl SoftTissueSettings {
         self.pose_anticlip_margin = finite_clamp(self.pose_anticlip_margin, 0.40, 0.90, 0.60);
         self.nose.sanitize();
         self.ears.sanitize();
-        self.collision_softness = finite_clamp(self.collision_softness, 0.1, 1.0, 0.45);
+        self.collision_softness = finite_clamp(
+            self.collision_softness,
+            *Self::COLLISION_SOFTNESS_RANGE.start(),
+            *Self::COLLISION_SOFTNESS_RANGE.end(),
+            0.45,
+        );
         self.collision_deform = finite_clamp(self.collision_deform, 0.0, 2.0, 1.0);
         self.free_push_ratio = finite_clamp(self.free_push_ratio, 0.40, 0.98, 0.86);
         self.backed_squish_ratio = finite_clamp(self.backed_squish_ratio, 0.15, 0.85, 0.54);
@@ -2135,13 +2156,15 @@ impl SoftTissueState {
                 continue;
             }
             let vol_joint = soft_rig.volumes[i];
+            let ref_parent = soft_rig.parents[zone.parent_index()];
             let Some(parent_joint) = rig.parent.get(vol_joint).copied().flatten() else {
                 continue;
             };
-            if parent_joint >= palette.len() || vol_joint >= palette.len() {
+            if parent_joint >= palette.len() || ref_parent >= palette.len() || vol_joint >= palette.len() {
                 continue;
             }
-            let (p_scale, p_rot, _) = Mat4::from_cols_array_2d(&palette[parent_joint]).to_scale_rotation_translation();
+            let (p_scale, _, _) = Mat4::from_cols_array_2d(&palette[parent_joint]).to_scale_rotation_translation();
+            let (_, p_rot, _) = Mat4::from_cols_array_2d(&palette[ref_parent]).to_scale_rotation_translation();
             let (v_scale, _, v_pos) = Mat4::from_cols_array_2d(&palette[vol_joint]).to_scale_rotation_translation();
             let rest_s = rig.scale.get(vol_joint).copied().unwrap_or(Vec3::ONE).abs().max(Vec3::splat(1e-3));
             let rel_s = v_scale.abs() / (p_scale.abs().max(Vec3::splat(1e-3)) * rest_s);
@@ -2442,11 +2465,15 @@ impl SoftTissueState {
             if !self.extras[ez].active || !extra_materials[ez].enabled || (self.locked_zones & (1u32 << (4 + ez))) != 0 {
                 continue;
             }
-            let Some((pa, pb, p_rot, radius, side, bias_dir, bias_str)) =
+            let Some((raw_pa, raw_pb, p_rot, radius, side, bias_dir, bias_str)) =
                 extra_zone_geometry(ez, palette, soft_rig, pelvis_pos, pelvis_rot, settings)
             else {
                 continue;
             };
+            let ex_off = extra_zone_tuning(ez, settings).offset;
+            let off_skel = p_rot * Vec3::new(ex_off[0], ex_off[1] * side, ex_off[2]);
+            let pa = raw_pa + off_skel;
+            let pb = raw_pb + off_skel;
             let rest_center = if ez == 2 || ez == 3 { pa } else { pa.lerp(pb, 0.44) };
             let base_d = self.interpolated_extra_disp(ez);
             let mut pushed = base_d;
@@ -2510,11 +2537,9 @@ impl SoftTissueState {
 
             self.extras[ez].contact_disp = c_delta;
             let disp_skel = p_rot * pushed;
-            let ex_off = extra_zone_tuning(ez, settings).offset;
-            let off_skel = p_rot * Vec3::new(ex_off[0], ex_off[1] * side, ex_off[2]);
             self.extra_gpu[ez] = ExtraZoneGpu {
-                pa_skel: pa + off_skel,
-                pb_skel: pb + off_skel,
+                pa_skel: pa,
+                pb_skel: pb,
                 radius,
                 side,
                 disp_skel,
@@ -2567,8 +2592,19 @@ impl SoftTissueState {
             (5, belly.z, materials[3].max_amp.z),
         ];
 
+        let locked_chest = (self.locked_zones & 0b0011) != 0;
+        let locked_butt = (self.locked_zones & 0b0100) != 0;
+        let locked_belly = (self.locked_zones & 0b1000) != 0;
         let motions = params.motions();
         for (motion_idx, disp, amp) in mapped {
+            let zone_locked = match motion_idx {
+                0..=2 => locked_chest,
+                3..=4 => locked_butt,
+                _ => locked_belly,
+            };
+            if zone_locked {
+                continue;
+            }
             let Some(b) = motions[motion_idx] else {
                 continue;
             };
@@ -2717,6 +2753,26 @@ impl SoftTissueState {
                     let cap_r = cap.radius_a + (cap.radius_b - cap.radius_a) * tc;
                     best_gap = best_gap.min(pg.distance(pt) - (cap_r + g.radius));
                 }
+                for fz in 0..FACE_ZONES {
+                    if self.face_valid_mask & (1u32 << fz) == 0 {
+                        continue;
+                    }
+                    let fg = self.face_gpu[fz];
+                    let fb = if fz < 4 {
+                        fg.pb_skel
+                    } else {
+                        fg.pa_skel + fg.pb_skel * (fg.contact_r * 2.5).max(0.06)
+                    };
+                    let (pf, pt) = groin_segment_closest(fg.pa_skel, fb, cap.a, cap.b);
+                    let ab = cap.b - cap.a;
+                    let tc = if ab.length_squared() > 1e-8 {
+                        ((pt - cap.a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let cap_r = cap.radius_a + (cap.radius_b - cap.radius_a) * tc;
+                    best_gap = best_gap.min(pf.distance(pt) - (cap_r + fg.contact_r));
+                }
                 if best_gap < 0.09 {
                     ranked_caps.push((best_gap, cap));
                 }
@@ -2826,6 +2882,32 @@ impl SoftTissueState {
             }
         }
 
+        if settings.collisions_enabled && settings.world_collisions && self.face_valid_mask != 0 {
+            for plane in &self.world_planes {
+                if !(12..12 + FACE_ZONES as u8).contains(&plane.zone) {
+                    continue;
+                }
+                let fz = (plane.zone - 12) as usize;
+                if self.face_valid_mask & (1u32 << fz) == 0 {
+                    continue;
+                }
+                let bit = 1u32 << (plane.zone as u32);
+                let disk_r = (self.face_gpu[fz].contact_r * 2.4).clamp(0.06, 0.16);
+                if let Some(slot) = ranked_planes
+                    .iter_mut()
+                    .find(|(pt, n, _, _)| n.dot(plane.normal) > 0.92 && (plane.point - *pt).dot(*n).abs() < 0.055)
+                {
+                    let sep = slot.0.distance(plane.point);
+                    slot.0 = 0.5 * (slot.0 + plane.point);
+                    slot.1 = (slot.1 + plane.normal).normalize_or(slot.1);
+                    slot.2 = (slot.2.max(disk_r) + sep * 0.58).min(0.85);
+                    slot.3 |= bit;
+                } else if ranked_planes.len() < 4 {
+                    ranked_planes.push((plane.point, plane.normal, disk_r, bit));
+                }
+            }
+        }
+
         let cap_count = ranked_caps.len();
         let plane_count = ranked_planes.len();
         let indent_strength = if settings.collisions_enabled {
@@ -2863,35 +2945,8 @@ impl SoftTissueState {
             out[1][i] = [c.x, c.y, c.z, self.zone_radii_skel[i]];
         }
 
-        // Matrix +2: Canonical FEM Modal ROM coordinates (droop, apex lag, radial bulge, lateral sway)
+        // Matrix +2: modal coordinates (droop, lag, bulge, sway).
         out[2] = modal.modes;
-
-        // Merge facial pillow/bed/ground planes (zones 12..17) into the 4 GPU planes.
-        if settings.collisions_enabled && settings.world_collisions && self.face_valid_mask != 0 {
-            for plane in &self.world_planes {
-                if !(12..12 + FACE_ZONES as u8).contains(&plane.zone) {
-                    continue;
-                }
-                let fz = (plane.zone - 12) as usize;
-                if self.face_valid_mask & (1u32 << fz) == 0 {
-                    continue;
-                }
-                let bit = 1u32 << (plane.zone as u32);
-                let disk_r = (self.face_gpu[fz].contact_r * 2.4).clamp(0.06, 0.16);
-                if let Some(slot) = ranked_planes
-                    .iter_mut()
-                    .find(|(pt, n, _, _)| n.dot(plane.normal) > 0.92 && (plane.point - *pt).dot(*n).abs() < 0.055)
-                {
-                    let sep = slot.0.distance(plane.point);
-                    slot.0 = 0.5 * (slot.0 + plane.point);
-                    slot.1 = (slot.1 + plane.normal).normalize_or(slot.1);
-                    slot.2 = (slot.2.max(disk_r) + sep * 0.58).min(0.85);
-                    slot.3 |= bit;
-                } else if ranked_planes.len() < 4 {
-                    ranked_planes.push((plane.point, plane.normal, disk_r, bit));
-                }
-            }
-        }
 
         // Matrices +3 (planes 0..1) and +19 (planes 2..3): Up to 4 merged world/ground planes
         for (p_idx, (pt, norm, disk_r, zmask)) in ranked_planes.iter().enumerate() {
@@ -2942,8 +2997,8 @@ impl SoftTissueState {
             out[9][3] = [avg_skel.x, avg_skel.y, avg_skel.z, diff_mode];
         }
 
-        // Matrix +10..+18: Full-body extra zones (L/R Thigh, L/R Flank, L/R Upper Arm, L/R Calf)
-        if self.extra_valid_mask != 0 {
+        // Matrix +10..+18: Full-body extra zones and PELVIS joint ID
+        if self.extra_valid_mask != 0 || groin_active {
             let j_or_none = |opt: Option<usize>| opt.unwrap_or(65535) as f32;
             out[10] = [
                 [
@@ -2971,6 +3026,8 @@ impl SoftTissueState {
                     self.extra_valid_mask as f32,
                 ],
             ];
+        }
+        if self.extra_valid_mask != 0 {
             for ez in 0..EXTRA_ZONES {
                 if self.extra_valid_mask & (1u32 << ez) == 0 {
                     continue;
@@ -3508,17 +3565,6 @@ impl SoftTissueState {
                 lip_external_squish = squish;
             }
 
-            let f_off = match fz {
-                0 => Vec3::new(settings.cheeks.offset[0], settings.cheeks.offset[1], settings.cheeks.offset[2]),
-                1 => Vec3::new(settings.cheeks.offset[0], -settings.cheeks.offset[1], settings.cheeks.offset[2]),
-                2 | 3 => Vec3::new(settings.lips.offset[0], settings.lips.offset[1], settings.lips.offset[2]),
-                4 => Vec3::new(settings.nose.offset[0], settings.nose.offset[1], settings.nose.offset[2]),
-                5 => Vec3::new(settings.ears.offset[0], settings.ears.offset[1], settings.ears.offset[2]),
-                _ => Vec3::new(settings.ears.offset[0], -settings.ears.offset[1], settings.ears.offset[2]),
-            };
-            let f_off_skel = p_rot * f_off;
-            geom[fz].pa_skel += f_off_skel;
-            geom[fz].pb_skel += f_off_skel;
             geom[fz].disp_skel = p_rot * pushed;
             geom[fz].squish = squish;
             geom[fz].parent_rot = p_rot;
@@ -4188,6 +4234,13 @@ impl SoftTissueState {
         let elev = groin_pose_elevation(pelvis_rot_s, groin_rot_s.normalize());
         let len = 0.115 * settings.groin_length_scale;
         let (mat_pri, mat_sec) = build_groin_materials(settings, elev, len, self.submersion);
+        if !mat_pri.enabled {
+            self.groin_primary = ZoneOscillator::default();
+            self.groin_secondary = ZoneOscillator::default();
+            self.groin_initialized = false;
+            self.groin_gpu.active = false;
+            return;
+        }
 
         if !self.groin_initialized
             || t < self.groin_last_t
@@ -4531,9 +4584,25 @@ fn step_groin_oscillator(
     let max_m = mat.max_amp.max(Vec3::splat(1e-4));
     let norm = z.disp / max_m;
     let nl = 1.0 + settings.nonlinear_stiffening * norm.length_squared().min(2.5);
-    let spring_acc = -mat.omega2 * z.disp * nl - mat.damping_rate * z.vel;
-    z.vel = (z.vel + (force_acc + spring_acc) * h).clamp(Vec3::splat(-MAX_LOCAL_VEL), Vec3::splat(MAX_LOCAL_VEL));
-    z.disp = soft_bound_vec(z.disp + z.vel * h, max_m);
+    let k = mat.omega2 * nl;
+    let denom = Vec3::ONE + mat.damping_rate * h + k * (h * h);
+    let v_next = (z.vel + (force_acc - k * z.disp) * h) / denom;
+    z.vel = v_next.clamp(Vec3::splat(-MAX_LOCAL_VEL), Vec3::splat(MAX_LOCAL_VEL));
+    let mut next_disp = z.disp + z.vel * h;
+    for axis in 0..3 {
+        if next_disp[axis] > max_m[axis] {
+            next_disp[axis] = max_m[axis];
+            if z.vel[axis] > 0.0 {
+                z.vel[axis] = 0.0;
+            }
+        } else if next_disp[axis] < -max_m[axis] {
+            next_disp[axis] = -max_m[axis];
+            if z.vel[axis] < 0.0 {
+                z.vel[axis] = 0.0;
+            }
+        }
+    }
+    z.disp = next_disp;
 }
 
 fn groin_segment_closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (Vec3, Vec3) {
@@ -5737,17 +5806,10 @@ fn build_materials(
             return ZoneMaterial::default();
         }
         let is_butt = zone_idx == 2;
-        let mut bz = motions[m_z];
-        let mut by = m_y.and_then(|idx| motions[idx]);
+        let bz = motions[m_z];
+        let by = m_y.and_then(|idx| motions[idx]);
         if bz.is_none() && by.is_none() {
-            if is_butt && settings.allows_fallback(male) {
-                let fb = Params::fallback(male);
-                let fm = fb.motions();
-                bz = fm[m_z];
-                by = m_y.and_then(|idx| fm[idx]);
-            } else {
-                return ZoneMaterial::default();
-            }
+            return ZoneMaterial::default();
         }
         let shared = bz.or(by).unwrap_or_default();
         let joint = soft_rig.volumes[zone_idx];
@@ -8503,5 +8565,54 @@ mod tests {
         assert_eq!(blk_own[30][3][2], 1.0, "groin GPU slots must pack for own avatar");
         assert!((blk_own[30][1][3] - 0.115).abs() < 1e-5);
         assert!((blk_own[31][0][0] - 0.012).abs() < 1e-5);
+    }
+
+    #[test]
+    fn groin_oscillator_decays_cleanly_at_max_tuning_limits() {
+        let mut settings = SoftTissueSettings::default();
+        settings.groin.enabled = true;
+        settings.stiffness = 3.0;
+        settings.groin.stiffness = 4.0;
+        settings.mass_scale = 0.25;
+        settings.damping = 3.0;
+        settings.groin.damping = 4.0;
+        settings.support_compression = 1.0;
+        settings.groin_pose_stiffness = 2.0;
+        settings.sanitize();
+
+        let h = 1.0_f32 / 120.0;
+        for elev in [0.0_f32, 1.0] {
+            let (mat_pri, _) = build_groin_materials(&settings, elev, 0.115, 0.0);
+            assert!(mat_pri.enabled);
+            let mut osc = ZoneOscillator {
+                active: true,
+                vel: Vec3::new(1.5, -1.5, 3.0),
+                ..ZoneOscillator::default()
+            };
+            let mut z_min = f32::INFINITY;
+            let mut z_max = f32::NEG_INFINITY;
+            for step in 0..180 {
+                step_groin_oscillator(&mut osc, &mat_pri, &settings, 0.0, Quat::IDENTITY, Vec3::ZERO, h);
+                assert!(osc.disp.is_finite() && osc.vel.is_finite());
+                if step >= 120 {
+                    z_min = z_min.min(osc.disp.z);
+                    z_max = z_max.max(osc.disp.z);
+                }
+            }
+            assert!(
+                osc.vel.length() < 1e-3,
+                "groin velocity failed to decay at elev={elev}: {:?}",
+                osc.vel
+            );
+            assert!(
+                (z_max - z_min) < 1e-4,
+                "groin kept oscillating at elev={elev}: span={}",
+                z_max - z_min
+            );
+        }
+
+        settings.groin.strength = 0.0;
+        let (mat_off, mat_sec_off) = build_groin_materials(&settings, 0.0, 0.115, 0.0);
+        assert!(!mat_off.enabled && !mat_sec_off.enabled);
     }
 }

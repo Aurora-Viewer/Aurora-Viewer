@@ -19165,7 +19165,7 @@ prefs-keywords-ui-options-backup-save = exporter les réglages, enregistrer les 
 prefs-keywords-received-auto-accept = accepter automatiquement, accepter l'inventaire automatiquement
 prefs-keywords-ui-options-confirm-delete-items = confirmation de suppression, demander avant de supprimer
 
-# Physique des tissus mous améliorée
+# Enhanced soft-tissue physics
 ui-options-soft-tissue-scope = Physique des tissus mous améliorée
 ui-options-soft-tissue-scope-help = Ajoute l'inertie, la gravité réelle, les collisions et la déformation de surface par-dessus la couche physique portée.
 ui-options-soft-tissue-off = Désactivée (standard SL)
@@ -19424,4 +19424,6 @@ soft-tissue-tip-groin-pose-stiffness = Raffermit le rebond lorsque mGroin est re
 soft-tissue-tip-zone-groin = Physique Bento mGroin adaptée à la pose pour votre propre morphologie masculine. N'affecte jamais les autres.
 soft-tissue-zone-groin = Entrejambe masculin
 soft-tissue-glute-bridge = Liaison centrale
-soft-tissue-tip-glute-bridge = Relie les côtés gauche et droit au centre (0 = indépendants, 1 = synchronisés).
+soft-tissue-tip-glute-bridge = Relie les côtés gauche et droit au centre (0 = couplage plus faible, 1 = couplage plus fort).
+soft-tissue-unit-cm-suffix = { " cm" }
+soft-tissue-unit-m-suffix = { " m" }
