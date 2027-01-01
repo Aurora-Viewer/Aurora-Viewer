@@ -1462,6 +1462,35 @@ fn hair_collar_contact(base: u32, relative: vec3<f32>, scale: f32, forward: vec3
     return vec4<f32>(n * (amount / len), weight);
 }
 
+// A low lock can overshoot the spine even if its head-space rest point
+// clears the neck. Redirect inward travel down the back before adjacent
+// vertices can resolve against opposite sides of the body. Fade at the
+// sides so a lock that rounds a shoulder can still swing to the front.
+fn hair_back_slide(
+    point: vec3<f32>, axis_point: vec3<f32>, coherence: f32, neck: vec3<f32>, chest: vec3<f32>, hip: vec3<f32>,
+    forward: vec3<f32>, left: vec3<f32>, width: f32, hs: f32,
+    head_turn: f32, long_w: f32, weight: f32,
+) -> vec3<f32> {
+    let up = cross(forward, left);
+    let down = dot(neck - point, up);
+    let lower = max(dot(chest - point, up), 0.0);
+    let depth = max(dot(chest - hip, up), 0.20 * hs);
+    let origin = mix(chest, hip, min(lower / depth, 1.0));
+    // The lock shares a route across its width, with room for loose edges
+    // to separate. Each vertex still keeps its own final clearance.
+    let lateral = dot(mix(point, axis_point, coherence) - origin, left);
+    let span = abs(lateral) / max(width, 0.10 * hs);
+    let guard = max(head_turn, long_w * (1.0 - smoothstep(0.04 * hs, 0.24 * hs, lower - depth)));
+    let w = weight * guard * smoothstep(-0.095 * hs, 0.015 * hs, down) * (1.0 - smoothstep(1.06, 1.96, span));
+    let shift = soft_ramp(dot(point - origin, forward) + 0.070 * hs, 0.020 * hs);
+    if (w * shift > 0.0) {
+        let drop = soft_ramp(down, 0.018 * hs);
+        let slide = length(vec2<f32>(drop, shift)) - drop;
+        return point - (forward * shift + up * slide) * w;
+    }
+    return point;
+}
+
 fn hair_live_push(hit: vec2<f32>, point: vec3<f32>, normal: vec3<f32>, fallback: vec3<f32>, gain: f32) -> vec3<f32> {
     if (hit.y <= 0.0) { return fallback; }
     let travel = min(soft_ramp(hit.x + 0.002 - dot(point, normal), 0.003), 0.24) * gain;
@@ -1867,32 +1896,20 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         let fallback_chest_origin = select(m25[3].xyz, m25[2].xyz, use_body_map);
         let chest_origin = select(fallback_chest_origin, front_radii[3].xyz, has_front);
 
-        // In a forward lean even the head-rigid rest point can be in front
-        // of the chest. Route the rear guide behind the neck before choosing
-        // a contact side or limiting the surface correction. Keep the normal
-        // shoulder glide when the rest point is still safely behind the neck.
-        let lean = max(prone_w, -dot(h_posed[2].xyz, chest_fwd));
-        let rest_depth = dot(hair_rest - chest_origin, chest_fwd);
-        if (has_front && rear_guide > 0.0 && lean > 0.04 && rest_depth > -0.12 * hs) {
-            let left = front_centers[3].xyz;
-            let up = cross(chest_fwd, left);
+        if (has_front && rear_guide > 0.0) {
+            let lean = max(prone_w, -dot(h_posed[2].xyz, chest_fwd));
+            let rest_depth = dot(hair_rest - chest_origin, chest_fwd);
+            let head_turn = smoothstep(-0.12 * hs, -0.05 * hs, rest_depth) * smoothstep(0.04, 0.32, lean);
             let neck = select(m25[0].xyz, m25[3].xyz, use_body_map);
-            let down = dot(neck - p_skel, up);
-            let span = abs(dot(p_skel - neck, left)) / max(front_radii[0].y, 0.08);
-            // Fade out above the nape and beyond the shoulders. The fitted
-            // surface still decides final clearance on each layer.
-            let weight = col_w * smoothstep(-0.12 * hs, -0.05 * hs, rest_depth)
-                * smoothstep(0.04, 0.32, lean) * smoothstep(0.0, 0.65, rear_guide)
-                * smoothstep(0.050 * hs, 0.135 * hs, -rel.z)
-                * smoothstep(-0.095 * hs, 0.015 * hs, down) * (1.0 - smoothstep(1.12, 1.88, span));
-            let shift = soft_ramp(dot(p_skel - chest_origin, chest_fwd) + 0.052 * hs, 0.020 * hs);
-            if (weight * shift > 0.0) {
-                // Turn inward travel into length down the back instead of
-                // flattening successive rows onto the same point.
-                let drop = soft_ramp(down, 0.018 * hs);
-                let slide = length(vec2<f32>(drop, shift)) - drop;
-                p_skel -= (chest_fwd * shift + up * slide) * weight;
-            }
+            var hip = m25[0].xyz;
+            if (!use_body_map) { hip = soft_palette(h_base + 31u, use_prev)[1].xyz; }
+            let weight = col_w * smoothstep(0.0, 0.65, rear_guide) * smoothstep(0.050 * hs, 0.135 * hs, -rel.z);
+            let axis_point = tether.xyz + hair_axis * tether.w;
+            // An outer strip can already be clear of the shoulder.
+            let loose = 0.60 * (1.0 - smoothstep(0.15 * hs, 0.30 * hs, abs(rel.y)));
+            let coherence = select(loose, 1.0, h0[3].z > 0.5);
+            p_skel = hair_back_slide(p_skel, axis_point, coherence, neck, chest_origin, hip,
+                chest_fwd, front_centers[3].xyz, front_radii[0].y, hs, head_turn, long_w, weight);
         }
         let p_before_col = p_skel;
         let front_rest_raw = select(
@@ -1913,7 +1930,7 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         let chest_left_raw = select(chest_left_cap, m27[2].xyz, use_body_map);
         let chest_left_orth = chest_left_raw - chest_fwd * dot(chest_left_raw, chest_fwd);
         let chest_left = select(vec3<f32>(0.0, 1.0, 0.0), normalize(chest_left_orth), dot(chest_left_orth, chest_left_orth) > 1e-4);
-        let lat_w = select(clamp(rel.y / (0.045 * hs), -1.0, 1.0), clamp(h0[2].w, -1.0, 1.0), abs(h0[2].w) > 0.05);
+        let lat_w = select(clamp(rel.y / (0.045 * hs), -1.0, 1.0), clamp(h0[2].w, -1.0, 1.0), h0[3].z > 0.5);
         let esc_raw = chest_left * (0.82 * lat_w) - chest_fwd * (0.58 + 0.42 * (1.0 - abs(lat_w)));
         let escape_dir = select(-chest_fwd, normalize(esc_raw), dot(esc_raw, esc_raw) > 1e-6);
         let torso_front = dot(p_before_col - chest_origin, chest_fwd);

@@ -754,6 +754,8 @@ impl<const N: usize> Default for ChainState<N> {
 /// Ears and tails pass [`ChainStepExtras::default()`], leaving their behavior 100% unchanged.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ChainStepExtras {
+    /// Reaction of a supporting surface in units of gravity. Zero for a free chain.
+    pub gravity_support_w: Vec3,
     /// Ambient world-space wind velocity (m/s) including outdoor breezes & per-strand gust eddies.
     pub ambient_wind_w: Vec3,
     /// Blend (`0..1`) from legacy isotropic root air drag to anisotropic cross-strand air cushioning.
@@ -986,7 +988,7 @@ impl<const N: usize> ChainState<N> {
             } else {
                 1.0 - 0.72 * cb.max(esc_blend)
             };
-            let a_grav_w = Vec3::new(0.0, 0.0, -t.gravity * amplitude * grav_contact_keep);
+            let a_grav_w = (Vec3::NEG_Z + extras.gravity_support_w) * (t.gravity * amplitude * grav_contact_keep);
             let a_wind_w = if extras.anisotropic_drag > 1e-4 {
                 // Anisotropic hair aerodynamics: cross-strand airflow cushions fast head turns &
                 // catches coastal/outdoor wind ~3.5x stronger than parallel axial flow!
