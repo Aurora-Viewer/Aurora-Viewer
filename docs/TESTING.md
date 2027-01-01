@@ -18452,7 +18452,9 @@ What the inventory must show with these scenarios:
   frame fit in a budget of triangle corners (three a triangle), 4.2
   million at the least and more where the card is measured to pose and
   build them in 15 % of a frame (`next_budget`, every 240 frames; a card
-  without timestamps keeps the least), up to six times the vertices the
+  without timestamps keeps the least), and the render thread to encode
+  them in 15 % of one too: the longer of the two times is what counts
+  (`pose_cost`), up to six times the vertices the
   posed buffer holds (16.7 million on a card that holds 256 MB in a
   buffer: `budget_most`). The buffer's room is counted apart, in
   vertices: each vertex of a mesh is posed once and its level built over
@@ -18473,8 +18475,10 @@ What the inventory must show with these scenarios:
   (a few seconds after the group comes into view). With
   `AURORA_PROFILE=1` the `rt shadows:` line gives the skeletons left
   waiting, the longest wait in frames, what the last frame built (`…
-  built last frame: … faces, … vertices posed for … triangles`) and the
-  budget (`a frame may build … triangles`).
+  built last frame: … faces, … vertices posed for … triangles`), the
+  budget (`a frame may build … triangles`) and the render thread's time
+  for the poses the card's times are of (`… ms for the poses the card's
+  times are of`).
   On a Mac the times behind it (`rt shadows: pose … ms, build … ms,
   trace … ms`, and the other traced passes' lines) are those of one frame
   in eight, read once the GPU has finished the frame (`rt_shadows.rs`

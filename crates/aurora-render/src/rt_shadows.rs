@@ -5088,6 +5088,9 @@ pub(crate) struct RtShadows {
     waited: u32,
     /// The measure [`next_budget`] is given at the timer's next report.
     paced: Paced,
+    /// The render thread's time for the poses the budget was last set by
+    /// (ms, [`Paced::cpu_ms`]), for the profile's line.
+    pose_cpu: f64,
     /// The frame's places for the see-through rigged layers
     /// ([`Faces::fibers`]), for the indirect light's pass.
     fibers: Vec<[f32; 4]>,
@@ -5137,12 +5140,50 @@ struct Paced {
     /// [`POSE_FRAME_MS`]: a pause or a load is no slow frame).
     frames: u32,
     ms: f64,
+    /// What the frames that posed weighed (as the timer weighs them,
+    /// [`Weighed`]), and the render thread's time to encode their pose pass
+    /// and their levels' builds (µs).
+    weight: u64,
+    us: u64,
 }
 
 impl Paced {
     fn new(last: std::time::Instant) -> Self {
-        Self { last, frames: 0, ms: 0.0 }
+        Self {
+            last,
+            frames: 0,
+            ms: 0.0,
+            weight: 0,
+            us: 0,
+        }
     }
+
+    /// A frame posed `weight` in `us` of the render thread.
+    fn posed(&mut self, weight: u64, us: u64) {
+        if weight > 0 {
+            self.weight += weight;
+            self.us += us;
+        }
+    }
+
+    /// The render thread's time to encode a frame that poses `posed` (ms),
+    /// at the pace of the frames since the last report.
+    fn cpu_ms(&self, posed: f64) -> f64 {
+        if self.weight == 0 {
+            return 0.0;
+        }
+        posed * self.us as f64 / self.weight as f64 / 1000.0
+    }
+}
+
+/// What a frame's new poses cost (ms): the card's time to pose and build
+/// them (`gpu`), or the render thread's to encode them (`cpu`) where that is
+/// the longer. Each works through a frame of its own, so each has
+/// [`POSE_SHARE`] of one. The card's time alone was counted: what the render
+/// thread spent on the same poses could grow with the budget unseen
+/// ([`next_budget`]).
+fn pose_cost(gpu: f64, cpu: f64) -> f64 {
+    if cpu.is_finite() { gpu.max(cpu) } else { gpu }
 }
 
 /// Readbacks in flight for the pass's timestamps.
@@ -5642,6 +5683,7 @@ impl RtShadows {
             stats: RtStats::default(),
             timer: Timer::pacing(device, queue, 4),
             paced: Paced::new(std::time::Instant::now()),
+            pose_cpu: 0.0,
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
@@ -6941,11 +6983,13 @@ impl RtShadows {
                 let paced = std::mem::replace(&mut self.paced, Paced::new(started));
                 let frame_ms = paced.ms / f64::from(paced.frames.max(1));
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+                // (of the frames those times are of, [`Weighed`])
+                let posed = timer.weight as f64 / f64::from((*samples).max(1));
+                self.pose_cpu = paced.cpu_ms(posed);
                 let next = next_budget(
                     budget,
-                    // (of the frames those times are of, [`Weighed`])
-                    timer.weight as f64 / f64::from((*samples).max(1)),
-                    ms[0] + ms[1],
+                    posed,
+                    pose_cost(ms[0] + ms[1], self.pose_cpu),
                     frame_ms,
                     pose_share(),
                     budget_most(self.poser.ceiling),
@@ -6961,7 +7005,7 @@ impl RtShadows {
                 let left_waiting = std::mem::take(&mut self.left_waiting);
                 let waited = std::mem::take(&mut self.waited);
                 log::info!(
-                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices posed for {} triangles; {} left waiting at most, for {} frames at most, {:.2} m behind at most, its pose {:.2} m off its level's at most; a frame may build {} triangles; a ray's start {:.0} % out from {:.1} m); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
+                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices posed for {} triangles; {} left waiting at most, for {} frames at most, {:.2} m behind at most, its pose {:.2} m off its level's at most; a frame may build {} triangles; a ray's start {:.0} % out from {:.1} m); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame, {:.3} ms for the poses the card's times are of; the slowest: {:?}",
                     ms[0],
                     ms[1],
                     ms[2],
@@ -6997,6 +7041,7 @@ impl RtShadows {
                     cpu.us as f64 / 1000.0 / cpu.frames.max(1) as f64,
                     cpu.most as f64 / 1000.0,
                     cpu.set_us as f64 / 1000.0 / cpu.sets.max(1) as f64,
+                    self.pose_cpu,
                     cpu.slowest,
                 );
             }
@@ -7067,8 +7112,13 @@ impl RtShadows {
             self.cell_queue.pop();
         }
         let mut parts = [0u64; 5];
+        let mut posed_weight = 0u64;
         let mut lap = started;
-        let mut part = |n: usize| parts[n] += std::mem::replace(&mut lap, std::time::Instant::now()).elapsed().as_micros() as u64;
+        let mut part = |n: usize| {
+            let us = std::mem::replace(&mut lap, std::time::Instant::now()).elapsed().as_micros() as u64;
+            parts[n] += us;
+            us
+        };
         let pose_group = self.scene_group(device, scene);
         let (posed_faces, posed, posed_corners) = {
             let bake: Vec<&Cell> = bake.iter().map(|&n| &cells[n]).collect();
@@ -7083,10 +7133,11 @@ impl RtShadows {
         // of frames that posed nothing, or of the builds alone: the budget
         // went to the ceiling, or was held at an eighth of the card's)
         if let Some(timer) = &mut self.timer {
-            timer.weigh(posed_corners + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>());
+            posed_weight = posed_corners + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>();
+            timer.weigh(posed_weight);
             timer.mark(encoder, "rt shadows posed", 1);
         }
-        part(0);
+        let pose_us = part(0);
         let resized = arena_resized(&mut self.arena, [vertices.size(), indices.size()]);
         let arena_vertices = vertices.size() / VERTEX_BYTES;
         let arena_indices = indices.size() / 2;
@@ -7423,7 +7474,10 @@ impl RtShadows {
         // and the passes then read the scene's in its place (`Poser::traced`)
         let moving = self.poser.movers;
         drop(movers);
-        part(3);
+        let build_us = part(3);
+        // (the pose pass is in the first part with a still set's making,
+        // which is not the poses': on a set's frame the builds alone count)
+        self.paced.posed(posed_weight, build_us + if new_set { 0 } else { pose_us });
         self.posed_live = self.sun.trace_posed(skeletons, moving);
         // the trace reads the posed top level only when it holds a face
         queue.write_buffer(
@@ -13221,6 +13275,42 @@ fn rule(v: vec4<f32>) -> f32 {{
         for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
             assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
         }
+    }
+
+    /// The render thread's time to encode the poses counts as the card's to
+    /// run them does: the longer of the two is what a frame's new poses cost.
+    #[test]
+    fn rt_shadows_the_pose_budget_counts_the_render_threads_time() {
+        let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
+        let mut paced = Paced::new(std::time::Instant::now());
+        // nothing measured yet: no time
+        assert_eq!(paced.cpu_ms(3.2e6), 0.0);
+        // frames that each pose 3.2 million corners in 0.4 ms of the thread
+        for _ in 0..240 {
+            paced.posed(3_200_000, 400);
+        }
+        assert!((paced.cpu_ms(3.2e6) - 0.4).abs() < 1e-9);
+        // (the time of what the card's times are of: twice as many corners
+        // take twice as long)
+        assert!((paced.cpu_ms(6.4e6) - 0.8).abs() < 1e-9);
+        // a frame that posed nothing is not the poses' time
+        paced.posed(0, 5_000);
+        assert!((paced.cpu_ms(3.2e6) - 0.4).abs() < 1e-9);
+        // the card is the slower of the two: its time decides, as before
+        let gpu = 1.06;
+        assert_eq!(pose_cost(gpu, paced.cpu_ms(3.2e6)), gpu);
+        let fits = next_budget(least, 3.2e6, pose_cost(gpu, paced.cpu_ms(3.2e6)), 13.3, POSE_SHARE, ceiling);
+        assert!((5_900_000..6_100_000).contains(&fits), "{fits}");
+        // the render thread is the slower: the budget comes down to what it
+        // encodes in the share, though the card had the time for more
+        let mut slow = Paced::new(std::time::Instant::now());
+        slow.posed(10_500_000, 2_250);
+        let cost = pose_cost(1.0, slow.cpu_ms(10.5e6));
+        assert!((cost - 2.25).abs() < 1e-9, "{cost}");
+        let down = next_budget(ceiling, 10.5e6, cost, 13.3, POSE_SHARE, ceiling);
+        assert!((9_200_000..9_400_000).contains(&down), "{down}");
+        // a time that is no number leaves the card's
+        assert_eq!(pose_cost(gpu, f64::NAN), gpu);
     }
 
     #[test]
