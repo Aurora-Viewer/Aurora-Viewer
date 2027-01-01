@@ -110,12 +110,14 @@ impl DraggedWindow {
     /// At the end of the interface's pass, every window laid out: the one
     /// the pointer drags is marked in its layer, with how far it went since
     /// the last frame. Nothing without a drag, nor while no frame is
-    /// generated.
-    pub fn mark(&mut self, ctx: &egui::Context) {
+    /// generated. `dropped`: the last frame was never drawn
+    /// ([`crate::Renderer::frame_dropped`]), so the way from it is not the one
+    /// between two frames on the screen.
+    pub fn mark(&mut self, ctx: &egui::Context, dropped: bool) {
         let frame = ctx.cumulative_frame_nr();
         if frame != self.frame {
             self.last = std::mem::take(&mut self.now);
-            if frame != self.frame + 1 {
+            if dropped || frame != self.frame + 1 {
                 self.last.clear();
             }
             (self.frame, self.pointer) = (frame, egui::Vec2::ZERO);
@@ -615,7 +617,14 @@ impl FgInterface {
     /// The images of a dragged window go once no drag has used them for
     /// [`IDLE`], or the window has another `size`.
     fn let_go(&mut self, size: wgpu::Extent3d, now: Instant) {
-        self.drag.take_if(|drag| drag.size != size || now.duration_since(drag.used) > IDLE);
+        self.rest(now);
+        self.drag.take_if(|drag| drag.size != size);
+    }
+
+    /// The same for every frame, one that is not laid under its windows too:
+    /// a modal's blur can stay over the view for as long as it is open.
+    pub(crate) fn rest(&mut self, now: Instant) {
+        self.drag.take_if(|drag| now.duration_since(drag.used) > IDLE);
     }
 
     /// The windows drawn into the window's image by `draw`, once; the
@@ -802,6 +811,8 @@ mod tests {
         glued: Option<Pos2>,
         /// one that stays, over the glued one
         between: bool,
+        /// the frame before was never drawn
+        dropped: bool,
     }
 
     impl Desk {
@@ -817,6 +828,7 @@ mod tests {
                 put: None,
                 glued: None,
                 between: false,
+                dropped: false,
             }
         }
 
@@ -830,6 +842,7 @@ mod tests {
             };
             let (dragged, twice, size) = (&mut self.dragged, self.twice, self.size);
             let (open, put, glued, between) = (self.open, self.put, self.glued, self.between);
+            let dropped = self.dropped;
             let mut out = self.ctx.run_ui(input, |ui| {
                 let ctx = ui.ctx().clone();
                 egui::Window::new("Below")
@@ -864,7 +877,7 @@ mod tests {
                     .order(egui::Order::Tooltip)
                     .fixed_pos([320.0, 220.0])
                     .show(&ctx, |ui| ui.label("over it"));
-                dragged.mark(&ctx);
+                dragged.mark(&ctx, dropped);
                 if twice && ctx.current_pass_index() == 0 {
                     ctx.request_discard("a second pass");
                 }
@@ -976,6 +989,25 @@ mod tests {
         }]);
         desk.put = Some(pos2(330.0, 0.0));
         assert_eq!(desk.to(TITLE + vec2(60.0, 0.0)).1, None);
+    }
+
+    #[test]
+    fn a_dragged_window_stays_after_a_frame_that_was_not_drawn() {
+        for twice in [false, true] {
+            let mut desk = Desk::new();
+            desk.twice = twice;
+            let on = |desk: &mut Desk, x: f32| desk.to(TITLE + vec2(x, 0.0)).1.map(|m| m.went);
+            desk.press(TITLE);
+            on(&mut desk, 10.0);
+            assert_eq!(on(&mut desk, 20.0), Some([10, 0]), "two passes: {twice}");
+            // the frame at 40 never reached the screen: the one at 60 is not
+            // between 40 and 60 there
+            on(&mut desk, 40.0);
+            desk.dropped = true;
+            assert_eq!(on(&mut desk, 60.0), None, "two passes: {twice}");
+            desk.dropped = false;
+            assert_eq!(on(&mut desk, 70.0), Some([10, 0]), "two passes: {twice}");
+        }
     }
 
     #[test]
@@ -1108,6 +1140,14 @@ mod tests {
         assert!(windows.drag.is_some(), "dragged again");
         windows.let_go(size(SIDE * 2), used);
         assert!(windows.drag.is_none(), "the window resized");
+        // under a modal's blur no frame begins: they go all the same
+        frame(&mut windows, Some(moving()));
+        let used = windows.drag.as_ref().map(|d| d.used).expect("dragged again");
+        windows.none();
+        windows.rest(used + IDLE);
+        assert!(windows.drag.is_some(), "not yet idle under the blur");
+        windows.rest(used + IDLE + Duration::from_millis(1));
+        assert!(windows.drag.is_none(), "idle under the blur");
     }
 
     /// The three shaders that lay the real frame's interface over a generated

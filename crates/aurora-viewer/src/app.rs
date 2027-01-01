@@ -16848,7 +16848,7 @@ impl App {
             }
             windows_ms += t.elapsed().as_secs_f32() * 1000.0;
             // the window being dragged, for the frames made between two
-            self.dragged_window.mark(ui.ctx());
+            self.dragged_window.mark(ui.ctx(), gfx.renderer.frame_dropped());
             // last: the room egui's own pointer test reads (#6657)
             ui::widgets::record_root_room(ui);
         });

@@ -27026,6 +27026,7 @@ impl Backend {
         let drawn = ui.as_ref().map_or(0, |ui| ui.primitives.len());
         let mut fg_moving = ui_moving.filter(|m| m.windows.iter().all(|w| w.end <= drawn) && glass_over.is_none() && softened.is_none());
         self.fg_interface.none();
+        self.fg_interface.rest(Instant::now());
         if fg_apart && !read_first {
             self.fg_interface
                 .begin(&self.device, &mut encoder, &fg_window, fg_moving.take(), self.lost.get());
