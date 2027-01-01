@@ -46,6 +46,14 @@ const TOAST_INFO: f64 = 7.0;
 pub(super) const TOAST_OFFER: f64 = 25.0;
 const MAX_TOASTS: usize = 3;
 const WIDTH: f32 = 320.0;
+/// The least a toast narrows to in the room a panel of the photo viewfinder
+/// leaves (`ToastEnv::room`), as Aurora's cards do
+/// (`notification_center::NARROWEST`).
+const NARROWEST: f32 = 240.0;
+/// An Aurora card in less than this has its icon in the title's row, as a
+/// Legacy toast: the column of its disc goes to the text and the answers, or
+/// the labels of an llDialog's three columns would be cut to a few letters.
+const DISC_FROM: f32 = 270.0;
 /// Side of the picture of a friend's or a message's card.
 const PIC: f32 = 32.0;
 /// Characters of a message shown on its card (the rest is in the conversation).
@@ -190,13 +198,15 @@ pub fn scripts_in_view(mouselook: bool, full_frame: bool, viewfinder_dialogs: bo
     if full_frame { viewfinder_dialogs } else { mouselook }
 }
 
-/// A toast or a card of either style is drawn: over the photo mode, where
-/// only the scripted windows are, its first hint gives way to them.
-pub fn drawn(ctx: &egui::Context) -> bool {
-    ["notification_toasts", "notification_center"].into_iter().any(|name| {
+/// Where the toasts or the cards are drawn, in either style: over the photo
+/// mode, where only the scripted windows are, what the viewfinder floats
+/// there gives way to them.
+pub fn drawn(ctx: &egui::Context) -> Option<egui::Rect> {
+    ["notification_toasts", "notification_center"].into_iter().find_map(|name| {
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name));
+        let rect = ctx.memory(|m| m.areas().is_visible(&layer).then(|| m.area_rect(layer.id)).flatten());
         // (an area with nothing in it is there too)
-        ctx.memory(|m| m.areas().is_visible(&layer) && m.area_rect(layer.id).is_some_and(|r| r.height() > 1.0))
+        rect.filter(|r| r.height() > 1.0)
     })
 }
 
@@ -545,8 +555,9 @@ pub(super) fn card(
     } else {
         (WIDTH - 18.0).min(ui.available_width() - 16.0)
     };
+    let disc = aurora && ui.available_width() >= DISC_FROM;
     // the text and the answers line up after the kind's icon
-    let indent = if aurora { 0.0 } else { 22.0 };
+    let indent = if disc { 0.0 } else { 22.0 };
     // A title with no body under it is the whole message (a resident's
     // inventory offer: "X gives you «item»"): it wraps instead of cutting the
     // item off, like the toast of the Second Life viewer, Firestorm and
@@ -562,7 +573,7 @@ pub(super) fn card(
                 ui.spacing_mut().interact_size.y = 24.0;
             }
             ui.horizontal(|ui| {
-                if !aurora {
+                if !disc {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
                     if let Some(t) = picture {
                         super::widgets::square_picture(ui, r, t);
@@ -1009,7 +1020,7 @@ pub(super) fn card(
     };
     let body = |ui: &mut egui::Ui| {
         ui.set_width(width);
-        if aurora {
+        if disc {
             ui.horizontal_top(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
                 if let Some(t) = picture {
@@ -1432,6 +1443,9 @@ pub fn show(
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_TOP, toasts_offset(screen, anchor.y, env.room))
             .show(ctx, |ui| {
+                if let Some(room) = env.room {
+                    ui.set_max_width(WIDTH.min(room.width() - 6.0).max(NARROWEST));
+                }
                 // ToastGap between the toasts of the channel
                 // (LLScreenChannel::redrawToasts)
                 ui.spacing_mut().item_spacing.y = env.toast_gap;
@@ -2920,6 +2934,7 @@ mod tests {
         emoji: crate::ui::emoji::Emoji,
         time: f64,
         photo: Option<bool>,
+        room: Option<egui::Rect>,
     }
 
     impl Toasts {
@@ -2932,6 +2947,7 @@ mod tests {
                 emoji: crate::ui::emoji::Emoji::load(),
                 time: 0.0,
                 photo: None,
+                room: None,
             }
         }
 
@@ -2953,7 +2969,7 @@ mod tests {
                         hidden: self.photo.is_some(),
                         scripts_in_view: self.photo == Some(true),
                         held: self.photo.is_some(),
-                        room: None,
+                        room: self.room,
                         message_seconds: 30.0,
                         tip_seconds: TOAST_TIP,
                         restart: None,
@@ -3022,7 +3038,7 @@ mod tests {
         t.photo = Some(true);
         t.frames(600);
         assert!(shown_toasts(&t.list, &t.nui, false, true).0.is_empty(), "not over the picture");
-        assert!(!drawn(&t.ctx));
+        assert!(drawn(&t.ctx).is_none());
         t.photo = None;
         t.frames(1);
         let after = t.left(message).expect("back");
@@ -3042,13 +3058,36 @@ mod tests {
         t.list.list.retain(|n| n.id == message || n.id == windows[0]);
         t.frames(3);
         assert_eq!(shown_toasts(&t.list, &t.nui, false, true), (vec![windows[0]], 0));
-        assert!(drawn(&t.ctx));
+        assert!(drawn(&t.ctx).is_some());
         t.list.list.retain(|n| n.id != windows[0]);
         t.frames(3);
-        assert!(t.nui.toasts.is_empty() && !drawn(&t.ctx));
+        assert!(t.nui.toasts.is_empty() && drawn(&t.ctx).is_none());
         t.photo = None;
         t.frames(1);
         assert_eq!(t.nui.toasts.iter().map(|t| t.0).collect::<Vec<_>>(), vec![message]);
+    }
+
+    /// Beside a panel in a small window the toasts narrow to the room left,
+    /// as Aurora's cards do, and never leave the screen.
+    #[test]
+    fn the_toasts_narrow_to_the_room_beside_a_panel() {
+        for (right, width) in [(900.0, 320.0), (326.0, 320.0), (280.0, 274.0), (257.0, 251.0), (80.0, 240.0)] {
+            let mut t = Toasts::new();
+            t.photo = Some(true);
+            t.room = Some(egui::Rect::from_min_max(egui::pos2(0.0, 122.0), egui::pos2(right, 500.0)));
+            let windows = super::super::notification_center::tests::scripted_windows(&mut t.list);
+            t.list.list.retain(|n| n.id == windows[1]);
+            t.frames(5);
+            let rect = t
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("notification_toasts")))
+                .expect("drawn");
+            assert!((rect.width() - width).abs() <= 2.5, "{right}: {rect:?}");
+            assert!(rect.left() >= 0.0, "{right}: {rect:?}");
+            if right >= 246.0 {
+                assert!(rect.right() <= right + 0.5, "{right}: {rect:?}");
+            }
+        }
     }
 
     /// In do not disturb only a script menu toasts (#491): a message waits in

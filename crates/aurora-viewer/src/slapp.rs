@@ -198,10 +198,15 @@ impl AppLink {
     /// It opens a window of the viewer's, which the photo mode does not draw
     /// (`App::photo_window_waits`).
     pub fn opens_window(&self) -> bool {
-        !matches!(
-            self,
-            AppLink::Agent { .. } | AppLink::Chat { .. } | AppLink::Blocked(_) | AppLink::Unsupported
-        )
+        match self {
+            // (a block is done at once; lifting one asks: `App::run_agent_verb`)
+            AppLink::Agent { verb, .. } => !matches!(
+                verb,
+                AgentVerb::Mute | AgentVerb::Unmute | AgentVerb::Block(_) | AgentVerb::Unblock(_)
+            ),
+            AppLink::Chat { .. } | AppLink::Blocked(_) | AppLink::Unsupported => false,
+            _ => true,
+        }
     }
 }
 
@@ -494,9 +499,24 @@ mod tests {
             channel: 1,
             text: "hi".into(),
         };
-        let mute = AppLink::Agent { id, verb: AgentVerb::Mute };
-        for link in [chat, mute, AppLink::Unsupported] {
+        for link in [chat, AppLink::Unsupported] {
             assert!(!link.opens_window(), "{link:?}");
+        }
+        // a resident's: a conversation, a payment or a question opens, a block
+        // is done at once (lifting one asks first: `run_agent_verb`)
+        let opens = |verb: AgentVerb| AppLink::Agent { id, verb }.opens_window();
+        for verb in [
+            AgentVerb::Im,
+            AgentVerb::Pay,
+            AgentVerb::OfferTeleport,
+            AgentVerb::RequestFriend,
+            AgentVerb::RemoveFriend,
+            AgentVerb::ReportAbuse,
+        ] {
+            assert!(opens(verb.clone()), "{verb:?}");
+        }
+        for verb in [AgentVerb::Mute, AgentVerb::Unmute, AgentVerb::Block("Cube".into())] {
+            assert!(!opens(verb.clone()), "{verb:?}");
         }
     }
 

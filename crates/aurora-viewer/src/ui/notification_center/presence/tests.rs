@@ -480,6 +480,10 @@ struct Clicks {
     /// Over the photo mode, which lets the script floaters through or not
     /// (its display Hidden).
     photo: Option<bool>,
+    /// The room the viewfinder leaves (`ToastEnv::room`).
+    room: Option<Rect>,
+    /// The texts drawn last frame, and where.
+    texts: Vec<(String, Rect)>,
 }
 
 impl Clicks {
@@ -495,6 +499,8 @@ impl Clicks {
             bell: Some(Rect::from_min_size(Pos2::new(1236.0, 8.0), Vec2::splat(36.0))),
             mouselook: false,
             photo: None,
+            room: None,
+            texts: Vec::new(),
         }
     }
 
@@ -522,7 +528,7 @@ impl Clicks {
                 hidden: self.mouselook || self.photo.is_some(),
                 scripts_in_view: self.mouselook || self.photo == Some(true),
                 held: self.photo.is_some(),
-                room: None,
+                room: self.room,
                 message_seconds: 30.0,
                 tip_seconds: 10.0,
                 restart: None,
@@ -544,6 +550,12 @@ impl Clicks {
             .0;
         });
         out.textures_delta.clear();
+        self.texts = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.size()))),
+                _ => None,
+            })
+            .collect();
         answers
     }
 
@@ -563,7 +575,7 @@ impl Clicks {
     /// The cards (or the list) are drawn.
     fn drawn(&self) -> bool {
         let drawn = self.notif.center.panel.is_some();
-        assert_eq!(crate::ui::notifications::drawn(&self.ctx), drawn);
+        assert_eq!(crate::ui::notifications::drawn(&self.ctx).is_some(), drawn);
         drawn
     }
 
@@ -752,6 +764,30 @@ fn a_script_menu_over_the_photo_mode_shows_without_the_rest() {
     let both = c.notif.center.panel.expect("drawn").height();
     assert!(both > alone + 30.0, "the message joins it: {both} against {alone}");
     assert!(c.out().iter().any(|o| o.0 == menu));
+}
+
+/// Beside a panel in a small window a script menu narrows to the room left, in
+/// the smallest one too (257), so that the panel covers none of its buttons;
+/// its icon then leaves its column to them. It never leaves the screen.
+#[test]
+fn a_script_menu_narrows_to_the_room_beside_a_panel() {
+    for (right, width) in [(900.0, 360.0), (372.0, 360.0), (330.0, 318.0), (257.0, 245.0), (80.0, 240.0)] {
+        let mut c = Clicks::new();
+        c.photo = Some(true);
+        c.room = Some(Rect::from_min_max(Pos2::new(0.0, 122.0), Pos2::new(right, 500.0)));
+        c.menu();
+        c.frames(20);
+        let panel = c.notif.center.panel.expect("drawn");
+        // (the overlay's edge is a point on each side)
+        assert!((panel.width() - width).abs() <= 2.5, "{right}: {panel:?}");
+        assert!(panel.left() >= 5.0, "{right}: {panel:?}");
+        if right >= 252.0 {
+            assert!(panel.right() <= right, "{right}: {panel:?}");
+        }
+        let text = c.texts.iter().find(|t| t.0 == "Pick a colour").expect("its message").1;
+        let indent = text.left() - panel.left();
+        assert_eq!(indent < 30.0, width < 300.0, "{right}: {indent} points before the text");
+    }
 }
 
 /// A friend's toast that was out does not run over the picture either, and

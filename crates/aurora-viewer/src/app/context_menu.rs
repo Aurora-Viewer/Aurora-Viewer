@@ -1308,6 +1308,7 @@ impl App {
             }
             CtxAction::ShowPlaceInfo(region, pos) => {
                 if let Some(region) = self.grid_region(&region) {
+                    self.photo_window_waits();
                     self.show_place_profile(crate::world::place_details::Source::Link { region, pos });
                 }
             }
@@ -1317,10 +1318,14 @@ impl App {
                 };
                 // LLWorldMapHandler::handle: trackURL, then the map opens
                 // centred on the place ("center")
+                self.photo_window_waits();
                 self.world.map.show_region(&region, pos);
                 self.show_world_map();
             }
-            CtxAction::TeleportToPlace(region, pos) if self.settings.confirm_teleports => self.place_confirm = Some((region, pos, false)),
+            CtxAction::TeleportToPlace(region, pos) if self.settings.confirm_teleports => {
+                self.photo_window_waits();
+                self.place_confirm = Some((region, pos, false));
+            }
             CtxAction::TeleportToPlace(region, pos) => {
                 self.teleport_to_location(region, pos);
             }

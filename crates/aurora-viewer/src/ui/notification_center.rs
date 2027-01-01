@@ -33,6 +33,10 @@ use egui::{Rangef, Rect, RichText, Vec2};
 /// Width of the panel under the bell (the mockup's 360 px), with
 /// Firestorm's bars; the islands give it theirs (`NotifUi::column`).
 pub const WIDTH: f32 = 360.0;
+/// The least it narrows to in the room a panel of the photo viewfinder leaves
+/// (`ToastEnv::room`), which fits beside one in the smallest window
+/// (800 x 560): the panel would cover a column of an llDialog's buttons.
+const NARROWEST: f32 = 240.0;
 /// What the panel's overlay adds around its content: 6 px of margin and the
 /// 1 px border on each side.
 const PANEL_FRAME: f32 = 14.0;
@@ -482,8 +486,12 @@ pub fn show(
     let (base, frame) = match column {
         Some(c) => (c.x_range(), PANEL_FRAME),
         None => {
-            let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - WIDTH).max(screen.left() + SCREEN_INSET);
-            (Rangef::new(left, left + WIDTH), 12.0)
+            let width = match env.room {
+                Some(room) => WIDTH.min(room.width() - 2.0 * SCREEN_INSET).max(NARROWEST),
+                None => WIDTH,
+            };
+            let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - width).max(screen.left() + SCREEN_INSET);
+            (Rangef::new(left, left + width), 12.0)
         }
     };
     let span = widened(base, nui.width, screen.x_range(), SCREEN_INSET);
