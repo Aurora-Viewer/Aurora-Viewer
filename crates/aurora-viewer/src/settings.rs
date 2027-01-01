@@ -4191,13 +4191,15 @@ impl Settings {
         {
             self.graphics_saved_active = None;
         }
-        for gain in [&mut self.sun_gain, &mut self.ambient_gain, &mut self.reflection_gain] {
-            let range = crate::light_balance::GAIN_RANGE;
-            *gain = if gain.is_finite() {
-                gain.clamp(*range.start(), *range.end())
-            } else {
-                1.0
-            };
+        {
+            use crate::light_balance::{FILL_SCALE, SUN_SCALE};
+            for (gain, scale) in [
+                (&mut self.sun_gain, SUN_SCALE),
+                (&mut self.ambient_gain, FILL_SCALE),
+                (&mut self.reflection_gain, FILL_SCALE),
+            ] {
+                *gain = if gain.is_finite() { scale.clamp(*gain) } else { 1.0 };
+            }
         }
         for profile in self.world_context_menus.profiles.values_mut() {
             profile.locked = true;

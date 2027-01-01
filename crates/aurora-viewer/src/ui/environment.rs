@@ -30,6 +30,7 @@
 //! LGPL 2.1.
 
 use super::widgets::{self, ChoiceList as _, Floater};
+use crate::light_balance::{FILL_SCALE, GainScale, SUN_SCALE, hundredths};
 use crate::theme::Palette;
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
@@ -821,13 +822,12 @@ fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_s
         );
     }
     let [sun, ambient, reflection] = gains;
-    let range = crate::light_balance::GAIN_RANGE;
     ui.add_enabled_ui(!classic_sky, |ui| {
-        slider(ui, p, aurora_i18n::tr!("lighting-sun-gain"), sun, range.clone()).on_hover_text(aurora_i18n::tr!("lighting-sun-gain-help"));
+        gain_slider(ui, p, aurora_i18n::tr!("lighting-sun-gain"), sun, SUN_SCALE).on_hover_text(aurora_i18n::tr!("lighting-sun-gain-help"));
         // (the sky has an "Ambient" of its own further down)
-        slider(ui, p, aurora_i18n::tr!("lighting-ambient-gain"), ambient, range.clone())
+        gain_slider(ui, p, aurora_i18n::tr!("lighting-ambient-gain"), ambient, FILL_SCALE)
             .on_hover_text(aurora_i18n::tr!("lighting-ambient-gain-help"));
-        slider(ui, p, aurora_i18n::tr!("lighting-reflection-gain"), reflection, range)
+        gain_slider(ui, p, aurora_i18n::tr!("lighting-reflection-gain"), reflection, FILL_SCALE)
             .on_hover_text(aurora_i18n::tr!("lighting-reflection-gain-help"));
         ui.horizontal_wrapped(|ui| {
             if let Some(stops) = crate::light_balance::contrast_stops(*sun, *ambient) {
@@ -866,14 +866,7 @@ pub(super) fn slider_w(
     label_w: f32,
 ) -> egui::Response {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 18.0), egui::Sense::hover());
-        ui.painter().text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(12.0),
-            p.ink,
-        );
+        slider_label(ui, p, label, label_w);
         // clamped and stepped when moved only: a value off the 0.01 steps
         // (any real sky) stays as it is, and the settings unchanged
         ui.add(widgets::restricted_number(
@@ -885,6 +878,76 @@ pub(super) fn slider_w(
                 .trailing_fill(true),
             widgets::TextPolicy::Decimal,
         ))
+    })
+    .inner
+}
+
+fn slider_label(ui: &mut egui::Ui, p: &Palette, label: &str, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), egui::Sense::hover());
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        p.ink,
+    );
+}
+
+/// A [`slider`] for a gain of the light balance: the handle along
+/// [`GainScale`] (gain 1 in its middle, finer toward 0), the number the gain
+/// itself. The response is the handle's and the number's.
+pub(super) fn gain_slider(ui: &mut egui::Ui, p: &Palette, label: &str, gain: &mut f32, scale: GainScale) -> egui::Response {
+    ui.horizontal(|ui| {
+        slider_label(ui, p, label, 130.0);
+        let before = *gain;
+        let track = ui.add(
+            egui::Slider::from_get_set(0.0..=1.0, |at| {
+                if let Some(at) = at {
+                    *gain = scale.gain_at(at as f32);
+                }
+                f64::from(scale.at(*gain))
+            })
+            .show_value(false)
+            // set when moved only, as `slider`: egui's default writes the value
+            // back each frame, which would round a saved 2.999 to 3
+            .clamping(egui::SliderClamping::Edits)
+            // (egui would pull the handle off the pointer, to round places)
+            .smart_aim(false)
+            .trailing_fill(true),
+        );
+        // An arrow key moves the gain by a hundredth: by a point of the
+        // handle it would stay at 0, and at 1 within the catch.
+        // (asked outside `ui.input`, which holds the context's lock)
+        let focused = track.has_focus();
+        let presses = ui.input(|input| {
+            use egui::{Key, accesskit::Action};
+            let keys = |key| if focused { input.num_presses(key) as i32 } else { 0 };
+            let asked = |action| input.num_accesskit_action_requests(track.id, action) as i32;
+            keys(Key::ArrowRight) - keys(Key::ArrowLeft) + asked(Action::Increment) - asked(Action::Decrement)
+        });
+        if presses != 0 {
+            *gain = scale.stepped(before, presses);
+        }
+        // typed or dragged: as `slider`'s number
+        let number = ui.add(widgets::restricted_number(
+            egui::DragValue::from_get_set(|typed| {
+                if let Some(typed) = typed {
+                    *gain = scale.clamp(hundredths(typed as f32));
+                }
+                f64::from(*gain)
+            })
+            .custom_parser(aurora_i18n::parse_number)
+            .range(0.0..=f64::from(scale.top))
+            .clamp_existing_to_range(false)
+            .speed(0.01)
+            .max_decimals(2),
+            widgets::TextPolicy::Decimal,
+        ));
+        let mut response = track | number;
+        if *gain != before {
+            response.mark_changed();
+        }
+        response
     })
     .inner
 }
@@ -1551,7 +1614,7 @@ mod tests {
     fn light_balance_drawn_changes_nothing() {
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
-        let mut gains = [1.234, 0.0, 2.999];
+        let mut gains = [6.543, 0.0, 2.999];
         for _ in 0..3 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 light_balance(ui, &p, &mut gains, false);
@@ -1559,7 +1622,133 @@ mod tests {
             });
             output.textures_delta.clear();
         }
-        assert_eq!(gains, [1.234, 0.0, 2.999]);
+        assert_eq!(gains, [6.543, 0.0, 2.999]);
+    }
+
+    /// A sunlight gain slider, its handle's travel as wide as in "Personal
+    /// lighting": the rect from the rail's left end to the number's right.
+    fn draw_gain(ui: &mut egui::Ui, gain: &mut f32) -> egui::Response {
+        let p = crate::theme::Theme::default().palette();
+        ui.spacing_mut().slider_width = 160.0;
+        gain_slider(ui, &p, "gain", gain, SUN_SCALE)
+    }
+
+    fn gain_frame(frames: &mut Frames, gain: &mut f32, events: Vec<egui::Event>) -> egui::Response {
+        let mut response = None;
+        frames.run(events, |ui| response = Some(draw_gain(ui, gain)));
+        response.expect("drawn")
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_gain_slider_reaches_its_ends_and_has_one_in_its_middle() {
+        for (x, expected) in [(0.5, 0.0), (80.0, 1.0), (159.5, 8.0)] {
+            let (mut frames, mut gain) = (Frames::new(), 0.5);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            let pos = egui::pos2(rect.left() + x, rect.center().y);
+            frames.click(pos, |ui| {
+                draw_gain(ui, &mut gain);
+            });
+            assert_eq!(gain, expected, "pressed at {x}");
+        }
+    }
+
+    #[test]
+    fn a_small_drag_in_the_middle_of_a_gain_slider_does_not_skip_one() {
+        for offset in [0.0, 0.25, 0.5, 0.75] {
+            let (mut frames, mut gain) = (Frames::new(), 1.0);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            let at = |x: f32| egui::pos2(rect.left() + x + offset, rect.center().y);
+            let down = vec![egui::Event::PointerMoved(at(60.0)), pointer(at(60.0), true)];
+            gain_frame(&mut frames, &mut gain, down);
+            let seen: Vec<f32> = (60..=100)
+                .map(|x| {
+                    gain_frame(&mut frames, &mut gain, vec![egui::Event::PointerMoved(at(x as f32))]);
+                    gain
+                })
+                .collect();
+            assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "{seen:?}");
+            assert!(seen[0] < 1.0 && seen[seen.len() - 1] > 1.0, "{seen:?}");
+            assert!(seen.contains(&1.0), "offset {offset}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn arrow_keys_step_a_gain_slider_by_a_hundredth_at_zero_and_one() {
+        use egui::Key::{ArrowLeft, ArrowRight};
+        let (mut frames, mut gain) = (Frames::new(), 0.0);
+        let handle = gain_frame(&mut frames, &mut gain, Vec::new()).id;
+        frames.ctx.memory_mut(|m| m.request_focus(handle));
+        // (a frame with the focus: the arrows then stay with the handle)
+        gain_frame(&mut frames, &mut gain, Vec::new());
+        for (from, arrow, to) in [
+            (0.0, ArrowRight, 0.01),
+            (0.01, ArrowLeft, 0.0),
+            (1.0, ArrowRight, 1.01),
+            (1.0, ArrowLeft, 0.99),
+            (1.01, ArrowLeft, 1.0),
+            (8.0, ArrowRight, 8.0),
+        ] {
+            gain = from;
+            gain_frame(&mut frames, &mut gain, vec![key(arrow, true)]);
+            gain_frame(&mut frames, &mut gain, vec![key(arrow, false)]);
+            assert_eq!(gain, to, "{arrow:?} from {from}");
+        }
+    }
+
+    #[test]
+    fn the_wheel_leaves_a_gain_slider_alone() {
+        for value in [0.0, 1.0] {
+            let (mut frames, mut gain) = (Frames::new(), value);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            for x in [rect.left() + 40.0, rect.right() - 10.0] {
+                let over = egui::Event::PointerMoved(egui::pos2(x, rect.center().y));
+                let turn = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                };
+                gain_frame(&mut frames, &mut gain, vec![over, turn]);
+                gain_frame(&mut frames, &mut gain, Vec::new());
+            }
+            assert_eq!(gain, value);
+        }
+    }
+
+    #[test]
+    fn a_gain_can_be_typed() {
+        for (typed, expected) in [("2.5", 2.5), ("9", 8.0), ("0", 0.0), ("1.234", 1.23)] {
+            let (mut frames, mut gain) = (Frames::new(), 1.0);
+            let rect = gain_frame(&mut frames, &mut gain, Vec::new()).rect;
+            frames.click(egui::pos2(rect.right() - 10.0, rect.center().y), |ui| {
+                draw_gain(ui, &mut gain);
+            });
+            gain_frame(&mut frames, &mut gain, Vec::new());
+            gain_frame(&mut frames, &mut gain, vec![egui::Event::Text(typed.to_owned())]);
+            gain_frame(&mut frames, &mut gain, vec![key(egui::Key::Enter, true)]);
+            gain_frame(&mut frames, &mut gain, Vec::new());
+            assert_eq!(gain, expected, "typed {typed}");
+        }
     }
 
     /// Clicks the foot's "Reset", then `answer` under its question: what the
