@@ -3522,7 +3522,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel]
+    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel[=<left>]]
     /// [:open][:menu][:replace][:folded][:favorites]
     /// [:tab=legacy|aurora|luts][:search=<text>][:set=<n>,<v>,…], with
     /// AURORA_DEMO_SNAPSHOT: the looks stacked in that order (`Sepia`,
@@ -3581,6 +3581,12 @@ impl App {
                     };
                 }
                 Some(("search", text)) => ui.query = text.to_owned(),
+                Some(("panel", left)) => {
+                    self.snapshots.vf.looks = true;
+                    self.snapshots.vf.hinted = true;
+                    self.snapshots.vf.looks_from = left.parse::<f32>().ok().map(|left| [left / 100.0, 0.2]);
+                    ui.reveal = true;
+                }
                 Some(("set", values)) => {
                     if let Some(layer) = s.looks.last() {
                         let values: Vec<f32> = values.split(',').filter_map(|v| v.parse().ok()).collect();

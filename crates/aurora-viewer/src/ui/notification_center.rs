@@ -45,6 +45,8 @@ const PANEL_FRAME: f32 = 14.0;
 const BELL_INSET: f32 = 8.0;
 /// The room the panel keeps from the screen's sides, widened or not.
 const SCREEN_INSET: f32 = 6.0;
+/// The least room (`ToastEnv::room`) the cards fit in.
+pub const ROOM_NARROWEST: f32 = NARROWEST + 2.0 * SCREEN_INSET;
 /// The width of the grip along the panel's left edge (inside it: a press
 /// just outside would close the list).
 const GRIP: f32 = 5.0;
@@ -273,7 +275,11 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     c.peek.retain(|p| p.folding.is_none_or(|t| m.now - t < FOLD));
     let folded = before != c.peek.len();
     // the friends' toasts, once the cards of this frame are known
-    presence::advance(&mut c.presence, m.now, m.under_bell && (m.open || !c.peek.is_empty()));
+    if m.held {
+        presence::hold(&mut c.presence, dt);
+    } else {
+        presence::advance(&mut c.presence, m.now, m.under_bell && (m.open || !c.peek.is_empty()));
+    }
     c.presence.retain(|t| list.list.iter().any(|n| n.id == t.id));
     let kept: Vec<u64> = c.presence.iter().map(|t| t.id).collect();
     c.presence_sizes.retain(|id, _| kept.contains(id));

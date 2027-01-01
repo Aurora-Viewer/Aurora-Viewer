@@ -163,6 +163,11 @@ pub struct Viewfinder {
     reel_drag: Option<Pos2>,
     /// The filters panel being dragged: where it is (kept once let go).
     looks_drag: Option<Pos2>,
+    /// The filters panel steps aside for the scripted objects' windows
+    /// (`notices`): when they were last out (`looks_steps_aside`).
+    looks_aside: Option<f64>,
+    /// Where the demo moved it (fractions of the screen), nothing saved.
+    pub(crate) looks_from: Option<[f32; 2]>,
     fly: Option<(f64, Rect)>,
     /// When the last photo landed on the tray, while the pile pulses.
     pulse: Option<f64>,

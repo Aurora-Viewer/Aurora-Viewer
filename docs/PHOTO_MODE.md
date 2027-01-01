@@ -128,9 +128,10 @@ page you want in the picture.
 
 **Ctrl + click** a pose ball, a piece of furniture or any scripted object: its
 menu opens over the picture, left of the dock, and your choice is made without
-leaving the shot. The menus of the HUDs you wear open there too. They are never
-in the photo. With the display on **Hidden** they wait until the interface
-shows again.
+leaving the shot. The menus of the HUDs you wear open there too. In a small
+window the **Filters** panel steps aside for them, and comes back after. They
+are never in the photo. With the display on **Hidden** they wait until the
+interface shows again.
 
 Messages and the other notices wait too, and come out when you leave the photo
 mode.

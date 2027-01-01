@@ -601,6 +601,19 @@ impl Viewfinder {
         notices_room(screen, self.columns, self.panel_left(screen, filters))
     }
 
+    /// Where the filters panel moved to `pos` stands while the scripted
+    /// objects' windows are out: as far right as they need to fit at its
+    /// left, by the dock at most, where the other panels stand.
+    pub(super) fn clear_of_notices(&self, screen: Rect, pos: Pos2) -> Pos2 {
+        let by_dock = dock_left(screen, self.columns) - side_panel::OUTER;
+        if pos.x + side_panel::OUTER < by_dock {
+            // (moved to the other side: the windows unroll by the dock)
+            return pos;
+        }
+        let fits = screen.left() + crate::ui::notification_center::ROOM_NARROWEST + NOTICES_GAP;
+        Pos2::new(pos.x.max(fits.min(by_dock)), pos.y)
+    }
+
     /// The left edge of the panel open where the scripted objects' windows
     /// unroll: one of `side_panel`'s, or the filters (`filters`: where they
     /// were moved) while they still stand there.

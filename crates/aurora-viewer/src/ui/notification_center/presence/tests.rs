@@ -739,6 +739,29 @@ fn a_card_out_as_the_photo_mode_begins_keeps_its_time() {
     );
 }
 
+/// A friend's toast already shown as the photo mode begins leaves the picture
+/// clear, comes back after, and goes once the rest of its time is up.
+#[test]
+fn a_friends_toast_out_as_the_photo_mode_begins_comes_back_after() {
+    let at = PresencePosition::TopRight;
+    for scripts in [true, false] {
+        let mut c = Clicks::new();
+        let id = c.list.push_presence(Uuid::from_u128(2), "Orion is online.", true);
+        c.frames(10);
+        assert!(c.toasts(at).is_some(), "scripts {scripts}: shown for about a second");
+        c.photo = Some(scripts);
+        assert!(c.toasts(at).is_none(), "scripts {scripts}: not over the picture");
+        c.frames(600);
+        assert!(c.listed(id), "scripts {scripts}: it waits");
+        c.photo = None;
+        assert!(c.toasts(at).is_some(), "scripts {scripts}: it is back");
+        c.frames(18);
+        assert!(c.listed(id), "scripts {scripts}: for the time it had left");
+        c.frames(8);
+        assert!(!c.listed(id), "scripts {scripts}: and no longer");
+    }
+}
+
 /// A script menu comes out over the viewfinder alone, goes in with its
 /// display Hidden, comes back after; the message beside it waits all along.
 #[test]
