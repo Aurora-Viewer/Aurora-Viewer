@@ -316,6 +316,7 @@ ui-places-move-to-favorites = Move to Favourites
 ui-chat-gif-favorites = Favourites
 
 ui-chat-gif-no-favorites = No favourite yet: hover a GIF and click its star.
+ui-chat-gif-favorites-hidden = Your favourites are hidden by your account's maturity rating.
 
 ui-land-options-prevents-scripts-from-pushing-people-useful-for-preventing-abusive = Prevents scripts from pushing people. Useful for preventing abusive behaviour on your land.
 
