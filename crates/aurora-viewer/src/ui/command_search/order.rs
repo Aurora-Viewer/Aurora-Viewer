@@ -27,6 +27,9 @@ enum Kind {
     /// Of the inventory: a landmark, an environment. Its owner named it, so
     /// any word may bring dozens.
     Own,
+    /// An item of the inventory: there are far more of them, and one may be
+    /// called as the word a command is looked for with ("Sit").
+    Item,
     /// One of a long series of rows (`SettingRow::series`).
     Series,
 }
@@ -81,7 +84,7 @@ impl Order {
     pub(super) fn item(len: usize, fit: Fit, used: f64, one_word: bool) -> Self {
         Self {
             tab: super::kinds::Kind::Inventory,
-            ..Self::new(false, Kind::Own, fit, used, Rank::Other, len, one_word)
+            ..Self::new(false, Kind::Item, fit, used, Rank::Other, len, one_word)
         }
     }
 
@@ -107,10 +110,11 @@ impl Order {
             // ("sit" is a button of the controller, and what "Sit on
             // ground" is looked for with)
             (Tier::Equals, Kind::Series) if one_word => SERIES,
+            (Tier::Equals, Kind::Item) if one_word => OWN,
             (Tier::Equals, _) => NAMED,
             (Tier::OtherEquals, _) => OTHERWISE,
             (Tier::Starts | Tier::Words, Kind::Plain) => STARTS,
-            (Tier::Starts | Tier::Words, Kind::Own) => OWN,
+            (Tier::Starts | Tier::Words, Kind::Own | Kind::Item) => OWN,
             (Tier::Starts | Tier::Words, Kind::Series) => SERIES,
             _ => REST,
         };

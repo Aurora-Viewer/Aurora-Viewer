@@ -386,10 +386,61 @@ fn a_colon_alone_lists_the_tabs_and_enter_opens_the_lit_one() {
     // the Tab key goes on from there, without the word
     b.press(Key::Tab);
     assert_eq!((b.tab(), b.search.list.query()), (Some(Kind::Settings), ""));
-    // nothing starts so: nothing is searched for it either
+}
+
+/// A name is found as it is written, typed or pasted, in All and in its tab.
+#[test]
+fn a_name_that_starts_with_a_colon_is_found() {
+    let mut world = world(0);
+    let (club, dress) = (":: Club ::", ":Moon: Dress");
+    world.inventory.items.get_mut(&demo::item(1, 0)).expect("a dress").name = dress.to_owned();
+    let mut b = Bench::over(world);
+    b.places = vec![place(club)];
+    b.idle(60);
+    for (name, kind) in [(club, Kind::Places), (dress, Kind::Inventory)] {
+        for tab in [None, Some(kind)] {
+            b.clear();
+            if let Some(kind) = tab {
+                b.type_in(&format!("{LEAD}{} ", kind.words()[0]));
+                assert_eq!(b.tab(), tab);
+            }
+            b.type_in(name);
+            assert_eq!((b.tab(), b.search.list.query()), (tab, name));
+            assert_eq!(b.names(), [name], "{tab:?}");
+            // letter by letter too: the tabs are listed only while a word of
+            // theirs may come
+            b.frame(stroke(Key::A, Modifiers::COMMAND).to_vec());
+            for letter in name.chars() {
+                b.type_in(&letter.to_string());
+            }
+            assert_eq!((b.tab(), b.names()), (tab, vec![name.to_owned()]));
+        }
+    }
+    // the Tab key keeps it
     b.clear();
-    b.type_in(":night ");
-    assert_eq!(b.names(), Vec::<String>::new());
+    b.type_in(dress);
+    b.press(Key::Tab);
+    assert_eq!((b.tab(), b.search.list.query()), (Some(Kind::Inventory), dress));
+}
+
+/// An item called as a word a command is looked for with waits behind it;
+/// one called as nothing else is stays first.
+#[test]
+fn an_item_of_one_word_leaves_enter_to_the_command() {
+    let sit = tr!("ui-bars-sit-on-ground");
+    let word = sit.split(' ').next().expect("a word");
+    let mut world = world(0);
+    for (item, name) in [(demo::item(1, 29), word), (demo::item(1, 28), "Zyzzyva")] {
+        world.inventory.items.get_mut(&item).expect("an item").name = name.to_owned();
+    }
+    let mut b = Bench::over(world);
+    b.type_in(word);
+    let first = b.search.list.first_key();
+    assert!(first.starts_with("menu:"), "{first}");
+    assert!(b.names().iter().any(|name| name == word), "the item is listed too");
+    b.clear();
+    b.type_in("zyzzyva");
+    assert_eq!(b.names(), ["Zyzzyva"]);
 }
 
 #[test]
@@ -729,12 +780,12 @@ fn the_help_ranks_the_name_of_many_places_once() {
 }
 
 /// An item used more than a place of its name comes before it, and a name
-/// with `:` in front lists the tabs: neither place is proposed.
+/// that starts as the word of a tab opens that: neither place is proposed.
 #[test]
 fn the_help_proposes_a_place_that_its_name_finds_first() {
     let mut b = Bench::new();
     b.search.usage.record(&names::key(demo::item(1, 11)), usage::now());
-    b.places = [":: Night Club ::", "Night Hat", "Silver Tower"].map(place).to_vec();
+    b.places = [":inv Night Club", "Night Hat", "Silver Tower"].map(place).to_vec();
     for (n, place) in b.places.iter_mut().enumerate() {
         place.asset = Uuid::from_u128(n as u128 + 1);
     }

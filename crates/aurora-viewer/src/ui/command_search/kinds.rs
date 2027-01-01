@@ -75,11 +75,13 @@ pub(super) enum Lead {
     /// The word is over, and only this tab has one that starts so: the tab
     /// opens and searches the rest.
     Opens(Kind, String),
-    /// The tabs whose words start with what is typed so far.
+    /// The tabs whose words start with what is typed so far: none where a
+    /// restriction hides the one there is.
     Lists(Vec<Kind>),
 }
 
-/// Reads the word of a tab at the start of `query`; `None` when it has none.
+/// Reads the word of a tab at the start of `query`; `None` when it has none,
+/// as a landmark called ":: Club ::" or an item called ":Moon: Dress".
 /// It is over at the first space: a shorter beginning may still go on.
 pub(super) fn lead(query: &str, offered: &[Kind]) -> Option<Lead> {
     let query = query.trim_start();
@@ -94,8 +96,14 @@ pub(super) fn lead(query: &str, offered: &[Kind]) -> Option<Lead> {
         None => (query, None),
     };
     let word = fold(word);
+    if word.is_empty() && rest.is_some_and(|rest| !rest.trim().is_empty()) {
+        return None;
+    }
     let whole = |kind: &Kind| kind.words().iter().any(|w| fold(w) == word);
     let starts = |kind: &Kind| kind.words().iter().any(|w| fold(w).starts_with(&word));
+    if !Kind::ALL.iter().any(starts) {
+        return None;
+    }
     let found: Vec<Kind> = offered.iter().copied().filter(starts).collect();
     let only = match (found.as_slice(), found.iter().find(|kind| whole(kind))) {
         (_, Some(kind)) => Some(*kind),
@@ -156,10 +164,18 @@ mod tests {
         assert_eq!(lead(":i", &Kind::ALL), Some(Lead::Lists(vec![Kind::Inventory])));
         assert_eq!(lead(":inv", &Kind::ALL), Some(Lead::Lists(vec![Kind::Inventory])));
         assert_eq!(lead(":", &Kind::ALL), Some(Lead::Lists(Kind::ALL.to_vec())));
-        assert_eq!(lead(": hat", &Kind::ALL), Some(Lead::Lists(Kind::ALL.to_vec())));
-        assert_eq!(lead(":xyz hat", &Kind::ALL), Some(Lead::Lists(Vec::new())));
+        assert_eq!(lead(": ", &Kind::ALL), Some(Lead::Lists(Kind::ALL.to_vec())));
         // as an input method of East Asia types it
         assert_eq!(lead("：ｉｎｖ\u{3000}hat", &Kind::ALL), opens(Kind::Inventory, "hat"));
+    }
+
+    /// Landmarks and items are often called so.
+    #[test]
+    fn a_name_that_starts_with_a_colon_is_no_word_of_a_tab() {
+        for name in [":: Club ::", ":Moon: Dress", ": Moon :", ":Inv: Dress", ":xyz hat", "：：夜"] {
+            assert_eq!(lead(name, &Kind::ALL), None, "{name}");
+            assert_eq!(lead(name, &[]), None, "{name}");
+        }
     }
 
     #[test]

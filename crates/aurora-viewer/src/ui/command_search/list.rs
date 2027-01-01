@@ -846,8 +846,8 @@ impl List {
 
     /// The name of a saved place that brings its own row first: a command of
     /// the same name, or a setting or an item used often, comes before it
-    /// (`found`), and a `:` in front lists the tabs. Places may share a name:
-    /// each is ranked once.
+    /// (`found`), and the word of a tab in front opens that. Places may share
+    /// a name: each is ranked once.
     fn find_place_to_try(&self, f: &Frame<'_, '_>) -> Option<String> {
         let index = self.index.as_deref().unwrap_or_default();
         let scores = if f.remembers() {

@@ -1745,7 +1745,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
 | `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm or ,menus]` | Filters or runs a result in Quick Find, shows its menus, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_TIMERS=<time> [name];…` | Timers that already run when `AURORA_DEMO_COMMAND_SEARCH` opens Quick Find, such as `5s tea;20:20` |
-| `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` | Then presses `enter`, `page`, `up`, `down`, `left`, `right`, `tab`, `escape` or `clear` in it, one every 20 frames |
+| `AURORA_DEMO_COMMAND_SEARCH_KEYS=<key>,…` | Then presses `enter`, `page`, `up`, `down`, `left`, `right`, `tab`, `escape` or `clear` in it, one every 20 frames; `again` opens it once more after it closed, and `type` types the query again |
 | `AURORA_DEMO_COMMAND_SEARCH_WORLD=<count>` | Made-up clothes, things and landmarks for its tabs (ui/command_search/demo.rs); past 1, that many more items. With `AURORA_DEMO_RLVA=locked-jacket` or `all-hidden`: a lock, or all of it hidden, after some seconds |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
@@ -2712,7 +2712,9 @@ when unfocused") is ignored during a screenshot.
   shape` with `enter` asks before it replaces the shape worn, and `escape` ends
   the question; `:inv silk jacket` says "Enter: Take off", since it is worn.
   `night notes` with `page` opens Inventory on the notecard, and `:` lists the
-  tabs with their words. A demo has no region to attach a hat (`:inv night hat`).
+  tabs with their words. `sit` lights Sit on ground, and lists the animation
+  called "Sit" under Inventory. A demo has no region to attach a hat
+  (`:inv night hat`).
   The calculator: `AURORA_DEMO_COMMAND_SEARCH=1+1` lists "= 2" first, lit, and
   `1234567*2` lists "= 2,469,134" (`2 469 134` with `--language fr`, where
   `1,5+2` is 3,5). `1+1,run` copies it: "Copied: 2" stands where the palette

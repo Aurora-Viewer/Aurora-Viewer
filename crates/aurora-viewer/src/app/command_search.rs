@@ -152,6 +152,12 @@ impl App {
     /// Wears or takes off; a refusal is said here, as neither Inventory nor
     /// Appearance need be open.
     fn wear_found(&mut self, wear: crate::world::appearance::Action) {
+        // (the next change would be dropped without a word)
+        if self.appearance_ui.pending.is_some() {
+            self.world
+                .system_message(aurora_i18n::tr!("ui-inventory-delete-detach-busy").to_owned());
+            return;
+        }
         self.inventory_ui.message.clear();
         self.apply_inventory_action(crate::ui::inventory::InvAction::Appearance(wear));
         self.say_refusal();

@@ -138,6 +138,9 @@ pub(crate) fn seed(world: &mut World, more: usize) {
         let id = Uuid::from_u128(BASE + 0xb000 + n as u128);
         items.push(new(id, landmarks, name.into(), (3, 3, 0), created));
     }
+    // (called as the word "Sit on ground" is looked for with)
+    let sit = Uuid::from_u128(BASE + 0xc000);
+    items.push(new(sit, Uuid::from_u128(BASE + 7), "Sit".into(), (20, 19, 0), created));
     // for the speed: names as people have them, a few hundred to a folder
     const PER_FOLDER: usize = 400;
     for n in 0..more {
