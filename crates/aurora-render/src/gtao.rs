@@ -599,20 +599,9 @@ impl Lit {
     }
 }
 
-/// Pipelines and the constants buffer, made once.
+/// Changing shader precision replaces only the pipelines and layouts.
 pub(crate) struct Gtao {
-    prefilter0: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    prefilter: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    main: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    temporal: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    denoise: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    denoise_final: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    denoise_bent: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    main_bitmask: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    denoise_il: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    denoise_il_final: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    upsample: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
-    upsample_il: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    pub(crate) pipes: Pipelines,
     buffer: wgpu::Buffer,
     /// The depth levels of a tiled photo's whole frame (`PhotoContext`),
     /// bound by the targets made while it is kept; one texel otherwise.
@@ -754,11 +743,33 @@ const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// of each pixel (zw, `screen_motion` in common.wgsl).
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-impl Gtao {
-    pub(crate) fn new(device: &wgpu::Device) -> Self {
+fn shader_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    crate::renderer::f16_shader_source(include_str!("shaders/gtao.wgsl"), f16)
+}
+
+/// The precision-dependent programs. Explicit layouts use the same entries
+/// in both variants, so existing target groups and photo history stay live.
+pub(crate) struct Pipelines {
+    prefilter0: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    prefilter: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    main: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    temporal: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    denoise: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    denoise_final: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    denoise_bent: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    main_bitmask: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    denoise_il: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    denoise_il_final: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    upsample: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+    upsample_il: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
+}
+
+impl Pipelines {
+    pub(crate) fn new(device: &wgpu::Device, shader_f16: bool) -> Self {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gtao"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gtao.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source(f16)),
         });
         let make = |entry: &'static str, entries: &[wgpu::BindGroupLayoutEntry]| {
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -780,7 +791,7 @@ impl Gtao {
             });
             (pipeline, layout)
         };
-        Gtao {
+        Self {
             prefilter0: make(
                 "prefilter_depth0",
                 &[
@@ -893,6 +904,14 @@ impl Gtao {
                     storage_entry(20, LIGHT_FORMAT),
                 ],
             ),
+        }
+    }
+}
+
+impl Gtao {
+    pub(crate) fn new(device: &wgpu::Device, shader_f16: bool) -> Self {
+        Self {
+            pipes: Pipelines::new(device, shader_f16),
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("gtao params"),
                 size: std::mem::size_of::<GtaoU>() as u64,
@@ -1081,17 +1100,17 @@ impl Gtao {
                 entries: &all,
             })
         };
-        let prefilter0 = group(&self.prefilter0.1, &[(1, depth), (3, &mip_view(0))]);
+        let prefilter0 = group(&self.pipes.prefilter0.1, &[(1, depth), (3, &mip_view(0))]);
         let prefilter = (1..mip_count)
-            .map(|l| group(&self.prefilter.1, &[(2, &mip_view(l - 1)), (3, &mip_view(l))]))
+            .map(|l| group(&self.pipes.prefilter.1, &[(2, &mip_view(l - 1)), (3, &mip_view(l))]))
             .collect();
         let main = group(
-            &self.main.1,
+            &self.pipes.main.1,
             &[(4, &all_mips), (5, &ao), (6, &edges), (11, &normals), (21, context)],
         );
         let temporal = [0, 1].map(|i| {
             group(
-                &self.temporal.1,
+                &self.pipes.temporal.1,
                 &[
                     (4, &all_mips),
                     (7, &ao),
@@ -1119,9 +1138,9 @@ impl Gtao {
                     let src = if i == 0 { first } else { work[(i + 1) % 2] };
                     let dst = work[i % 2];
                     let bg = match kind {
-                        Blur::Final => group(&self.denoise_final.1, &[(7, src), (8, &edges), (9, blurred)]),
-                        Blur::Both => group(&self.denoise.1, &[(5, dst), (7, src), (8, &edges)]),
-                        Blur::Bent => group(&self.denoise_bent.1, &[(5, dst), (7, src), (8, &edges)]),
+                        Blur::Final => group(&self.pipes.denoise_final.1, &[(7, src), (8, &edges), (9, blurred)]),
+                        Blur::Both => group(&self.pipes.denoise.1, &[(5, dst), (7, src), (8, &edges)]),
+                        Blur::Bent => group(&self.pipes.denoise_bent.1, &[(5, dst), (7, src), (8, &edges)]),
                     };
                     (bg, kind)
                 })
@@ -1139,7 +1158,7 @@ impl Gtao {
             let blurred = low.as_ref().unwrap_or(&result);
             let main_reading = |scene| {
                 group(
-                    &self.main_bitmask.1,
+                    &self.pipes.main_bitmask.1,
                     &[(4, &all_mips), (11, &normals), (13, scene), (14, &light[0]), (21, context)],
                 )
             };
@@ -1152,15 +1171,18 @@ impl Gtao {
                 .map(|i| {
                     let (src, dst) = (&light[i as usize % 2], &light[(i as usize + 1) % 2]);
                     if i + 1 == il_passes {
-                        (group(&self.denoise_il_final.1, &[(8, &edges), (10, src), (12, blurred)]), true)
+                        (
+                            group(&self.pipes.denoise_il_final.1, &[(8, &edges), (10, src), (12, blurred)]),
+                            true,
+                        )
                     } else {
-                        (group(&self.denoise_il.1, &[(8, &edges), (10, src), (14, dst)]), false)
+                        (group(&self.pipes.denoise_il.1, &[(8, &edges), (10, src), (14, dst)]), false)
                     }
                 })
                 .collect();
             let upsample = low
                 .as_ref()
-                .map(|low| group(&self.upsample_il.1, &[(1, depth), (4, &all_mips), (10, low), (20, &result)]));
+                .map(|low| group(&self.pipes.upsample_il.1, &[(1, depth), (4, &all_mips), (10, low), (20, &result)]));
             IndirectTargets {
                 main,
                 main_kept,
@@ -1171,7 +1193,7 @@ impl Gtao {
         });
         let upsample = low
             .as_ref()
-            .map(|low| group(&self.upsample.1, &[(1, depth), (4, &all_mips), (7, low), (19, &result)]));
+            .map(|low| group(&self.pipes.upsample.1, &[(1, depth), (4, &all_mips), (7, low), (19, &result)]));
         let mips = (0..mip_count).map(|l| ((w >> l).max(1), (h >> l).max(1))).collect();
         Targets {
             quality: q,
@@ -1282,28 +1304,28 @@ impl Gtao {
         });
         let groups = |(w, h): (u32, u32)| (w.div_ceil(8), h.div_ceil(8), 1);
         let dispatch = |pass: &mut wgpu::ComputePass, (x, y, z): (u32, u32, u32)| pass.dispatch_workgroups(x, y, z);
-        pass.set_pipeline(&self.prefilter0.0);
+        pass.set_pipeline(&self.pipes.prefilter0.0);
         pass.set_bind_group(0, &t.prefilter0, &[]);
         dispatch(&mut pass, groups(t.mips[0]));
-        pass.set_pipeline(&self.prefilter.0);
+        pass.set_pipeline(&self.pipes.prefilter.0);
         for (bg, size) in t.prefilter.iter().zip(&t.mips[1..]) {
             pass.set_bind_group(0, bg, &[]);
             dispatch(&mut pass, groups(*size));
         }
         // the occlusion (and the edges the blurs follow), with or without the
         // light, then the light alone
-        pass.set_pipeline(&self.main.0);
+        pass.set_pipeline(&self.pipes.main.0);
         pass.set_bind_group(0, &t.main, &[]);
         dispatch(&mut pass, groups(t.size));
         let il = t.indirect.as_ref().filter(|_| indirect);
         if let Some(il) = il {
-            pass.set_pipeline(&self.main_bitmask.0);
+            pass.set_pipeline(&self.pipes.main_bitmask.0);
             pass.set_bind_group(0, il.main_kept.as_ref().map_or(&il.main, |(_, group)| group), &[]);
             dispatch(&mut pass, groups(t.size));
         }
         let denoise = match t.accumulate {
             Some(i) => {
-                pass.set_pipeline(&self.temporal.0);
+                pass.set_pipeline(&self.pipes.temporal.0);
                 pass.set_bind_group(0, &t.temporal[i], &[]);
                 dispatch(&mut pass, groups(t.size));
                 &t.denoise_temporal[i]
@@ -1312,26 +1334,30 @@ impl Gtao {
         };
         for (bg, kind) in denoise {
             pass.set_pipeline(match kind {
-                Blur::Both => &self.denoise.0,
-                Blur::Bent => &self.denoise_bent.0,
-                Blur::Final => &self.denoise_final.0,
+                Blur::Both => &self.pipes.denoise.0,
+                Blur::Bent => &self.pipes.denoise_bent.0,
+                Blur::Final => &self.pipes.denoise_final.0,
             });
             pass.set_bind_group(0, bg, &[]);
             dispatch(&mut pass, groups(t.size));
         }
         for (bg, last) in il.iter().flat_map(|il| &il.denoise) {
-            pass.set_pipeline(if *last { &self.denoise_il_final.0 } else { &self.denoise_il.0 });
+            pass.set_pipeline(if *last {
+                &self.pipes.denoise_il_final.0
+            } else {
+                &self.pipes.denoise_il.0
+            });
             pass.set_bind_group(0, bg, &[]);
             dispatch(&mut pass, groups(t.size));
         }
         // half resolution: back to the scene's size, along the depth
         if let Some(bg) = &t.upsample {
-            pass.set_pipeline(&self.upsample.0);
+            pass.set_pipeline(&self.pipes.upsample.0);
             pass.set_bind_group(0, bg, &[]);
             dispatch(&mut pass, groups(t.full));
         }
         if let Some(bg) = il.and_then(|il| il.upsample.as_ref()) {
-            pass.set_pipeline(&self.upsample_il.0);
+            pass.set_pipeline(&self.pipes.upsample_il.0);
             pass.set_bind_group(0, bg, &[]);
             dispatch(&mut pass, groups(t.full));
         }
@@ -1346,6 +1372,8 @@ mod tests {
     fn levels_sample_more_as_they_go_up_and_low_is_half_resolution() {
         let q: Vec<Quality> = (0..4).map(quality).collect();
         assert!(q[0].half_res && q[1..].iter().all(|q| !q.half_res));
+        assert_eq!((q[0].slices, q[0].steps, q[0].denoise_passes), (2, 2, 2));
+        assert_eq!(BENT_BLUR, 3);
         let samples: Vec<u32> = q.iter().map(|q| q.slices * q.steps).collect();
         assert!(samples.windows(2).all(|w| w[0] <= w[1]), "{samples:?}");
         assert!(q.iter().all(|q| q.denoise_passes >= 1));
@@ -1535,6 +1563,9 @@ mod tests {
         // without a history the frame samples more slices; without the
         // accumulation, as before
         let slices = |t| uniforms(proj, Mat4::IDENTITY, 1.0, (64, 64), quality(2), t, None).misc[2];
+        let low = |t| uniforms(proj, Mat4::IDENTITY, 1.0, (64, 64), quality(0), t, None).misc[2];
+        assert_eq!(low(None), 2.0);
+        assert_eq!(low(Some((3, false))), 2.0 * NO_HISTORY_SLICES as f32);
         assert_eq!(slices(None), 3.0);
         assert_eq!(slices(Some((3, true))), 3.0);
         assert_eq!(slices(Some((3, false))), 3.0 * NO_HISTORY_SLICES as f32);
@@ -2192,6 +2223,37 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
         for w in at.windows(2) {
             let d = w[0].0.abs_diff(w[1].0) + w[0].1.abs_diff(w[1].1);
             assert_eq!(d, 1, "{:?} -> {:?}", w[0], w[1]);
+        }
+    }
+
+    #[test]
+    fn gtao_f32_and_f16_shaders_validate_and_emit_msl() {
+        let base = naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+        for (f16, caps) in [(false, base), (true, base | naga::valid::Capabilities::SHADER_FLOAT16)] {
+            let src = shader_source(f16);
+            let module =
+                naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("gtao (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+            let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let info = validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("gtao (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+            let options = naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            };
+            let mut denoise_has_half4 = false;
+            for ep in &module.entry_points {
+                let pipeline = naga::back::msl::PipelineOptions {
+                    entry_point: Some((ep.stage, ep.name.clone())),
+                    ..Default::default()
+                };
+                let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                    .unwrap_or_else(|e| panic!("gtao (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                if ep.name == "denoise" {
+                    denoise_has_half4 = msl.contains("half4");
+                }
+            }
+            assert_eq!(denoise_has_half4, f16, "gtao (f16={f16}) half4 usage mismatch in denoise");
         }
     }
 }

@@ -21,7 +21,21 @@ use aurora_render::{DrawnMode, Renderer};
 use glam::Vec3;
 use std::time::{Duration, Instant};
 
-const REFRESH: Duration = crate::scene::hover::REFRESH;
+/// Baseline upstream cadence when idle hover throttling is turned off.
+const UNTHROTTLED_REFRESH: Duration = crate::scene::hover::REFRESH;
+/// Cadence for GPU hover pick passes while the cursor or camera ray moves:
+/// 4 Hz (250 ms) keeps rigged-mesh hover feedback responsive (`Kept::between`
+/// and `drawn_hover_on` already track continuously on the CPU between answers,
+/// and clicks always issue an immediate `request_drawn`).
+const MOVING_REFRESH: Duration = Duration::from_millis(250);
+/// Cadence when the cursor and camera ray are stationary over a posed/worn
+/// target or a jittered depth pixel (~1.3 Hz instead of firing full-scene GPU
+/// pick passes 10x/s while idling).
+const POSED_IDLE_REFRESH: Duration = Duration::from_millis(750);
+/// Slower cadence when the camera, cursor, and opaque depth under the cursor
+/// are unchanged and the hovered target is not posed/worn (avoids running
+/// full-scene GPU pick passes over a stationary static scene).
+const IDLE_REFRESH: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_millis(500);
 /// How far (m) the depth under the pointer may be from the face the last
 /// answer saw and still be taken for the same object's.
@@ -98,6 +112,22 @@ fn keep(
     }
 }
 
+/// How often to submit a new GPU pick pass: `UNTHROTTLED_REFRESH` when
+/// throttling is disabled, otherwise `IDLE_REFRESH` on a stationary static
+/// surface, `POSED_IDLE_REFRESH` when the ray is stationary over a posed/worn
+/// target or jittered depth, and `MOVING_REFRESH` while the pointer or camera
+/// moves.
+fn refresh_period(kept: Option<Kept>, question: &Question, posed: bool, throttle: bool) -> Duration {
+    if !throttle {
+        return UNTHROTTLED_REFRESH;
+    }
+    match kept {
+        Some(k) if !posed && k.question.same(question, false) => IDLE_REFRESH,
+        Some(k) if k.question.same_ray(question) => POSED_IDLE_REFRESH,
+        _ => MOVING_REFRESH,
+    }
+}
+
 /// The CPU still preempts a kept GPU target when it finds a different
 /// foreground surface. The 5 cm tolerance is `Scene::designated`'s.
 fn foreground(cpu: Hit, kept: Hit, ray: (Vec3, Vec3)) -> bool {
@@ -131,6 +161,13 @@ fn behind(hit: Hit, question: &Question) -> f32 {
 }
 
 impl Kept {
+    // A move can shorten the next request interval while the last idle
+    // answer still tracks the surface. Allow one readback after the longest
+    // idle interval. An actual request timeout clears the answer sooner.
+    fn fresh(&self, now: Instant) -> bool {
+        now.duration_since(self.at) < IDLE_REFRESH + TIMEOUT
+    }
+
     /// The object to take for the one under the pointer, and the depth
     /// there, when `question` is asked from another pixel than the answer:
     /// the surface under the pointer is about where the answer's was.
@@ -276,8 +313,9 @@ impl HoverDrawn {
         depth: Option<Vec3>,
         far: f32,
         click_waiting: bool,
+        throttle: bool,
     ) -> Hit {
-        let (hit, source) = self.answer(renderer, scene, world, cursor, ray, depth, far, click_waiting);
+        let (hit, source) = self.answer(renderer, scene, world, cursor, ray, depth, far, click_waiting, throttle);
         if trace_enabled() {
             self.cost.frame(Instant::now());
         }
@@ -318,6 +356,7 @@ impl HoverDrawn {
         depth: Option<Vec3>,
         far: f32,
         click_waiting: bool,
+        throttle: bool,
     ) -> (Hit, Source) {
         // (AURORA_HOVER_TRACE: the clock is read only then)
         let timed = trace_enabled();
@@ -344,7 +383,9 @@ impl HoverDrawn {
             let late = now.duration_since(started) >= TIMEOUT;
             if let Some(drawn) = renderer.take_drawn(ticket) {
                 self.pending = None;
-                if !late {
+                if late {
+                    self.kept = None;
+                } else {
                     let started = timed.then(Instant::now);
                     let objects = scene.drawn_objects(&drawn);
                     if let Some(started) = started {
@@ -359,23 +400,22 @@ impl HoverDrawn {
                 self.cancel(renderer);
             }
         }
-        if self.pending.is_none() && self.last_request.is_none_or(|at| now.duration_since(at) >= REFRESH) {
+        let kept_posed = self
+            .kept
+            .and_then(|k| k.hit.1)
+            .and_then(|i| scene.gpu.get(i))
+            .is_some_and(|g| g.rigged || g.owner_avatar.is_some());
+        let period = refresh_period(self.kept, &question, kept_posed, throttle);
+        if self.pending.is_none() && self.last_request.is_none_or(|at| now.duration_since(at) >= period) {
             let ticket = renderer.request_drawn(cursor.0, cursor.1, DrawnMode::Hover);
             log::debug!("drawn hover: requested ticket {ticket}");
             self.pending = Some((ticket, question, now));
             self.last_request = Some(now);
         }
-        let Some(kept) = self.kept.filter(|kept| now.duration_since(kept.at) < REFRESH * 2) else {
+        let Some(kept) = self.kept.filter(|kept| kept.fresh(now)) else {
             return (cpu, Source::Fallback);
         };
-        // An animated opaque attachment changes the depth at every
-        // frame. Keep its cursor between queries, just as a Blend
-        // attachment over static depth, until the next posed answer.
-        let posed = kept
-            .hit
-            .1
-            .and_then(|i| scene.gpu.get(i))
-            .is_some_and(|g| g.rigged || g.owner_avatar.is_some());
+        let posed = kept_posed;
         let (hit, source) = if kept.question.same(&question, posed) {
             (kept.hit, Source::Answer)
         } else {
@@ -612,6 +652,77 @@ mod tests {
         assert_eq!(behind((Some(Vec3::X * 4.9), Some(3)), &q), 0.0);
         assert_eq!(behind(kept.hit, &Question { depth: None, ..q }), 0.0);
         assert_eq!(behind((None, None), &q), 0.0);
+    }
+
+    #[test]
+    fn stationary_static_hover_relaxes_refresh_period() {
+        let q = Question {
+            ray: (Vec3::ZERO, Vec3::X),
+            depth: Some(Vec3::X * 5.0),
+            far: 128.0,
+        };
+        let kept = Kept {
+            question: q,
+            hit: (Some(Vec3::X * 5.0), Some(1)),
+            at: Instant::now(),
+            under: None,
+            behind: 0.0,
+        };
+        assert_eq!(refresh_period(Some(kept), &q, false, true), IDLE_REFRESH);
+        assert_eq!(refresh_period(Some(kept), &q, true, true), POSED_IDLE_REFRESH);
+        assert_eq!(refresh_period(None, &q, false, true), MOVING_REFRESH);
+        assert_eq!(refresh_period(Some(kept), &q, false, false), UNTHROTTLED_REFRESH);
+        assert_eq!(refresh_period(None, &q, false, false), UNTHROTTLED_REFRESH);
+        assert_eq!(
+            refresh_period(
+                Some(kept),
+                &Question {
+                    depth: Some(Vec3::X * 4.5),
+                    ..q
+                },
+                false,
+                true,
+            ),
+            POSED_IDLE_REFRESH
+        );
+        assert_eq!(
+            refresh_period(
+                Some(kept),
+                &Question {
+                    ray: (Vec3::ZERO, Vec3::Y),
+                    ..q
+                },
+                false,
+                true,
+            ),
+            MOVING_REFRESH
+        );
+    }
+
+    #[test]
+    fn moving_after_idle_keeps_the_surface_while_the_next_pick_is_pending() {
+        let q = Question {
+            ray: (Vec3::ZERO, Vec3::X),
+            depth: Some(Vec3::X * 5.0),
+            far: 128.0,
+        };
+        let kept = Kept {
+            question: q,
+            hit: (q.depth, Some(1)),
+            at: Instant::now(),
+            under: Some((1, 5.0)),
+            behind: 0.0,
+        };
+        let moved = Question {
+            ray: (Vec3::ZERO, Vec3::new(1.0, 0.001, 0.0).normalize()),
+            ..q
+        };
+        let age = Duration::from_millis(600);
+        assert!(age < refresh_period(Some(kept), &q, true, true));
+        assert!(age > refresh_period(Some(kept), &moved, true, true));
+        assert!(kept.fresh(kept.at + age));
+        assert_eq!(kept.between(&moved), Some((1, Vec3::X * 5.0)));
+        assert!(!kept.fresh(kept.at + IDLE_REFRESH + TIMEOUT));
     }
 
     #[test]

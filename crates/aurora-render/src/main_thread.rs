@@ -112,6 +112,9 @@ pub struct GpuInfo {
     /// Whether direct presentation is offered on this card (Preferences ›
     /// Graphics › Smoothness; `present::direct_offered`).
     pub direct_present: bool,
+    /// Whether this graphics device supports native 16-bit shader floats
+    /// (`wgpu::Features::SHADER_F16`).
+    pub shader_f16: bool,
 }
 
 impl GpuInfo {
@@ -1062,6 +1065,7 @@ impl Renderer {
             metalfx: crate::metalfx::support_on(&device),
             metalfx_fg: crate::metalfx_fg::support_on(&device),
             direct_present: crate::present::direct_offered(ainfo.vendor),
+            shader_f16: device.features().contains(wgpu::Features::SHADER_F16),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -3390,6 +3394,10 @@ fn open_device(
     }
     if afeat.contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY) {
         features |= wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY;
+    }
+    // Let compatible filters use half precision where the adapter supports it.
+    if afeat.contains(wgpu::Features::SHADER_F16) {
+        features |= wgpu::Features::SHADER_F16;
     }
     // BC7 texture pages (textures.rs): a quarter of the video memory of
     // RGBA8 for the streamed textures; without it they stay RGBA8

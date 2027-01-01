@@ -17,6 +17,13 @@
 // LLPipeline::generateGlow (RenderGlowIterations x 2 separable passes,
 // alternating horizontal / vertical, on 512x512 8-bit targets).
 
+// Default portable precision; `renderer.rs::f16_shader_source` switches these
+// aliases to native `f16` (with `enable f16;`) when `SHADER_F16` is enabled.
+alias h1 = f32;
+alias h2 = vec2<f32>;
+alias h3 = vec3<f32>;
+alias h4 = vec4<f32>;
+
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var src_sampler: sampler;
 
@@ -42,20 +49,20 @@ fn vs_glow(@builtin(vertex_index) vi: u32) -> Out {
     return o;
 }
 
-fn tap(uv: vec2<f32>, k: f32) -> vec4<f32> {
-    return k * textureSampleLevel(src, src_sampler, uv, 0.0);
+fn tap(uv: vec2<f32>, k: h1) -> h4 {
+    return k * h4(textureSampleLevel(src, src_sampler, uv, 0.0));
 }
 
 @fragment
 fn fs_glow_blur(in: Out) -> @location(0) vec4<f32> {
     let d = glow.delta;
-    var col = tap(in.uv + d * -3.5, 0.25);
-    col += tap(in.uv + d * -2.5, 0.5);
-    col += tap(in.uv + d * -1.5, 0.8);
-    col += tap(in.uv + d * -0.5, 1.0);
-    col += tap(in.uv + d * 0.5, 1.0);
-    col += tap(in.uv + d * 1.5, 0.8);
-    col += tap(in.uv + d * 2.5, 0.5);
-    col += tap(in.uv + d * 3.5, 0.25);
-    return max(vec4<f32>(col.rgb * glow.strength, col.a), vec4<f32>(0.0));
+    var col = tap(in.uv + d * -3.5, h1(0.25));
+    col += tap(in.uv + d * -2.5, h1(0.5));
+    col += tap(in.uv + d * -1.5, h1(0.8));
+    col += tap(in.uv + d * -0.5, h1(1.0));
+    col += tap(in.uv + d * 0.5, h1(1.0));
+    col += tap(in.uv + d * 1.5, h1(0.8));
+    col += tap(in.uv + d * 2.5, h1(0.5));
+    col += tap(in.uv + d * 3.5, h1(0.25));
+    return vec4<f32>(max(h4(col.rgb * h1(glow.strength), col.a), h4(0.0)));
 }

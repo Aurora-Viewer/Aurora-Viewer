@@ -535,7 +535,7 @@ fn without_shared(mut src: String) -> String {
         &mut src,
         "    // ---- early out of a wavefront",
         "    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n",
-        "    let skip_pixel = sampling_depth[0] >= NEAR_DEPTH || sampling_depth[0] <= FAR_DEPTH;\n    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n    let wave = Wave(start_xy, end_xy, xy_delta, x_axis_major, reverse_direction, major_axis_start, ma_light_frac, direction, z_sign);\n",
+        "    let skip_pixel = sampling_depth_0 >= NEAR_DEPTH || sampling_depth_0 <= FAR_DEPTH;\n    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n    let wave = Wave(start_xy, end_xy, xy_delta, x_axis_major, reverse_direction, major_axis_start, ma_light_frac, direction, z_sign);\n",
     );
     let read = "depth_data[";
     assert_eq!(src.matches(read).count(), 5, "contact shadows variant: the shared reads");
@@ -1821,18 +1821,20 @@ mod tests {
             assert!(d.is_empty(), "{variant:?}: {} pixels differ, {:?}", d.len(), &d[..d.len().min(8)]);
         }
         assert!(mask(Variant::Skip).iter().all(|&v| v == 0), "skip: nothing");
-        // a photo's pipeline (twice the samples) on an RX 9000: the same mask
-        // as Bend's photo pipeline
-        let bend_photo = mask_at(Variant::Bend, 2.0);
-        assert_ne!(bend_photo, bend, "the photo's samples make longer shadows");
-        let d: Vec<usize> = bend_photo
-            .iter()
-            .zip(mask_at(Variant::NoShared, 2.0))
-            .enumerate()
-            .filter(|(i, (a, b))| **a != *b && writes[*i] == 1)
-            .map(|(i, _)| i)
-            .collect();
-        assert!(d.is_empty(), "NoShared photo: {} pixels differ", d.len());
+        // A photo needs three or five initial blocks. Compare the shared
+        // march with the one that reads each depth directly on demand.
+        for scale in [2.0, 4.0] {
+            let bend_photo = mask_at(Variant::Bend, scale);
+            assert_ne!(bend_photo, bend, "the photo's samples make longer shadows");
+            let d: Vec<usize> = bend_photo
+                .iter()
+                .zip(mask_at(Variant::NoShared, scale))
+                .enumerate()
+                .filter(|(i, (a, b))| **a != *b && writes[*i] == 1)
+                .map(|(i, _)| i)
+                .collect();
+            assert!(d.is_empty(), "NoShared photo at {scale}x: {} pixels differ", d.len());
+        }
         // whatever the mask held, the pass writes every pixel, the light's
         // own one when it falls on the screen included (only the pixels two
         // wavefronts write, which take either, may differ between runs)

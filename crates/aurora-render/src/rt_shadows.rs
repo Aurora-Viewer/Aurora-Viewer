@@ -3174,6 +3174,8 @@ pub(crate) struct Targets {
     /// made one after the other, at one size).
     serial: u64,
     pub result: wgpu::TextureView,
+    /// One fresh sample per 2x2 block. Only the Low sharp sun path uses it.
+    sun_half: Option<wgpu::TextureView>,
     /// What the glass leaves of the traced sun's red, green and blue, 1
     /// where it meets none (rt_shadows.wgsl `out_glass`): the frame's
     /// binding 31 (common.wgsl `sun_glass`).
@@ -3866,11 +3868,16 @@ struct Lights {
     filter_layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
     reuse: wgpu::ComputePipeline,
+    /// Sun-only reuse pipelines (`with_points == false`), dispatched when
+    /// `points` is off so local-light ReSTIR registers are eliminated.
+    reuse_sun: wgpu::ComputePipeline,
     /// The sun's further rays in a pass of their own (rt_lights.wgsl
     /// `cs_lights_ask`, `cs_sun_more_trace`, `cs_lights_reuse_list`).
     ask: wgpu::ComputePipeline,
+    ask_sun: wgpu::ComputePipeline,
     more: wgpu::ComputePipeline,
     reuse_list: wgpu::ComputePipeline,
+    reuse_list_sun: wgpu::ComputePipeline,
     /// Which of the two traces them, and this frame's choice.
     sun_pass: SunMorePass,
     own_pass: bool,
@@ -4024,14 +4031,26 @@ struct DenoiseU {
     mode: [f32; 4],
 }
 
-/// The denoiser of a traced pass's history (shaders/rt_denoise.wgsl):
-/// SVGF's variance, then its à-trous wavelet.
-struct Denoise {
+/// The layout and entry points a worker needs to compile rt_denoise.wgsl.
+#[derive(Clone)]
+struct DenoiseSpec {
+    label: &'static str,
+    variance_entry: Option<&'static str>,
+    atrous_entry: &'static str,
     layout: wgpu::BindGroupLayout,
+}
+
+struct DenoisePipes {
     /// None for the shares (`Denoise::shares`), which need none: their
     /// pass marks the tiles itself.
     variance: Option<wgpu::ComputePipeline>,
     atrous: wgpu::ComputePipeline,
+}
+
+/// SVGF's variance, then its à-trous wavelet.
+struct Denoise {
+    spec: DenoiseSpec,
+    pipes: DenoisePipes,
     /// The variance pass's constants, then each à-trous pass's.
     params: Vec<wgpu::Buffer>,
     /// Which 8×8 tiles have any variance (rt_denoise.wgsl `tiles`).
@@ -4640,6 +4659,34 @@ pub(crate) struct Parts {
     gi: Option<Gi>,
 }
 
+fn upsample_pipeline(device: &wgpu::Device, upsample_layout: &wgpu::BindGroupLayout, upsample_f16: bool) -> wgpu::ComputePipeline {
+    let upsample_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rt shadows upsample"),
+        source: wgpu::ShaderSource::Wgsl(upsample_source(upsample_f16)),
+    });
+    let upsample_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rt shadows upsample"),
+        bind_group_layouts: &[Some(upsample_layout)],
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("rt shadows upsample"),
+        layout: Some(&upsample_pipeline_layout),
+        module: &upsample_module,
+        entry_point: Some("cs_upsample_sharp"),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+/// Only the programs change. Keep the scene levels, denoise buffers and history.
+pub(crate) struct Precision {
+    upsample: wgpu::ComputePipeline,
+    reflect: Option<DenoisePipes>,
+    gi: Option<(DenoisePipes, DenoisePipes)>,
+    lights: Option<DenoisePipes>,
+}
+
 pub(crate) struct RtShadows {
     /// Its number, no other ray tracer's and never 0: the main thread
     /// starts what it follows for one from nothing when another one draws
@@ -4652,6 +4699,10 @@ pub(crate) struct RtShadows {
     /// A buffer past the device's binding size was logged.
     warned: bool,
     pipeline: wgpu::ComputePipeline,
+    pipeline_sharp: wgpu::ComputePipeline,
+    pipeline_sharp_half: wgpu::ComputePipeline,
+    upsample_layout: wgpu::BindGroupLayout,
+    pipeline_upsample: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     bottoms: HashMap<Key, Bottom>,
     /// The making of the levels, which a full video memory refuses
@@ -5103,7 +5154,13 @@ impl RtShadows {
     /// `options` ([`traced`], with the sun's shadows). Its pipelines are
     /// the driver's to compile, seconds the first time on a PC: the
     /// renderer makes it on a worker thread.
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, textures: &wgpu::BindGroupLayout, options: crate::RayTracing) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        textures: &wgpu::BindGroupLayout,
+        options: crate::RayTracing,
+        shader_f16: bool,
+    ) -> Self {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1).max(1);
         // (a renderer made again, after a device lost, measures its card
@@ -5185,6 +5242,7 @@ impl RtShadows {
                     count: None,
                 },
                 storage_entry(7, false),
+                texture_entry(8, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -5200,6 +5258,64 @@ impl RtShadows {
             compilation_options: Default::default(),
             cache: None,
         });
+        let pipeline_sharp = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows sharp"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_trace_sharp"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let pipeline_sharp_half = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("rt shadows sharp half"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_trace_sharp_half"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let upsample_f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
+        let upsample_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt shadows upsample"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<ParamsU>() as u64),
+                    },
+                    count: None,
+                },
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                texture_entry(2, unfiltered),
+                texture_entry(3, unfiltered),
+                texture_entry(4, unfiltered),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: RESULT_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: RESULT_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_upsample = upsample_pipeline(device, &upsample_layout, upsample_f16);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt shadows"),
             size: std::mem::size_of::<ParamsU>() as u64,
@@ -5210,6 +5326,10 @@ impl RtShadows {
         Self {
             layout,
             pipeline,
+            pipeline_sharp,
+            pipeline_sharp_half,
+            upsample_layout,
+            pipeline_upsample,
             buffer,
             bottoms: HashMap::new(),
             making: crate::rt_levels::Making::new(),
@@ -5256,9 +5376,13 @@ impl RtShadows {
             timer: Timer::pacing(device, queue, 4),
             paced: Paced::new(std::time::Instant::now()),
             poser: Poser::new(device, &scene_layout),
-            reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
-            gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
-            lights: Some(Lights::new(device, queue, &scene_layout, textures, options.lights)),
+            reflect: options
+                .reflections
+                .then(|| Reflect::new(device, queue, &scene_layout, textures, upsample_f16)),
+            gi: options
+                .indirect
+                .then(|| Gi::new(device, queue, &scene_layout, textures, upsample_f16)),
+            lights: Some(Lights::new(device, queue, &scene_layout, textures, options.lights, upsample_f16)),
             noise: crate::rt_noise::asked().then(|| crate::rt_noise::NoiseMeter::new(device)),
             posed_live: false,
             scene_layout,
@@ -6071,6 +6195,7 @@ impl Targets {
             size,
             serial: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             result,
+            sun_half: None,
             glass,
             reflect,
             layer,
@@ -6092,6 +6217,7 @@ impl Targets {
             size: _,
             serial: _,
             result,
+            sun_half,
             glass,
             reflect,
             layer,
@@ -6106,6 +6232,7 @@ impl Targets {
             lamps,
         } = layer;
         let mut views = vec![result, glass, surface, depth, direct, lamps];
+        views.extend(sun_half);
         if let Some(ReflectTargets {
             sharp,
             base,
@@ -6161,6 +6288,27 @@ impl Targets {
             views.extend(note);
         }
         views.into_iter().map(|view| crate::rt_aside::texture_bytes(view.texture())).sum()
+    }
+
+    /// No history survives a frame. A refused mask falls back to the full
+    /// resolution trace, which needs only the always-present result texture.
+    pub(crate) fn set_half_sun(&mut self, needed: bool, device: &wgpu::Device, oom: &mut crate::gpu_alloc::Refusals, lost: bool) {
+        if !needed {
+            self.sun_half = None;
+        } else if self.sun_half.is_none() {
+            self.sun_half = crate::renderer::extra(oom, device, lost, "half-resolution sun", |device| {
+                crate::renderer::make_view(
+                    device,
+                    "rt shadows half",
+                    self.size.0.div_ceil(2),
+                    self.size.1.div_ceil(2),
+                    RESULT_FORMAT,
+                    1,
+                    wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .1
+            });
+        }
     }
 }
 
@@ -6292,6 +6440,37 @@ fn scene_slots(faces: usize, cells: usize) -> usize {
     (faces + cells).max(1).next_power_of_two().max(1024)
 }
 
+/// Packs `Params.mode` (`[has_normals, has_contact, reach, has_posed]`) for
+/// `rt_shadows.wgsl`.
+fn sun_mode(has_normals: bool, contact: bool, posed_live: bool) -> [f32; 4] {
+    [
+        if has_normals { 1.0 } else { 0.0 },
+        if contact { 1.0 } else { 0.0 },
+        // The receiver and caster can be on opposite sides of the camera.
+        REACH,
+        if posed_live { 1.0 } else { 0.0 },
+    ]
+}
+
+const UPSAMPLE_F32_ALIASES: &str = "alias fh = f32;\nalias fh2 = vec2<f32>;\nalias fh3 = vec3<f32>;";
+const UPSAMPLE_F16_ALIASES: &str = "alias fh = f16;\nalias fh2 = vec2<f16>;\nalias fh3 = vec3<f16>;";
+
+fn upsample_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    let raw = include_str!("shaders/rt_shadows_upsample.wgsl");
+    if !f16 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    debug_assert!(
+        normalized.contains(UPSAMPLE_F32_ALIASES),
+        "rt_shadows_upsample.wgsl missing f16 alias block"
+    );
+    std::borrow::Cow::Owned(format!(
+        "enable f16;\n{}",
+        normalized.replacen(UPSAMPLE_F32_ALIASES, UPSAMPLE_F16_ALIASES, 1)
+    ))
+}
+
 impl RtShadows {
     /// Decide before writing the uniforms that select the traced mask.
     /// Without a scene the frame must use the shadow maps, including on
@@ -6317,8 +6496,9 @@ impl RtShadows {
     }
 
     /// The constants of this frame's pass: the projection the depth prepass
-    /// was drawn with, the eye, the light (w: whether it is up), and whether
-    /// the contact mask is read.
+    /// was drawn with, the eye, the light (w: whether it is up), whether
+    /// smooth prepass normals are bound, and whether the contact mask is read.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn write(
         &mut self,
         queue: &wgpu::Queue,
@@ -6327,8 +6507,9 @@ impl RtShadows {
         camera: glam::Vec3,
         light: glam::Vec3,
         light_up: bool,
+        has_normals: bool,
         contact: bool,
-        sun_softness: f32,
+        tuning: crate::RtTuning,
     ) {
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let u = ParamsU {
@@ -6339,13 +6520,14 @@ impl RtShadows {
                 .extend(if light_up { 1.0 } else { 0.0 })
                 .to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
-            mode: [0.0, if contact { 1.0 } else { 0.0 }, REACH, 0.0],
+            mode: sun_mode(has_normals, contact, false),
             // soft where the lights' passes average and filter it, as
             // Preferences set it (0: sharp, its ray to the sun's centre);
-            // then how the glass is traced and which tiles count it
+            // then how full-resolution rays trace glass
+            // and which tiles count it
             soft: {
                 let [soft, frame] = match (&self.lights, &t.lights) {
-                    (Some(l), Some(_)) => [SUN_DISC_TAN * sun_softness.max(0.0), (l.frame % (1 << 20)) as f32],
+                    (Some(l), Some(_)) => [SUN_DISC_TAN * tuning.sun_softness.max(0.0), (l.frame % (1 << 20)) as f32],
                     _ => [0.0; 2],
                 };
                 [
@@ -6362,6 +6544,7 @@ impl RtShadows {
 
     /// A later round of a photo: the sun's mask traced again, its ray to
     /// another point of the disc (the frame number the lights' pass counts).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn retrace(
         &mut self,
         device: &wgpu::Device,
@@ -6370,6 +6553,8 @@ impl RtShadows {
         t: &Targets,
         depth: &wgpu::TextureView,
         contact: &wgpu::TextureView,
+        normals: Option<&wgpu::TextureView>,
+        black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         round: Round,
     ) {
@@ -6377,14 +6562,15 @@ impl RtShadows {
             self.sun.soft[1] = (l.frame % (1 << 20)) as f32;
         }
         put(device, queue, encoder, &self.buffer, bytemuck::bytes_of(&self.sun), round);
-        self.trace(device, encoder, t, depth, contact, scene, round);
+        self.trace(device, encoder, t, depth, contact, normals, black, scene, round);
     }
 
     /// Poses the posed faces, builds what is missing of the bottom levels
     /// (within a budget), the scene's top level when the still faces' set
     /// changed, and the top level of the skeletons and of the moving faces,
     /// then traces the mask from `depth` (and `contact`, the contact
-    /// shadows' mask, or a black texture).
+    /// shadows' mask, or a black texture; and `normals`, the prepass smooth
+    /// mesh normals, or `black`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &mut self,
@@ -6394,8 +6580,11 @@ impl RtShadows {
         t: &Targets,
         depth: &wgpu::TextureView,
         contact: &wgpu::TextureView,
+        normals: Option<&wgpu::TextureView>,
+        black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         faces: &Faces,
+        round: Round,
     ) {
         let started = std::time::Instant::now();
         let (vertices, indices) = (&scene.vertices, &scene.indices);
@@ -6944,7 +7133,7 @@ impl RtShadows {
             skeletons,
             skeletons_built,
         };
-        self.trace(device, encoder, t, depth, contact, scene, Round::Live);
+        self.trace(device, encoder, t, depth, contact, normals, black, scene, round);
         part(4);
         let us = started.elapsed().as_micros() as u64;
         self.cpu.frames += 1;
@@ -7006,6 +7195,7 @@ impl RtShadows {
     }
 
     /// The trace of the mask through the top level as it stands.
+    #[allow(clippy::too_many_arguments)]
     fn trace(
         &mut self,
         device: &wgpu::Device,
@@ -7013,10 +7203,16 @@ impl RtShadows {
         t: &Targets,
         depth: &wgpu::TextureView,
         contact: &wgpu::TextureView,
+        normals: Option<&wgpu::TextureView>,
+        black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         round: Round,
     ) {
         // after the build: the posed records' buffer may have grown
+        let direct = self.sun_direct(t);
+        // Only the generic trace records the blocker notes for the rays view.
+        let sharp = self.sun.soft[0] <= 0.0 && !rays_noted();
+        let half = t.sun_half.as_ref().filter(|_| sharp && direct && !round.still());
         let scene_group = self.scene_group(device, scene);
         let Some(tlas) = self.tlas.as_ref() else {
             return;
@@ -7043,8 +7239,17 @@ impl RtShadows {
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    // with the traced lights, their filter writes the mask
-                    resource: wgpu::BindingResource::TextureView(t.lights.as_ref().map_or(&t.result, |l| &l.sun)),
+                    // with half-res Low sharp sun, trace writes half-res `sun_half`
+                    // then `cs_upsample_sharp` reconstructs full-res `t.result`;
+                    // with full-res sharp sun (`direct`), `cs_trace_sharp` writes
+                    // `t.result` directly; otherwise the filter reads `l.sun`.
+                    resource: wgpu::BindingResource::TextureView(if let Some(mask) = half {
+                        mask
+                    } else if direct {
+                        &t.result
+                    } else {
+                        t.lights.as_ref().map_or(&t.result, |l| &l.sun)
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -7053,19 +7258,97 @@ impl RtShadows {
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    // with the traced lights, their passes average it
-                    resource: wgpu::BindingResource::TextureView(t.lights.as_ref().map_or(&t.glass, |l| &l.sun_glass)),
+                    // with soft sun shadows or traced lights, their passes average it;
+                    // with a sharp sun alone (`direct`), cs_trace writes the final glass directly
+                    resource: wgpu::BindingResource::TextureView(if direct {
+                        &t.glass
+                    } else {
+                        t.lights.as_ref().map_or(&t.glass, |l| &l.sun_glass)
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: self.glass.counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(normals.unwrap_or(black)),
                 },
             ],
         });
         if round.first() {
             self.glass.frame(encoder);
         }
-        {
+        if let Some(mask) = half {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("rt shadows"),
+                    timestamp_writes: self
+                        .timer
+                        .as_ref()
+                        .filter(|_| round.first())
+                        .map(|timer| wgpu::ComputePassTimestampWrites {
+                            query_set: &timer.queries,
+                            beginning_of_pass_write_index: Some(2),
+                            end_of_pass_write_index: None,
+                        }),
+                });
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_bind_group(1, &scene_group, &[]);
+                pass.set_bind_group(2, &scene.textures, &[]);
+                pass.set_pipeline(&self.pipeline_sharp_half);
+                pass.dispatch_workgroups(mask.texture().width().div_ceil(8), mask.texture().height().div_ceil(8), 1);
+            }
+            let upsample_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt shadows upsample"),
+                layout: &self.upsample_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(contact),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(normals.unwrap_or(black)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(mask),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&t.result),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&t.glass),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt shadows upsample"),
+                timestamp_writes: self
+                    .timer
+                    .as_ref()
+                    .filter(|_| round.first())
+                    .map(|timer| wgpu::ComputePassTimestampWrites {
+                        query_set: &timer.queries,
+                        beginning_of_pass_write_index: None,
+                        end_of_pass_write_index: Some(3),
+                    }),
+            });
+            pass.set_pipeline(&self.pipeline_upsample);
+            pass.set_bind_group(0, &upsample_group, &[]);
+            pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+        } else {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt shadows"),
                 timestamp_writes: self
@@ -7078,7 +7361,7 @@ impl RtShadows {
                         end_of_pass_write_index: Some(3),
                     }),
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(if sharp { &self.pipeline_sharp } else { &self.pipeline });
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -7113,7 +7396,13 @@ pub(crate) fn tlas_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Reflect {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_layout: &wgpu::BindGroupLayout,
+        textures: &wgpu::BindGroupLayout,
+        shader_f16: bool,
+    ) -> Self {
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt reflections"),
             source: wgpu::ShaderSource::Wgsl(reflect_source().into()),
@@ -7273,7 +7562,7 @@ impl Reflect {
             buffer,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_REFLECTIONS),
-                ..Denoise::new(device, "rt reflections denoise", GLOSS_NOISE_FLOOR, false)
+                ..Denoise::new(device, "rt reflections denoise", GLOSS_NOISE_FLOOR, false, shader_f16)
             },
             timer: Timer::new(device, queue, 5),
             last: 0,
@@ -7736,11 +8025,44 @@ fn sun_more_named(value: Option<&str>) -> Option<u32> {
     value?.trim().parse::<u32>().ok().map(|more| more.min(SUN_MORE_MOST))
 }
 
+fn denoise_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    crate::renderer::f16_shader_source(include_str!("shaders/rt_denoise.wgsl"), f16)
+}
+
+impl DenoiseSpec {
+    fn compile(&self, device: &wgpu::Device, shader_f16: bool) -> DenoisePipes {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some(self.label),
+            source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(self.label),
+            bind_group_layouts: &[Some(&self.layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry: &'static str| {
+            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some(self.label),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        DenoisePipes {
+            variance: self.variance_entry.map(&pipeline),
+            atrous: pipeline(self.atrous_entry),
+        }
+    }
+}
+
 impl Denoise {
     /// `pair`: two numbers filtered at once, each by its own variance
     /// (rt_denoise.wgsl `cs_variance_pair`), in place of one colour, with a
     /// tint beside that takes the first's weights.
-    fn new(device: &wgpu::Device, label: &'static str, floor: f32, pair: bool) -> Self {
+    fn new(device: &wgpu::Device, label: &'static str, floor: f32, pair: bool, shader_f16: bool) -> Self {
         let variance = if pair { "cs_variance_pair" } else { "cs_variance" };
         Self::with(
             device,
@@ -7750,6 +8072,7 @@ impl Denoise {
             Some(variance),
             if pair { "cs_atrous_pair" } else { "cs_atrous" },
             ATROUS_PASSES,
+            shader_f16,
         )
     }
 
@@ -7762,10 +8085,10 @@ impl Denoise {
     /// and handed on unpooled it showed as grain and blotches on skin while
     /// the view moved (on the grid, 2026-12-05: clean again with
     /// `AURORA_RT_RAW=0`, the same build and place).
-    fn shares(device: &wgpu::Device, label: &'static str) -> Self {
+    fn shares(device: &wgpu::Device, label: &'static str, shader_f16: bool) -> Self {
         Denoise {
             kept_under_rr: Some(&KEEP_GI),
-            ..Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES)
+            ..Self::with(device, label, 0.0, false, None, "cs_atrous_shares", SHARE_PASSES, shader_f16)
         }
     }
 
@@ -7777,11 +8100,8 @@ impl Denoise {
         variance: Option<&'static str>,
         atrous: &'static str,
         passes: usize,
+        shader_f16: bool,
     ) -> Self {
-        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_denoise.wgsl").into()),
-        });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let mut entries = vec![
             uniform_entry::<DenoiseU>(),
@@ -7797,21 +8117,6 @@ impl Denoise {
             label: Some(label),
             entries: &entries,
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(label),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |entry: &'static str| {
-            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
         let params = (0..=passes)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -7822,10 +8127,15 @@ impl Denoise {
                 })
             })
             .collect();
-        Denoise {
-            variance: variance.map(&pipeline),
-            atrous: pipeline(atrous),
+        let spec = DenoiseSpec {
+            label,
+            variance_entry: variance,
+            atrous_entry: atrous,
             layout,
+        };
+        Denoise {
+            pipes: spec.compile(device, shader_f16),
+            spec,
             params,
             tiles: None,
             params_for: None,
@@ -7858,7 +8168,7 @@ impl Denoise {
                 let (held, tint_held) = calm_held(k, first.is_some());
                 let flag = |on: bool| if on { 1.0 } else { 0.0 };
                 // (the shares' passes: `pooled_rays_brought`)
-                let brought = if self.variance.is_none() && k > 0 {
+                let brought = if self.pipes.variance.is_none() && k > 0 {
                     pooled_rays_brought(step)
                 } else {
                     0.0
@@ -7932,7 +8242,11 @@ impl Denoise {
             if raw && k > 1 {
                 break;
             }
-            let Some(pipeline) = (if k == 0 { self.variance.as_ref() } else { Some(&self.atrous) }) else {
+            let Some(pipeline) = (if k == 0 {
+                self.pipes.variance.as_ref()
+            } else {
+                Some(&self.pipes.atrous)
+            }) else {
                 continue;
             };
             let output = first.filter(|_| k == 1).unwrap_or(&ping[k % 2]);
@@ -7958,7 +8272,7 @@ impl Denoise {
             }
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt denoise"),
-                layout: &self.layout,
+                layout: &self.spec.layout,
                 entries: &entries,
             });
             pass.set_pipeline(pipeline);
@@ -7988,7 +8302,13 @@ fn calm_held(k: usize, kept: bool) -> (bool, bool) {
 }
 
 impl Gi {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_layout: &wgpu::BindGroupLayout,
+        textures: &wgpu::BindGroupLayout,
+        shader_f16: bool,
+    ) -> Self {
         let diag = GiDiag::from_env();
         let counts = (diag.asked == Some(GI_DIAG_COUNT)).then(|| crate::rt_gi_counts::GiCounts::new(device));
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
@@ -8157,9 +8477,9 @@ impl Gi {
             buffer,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_GI),
-                ..Denoise::new(device, "rt gi denoise", GI_NOISE_FLOOR, false)
+                ..Denoise::new(device, "rt gi denoise", GI_NOISE_FLOOR, false, shader_f16)
             },
-            shares: Denoise::shares(device, "rt gi shares"),
+            shares: Denoise::shares(device, "rt gi shares", shader_f16),
             // the trace, the reuse, the denoiser, the sky, its shares'
             // pooling, the upsample
             timer: Timer::new(device, queue, 7),
@@ -8213,6 +8533,7 @@ impl Lights {
         scene_layout: &wgpu::BindGroupLayout,
         textures: &wgpu::BindGroupLayout,
         points: bool,
+        shader_f16: bool,
     ) -> Self {
         let noted = lights_diag().is_some();
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
@@ -8342,10 +8663,20 @@ impl Lights {
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_reuse",
         );
+        let reuse_sun = pipeline(
+            "rt lights reuse sun",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_reuse_sun",
+        );
         let ask = pipeline(
             "rt lights ask",
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_ask",
+        );
+        let ask_sun = pipeline(
+            "rt lights ask sun",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_ask_sun",
         );
         let more = pipeline(
             "rt lights sun more",
@@ -8356,6 +8687,11 @@ impl Lights {
             "rt lights reuse list",
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_reuse_list",
+        );
+        let reuse_list_sun = pipeline(
+            "rt lights reuse list sun",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_reuse_list_sun",
         );
         let filter = pipeline("rt lights filter", &[Some(&filter_layout)], "cs_lights_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -8378,9 +8714,12 @@ impl Lights {
             filter_layout,
             trace,
             reuse,
+            reuse_sun,
             ask,
+            ask_sun,
             more,
             reuse_list,
+            reuse_list_sun,
             sun_pass: SunMorePass::new(device),
             own_pass: false,
             filter,
@@ -8389,7 +8728,7 @@ impl Lights {
             sun_list,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_LIGHTS),
-                ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
+                ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true, shader_f16)
             },
             listed: Vec::new(),
             casters: lamp_list(device, "rt lights casters"),
@@ -8651,6 +8990,17 @@ fn columns_of(mut columns: [[u32; 4]; crate::light_tiles::TILES / 2], set: [u32;
     columns
 }
 
+fn is_sun_direct(soft: f32, points: bool, noted: bool, noise: bool, target_note: bool) -> bool {
+    soft <= 0.0 && !points && !noted && !noise && !target_note
+}
+
+/// Translucent SSAO (`layer_ambient` in rt_lights.wgsl) measures depth along
+/// the view axis even when the direct sun pass skips the lamp tiles.
+fn light_set_params(sets: &crate::light_tiles::LightSets, direct: bool) -> [f32; 4] {
+    let [x, y, z, _] = sets.forward;
+    [x, y, z, if direct { 0.0 } else { sets.mode[0] as f32 }]
+}
+
 impl RtShadows {
     /// Follows `options` with what it has: drops what an effect turned off
     /// held. What an effect turned on lacks is made apart
@@ -8668,6 +9018,38 @@ impl RtShadows {
         }
     }
 
+    /// Identifies the set of layouts captured by `precision_maker`.
+    pub(crate) fn precision_key(&self) -> (u32, bool, bool) {
+        (self.made, self.reflect.is_some(), self.gi.is_some())
+    }
+
+    pub(crate) fn precision_maker(&self) -> impl FnOnce(&wgpu::Device, bool) -> Precision + Send + 'static {
+        let layout = self.upsample_layout.clone();
+        let reflect = self.reflect.as_ref().map(|r| r.denoise.spec.clone());
+        let gi = self.gi.as_ref().map(|g| (g.denoise.spec.clone(), g.shares.spec.clone()));
+        let lights = self.lights.as_ref().map(|l| l.denoise.spec.clone());
+        move |device, f16| Precision {
+            upsample: upsample_pipeline(device, &layout, f16),
+            reflect: reflect.map(|r| r.compile(device, f16)),
+            gi: gi.map(|(g, shares)| (g.compile(device, f16), shares.compile(device, f16))),
+            lights: lights.map(|l| l.compile(device, f16)),
+        }
+    }
+
+    pub(crate) fn install_precision(&mut self, pipes: Precision) {
+        self.pipeline_upsample = pipes.upsample;
+        if let (Some(r), Some(p)) = (&mut self.reflect, pipes.reflect) {
+            r.denoise.pipes = p;
+        }
+        if let (Some(g), Some((p, shares))) = (&mut self.gi, pipes.gi) {
+            g.denoise.pipes = p;
+            g.shares.pipes = shares;
+        }
+        if let (Some(l), Some(p)) = (&mut self.lights, pipes.lights) {
+            l.denoise.pipes = p;
+        }
+    }
+
     /// What makes, on a worker thread, the parts `options` asks for and it
     /// lacks; None when it lacks none.
     pub(crate) fn parts_maker(
@@ -8676,6 +9058,7 @@ impl RtShadows {
         queue: &wgpu::Queue,
         textures: &wgpu::BindGroupLayout,
         options: crate::RayTracing,
+        shader_f16: bool,
     ) -> Option<impl FnOnce() -> Parts + Send + 'static> {
         let reflect = options.reflections && self.reflect.is_none();
         let gi = options.indirect && self.gi.is_none();
@@ -8684,8 +9067,8 @@ impl RtShadows {
         }
         let (device, queue, scene, textures) = (device.clone(), queue.clone(), self.scene_layout.clone(), textures.clone());
         Some(move || Parts {
-            reflect: reflect.then(|| Reflect::new(&device, &queue, &scene, &textures)),
-            gi: gi.then(|| Gi::new(&device, &queue, &scene, &textures)),
+            reflect: reflect.then(|| Reflect::new(&device, &queue, &scene, &textures, shader_f16)),
+            gi: gi.then(|| Gi::new(&device, &queue, &scene, &textures, shader_f16)),
         })
     }
 
@@ -8720,6 +9103,33 @@ impl RtShadows {
     /// the mask with their share (common.wgsl `local_share`).
     pub(crate) fn traces_lights(&self) -> bool {
         self.lights.as_ref().is_some_and(|l| l.points)
+    }
+
+    pub(crate) fn wants_half_sun(&self, t: &Targets, tuning: crate::RtTuning) -> bool {
+        tuning.half_res_shadows
+            && tuning.sun_softness <= 0.0
+            && !rays_noted()
+            && self.glass.forced == GlassForced::Chosen
+            && self.direct_for(t, tuning.sun_softness)
+    }
+
+    fn sun_direct(&self, t: &Targets) -> bool {
+        self.direct_for(t, self.sun.soft[0])
+    }
+
+    /// True when the traced sun shadow is sharp (`soft == 0`), local lights
+    /// are not traced, and no diagnostic/noise overlay needs the temporal
+    /// reuse buffers: `rt_shadows.wgsl` writes the final mask and glass
+    /// directly into `t.result` / `t.glass`, so the temporal reuse, SVGF
+    /// denoise, and filter passes can be skipped completely.
+    fn direct_for(&self, t: &Targets, softness: f32) -> bool {
+        is_sun_direct(
+            softness,
+            self.lights.as_ref().is_some_and(|l| l.points),
+            self.lights.as_ref().is_some_and(|l| l.noted),
+            self.noise.is_some(),
+            t.lights.as_ref().is_some_and(|lt| lt.note.is_some()),
+        )
     }
 
     /// Averages and filters the sun's soft shadow and, with the traced
@@ -8785,9 +9195,90 @@ impl RtShadows {
                 put(device, queue, encoder, &l.casters, bytemuck::cast_slice(&l.listed), round);
             }
         }
+        let direct = self.sun_direct(t);
         let (Some(l), Some(tlas), Some(lt)) = (self.lights.as_mut(), self.tlas.as_ref(), t.lights.as_ref()) else {
             return;
         };
+        let sets = light_set_params(&light.light_sets, direct);
+        if direct {
+            // `rt_shadows.wgsl` already wrote the final sharp mask and glass
+            // directly into `t.result` and `t.glass`. Only run the translucent
+            // layer sun pass if a translucent layer was drawn, and drop
+            // temporal history so enabling soft sun or traced lights later
+            // starts clean.
+            l.listed.clear();
+            l.history_for = None;
+            if layer_drawn && round.first() {
+                let (clip_from_world, camera) = (light.clip_from_world, light.camera);
+                let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+                let u = LightsU {
+                    world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
+                    prev_clip_from_world: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                    prev_clip_from_clip: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                    camera: camera.extend(round.normal_mode(motion.is_some(), ab_smooth_off())).to_array(),
+                    prev_camera: [0.0; 4],
+                    screen: [w, h, 1.0 / w, 1.0 / h],
+                    mode: [0.0, if self.posed_live { 1.0 } else { 0.0 }, (l.frame % (1 << 20)) as f32, 0.0],
+                    changed: [[0.0; 4]; 8],
+                    changes: [
+                        0.0,
+                        0.0,
+                        0.0,
+                        f32::from(
+                            u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off()),
+                        ),
+                    ],
+                    sets,
+                    columns: [[0; 4]; 16],
+                    rows: [[0; 4]; 16],
+                    slices: [[0; 4]; 16],
+                    tuning: [0.0; 4],
+                    sun: self.sun.light,
+                    history: [history_cap(), 0.0, self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
+                };
+                put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("rt translucent direct light"),
+                    layout: &l.layer_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: l.buffer.as_entire_binding(),
+                        },
+                        view(1, depth),
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.lamps.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                        },
+                        view(27, &t.layer.surface),
+                        view(28, &t.layer.direct),
+                        wgpu::BindGroupEntry {
+                            binding: 30,
+                            resource: self.glass.counts.as_entire_binding(),
+                        },
+                        view(32, &t.layer.lamps),
+                    ],
+                });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("rt translucent direct light"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&l.layer);
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_bind_group(1, &scene_group, &[]);
+                pass.set_bind_group(2, &scene.textures, &[]);
+                pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
+            }
+            return;
+        }
         let mesh_normals = motion.is_some();
         let motion = motion.unwrap_or(black);
         if let Some(timer) = l.timer.as_mut().filter(|_| round.first())
@@ -8847,12 +9338,7 @@ impl RtShadows {
                 changed.flags()[2],
                 f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off())),
             ],
-            sets: [
-                light.light_sets.forward[0],
-                light.light_sets.forward[1],
-                light.light_sets.forward[2],
-                light.light_sets.mode[0] as f32,
-            ],
+            sets,
             columns: columns_of(light.light_sets.columns, casters.set()),
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
@@ -9077,9 +9563,9 @@ impl RtShadows {
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
             if list.is_some() {
-                pass.set_pipeline(&l.ask);
+                pass.set_pipeline(if l.points { &l.ask } else { &l.ask_sun });
             } else {
-                pass.set_pipeline(&l.reuse);
+                pass.set_pipeline(if l.points { &l.reuse } else { &l.reuse_sun });
             }
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         }
@@ -9100,7 +9586,7 @@ impl RtShadows {
                 label: Some("rt lights reuse list"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&l.reuse_list);
+            pass.set_pipeline(if l.points { &l.reuse_list } else { &l.reuse_list_sun });
             pass.set_bind_group(0, &reuse_group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -9206,7 +9692,11 @@ impl RtShadows {
     /// The rounds of a photo's traced passes into `t`: one when none of
     /// them averages over frames (the sun's hard shadow alone).
     pub(crate) fn still_rounds(&self, t: &Targets) -> u32 {
-        if t.lights.is_some() || t.gi.is_some() { STILL_ROUNDS } else { 1 }
+        if (t.lights.is_some() && !self.sun_direct(t)) || t.gi.is_some() {
+            STILL_ROUNDS
+        } else {
+            1
+        }
     }
 
     /// A frame of the view that traces no indirect light: the screen kept
@@ -11105,9 +11595,10 @@ mod tests {
         );
         assert!(!common.contains("way.z &&"));
         assert_eq!(ab_of("lying").map(|ab| (ab.lying, ab.facet)), Ok((true, false)));
-        // (the sun's rays alone, and each hands the rule back as it ends)
-        assert_eq!(sun.matches("turned_ray_starts();").count(), 1);
-        assert_eq!(sun.matches("turned_ray_ends();").count(), 1);
+        // (the sun's rays alone — soft, sharp, and sharp-solid — and each hands
+        // the rule back as it ends)
+        assert_eq!(sun.matches("turned_ray_starts();").count(), 3);
+        assert_eq!(sun.matches("turned_ray_ends();").count(), 3);
         assert!(common.contains("return way.z > 0.0 && (tex_clock.w & 2u) == 0u;"));
         assert!(!lamps.contains("turned_ray_starts"));
         assert_eq!(ab_of("facet").map(|ab| (ab.facet, ab.own)), Ok((true, false)));
@@ -11153,8 +11644,9 @@ mod tests {
         assert!(view.contains("return vec4<f32>(mix(vec3<f32>(1.0), leaves, casts), casts);"));
         assert!(include_str!("shaders/rt_common.wgsl").contains("fn pane_leaves(record: u32, uv: vec2<f32>) -> vec3<f32> {"));
         let sun = include_str!("shaders/rt_sun_ray.wgsl");
-        // the ray's own panes and the two levels of the glass's own ray
-        assert_eq!(sun.matches("layer_passes(c, ").count(), 3);
+        // the ray's own panes and the two levels of the glass's own ray, across
+        // both `sun_ray_impl` and `sun_ray_sharp`
+        assert_eq!(sun.matches("layer_passes(c, ").count(), 6);
         assert_eq!(sun.matches("glass_passes(c").count(), 0);
         assert_eq!(ab_of("layer").map(|ab| (ab.layer, ab.facet)), Ok((true, false)));
     }
@@ -11178,12 +11670,14 @@ mod tests {
             "    if (c.front_face && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {\n        return false;\n    }\n    let s = surface_at("
         ));
         assert!(view.contains("return abs(dot(s.normal, flat)) > LAYER_TURN;"));
-        // (the sun's rays alone weigh the masked faces by it)
+        // (the sun's rays alone weigh the masked faces by it: sun_meets,
+        // sun_meets_sharp, and sun_meets_solid reuse the decoded hit via
+        // `lies_on_at`)
         assert_eq!(
             include_str!("shaders/rt_sun_ray.wgsl")
-                .matches("lies_on(c, posed, dir, flat, lying)")
+                .matches("lies_on_at(c, h, dir, flat, lying)")
                 .count(),
-            1
+            3
         );
         assert_eq!(ab_of("fold").map(|ab| (ab.fold, ab.layer)), Ok((true, false)));
         assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
@@ -11504,7 +11998,15 @@ fn rule(v: vec4<f32>) -> f32 {{
                 .contains("    sun_met_mask = true;\n    return !masked_out(h.record, s.uv);")
         );
         assert!(sun.contains("if ((flags & FLAG_ALPHA_MASK) == 0u || (flags & FLAG_ALPHA_BLEND) != 0u || two_sided(h.record)) {"));
-        assert_eq!(sun.matches("var rq: ray_query;").count(), 1);
+        for func in ["sun_ray_impl", "sun_ray_sharp", "sun_ray_sharp_solid"] {
+            assert_eq!(
+                crate::blend_tests::shader_function(&sun, func, &[])
+                    .matches("var rq: ray_query;")
+                    .count(),
+                1,
+                "{func} must reuse a single ray_query"
+            );
+        }
     }
 
     // `AURORA_RT_AB`'s value: every name, the seconds of each half, and a
@@ -12245,6 +12747,29 @@ fn rule(v: vec4<f32>) -> f32 {{
         let mut out = Faces::default();
         choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, NEAREST_VERTICES, POSED_VERTICES, t, &mut out);
         out.groups.iter().map(|g| (g.key, g.rebuild)).collect()
+    }
+
+    #[test]
+    fn half_sun_mask_is_allocated_only_while_used_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = tracing_device() else { return };
+        let mut oom = crate::gpu_alloc::Refusals::default();
+        let options = crate::RayTracing {
+            shadows: true,
+            ..Default::default()
+        };
+        let mut targets = Targets::new(&device, 65, 33, options, 2).expect("shadow targets");
+        let base = targets.bytes();
+        assert!(targets.sun_half.is_none());
+        targets.set_half_sun(true, &device, &mut oom, false);
+        let mask = targets.sun_half.clone().expect("sharp sun mask");
+        assert_eq!((mask.texture().width(), mask.texture().height()), (33, 17));
+        assert_eq!(targets.bytes(), base + 33 * 17 * 8);
+        targets.set_half_sun(true, &device, &mut oom, false);
+        assert_eq!(targets.sun_half.as_ref(), Some(&mask));
+        targets.set_half_sun(false, &device, &mut oom, false);
+        assert!(targets.sun_half.is_none());
+        assert_eq!(targets.bytes(), base);
     }
 
     #[test]
@@ -13089,7 +13614,12 @@ fn rule(v: vec4<f32>) -> f32 {{
         let meets = "    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {\n        return false;\n    }\n    // (the old pose of the pixel's own body, near the ray's start)\n    if (posed && late_passes(c.instance_custom_data, c.t)) {\n        return false;\n    }\n";
         let sun = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
         let lamps = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
-        for (shader, name) in [(&sun, "fn sun_meets("), (&lamps, "fn lamp_meets(")] {
+        for (shader, name) in [
+            (&sun, "fn sun_meets("),
+            (&sun, "fn sun_meets_sharp("),
+            (&sun, "fn sun_meets_solid("),
+            (&lamps, "fn lamp_meets("),
+        ] {
             let body = &shader[shader.find(name).expect("the candidates' test")..];
             let first = body.find("    if (c.kind").expect("its first test");
             assert!(body[first..].starts_with(meets), "{name}");
@@ -13115,14 +13645,25 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(sun.contains(
             "                glass = glass_before;\n                glass_weighed = weighed_before;\n                way = way_before;\n                late_own = body;\n                rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, ray.cull_mask, 0.0, reach, origin, dir));"
         ));
-        assert_eq!(sun.matches("late_own = 0u;").count(), 1);
+        for name in ["sun_ray_impl", "sun_ray_sharp", "sun_ray_sharp_solid"] {
+            let ray = crate::blend_tests::shader_function(&sun, name, &[]);
+            assert!(ray.contains("late_lets_by(worn.instance_custom_data, worn.t)"), "{name}");
+            assert!(ray.contains("under.t + ray_lift(dist)"), "{name}");
+            assert!(ray.contains("way = way_before;\n                late_own = body;"), "{name}");
+            assert_eq!(ray.matches("late_own = 0u;").count(), 1, "{name}");
+            if name != "sun_ray_sharp_solid" {
+                assert!(
+                    ray.contains("glass = glass_before;\n                glass_weighed = weighed_before;"),
+                    "{name}"
+                );
+            }
+        }
         // and on that traversal a face the level holds opaque stops the
         // sun's ray before the rule of the layers is put to it, as on the
         // first, where it was no candidate (a lamp's ray puts no such
         // rule to an opaque face: rt_common.wgsl `shadows_at`)
-        assert!(sun.contains(
-            "    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {\n        return true;\n    }\n    if (lies_on(c, posed, dir, flat, lying)) {\n"
-        ));
+        let opaque = "    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {\n        return true;\n    }\n    if (lies_on_at(c, h, dir, flat, lying)) {\n";
+        assert_eq!(sun.matches(opaque).count(), 3);
         assert!(common.contains(
             "fn late_stops(flags: u32, asked: bool) -> bool {\n    return late_own != 0u && !asked && (flags & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;\n}"
         ));
@@ -14545,7 +15086,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let marks: Vec<u32> = (0..tiles_wide * h.div_ceil(8))
             .map(|t| u32::from(t % tiles_wide < 14 || t / tiles_wide < 8))
             .collect();
-        let mut shares = Denoise::shares(&device, "test shares");
+        let mut shares = Denoise::shares(&device, "test shares", true);
         // kept under Ray Reconstruction as GI's own filter is
         assert!(shares.kept_under_rr.is_some_and(|keep| std::ptr::eq(keep, &KEEP_GI)));
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -15754,6 +16295,33 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
+    fn translucent_ao_keeps_the_view_axis_without_traced_lamps() {
+        let mut tiles = crate::light_tiles::LightSets::whole();
+        tiles.forward = [0.6, 0.0, -0.8, 0.0];
+        for mode in [0, 1] {
+            tiles.mode[0] = mode;
+            let direct = light_set_params(&tiles, true);
+            let filtered = light_set_params(&tiles, false);
+            assert_eq!(direct, [0.6, 0.0, -0.8, 0.0]);
+            assert_eq!(filtered, [0.6, 0.0, -0.8, mode as f32]);
+        }
+    }
+
+    #[test]
+    fn sharp_sun_without_traced_lights_uses_direct_output_path() {
+        assert!(is_sun_direct(0.0, false, false, false, false));
+        assert!(!is_sun_direct(0.004, false, false, false, false));
+        assert!(!is_sun_direct(0.0, true, false, false, false));
+        assert!(!is_sun_direct(0.0, false, true, false, false));
+        assert!(!is_sun_direct(0.0, false, false, true, false));
+        assert!(!is_sun_direct(0.0, false, false, false, true));
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        assert!(lights.contains("fn cs_lights_reuse_sun("));
+        assert!(lights.contains("fn cs_lights_ask_sun("));
+        assert!(lights.contains("fn cs_lights_reuse_list_sun("));
+    }
+
+    #[test]
     fn rt_shadows_row_major_keeps_the_translation_last() {
         let m = glam::Mat4::from_scale_rotation_translation(
             glam::Vec3::new(2.0, 3.0, 4.0),
@@ -15780,6 +16348,102 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // a pass that did not run this frame keeps an earlier frame's time
         assert!(!one_frame(&[50, 60, 25, 40]));
         assert!(!one_frame(&[10, 20, 0, 0]));
+    }
+
+    // A flat surface with nonzero variance must keep its brightness in
+    // the first pass, which becomes next frame's GI history. These three
+    // binary16 colours round in opposite directions if the nine weighted
+    // samples are added in half precision before stochastic rounding.
+    #[test]
+    fn gi_denoise_keeps_a_flat_history_at_its_input_brightness_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let features = adapter.features() & wgpu::Features::SHADER_F16;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .expect("denoise device");
+        // 32 RGBA16F pixels make one aligned row.
+        let size = (32, 8);
+        let image = |usage| crate::renderer::make_view(&device, "GI history", size.0, size.1, DENOISE_FORMAT, 1, usage);
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(256),
+            rows_per_image: None,
+        };
+        let input = |pixel: [u16; 4]| {
+            let (texture, view) = image(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            queue.write_texture(texture.as_image_copy(), bytemuck::cast_slice(&[pixel; 256]), layout, texture.size());
+            view
+        };
+        let rgb = [0x3a84, 0x3a7c, 0x2e66];
+        let history = input([rgb[0], rgb[1], rgb[2], 0x4800]); // eight frames
+        let guide = input([0, 0, 0x3c00, 0x3c00]); // depth and second moment both one
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        let ping = std::array::from_fn(|_| image(usage).1);
+        let (result, first) = image(usage | wgpu::TextureUsages::COPY_SRC);
+        let mut denoise = Denoise::new(&device, "GI history", GI_NOISE_FLOOR, false, true);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        denoise.prepare(&device, &queue, &mut encoder, size, false, Some(1), Round::Live);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            denoise.encode(&device, &mut pass, size, &history, &guide, &ping, Some(&first), None);
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            result.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout },
+            result.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let pixels = crate::test_gpu::read::<[u16; 4]>(&device, &queue, &buffer);
+        for (c, expected) in rgb.into_iter().enumerate() {
+            // Allow the odd adjacent half value, but no systematic drift.
+            let error: u32 = pixels.iter().map(|p| u32::from(p[c].abs_diff(expected))).sum();
+            assert!(error < 64, "{features:?} channel {c} differs by {error} half steps over 256 pixels");
+        }
+    }
+
+    #[test]
+    fn rt_denoise_f32_and_f16_shaders_validate_and_emit_msl() {
+        for (f16, caps) in [
+            (false, naga::valid::Capabilities::empty()),
+            (true, naga::valid::Capabilities::SHADER_FLOAT16),
+        ] {
+            let src = denoise_source(f16);
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+            let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let info = validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+            let options = naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            };
+            let mut atrous_has_half = false;
+            for ep in &module.entry_points {
+                let pipeline = naga::back::msl::PipelineOptions {
+                    entry_point: Some((ep.stage, ep.name.clone())),
+                    ..Default::default()
+                };
+                let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                    .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                if ep.name == "cs_atrous_pair" {
+                    atrous_has_half = msl.contains("half");
+                }
+            }
+            assert_eq!(atrous_has_half, f16, "rt_denoise (f16={f16}) half usage mismatch in cs_atrous_pair");
+        }
     }
 
     /// A device with timestamps, for [`Timer`]'s test: none (skipped)
@@ -15886,6 +16550,100 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for (step, sum) in timer.sums.iter().enumerate() {
             let ms = sum / f64::from(timer.samples);
             assert!((0.0..1000.0).contains(&ms), "step {step} took {ms} ms");
+        }
+    }
+
+    #[test]
+    fn rt_shadows_smooth_normal_binding_and_mode_flag() {
+        assert_eq!(sun_mode(false, false, false), [0.0, 0.0, REACH, 0.0]);
+        assert_eq!(sun_mode(true, false, false), [1.0, 0.0, REACH, 0.0]);
+        assert_eq!(sun_mode(true, true, true), [1.0, 1.0, REACH, 1.0]);
+        assert_eq!(sun_mode(false, true, true), [0.0, 1.0, REACH, 1.0]);
+
+        let src = source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]);
+        let module = naga::front::wgsl::parse_str(&src).expect("rt_shadows parses");
+        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        let info = validator.validate(&module).expect("rt_shadows validates");
+        let has_normal_binding = module
+            .global_variables
+            .iter()
+            .any(|(_, g)| g.name.as_deref() == Some("normal_tex") && g.binding == Some(naga::ResourceBinding { group: 0, binding: 8 }));
+        assert!(has_normal_binding, "normal_tex must be bound at @group(0) @binding(8)");
+        let options = naga::back::msl::Options {
+            lang_version: (2, 4),
+            ..Default::default()
+        };
+        for entry in ["cs_trace", "cs_trace_sharp"] {
+            let pipeline = naga::back::msl::PipelineOptions {
+                entry_point: Some((naga::ShaderStage::Compute, entry.to_owned())),
+                ..Default::default()
+            };
+            let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                .unwrap_or_else(|e| panic!("rt_shadows {entry} MSL failed: {e:?}"));
+            assert!(msl.contains("normal_tex"), "{entry} MSL should reference normal_tex");
+        }
+    }
+
+    #[test]
+    fn rt_shadows_half_sharp_and_upsample_validate_and_emit_msl() {
+        // cs_trace_sharp_half parses, validates, and compiles to MSL without glass traversal
+        let src = source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]);
+        let module = naga::front::wgsl::parse_str(&src).expect("rt_shadows parses");
+        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        let info = validator.validate(&module).expect("rt_shadows validates");
+        let options = naga::back::msl::Options {
+            lang_version: (2, 4),
+            ..Default::default()
+        };
+        {
+            let ep_name = "cs_trace_sharp_half";
+            let pipeline = naga::back::msl::PipelineOptions {
+                entry_point: Some((naga::ShaderStage::Compute, ep_name.to_owned())),
+                ..Default::default()
+            };
+            let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                .unwrap_or_else(|e| panic!("{ep_name} MSL failed: {e:?}"));
+            assert!(msl.contains("normal_tex"), "{ep_name} should read normal_tex");
+            let helper_start = msl.find("void trace_sharp_half_at(").expect("trace_sharp_half_at helper");
+            let ep_start = msl
+                .find(&format!("kernel void {ep_name}("))
+                .unwrap_or_else(|| panic!("{ep_name} kernel"));
+            let helper_and_ep = &msl[helper_start..];
+            assert!(
+                helper_and_ep.contains("sun_ray_sharp_solid"),
+                "{ep_name} should call sun_ray_sharp_solid"
+            );
+            assert!(
+                msl[ep_start..].contains("trace_sharp_half_at"),
+                "{ep_name} should call trace_sharp_half_at"
+            );
+            assert!(
+                !helper_and_ep.contains("layer_passes")
+                    && !helper_and_ep.contains("glass_passes_at")
+                    && !helper_and_ep.contains("sun_ray_sharp("),
+                "{ep_name} should omit glass traversal"
+            );
+        }
+
+        // Bilateral upsample shader validates in both f32 and f16 modes
+        for (f16, caps) in [
+            (false, naga::valid::Capabilities::empty()),
+            (true, naga::valid::Capabilities::SHADER_FLOAT16),
+        ] {
+            let usrc = upsample_source(f16);
+            let umod = naga::front::wgsl::parse_str(&usrc)
+                .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) parse failed:\n{}", e.emit_to_string(&usrc)));
+            let mut uval = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let uinfo = uval
+                .validate(&umod)
+                .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) validation failed:\n{}", e.emit_to_string(&usrc)));
+            let upipe = naga::back::msl::PipelineOptions {
+                entry_point: Some((naga::ShaderStage::Compute, "cs_upsample_sharp".to_owned())),
+                ..Default::default()
+            };
+            let (umsl, _) = naga::back::msl::write_string(&umod, &uinfo, &options, &upipe)
+                .unwrap_or_else(|e| panic!("rt_shadows_upsample (f16={f16}) MSL failed: {e:?}"));
+            assert_eq!(umsl.contains("half3"), f16, "rt_shadows_upsample (f16={f16}) half usage mismatch");
         }
     }
 }

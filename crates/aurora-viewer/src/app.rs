@@ -16962,6 +16962,7 @@ impl App {
                     depth,
                     self.settings.draw_distance,
                     self.clicks.waiting(),
+                    self.settings.hover_pick_throttle,
                 );
                 // the same pick gives the look-at its point
                 self.look_hover = point.map(|p| (idx, p));

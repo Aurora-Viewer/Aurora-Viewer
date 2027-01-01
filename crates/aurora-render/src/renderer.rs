@@ -472,6 +472,20 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
     }
 }
 
+const F32_ALIASES: &str = "alias h1 = f32;\nalias h2 = vec2<f32>;\nalias h3 = vec3<f32>;\nalias h4 = vec4<f32>;";
+const F16_ALIASES: &str = "alias h1 = f16;\nalias h2 = vec2<f16>;\nalias h3 = vec3<f16>;\nalias h4 = vec4<f16>;";
+
+/// Switches a shader's portable `h1..h4` `f32` aliases to native `f16` when
+/// `f16` is true (`wgpu::Features::SHADER_F16`).
+pub(crate) fn f16_shader_source(raw: &'static str, f16: bool) -> std::borrow::Cow<'static, str> {
+    if !f16 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    debug_assert!(normalized.contains(F32_ALIASES), "shader missing f16 alias block");
+    std::borrow::Cow::Owned(format!("enable f16;\n{}", normalized.replacen(F32_ALIASES, F16_ALIASES, 1)))
+}
+
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
 
@@ -524,6 +538,7 @@ impl Smaa {
         queue: &wgpu::Queue,
         post_layouts: [&wgpu::BindGroupLayout; 2],
         surface_format: wgpu::TextureFormat,
+        shader_f16: bool,
     ) -> Smaa {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let (area_t, area) = make_view(device, "smaa area", 160, 560, wgpu::TextureFormat::Rg8Unorm, 1, usage);
@@ -619,16 +634,7 @@ impl Smaa {
         );
         let weights = make_pipeline(device, &module, &pl, desc("smaa weights", "vs_smaa", "fs_smaa_weights", Self::LDR));
         let blend = make_pipeline(device, &module, &pl, desc("smaa blend", "vs_smaa", "fs_smaa_blend", surface_format));
-        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("post ldr"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
-        });
-        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("post ldr"),
-            bind_group_layouts: &[Some(post_layouts[0]), Some(post_layouts[1])],
-            immediate_size: 0,
-        });
-        let post_ldr = make_pipeline(device, &post_module, &post_pl, desc("post ldr", "vs_post", "fs_post", Self::LDR));
+        let post_ldr = Self::make_post_ldr(device, post_layouts, shader_f16);
         Smaa {
             layout,
             post_ldr,
@@ -640,6 +646,46 @@ impl Smaa {
             sampler,
             buffer,
         }
+    }
+
+    fn make_post_ldr(device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2], shader_f16: bool) -> wgpu::RenderPipeline {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post ldr"),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
+        });
+        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post ldr"),
+            bind_group_layouts: &[Some(post_layouts[0]), Some(post_layouts[1])],
+            immediate_size: 0,
+        });
+        make_pipeline(
+            device,
+            &post_module,
+            &post_pl,
+            PipeDesc {
+                label: "post ldr",
+                vs: "vs_post",
+                fs: Some("fs_post"),
+                vb: Vb::None,
+                cull: None,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                a2c: false,
+                samples: 1,
+                format: Some(Self::LDR),
+                gbuf: None,
+                albedo: false,
+                range: None,
+                depth_format: None,
+                depth_bias: Default::default(),
+                constants: &[],
+                polygon_line: false,
+                unclipped_depth: false,
+            },
+        )
     }
 
     fn make_targets(
@@ -867,6 +913,7 @@ fn rain_shelter_matrix(camera: Vec3, map_px: u32) -> Mat4 {
 struct Glow {
     /// [0] / [1] blur ping-pong (the result ends in [1]), [2] extraction.
     views: [wgpu::TextureView; 3],
+    layout: wgpu::BindGroupLayout,
     extract: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     /// Blur sources: ([2], h), ([0], v), ([1], h); passes use 0, 1, 2, 1.
@@ -880,7 +927,7 @@ impl Glow {
     /// RenderGlowStrength.
     const STRENGTH: f32 = 0.325;
 
-    fn new(device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout) -> Glow {
+    fn new(device: &wgpu::Device, post_layout: &wgpu::BindGroupLayout, shader_f16: bool) -> Glow {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let fmt = wgpu::TextureFormat::Rgba8Unorm;
         let views = [0, 1, 2].map(|i| make_view(device, &format!("glow {i}"), Self::SIZE, Self::SIZE, fmt, 1, usage).1);
@@ -934,6 +981,23 @@ impl Glow {
             })
         };
         let blur_bgs = [bg(&views[2], &h), bg(&views[0], &v), bg(&views[1], &h)];
+        let (extract, blur) = Self::make_pipes(device, post_layout, &layout, shader_f16);
+        Glow {
+            views,
+            layout,
+            extract,
+            blur,
+            blur_bgs,
+        }
+    }
+
+    fn make_pipes(
+        device: &wgpu::Device,
+        post_layout: &wgpu::BindGroupLayout,
+        layout: &wgpu::BindGroupLayout,
+        shader_f16: bool,
+    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        let fmt = wgpu::TextureFormat::Rgba8Unorm;
         let desc = |label: &'static str, vs: &'static str, fs: &'static str| PipeDesc {
             label,
             vs,
@@ -956,9 +1020,10 @@ impl Glow {
             polygon_line: false,
             unclipped_depth: false,
         };
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glow extract"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("glow extract"),
@@ -968,20 +1033,15 @@ impl Glow {
         let extract = make_pipeline(device, &post_module, &post_pl, desc("glow extract", "vs_post", "fs_glow_extract"));
         let blur_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glow blur"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glow.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/glow.wgsl"), f16)),
         });
         let blur_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("glow blur"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(layout)],
             immediate_size: 0,
         });
         let blur = make_pipeline(device, &blur_module, &blur_pl, desc("glow blur", "vs_glow", "fs_glow_blur"));
-        Glow {
-            views,
-            extract,
-            blur,
-            blur_bgs,
-        }
+        (extract, blur)
     }
 
     /// Extraction from the scene image (`post_bg`), then the blur passes.
@@ -1328,16 +1388,6 @@ impl BlendMotionReader {
         self == BlendMotionReader::FrameGen
     }
 
-    /// The cards' and the blended faces' passes are drawn once the traced
-    /// reflections have read the normals: frame interpolation reads them
-    /// at the frame's end only, and the reflections of the opaque surface
-    /// behind a blended face or a card then find that surface's own
-    /// normal, as with the interpolation off. Under TAA and FSR the passes
-    /// keep their place, before the scene.
-    fn after_reflections(self) -> bool {
-        self == BlendMotionReader::FrameGen
-    }
-
     /// The pass draws over a depth of the reader's own, a copy of the
     /// prepass (`Backend::fg_depth`): frame generation's, where the
     /// targets have no occlusion depth to draw over (`Targets::ao_depth`,
@@ -1345,6 +1395,28 @@ impl BlendMotionReader {
     /// and TAA only).
     fn own_depth(self, occlusion_depth: bool) -> bool {
         self == BlendMotionReader::FrameGen && !occlusion_depth
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlendMotionPass {
+    BeforeScene,
+    AfterSceneA,
+    AfterReflections,
+}
+
+fn blend_motion_pass(reader: Option<BlendMotionReader>, writes_receiver_depth: bool) -> BlendMotionPass {
+    // Frame interpolation alone can wait until the traced reflections
+    // have read the opaque surface's own normal behind the cards and glass.
+    if reader == Some(BlendMotionReader::FrameGen) {
+        BlendMotionPass::AfterReflections
+    } else if writes_receiver_depth {
+        // A faint pane contributes motion but does not own the traced mask.
+        // Keep the receiver's depth until water_caustics has checked it in
+        // scene A. TAA and FSR still write normals before traced reflections.
+        BlendMotionPass::AfterSceneA
+    } else {
+        BlendMotionPass::BeforeScene
     }
 }
 
@@ -2282,6 +2354,7 @@ struct Pipelines {
     /// `Flow`, object.wgsl `fs_fog_voxel`).
     fog_voxel: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
+    post_f16: bool,
     /// Faces drawn under a pixel (drawn_pick.rs): culled like the scene's
     /// one-sided and two-sided faces.
     pick: wgpu::RenderPipeline,
@@ -3601,6 +3674,9 @@ struct FrameGroups {
     mask: wgpu::BindGroup,
     /// Prepass and scene pass A: no scene copy / depth reads.
     a: wgpu::BindGroup,
+    /// Scene A with the traced receivers at binding 29, including blended
+    /// texels below the solid threshold. Never bound while drawing that depth.
+    rt_receivers: Option<wgpu::BindGroup>,
     /// Scene pass B: everything.
     b: wgpu::BindGroup,
     /// `b` with `Targets::water_copy` as the scene: the water drawn over
@@ -3903,6 +3979,11 @@ pub(crate) struct Backend {
     st_init: StInit,
     ssao: Ssao,
     gtao: crate::gtao::Gtao,
+    /// Whether `gtao`, `glow`, `smaa`, `post`, `sun_shafts`, and `rt` currently
+    /// use native 16-bit shader floats (`wgpu::Features::SHADER_F16`).
+    shader_f16: bool,
+    precision_build: Option<PrecisionBuild>,
+    precision_failed: bool,
     water_effects: crate::water_effects::WaterGpu,
     /// The planar water reflection's gate (water_gate.rs).
     water_gate: crate::water_gate::WaterGate,
@@ -4452,6 +4533,7 @@ impl Drop for Backend {
         self.present_gate.release();
         self.pipeline_build = None;
         self.st_build = None;
+        self.precision_build = None;
         if let Some(build) = &mut self.second_build {
             build.withdraw();
         }
@@ -6843,7 +6925,7 @@ const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
 /// or waiting.
-fn extra<T>(
+pub(super) fn extra<T>(
     oom: &mut crate::gpu_alloc::Refusals,
     device: &wgpu::Device,
     lost: bool,
@@ -7178,8 +7260,9 @@ fn shafts_targets(
     post: &crate::dof::PostInputs,
     size: (u32, u32),
     lost: bool,
+    shader_f16: bool,
 ) -> bool {
-    let s = shafts.get_or_insert_with(|| crate::sun_shafts::SunShafts::new(device, post.layout, HDR_FORMAT));
+    let s = shafts.get_or_insert_with(|| crate::sun_shafts::SunShafts::new(device, post.layout, HDR_FORMAT, shader_f16));
     if s.has_targets(size) {
         return true;
     }
@@ -7431,12 +7514,52 @@ enum RtMade {
     Parts(Box<crate::rt_shadows::Parts>),
 }
 
+/// Only one precision switch compiles at a time. A tracer replacement or a
+/// newly enabled effect changes which denoiser layouts the worker needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PrecisionRequest {
+    f16: bool,
+    rt: Option<(u32, bool, bool)>,
+}
+
+struct PrecisionBuild {
+    request: PrecisionRequest,
+    done: std::sync::mpsc::Receiver<Result<PrecisionPipelines, String>>,
+}
+
+impl PrecisionBuild {
+    /// Drain a finished worker even after a toggle back. Its failure, like
+    /// its pipelines, only belongs to the exact request it was made for.
+    fn poll(build: &mut Option<Self>, request: PrecisionRequest) -> Option<Result<PrecisionPipelines, String>> {
+        use std::sync::mpsc::TryRecvError;
+        let worker = build.as_ref()?;
+        let result = match worker.done.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("worker stopped".into()),
+        };
+        let current = worker.request == request;
+        *build = None;
+        current.then_some(result)
+    }
+}
+
+struct PrecisionPipelines {
+    gtao: crate::gtao::Pipelines,
+    glow: (wgpu::RenderPipeline, wgpu::RenderPipeline),
+    post_ldr: wgpu::RenderPipeline,
+    post: wgpu::RenderPipeline,
+    shafts: crate::sun_shafts::SunShafts,
+    rt: Option<crate::rt_shadows::Precision>,
+}
+
 /// The ray tracer being made on a worker thread
 /// (`Backend::follow_ray_tracing`). Its compute pipelines are the driver's
 /// to compile, like the scene's ([`PipelineBuild`]): made on the render
 /// thread when Preferences turned ray tracing on, they held the picture.
 /// The frames keep the shadow maps and the screen-space effects meanwhile.
 struct RtBuild {
+    shader_f16: bool,
     /// As [`PipelineBuild`]'s.
     set: u64,
     cached: bool,
@@ -9180,6 +9303,7 @@ impl Backend {
         // (asking starts DLSS, which the main thread's stack may not hold)
         let rr =
             start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
+        let shader_f16 = start.shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let impostor_layout = Impostors::layout(&device);
         let water_gate = crate::water_gate::WaterGate::new(&device);
         let make = |paths| {
@@ -9199,6 +9323,7 @@ impl Backend {
                 gbuf_drawn(gbuf_pipelines, rr),
                 rr,
                 paths,
+                shader_f16,
                 schedule,
             )
             .ok_or_else(|| RenderError::Device("the renderer is not wanted any more".into()))
@@ -9216,15 +9341,15 @@ impl Backend {
             (pipelines, impostor_pipelines) = make(shader_paths)?;
         }
         let ssao = Self::make_ssao(&device);
-        let gtao = crate::gtao::Gtao::new(&device);
+        let gtao = crate::gtao::Gtao::new(&device, shader_f16);
         lost_at_start(&lost, &surface)?;
         let water_effects = crate::water_effects::WaterGpu::new(&device, 1, false);
         let contact = crate::contact_shadows::ContactShadows::new(&device, &adapter.get_info());
         // (made when the settings turn ray tracing on: `follow_ray_tracing`)
         let rt = None;
         lost_at_start(&lost, &surface)?;
-        let glow = Glow::new(&device, &post_layout);
-        let smaa = Smaa::new(&device, &queue, [&post_layout, &bloom.post_layout], format);
+        let glow = Glow::new(&device, &post_layout, shader_f16);
+        let smaa = Smaa::new(&device, &queue, [&post_layout, &bloom.post_layout], format, shader_f16);
         let refuse = crate::gpu_alloc::targets_refused();
         let ((targets, rr_refused), refused) = crate::gpu_alloc::scoped(&device, || {
             Self::make_targets(
@@ -9464,6 +9589,9 @@ impl Backend {
             st_init,
             ssao,
             gtao,
+            shader_f16,
+            precision_build: None,
+            precision_failed: false,
             water_effects,
             water_gate,
             stars,
@@ -10100,6 +10228,51 @@ impl Backend {
         })
     }
 
+    fn make_post_pipeline(
+        device: &wgpu::Device,
+        post_layouts: [&wgpu::BindGroupLayout; 2],
+        surface_format: wgpu::TextureFormat,
+        shader_f16: bool,
+    ) -> wgpu::RenderPipeline {
+        let f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
+        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post"),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), f16)),
+        });
+        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post"),
+            bind_group_layouts: &[Some(post_layouts[0]), Some(post_layouts[1])],
+            immediate_size: 0,
+        });
+        make_pipeline(
+            device,
+            &post_module,
+            &post_pl,
+            PipeDesc {
+                label: "post",
+                vs: "vs_post",
+                fs: Some("fs_post"),
+                vb: Vb::None,
+                cull: None,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                a2c: false,
+                samples: 1,
+                format: Some(surface_format),
+                gbuf: None,
+                albedo: false,
+                range: None,
+                depth_format: None,
+                depth_bias: Default::default(),
+                constants: &[],
+                polygon_line: false,
+                unclipped_depth: false,
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn make_pipelines(
         device: &wgpu::Device,
@@ -10117,6 +10290,7 @@ impl Backend {
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
         paths: ShaderPaths,
+        shader_f16: bool,
         schedule: pipeline_batch::Schedule<'_>,
     ) -> Option<(Pipelines, ImpostorPipelines)> {
         if schedule.cancelled() {
@@ -11965,9 +12139,10 @@ impl Backend {
                 ..shadow_desc("fog walls", Some("fs_fog_voxel"))
             },
         );
+        let post_f16 = shader_f16 && device.features().contains(wgpu::Features::SHADER_F16);
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(f16_shader_source(include_str!("shaders/post.wgsl"), post_f16)),
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("post"),
@@ -12144,6 +12319,7 @@ impl Backend {
             shore: shore.resolve(&mut done),
             fog_voxel: fog_voxel.resolve(&mut done),
             post: post.resolve(&mut done),
+            post_f16,
             pick: pick.resolve(&mut done),
             pick_terrain: pick_terrain.resolve(&mut done),
             pick_terrain_mask: pick_terrain_mask.resolve(&mut done),
@@ -12853,6 +13029,26 @@ impl Backend {
         // shadows read (a dummy without either, cleared to 0, the far end:
         // object.wgsl `texel_lies` then finds no surface behind a texel)
         let occlusion = t.solid_depth.as_ref().map_or(&dummies.depth, |(_, view)| view);
+        let scene_a = |label: &str, depth: &wgpu::TextureView, receivers: &wgpu::TextureView| {
+            mk(
+                label,
+                frame_buffer,
+                ao,
+                water,
+                mirror,
+                &dummies.black,
+                depth,
+                receivers,
+                contact,
+                glass,
+                il,
+                open,
+                false,
+                true,
+                soft,
+                &dummies.black,
+            )
+        };
         FrameGroups {
             mask: mk(
                 "frame mask",
@@ -12872,60 +13068,14 @@ impl Backend {
                 None,
                 &dummies.black,
             ),
-            a: mk(
-                "frame a",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &dummies.depth,
-                &dummies.depth,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
-            blend: mk(
-                "frame blend",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &dummies.depth,
-                occlusion,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
-            solid: mk(
-                "frame solid",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &t.depth_ss,
-                &dummies.depth,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
+            a: scene_a("frame a", &dummies.depth, &dummies.depth),
+            rt_receivers: t
+                .ao_depth
+                .as_ref()
+                .filter(|_| t.rt.is_some())
+                .map(|(_, view)| scene_a("frame traced receivers", &dummies.depth, view)),
+            blend: scene_a("frame blend", &dummies.depth, occlusion),
+            solid: scene_a("frame solid", &t.depth_ss, &dummies.depth),
             b: mk(
                 "frame b",
                 frame_buffer,
@@ -13608,6 +13758,7 @@ impl Backend {
             gbuf,
             false,
             paths,
+            self.shader_f16,
             pipeline_batch::Schedule::Immediate,
         )
         .expect("immediate pipelines cannot be cancelled");
@@ -14364,7 +14515,7 @@ impl Backend {
                 self.pipeline_build = None;
                 self.shader_paths = paths;
                 if paths_alone {
-                    self.pipelines = scene;
+                    self.install_scene(scene);
                     self.impostors.set_pipelines(impostors);
                     self.apply_settings_with(s, None);
                     return;
@@ -14398,6 +14549,7 @@ impl Backend {
                     gbuf_drawn(gbuf, albedo),
                     albedo,
                     paths,
+                    self.shader_f16,
                     pipeline_batch::Schedule::Immediate,
                 )
                 .expect("immediate pipelines cannot be cancelled");
@@ -14460,6 +14612,7 @@ impl Backend {
             self.dummies.rain_ring_layout.clone(),
         ];
         let format = self.config.format;
+        let shader_f16 = self.shader_f16;
         // this renderer's cache, kept by the worker: one that outlives it (a
         // lost device, `Backend::drop`) never takes the next renderer's (#5387)
         let cache = crate::pipeline_cache::capture(&device);
@@ -14487,6 +14640,7 @@ impl Backend {
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 paths,
+                shader_f16,
                 schedule,
             ) else {
                 return;
@@ -14525,7 +14679,8 @@ impl Backend {
         // (a lost device makes nothing: the remade renderer reads the files)
         // (a settings change still compiling would leave it nothing to swap in)
         // (nor the stochastic transparency's, `StBuild`)
-        let idle = self.reload_build.is_none() && self.pipeline_build.is_none() && self.st_build.is_none();
+        let idle =
+            self.reload_build.is_none() && self.pipeline_build.is_none() && self.st_build.is_none() && self.precision_build.is_none();
         if generation != self.reload_seen && idle && !self.lost.get() {
             self.reload_seen = generation;
             self.start_shader_reload(generation);
@@ -14568,7 +14723,9 @@ impl Backend {
         };
         let ms = build.started.elapsed().as_millis() as u64;
         let current = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
-        let scene = (build.samples, build.gbuf, build.albedo, build.paths) == current && self.pipeline_build.is_none();
+        let scene = (build.samples, build.gbuf, build.albedo, build.paths) == current
+            && made.scene.post_f16 == self.shader_f16
+            && self.pipeline_build.is_none();
         if scene {
             self.pipelines = made.scene;
             self.impostors.set_pipelines(made.impostors);
@@ -14639,6 +14796,7 @@ impl Backend {
             self.dummies.rain_ring_layout.clone(),
         ];
         let format = self.config.format;
+        let shader_f16 = self.shader_f16;
         let (samples, gbuf, albedo, paths) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
         // (this renderer's own, `start_pipeline_build`)
         let cache = crate::pipeline_cache::capture(&device);
@@ -14695,6 +14853,7 @@ impl Backend {
                             drawn,
                             albedo,
                             paths,
+                            shader_f16,
                             pipeline_batch::Schedule::Immediate,
                         )
                         .expect("immediate pipelines cannot be cancelled");
@@ -14821,7 +14980,7 @@ impl Backend {
         if let Some((samples, gbuf, scene, impostors)) = rebuilt {
             self.msaa_samples = samples;
             self.gbuf_pipelines = gbuf;
-            self.pipelines = scene;
+            self.install_scene(scene);
             self.impostors.set_pipelines(impostors);
         }
         let slots = crate::probes::Probes::fitted_slots(&self.device, s.probe_slots);
@@ -14996,6 +15155,97 @@ impl Backend {
         }
     }
 
+    /// A path-only or full scene build may have started before a precision
+    /// swap. Post uses only the surface format and the fixed post layouts.
+    fn install_scene(&mut self, mut scene: Pipelines) {
+        if scene.post_f16 != self.shader_f16 {
+            scene.post = self.pipelines.post.clone();
+            scene.post_f16 = self.shader_f16;
+        }
+        self.pipelines = scene;
+    }
+
+    /// Keep drawing with the active precision until a complete matching set
+    /// is ready. As with scene builds, never swap in the middle of a capture.
+    fn follow_precision(&mut self, requested: bool) {
+        let f16 = requested && self.device.features().contains(wgpu::Features::SHADER_F16);
+        if f16 == self.shader_f16 {
+            self.precision_failed = false;
+            if self.precision_build.is_none() {
+                return;
+            }
+        }
+        if self.lost.get() || self.capturing || self.snapshot_window.is_some() || self.reload_build.is_some() {
+            return;
+        }
+        let request = PrecisionRequest {
+            f16,
+            rt: self.rt.as_ref().map(crate::rt_shadows::RtShadows::precision_key),
+        };
+        if let Some(result) = PrecisionBuild::poll(&mut self.precision_build, request) {
+            match result {
+                Ok(pipes) => {
+                    self.gtao.pipes = pipes.gtao;
+                    (self.glow.extract, self.glow.blur) = pipes.glow;
+                    self.smaa.post_ldr = pipes.post_ldr;
+                    self.pipelines.post = pipes.post;
+                    self.pipelines.post_f16 = f16;
+                    self.sun_shafts = Some(pipes.shafts);
+                    if let (Some(rt), Some(p)) = (&mut self.rt, pipes.rt) {
+                        rt.install_precision(p);
+                    }
+                    self.shader_f16 = f16;
+                    log::info!("shader precision: installed worker pipelines (f16={f16})");
+                }
+                Err(e) => {
+                    self.precision_failed = true;
+                    log::error!("keeping the current shader precision until the next toggle: {e}");
+                }
+            }
+        }
+        if f16 != self.shader_f16 && self.precision_build.is_none() && !self.precision_failed {
+            self.start_precision_build(request);
+        }
+    }
+
+    fn start_precision_build(&mut self, request: PrecisionRequest) {
+        let f16 = request.f16;
+        let device = self.device.clone();
+        let post = self.post_layout.clone();
+        let bloom = self.bloom.post_layout.clone();
+        let glow = self.glow.layout.clone();
+        let format = self.config.format;
+        let rt = self.rt.as_ref().map(crate::rt_shadows::RtShadows::precision_maker);
+        let cache = crate::pipeline_cache::capture(&device);
+        let (send, done) = std::sync::mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new().name("aurora-precision".into()).spawn(move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            let (pipes, error) = crate::gpu_alloc::scoped_error(&device, || PrecisionPipelines {
+                gtao: crate::gtao::Pipelines::new(&device, f16),
+                glow: Glow::make_pipes(&device, &post, &glow, f16),
+                post_ldr: Smaa::make_post_ldr(&device, [&post, &bloom], f16),
+                post: Self::make_post_pipeline(&device, [&post, &bloom], format, f16),
+                shafts: crate::sun_shafts::SunShafts::new(&device, &post, HDR_FORMAT, f16),
+                rt: rt.map(|make| make(&device, f16)),
+            });
+            let _ = send.send(match error {
+                Some(e) => Err(e),
+                None => Ok(pipes),
+            });
+        });
+        match spawned {
+            Ok(worker) => {
+                self.pipeline_workers.retain(|w| !w.is_finished());
+                self.pipeline_workers.push(worker);
+                self.precision_build = Some(PrecisionBuild { request, done });
+            }
+            Err(e) => {
+                self.precision_failed = true;
+                log::error!("cannot start the shader precision worker: {e}");
+            }
+        }
+    }
+
     /// The ray tracer follows the settings: made when they turn ray
     /// tracing on, retired when they turn it off
     /// (its targets go with the others, `make_targets`). It is made on a
@@ -15021,8 +15271,13 @@ impl Backend {
                 Ok(made) => {
                     let spent = build.started.elapsed().as_millis();
                     crate::pipeline_cache::set_made(build.set);
+                    let current = build.shader_f16 == self.shader_f16;
                     self.rt_build = None;
-                    self.take_ray_tracing(made, spent);
+                    // A stale tracer or part is still missing below. Let the
+                    // next worker make it instead of compiling in the frame.
+                    if current {
+                        self.take_ray_tracing(made, spent);
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -15040,12 +15295,17 @@ impl Backend {
         if self.rt_build.is_some() || self.rt_failed {
             return;
         }
+        let shader_f16 = self.shader_f16;
         let make: Box<dyn FnOnce() -> RtMade + Send> = match &self.rt {
             None => {
                 let (device, queue, textures) = (self.device.clone(), self.queue.clone(), self.tex_layout.clone());
-                Box::new(move || RtMade::Tracer(Box::new(crate::rt_shadows::RtShadows::new(&device, &queue, &textures, options))))
+                Box::new(move || {
+                    RtMade::Tracer(Box::new(crate::rt_shadows::RtShadows::new(
+                        &device, &queue, &textures, options, shader_f16,
+                    )))
+                })
             }
-            Some(rt) => match rt.parts_maker(&self.device, &self.queue, &self.tex_layout, options) {
+            Some(rt) => match rt.parts_maker(&self.device, &self.queue, &self.tex_layout, options, shader_f16) {
                 Some(parts) => Box::new(move || RtMade::Parts(Box::new(parts()))),
                 None => return,
             },
@@ -15069,6 +15329,7 @@ impl Backend {
                 let set = crate::pipeline_cache::set_key(&format!("ray tracer|{options:?}"));
                 let cached = crate::pipeline_cache::set_known(set);
                 self.rt_build = Some(RtBuild {
+                    shader_f16,
                     set,
                     cached,
                     noticed: self.settings_applied,
@@ -18151,6 +18412,7 @@ impl Backend {
         {
             self.apply_frame_settings(settings);
         }
+        self.follow_precision(settings.shader_f16);
         // (at each frame until its worker is done, whatever else the
         // settings wait for)
         if self.rt_build.is_some() {
@@ -18171,14 +18433,15 @@ impl Backend {
             ray_tracing_aside: false,
             ..self.settings
         };
-        stats.settings = self.pipeline_build.is_none().then_some(asked);
+        stats.settings = (self.pipeline_build.is_none() && self.precision_build.is_none()).then_some(asked);
         // (`Renderer::photo_ready`)
-        stats.photo_settings = (!self.photo_waits()).then_some(asked);
+        stats.photo_settings = (!self.photo_waits() && self.precision_build.is_none()).then_some(asked);
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
                 .chain(self.rt_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
                 .chain(self.st_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
+                .chain(self.precision_build.as_ref().map(|_| false))
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
@@ -19057,7 +19320,6 @@ impl Backend {
         let place = compared(f.sum, f.strobe).or(through_lens(f.lens));
         self.anim_now = of_the_first(place, &mut self.compared_anim, clocks);
         self.shadow_path = crate::shadow_cull::current_path();
-        let (cascades, splits) = self.cascade_matrices(f);
         let unjittered_vp = f.proj * f.view;
         let jittered;
         // where the scene's depth has a pixel of the image, in pixels (y down)
@@ -19501,6 +19763,25 @@ impl Backend {
         } else if !self.compared {
             self.lamp_casters.clear();
         }
+        let rt_still = still;
+        let shelter = self.rain_shelter(f);
+        static SHADOW_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let cascades_asked = *SHADOW_VIEW.get_or_init(|| std::env::var_os("AURORA_DEBUG_SHADOWS").is_some());
+        // A still receiver (water, hair, etc.) can still see a moving caster.
+        // Skip the sun tiles only when nothing will sample them this frame.
+        let draw_sun_cascades = sun_shadows
+            && (!self.rt_now
+                || rt_still
+                || shelter
+                || mirror.is_some()
+                || cascades_asked
+                || f.debug.shadows
+                || self.fog_volume_now
+                || !lists.blend.is_empty()
+                || !lists.blend_under_water.is_empty()
+                || (!lists.water.is_empty() && !f.hide_water)
+                || (f.rain_look.deep_snow && snow_about && !f.cutout));
+        let (cascades, splits) = self.cascade_matrices(f);
         let sky_air = crate::rt_hit_light::sky_air(&f.sky);
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits, &sky_air);
         main.cam_up[3] = camera_water_level;
@@ -19711,8 +19992,6 @@ impl Backend {
         // the view shown instead of the image (debug_view in common.wgsl):
         // the cascade each pixel reads and its shadow (AURORA_DEBUG_SHADOWS
         // too), or the ambient occlusion
-        static SHADOW_VIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let cascades_asked = *SHADOW_VIEW.get_or_init(|| std::env::var_os("AURORA_DEBUG_SHADOWS").is_some());
         main.light_sets.mode[2] = match (cascades_asked || f.debug.shadows, f.debug.ambient_occlusion) {
             (true, _) => 1,
             (false, true) => 2,
@@ -19754,9 +20033,16 @@ impl Backend {
         self.blend_ao_depth = blend_ao == BlendAo::New;
         // The RT mask replaces the contact mask. A solid texel of a blended
         // face can receive it even when screen-space contact shadows are off.
+        // The translucent shadow switch controls the separate receiver and
+        // direct-light trace passes (`TRACED_BLEND_DEPTH` / `rt_layer_direct`)
+        // while keeping `ao_depth` & smooth normals matched for solid blended
+        // faces (`rt_blend_receiver`).
         let rt_blend_receiver = self.rt_now && self.blend_ao_depth && (!self.contact_now || contact_blend);
+        let rt_layer_direct = rt_blend_receiver && self.settings.rt_tuning.translucent_shadows;
         if rt_blend_receiver {
             main.contact[1] = 1.0;
+        }
+        if rt_layer_direct {
             main.light_sets.mode[3] |= 0x400;
         }
         // AURORA_LEGACY_GLARE=0: the blended legacy faces without the glare
@@ -19940,7 +20226,6 @@ impl Backend {
         // is traced once in full (clouds.rs `StillSpec`), with no history.
         // Until the noise is made the sky shader keeps the Legacy layer.
         // (nor in a plain frame of a sum, whose sky is not looked at)
-        let rt_still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY || self.compared;
         let still = rt_still.then(|| {
             let photo = self.gtao.photo.unwrap_or((self.config.width, self.config.height));
             crate::clouds::StillSpec {
@@ -20427,8 +20712,12 @@ impl Backend {
         let shelter_map = self.rain_shelter_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
             spot_shadow_views(f, self.shadow_count as usize, shelter_map, |light| self.projector_cast(light)).map(|v| v.map(|(_, m)| m));
+        let any_spots = spot_vp.iter().any(Option::is_some);
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
             let Some(m) = m else { continue };
+            if i < CASCADES && !draw_sun_cascades {
+                continue;
+            }
             let u = ShadowU {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
@@ -20594,6 +20883,21 @@ impl Backend {
         // what the traced reflections read after the scene copy
         let rt_clip_from_world = fu.proj * fu.view;
         let fu_camera = fu.camera_pos;
+        // Prepass smooth normals match `rt_mask_depth` unless a diagnostic override
+        // puts blended depths into `rt_mask_depth` (or normals) without the other.
+        let rt_normals_match_mask = rt_blend_receiver || (!contact_blend && !self.blend_ao_depth);
+        let rt_shadows_has_normals = rt_normals_match_mask
+            && motion_view(
+                self.motion_now,
+                &self.targets,
+                self.taa.as_ref(),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
+            )
+            .is_some();
+        if let Some(t) = &mut self.targets.rt {
+            let half = self.rt_now && !rt_still && self.rt.as_ref().is_some_and(|rt| rt.wants_half_sun(t, self.settings.rt_tuning));
+            t.set_half_sun(half, &self.device, &mut self.oom, self.lost.get());
+        }
         if let (true, Some(rt), Some(t)) = (self.rt_now, &mut self.rt, &self.targets.rt) {
             rt.write(
                 &self.queue,
@@ -20602,8 +20906,9 @@ impl Backend {
                 fu.camera_pos,
                 f.sun_dir,
                 traced_light_up(f.sun_dir),
+                rt_shadows_has_normals,
                 self.contact_now,
-                self.settings.rt_tuning.sun_softness,
+                self.settings.rt_tuning,
             );
             rt.write_texture_clock(&self.queue, [self.anim_now[2], self.anim_now[3]]);
         }
@@ -20670,7 +20975,7 @@ impl Backend {
         let mut receivers = None;
         let caster_planes = if f.projector_shadows_only {
             [crate::shadow_cull::CASTER_PLANES_NONE; CASCADES]
-        } else if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
+        } else if draw_sun_cascades && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
@@ -20709,7 +21014,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if sun_shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if draw_sun_cascades && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
@@ -20730,7 +21035,7 @@ impl Backend {
         let mut shadow_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_alpha_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_terrain_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
-        if f.shadows {
+        if draw_sun_cascades {
             for (ci, m) in cascades.iter().enumerate() {
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
@@ -20858,7 +21163,7 @@ impl Backend {
             let probe = capture.filter(|c| !c.sky_only);
             let mut flags = 0;
             for (on, bit) in [
-                (g.shadows && f.shadows, frame_flags::SHADOWS),
+                (g.shadows && (draw_sun_cascades || (f.shadows && any_spots)), frame_flags::SHADOWS),
                 (g.reflections || do_water_air, frame_flags::REFLECTIONS),
                 (do_water_refl, frame_flags::WATER),
                 (do_water_air, frame_flags::WATER_AIR),
@@ -21178,7 +21483,7 @@ impl Backend {
             first
         };
         if let Some(o) = &mut self.shadow_occlusion {
-            let cascades_drawn = gpu.as_ref().is_some_and(|g| g.shadows && f.shadows) && shadow_depth_only;
+            let cascades_drawn = draw_sun_cascades && shadow_depth_only && gpu.as_ref().is_some_and(|g| g.shadows);
             if cascades_drawn && occlusion_on && o.wanted(&self.cull.last) {
                 o.prepare(
                     &self.device,
@@ -21535,11 +21840,10 @@ impl Backend {
         };
         // ---- shadows
         mark(&mut encoder, MARK_SHADOW_BEGIN);
-        if !f.shadows {
+        if !draw_sun_cascades {
             mark(&mut encoder, MARK_SHADOW_C0_END);
             mark(&mut encoder, MARK_SHADOW_C1_END);
         }
-        let shelter = self.rain_shelter(f);
         let shelter_only = !f.shadows && shelter;
         // shadows off: the shelter map alone, kept while it still holds this
         // square (snapped to the metre) and what stands in it, not every
@@ -21559,7 +21863,9 @@ impl Backend {
         let shelter_drawn_now = shelter && (f.shadows || shelter_only);
         // MARK_SHELTER_BEGIN / END written (once, in the Spots step)
         let mut shelter_marked = false;
-        if f.shadows || shelter_only {
+        // Projectors can still need their own tiles when the sun tiles are unused.
+        let spots_only = shelter_only || (!draw_sun_cascades && f.shadows && any_spots);
+        if draw_sun_cascades || spots_only {
             // What the atlas passes draw, in order: each cascade in its
             // tile, then the projectors' maps. One pass, unless the
             // cascades are merged: the pass then ends after the opaque
@@ -21583,9 +21889,9 @@ impl Backend {
             ];
             let size = self.shadow_size;
             let half = size / 2;
-            // (shadows off: the rain's shelter map alone)
+            // Only the shelter or the projectors need the atlas.
             const SHELTER_ONLY: &[&[Step]] = &[&[Spots]];
-            let passes = if shelter_only {
+            let passes = if spots_only {
                 SHELTER_ONLY
             } else if merges.is_some() {
                 MERGED
@@ -21644,7 +21950,7 @@ impl Backend {
             // are not behind them (shadow_occlusion.rs): the passes below add
             // those in place of the whole bins.
             use crate::shadow_occlusion::List;
-            let occluded = self.shadow_occlusion.as_ref().filter(|o| f.shadows && o.on());
+            let occluded = self.shadow_occlusion.as_ref().filter(|o| draw_sun_cascades && o.on());
             if let Some(o) = occluded {
                 let casters = cull.casters(&scene.faces, &scene.objects);
                 o.encode_first(&self.device, &mut encoder, casters);
@@ -22527,7 +22833,12 @@ impl Backend {
         // (with those under the water, drawn before it: unclipped here, a
         // face in both lists writes the same depth twice)
         let n_blend = rg.blend.1 + rg.blend_under.1;
-        let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
+        // Skip the occlusion-depth blended prepasses when neither AO, contact,
+        // RT, nor soft shadows run this frame (`fsr_blend_normal` still populates
+        // `ao_depth` and `normals` directly for FSR/TAA/MetalFX/DLSS motion).
+        let ao_depth_needed = self.targets.gtao_shown || self.targets.ao.is_some() || self.contact_now || self.rt_now || self.soft_now;
+        let blend_in_ao_depth =
+            self.blend_ao_depth && ao_depth_needed && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
         // Ray Reconstruction's motion, the prepass's, before the passes
         // below draw the blended faces into it (`RrInputs`), with no
         // motion of their own where the impostor cards are nearer (they
@@ -22829,22 +23140,25 @@ impl Backend {
         // masks. Using the opaque-only prepass projects the box's shadow
         // onto a head in front of it. In the AO diagnostic modes the
         // contact pass can still have drawn its own solid depth.
+        // Pair each possible foreground depth with the scene group that
+        // exposes it to water_caustics. Without blended receivers the
+        // prepass already belongs to the opaque surface being shaded.
         let rt_blend_depth = if rt_blend_receiver {
-            self.targets.ao_depth.as_ref()
+            self.targets.ao_depth.as_ref().zip(self.groups.rt_receivers.as_ref())
         } else if contact_blend {
-            self.targets.solid_depth.as_ref()
+            self.targets.solid_depth.as_ref().map(|depth| (depth, &self.groups.blend))
         } else {
             None
         };
-        let rt_mask_depth = rt_blend_depth
-            .filter(|_| n_blend > 0)
-            .map_or(&self.targets.depth_ss, |(_, view)| view);
+        let (rt_mask_depth, scene_a) = rt_blend_depth
+            .filter(|_| self.rt_now && n_blend > 0)
+            .map_or((&self.targets.depth_ss, &self.groups.a), |((_, view), group)| (view, group));
         let layer = self
             .targets
             .rt
             .as_ref()
             .map(|t| &t.layer)
-            .filter(|_| self.rt_now && blend_in_ao_depth && (rt_blend_receiver || rt_gi_now));
+            .filter(|_| self.rt_now && blend_in_ao_depth && (rt_layer_direct || rt_gi_now));
         if let Some(g) = layer {
             let mut draw_layer = |label, color, depth, pipes, range, under| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -22890,7 +23204,7 @@ impl Backend {
             // (the rigged ones come first)
             let rigged = (lists.blend_depth as u32).min(rg.blend.1);
             if let Some(pipes) = &self.pipelines.pre_far_layer
-                && rt_blend_receiver
+                && rt_layer_direct
                 && rigged + rg.blend_under.1 > 0
                 && !crate::rt_shadows::ab_strands_off()
             {
@@ -22909,7 +23223,14 @@ impl Backend {
                 (true, Some(c)) => &c.result,
                 _ => &self.dummies.black,
             };
-            rt.encode(&self.device, &self.queue, &mut encoder, t, rt_mask_depth, contact, &scene, faces);
+            // moved surfaces keep their history through the prepass's motion
+            let rt_motion_drawn = motion_view(
+                self.motion_now,
+                &self.targets,
+                self.taa.as_ref(),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
+            );
+            let rt_shadows_normals = rt_motion_drawn.filter(|_| rt_normals_match_mask);
             // A photo (a tile of one, a 360° face, an offline film's frame)
             // has no frame before it: its passes run their rounds over its
             // view (rt_shadows.rs `STILL_ROUNDS`). The small frame that
@@ -22929,13 +23250,6 @@ impl Backend {
             if !rt_still && !rt_gi_now {
                 rt.release_screen();
             }
-            // moved surfaces keep their history through the prepass's motion
-            let rt_motion_drawn = motion_view(
-                self.motion_now,
-                &self.targets,
-                self.taa.as_ref(),
-                self.prepass_motion.as_ref().map(|(_, v)| v),
-            );
             // (the sun's soft shadow too, whether the lights are traced or not)
             let light = crate::rt_shadows::TraceLight {
                 light_sets: traced_light_sets,
@@ -22964,8 +23278,33 @@ impl Backend {
                 } else {
                     crate::rt_shadows::Round::Live
                 };
-                if n > 0 {
-                    rt.retrace(&self.device, &self.queue, &mut encoder, t, rt_mask_depth, contact, &scene, round);
+                if round.first() {
+                    rt.encode(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        t,
+                        rt_mask_depth,
+                        contact,
+                        rt_shadows_normals,
+                        &self.dummies.black,
+                        &scene,
+                        faces,
+                        round,
+                    );
+                } else {
+                    rt.retrace(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        t,
+                        rt_mask_depth,
+                        contact,
+                        rt_shadows_normals,
+                        &self.dummies.black,
+                        &scene,
+                        round,
+                    );
                 }
                 rt.encode_lights(
                     &self.device,
@@ -22976,7 +23315,7 @@ impl Backend {
                     &f.lights[..f.lights.len().min(MAX_LIGHTS)],
                     &self.lamp_casters,
                     rt_mask_depth,
-                    layer.is_some() && rt_blend_receiver,
+                    layer.is_some() && rt_layer_direct,
                     if self.targets.ao.is_some() && !self.targets.gtao_shown {
                         self.settings.ssao
                     } else {
@@ -23099,7 +23438,7 @@ impl Backend {
         // for TAA and FSR (a tile refreshed in this frame is the one scene
         // pass A draws, and a texel it cleared keeps the motion of what
         // shows through), and after the traced reflections for frame
-        // interpolation alone (`BlendMotionReader::after_reflections`). The
+        // interpolation alone (`blend_motion_pass`). The
         // copy of the prepass above is made here in every case: without
         // MSAA, scene pass A draws into that depth
         let draw_blend_motion = |encoder: &mut wgpu::CommandEncoder| {
@@ -23149,7 +23488,7 @@ impl Backend {
             // and moving hair or glass smeared in the frames it made. Nothing
             // else reads that depth then, and the pass is drawn after the
             // traced reflections, which find the opaque surface's own normal
-            // and motion (`after_reflections`); the motion blur reads the
+            // and motion (`blend_motion_pass`); the motion blur reads the
             // motion as it does under TAA.
             // The normal goes with the motion: the upscalers and the frame
             // interpolation take a pixel for drawn by it (dlss_motion.wgsl
@@ -23169,7 +23508,7 @@ impl Backend {
                 draw_under(&mut pass, pipe, rg.blend_under);
             }
         };
-        let blend_motion_late = blend_motion.is_some_and(BlendMotionReader::after_reflections);
+        let motion_pass = blend_motion_pass(blend_motion, motion_depth == Some(rt_mask_depth));
         self.water_effects.encode(&mut encoder);
         // ---- the water reflection's gate (water_gate.rs): shut, then
         // opened by the first fragment of the main view's water that the
@@ -23481,7 +23820,7 @@ impl Backend {
         mark(&mut encoder, MARK_REFL_END);
         // the cards' and the blended faces' depth and motion, for TAA and
         // FSR (`draw_blend_motion`, above)
-        if !blend_motion_late {
+        if motion_pass == BlendMotionPass::BeforeScene {
             draw_blend_motion(&mut encoder);
         }
 
@@ -24001,7 +24340,7 @@ impl Backend {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            bind_mesh(&mut pass, &self.groups.a);
+            bind_mesh(&mut pass, scene_a);
             if !f.cutout && !f.hide_sky {
                 pass.set_pipeline(folded.map_or(&self.pipelines.sky, |s| &s.sky));
                 pass.draw(0..3, 0..1);
@@ -24011,14 +24350,14 @@ impl Backend {
                 {
                     clouds.draw(&mut pass, scene_samples, scene_gbuf, scene_albedo);
                     // (the composite has its own group 0)
-                    pass.set_bind_group(0, &self.groups.a, &[]);
+                    pass.set_bind_group(0, scene_a, &[]);
                 }
                 // the weather's fog over the sky and the clouds: dst * T + L
                 if self.fog_terms.is_some()
                     && let Some(fog) = &self.fog
                 {
                     fog.draw_sky(&mut pass, scene_samples, scene_gbuf, scene_albedo);
-                    pass.set_bind_group(0, &self.groups.a, &[]);
+                    pass.set_bind_group(0, scene_a, &[]);
                 }
             }
             pass_mark(&mut pass, MARK_SKY_END);
@@ -24056,7 +24395,7 @@ impl Backend {
             // the faces with water or snow on them, by what knows both until
             // their own set is made: the others never wait for it
             if weather_apart {
-                bind_mesh(&mut pass, &self.groups.a);
+                bind_mesh(&mut pass, scene_a);
                 let generic = [&p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s];
                 let pipes = folded_weather.as_ref().map_or(generic, |s| s.solid.each_ref());
                 for (b, pipe) in pipes.into_iter().enumerate() {
@@ -24136,6 +24475,9 @@ impl Backend {
             }
         }
         mark(&mut encoder, MARK_SNOW_END);
+        if motion_pass == BlendMotionPass::AfterSceneA {
+            draw_blend_motion(&mut encoder);
+        }
         // Ray Reconstruction's depth: the surface scene pass A drew into the
         // G-buffer, the impostor cards included, before the blended passes
         // write theirs; then the blended faces opaque to the eye over it,
@@ -24390,7 +24732,7 @@ impl Backend {
 
         // (the cards' and the blended faces' depth and motion for frame
         // interpolation alone: the reflections have read the normals)
-        if blend_motion_late {
+        if motion_pass == BlendMotionPass::AfterReflections {
             draw_blend_motion(&mut encoder);
         }
         mark(&mut encoder, MARK_COPY_END);
@@ -26128,7 +26470,15 @@ impl Backend {
                 buffer: &self.post_buffer,
                 glow: &self.glow.views[1],
             };
-            let ready = shafts_targets(&mut self.oom, &mut self.sun_shafts, &self.device, &post, post_size, self.lost.get());
+            let ready = shafts_targets(
+                &mut self.oom,
+                &mut self.sun_shafts,
+                &self.device,
+                &post,
+                post_size,
+                self.lost.get(),
+                self.shader_f16,
+            );
             let forward = crate::light_tiles::view_forward(f.view);
             // (over a picture seen through a lens: as its middle sees them)
             let image_vp = match f.lens.map(|what| what.step) {
@@ -28099,6 +28449,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn precision_worker_results_only_apply_to_the_current_tracer_and_effects() {
+        let original = PrecisionRequest {
+            f16: true,
+            rt: Some((1, true, false)),
+        };
+        for request in [
+            PrecisionRequest { f16: false, ..original },
+            PrecisionRequest { rt: None, ..original },
+            PrecisionRequest {
+                rt: Some((2, true, false)),
+                ..original
+            },
+            PrecisionRequest {
+                rt: Some((1, true, true)),
+                ..original
+            },
+            original,
+        ] {
+            let (send, done) = std::sync::mpsc::sync_channel(1);
+            let mut build = Some(PrecisionBuild { request: original, done });
+            assert!(PrecisionBuild::poll(&mut build, request).is_none());
+            assert!(build.is_some(), "keep the worker while it compiles");
+            send.send(Err("refused".into())).unwrap();
+            let result = PrecisionBuild::poll(&mut build, request);
+            assert_eq!(result.is_some(), request == original);
+            assert!(build.is_none(), "a stale result must leave room for a retry");
+        }
+    }
+
+    #[test]
     fn wet_ground_keeps_the_snow_and_sand_shader_until_both_clear() {
         let mut frame = FrameU::zeroed();
         frame.rain_look[3] = 0.25;
@@ -29931,10 +30311,21 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn frame_interpolation_alone_draws_its_motion_after_the_traced_reflections() {
-        assert!(BlendMotionReader::FrameGen.after_reflections());
-        // TAA and FSR: the order `main` has
-        assert!(!BlendMotionReader::Taa.after_reflections());
-        assert!(!BlendMotionReader::Fsr.after_reflections());
+        for shared in [false, true] {
+            assert_eq!(
+                blend_motion_pass(Some(BlendMotionReader::FrameGen), shared),
+                BlendMotionPass::AfterReflections
+            );
+        }
+    }
+
+    #[test]
+    fn motion_preserves_traced_receiver_depth_until_scene_a_has_shaded_caustics() {
+        // Upscaler cards can still write depth with blended face motion off.
+        for reader in [Some(BlendMotionReader::Taa), Some(BlendMotionReader::Fsr), None] {
+            assert_eq!(blend_motion_pass(reader, true), BlendMotionPass::AfterSceneA);
+            assert_eq!(blend_motion_pass(reader, false), BlendMotionPass::BeforeScene);
+        }
     }
 
     #[test]
@@ -31819,6 +32210,44 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // one of them the bright half's)
         let fresh = resolve(&current, true);
         assert!((fresh - 0.125).abs() < 0.003, "a pixel without a history shows {fresh}");
+    }
+
+    #[test]
+    fn post_and_glow_f32_and_f16_shaders_validate_and_emit_msl() {
+        for (name, raw, check_ep) in [
+            ("glow", include_str!("shaders/glow.wgsl"), "fs_glow_blur"),
+            ("post", include_str!("shaders/post.wgsl"), "fs_post"),
+        ] {
+            for (f16, caps) in [
+                (false, naga::valid::Capabilities::empty()),
+                (true, naga::valid::Capabilities::SHADER_FLOAT16),
+            ] {
+                let src = f16_shader_source(raw, f16);
+                let module = naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{name} (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+                let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+                let info = validator
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{name} (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+                let options = naga::back::msl::Options {
+                    lang_version: (2, 4),
+                    ..Default::default()
+                };
+                let mut saw_half = false;
+                for ep in &module.entry_points {
+                    let pipeline = naga::back::msl::PipelineOptions {
+                        entry_point: Some((ep.stage, ep.name.clone())),
+                        ..Default::default()
+                    };
+                    let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                        .unwrap_or_else(|e| panic!("{name} (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                    if ep.name == check_ep {
+                        saw_half = msl.contains("half");
+                    }
+                }
+                assert_eq!(saw_half, f16, "{name} (f16={f16}) half usage mismatch in {check_ep}");
+            }
+        }
     }
 
     #[test]

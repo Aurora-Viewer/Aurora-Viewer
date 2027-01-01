@@ -2487,12 +2487,26 @@ pub struct Settings {
     /// default: a place keeps the ambient it has without ray tracing, as the
     /// Second Life viewer lights it; read only with the probes.
     pub rt_gi_sky_kept: f32,
-    /// The ray tracing quality, 0 Low, 1 Medium, 2 High (`RT_QUALITY_HIGH`,
-    /// the default and Deluxe (RT)'s image): every traced effect stays on,
-    /// traced with fewer samples, at a coarser grid for the indirect light
-    /// (aurora-render `LampQuality` and `RtTuning::with_gi_quality`). Apart
-    /// from the graphics levels, like the softness.
+    /// Ray tracing quality, independent of the graphics level. Lower levels
+    /// use fewer samples and a coarser grid for indirect light. Choosing a
+    /// level in Preferences also sets the lamp count and the two shadow
+    /// switches below. Loading saved settings keeps their individual values.
     pub rt_quality: u8,
+    /// Trace sharp sun-only ray-traced shadows at half resolution (skipping
+    /// colored glass transmission) and reconstruct full resolution with a
+    /// depth/normal bilateral upsample. Saved photos stay full resolution.
+    pub rt_half_res_shadows: bool,
+    /// Run the separate translucent-layer ray-traced direct-light and 3-pass
+    /// occlusion-depth passes. Off collapses occlusion depth to a single pass
+    /// plus blit while keeping solid/cutout blended receivers.
+    pub rt_translucent_shadows: bool,
+    /// Use native 16-bit half-precision shader floats (`SHADER_F16`) in GTAO,
+    /// ray-traced denoise/upsample, glow, post-processing, and sun shafts when
+    /// the GPU supports them.
+    pub shader_f16: bool,
+    /// Throttle background GPU hover pick readbacks (250 ms while moving, up
+    /// to 1 s while stationary; clicks stay immediate).
+    pub hover_pick_throttle: bool,
     /// Anisotropic filtering: 1 (off), 2, 4, 8, 16.
     pub anisotropy: u16,
     /// Disk cache size (MB) for textures, meshes, animations, objects and inventory.
@@ -2715,7 +2729,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 62;
+const SETTINGS_VERSION: u32 = 63;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3679,6 +3693,10 @@ impl Default for Settings {
             rt_lamp_softness: RT_SOFTNESS,
             rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
             rt_quality: RT_QUALITY_HIGH,
+            rt_half_res_shadows: false,
+            rt_translucent_shadows: true,
+            shader_f16: true,
+            hover_pick_throttle: true,
             // an opt-in: the Legacy Viewer sorts its blended faces, and the
             // method's targets take video memory while it is on
             anisotropy: saved.quality.anisotropy,
@@ -4654,6 +4672,7 @@ impl Settings {
             self.conversation_options.plain_text = false;
         }
         // version 62 (`command_search_usage`) migrates nothing, as version 60
+        // Version 63 lets older builds keep the four graphics switches on save.
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -5408,6 +5427,8 @@ impl Settings {
             },
             // (no setting: lamp light is counted once)
             larger_bounce: aurora_render::RtTuning::larger_bounce_from_env().unwrap_or(true),
+            half_res_shadows: self.rt_half_res_shadows,
+            translucent_shadows: self.rt_translucent_shadows,
             ..aurora_render::RtTuning::default()
         };
         let gi = aurora_render::RtTuning::gi_quality_from_env().unwrap_or(usize::from(level));
@@ -5552,6 +5573,7 @@ impl Settings {
             oit: self.blend_order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC,
             // the photo window's (`snapshot::light::render_settings`)
             photo_paths: false,
+            shader_f16: self.shader_f16,
         }
     }
 
@@ -6441,6 +6463,57 @@ mod tests {
             level.apply(&mut s);
             assert_eq!(s.normal_precision, NORMAL_PRECISION_HIGH, "{level:?}");
         }
+    }
+
+    #[test]
+    fn performance_optimization_settings_round_trip_and_forward_to_renderer() {
+        use super::Settings;
+        let def = Settings::default();
+        assert!(!def.rt_half_res_shadows);
+        assert!(def.rt_translucent_shadows);
+        assert!(def.shader_f16);
+        assert!(def.hover_pick_throttle);
+
+        // Version 62 only preserves unknown fields on save for newer files.
+        const _: () = assert!(SETTINGS_VERSION > 62);
+        let old: Settings = serde_json::from_str(r#"{"settings_version":62,"command_search_usage":false}"#).expect("older preferences");
+        let old = old.sanitized();
+        assert_eq!(old.settings_version, SETTINGS_VERSION);
+        assert!(!old.command_search_usage);
+        assert_eq!(
+            (
+                old.rt_half_res_shadows,
+                old.rt_translucent_shadows,
+                old.shader_f16,
+                old.hover_pick_throttle,
+            ),
+            (false, true, true, true)
+        );
+
+        let custom: Settings = serde_json::from_str(
+            r#"{
+                "rt_half_res_shadows": true,
+                "rt_translucent_shadows": false,
+                "shader_f16": false,
+                "hover_pick_throttle": false
+            }"#,
+        )
+        .expect("custom preferences");
+        let bytes = custom.sanitized().saved_bytes().expect("saved preferences");
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["settings_version"], SETTINGS_VERSION);
+        // An older build knows the draw distance, but none of the new switches.
+        let loaded = serde_json::json!({"settings_version": 62, "draw_distance": 128});
+        let edited = serde_json::json!({"settings_version": 62, "draw_distance": 192});
+        let merged = crate::tolerant::merge_over_newer(&saved, edited, &loaded, &["settings_version".into()]);
+        let custom: Settings = serde_json::from_value(merged).expect("reloaded preferences");
+        assert_eq!(custom.settings_version, SETTINGS_VERSION);
+        assert_eq!(custom.draw_distance, 192.0);
+        let rs = custom.render_settings();
+        assert!(rs.rt_tuning.half_res_shadows);
+        assert!(!rs.rt_tuning.translucent_shadows);
+        assert!(!rs.shader_f16);
+        assert!(!custom.hover_pick_throttle);
     }
 
     #[test]

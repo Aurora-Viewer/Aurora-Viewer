@@ -62,6 +62,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
         SMOOTHNESS_TAB => {
             frames_per_second(cx);
             graphics_card(cx);
+            hardware_optimizations(cx);
             overlays(cx);
         }
         6 => parcels(cx),
@@ -332,9 +333,8 @@ fn ray_tracing(cx: &mut Cx) {
         let off = blocked.is_some() || !cx.s.ray_tracing.enabled;
         cx.subs(off, |cx| {
             use crate::settings::{RT_QUALITY_HIGH, RT_SHADOW_LAMPS_MAX, RT_SOFTNESS_MAX, Settings};
-            // (Aurora's own, as the games that trace rays have it: every
-            // traced effect stays on, with fewer samples; choosing one sets
-            // its lamps' count, which the slider below still moves)
+            // Choosing a level resets the lamp count and both shadow switches.
+            // The user can then adjust them independently.
             let levels = [
                 (0, tr!("ui-options-preset-low"), false),
                 (1, tr!("ui-options-preset-medium"), false),
@@ -342,12 +342,15 @@ fn ray_tracing(cx: &mut Cx) {
             ];
             if cx.keywords("RT raytracing").choice(
                 tr!("ui-options-rt-quality"),
-                tr!("ui-options-rt-quality-help"),
+                tr!("ui-options-rt-quality-presets-help"),
                 &field!(rt_quality),
                 &levels,
             ) {
                 let lamps = Settings::rt_lamp_quality(cx.s.rt_quality).lamps;
                 cx.s.rt_shadow_lamps = u8::try_from(lamps).unwrap_or(RT_SHADOW_LAMPS_MAX).clamp(1, RT_SHADOW_LAMPS_MAX);
+                let low = cx.s.rt_quality == 0;
+                cx.s.rt_half_res_shadows = low;
+                cx.s.rt_translucent_shadows = !low;
             }
             // (Aurora's own: the Legacy Viewer's maps blur by a kernel,
             // RenderShadowBlurSize, a debug setting)
@@ -358,6 +361,14 @@ fn ray_tracing(cx: &mut Cx) {
                 0.0..=RT_SOFTNESS_MAX,
                 "×",
             );
+            let sharp_sun_only = cx.s.rt_sun_softness <= 0.0 && !cx.s.ray_tracing.lights;
+            cx.greyed(!sharp_sun_only);
+            cx.keywords("RT raytracing half-res").toggle(
+                tr!("ui-options-rt-half-res-shadows"),
+                tr!("ui-options-rt-half-res-shadows-help"),
+                &field!(rt_half_res_shadows),
+            );
+            cx.greyed(false);
             cx.toggle(
                 tr!("ui-options-ray-traced-lights"),
                 tr!("ui-options-ray-traced-lights-help"),
@@ -412,6 +423,11 @@ fn ray_tracing(cx: &mut Cx) {
                     r.response.on_disabled_hover_text(tr!("ui-options-ray-tracing-needs-ssr"));
                     r.inner
                 },
+            );
+            cx.keywords("RT raytracing translucent hair occlusion").toggle(
+                tr!("ui-options-rt-translucent-shadows"),
+                tr!("ui-options-rt-translucent-lighting-help"),
+                &field!(rt_translucent_shadows),
             );
         });
     });
@@ -682,6 +698,36 @@ fn graphics_card(cx: &mut Cx) {
                 )
                 .0
             },
+        );
+    });
+}
+
+/// Hardware-level shader precision and GPU readback optimizations (all
+/// switchable live without restarting the viewer).
+fn hardware_optimizations(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    cx.group(tr!("ui-options-hardware-optimizations"), |cx| {
+        let p = cx.p;
+        let unsupported = cx.st.shader_f16 == Some(false);
+        cx.keywords("f16 fp16 half precision shader").row(
+            tr!("ui-options-shader-f16"),
+            tr!("ui-options-shader-f16-help"),
+            &field!(shader_f16),
+            |ui, s| {
+                let r = ui.add_enabled_ui(!unsupported, |ui| toggle(ui, &p, &mut s.shader_f16));
+                if unsupported {
+                    r.response.on_disabled_hover_text(tr!("ui-options-shader-f16-unsupported"));
+                }
+                r.inner
+            },
+        );
+        if unsupported {
+            cx.note(tr!("ui-options-shader-f16-unsupported"));
+        }
+        cx.keywords("hover pick cursor readback throttle").toggle(
+            tr!("ui-options-hover-pick-throttle"),
+            tr!("ui-options-hover-pick-throttle-help"),
+            &field!(hover_pick_throttle),
         );
     });
 }

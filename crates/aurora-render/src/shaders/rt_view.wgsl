@@ -317,11 +317,10 @@ const LAYER_REACH: f32 = 0.03;
 // face's surface is read. Only the alpha-masked and blended faces come
 // here (the traversal commits the opaque ones itself): an opaque sheet
 // lying on a surface still casts.
-fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> bool {
-    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || c.t >= lying) {
+fn lies_on_at(c: RayIntersection, h: Hit, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> bool {
+    if (c.t >= lying) {
         return false;
     }
-    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     // (`AURORA_RT_AB`'s `fold` taken out, rt_shadows.rs `ab_fold_off`: from
     // either side, as before)
     if (c.front_face && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {
@@ -329,6 +328,14 @@ fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lyi
     }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
     return abs(dot(s.normal, flat)) > LAYER_TURN;
+}
+
+fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> bool {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || c.t >= lying) {
+        return false;
+    }
+    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    return lies_on_at(c, h, dir, flat, lying);
 }
 const LAYER_TURN: f32 = 0.9;
 

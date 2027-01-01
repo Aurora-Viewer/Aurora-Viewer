@@ -646,6 +646,9 @@ pub struct OptionsUi {
     /// Whether direct presentation is offered on this card; set by the app
     /// with the GPUs.
     pub direct_present: bool,
+    /// Whether this GPU supports native 16-bit shader floats (`SHADER_F16`);
+    /// `None` before the renderer opens, set by the app with the GPUs.
+    pub shader_f16: Option<bool>,
     /// The rate the system reports for the window's screen (Hz), None while
     /// it gives none; set by the app each frame.
     pub screen_hz: Option<f32>,
@@ -775,6 +778,7 @@ impl OptionsUi {
         self.dlss_folder.clone_from(&from.dlss_folder);
         self.metalfx = from.metalfx;
         self.metalfx_fg = from.metalfx_fg;
+        self.shader_f16 = from.shader_f16;
     }
 
     pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {
