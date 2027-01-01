@@ -1041,12 +1041,13 @@ impl World {
                     self.chat_log.conversations.rekey(temp_session, session);
                 }
                 self.groups.restoring.remove(&session);
+                let me = self.agent_id;
                 let info = self.info_mut(session, "");
                 info.active = true;
                 info.closed = false;
                 info.joining = None;
                 info.rejoin = false;
-                apply_agents(info, &agents);
+                apply_agents(info, &agents, me);
                 let fetch = !info.history_fetched;
                 info.history_fetched = true;
                 if fetch {
@@ -1059,12 +1060,12 @@ impl World {
                 self.send_queued_group_messages(session);
             }
             NetEvent::SessionAgents { session, agents } => {
+                let me = self.agent_id;
                 if let Some(s) = self.groups.sessions.get_mut(&session) {
-                    apply_agents(s, &agents);
+                    apply_agents(s, &agents, me);
                 }
                 // the residents we invited who joined are announced
                 self.conference_joined(session, &agents);
-                let me = self.agent_id;
                 if let Some(a) = agents.iter().find(|a| a.agent == me)
                     && let (Some(muted), Some(s)) = (a.text_muted, self.groups.sessions.get_mut(&session))
                 {
@@ -1128,6 +1129,7 @@ impl World {
                 SessionMethod::AcceptInvitation => match result {
                     Some(r) => {
                         let agents = aurora_net::social::parse_session_agents(&r);
+                        let me = self.agent_id;
                         if let Some(s) = self.groups.sessions.get_mut(&session) {
                             s.active = true;
                             // accepted: the server counts us in, as a start
@@ -1137,7 +1139,7 @@ impl World {
                             s.closed = false;
                             s.joining = None;
                             s.rejoin = false;
-                            apply_agents(s, &agents);
+                            apply_agents(s, &agents, me);
                         }
                         self.send_queued_group_messages(session);
                     }
@@ -1418,7 +1420,13 @@ impl World {
     }
 }
 
-fn apply_agents(s: &mut SessionInfo, agents: &[SessionAgent]) {
+/// What the server says of the residents of a session, and ourselves (`me`)
+/// in every session we are in: its list can come late, in part or not at all.
+/// LLSpeakerMgr::updateSpeakerList (indra/newview/llspeakers.cpp, the same in
+/// the Second Life viewer, Firestorm and Alchemy): "Always add the current
+/// agent (it has to be there...)". A session not joined yet, or ended, keeps
+/// the server's word.
+fn apply_agents(s: &mut SessionInfo, agents: &[SessionAgent], me: Uuid) {
     for a in agents {
         if a.present.is_some() {
             s.unconfirmed_invitees.remove(&a.agent);
@@ -1442,6 +1450,10 @@ fn apply_agents(s: &mut SessionInfo, agents: &[SessionAgent]) {
             }
             None => {}
         }
+    }
+    if s.active && !s.closed && !me.is_nil() {
+        s.participants.insert(me);
+        s.left.remove(&me);
     }
 }
 
@@ -1983,6 +1995,64 @@ mod tests {
 
     fn send(text: &str) -> (u8, String) {
         (dialog::SESSION_SEND, text.to_owned())
+    }
+
+    /// LLSpeakerMgr::updateSpeakerList: we are in the list of every chat we
+    /// joined, whatever the server's list says (#7760).
+    #[test]
+    fn we_are_listed_in_a_chat_we_joined() {
+        let (group, me, other) = (Uuid::from_u128(10), Uuid::from_u128(1), Uuid::from_u128(2));
+        let listed = |w: &World| w.groups.sessions[&group].participants.iter().copied().collect::<Vec<_>>();
+        let update = |agent: Uuid, present: bool| NetEvent::SessionAgents {
+            session: group,
+            agents: vec![SessionAgent {
+                agent,
+                present: Some(present),
+                ..Default::default()
+            }],
+        };
+        let mut w = in_builders(group);
+        w.agent_id = me;
+        w.start_group_chat(group, true);
+        // not joined yet: an early list is taken as it is
+        w.on_group_event(update(other, true));
+        assert_eq!(listed(&w), [other]);
+        // joined, with a start reply that names nobody
+        w.on_group_event(start_reply(group, true));
+        assert_eq!(listed(&w), [me, other]);
+        // named by the server too: once
+        w.on_group_event(update(me, true));
+        assert_eq!(listed(&w), [me, other]);
+        // a stray "LEAVE" of ours while we are in it, then someone else's
+        w.on_group_event(update(me, false));
+        assert_eq!(listed(&w), [me, other]);
+        assert!(w.groups.sessions[&group].left.is_empty());
+        w.on_group_event(update(other, false));
+        assert_eq!(listed(&w), [me]);
+        // the chat closed: a late update does not put us back
+        w.on_group_event(NetEvent::SessionClosed {
+            session: group,
+            reason: String::new(),
+        });
+        w.on_group_event(update(me, false));
+        assert!(listed(&w).is_empty());
+    }
+
+    /// The same for a chat someone else's message opened, whose accepted
+    /// invitation names nobody.
+    #[test]
+    fn we_are_listed_in_a_chat_whose_invitation_we_accepted() {
+        let (group, me) = (Uuid::from_u128(10), Uuid::from_u128(1));
+        let mut w = in_builders(group);
+        w.agent_id = me;
+        w.info_mut(group, "Builders");
+        w.on_group_event(NetEvent::ChatSessionReply {
+            method: SessionMethod::AcceptInvitation,
+            session: group,
+            result: Some(aurora_llsd::Llsd::Undef),
+            not_found: false,
+        });
+        assert!(w.groups.sessions[&group].participants.contains(&me));
     }
 
     /// FSFloaterIM::sendMsg / sessionInitReplyReceived: a group chat we
