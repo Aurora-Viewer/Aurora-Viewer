@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h,
-//   llcharacter/llmotioncontroller.cpp, llcharacter/llmotioncontroller.h
+//   llcharacter/lljoint.h, llcharacter/llkeyframemotion.cpp,
+//   llcharacter/llkeyframemotion.h, llcharacter/llmotioncontroller.cpp,
+//   llcharacter/llmotioncontroller.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
