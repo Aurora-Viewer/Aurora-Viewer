@@ -240,6 +240,10 @@ pub struct Motion {
     /// which move together; or an object that moves, alone. 0 for a placed
     /// face, part of none.
     pub body: u32,
+    /// How far its level stands from the pose it is drawn in (m): a
+    /// skeleton left waiting ([`Skeleton::late`]), 0 for one in its pose
+    /// (rt_common.wgsl `caster_late`).
+    pub late: f32,
 }
 
 impl Motion {
@@ -249,6 +253,7 @@ impl Motion {
         came: [0.0; 12],
         pace: PACE_UNKNOWN,
         body: 0,
+        late: 0.0,
     };
 
     /// Of an instance placed by `then` last frame and by `now` this one
@@ -268,6 +273,7 @@ impl Motion {
             came: std::array::from_fn(|k| was.col(k % 4)[k / 4] as f32),
             pace: 0.0,
             body: 0,
+            late: 0.0,
         }
     }
 
@@ -278,6 +284,7 @@ impl Motion {
         for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
             *word = value.to_bits();
         }
+        words[MOTION_WORDS - 2] = self.late.to_bits();
         words[MOTION_WORDS - 1] = self.body;
         words
     }
@@ -294,7 +301,14 @@ impl Motion {
 
 /// Words before the records of each instance of the posed top level: its
 /// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
-const MOTION_WORDS: usize = 14;
+const MOTION_WORDS: usize = 15;
+
+/// How far from its joint a vertex is taken to hang, for what a joint that
+/// turns where it is moves it by ([`Skeleton::late`], m): a forearm about
+/// its elbow, a head about its neck.
+const LATE_TURN: f32 = 0.25;
+/// The most a level counts as standing off its pose (m): an avatar's reach.
+const LATE_MOST: f32 = 2.0;
 
 /// The bit of the body of an object that moves alone ([`body_of`]).
 const BODY_ALONE: u32 = 1 << 31;
@@ -392,6 +406,9 @@ pub struct Faces {
     pub behind: f32,
     /// The frames the one of them that waited longest has waited.
     pub waited: u32,
+    /// How far the pose of the one of them that moved most stands from the
+    /// pose its level was built in (m, [`Motion::late`]).
+    pub off_pose: f32,
     /// How far from the eye the nearest of them that has a level stands
     /// (m), if any has: the frame traces it in the pose its level was built
     /// in, and a ray from there on starts further off its surface
@@ -677,6 +694,13 @@ fn pose_budget(ceiling: u64) -> u64 {
     forced_budget()
         .unwrap_or_else(timed)
         .clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
+}
+
+/// The budget of a frame. A `whole` one is a picture of its own, a pose of a
+/// strobe (strobe.rs), which no frame after it puts right: all its skeletons are
+/// posed, where one that waited would cast the shadow of the pose before.
+fn frame_budget(whole: bool, ceiling: u64) -> u64 {
+    if whole { ceiling.max(POSED_VERTICES) } else { pose_budget(ceiling) }
 }
 
 /// The budget after a measure: the frames posed `posed` vertices each and
@@ -1764,6 +1788,56 @@ impl Skeleton {
         self.pace.max(jump)
     }
 
+    /// How far its vertices stand from where its level has them (m), at
+    /// the most: the pose it is drawn in now against the one its level was
+    /// built in, for a level left waiting ([`Motion::late`]). A face's own
+    /// model, a joint by how far it went and by what its turn moves of the
+    /// vertices that hang on it ([`LATE_TURN`]), a live morph. Counted
+    /// wide rather than short: a ray lets the old pose by as far as this
+    /// says (rt_common.wgsl `late_lets_by`), and one that falls short leaves
+    /// the old pose's shadow on the skin. [`LATE_MOST`] for a level whose
+    /// pose cannot be compared (other joints, other faces, a value that is
+    /// not a number).
+    fn late(&self, joints: &[[[f32; 4]; 4]]) -> f32 {
+        if self.joints.len() != joints.len() || self.built_models.len() != self.models.len() {
+            return LATE_MOST;
+        }
+        let [bones, morphs] = self.posing(joints.len());
+        // (a value that is not a number cannot be compared, and `max`
+        // drops it: as far as can be)
+        let morphed = if self.morphed { morphs.clone() } else { 0..0 };
+        let compared = [
+            &self.built_models[..],
+            &self.models[..],
+            &self.joints[bones.clone()],
+            &joints[bones.clone()],
+            &self.joints[morphed.clone()],
+            &joints[morphed],
+        ];
+        if !compared.iter().flat_map(|m| m.iter().flatten().flatten()).all(|x| x.is_finite()) {
+            return LATE_MOST;
+        }
+        let mut most = self
+            .built_models
+            .iter()
+            .zip(&self.models)
+            .fold(0.0f32, |d, (a, b)| d.max(drift(a, b)));
+        for (a, b) in self.joints[bones.clone()].iter().zip(&joints[bones]) {
+            let went = glam::Vec3::from_slice(&a[3][..3]).distance(glam::Vec3::from_slice(&b[3][..3]));
+            let turned = (0..3).fold(0.0f32, |d, c| {
+                d.max(glam::Vec3::from_slice(&a[c][..3]).distance(glam::Vec3::from_slice(&b[c][..3])))
+            });
+            most = most.max(went + LATE_TURN * turned);
+        }
+        if self.morphed {
+            most = self.joints[morphs.clone()]
+                .iter()
+                .zip(&joints[morphs])
+                .fold(most, |d, (a, b)| d.max(morph_drift(a, b)));
+        }
+        most.min(LATE_MOST)
+    }
+
     /// How far it stands from where its level puts it (m): its level built,
     /// and followed since ([`Skeleton::follow`]).
     fn lag(&self, key: u32, palettes: &[[[f32; 4]; 4]]) -> f32 {
@@ -2337,7 +2411,8 @@ impl PoseTracker {
 /// `GpuTable::take_touched`), weighs the placed ones again when the eye
 /// moved ([`EYE_STEP`]), and looks at every face in turn over [`SWEEP`]
 /// frames. Looking at each face on each frame took 3 ms on a busy region.
-/// `ceiling`: [`posed_ceiling`] of the device.
+/// `ceiling`: [`posed_ceiling`] of the device. `whole`: every skeleton is posed,
+/// whatever it takes ([`frame_budget`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather(
     records: &mut RecordStore,
@@ -2348,6 +2423,7 @@ pub(crate) fn gather(
     far: f32,
     shifted: bool,
     ceiling: u64,
+    whole: bool,
     tracker: &mut PoseTracker,
     out: &mut Faces,
 ) {
@@ -2511,7 +2587,7 @@ pub(crate) fn gather(
             }
         }
     }
-    let budget = pose_budget(ceiling);
+    let budget = frame_budget(whole, ceiling);
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
@@ -2687,7 +2763,7 @@ fn choose_rebuilds(
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
-    (out.waiting, out.waited, out.behind, out.late) = (0, 0, 0.0, None);
+    (out.waiting, out.waited, out.behind, out.late, out.off_pose) = (0, 0, 0.0, None, 0.0);
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
             continue;
@@ -2725,6 +2801,11 @@ fn choose_rebuilds(
         let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
         motion.pace = motion.pace.max(s.paced(jump));
         motion.body = body_of(key, rigged.binary_search(&(key / stride as u32)).is_ok());
+        // (a level left waiting: its pose against the one drawn)
+        if !rebuild && s.built && s.waited > 0 {
+            motion.late = s.late(joints_of(key));
+            out.off_pose = out.off_pose.max(motion.late);
+        }
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -3245,6 +3326,8 @@ struct Ab {
     around: bool,
     /// `body`: a lamp's shadow that a body casts on itself.
     body: bool,
+    /// `late`: the old pose of a skeleton left waiting, on its own skin.
+    late: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3285,6 +3368,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         smooth: false,
         around: false,
         body: false,
+        late: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3316,6 +3400,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "smooth" => ab.smooth = true,
             "around" => ab.around = true,
             "body" => ab.body = true,
+            "late" => ab.late = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3472,6 +3557,14 @@ fn ab_own_off() -> bool {
 /// did, whatever it falls on (rt_lights.wgsl `lamp_trace`).
 fn ab_body_off() -> bool {
     ab_out().is_some_and(|ab| ab.body)
+}
+
+/// Whether `late` is taken out this frame: no level then says how far it
+/// stands from its pose, and the old pose of a skeleton left waiting
+/// shadows the skin it is drawn with, as it did (rt_common.wgsl
+/// `late_lets_by`).
+fn ab_late_off() -> bool {
+    ab_out().is_some_and(|ab| ab.late)
 }
 
 /// Whether `facet` is taken out this frame: a ray from a face turned from
@@ -4600,10 +4693,11 @@ pub(crate) struct RtShadows {
     built_at: u64,
     scene_instances: usize,
     scene_builds: u32,
-    /// The most skeletons left waiting in a frame, and the farthest one's
-    /// level stood behind it, since the last log line; and the longest any
-    /// waited, in frames.
-    left_waiting: (u32, f32),
+    /// The most skeletons left waiting in a frame, the farthest one's
+    /// level stood behind it and the farthest one's pose stood from its
+    /// level's, since the last log line; and the longest any waited, in
+    /// frames.
+    left_waiting: (u32, f32, f32),
     waited: u32,
     /// The measure [`next_budget`] is given at the timer's next report.
     paced: Paced,
@@ -5143,7 +5237,7 @@ impl RtShadows {
             built_at: 0,
             scene_instances: 0,
             scene_builds: 0,
-            left_waiting: (0, 0.0),
+            left_waiting: (0, 0.0, 0.0),
             waited: 0,
             fibers: Vec::new(),
             still_sizes: [(0, 0); 5],
@@ -5461,9 +5555,15 @@ impl Poser {
         let mut list = std::mem::take(&mut self.record_scratch);
         list.clear();
         let parts_of = |key: u32| self.levels.get(&key).map_or(&[][..], |l| &l.parts[..]);
+        // (`AURORA_RT_AB`'s `late` taken out: no level says it is late)
+        let late_off = ab_late_off();
+        let told = |g: &PosedGroup| Motion {
+            late: if late_off { 0.0 } else { g.motion.late },
+            ..g.motion
+        };
         let starts = motion_records(
             &mut list,
-            held().flat_map(|g| parts_of(g.key).iter().map(|p| (g.motion, &p.records[..]))),
+            held().flat_map(|g| parts_of(g.key).iter().map(move |p| (told(g), &p.records[..]))),
         );
         let mover_starts = motion_records(&mut list, movers.iter().map(|m| (m.motion, std::slice::from_ref(&m.record))));
         if list != self.record_list {
@@ -6119,6 +6219,12 @@ impl Round {
     }
 }
 
+/// How many times over a frame's traced passes a photo's would be run, besides that
+/// frame: it ran `ran` of the photo's `all` rounds.
+pub(crate) fn rounds_left(ran: u32, all: u32) -> u32 {
+    (all / ran.max(1)).saturating_sub(1)
+}
+
 /// The GPU time a photo of a frame's pixels is planned by (ms): the
 /// frame's (`frame_ms`) and the `more` rounds its traced passes run that
 /// the frame did not, each of `traced_ms`.
@@ -6295,7 +6401,11 @@ impl RtShadows {
         let (vertices, indices) = (&scene.vertices, &scene.indices);
         self.frame += 1;
         let frame = self.frame;
-        self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
+        self.left_waiting = (
+            self.left_waiting.0.max(faces.waiting),
+            self.left_waiting.1.max(faces.behind),
+            self.left_waiting.2.max(faces.off_pose),
+        );
         self.waited = self.waited.max(faces.waited);
         self.late = ray_late(self.late, faces.late);
         let mut late = forced_late().unwrap_or(self.late);
@@ -6351,7 +6461,7 @@ impl RtShadows {
                 let left_waiting = std::mem::take(&mut self.left_waiting);
                 let waited = std::mem::take(&mut self.waited);
                 log::info!(
-                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, for {} frames at most, {:.2} m behind at most; a frame may pose {} vertices; a ray's start {:.0} % out from {:.1} m); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
+                    "rt shadows: pose {:.3} ms, build {:.3} ms, trace {:.3} ms (GPU, mean of {frames} frames); {} placed faces ({} moving, {} merged into {} cells: {} made last frame, {} waiting; the still ones' level built {} times, for [at once, gone, moved, other geometry, to come in, to go out; gone: slot freed, no geometry, no longer traced, now posed]: {:?}; still faces of up to 64 / 256 / 1024 / 4096 / more triangles: {:?}), {} bottom levels ({} built last frame, {} triangles), {} waiting; {} skeletons ({} built last frame: {} faces, {} vertices; {} left waiting at most, for {} frames at most, {:.2} m behind at most, its pose {:.2} m off its level's at most; a frame may pose {} vertices; a ray's start {:.0} % out from {:.1} m); CPU: main thread {:.2} ms a frame ({} faces looked at), {:.2} ms a set ({} sets); render thread {:.2} ms a frame, {:.2} at most, {:.2} on a set's frame; the slowest: {:?}",
                     ms[0],
                     ms[1],
                     ms[2],
@@ -6375,6 +6485,7 @@ impl RtShadows {
                     left_waiting.0,
                     waited,
                     left_waiting.1,
+                    left_waiting.2,
                     pose_budget(self.poser.ceiling),
                     late[0] * 100.0,
                     late[1],
@@ -9076,6 +9187,22 @@ impl RtShadows {
         }
     }
 
+    /// A frame compared with others (strobe.rs) throws its rays as the `first` of
+    /// them did: where nothing changed, their noise is the same.
+    pub(crate) fn same_rays(&mut self, first: bool, kept: &mut [u32; 2]) {
+        let lights = self.lights.as_mut().map(|l| &mut l.frame);
+        let gi = self.gi.as_mut().map(|g| &mut g.frame);
+        for (now, kept) in [lights, gi].into_iter().zip(kept) {
+            if let Some(now) = now {
+                if first {
+                    *kept = *now;
+                } else {
+                    *now = *kept;
+                }
+            }
+        }
+    }
+
     /// The rounds of a photo's traced passes into `t`: one when none of
     /// them averages over frames (the sun's hard shadow alone).
     pub(crate) fn still_rounds(&self, t: &Targets) -> u32 {
@@ -10402,6 +10529,14 @@ mod tests {
         assert_eq!(still_gpu_ms(4.0, 1.5, 0), 4.0);
         // the view's frame: 4 ms, 1.5 ms of them traced
         assert_eq!(still_gpu_ms(4.0, 1.5, STILL_ROUNDS - 1), 4.0 + 31.0 * 1.5);
+        // the view's frame ran one, a quick frame of a strobe a few in as many
+        // times the time, a photo all of them
+        assert_eq!(rounds_left(1, STILL_ROUNDS), STILL_ROUNDS - 1);
+        assert_eq!(still_gpu_ms(8.5, 6.0, rounds_left(4, STILL_ROUNDS)), 2.5 + 32.0 * 1.5);
+        assert_eq!(
+            (rounds_left(STILL_ROUNDS, STILL_ROUNDS), rounds_left(1, 1), rounds_left(4, 1)),
+            (0, 0, 0)
+        );
     }
 
     /// The indirect light's history lasts as long at every frame rate,
@@ -11403,6 +11538,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             smooth: false,
             around: false,
             body: false,
+            late: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -11447,6 +11583,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
         assert_eq!(ab_of("body"), Ok(Ab { body: true, ..none }));
+        assert_eq!(ab_of("late"), Ok(Ab { late: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch+turn,8"),
             Ok(Ab {
@@ -11476,6 +11613,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 smooth: false,
                 around: false,
                 body: false,
+                late: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -12205,20 +12343,22 @@ fn rule(v: vec4<f32>) -> f32 {{
             came: std::array::from_fn(|k| k as f32),
             pace: 0.25,
             body: 5,
+            late: 0.125,
         };
         let mut list = Vec::new();
         let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
         let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
         // an instance's custom index: its records, its motion just before
-        assert_eq!((starts, more), (vec![14, 30], vec![45]));
-        assert_eq!(list.len(), 46);
-        assert_eq!((&list[..14], &list[14..16]), (&[0u32; 14][..], &[7, 8][..]));
-        let words: Vec<f32> = list[16..29].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!((starts, more), (vec![15, 32], vec![48]));
+        assert_eq!(list.len(), 49);
+        assert_eq!((&list[..15], &list[15..17]), (&[0u32; 15][..], &[7, 8][..]));
+        let words: Vec<f32> = list[17..31].iter().map(|w| f32::from_bits(*w)).collect();
         assert_eq!(words[..12], moved.came);
-        // its pace, then its body in the word before its records
-        // (rt_common.wgsl `caster_body`)
-        assert_eq!((words[12], list[29], list[30]), (0.25, 5, 9));
-        assert_eq!((f32::from_bits(list[43]), list[44], list[45]), (PACE_UNKNOWN, 0, 10));
+        // its pace, how far its level stands from its pose, then its body
+        // in the word before its records (rt_common.wgsl `caster_late`,
+        // `caster_body`)
+        assert_eq!((words[12], words[13], list[31], list[32]), (0.25, 0.125, 5, 9));
+        assert_eq!((f32::from_bits(list[45]), list[46], list[47], list[48]), (PACE_UNKNOWN, 0, 0, 10));
         let wgsl = include_str!("shaders/rt_common.wgsl");
         assert!(wgsl.contains("return posed_records[custom - 1u];"));
     }
@@ -12260,6 +12400,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         came: [0.0; 12],
         pace: 0.0,
         body: 1,
+        late: 0.0,
     };
 
     /// A lamp's shadow that a body casts on itself is no shadow that moves:
@@ -12391,6 +12532,14 @@ fn rule(v: vec4<f32>) -> f32 {{
             let (rebuilt, motion) = motions(&mut t, &palettes)[0];
             assert!(rebuilt && (motion.pace - expected).abs() < 1e-6, "{rf}: {}", motion.pace);
         }
+    }
+
+    /// Four dancers, more than a frame of the view may pose: in a frame of a
+    /// strobe the last of them would cast the shadow of another pose.
+    #[test]
+    fn a_strobes_bodies_are_all_posed_for_the_rays() {
+        assert_eq!(frame_budget(true, NEAREST_VERTICES), NEAREST_VERTICES);
+        assert_eq!(frame_budget(true, 0), POSED_VERTICES, "the least of any frame");
     }
 
     #[test]
@@ -12837,6 +12986,167 @@ fn rule(v: vec4<f32>) -> f32 {{
         // then 4 cm more: the far one too
         palettes[stride + 3][3][0] = 0.042;
         assert_eq!(choose(&palettes), [false, true]);
+    }
+
+    /// A level left waiting is traced in the pose it was built in while its
+    /// skeleton is drawn in the one it has now: the rays are told how far
+    /// apart the two are ([`Motion::late`], rt_common.wgsl `caster_late`),
+    /// so that the old pose does not shadow the skin drawn over it, on its
+    /// own body (`late_lets_by`, `late_passes`). In a club of some 420
+    /// skeletons, 76 waited at a frame for 23 frames at most, and their old
+    /// poses stood through the skin they were drawn with: dark patches
+    /// over faces, chests and arms that changed at every frame under the
+    /// lamps (2026-12-31, grid report).
+    #[test]
+    fn rt_shadows_a_waiting_level_says_how_far_its_pose_went() {
+        let anchor = glam::Mat4::from_translation(glam::Vec3::new(3.0, 0.0, 0.0));
+        let mut palettes = palette_at(anchor);
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let mut round = |palettes: &[[[f32; 4]; 4]], ceiling: u64| {
+            let mut out = Faces::default();
+            let written = std::iter::once(0..palettes.len()).collect::<Vec<_>>();
+            choose_rebuilds(
+                palettes,
+                &written,
+                glam::Vec3::ZERO,
+                None,
+                ceiling,
+                POSED_VERTICES,
+                &mut t,
+                &mut out,
+            );
+            (out.groups[0].rebuild, out.groups[0].motion.late)
+        };
+        // built in its pose: nothing to tell
+        assert_eq!(round(&palettes, NEAREST_VERTICES), (true, 0.0));
+        assert_eq!(round(&palettes, NEAREST_VERTICES), (false, 0.0));
+        // a joint goes 5 cm and the frame has no room for it: that far
+        palettes[7][3][1] = 0.05;
+        let (rebuild, late) = round(&palettes, 0);
+        assert!(!rebuild && (late - 0.05).abs() < 1e-6, "{rebuild} {late}");
+        // further the next frame: from the pose of its level, not from the
+        // frame before
+        palettes[7][3][1] = 0.12;
+        let (rebuild, late) = round(&palettes, 0);
+        assert!(!rebuild && (late - 0.12).abs() < 1e-6, "{rebuild} {late}");
+        // a joint that turns where it is moves what hangs on it
+        // ([`LATE_TURN`] from it at the most)
+        palettes[7][3][1] = 0.0;
+        palettes[9] = glam::Mat4::from_rotation_z(0.2).to_cols_array_2d();
+        let (rebuild, late) = round(&palettes, 0);
+        let turned = LATE_TURN * 2.0 * 0.1f32.sin();
+        assert!(!rebuild && (late - turned).abs() < 1e-4, "{rebuild} {late} {turned}");
+        // its anchor's own moves are followed by its level: no further
+        let mut walked = palettes.clone();
+        walked[crate::types::SKELETON_ANCHOR as usize] = (glam::Mat4::from_translation(glam::Vec3::X) * anchor).to_cols_array_2d();
+        let (_, late) = round(&walked, 0);
+        assert!((late - turned).abs() < 1e-4, "{late} {turned}");
+        // a joint that is not a number cannot be compared: as far as can
+        // be, where it went as in what it turned
+        for (column, row) in [(3, 1), (0, 0)] {
+            let mut broken = palettes.clone();
+            broken[7][column][row] = f32::NAN;
+            assert_eq!(round(&broken, 0), (false, LATE_MOST), "column {column}");
+        }
+        let mut endless = palettes.clone();
+        endless[7][3][1] = f32::INFINITY;
+        assert_eq!(round(&endless, 0), (false, LATE_MOST));
+        // never past what any level of an avatar can stand off by
+        palettes[9][3][2] = 40.0;
+        assert_eq!(round(&palettes, 0), (false, LATE_MOST));
+        // built again: in its pose
+        assert_eq!(round(&palettes, NEAREST_VERTICES), (true, 0.0));
+        assert_eq!(round(&palettes, NEAREST_VERTICES), (false, 0.0));
+
+        // the word before the body's, and the shader reads it there
+        let motion = Motion {
+            late: 0.25,
+            body: 7,
+            ..Motion::default()
+        };
+        let words = motion.words();
+        assert_eq!(words[MOTION_WORDS - 2], 0.25f32.to_bits());
+        assert_eq!(words[MOTION_WORDS - 1], 7);
+        assert_eq!(Motion::UNKNOWN.late, 0.0);
+        let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+        assert!(common.contains("fn caster_late(custom: u32) -> f32 {\n    return bitcast<f32>(posed_records[custom - 2u]);\n}"));
+        // a face of such a level lets a shadow ray by no further from its
+        // start than twice what its pose went by, and a little
+        assert!(common.contains("const LATE_REACH: f32 = 2.0;\nconst LATE_MARGIN: f32 = 0.02;\n"));
+        assert!(common.contains(
+            "fn late_lets_by(custom: u32, t: f32) -> bool {\n    let late = caster_late(custom);\n    return late > 0.0 && t < LATE_MARGIN + LATE_REACH * late;\n}"
+        ));
+        // on its own body alone (the avatar and all it wears), and only
+        // while the level is traced again for a pixel of that body: a
+        // floor, a wall, another avatar keep the old pose's shadow
+        assert!(common.contains(
+            "fn late_passes(custom: u32, t: f32) -> bool {\n    return late_own != 0u && caster_body(custom) == late_own && late_lets_by(custom, t);\n}"
+        ));
+        assert!(common.contains("const LATE_UNDER: f32 = 1.0;\n"));
+        // every candidate of the posed level takes the rule, under the sun
+        // and under the lamps, before anything else is read of it
+        let meets = "    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {\n        return false;\n    }\n    // (the old pose of the pixel's own body, near the ray's start)\n    if (posed && late_passes(c.instance_custom_data, c.t)) {\n        return false;\n    }\n";
+        let sun = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
+        let lamps = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        for (shader, name) in [(&sun, "fn sun_meets("), (&lamps, "fn lamp_meets(")] {
+            let body = &shader[shader.find(name).expect("the candidates' test")..];
+            let first = body.find("    if (c.kind").expect("its first test");
+            assert!(body[first..].starts_with(meets), "{name}");
+        }
+        // Where the old pose stopped a ray near its start, the pixel's own
+        // body is looked for under where its rays start: the nearest face
+        // of the posed level, of the body that stopped the ray, and no
+        // face of what stands before it. The sun's ray, and each stretch
+        // of a lamp's.
+        assert!(sun.contains(
+            "        if (worn.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(worn.instance_custom_data, worn.t)) {\n            let body = caster_body(worn.instance_custom_data);\n"
+        ));
+        assert!(sun.contains("rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -n));"));
+        assert!(sun.contains(
+            "            var own = body != 0u && under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == body;\n"
+        ));
+        assert!(sun.contains(
+            "rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(dist), origin, -n));"
+        ));
+        // then the level is traced again, every face a candidate, and what
+        // the first traversal changed is put back (the glass is weighed
+        // once); the rule is taken for that traversal alone
+        assert!(sun.contains(
+            "                glass = glass_before;\n                glass_weighed = weighed_before;\n                way = way_before;\n                late_own = body;\n                rayQueryInitialize(&rq, posed_tlas, RayDesc(flags | RAY_FLAG_FORCE_NO_OPAQUE, ray.cull_mask, 0.0, reach, origin, dir));"
+        ));
+        assert_eq!(sun.matches("late_own = 0u;").count(), 1);
+        // and on that traversal a face the level holds opaque stops the
+        // sun's ray before the rule of the layers is put to it, as on the
+        // first, where it was no candidate (a lamp's ray puts no such
+        // rule to an opaque face: rt_common.wgsl `shadows_at`)
+        assert!(sun.contains(
+            "    if (posed && late_stops(record_vec(h.record, RECORD_FLAGS).x, curved)) {\n        return true;\n    }\n    if (lies_on(c, posed, dir, flat, lying)) {\n"
+        ));
+        assert!(common.contains(
+            "fn late_stops(flags: u32, asked: bool) -> bool {\n    return late_own != 0u && !asked && (flags & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;\n}"
+        ));
+        assert_eq!(
+            lamps.matches("            if (hit.kind != RAY_QUERY_INTERSECTION_NONE && late_lets_by(hit.instance_custom_data, hit.t)) {\n                let body = caster_body(hit.instance_custom_data);\n").count(),
+            2
+        );
+        assert_eq!(
+            lamps
+                .matches("rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, LATE_UNDER, origin, -flat));")
+                .count(),
+            2
+        );
+        assert_eq!(
+            lamps
+                .matches("rayQueryInitialize(&rq, scene_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, under.t + ray_lift(distance(origin, params.camera.xyz)), origin, -flat));")
+                .count(),
+            2
+        );
+        assert_eq!(
+            lamps.matches("                    through = through_before;\n                    glass_weighed = weighed_before;\n                    late_own = body;\n                    rayQueryInitialize(&rq, posed_tlas, RayDesc(ray.flags | RAY_FLAG_FORCE_NO_OPAQUE, mask, ray.tmin, ray.tmax, origin, dir));").count(),
+            2
+        );
+        assert_eq!(lamps.matches("late_own = 0u;").count(), 2);
     }
 
     /// A constant of the lift of a ray's start (rt_view.wgsl).
