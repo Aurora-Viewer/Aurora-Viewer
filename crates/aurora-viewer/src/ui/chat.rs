@@ -11,7 +11,9 @@
 //   newview/llfloaterimnearbychathandler.h, llui/llfloaterreg.cpp,
 //   llui/llfloaterreg.h, newview/llgesturemgr.cpp, newview/llgesturemgr.h,
 //   newview/llimprocessing.cpp, llui/llmultifloater.cpp,
-//   llui/llmultifloater.h, llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   llui/llmultifloater.h, llui/llscrollbar.cpp, llui/llscrollbar.h,
+//   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h,
 //   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
 //   llui/lltexteditor.h, newview/lltoastnotifypanel.cpp,
 //   newview/lltoastnotifypanel.h, llui/llurlentry.cpp, llui/llurlregistry.cpp,
@@ -4101,7 +4103,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                     view.scroll_to(row);
                 }
             }
-            let content = view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+            let (content, correction) = view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
                 let Some(line) = lines.get(row.line) else {
                     return;
                 };
@@ -4156,6 +4158,9 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                 demo_selection(selection, &mode, &drawn, copied.ends());
             }
             lines_id = Some(content.id);
+            let drafting = st.drafts.get(&st.selected).is_some_and(|draft| !draft.is_empty());
+            // before `select_lines`: what it holds back is not typed yet
+            navigate_transcript(ui, &content, st.selected, drafting, viewport.translate(egui::vec2(0.0, correction)));
             to_field = select_lines(ui, &content, &drawn, selection, &copied);
             if matches!(rows, Rows::Thread(_)) {
                 line_menu::demo_mark(ui, &drawn);
@@ -4203,6 +4208,229 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         }
     });
     to_field
+}
+
+/// Keyboard input `navigate_transcript` can hand to the message field in the
+/// next pass. Not Escape and Tab: egui moves the focus for them as the pass
+/// begins.
+fn can_wait(event: &egui::Event) -> bool {
+    use egui::{Event, Key};
+    match event {
+        Event::Key { key, .. } => !matches!(key, Key::Escape | Key::Tab),
+        Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_) => true,
+        _ => false,
+    }
+}
+
+/// Puts what `navigate_transcript` held back ahead of this pass's events, if
+/// it is from this frame's discarded pass and the field has the keyboard.
+/// That pass gets no new input, so nothing can take the focus in between.
+fn replay_held_keys(ui: &egui::Ui, composer: egui::Id, held_id: egui::Id) {
+    let ctx = ui.ctx();
+    let Some((at, held)) = ctx.data_mut(|d| d.remove_temp::<(u64, Vec<egui::Event>)>(held_id)) else {
+        return;
+    };
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    if frame == at && ui.memory(|m| m.has_focus(composer)) {
+        ui.input_mut(|i| {
+            i.events.splice(0..0, held);
+        });
+    }
+}
+
+/// Page Up / Down and Home / End from the lines or the message field. Home
+/// and End go to the ends like LLScrollbar::handleKeyHere, reached from a
+/// read-only LLTextEditor through LLScrollContainer (Firestorm,
+/// indra/llui/llscrollbar.cpp); a page keeps the overlap of
+/// LLTextBase::changePage (indra/llui/lltextbase.cpp). The
+/// field keeps a key bound to one of its chat shortcuts, and Home and End
+/// while it holds a draft (`drafting`), for its caret. A Home or End after
+/// something the field has yet to do in this pass (an edit, or taking the
+/// keyboard from the lines) waits for a second pass of this frame with the
+/// keys behind it: only then is the draft known. Where egui gives no second
+/// pass (a window outside), nothing waits, so that no input can be lost.
+fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation: Option<uuid::Uuid>, drafting: bool, viewport: egui::Rect) {
+    use crate::keybinds::Action;
+    use egui::{Event, Key, Modifiers, PointerButton};
+
+    let composer = egui::Id::unique(("conv_input", conversation));
+    let ctx = ui.ctx();
+    let held_id = composer.with("held_keys");
+    if !ui.is_sizing_pass() {
+        // before the test below, which looks for these keys
+        replay_held_keys(ui, composer, held_id);
+    }
+    if !ui.is_enabled()
+        || ui.is_sizing_pass()
+        || !ui.input(|i| {
+            i.focused
+                && [Key::PageUp, Key::PageDown, Key::Home, Key::End]
+                    .into_iter()
+                    .any(|key| i.key_pressed(key))
+        })
+        || egui::Popup::is_any_open(ctx)
+        || !ui.memory(|m| m.allows_interaction(ui.layer_id()))
+    {
+        return;
+    }
+
+    // A later widget can take focus after we draw the transcript. Route each
+    // key relative to the presses that preceded it, including within one pass.
+    let presses: Vec<_> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    ..
+                } => Some((*pos, *button)),
+                _ => None,
+            })
+            .collect()
+    });
+    // `Some(true)`: the message field has the keyboard; `Some(false)`: the lines
+    let mut focused = ui.memory(|m| {
+        let has = |id| {
+            if presses.is_empty() {
+                m.has_focus(id)
+            } else {
+                m.had_focus_last_frame(id)
+            }
+        };
+        if has(composer) {
+            Some(true)
+        } else {
+            has(transcript.id).then_some(false)
+        }
+    });
+    let composer_rect = ctx
+        .read_response(composer)
+        .map_or(egui::Rect::NOTHING, |response| response.interact_rect);
+    let mut presses = presses
+        .into_iter()
+        .map(|(pos, button)| {
+            if button != PointerButton::Primary || ctx.layer_id_at(pos).unwrap_or(egui::LayerId::background()) != ui.layer_id() {
+                None
+            } else if composer_rect.contains(pos) {
+                Some(true)
+            } else {
+                transcript.interact_rect.contains(pos).then_some(false)
+            }
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    let keys = shortcuts::get(ctx);
+    let height = viewport.height();
+    // Keep a little context between pages, even when the pane is very short.
+    let page = height - 10.0_f32.min(height * 0.5);
+    let end = (transcript.rect.height() - height).max(0.0);
+    let start = viewport.min.y.clamp(0.0, end);
+    let mut offset = start;
+    // the field has an earlier event of this pass still to process
+    let mut pending = false;
+    // that event may send and hand the keyboard back: nothing waits then,
+    // or the input would be dropped with the focus
+    let mut leaving = false;
+    let second_pass = ctx.current_pass_index() + 1 < ctx.options(|o| o.max_passes.get());
+    let mut held = Vec::new();
+    ui.input_mut(|i| {
+        i.events.retain(|event| {
+            if !held.is_empty() {
+                if !can_wait(event) {
+                    return true;
+                }
+                held.push(event.clone());
+                return false;
+            }
+            match event {
+                Event::PointerButton { pressed: true, .. } => {
+                    focused = presses.next().flatten();
+                    return true;
+                }
+                // typed on the lines, it goes to the field (`select_lines`),
+                // and the keys after it are the field's
+                Event::Text(t) if focused == Some(false) && !t.chars().any(char::is_control) => {
+                    focused = Some(true);
+                    pending = true;
+                    return true;
+                }
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                } if focused == Some(false) => {
+                    focused = Some(true);
+                    pending = true;
+                    return true;
+                }
+                Event::Key {
+                    key: Key::Home | Key::End,
+                    pressed,
+                    ..
+                } if focused == Some(true) && (pending || drafting) => {
+                    // a click still to come may take the keyboard away: the
+                    // key stays the field's then, without waiting
+                    if !(second_pass && pending && !leaving && *pressed && presses.len() == 0) {
+                        return true;
+                    }
+                    held.push(event.clone());
+                }
+                // a send or a conversation change may take the field away; a line
+                // break and history recall keep it
+                _ if focused == Some(true)
+                    && (keys.any_pressed(event)
+                        || matches!(
+                            event,
+                            Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            }
+                        )) =>
+                {
+                    leaving |= !keys.pressed(Action::ChatNewLine, event)
+                        && (classify_send(event, &keys).is_some()
+                            || keys.pressed(Action::ChatNextConversation, event)
+                            || keys.pressed(Action::ChatPreviousConversation, event));
+                    pending = true;
+                    return true;
+                }
+                Event::Key {
+                    key: key @ (Key::PageUp | Key::PageDown | Key::Home | Key::End),
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                    ..
+                } if focused.is_some() => {
+                    offset = match key {
+                        Key::PageUp => (offset - page).max(0.0),
+                        Key::PageDown => (offset + page).min(end),
+                        Key::Home => 0.0,
+                        _ => end,
+                    };
+                }
+                // may change the draft
+                Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) | Event::Key { pressed: true, .. }
+                    if focused == Some(true) =>
+                {
+                    pending = true;
+                    return true;
+                }
+                _ => return true,
+            }
+            false
+        });
+    });
+    if !held.is_empty() {
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ctx.data_mut(|d| d.insert_temp(held_id, (frame, held)));
+        ctx.request_discard("keys wait for the message field's draft");
+    }
+    if offset != start {
+        ui.scroll_with_delta_animation(egui::vec2(0.0, viewport.min.y - offset), egui::style::ScrollAnimation::none());
+        ctx.request_repaint();
+    }
 }
 
 /// What drawing a line of a conversation needs.
@@ -6676,6 +6904,193 @@ pub(crate) fn bar_input(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_keys_scroll_only_the_focused_conversation() {
+        use egui::{Id, Key, Modifiers, RawInput, ScrollArea, Sense};
+
+        let ctx = egui::Context::default();
+        let transcript = Id::unique("transcript");
+        let composer = Id::unique(("conv_input", Option::<uuid::Uuid>::None));
+        let elsewhere = Id::unique(("conv_input", Some(uuid::Uuid::from_u128(1))));
+        let drafting = std::cell::Cell::new(false);
+        let frame_with_events = |focus, events: Vec<egui::Event>, focused, correction: f32, height| {
+            let mut offset = 0.0;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    focused,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.memory_mut(|m| m.request_focus(focus));
+                    let out = ScrollArea::vertical()
+                        .stick_to_bottom(true)
+                        .animated(false)
+                        .max_height(height)
+                        .min_scrolled_height(height)
+                        .show_viewport(ui, |ui, viewport| {
+                            let (_, rect) = ui.allocate_space(egui::vec2(50.0, 500.0));
+                            let response = ui.interact(rect, transcript, Sense::click_and_drag());
+                            ui.scroll_with_delta(egui::vec2(0.0, -correction));
+                            super::navigate_transcript(
+                                ui,
+                                &response,
+                                None,
+                                drafting.get(),
+                                viewport.translate(egui::vec2(0.0, correction)),
+                            );
+                        });
+                    offset = out.state.unclamped_offset().y;
+                },
+            );
+            output.textures_delta.clear();
+            offset
+        };
+        let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32, height| {
+            let events = keys.iter().map(|&key| transcript_key(key, modifiers)).collect();
+            frame_with_events(focus, events, focused, correction, height)
+        };
+        let frame = |focus, keys: &[Key], modifiers, focused| frame_with_correction(focus, keys, modifiers, focused, 0.0, 100.0);
+        let end = frame(transcript, &[], Modifiers::NONE, true);
+        assert!(end > 100.0);
+        let older = frame(transcript, &[Key::PageDown, Key::PageUp], Modifiers::NONE, true);
+        assert!((end - older - 90.0).abs() < 0.1);
+        assert_eq!(frame(elsewhere, &[Key::PageUp, Key::Home], Modifiers::NONE, true), older);
+        assert_eq!(frame(composer, &[Key::PageUp, Key::Home], Modifiers::SHIFT, true), older);
+        assert_eq!(frame(composer, &[Key::PageUp, Key::Home], Modifiers::NONE, false), older);
+        assert_eq!(frame(composer, &[Key::PageDown], Modifiers::NONE, true), end);
+        assert_eq!(frame(composer, &[Key::Home], Modifiers::NONE, true), 0.0);
+        assert_eq!(frame(transcript, &[Key::PageUp, Key::PageDown], Modifiers::NONE, true), 90.0);
+        assert_eq!(frame(transcript, &[Key::End, Key::PageUp], Modifiers::NONE, true), older);
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        // a draft keeps Home and End for the field's caret, not the page keys
+        drafting.set(true);
+        assert_eq!(frame(composer, &[Key::Home], Modifiers::NONE, true), end);
+        assert_eq!(frame(composer, &[Key::PageUp], Modifiers::NONE, true), older);
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), older);
+        assert_eq!(frame(transcript, &[Key::Home], Modifiers::NONE, true), 0.0);
+        assert_eq!(frame(composer, &[Key::PageDown], Modifiers::NONE, true), 90.0);
+        // Enter on the lines hands the keyboard to the field, draft and all
+        let key = |key| transcript_key(key, Modifiers::NONE);
+        let entered = vec![key(Key::Enter), key(Key::Home)];
+        let kept = frame(composer, &[], Modifiers::NONE, true);
+        assert_eq!(frame_with_events(transcript, entered, true, 0.0, 100.0), kept);
+        drafting.set(false);
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        // so does text typed on them, which starts a draft
+        let typed = vec![key(Key::PageUp), egui::Event::Text("x".into()), key(Key::Home)];
+        assert_eq!(frame_with_events(transcript, typed, true, 0.0, 100.0), older);
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        // Page Up bound to a chat shortcut stays the field's, and still
+        // scrolls from the lines
+        let mut bound = crate::keybinds::KeyBindings::default();
+        let page_up = crate::keybinds::Input::key(winit::keyboard::KeyCode::PageUp);
+        bound.set(
+            crate::keybinds::Action::ChatHistoryPrevious,
+            0,
+            Some(crate::keybinds::Binding::captured(page_up, Default::default())),
+        );
+        super::shortcuts::publish(&ctx, &bound);
+        assert_eq!(frame(composer, &[Key::PageUp], Modifiers::NONE, true), end);
+        assert_eq!(frame(transcript, &[Key::PageUp], Modifiers::NONE, true), older);
+        assert_eq!(
+            frame_with_correction(composer, &[Key::Home], Modifiers::NONE, true, 30.0, 100.0),
+            0.0
+        );
+        assert_eq!(
+            frame_with_correction(composer, &[Key::End], Modifiers::NONE, true, -30.0, 100.0),
+            end
+        );
+        assert_eq!(
+            frame_with_correction(composer, &[Key::Home, Key::PageDown], Modifiers::NONE, true, 0.0, 12.0),
+            6.0
+        );
+        // a click after them in the same frame: Home stays the field's
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        let clicked = vec![
+            egui::Event::Text("x".into()),
+            key(Key::Home),
+            egui::Event::PointerButton {
+                pos: egui::pos2(500.0, 500.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        assert_eq!(frame_with_events(composer, clicked, true, 0.0, 100.0), end);
+    }
+
+    fn transcript_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn transcript_keys_follow_click_order() {
+        use egui::{Context, Event, Id, Key, Modifiers, PointerButton, RawInput, ScrollArea, Sense, TextEdit};
+
+        let ctx = Context::default();
+        super::super::click_away_focus::install(&ctx);
+        let composer = Id::unique(("conv_input", Option::<uuid::Uuid>::None));
+        let other = Id::unique("other_editor");
+        let mut draft = String::new();
+        let mut outside = String::new();
+        let mut frame = |events, seed_focus| {
+            let mut offset = 0.0;
+            let mut other_pos = egui::Pos2::ZERO;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    let out = ScrollArea::vertical()
+                        .stick_to_bottom(true)
+                        .animated(false)
+                        .max_height(100.0)
+                        .show_viewport(ui, |ui, viewport| {
+                            let (_, rect) = ui.allocate_space(egui::vec2(50.0, 500.0));
+                            let response = ui.interact(rect, Id::unique("test_transcript"), Sense::click_and_drag());
+                            super::navigate_transcript(ui, &response, None, false, viewport);
+                        });
+                    offset = out.state.unclamped_offset().y;
+                    let input = ui.add(TextEdit::singleline(&mut draft).id(composer));
+                    if seed_focus {
+                        input.request_focus();
+                    }
+                    other_pos = ui.add(TextEdit::singleline(&mut outside).id(other)).rect.center();
+                },
+            );
+            output.textures_delta.clear();
+            (offset, other_pos)
+        };
+        frame(vec![], true);
+        let (before, pos) = frame(vec![], false);
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let page_up = || transcript_key(Key::PageUp, Modifiers::NONE);
+        assert_eq!(
+            frame(vec![Event::PointerMoved(pos), click(true), click(false), page_up()], false).0,
+            before
+        );
+        assert!(ctx.memory(|m| m.has_focus(other)));
+
+        frame(vec![], true);
+        let after = frame(vec![page_up(), click(true), click(false)], false).0;
+        assert_eq!(after, before - 90.0);
+        assert!(ctx.memory(|m| m.has_focus(other)));
+    }
+
     #[test]
     fn alt_enter_alone_sends_ooc_before_the_channel_is_read() {
         let send_with = |keys: &super::shortcuts::ChatKeys, modifiers: egui::Modifiers| {

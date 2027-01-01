@@ -1369,6 +1369,51 @@ fn pasted_transcripts_keep_paragraphs_when_sent_in_every_style() {
     }
 }
 
+/// The transcript's keys reach it through the window itself: the field's
+/// draft keeps Home, and Page Up still scrolls.
+#[test]
+fn the_field_scrolls_the_transcript_and_a_draft_keeps_home() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let mut h = H::new(style);
+            let lines: Vec<ChatLine> = (1..=80)
+                .map(|n| line("Jane", JANE, ChatKind::Im, &format!("paging line {n}")))
+                .collect();
+            if let Some(id) = conversation {
+                h.world.social.session_mut(id).lines = lines.into();
+            } else {
+                h.world.chat = lines.into();
+            }
+            h.open(conversation);
+            h.settle();
+            // where the line before the newest is painted, if it is: the newest
+            // one is also in the conversation list's preview
+            let newest = |h: &H| {
+                h.texts
+                    .iter()
+                    .rev()
+                    .find(|t| t.source == "paging line 79")
+                    .map_or(f32::INFINITY, |t| t.rect.top())
+            };
+            let end = newest(&h);
+            assert!(end.is_finite(), "{style:?}, {conversation:?}: opens at the newest line");
+            h.history_key(egui::Key::PageUp, egui::Modifiers::NONE);
+            assert!(newest(&h) > end + 50.0, "{style:?}, {conversation:?}: Page Up from the field");
+            h.history_key(egui::Key::End, egui::Modifiers::NONE);
+            assert!(
+                (newest(&h) - end).abs() < 1.0,
+                "{style:?}, {conversation:?}: End from the empty field"
+            );
+            h.type_text("draft");
+            let end = newest(&h);
+            h.history_key(egui::Key::Home, egui::Modifiers::NONE);
+            assert!((newest(&h) - end).abs() < 1.0, "{style:?}, {conversation:?}: a draft keeps Home");
+            h.history_key(egui::Key::PageUp, egui::Modifiers::NONE);
+            assert!(newest(&h) > end + 50.0, "{style:?}, {conversation:?}: Page Up with a draft");
+        }
+    }
+}
+
 #[test]
 fn pasted_transcripts_keep_paragraphs_in_the_nearby_chat_bar() {
     let mut h = H::new(ChatStyle::Aurora);
@@ -3698,4 +3743,220 @@ fn the_name_of_a_message_of_emoji_alone_stays_on_the_line_of_its_time() {
         (emoji - text).abs() <= 0.5,
         "the name is {emoji} under the time, {text} before a text"
     );
+}
+
+/// A conversation of eighty lines, open at its end with the keyboard in its field.
+fn paging(style: ChatStyle, conversation: Option<Uuid>) -> H {
+    let mut h = H::new(style);
+    let lines: Vec<ChatLine> = (1..=80)
+        .map(|n| line("Jane", JANE, ChatKind::Im, &format!("paging line {n}")))
+        .collect();
+    if let Some(id) = conversation {
+        h.world.social.session_mut(id).lines = lines.into();
+    } else {
+        h.world.chat = lines.into();
+    }
+    h.open(conversation);
+    h.settle();
+    h
+}
+
+/// Where the line before the newest is painted (the newest one is also in
+/// the list's preview); infinite when it is out of sight.
+fn paging_end(h: &H) -> f32 {
+    h.texts
+        .iter()
+        .rev()
+        .find(|t| t.source == "paging line 79")
+        .map_or(f32::INFINITY, |t| t.rect.top())
+}
+
+fn key_press(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn draft(h: &H, conversation: Option<Uuid>) -> &str {
+    h.st.drafts.get(&conversation).map_or("", String::as_str)
+}
+
+/// Text typed on the lines, then Home, in one slow frame: the caret goes to
+/// the draft's start once the field has the keyboard, in the order typed.
+#[test]
+fn home_waits_for_text_typed_on_the_lines() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let mut h = paging(style, conversation);
+            h.type_text("ab");
+            let pos = h.text_rect("paging line 79").center();
+            h.at(pos);
+            let field = egui::Id::unique(("conv_input", conversation));
+            assert!(!h.frames.ctx.memory(|m| m.has_focus(field)), "the lines have the keyboard");
+            let end = paging_end(&h);
+            h.frame(vec![
+                egui::Event::Text("x".into()),
+                key_press(egui::Key::Home),
+                egui::Event::Text("z".into()),
+            ]);
+            h.settle();
+            assert_eq!(draft(&h, conversation), "zabx", "{style:?}, {conversation:?}");
+            assert!((paging_end(&h) - end).abs() < 1.0, "{style:?}, {conversation:?}: the lines stay");
+        }
+    }
+}
+
+/// Home after an edit in the same frame: the lines' when the edit emptied
+/// the field, else the caret's.
+#[test]
+fn home_after_an_edit_follows_what_the_edit_left() {
+    use egui::Key;
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let mut h = paging(style, conversation);
+            h.type_text("d");
+            assert!(!h.painted("paging line 1"));
+            h.frame(vec![key_press(Key::Backspace), key_press(Key::Home)]);
+            h.settle();
+            assert_eq!(draft(&h, conversation), "");
+            assert!(h.painted("paging line 1"), "{style:?}, {conversation:?}: the oldest line");
+
+            let mut h = paging(style, conversation);
+            h.type_text("ab");
+            let end = paging_end(&h);
+            h.frame(vec![key_press(Key::Backspace), key_press(Key::Home)]);
+            h.settle();
+            assert!((paging_end(&h) - end).abs() < 1.0, "{style:?}, {conversation:?}: a draft is left");
+            h.type_text("y");
+            assert_eq!(draft(&h, conversation), "ya");
+
+            let mut h = paging(style, conversation);
+            h.type_text("ab");
+            let end = paging_end(&h);
+            h.frame(vec![key_press(Key::Home), key_press(Key::Delete)]);
+            h.settle();
+            assert_eq!(draft(&h, conversation), "b");
+            assert!((paging_end(&h) - end).abs() < 1.0, "{style:?}, {conversation:?}: Home came first");
+        }
+    }
+}
+
+/// Page Up bound to New line, then Home in the same frame: the line break is
+/// a draft, which keeps Home.
+#[test]
+fn home_after_a_bound_new_line_stays_with_the_field() {
+    use crate::keybinds::{Action, Binding, Input, KeyBindings};
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let mut h = paging(style, conversation);
+            let mut kb = KeyBindings::default();
+            let page_up = Binding::captured(Input::key(winit::keyboard::KeyCode::PageUp), Default::default());
+            kb.set(Action::ChatNewLine, 0, Some(page_up));
+            super::shortcuts::publish(&h.frames.ctx, &kb);
+            h.frame(vec![key_press(egui::Key::PageUp), key_press(egui::Key::Home)]);
+            h.settle();
+            assert_eq!(draft(&h, conversation), "\n");
+            // (the field may have grown a row: no exact place)
+            assert!(paging_end(&h).is_finite(), "{style:?}, {conversation:?}: still at the end");
+            h.type_text("y");
+            assert_eq!(draft(&h, conversation), "\ny");
+        }
+    }
+}
+
+/// Enter that sends and hands the keyboard back to the world, then Home and
+/// text in the same frame: nothing is held for a field that has let go.
+#[test]
+fn input_behind_a_sending_enter_is_not_held() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = paging(style, None);
+        h.type_text("ab");
+        h.take();
+        h.frame(vec![
+            key_press(egui::Key::Enter),
+            key_press(egui::Key::Home),
+            egui::Event::Text("z".into()),
+        ]);
+        let held = egui::Id::unique(("conv_input", None::<Uuid>)).with("held_keys");
+        let held = h.frames.ctx.data(|d| d.get_temp::<(u64, Vec<egui::Event>)>(held));
+        assert!(held.is_none(), "{style:?}: held behind a send");
+        let sent: String = h
+            .take()
+            .iter()
+            .filter_map(|action| match action {
+                ConvAction::Local(out) => Some(out.message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(sent.contains("ab"), "{style:?}: sent {sent:?}");
+        let typed = sent + draft(&h, None);
+        assert!(typed.contains('z'), "{style:?}: the text behind Home is lost: {typed:?}");
+    }
+}
+
+/// Escape in the frame after text, Home and text: what was typed behind Home
+/// is already in the draft, not waiting for a field Escape has left.
+#[test]
+fn escape_in_the_next_frame_loses_no_text_behind_home() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let mut h = paging(style, conversation);
+            h.type_text("ab");
+            h.frame(vec![
+                egui::Event::Text("x".into()),
+                key_press(egui::Key::Home),
+                egui::Event::Text("z".into()),
+            ]);
+            h.frame(vec![key_press(egui::Key::Escape)]);
+            h.settle();
+            assert_eq!(draft(&h, conversation), "zabx", "{style:?}, {conversation:?}");
+        }
+    }
+}
+
+/// With a single egui pass, as in a window outside, nothing can be replayed:
+/// Home stays with the field and the text behind it is typed at once.
+#[test]
+fn a_single_pass_holds_no_input() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = paging(style, None);
+        h.frames.ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+        h.type_text("ab");
+        h.frame(vec![
+            egui::Event::Text("x".into()),
+            key_press(egui::Key::Home),
+            egui::Event::Text("z".into()),
+        ]);
+        assert_eq!(draft(&h, None), "zabx", "{style:?}");
+    }
+}
+
+/// History recall keeps the keyboard in the field: a Home behind it still
+/// waits, and scrolls the lines when the recall empties the draft.
+#[test]
+fn home_after_history_recall_follows_the_restored_draft() {
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = paging(style, Some(JANE));
+        h.st.keep_focus = true;
+        h.type_text("hi");
+        h.enter(Default::default());
+        h.history_key(egui::Key::ArrowUp, ctrl);
+        assert_eq!(draft(&h, Some(JANE)), "hi", "{style:?}: recalled");
+        assert!(!h.painted("paging line 1"));
+        let mut events = history_events(egui::Key::ArrowDown, ctrl);
+        events.push(key_press(egui::Key::Home));
+        h.frame(events);
+        h.settle();
+        assert_eq!(draft(&h, Some(JANE)), "");
+        assert!(h.painted("paging line 1"), "{style:?}: the oldest line");
+    }
 }
