@@ -410,6 +410,11 @@ pub fn show(
         return actions;
     }
     if !open {
+        // Cancel the tint session before the dirty check, as
+        // close_wearable_editor does: an open color picker would otherwise
+        // make the confirmation's Save do nothing (save() returns None while
+        // the picker is open), leaving close_after_save set.
+        st.cancel_color_picker(world);
         st.dismiss_picker();
         if st.draft.as_ref().is_some_and(|draft| draft.pending.is_some()) {
             return actions;

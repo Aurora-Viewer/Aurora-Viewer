@@ -461,13 +461,14 @@ fn suspending_for_shape_restores_the_tint_and_rebakes_it() {
     world.local_assets.insert(local, ("shirt.png".into(), false));
     assert!(state.set_texture(&world, slots(4)[0], local));
     let original = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
-    let before = state.preview.test_generation();
     state.toggle_color_picker(&mut world, original);
     state.color_event(&mut world, crate::ui::color_picker::Event::Preview([0.1, 0.2, 0.3]));
-    assert_ne!(state.preview.test_generation(), before);
+    // Preview already advanced the generation through changed(); capture it
+    // here so the assertion below tests suspension alone, not the preview.
+    let after_preview = state.preview.test_generation();
     assert!(state.suspend_for_shape(&world));
     assert!(!state.open && state.suspended_for_shape);
-    assert!(state.preview.test_generation() > before);
+    assert!(state.preview.test_generation() > after_preview);
     assert_eq!(tint_rgb(state.draft.as_ref().unwrap()).unwrap(), original);
 }
 

@@ -960,6 +960,14 @@ impl Editors {
         self.documents.iter().any(|e| e.colors.picker.pipette)
     }
 
+    /// Put down every script editor's color eyedropper (app/color_picker.rs
+    /// releases the single pipette, so none of them stays armed).
+    pub fn disarm_color_pipettes(&mut self) {
+        for e in &mut self.documents {
+            e.colors.picker.set_pipette(false);
+        }
+    }
+
     pub fn color_open(&self) -> bool {
         self.documents.iter().any(|e| e.colors.picker.is_open())
     }

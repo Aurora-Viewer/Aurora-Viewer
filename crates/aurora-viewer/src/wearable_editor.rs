@@ -574,9 +574,12 @@ impl State {
     pub fn cancel_color_picker(&mut self, world: &mut World) {
         self.color_picker.close();
         let Some(session) = self.color_session.take() else { return };
+        // Restoring the captured tint needs no Modify permission: it only
+        // writes back the local snapshot the picker opened with, as the
+        // texture picker's cancellation does. Modify stays checked on Preview,
+        // Accept and Save.
         if let Some(draft) = &mut self.draft
             && draft.pending.is_none()
-            && draft.can_modify(world)
             && draft.edited.kind == session.kind
             && write_tint(draft, session.channels, session.original)
         {

@@ -27,9 +27,17 @@ use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use model::{Draft, bytes, hex, hsl_to_rgb, lsl, parse_hex};
 pub use model::{Preferences, Rgb};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
 const WINDOW_ID: &str = "build_color_picker";
+
+/// Monotonic stamp of an eyedropper arming, so the app routes sampling to the
+/// most recently armed palette picker when several are armed at once
+/// (app/color_picker.rs): LLToolPipette keeps a single instance, and an older
+/// armed picker must not take a newer one's sample. Starts at 1 so that 0
+/// stays the "never armed" stamp of `ColorPicker::armed`.
+static ARMED_SEQ: AtomicU64 = AtomicU64::new(1);
 // LLDragHandle::sSnapMargin / SnapMargin (Firestorm settings.xml).
 const SNAP_MARGIN: f32 = 10.0;
 
@@ -72,6 +80,9 @@ pub struct ColorPicker {
     draft: Option<Draft>,
     mixed: bool,
     pub pipette: bool,
+    /// Stamp of the latest arming of this eyedropper, 0 when it is not armed
+    /// (app/color_picker.rs picks the newest armer among several armed pickers).
+    armed: u64,
     pub sampled: Option<Uuid>,
     sample_cursor: Option<(f32, f32)>,
     pending_preview: bool,
@@ -101,9 +112,7 @@ impl ColorPicker {
     pub fn open(&mut self, rgb: Rgb, mixed: bool) {
         self.draft = Some(Draft::new(rgb));
         self.mixed = mixed;
-        self.pipette = false;
-        self.sampled = None;
-        self.sample_cursor = None;
+        self.set_pipette(false);
         self.pending_preview = false;
         self.notice.clear();
         self.parent = None;
@@ -132,10 +141,25 @@ impl ColorPicker {
         self.draft.is_some()
     }
 
+    /// Arm or put down this picker's eyedropper. Arming stamps it with a
+    /// monotonic number: when several palette pickers are armed at once, the
+    /// app routes sampling and its release to the most recently armed one
+    /// (app/color_picker.rs), as LLToolPipette keeps a single instance.
+    pub fn set_pipette(&mut self, armed: bool) {
+        self.pipette = armed;
+        self.armed = if armed { ARMED_SEQ.fetch_add(1, Ordering::Relaxed) } else { 0 };
+        self.sample_cursor = None;
+        self.sampled = None;
+    }
+
+    /// The stamp of this picker's latest arming, 0 when it is not armed.
+    pub fn pipette_stamp(&self) -> u64 {
+        self.armed
+    }
+
     pub fn close(&mut self) {
         self.draft = None;
-        self.pipette = false;
-        self.sampled = None;
+        self.set_pipette(false);
         self.pending_preview = false;
         self.parent = None;
         self.parent_rect = None;
@@ -247,9 +271,7 @@ impl ColorPicker {
                     let pipette = ui.add(button.selected(self.pipette).min_size(Vec2::new(88.0, 26.0)));
                     self.record(Control::Pipette, pipette.rect);
                     if pipette.on_hover_text(aurora_i18n::tr!("color-picker-pipette-hint")).clicked() {
-                        self.pipette = !self.pipette;
-                        self.sample_cursor = None;
-                        self.sampled = None;
+                        self.set_pipette(!self.pipette);
                         self.notice.clear();
                     }
                     let copy = widgets::flat_button(ui, p, aurora_i18n::tr!("color-picker-copy-lsl"));
@@ -316,8 +338,7 @@ impl ColorPicker {
         self.draw_owner_link(ctx, p);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.pipette {
-                self.pipette = false;
-                self.sampled = None;
+                self.set_pipette(false);
             } else {
                 canceled = true;
             }
