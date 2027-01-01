@@ -546,6 +546,7 @@ impl Notification {
                 Data::GraphicsRoom(setting) => setting,
                 _ => None,
             },
+            song: matches!(self.data, Data::Song),
         }
     }
 

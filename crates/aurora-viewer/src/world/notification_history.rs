@@ -114,6 +114,10 @@ pub struct Entry {
     /// other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<crate::room_setting::RoomSetting>,
+    /// A song of the radio (`Data::Song`), its title in `body`: one that
+    /// was stopped and started again is kept once (`History::song_again`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub song: bool,
 }
 
 fn info() -> Look {
@@ -229,6 +233,9 @@ impl History {
         self.entries = if self.cleared_while_loading { VecDeque::new() } else { read.into() };
         let early = std::mem::take(&mut self.early);
         for e in early.into_iter().rev() {
+            if e.song {
+                self.song_again(&e.body);
+            }
             self.entries.push_front(e);
         }
         self.prune(now_secs());
@@ -244,6 +251,9 @@ impl History {
     }
 
     pub fn add(&mut self, entry: Entry) {
+        if entry.song {
+            self.song_again(&entry.body);
+        }
         if self.loading() {
             self.early.insert(0, entry);
             return;
@@ -251,6 +261,17 @@ impl History {
         self.entries.push_front(entry);
         self.prune(now_secs());
         self.save();
+    }
+
+    /// `song` starts again, or has just ended again, with no other song
+    /// since its entry: that entry goes, so that the music stopped and
+    /// started over and over leaves one. A song that comes back after
+    /// another one keeps an entry for each time (#7765).
+    pub fn song_again(&mut self, song: &str) {
+        let last = self.entries().enumerate().find(|(_, e)| e.song);
+        if let Some(i) = last.filter(|(_, e)| e.body == song).map(|(i, _)| i) {
+            self.take(i);
+        }
     }
 
     /// Remove every saved and pending entry without changing notifications
@@ -326,7 +347,61 @@ mod tests {
             follow: Follow::Restore,
             named: false,
             room: None,
+            song: false,
         }
+    }
+
+    fn song(time: u64, title: &str) -> Entry {
+        Entry {
+            body: title.into(),
+            follow: Follow::None,
+            song: true,
+            ..entry(time, "Now playing")
+        }
+    }
+
+    /// A song stopped and started again is in the history once, at the last
+    /// time it played, also when the earlier one is read from the file
+    /// afterwards. One that comes back after another song has its own entry,
+    /// and a notice that only reads the same stays (#7765).
+    #[test]
+    fn a_song_started_again_is_kept_once() {
+        let path = temp(FILE);
+        let now = now_secs();
+        let bodies = |h: &History| h.entries().map(|e| (now - e.time, e.body.clone())).collect::<Vec<_>>();
+        let list = |l: &[(u64, &str)]| l.iter().map(|(t, b)| (*t, (*b).to_owned())).collect::<Vec<_>>();
+        {
+            let mut h = loaded(path.clone());
+            h.add(song(now - 60, "A"));
+            // another notice in between is no other song
+            h.add(Entry {
+                song: false,
+                ..song(now - 50, "A")
+            });
+            h.add(song(now - 40, "A"));
+            h.add(song(now - 30, "B"));
+            h.add(song(now - 20, "A"));
+            assert_eq!(bodies(&h), list(&[(20, "A"), (30, "B"), (40, "A"), (50, "A")]));
+        }
+        let mut h = History::load(path.clone());
+        h.add(song(now - 10, "A"));
+        h.add(song(now - 5, "A"));
+        for _ in 0..500 {
+            h.poll();
+            if h.read {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(bodies(&h), list(&[(5, "A"), (30, "B"), (40, "A"), (50, "A")]));
+        // B comes back: what it played before stays
+        h.song_again("B");
+        assert_eq!(h.len(), 4);
+        // A starts again: back in "To do", no longer here
+        h.song_again("A");
+        assert_eq!(bodies(&h), list(&[(30, "B"), (40, "A"), (50, "A")]));
+        drop(h);
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 
     fn temp(name: &str) -> PathBuf {

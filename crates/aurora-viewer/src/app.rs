@@ -8590,9 +8590,7 @@ impl App {
                 crate::world::notice_topics::Topic::Media,
             ),
             crate::settings::StreamTitleShow::Toast => {
-                self.world
-                    .notifications
-                    .play_song(aurora_i18n::tr!("app-stream-title-toast"), title);
+                self.world.play_song(title);
             }
         }
         // FSCommon::send_message_to_script_channel: a whisper, past RLVa
@@ -18300,9 +18298,7 @@ impl App {
                     self.world.notifications.end_song();
                 } else if self.stream_title_said.as_deref() != Some(title) {
                     self.stream_title_said = Some(title.to_owned());
-                    self.world
-                        .notifications
-                        .play_song(aurora_i18n::tr!("app-stream-title-toast"), title);
+                    self.world.play_song(title);
                 }
             } else if self.frame_count == crate::demo::stream_title::OPEN {
                 self.settings.audio.stream_title_text_only = scenario.text_only;

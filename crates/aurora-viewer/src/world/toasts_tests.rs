@@ -487,3 +487,41 @@ fn an_offer_is_told_to_the_system_as_one_and_an_alert_notice_or_answer_as_a_noti
         assert_eq!(causes, [cause], "dialog {dialog}");
     }
 }
+
+/// The music stopped and started over and over leaves one entry in the
+/// history, none while the song plays; the song that comes back after
+/// another one keeps both (#7765).
+#[test]
+fn a_song_stopped_and_started_again_is_in_the_history_once() {
+    let mut w = world();
+    let past = |w: &World| w.notification_history.entries().map(|e| e.body.clone()).collect::<Vec<_>>();
+    let now = |w: &World| w.notifications.listed().map(|n| n.body.clone()).collect::<Vec<_>>();
+    for _ in 0..5 {
+        w.play_song("Low Tide - Lanterns");
+        w.record_notification_history();
+        assert_eq!((now(&w), past(&w)), (vec!["Low Tide - Lanterns".to_owned()], vec![]));
+        w.notifications.end_song();
+        w.record_notification_history();
+        assert_eq!((now(&w), past(&w)), (vec![], vec!["Low Tide - Lanterns".to_owned()]));
+    }
+    // both started before the next look, then the first song comes back
+    for song in ["Low Tide - Lanterns", "Kite Season - Open Skies", "Low Tide - Lanterns"] {
+        w.play_song(song);
+    }
+    w.record_notification_history();
+    assert_eq!(now(&w), vec!["Low Tide - Lanterns".to_owned()]);
+    assert_eq!(
+        past(&w),
+        vec!["Kite Season - Open Skies".to_owned(), "Low Tide - Lanterns".to_owned()]
+    );
+    w.notifications.end_song();
+    w.record_notification_history();
+    assert_eq!(
+        past(&w),
+        vec![
+            "Low Tide - Lanterns".to_owned(),
+            "Kite Season - Open Skies".to_owned(),
+            "Low Tide - Lanterns".to_owned()
+        ]
+    );
+}

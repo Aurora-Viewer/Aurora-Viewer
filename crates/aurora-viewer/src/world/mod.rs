@@ -7658,9 +7658,24 @@ impl World {
     pub fn record_notification_history(&mut self) {
         self.notification_history.poll();
         self.close_orphan_inventory_offers();
+        self.file_departures();
+    }
+
+    fn file_departures(&mut self) {
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);
         }
+    }
+
+    /// A song of the radio starts, shown as a notification: in "To do"
+    /// (`Notifications::play_song`), and no longer in the history if it is
+    /// the last one there, the music stopped and started again.
+    pub fn play_song(&mut self, song: &str) {
+        // the one before is filed first: it says whether this one is new
+        self.notifications.end_song();
+        self.file_departures();
+        self.notification_history.song_again(song);
+        self.notifications.play_song(aurora_i18n::tr!("app-stream-title-toast"), song);
     }
 
     /// The message entries whose conversation has been read leave the bell.
