@@ -14873,6 +14873,13 @@ impl App {
                 let marked = menu.chain(self.inspect_outline());
                 self.build.add_outlines(&mut highlights, &self.settings.build, marked, window);
             }
+            // a held handle puts the selection's highlight away, the picked
+            // faces' (below) with it, and any other mark on those prims
+            let put_away = self.build.highlight_put_away(&self.world, |idx| self.scene.draws_nothing(idx));
+            for idx in &put_away {
+                highlights.wire.remove(idx);
+                highlights.contours.remove(idx);
+            }
             if !self.build.wireframe_supported {
                 highlights.contours.extend(highlights.wire.drain());
             }
@@ -14884,11 +14891,13 @@ impl App {
             let revealing = !bare && self.imports.local_status.revealing();
             // (TE mode's faces show the face-select pattern, and the halo
             // with "Show highlight": the picks are gathered once)
-            let pattern = if revealing || bare {
+            let mut pattern = if revealing || bare {
                 Default::default()
             } else {
                 self.build.face_picks(&self.world)
             };
+            let away = put_away.iter().filter_map(|&idx| Some((idx, pattern.remove(&idx)?))).collect();
+            self.scene.faces_put_away = crate::build::BuildTool::halo_faces(|| away, &self.settings.build);
             let build_faces = if revealing {
                 Default::default()
             } else {

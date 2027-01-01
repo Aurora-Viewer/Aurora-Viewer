@@ -341,6 +341,36 @@ mod tests {
     }
 
     #[test]
+    fn an_object_draws_nothing_only_when_every_face_is_invisible() {
+        use super::super::Pass;
+        use super::super::tests::test_face;
+        let (_, mut scene, idx, _) = super::super::picking::tests::scene_with_two_objects();
+        let mut nothing = |faces| {
+            scene.gpu[idx].faces = faces;
+            scene.draws_nothing(idx)
+        };
+        assert!(nothing(Vec::new()), "not loaded, or its invisible faces left out");
+        assert!(nothing(vec![test_face(Pass::Hidden, false), test_face(Pass::Hidden, false)]));
+        assert!(!nothing(vec![test_face(Pass::Hidden, false), test_face(Pass::Opaque, false)]));
+        assert!(!nothing(vec![test_face(Pass::Blend, false)]), "see-through still shows");
+        let mut water = test_face(Pass::Opaque, false);
+        water.tex_id = aurora_prim::te::WATER_EXCLUSION_TEXTURE;
+        assert!(nothing(vec![water]), "it cuts the water out and shows nothing itself");
+        assert!(scene.draws_nothing(usize::MAX), "not in the scene yet");
+        // its invisible new level is in, the old one still fades out
+        scene.gpu[idx].faces = vec![test_face(Pass::Hidden, false)];
+        let fade = super::super::lod_fade::Fade {
+            old_geom: super::super::GeomKey::Prim { hash: 0, lod: 0 },
+            old_faces: vec![test_face(Pass::Opaque, false)],
+            old_tex: Vec::new(),
+            start_ms: 0,
+            end: std::time::Instant::now(),
+        };
+        assert!(scene.lod_fade.start(idx, fade).is_none());
+        assert!(!scene.draws_nothing(idx), "the level that goes is still seen");
+    }
+
+    #[test]
     fn invisible_mesh_selection_shares_records_between_wireframe_and_contour() {
         let (mut world, mut scene, idx, _) = super::super::picking::tests::scene_with_two_objects();
         let object = world.objects.get_mut(idx).unwrap();

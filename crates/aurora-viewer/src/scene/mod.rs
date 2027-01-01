@@ -1535,6 +1535,11 @@ pub struct Scene {
     /// The face-select pattern's texture, held once a face showed it.
     face_pattern: face_pattern::Texture,
     selection_changed: Option<Instant>,
+    /// The picked faces `selection_changed` timed.
+    selection_flashed: HashMap<usize, u64>,
+    /// The picked faces without their highlight while a build handle is
+    /// held, for the next `set_face_selection`.
+    pub faces_put_away: HashMap<usize, u64>,
     /// Far avatars drawn as pictures (RenderAvatarMaxNonImpostors).
     impostors: impostors::Impostors,
     /// The avatars the last lists drew as impostors, by object index.
@@ -2698,6 +2703,15 @@ impl Scene {
         }
     }
 
+    /// Whether the object shows nothing in the world: each of its faces is
+    /// invisible or only cuts the water out, or it has none drawn (not loaded
+    /// yet, or all left out by `rebuild_faces`). The faces of the level of
+    /// detail that fades out are still seen, and count.
+    pub fn draws_nothing(&self, idx: usize) -> bool {
+        let faces = self.gpu.get(idx).map_or(&[][..], |g| g.faces.as_slice());
+        !faces.iter().chain(self.lod_fade.old_faces(idx)).any(loading::drawn_face)
+    }
+
     /// Either object highlight needs records even for fully transparent faces.
     /// Switching styles reuses those records, still hidden in ordinary passes.
     pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashMap<usize, bool>, occlude: bool) {
@@ -2732,11 +2746,27 @@ impl Scene {
     /// Invisible selected faces get temporary records for their overlay only.
     /// Ordinary transparent faces keep their zero-record path. Changing an
     /// opaque face selection never rebuilds its geometry or material records.
+    ///
+    /// `faces_put_away` are picked faces too, whose highlight a held build
+    /// handle puts away: going away and coming back is no new pick, and does
+    /// not flash them again.
     pub fn set_face_selection(&mut self, world: &mut World, selected: HashMap<usize, u64>) {
+        let mut away = std::mem::take(&mut self.faces_put_away);
+        let picked = if away.is_empty() {
+            &selected
+        } else {
+            for (&idx, &mask) in &selected {
+                *away.entry(idx).or_default() |= mask;
+            }
+            &away
+        };
+        if self.selection_flashed != *picked {
+            self.selection_flashed.clone_from(picked);
+            self.selection_changed = Some(Instant::now());
+        }
         if self.selection_faces == selected {
             return;
         }
-        self.selection_changed = Some(Instant::now());
         Self::rebuild_invisible_picks(world, &self.selection_faces, &selected);
         self.selection_faces = selected;
     }
@@ -2950,6 +2980,8 @@ impl Scene {
             pattern_faces: Default::default(),
             face_pattern: Default::default(),
             selection_changed: None,
+            selection_flashed: Default::default(),
+            faces_put_away: Default::default(),
             debug_alpha: None,
             build_transparent: false,
             grab_transparent: false,
@@ -13438,6 +13470,36 @@ mod tests {
         assert!(scene.selection_pulse(Instant::now(), false) > 0.17);
         scene.set_face_selection(&mut world, HashMap::new());
         assert_eq!(scene.selection_pulse(Instant::now(), false), 0.0);
+    }
+
+    /// The highlight a held build handle puts away comes back on release as
+    /// it was, without the flash of a new pick.
+    #[test]
+    fn picked_faces_put_away_come_back_without_a_flash() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        let mut scene = Scene::new(Default::default(), lib);
+        let selected = HashMap::from([(7, 1 << 3), (8, 1 << 1)]);
+        scene.set_face_selection(&mut world, selected.clone());
+        let at = scene.selection_changed;
+        for _ in 0..2 {
+            // held: face 3 of prim 7 is put away, prim 8 is invisible
+            scene.faces_put_away = HashMap::from([(7, 1 << 3)]);
+            scene.set_face_selection(&mut world, HashMap::from([(8, 1 << 1)]));
+            assert_eq!(scene.selection_faces, HashMap::from([(8, 1 << 1)]));
+            assert_eq!(scene.selection_changed, at, "put away");
+        }
+        scene.set_face_selection(&mut world, selected);
+        assert_eq!(scene.selection_faces.len(), 2);
+        assert_eq!(scene.selection_changed, at, "back on release");
+        // a prim deselected while put away flashes when it is picked again
+        scene.faces_put_away = HashMap::from([(7, 1 << 3)]);
+        scene.set_face_selection(&mut world, HashMap::new());
+        scene.selection_changed = None;
+        scene.set_face_selection(&mut world, HashMap::new());
+        scene.selection_changed = None;
+        scene.set_face_selection(&mut world, HashMap::from([(7, 1 << 3)]));
+        assert!(scene.selection_changed.is_some(), "a new pick flashes");
     }
 
     #[test]

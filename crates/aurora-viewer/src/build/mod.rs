@@ -12,7 +12,7 @@
 //   [Firestorm] newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
-//   newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmaniprotate.cpp, newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/llpanelcontents.cpp, newview/llpanelcontents.h,
 //   newview/llpanelface.cpp, newview/llpanelface.h, newview/llpanelobject.cpp,
@@ -62,10 +62,14 @@
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
 //     preferences of new objects)
-//   [Second Life viewer] newview/llselectmgr.cpp, newview/llviewerobject.cpp
+//   [Second Life viewer] newview/llmaniprotate.cpp, newview/llmanipscale.cpp,
+//   newview/llmaniptranslate.cpp, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Alchemy] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//   [Alchemy] newview/llmaniprotate.cpp, newview/llmanipscale.cpp,
+//   newview/llmaniptranslate.cpp, newview/llpanelobject.cpp,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -4192,6 +4196,28 @@ impl BuildTool {
             }
         }
         highlights
+    }
+
+    /// The selected prims whose highlight is put away while a move, rotate
+    /// or scale handle is held, from the press to the release, so that they
+    /// can be seen as they are placed (Second Life viewer, Firestorm and
+    /// Alchemy, indra/newview/llmaniptranslate.cpp, llmaniprotate.cpp and
+    /// llmanipscale.cpp: handleMouseDownOnPart and handleMouseUp call
+    /// LLSelectMgr::enableSilhouette, llselectmgr.h).
+    /// Deliberate difference: a prim that shows nothing (`unseen`) keeps its
+    /// highlight, or it could not be seen while it is moved (#854).
+    /// Firestorm also keeps every highlight once "Show Highlight" was ticked
+    /// by hand, until its tools close (LLSelectMgr::renderSilhouettes,
+    /// llselectmgr.cpp); its default, and the two others, do as here.
+    pub fn highlight_put_away(&self, world: &World, unseen: impl Fn(usize) -> bool) -> Vec<usize> {
+        if self.manip.drag.is_none() {
+            return Vec::new();
+        }
+        highlighted_of(world, &self.selection, self.selection_linked)
+            .into_iter()
+            .map(|(idx, _)| idx)
+            .filter(|&idx| !unseen(idx))
+            .collect()
     }
 
     /// The outlines that are no selection of the build tools: the prims a menu

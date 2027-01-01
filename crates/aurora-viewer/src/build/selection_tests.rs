@@ -181,8 +181,60 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
     );
     assert!(tool.manip.dragging(), "The regression must exercise an active manipulation");
     assert_eq!(tool.prepare_highlights(&world, &settings, false).wire, before);
+    assert!(
+        tool.highlight_put_away(&world, |_| true).is_empty(),
+        "nothing else shows where it is"
+    );
     settings.show_highlight = false;
     assert!(tool.prepare_highlights(&world, &settings, false).wire.is_empty());
+}
+
+/// The reference viewers' three manipulators hide the silhouettes from the
+/// press on a handle to its release.
+#[test]
+fn a_held_handle_puts_the_highlight_of_the_prims_that_show_away() {
+    for mode in [EditMode::Move, EditMode::Rotate, EditMode::Stretch] {
+        let (mut world, mut tool, mut settings) = fixture();
+        let (root, child) = (object(&world, 99610), object(&world, 99611));
+        let owner = world.agent_id;
+        for idx in [root, child] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.owner_id = owner;
+            o.update_flags = crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        }
+        settings.snap = false;
+        tool.edit_mode = mode;
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let bounds = bounds_of(&world, &tool.selection, false, Instant::now()).unwrap();
+        let center = bounds.center;
+        let eye = center + Vec3::new(8.0, -8.0, 6.0);
+        let view = glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z);
+        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1);
+        tool.cam = geom::Cam::new(eye, center, projection * view, 1.0, 800.0, 800.0, 1.0);
+        world.agent.position = eye;
+        assert!(tool.highlight_put_away(&world, |_| false).is_empty(), "{mode:?}: no handle held");
+
+        // the first handle the mouse finds around the selection
+        let cursor = (0..800)
+            .step_by(4)
+            .flat_map(|y| (0..800).step_by(4).map(move |x| (x as f32, y as f32)))
+            .find(|&at| tool.manipulator_at(&world, &settings, at, Mods::default()))
+            .unwrap_or_else(|| panic!("{mode:?}: no handle on screen"));
+        assert!(tool.mouse_down(&mut world, &mut settings, None, None, None, cursor, Mods::default()));
+        let mut away = tool.highlight_put_away(&world, |_| false);
+        away.sort_unstable();
+        let mut both = vec![root, child];
+        both.sort_unstable();
+        assert_eq!(away, both, "{mode:?}: from the press on");
+        assert_eq!(
+            tool.highlight_put_away(&world, |idx| idx == child),
+            [root],
+            "{mode:?}: an invisible part keeps its highlight"
+        );
+
+        tool.mouse_up(&mut world, &settings, None, cursor, Mods::default());
+        assert!(tool.highlight_put_away(&world, |_| false).is_empty(), "{mode:?}: back on release");
+    }
 }
 
 #[test]

@@ -350,15 +350,16 @@ simulator's physics.
   ([details](IK_EDIT.md)).
 - **Build tools that stay out of the way**: a compact editor you can arrange
   yourself, larger material previews for Blinn-Phong and PBR, a live preview
-  of the prim you are about to create, outlines that stay visible while you
-  move transparent objects, edit handles you can make bigger, and parcel
-  boundary shortcuts in the terrain menus. Default permissions (Inventory ›
-  New) apply to everything you create or import. In a busy sandbox, select
-  only your own objects, or only the ones you may move; prefer the classic
-  editor? Its Legacy layout is one switch away. A selection rectangle takes
-  only what it wholly surrounds (one switch to take all it touches), objects
-  rez and copy with your active group, BOM textures go in all four PBR maps,
-  and grayscale or 16-bit PNG textures upload as they are.
+  of the prim you are about to create, a highlight that goes away while you
+  move, rotate or scale and stays on fully transparent objects, edit handles
+  you can make bigger, and parcel boundary shortcuts in the terrain menus.
+  Default permissions (Inventory › New) apply to everything you create or
+  import. In a busy sandbox, select only your own objects, or only the ones
+  you may move; prefer the classic editor? Its Legacy layout is one switch
+  away. A selection rectangle takes only what it wholly surrounds (one switch
+  to take all it touches), objects rez and copy with your active group, BOM
+  textures go in all four PBR maps, and grayscale or 16-bit PNG textures
+  upload as they are.
 - **Snap to objects and place on surface**: set Snap to Objects and what you
   move goes flush against the objects around it, with purple guides on the
   faces that meet, never pushing through them. Press P to place the
