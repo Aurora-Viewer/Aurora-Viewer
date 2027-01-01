@@ -427,13 +427,16 @@ impl State {
             return false;
         }
         self.dismiss_picker();
-        // Restoring here needs no live preview: the layer is suspended.
         self.color_picker.close();
         if let Some(session) = self.color_session.take()
             && let Some(draft) = &mut self.draft
             && draft.edited.kind == session.kind
+            && write_tint(draft, session.channels, session.original)
         {
-            write_tint(draft, session.channels, session.original);
+            // Shape keeps this draft and its bake (Target::Shape below), and
+            // the tint is one of the wearable's owned params: without a new
+            // generation the completed bake would keep the canceled tint.
+            self.preview.invalidate();
         }
         self.open = false;
         self.suspended_for_shape = true;

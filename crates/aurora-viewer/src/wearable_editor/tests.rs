@@ -453,6 +453,25 @@ fn full_color_picker_writes_tint_on_every_preview_and_restores_on_cancel() {
 }
 
 #[test]
+fn suspending_for_shape_restores_the_tint_and_rebakes_it() {
+    // Shape keeps the draft and its bake, so restoring the tint must start a
+    // new generation: the completed bake would otherwise keep the previewed one.
+    let (mut world, mut state, _) = fixture(4);
+    let local = Uuid::new_v4();
+    world.local_assets.insert(local, ("shirt.png".into(), false));
+    assert!(state.set_texture(&world, slots(4)[0], local));
+    let original = tint_rgb(state.draft.as_ref().unwrap()).unwrap();
+    let before = state.preview.test_generation();
+    state.toggle_color_picker(&mut world, original);
+    state.color_event(&mut world, crate::ui::color_picker::Event::Preview([0.1, 0.2, 0.3]));
+    assert_ne!(state.preview.test_generation(), before);
+    assert!(state.suspend_for_shape(&world));
+    assert!(!state.open && state.suspended_for_shape);
+    assert!(state.preview.test_generation() > before);
+    assert_eq!(tint_rgb(state.draft.as_ref().unwrap()).unwrap(), original);
+}
+
+#[test]
 fn blank_and_transparent_textures_are_allowed_on_tattoo_skin_and_universal_layers() {
     for kind in [1, 14, 16] {
         for texture in [aurora_prim::te::BLANK_TEXTURE, aurora_prim::te::TRANSPARENT_TEXTURE] {

@@ -36,7 +36,10 @@ impl App {
     }
 
     pub(super) fn active_color_picker(&mut self) -> &mut crate::ui::color_picker::ColorPicker {
-        if self.wearable_ui.color_picker.is_open() {
+        // Its own eyedropper, not merely an open window: an open wearable
+        // picker that is not armed must not take the build picker's sampling
+        // or its release (app/texture_picker.rs loops until none is armed).
+        if self.wearable_ui.color_picker.pipette {
             return &mut self.wearable_ui.color_picker;
         }
         if self.script_editors.color_pipette()
