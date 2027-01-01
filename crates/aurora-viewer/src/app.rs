@@ -20593,6 +20593,9 @@ impl App {
             BarAction::ToggleAddressBar => {
                 ui::bars::location_popup::toggle(&self.egui_ctx);
             }
+            BarAction::ToggleHideAvatars => {
+                self.world.set_hide_other_avatars(!self.world.hide_other_avatars());
+            }
             BarAction::ToggleFriendsOnly => {
                 let on = !self.world.friends_only();
                 self.world.set_friends_only(on);
@@ -23263,6 +23266,7 @@ impl App {
                     double_click: self.double_click_action(),
                     quickjump: self.settings.quickjump,
                     friends_only: self.world.friends_only(),
+                    hide_other_avatars: self.world.hide_other_avatars(),
                     show_name_tags: self.settings.show_name_tags,
                     fly_override: self.world.fly_override,
                     quiet_snapshots: !self.settings.snapshot.sound,

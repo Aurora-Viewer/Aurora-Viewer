@@ -59,13 +59,41 @@ pub struct State {
 }
 
 impl World {
-    /// Whether this avatar's update is dropped (isNonFriendDerendered).
-    pub(super) fn hides_non_friend(&self, u: &aurora_net::objects::ObjectUpdate) -> bool {
-        self.derender.friends_only()
-            && u.is_avatar()
-            && u.full_id != self.agent_id
-            && !self.is_local_copy(&u.full_id)
-            && !self.social.is_friend(&u.full_id)
+    /// Both temporary rendering filters spare our own avatar and local copies.
+    fn filters_avatar(&self, id: &uuid::Uuid) -> bool {
+        *id != self.agent_id
+            && !self.is_local_copy(id)
+            && (self.derender.hide_other_avatars() || (self.derender.friends_only() && !self.social.is_friend(id)))
+    }
+
+    /// Whether this avatar's update is dropped by a temporary rendering filter.
+    pub(super) fn hides_avatar(&self, u: &aurora_net::objects::ObjectUpdate) -> bool {
+        u.is_avatar() && self.filters_avatar(&u.full_id)
+    }
+
+    pub fn hide_other_avatars(&self) -> bool {
+        self.derender.hide_other_avatars()
+    }
+
+    /// Session-only visibility action, independent of the saved friends-only
+    /// preference and of manually derendered residents.
+    pub fn set_hide_other_avatars(&mut self, on: bool) {
+        if on == self.hide_other_avatars() {
+            return;
+        }
+        self.derender.set_hide_other_avatars(on);
+        if on {
+            self.take_out_filtered_avatars();
+        } else {
+            for id in self.derender.avatar_filter_hidden() {
+                if !self.filters_avatar(&id) {
+                    let restore = self.derender.avatar_filter_spares(id);
+                    self.put_back(restore);
+                }
+            }
+            self.take_out_filtered_avatars();
+        }
+        self.friends_only.seen = self.friends_signature();
     }
 
     pub fn friends_only(&self) -> bool {
@@ -85,7 +113,7 @@ impl World {
         }
         if on {
             self.derender.begin_friends_only();
-            self.take_out_non_friends();
+            self.take_out_filtered_avatars();
         } else {
             let restore = self.derender.end_friends_only();
             self.put_back(restore);
@@ -94,27 +122,26 @@ impl World {
     }
 
     /// Objects restored without passing the update filter (a region back
-    /// from parking): the non-friends among them leave again.
+    /// from parking): filter those that should be hidden again.
     pub(super) fn friends_only_filter_present(&mut self) {
-        if self.derender.friends_only() {
-            self.take_out_non_friends();
+        if self.derender.friends_only() || self.hide_other_avatars() {
+            self.take_out_filtered_avatars();
         }
     }
 
-    /// Avatars present that are neither us, our copies (the mirror, the Fit
-    /// lab's mannequins) nor friends leave the world.
-    fn take_out_non_friends(&mut self) {
-        let me = self.agent_id;
-        let strangers: Vec<_> = self
+    /// Avatars matched by either temporary visibility filter leave the world.
+    /// Our avatar and local copies (mirror, Fit lab) always stay.
+    fn take_out_filtered_avatars(&mut self) {
+        let filtered: Vec<_> = self
             .objects
             .iter()
-            .filter(|(_, o)| o.is_avatar() && o.full_id != me && !self.is_local_copy(&o.full_id) && !self.social.is_friend(&o.full_id))
+            .filter(|(_, o)| o.is_avatar() && self.filters_avatar(&o.full_id))
             .map(|(_, o)| o.full_id)
             .collect();
-        for id in strangers {
+        for id in filtered {
             // (an earlier removal may have moved the indices)
             if let Some(idx) = self.objects.index_of_uuid(&id) {
-                self.derender.friends_only_hides(id);
+                self.derender.avatar_filter_hides(id);
                 self.take_out(idx, id);
             }
         }
@@ -122,7 +149,7 @@ impl World {
 
     /// A friendship formed or lost while it is on, seen from the friend list.
     pub fn follow_friends_for_friends_only(&mut self) {
-        if !self.derender.friends_only() {
+        if !self.derender.friends_only() || self.hide_other_avatars() {
             return;
         }
         let signature = self.friends_signature();
@@ -130,13 +157,13 @@ impl World {
             return;
         }
         self.friends_only.seen = signature;
-        for id in self.derender.friends_only_hidden() {
+        for id in self.derender.avatar_filter_hidden() {
             if self.social.is_friend(&id) {
-                let restore = self.derender.friends_only_spares(id);
+                let restore = self.derender.avatar_filter_spares(id);
                 self.put_back(restore);
             }
         }
-        self.take_out_non_friends();
+        self.take_out_filtered_avatars();
     }
 
     /// processAgentMovementComplete: after a teleport it is switched off
@@ -361,6 +388,53 @@ mod tests {
     }
 
     #[test]
+    fn hide_avatars_hides_friends_and_attachments_and_restores_them() {
+        let (mut world, handle) = demo_world();
+        let (wolf, hat) = (crate::demo::DEMO_LOUP, crate::demo::wolf_hat());
+        world.social.friends.push(friend(wolf));
+        world.set_hide_other_avatars(true);
+        assert!(world.hide_other_avatars() && !world.friends_only());
+        assert!(!present(&world, &wolf) && !present(&world, &hat));
+        assert!(present(&world, &world.agent_id));
+        let resent = world.derender.hidden_updates();
+        let _ = world.apply(NetEvent::ObjectUpdates { handle, objects: resent });
+        assert!(!present(&world, &wolf) && !present(&world, &hat));
+        world.set_hide_other_avatars(false);
+        assert!(present(&world, &wolf) && present(&world, &hat));
+    }
+
+    #[test]
+    fn hide_avatars_preserves_friends_only_and_manual_derender() {
+        let (mut world, _) = demo_world();
+        let wolf = crate::demo::DEMO_LOUP;
+        world.set_friends_only(true);
+        world.set_hide_other_avatars(true);
+        world.set_hide_other_avatars(false);
+        assert!(world.friends_only() && !present(&world, &wolf));
+        world.set_hide_other_avatars(true);
+        world.set_friends_only(false);
+        assert!(!present(&world, &wolf));
+        world.derender(wolf, entry_for_tests(Kind::Resident, false));
+        world.set_hide_other_avatars(false);
+        assert!(!present(&world, &wolf));
+        world.underender(&[wolf]);
+        assert!(present(&world, &wolf));
+    }
+
+    #[test]
+    fn gaining_a_friend_does_not_restore_it_until_hide_avatars_is_off() {
+        let (mut world, _) = demo_world();
+        let wolf = crate::demo::DEMO_LOUP;
+        world.set_friends_only(true);
+        world.set_hide_other_avatars(true);
+        world.social.friends.push(friend(wolf));
+        world.follow_friends_for_friends_only();
+        assert!(!present(&world, &wolf));
+        world.set_hide_other_avatars(false);
+        assert!(world.friends_only() && present(&world, &wolf));
+    }
+
+    #[test]
     fn nothing_is_hidden_while_it_is_off() {
         let (world, _) = demo_world();
         let (_, o) = world
@@ -369,6 +443,6 @@ mod tests {
             .find(|(_, o)| o.full_id == crate::demo::DEMO_LOUP)
             .expect("wolf");
         let update = crate::build::replace::demo_update(o);
-        assert!(!world.hides_non_friend(&update));
+        assert!(!world.hides_avatar(&update));
     }
 }

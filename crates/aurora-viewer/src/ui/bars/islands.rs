@@ -1564,6 +1564,7 @@ pub(crate) mod tests {
             double_click: Default::default(),
             quickjump: false,
             friends_only: false,
+            hide_other_avatars: false,
             show_name_tags: true,
             fly_override: false,
             quiet_snapshots: false,
