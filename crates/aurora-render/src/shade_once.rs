@@ -462,7 +462,7 @@ mod tests {
     fn the_lit_pixels_keep_what_the_reflections_read() {
         let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
         let body = |name: &str| crate::blend_tests::shader_function(&object, name, &[]);
-        for name in ["eval_material_base", "once_material"] {
+        for name in ["eval_material_base", "once_material_noinline"] {
             assert!(
                 body(name).contains("m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n,"),
                 "{name}"

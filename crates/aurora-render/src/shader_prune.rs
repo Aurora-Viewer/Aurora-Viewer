@@ -1663,6 +1663,27 @@ mod tests {
         }
     }
 
+    /// The shade-once pass reads its material by a call. With the material's
+    /// code copied in beside the lighting, Apple's compiler died on the pass
+    /// (`XPC_ERROR_CONNECTION_INTERRUPTED` on an M4) once the paths a scene
+    /// without water does not use were left out: the set was dropped, and
+    /// every pipeline compiling with it. The material is the pass's own, so
+    /// no other shader takes the call.
+    #[test]
+    fn the_shade_once_material_is_never_inlined_on_metal() {
+        for entry in ["fs_once", "fs_once_g"] {
+            for planes in [0.0, 1.0] {
+                let text = on_metal(entry, &[("ONCE_PLANES", planes)]);
+                assert!(
+                    text.contains("__attribute__((noinline)) Material once_material_noinline("),
+                    "`{entry}`: the material is not a call"
+                );
+                // its definition, and the one call of `once_shade`
+                assert_eq!(text.matches("once_material_noinline(").count(), 2, "`{entry}`");
+            }
+        }
+    }
+
     /// The wind's waves (`water_fx_wave`, some 1,900 lines once inlined) are
     /// worked out where a fragment asks whether the water fogs it
     /// (`water_fogs_source`). The test is asked once for a point and the wave
