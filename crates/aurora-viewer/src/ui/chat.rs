@@ -985,6 +985,24 @@ impl ChatUi {
         super::widgets::open_floater(ctx, "conversations", open);
     }
 
+    /// The user opened the Conversations window, and it was not drawn since
+    /// (the interface hidden): with every conversation detached and no
+    /// Contacts tab, the nearby chat's window comes back now, as it would at
+    /// that draw (`select_main` in [`conversations`]). A logout or a quit may
+    /// come first, and the window's state is saved there
+    /// (`App::remember_chat_windows`).
+    pub fn answer_asked_open(&mut self, ctx: &egui::Context, world: &World, open: bool, contacts_tab: bool) {
+        if !open || self.main_open || contacts_tab || !super::widgets::open_is_asked(ctx, "conversations") {
+            return;
+        }
+        let entries: Vec<Option<uuid::Uuid>> = std::iter::once(None)
+            .chain(world.social.ims.iter().map(|s| Some(s.other)))
+            .collect();
+        if popout::main_selection(&self.popped, self.selected, &entries).is_none() {
+            self.raise_nearby(ctx);
+        }
+    }
+
     /// `AURORA_DEMO_CONV_POPOUT=nearby-closed`: the nearby chat's own window
     /// closed as by its cross.
     pub fn demo_close_nearby(&mut self, ctx: &egui::Context) {

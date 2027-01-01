@@ -1410,6 +1410,43 @@ mod tests {
         assert!(!kit.st.popped.focus_requested(None), "the keyboard stays where it is");
     }
 
+    /// Conversations opened by its shortcut while the interface is hidden,
+    /// with every conversation detached: the nearby chat is saved as shown by
+    /// a logout that comes before the next draw. Not when the viewer opened
+    /// the window, nor when it was closed again or has something to show.
+    #[test]
+    fn conversations_asked_before_a_logout_saves_the_nearby_chat_shown() {
+        use crate::settings::NearbyChatWindow;
+        for (toggles, contacts_tab, jane_detached, saved) in [
+            (1, false, true, NearbyChatWindow::Detached),
+            (0, false, true, NearbyChatWindow::Hidden),
+            (2, false, true, NearbyChatWindow::Hidden),
+            (1, true, true, NearbyChatWindow::Hidden),
+            (1, false, false, NearbyChatWindow::Hidden),
+        ] {
+            let case = format!("{toggles} times, Contacts tab {contacts_tab}, Jane detached {jane_detached}");
+            let (mut kit, mut frames, source) = detached_fixture(ChatStyle::Aurora, false);
+            let ctx = frames.ctx.clone();
+            kit.main_open = false;
+            settle(&mut frames, &mut kit);
+            close(&mut frames, &mut kit, &source, true);
+            assert!(kit.st.popped.contains(Some(JANE)) && !kit.st.popped.shown(None), "{case}");
+            if !jane_detached {
+                kit.st.popped.remove(Some(JANE));
+            }
+            if toggles == 0 {
+                kit.st.open_unasked(&ctx, &mut kit.main_open);
+            }
+            for _ in 0..toggles {
+                crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
+            }
+            kit.st.answer_asked_open(&ctx, &kit.world, kit.main_open, contacts_tab);
+            let mut settings = crate::settings::Settings::default();
+            kit.st.remember_layout(&mut settings);
+            assert_eq!(settings.nearby_chat_window, saved, "{case}");
+        }
+    }
+
     /// A conference keeps its window's floater when the server gives it its
     /// id: the close that waits is that floater's.
     #[test]

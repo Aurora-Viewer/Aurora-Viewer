@@ -9233,6 +9233,9 @@ impl App {
 
     /// Keeps the nearby chat's and Contacts' own windows as they are now.
     fn remember_chat_windows(&mut self) {
+        let contacts_tab = self.settings.show_contacts_tab && !self.settings.contacts.torn_off;
+        self.chat_ui
+            .answer_asked_open(&self.egui_ctx, &self.world, self.panels.chat, contacts_tab);
         self.chat_ui.remember_layout(&mut self.settings);
         // a window outside closed while the interface is not drawn: its
         // code, which records it, has not run yet

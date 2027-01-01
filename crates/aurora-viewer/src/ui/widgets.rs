@@ -3837,6 +3837,13 @@ pub fn asked_open(ctx: &egui::Context, id: &str, asked: bool) {
     });
 }
 
+/// The user opened the floater `id`, and its window has not read it yet
+/// ([`take_asked_open`]).
+pub fn open_is_asked(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .unwrap_or_default()
+}
+
 /// The user opened the floater `id` since the last call ([`asked_open`]).
 pub fn take_asked_open(ctx: &egui::Context, id: &str) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with("asked_open")))
