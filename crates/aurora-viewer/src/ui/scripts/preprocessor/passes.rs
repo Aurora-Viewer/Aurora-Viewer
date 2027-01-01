@@ -1141,6 +1141,12 @@ pub(super) fn const_globals_by(source: &str, deadline: Option<Instant>) -> Strin
                 }
                 text.to_owned()
             } else {
+                // An unset key's default is NULL_KEY, not the empty
+                // string `default_text` would substitute: in a list it
+                // would change the entry's type from key to string.
+                if decl.ty == "key" {
+                    continue;
+                }
                 default_text(&decl.ty).to_owned()
             };
             let mut mine: Vec<Edit> = Vec::new();
@@ -1916,6 +1922,12 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
                     a == b
                 }
             };
+            // LSO `!=` on strings/keys is a strcmp-style value, not the
+            // boolean negation: folding an unequal pair to 1 would flip
+            // branches that test its bits. Equal operands still fold.
+            if op == "!=" && !equal && matches!((&left, &right), (Val::Str(_), Val::Str(_)) | (Val::Key(_), Val::Key(_))) {
+                return None;
+            }
             Some(Val::Int((equal == (op == "==")) as i64))
         }
         "<" | "<=" | ">" | ">=" => {
@@ -3229,6 +3241,17 @@ mod tests {
     }
 
     #[test]
+    fn unequal_string_comparisons_are_not_folded() {
+        // LSO `!=` on strings returns a strcmp-style value: folding
+        // `"a" != "b"` to 1 would flip a branch testing its bits.
+        let source = "default { state_entry() { if (~(\"a\" != \"b\")) { llSay(0, \"lso\"); } else { llSay(0, \"mono\"); } if (\"a\" == \"a\") { llSay(0, \"same\"); } if (\"a\" != \"a\") { llSay(0, \"diff\"); } } }";
+        let result = fold_constants(source);
+        assert!(result.contains("\"a\" != \"b\""), "unequal != stays unfolded: {result}");
+        assert!(result.contains("\"same\""), "equal == still folds: {result}");
+        assert!(!result.contains("\"diff\""), "equal != still folds to 0: {result}");
+    }
+
+    #[test]
     fn folding_evaluates_literals_and_removes_dead_branches() {
         let source = "default { state_entry() { llSay(0, (string)(1 + 2 * 3)); llSay(0, \"a\" + \"b\"); if (0) { llSay(0, \"never\"); } else { llSay(0, \"yes\"); } if (1 == 1) { llSay(0, \"also\"); } llSay(0, (string)(1 / 0)); } }";
         let result = fold_constants(source);
@@ -3578,6 +3601,11 @@ mod tests {
         let folded = const_globals(unset);
         assert!(!folded.contains("unset_value"), "{folded}");
         assert!(folded.contains("(string)0"), "{folded}");
+        // An unset key stays: substituting "" would turn a list entry
+        // from a key into a string (llGetListEntryType can tell).
+        let unset_key = "key agent_key;\ndefault { state_entry() { llSay(0, (string)llList2String([agent_key], 0)); } }";
+        let folded_key = const_globals(unset_key);
+        assert!(folded_key.contains("[agent_key]"), "{folded_key}");
     }
 
     #[test]

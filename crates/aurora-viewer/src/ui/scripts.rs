@@ -1799,6 +1799,18 @@ impl Editors {
         for e in &mut self.documents {
             e.colors.cancel(&mut e.source);
         }
+        if self.documents.iter().any(|e| e.save_close_failed) {
+            // A save a close was waiting on came back with compilation
+            // errors: stop the close here as well as in show(), so no
+            // frame ordering closes over it. show() takes the flag and
+            // aborts the same way; a later, deliberate close of the
+            // now-clean document still works.
+            for w in &mut self.windows {
+                w.closing = false;
+                w.close_keep = None;
+            }
+            return false;
+        }
         if !self.single_window {
             // Each window prompts its own unsaved script.
             let mut ready = true;
@@ -2689,7 +2701,7 @@ impl Editors {
                 }
                 if e.close_after_save && saved.compiled && !e.dirty() {
                     e.closed = true;
-                } else if e.close_after_save {
+                } else if (e.close_after_save || e.close_prompt) && !saved.compiled {
                     // The save that should have closed this tab did not:
                     // it stays open with its error over its source.
                     e.save_close_failed = true;
@@ -8248,6 +8260,40 @@ print(\"bye\")"
         assert!(doc(&editors, beta).dirty());
         assert_eq!(doc(&editors, beta).status, "offline", "its error banner word");
         assert!(!editors.windows[0].closing, "the close operation aborted");
+    }
+
+    #[test]
+    fn a_close_waiting_on_a_save_stops_when_the_save_fails_to_compile() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(114);
+        open_loaded(&mut editors, alpha, "Alpha", "default {}\n");
+        doc_mut(&mut editors, alpha).source.push_str("// alpha draft\n");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Save pressed first, the close only afterwards: the close waits
+        // on the in-flight save instead of prompting.
+        assert!(doc_mut(&mut editors, alpha).save().is_some(), "save dispatched");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(!editors.prepare_exit(), "the close waits for the save");
+        assert!(doc(&editors, alpha).close_prompt);
+        let request = doc(&editors, alpha).saving.as_ref().expect("save in flight").request;
+        editors.saved(
+            request,
+            alpha,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(115),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+        assert!(!doc(&editors, alpha).dirty(), "the saved source is the new baseline");
+        assert!(!editors.prepare_exit(), "the failed compile stops the close");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.windows.iter().all(|w| !w.closing), "the close operation aborted");
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert!(editors.prepare_exit(), "a deliberate close of the clean, failed document works");
     }
 
     #[test]
