@@ -6160,7 +6160,6 @@ fn vs_particle(in: PartIn) -> PartOut {
     var offset: vec3<f32>;
     var uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
     var color = in.color;
-    var glow = in.glow;
     if ((in.flags & PART_RIBBON) != 0u) {
         // LLVOPartGroup::getGeometry: a ribbon's segment is flat in the
         // world, from its particle (c.y = -1) to the parent (c.y = 1), each
@@ -6171,13 +6170,14 @@ fn vs_particle(in: PartIn) -> PartOut {
         // - corner to the particle's + corner), which shows on a twisted
         // segment. The texture runs along the segment as in LL: u from the
         // parent's end to the particle's, v across the width (#1924).
+        // Glow stays on the instance for a future bloom pass; it must not
+        // scale albedo (Second Life viewer: mGlow.a only).
         let parent = c.y > 0.0;
         let side = -c.x;
         offset = select(vec3<f32>(0.0), in.prev_pos - in.pos, parent)
                + select(in.axis, in.prev_axis, parent) * side * 0.5;
         uv = vec2<f32>(select(1.0, 0.0, parent), 0.5 - side * 0.5);
         color = select(in.color, in.prev_color, parent);
-        glow = select(in.glow, in.prev_glow, parent);
     } else if ((in.flags & PART_FOLLOW_VELOCITY) != 0u) {
         // LLVOPartGroup::getGeometry projects velocity into the billboard
         // plane, then rotates it without shortening the requested scale.
@@ -6213,9 +6213,11 @@ fn vs_particle(in: PartIn) -> PartOut {
     var out: PartOut;
     out.clip = world_clip(wp);
     out.uv = uv;
-    out.color = vec4<f32>(srgb_to_linear(color.rgb), color.a);
-    // glow brightens the particle (no bloom pass)
-    out.color = vec4<f32>(out.color.rgb * (1.0 + glow * 2.0), out.color.a);
+    // Keep the particle colour in sRGB: the fragment multiplies texture and
+    // colour there, then linearizes once, as fullbrightF / alphaF do.
+    // Glow is not applied to albedo: in the Second Life viewer it only
+    // feeds the bloom buffer (mGlow.a / emissiveF), never the diffuse.
+    out.color = vec4<f32>(color.rgb, color.a);
     out.texture = in.texture;
     out.flags = in.flags;
     out.world_pos = wp;
@@ -6226,7 +6228,7 @@ fn vs_particle(in: PartIn) -> PartOut {
 fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     // slot 0 is white: the default particle is a soft round dot
     let ts = sample_tex(in.texture, in.uv);
-    var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
+    var tex = ts;
     var opacity = in.color.a;
     if ((in.flags & PART_LINE) != 0u) {
         // a line's segment: soft across, even along (its neighbours carry
@@ -6254,18 +6256,30 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         let a = clamp(1.0 - d, 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
     }
-    var col = tex.rgb * in.color.rgb;
+    // Second Life viewer: multiply in sRGB, then linearize once.
+    var col = srgb_to_linear(tex.rgb * in.color.rgb);
     var alpha = tex.a * opacity;
     if ((in.flags & PART_EMISSIVE) == 0u) {
-        // lit by the environment: ambient plus a share of the sun
-        let light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4
-                  + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
-        col *= light;
+        // Non-fullbright particles in the Second Life viewer (alphaF.glsl):
+        // atmosphere amblit + object-scale sunlit * N.L. Do not use
+        // frame.sun_color: that is the HDR radiance for PBR (x3, then /PI),
+        // which made particles far too bright and over-tinted.
+        let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
+        let n = normalize(frame.camera_pos.xyz - in.world_pos);
+        let nl = max(dot(n, frame.sun_dir.xyz), 0.0);
+        var amb = srgb_to_linear(a.amblit * ll_ambient_lighting(n));
+        // Tone-mapped skies use grey amblit unless colored sky ambient is on
+        // (alphaF / softenLightF). Classic skies keep amblit's tint.
+        if (!is_classic_sky() && !colored_sky_ambient()) {
+            let grey = dot(amb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            amb = vec3<f32>(grey);
+        }
+        col *= amb + srgb_to_linear(a.sunlit) * nl;
     }
-    // No soft fade where a particle cuts into the scene: the Legacy Viewer
-    // has none (LLVOPartGroup and its particle shaders clip particles hard
-    // against the depth buffer), and creators build for that. Effects worn
-    // close to an avatar (a dash's ring and swirl, an aura) lay their
+    // No soft fade where a particle cuts into the scene: the Second Life
+    // viewer has none (LLVOPartGroup and its particle shaders clip particles
+    // hard against the depth buffer), and creators build for that. Effects
+    // worn close to an avatar (a dash's ring and swirl, an aura) lay their
     // particles within centimetres of the body and the ground, where the
     // old 0.5 m fade left them almost invisible.
     let additive = (in.flags & PART_ADDITIVE) != 0u;

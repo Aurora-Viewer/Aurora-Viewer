@@ -204,6 +204,7 @@ pub mod pacing;
 mod packet;
 pub mod panorama;
 mod part_pick;
+mod particle_color;
 mod pick;
 pub mod pipeline_cache;
 #[cfg(test)]
