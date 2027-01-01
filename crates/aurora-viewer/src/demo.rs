@@ -5859,6 +5859,11 @@ fn caps() -> std::collections::HashMap<String, String> {
         .chain(region::open_settings_caps())
         .chain(chatlog::service_caps())
         .collect();
+    // AURORA_DEMO_REBAKE=1: a region with IncrementCOFVersion, so a rebake
+    // steps the outfit version and then asks for its bake (both logged)
+    if std::env::var_os("AURORA_DEMO_REBAKE").is_some() {
+        caps.insert("IncrementCOFVersion".to_owned(), "demo://cof-version".to_owned());
+    }
     if crate::world::inventory::demo::big().is_some_and(|big| big.fetch) {
         for (name, url) in [
             ("InventoryAPIv3", "demo://inventory"),
