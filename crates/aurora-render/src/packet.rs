@@ -200,12 +200,13 @@ pub(crate) struct SceneGpu {
     /// What some skeleton of these palettes is marked with.
     pub avatar_marks: AvatarMarks,
     pub skin_binds: wgpu::Buffer,
+    pub hair: crate::hair_pose::Frame,
     pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
     pub prev_models: wgpu::Buffer,
     pub prev_palettes: wgpu::Buffer,
-    /// Changes when any of the buffers above was reallocated.
+    /// Changes when a records binding (including the hair output) changes.
     pub records_key: (u64, u64),
     /// Face table (indexed by record id) and object table of the GPU
     /// culling, with their uploaded lengths.

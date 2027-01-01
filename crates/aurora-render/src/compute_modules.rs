@@ -932,6 +932,12 @@ mod tests {
             "the length doubles from 2 to `N`, 256",
         ),
         (
+            "shaders/hair_pose.wgsl",
+            "while (lo < hi)",
+            1,
+            "At most 4096 jobs. The rounded-up midpoint exceeds lo, so either lo rises or hi drops.",
+        ),
+        (
             "shaders/rt_pose.wgsl",
             "while (hi - lo > 1u)",
             1,

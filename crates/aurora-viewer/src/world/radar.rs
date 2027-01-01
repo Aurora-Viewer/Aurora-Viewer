@@ -519,6 +519,16 @@ pub fn coarse_in(world: &World, region: RegionHandle) -> impl Iterator<Item = (U
         .map(move |(id, position)| (*id, offset + *position, position.z != 0.0 && position.z != 1020.0))
 }
 
+/// A remote avatar sits on a parent object or plays a simulator ground sit.
+/// A bent pose by itself (for example, a crouch) does not count.
+pub(crate) fn remote_avatar_sitting(world: &World, avatar: &super::objects::Object) -> bool {
+    avatar.parent_id != 0
+        || world
+            .animations_of(&avatar.full_id)
+            .iter()
+            .any(|a| matches!(a.id, ANIM_AGENT_SIT_GROUND | super::body::ANIM_SIT_GROUND_CONSTRAINED))
+}
+
 /// The avatars around us: the loaded ones first (exact position), then the
 /// coarse locations of every region we see, neighbors included
 /// (`coarse_in`).
@@ -532,8 +542,6 @@ pub fn sightings(world: &World) -> Vec<Sighting> {
         let Some(position) = native_position(world, o) else {
             continue;
         };
-        let animations = world.animations_of(&o.full_id);
-        let playing = |id: Uuid| animations.iter().any(|a| a.id == id);
         seen.insert(o.full_id);
         out.push(Sighting {
             id: o.full_id,
@@ -541,7 +549,7 @@ pub fn sightings(world: &World) -> Vec<Sighting> {
             position,
             altitude_known: true,
             loaded: true,
-            sitting: o.parent_id != 0 || playing(ANIM_AGENT_SIT_GROUND) || playing(super::body::ANIM_SIT_GROUND_CONSTRAINED),
+            sitting: remote_avatar_sitting(world, o),
             typing: world.is_typing_nearby(&o.full_id),
         });
     }

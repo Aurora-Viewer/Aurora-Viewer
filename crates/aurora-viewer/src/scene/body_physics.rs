@@ -42,11 +42,45 @@
 //!   four collision volumes costs nothing);
 //! - turned off, bodies return to their rest shape instead of freezing.
 
-use super::anim::Rig;
+use super::anim::{Rig, SkeletonBase};
+use super::appendage_physics::{AppendageContacts, AppendageGeometry, AppendagePose, AppendageSimProbes};
+use super::enhanced_physics::{EnhancedPhysics, EnhancedRig, ExternalContacts, PecPose, PoseContext};
+use super::hair_physics::{HairContacts, HairGeometry, HairPhysics, HairPose, HairSimProbes};
 use super::shape::{ShapeParams, VolumeMorph};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::collections::HashMap;
 use std::time::Instant;
+
+/// Avatar physics solver mode (#1786).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Legacy = 0,
+    Enhanced = 1,
+}
+
+impl Mode {
+    pub fn from_u8(v: u8) -> Self {
+        if v == 1 { Mode::Enhanced } else { Mode::Legacy }
+    }
+}
+
+/// Optional session-only override (`AURORA_AVATAR_PHYSICS_MODE=legacy|enhanced`).
+pub fn env_mode() -> Option<Mode> {
+    static ENV: std::sync::OnceLock<Option<Mode>> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        match std::env::var("AURORA_AVATAR_PHYSICS_MODE")
+            .ok()?
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "legacy" | "0" => Some(Mode::Legacy),
+            "enhanced" | "1" => Some(Mode::Enhanced),
+            _ => None,
+        }
+    })
+}
 
 /// Fixed simulation step (s).
 pub const STEP: f32 = 1.0 / 120.0;
@@ -148,6 +182,7 @@ pub struct PhysicsRig {
     motions: Vec<RigMotion>,
     /// Behaviour parameters' defaults, by id.
     defaults: HashMap<i32, f32>,
+    enhanced: Option<EnhancedRig>,
 }
 
 struct RigMotion {
@@ -195,12 +230,34 @@ impl PhysicsRig {
                 }
             })
             .collect();
-        Some(PhysicsRig { joints, motions, defaults })
+        let enhanced = EnhancedRig::new(rig);
+        Some(PhysicsRig {
+            joints,
+            motions,
+            defaults,
+            enhanced,
+        })
     }
 
     /// Reference joints (mChest, mPelvis).
     pub fn joints(&self) -> [usize; 2] {
         self.joints
+    }
+
+    pub fn enhanced(&self) -> Option<&EnhancedRig> {
+        self.enhanced.as_ref()
+    }
+
+    pub(super) fn driven_morphs(&self, motion_idx: usize, male: bool) -> impl Iterator<Item = &VolumeMorph> {
+        self.motions
+            .get(motion_idx)
+            .into_iter()
+            .flat_map(|m| &m.driven)
+            .filter(move |d| if male { d.male } else { d.female })
+    }
+
+    pub(super) fn weight_defs(&self, motion_idx: usize) -> &[(i32, f32, f32, bool, bool)] {
+        self.motions.get(motion_idx).map_or(&[], |m| m.weights.as_slice())
     }
 }
 
@@ -216,11 +273,50 @@ pub struct Behavior {
     pub damping: f32,
 }
 
+/// Local soft-contact multipliers. The contact kernel uses 2.0 for full strength.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftDeform {
+    pub breasts: f32,
+    pub belly: f32,
+    pub butt: f32,
+    pub bulge: f32,
+}
+
+impl Default for SoftDeform {
+    fn default() -> Self {
+        Self {
+            breasts: 2.0,
+            belly: 1.85,
+            butt: 0.40,
+            bulge: 0.30,
+        }
+    }
+}
+
+/// A common chest response around the reference mass, gravity and drag.
+/// Use a broad smooth falloff and a plateau wider than the wearable byte
+/// steps. The basic effect, gain, spring and damping controls stay free to
+/// vary without changing how much of this calibration is applied.
+fn chest_reference_weight(b: Behavior) -> f32 {
+    let distance_sq = ((b.mass - 0.25) / 0.25).powi(2) + ((b.gravity - 12.0) / 10.0).powi(2) + ((b.drag - 3.5) / 2.5).powi(2);
+    let t = ((distance_sq - 0.01) / 0.99).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TranslationInput {
+    pub authored: Behavior,
+    pub weight: f32,
+}
+
 /// The physics an avatar's appearance asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
     motions: [Option<Behavior>; 6],
+    /// Original standard inputs for the translation comparison only.
+    pub(super) standard: Option<[Option<TranslationInput>; 6]>,
     male: bool,
+    soft_deform: SoftDeform,
 }
 
 impl Params {
@@ -260,16 +356,172 @@ impl Params {
                 any = true;
             }
         }
-        any.then_some(Params { motions, male })
+        any.then_some(Params {
+            motions,
+            male,
+            standard: None,
+            soft_deform: SoftDeform::default(),
+        })
+    }
+
+    /// Derive the same local response for every wearer from the standard
+    /// appearance. The wearable and the Legacy solver keep their original values.
+    pub(super) fn for_enhanced(&self) -> Self {
+        // Unit slope at the transition preserves small edits and the zero setting.
+        let ease = |value: f32, knee: f32, headroom: f32| {
+            let excess = (value - knee).max(0.0);
+            value.min(knee) + excess / (1.0 + excess / headroom)
+        };
+        let mut params = self.clone();
+        let mut standard = [None; 6];
+        for (index, slot) in params.motions.iter_mut().enumerate() {
+            let Some(b) = slot else { continue };
+            let authored = *b;
+            // Max Effect 1 already spans the full driven range in LLPhysicsMotion.
+            // Limit the extra drive of older high-effect wearables before the
+            // nonlinear fitted-mesh compensation. A value of 3 becomes 1.4.
+            b.max_effect = ease(b.max_effect, 1.0, 0.5);
+            // Enhanced also responds to angular acceleration and pose gravity.
+            // Ease large inputs to avoid pinning the springs at their end stops.
+            b.gain = ease(b.gain, 35.0, 20.0);
+            b.gravity = ease(b.gravity, 10.0, 7.0);
+            if matches!(index, 3 | 4) {
+                b.gravity *= super::enhanced_physics::butt_gravity_scale(b.max_effect);
+            }
+            let chest_fit = if index < 3 && !self.male {
+                chest_reference_weight(authored)
+            } else {
+                0.0
+            };
+            if chest_fit > 0.0 {
+                // Match the earlier chest response at the reference layer.
+                // Keep all displacement and contact limits in the solver.
+                let blend = |normal: f32, reference: f32| normal + chest_fit * (reference - normal);
+                let amount = authored.max_effect.min(1.0);
+                b.gravity = blend(b.gravity, ease(1.28 * authored.gravity, 16.0, 5.0));
+                b.gain = blend(b.gain, ease(authored.gain, 45.0, 15.0));
+                b.spring *= blend(1.0, if index == 1 { 1.07 } else { 0.575 });
+                if index == 1 {
+                    b.max_effect = blend(b.max_effect, 3.0 * amount);
+                    // Retain the full damping endpoint above the 80% knee.
+                    let d = authored.damping.clamp(0.0, 1.0);
+                    let tail = ((d - 0.8) * 5.0).max(0.0);
+                    b.damping = blend(d, d / 16.0 + (15.0 / 16.0) * tail * tail);
+                } else if index == 2 {
+                    b.max_effect = blend(b.max_effect, amount * (3.4 - 0.4 * amount));
+                    b.damping *= blend(1.0, 0.82);
+                }
+            }
+            // The reference already includes the desired travel. Only the
+            // remaining fraction needs the standard translation correction.
+            if chest_fit < 1.0 {
+                standard[index] = Some(TranslationInput {
+                    authored,
+                    weight: 1.0 - chest_fit,
+                });
+            }
+        }
+        params.standard = Some(standard);
+        params
+    }
+
+    /// Empty body-motion profile for avatars or worn animesh that wear Bento
+    /// ears or a Bento tail without a `WT_PHYSICS` breast/belly/butt wearable.
+    pub fn appendages_only(male: bool) -> Params {
+        Params {
+            motions: [None; 6],
+            standard: None,
+            male,
+            soft_deform: SoftDeform {
+                breasts: 0.0,
+                belly: 0.0,
+                butt: 0.0,
+                bulge: 0.0,
+            },
+        }
+    }
+
+    pub fn behaviors(&self) -> [Option<Behavior>; 6] {
+        self.motions
+    }
+
+    pub fn is_male(&self) -> bool {
+        self.male
+    }
+
+    pub fn soft_deform(&self) -> SoftDeform {
+        self.soft_deform
     }
 
     #[cfg(test)]
     pub fn with(male: bool, motions: [Option<Behavior>; 6]) -> Params {
-        Params { motions, male }
+        Params {
+            motions,
+            male,
+            standard: None,
+            soft_deform: SoftDeform::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_soft_deform(mut self, soft_deform: SoftDeform) -> Self {
+        self.soft_deform = soft_deform;
+        self
     }
 }
 
-/// Which avatars move (AvatarPhysics, RenderAvatarPhysicsLODFactor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartStrengths {
+    pub hair: f32,
+    pub breasts: f32,
+    pub butt: f32,
+    pub belly: f32,
+    pub tail: f32,
+    pub ears: f32,
+}
+
+impl Default for PartStrengths {
+    fn default() -> Self {
+        Self {
+            hair: 1.0,
+            breasts: 1.0,
+            butt: 1.0,
+            belly: 1.0,
+            tail: 1.0,
+            ears: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TissueStrength {
+    pub master: f32,
+    /// Breast, belly and butt multipliers.
+    pub parts: [f32; 3],
+}
+
+impl From<f32> for TissueStrength {
+    fn from(master: f32) -> Self {
+        Self {
+            master: master.clamp(0.0, 1.0),
+            parts: [1.0; 3],
+        }
+    }
+}
+
+impl TissueStrength {
+    pub fn effective(self) -> [f32; 3] {
+        self.parts.map(|part| self.master * part)
+    }
+
+    pub fn motion(self, idx: usize) -> f32 {
+        let [breasts, belly, butt] = self.effective();
+        [breasts, breasts, breasts, butt, butt, belly][idx]
+    }
+}
+
+/// Which avatars move and which physics mode applies (`AvatarPhysics`,
+/// `RenderAvatarPhysicsLODFactor`, Enhanced mode / scope / strength, #1786).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub enabled: bool,
@@ -278,6 +530,18 @@ pub struct Config {
     pub detail: f32,
     /// Screen pixels per radian (height / vertical field of view).
     pub pixel_angle: f32,
+    /// Global mode (`Legacy` or `Enhanced`).
+    pub mode: Mode,
+    /// Who gets Enhanced when `mode == Mode::Enhanced`: 0 Me, 1 Friends, 2 Everyone.
+    pub apply_to: u8,
+    /// Overall motion scale (`0.0..=1.0`); scales amplitude without retuning wearables.
+    pub strength: f32,
+    pub tail_objects_while_sitting: bool,
+    pub parts: PartStrengths,
+    /// Fraction of regional wind applied to hair.
+    pub hair_wind: f32,
+    /// Enhanced jewelry strengths in earring, necklace and bracelet order.
+    pub jewelry: [f32; 3],
 }
 
 impl Default for Config {
@@ -286,6 +550,13 @@ impl Default for Config {
             enabled: true,
             detail: 1.0,
             pixel_angle: 900.0,
+            mode: Mode::Legacy,
+            apply_to: 2,
+            strength: 1.0,
+            tail_objects_while_sitting: true,
+            parts: PartStrengths::default(),
+            hair_wind: 1.0,
+            jewelry: [1.0; 3],
         }
     }
 }
@@ -293,6 +564,30 @@ impl Default for Config {
 impl Config {
     pub fn on(&self) -> bool {
         self.enabled && self.detail > 0.0
+    }
+
+    /// Effective mode for one avatar (`None` = physics off for this avatar).
+    /// `exception`: 0 preferences, 1 always Enhanced, 2 always Legacy, 3 off.
+    pub fn mode_for(&self, own: bool, friend: bool, exception: u8) -> Option<Mode> {
+        if !self.on() {
+            return None;
+        }
+        match exception {
+            3 => None,
+            1 => Some(Mode::Enhanced),
+            2 => Some(Mode::Legacy),
+            _ => match env_mode().unwrap_or(self.mode) {
+                Mode::Legacy => Some(Mode::Legacy),
+                Mode::Enhanced => {
+                    let allowed = match self.apply_to {
+                        0 => own,
+                        1 => own || friend,
+                        _ => true,
+                    };
+                    Some(if allowed { Mode::Enhanced } else { Mode::Legacy })
+                }
+            },
+        }
     }
 
     /// Whether an avatar `distance` m from the camera is updated: always our
@@ -331,9 +626,12 @@ struct Sample {
     joints: [(Vec3, Quat); 2],
 }
 
-/// The motions of one avatar.
+/// The motions of one avatar (Legacy 1D springs or Enhanced 3D viscoelastic).
 pub struct BodyPhysics {
     epoch: Instant,
+    mode: Mode,
+    strength: f32,
+    parts: PartStrengths,
     motions: [Motion; 6],
     last: Option<Sample>,
     /// Joint positions at the last step.
@@ -342,23 +640,174 @@ pub struct BodyPhysics {
     sim_t: f64,
     /// Interpolation between the last two steps at the frame time.
     alpha: f32,
+    enhanced: EnhancedPhysics,
 }
 
 impl BodyPhysics {
     pub fn new(now: Instant) -> Self {
         BodyPhysics {
             epoch: now,
+            mode: Mode::Legacy,
+            strength: 1.0,
+            parts: PartStrengths::default(),
             motions: [Motion::default(); 6],
             last: None,
             step_pos: [Vec3::ZERO; 2],
             sim_t: 0.0,
             alpha: 1.0,
+            enhanced: EnhancedPhysics::new(now),
         }
     }
 
-    /// Advance to `now`, the reference joints (mChest, mPelvis) at their
-    /// world position and rotation at that time.
+    pub fn set_mode_and_strength(&mut self, mode: Mode, strength: f32) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.last = None;
+            self.enhanced.hold();
+        }
+        self.strength = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 1.0 };
+    }
+
+    pub fn set_part_strengths(&mut self, parts: PartStrengths) {
+        self.parts = parts;
+    }
+
+    fn tissue_strength(&self) -> TissueStrength {
+        TissueStrength {
+            master: self.strength,
+            parts: [self.parts.breasts, self.parts.belly, self.parts.butt],
+        }
+    }
+
+    pub fn is_enhanced(&self) -> bool {
+        self.mode == Mode::Enhanced
+    }
+
+    /// Full pose-loop update in `mode` (`Legacy` or `Enhanced`).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_frame(
+        &mut self,
+        mode: Mode,
+        strength: f32,
+        rig: &PhysicsRig,
+        full_rig: &Rig,
+        base: &SkeletonBase,
+        params: &Params,
+        now: Instant,
+        root: (Vec3, Quat),
+        palette: &[[[f32; 4]; 4]],
+        contacts: ExternalContacts,
+    ) {
+        let skel_to_world = Mat4::from_rotation_translation(root.1, root.0);
+        self.update_frame_with_appendages(
+            mode,
+            strength,
+            rig,
+            full_rig,
+            base,
+            params,
+            now,
+            root,
+            skel_to_world,
+            palette,
+            contacts,
+            &AppendageGeometry::default(),
+            &AppendageContacts::default(),
+            &HairGeometry::default(),
+            &HairContacts::default(),
+            None,
+            Vec3::ZERO,
+        );
+    }
+
+    /// Full pose-loop update in `mode` (`Legacy` or `Enhanced`), including
+    /// length-scaled Bento ear, tail, and hair multi-bone chains and world/limb contacts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_frame_with_appendages(
+        &mut self,
+        mode: Mode,
+        strength: f32,
+        rig: &PhysicsRig,
+        full_rig: &Rig,
+        base: &SkeletonBase,
+        params: &Params,
+        now: Instant,
+        root: (Vec3, Quat),
+        skel_to_world: Mat4,
+        palette: &[[[f32; 4]; 4]],
+        contacts: ExternalContacts,
+        appendages: &AppendageGeometry,
+        appendage_contacts: &AppendageContacts,
+        hair: &HairGeometry,
+        hair_contacts: &HairContacts,
+        ground_z: Option<f32>,
+        wind_world: Vec3,
+    ) {
+        self.set_mode_and_strength(mode, strength);
+        match mode {
+            Mode::Enhanced => {
+                if let Some(erig) = rig.enhanced() {
+                    let [chest, torso, pelvis] = erig.bones;
+                    if let (Some(c), Some(t), Some(p)) = (
+                        joint_world(palette, chest, root),
+                        joint_world(palette, torso, root),
+                        joint_world(palette, pelvis, root),
+                    ) {
+                        let pose = PoseContext::from_palette_with_contacts(erig, full_rig, base, palette, contacts);
+                        let app_pose = erig
+                            .appendages
+                            .as_ref()
+                            .filter(|_| appendages.has_any())
+                            .map(|arig| AppendagePose::from_palette(arig, appendages, skel_to_world, palette, ground_z, appendage_contacts))
+                            .unwrap_or_default();
+                        let hair_pose = erig
+                            .hair
+                            .as_ref()
+                            .filter(|_| hair.has_any())
+                            .map(|hrig| HairPose::from_palette(hrig, skel_to_world, palette, ground_z).with_wind(wind_world))
+                            .unwrap_or_default();
+                        self.enhanced.update_with_appendages(
+                            erig,
+                            params,
+                            now,
+                            [c, t, p],
+                            pose,
+                            appendages,
+                            app_pose,
+                            appendage_contacts,
+                            hair,
+                            hair_pose,
+                            hair_contacts,
+                        );
+                        return;
+                    }
+                }
+                // Fallback if rig lacks extended collision joints.
+                self.mode = Mode::Legacy;
+                let [chest, pelvis] = rig.joints();
+                if let (Some(c), Some(p)) = (joint_world(palette, chest, root), joint_world(palette, pelvis, root)) {
+                    self.update_legacy(rig, params, now, [c, p]);
+                }
+            }
+            Mode::Legacy => {
+                let [chest, pelvis] = rig.joints();
+                if let (Some(c), Some(p)) = (joint_world(palette, chest, root), joint_world(palette, pelvis, root)) {
+                    self.update_legacy(rig, params, now, [c, p]);
+                }
+            }
+        }
+    }
+
+    /// Advance Legacy motions to `now`, the reference joints (mChest, mPelvis)
+    /// at their world position and rotation at that time.
+    #[cfg(test)]
     pub fn update(&mut self, rig: &PhysicsRig, params: &Params, now: Instant, joints: [(Vec3, Quat); 2]) {
+        self.set_mode_and_strength(Mode::Legacy, self.strength);
+        self.update_legacy(rig, params, now, joints);
+    }
+
+    fn update_legacy(&mut self, rig: &PhysicsRig, params: &Params, now: Instant, joints: [(Vec3, Quat); 2]) {
         for (((def, m), b), r) in MOTIONS.iter().zip(&mut self.motions).zip(&params.motions).zip(&rig.motions) {
             match b {
                 Some(b) if !m.active => {
@@ -446,6 +895,7 @@ impl BodyPhysics {
     /// (the avatar was not updated for a while).
     pub fn hold(&mut self) {
         self.last = None;
+        self.enhanced.hold();
     }
 
     /// Normalised position of an enabled motion at the frame time.
@@ -458,12 +908,18 @@ impl BodyPhysics {
     /// Collision volume offsets (joint, local offset before the parent's
     /// scale), summed per volume, for the motions' current positions.
     pub fn offsets(&self, rig: &PhysicsRig, params: &Params, out: &mut Vec<(usize, Vec3)>) {
+        if self.mode == Mode::Enhanced
+            && let Some(erig) = rig.enhanced()
+        {
+            self.enhanced.offsets(erig, rig, params, self.tissue_strength(), out);
+            return;
+        }
         out.clear();
         for ((k, b), r) in params.motions.iter().enumerate().zip(&rig.motions) {
             let Some(b) = b else {
                 continue;
             };
-            let pos = self.position(k);
+            let pos = scaled_legacy_pos(self.position(k), r.user, self.tissue_strength().motion(k));
             for d in &r.driven {
                 if !(if params.male { d.male } else { d.female }) {
                     continue;
@@ -484,18 +940,149 @@ impl BodyPhysics {
     /// The weight of each driven parameter at the frame time (the
     /// system body's morphs of them), for the avatar's sex.
     pub fn driven_weights(&self, rig: &PhysicsRig, params: &Params, out: &mut Vec<(i32, f32)>) {
+        if self.mode == Mode::Enhanced && rig.enhanced().is_some() {
+            self.enhanced.driven_weights(rig, params, self.tissue_strength(), out);
+            return;
+        }
         out.clear();
         for ((k, b), r) in params.motions.iter().enumerate().zip(&rig.motions) {
             let Some(b) = b else {
                 continue;
             };
-            let pos = self.position(k);
+            let pos = scaled_legacy_pos(self.position(k), r.user, self.tissue_strength().motion(k));
             for &(id, min, max, female, male) in &r.weights {
                 if if params.male { male } else { female } {
                     out.push((id, rescale(pos, b.max_effect, min, max)));
                 }
             }
         }
+    }
+
+    /// Gravity-driven shape and bounce of `[LEFT_PEC, RIGHT_PEC]`
+    /// in `mChest` local space when running in [`Mode::Enhanced`].
+    pub(super) fn pec_poses(&self, rig: &PhysicsRig, params: &Params) -> Option<(usize, [PecPose; 2])> {
+        if self.mode == Mode::Enhanced
+            && let Some(erig) = rig.enhanced()
+        {
+            let poses = self.enhanced.pec_poses(erig, params, self.strength * self.parts.breasts)?;
+            return Some((erig.bones[0], poses));
+        }
+        None
+    }
+
+    /// Previous-frame simulated world-space ear and tail link tips for contact gathering.
+    pub fn appendage_sim_probes(&self) -> AppendageSimProbes {
+        if self.mode == Mode::Enhanced {
+            self.enhanced.appendage_sim_probes()
+        } else {
+            AppendageSimProbes::default()
+        }
+    }
+
+    /// Previous-frame simulated world-space hair strand tips for contact gathering.
+    pub fn hair_sim_probes(&self) -> HairSimProbes {
+        if self.mode == Mode::Enhanced {
+            self.enhanced.hair_sim_probes()
+        } else {
+            HairSimProbes::default()
+        }
+    }
+
+    /// Compose interpolated Bento ear and tail chain physics onto `palette` in [`Mode::Enhanced`].
+    pub fn apply_appendages(&self, rig: &PhysicsRig, appendages: &AppendageGeometry, palette: &mut [[[f32; 4]; 4]]) {
+        if self.mode == Mode::Enhanced
+            && let Some(erig) = rig.enhanced()
+        {
+            self.enhanced.apply_appendages(
+                erig,
+                appendages,
+                self.strength * self.parts.ears,
+                self.strength * self.parts.tail,
+                palette,
+            );
+        }
+    }
+
+    /// Write GPU hair weight-transfer & multi-strand collision deformation matrices into `palette`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_hair_deform(
+        &self,
+        rig: &PhysicsRig,
+        full_rig: &Rig,
+        base: &SkeletonBase,
+        hair: &HairGeometry,
+        skel_to_world: Mat4,
+        palette: &mut [[[f32; 4]; 4]],
+    ) {
+        if self.mode == Mode::Enhanced
+            && let Some(erig) = rig.enhanced()
+        {
+            self.enhanced
+                .write_hair_deform(erig, full_rig, base, hair, skel_to_world, self.strength * self.parts.hair, palette);
+        } else {
+            HairPhysics::clear_palette(palette);
+        }
+    }
+
+    pub(super) fn pose_body(
+        &mut self,
+        rig: &PhysicsRig,
+        source: Option<&std::sync::Arc<super::body_proxy::BodyCage>>,
+        palette: &[[[f32; 4]; 4]],
+    ) {
+        self.enhanced.cage = if self.mode == Mode::Enhanced
+            && let (Some(mesh), Some(erig)) = (source, rig.enhanced())
+        {
+            self.enhanced.pose_cage(mesh, erig, palette)
+        } else {
+            None
+        };
+    }
+
+    pub(super) fn posed_body(&self) -> Option<&super::body_proxy::PosedCage> {
+        self.enhanced.cage.as_deref()
+    }
+
+    /// Write contact and secondary surface motion into the Enhanced palette.
+    pub fn write_soft_deform(
+        &mut self,
+        rig: &PhysicsRig,
+        full_rig: &Rig,
+        base: &SkeletonBase,
+        params: &Params,
+        palette: &mut [[[f32; 4]; 4]],
+    ) {
+        if let Some(slot) = palette.get_mut(super::anim::AVATAR_SOFT_DEFORM) {
+            slot[3][3] = 0.0;
+        }
+        if self.mode == Mode::Enhanced
+            && let Some(erig) = rig.enhanced()
+        {
+            let strength = self.tissue_strength();
+            self.enhanced.write_soft_deform(erig, full_rig, base, params, strength, palette);
+        }
+    }
+}
+
+fn scaled_legacy_pos(pos: f32, user: f32, strength: f32) -> f32 {
+    user + (pos - user) * strength.clamp(0.0, 1.0)
+}
+
+/// Centred, gravity-free copy of one standard spring. The displacement
+/// is already projected on the motion's axis. Using X here keeps the
+/// regular velocity and damping calculation while omitting gravity.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct TranslationSpring(Motion);
+
+impl TranslationSpring {
+    pub(super) fn travel(&mut self, behavior: &Behavior, displacement: f32) -> f32 {
+        if !self.0.active {
+            self.0.position = 0.5;
+            self.0.active = true;
+        }
+        let inertial = Behavior { drag: 0.0, ..*behavior };
+        step(&mut self.0, &inertial, 0.5, Vec3::X, Vec3::X * displacement, STEP);
+        rescale(self.0.position.clamp(0.0, 1.0), behavior.max_effect, -1.0, 1.0)
     }
 }
 
@@ -568,6 +1155,49 @@ pub fn apply(rig: &Rig, offsets: &[(usize, Vec3)], palette: &mut [[[f32; 4]; 4]]
         t[0] += delta.x;
         t[1] += delta.y;
         t[2] += delta.z;
+    }
+}
+
+/// Apply the same anchored, volume-preserving change to the skeleton
+/// seen by the fitted skin, rigged attachments and the collision cage.
+/// Scale around the chest-wall anchor before applying the lean.
+pub(super) fn apply_pec_poses(chest: usize, poses: &[PecPose; 2], palette: &mut [[[f32; 4]; 4]]) {
+    let Some(chest_m) = palette.get(chest).map(Mat4::from_cols_array_2d) else {
+        return;
+    };
+    let (_, chest_rot, _) = chest_m.to_scale_rotation_translation();
+    if !chest_rot.is_finite() {
+        return;
+    }
+    let chest_rot = chest_rot.normalize();
+    for &PecPose {
+        joint,
+        rotation,
+        stretch,
+        depth,
+    } in poses
+    {
+        let Some(dst) = palette.get_mut(joint) else { continue };
+        let m = Mat4::from_cols_array_2d(dst);
+        let pivot = m.w_axis.truncate() - chest_rot * Vec3::X * depth;
+        let rot = (chest_rot * rotation * chest_rot.inverse()).normalize();
+        // Retain the original upright spring transform exactly, including
+        // any nonuniform scaling inherited from the shaped skeleton.
+        let posed = if stretch == Vec3::ONE {
+            if rotation == Quat::IDENTITY {
+                continue;
+            }
+            let tilt = Mat4::from_translation(pivot) * Mat4::from_quat(rot) * Mat4::from_translation(-pivot);
+            tilt * m
+        } else {
+            // Scale along the rib cage axes about the same pivot as the
+            // rotation. The determinant of the additional transform is 1.
+            let to_pivot = Mat4::from_rotation_translation(chest_rot, pivot);
+            to_pivot * Mat4::from_scale_rotation_translation(stretch, rotation, Vec3::ZERO) * to_pivot.inverse() * m
+        };
+        if posed.is_finite() {
+            *dst = posed.to_cols_array_2d();
+        }
     }
 }
 
@@ -692,6 +1322,57 @@ mod tests {
         weights.insert(10014, 1.0);
         let params = Params::from_weights(&rig, &weights, true).expect("belly physics");
         assert!(params.motions[5].is_some() && params.motions[1].is_none());
+    }
+
+    #[test]
+    fn body_contacts_only_read_standard_physics_parameters() {
+        let lib = library();
+        let rig = PhysicsRig::new(&lib.shape_params, &lib.rig).unwrap();
+        let params = Params::from_lookup(
+            &rig,
+            |id| {
+                assert!((10000..=10032).contains(&id));
+                (id == 10021).then_some(1.0)
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(params.soft_deform(), SoftDeform::default());
+        assert_eq!(params.for_enhanced().soft_deform(), params.soft_deform());
+        assert_eq!(Params::appendages_only(false).for_enhanced().soft_deform().butt, 0.0);
+        assert!(Params::from_lookup(&rig, |_| Some(0.0), false).is_none());
+    }
+
+    #[test]
+    fn enhanced_effect_preserves_the_standard_range_and_eases_extreme_wearables() {
+        let mut previous = 0.0;
+        for byte in 1..=255 {
+            let effect = byte as f32 * 3.0 / 255.0;
+            let authored = Behavior {
+                gain: 100.0,
+                gravity: 30.0,
+                ..behavior(effect)
+            };
+            let standard = Params::with(false, [Some(authored); 6]);
+            let enhanced = standard.for_enhanced();
+            assert_eq!(standard.motions, [Some(authored); 6]);
+            let response = enhanced.motions[0].unwrap().max_effect;
+            assert!(response > previous && response <= 1.4);
+            if byte <= 85 {
+                assert_eq!(response, effect);
+            } else {
+                assert!(response < effect);
+            }
+            for axis in enhanced.motions.into_iter().flatten() {
+                assert_eq!(axis.max_effect, response);
+                assert!(axis.gain <= 51.0 && axis.gravity <= 16.0);
+                assert_eq!(
+                    (axis.mass, axis.spring, axis.damping),
+                    (authored.mass, authored.spring, authored.damping)
+                );
+            }
+            previous = response;
+        }
     }
 
     #[test]

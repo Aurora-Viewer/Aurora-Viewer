@@ -3247,6 +3247,31 @@ impl App {
         }
     }
 
+    fn poll_hair_names(&mut self, now: Instant) {
+        let batches = self.scene.take_hair_name_requests(&self.world, now);
+        if batches.is_empty() {
+            return;
+        }
+
+        let kept: HashSet<_> = self
+            .build
+            .highlighted(&self.world)
+            .into_iter()
+            .chain(self.inspect_prims())
+            .filter_map(|(idx, _)| self.world.objects.get(idx).map(|o| o.key))
+            .chain(
+                self.object_profile
+                    .object
+                    .and_then(|id| self.world.objects.index_of_uuid(&id))
+                    .and_then(|idx| self.world.objects.get(idx))
+                    .map(|o| o.key),
+            )
+            .collect();
+        for command in area_search::property_commands(batches, &kept) {
+            self.send(command);
+        }
+    }
+
     fn send(&mut self, cmd: NetCommand) {
         self.send_from(cmd, uuid::Uuid::nil());
     }
@@ -5504,6 +5529,7 @@ impl App {
                     self.area_search_feed.on_closed_properties(&props);
                 }
                 self.report_abuse_properties(&props);
+                self.scene.on_hair_object_properties(&mut self.world, &props);
                 self.world.on_hud_properties(&props);
                 self.scene.particles.on_properties(&props);
                 self.interactions.on_properties(&props);
@@ -14411,6 +14437,24 @@ impl App {
                 enabled: self.settings.avatar_physics,
                 detail: self.settings.avatar_physics_detail,
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
+                mode: crate::scene::body_physics::Mode::from_u8(self.settings.avatar_physics_mode),
+                apply_to: self.settings.avatar_physics_apply_to,
+                strength: self.settings.avatar_physics_strength,
+                tail_objects_while_sitting: self.settings.avatar_physics_tail_objects_while_sitting,
+                parts: crate::scene::body_physics::PartStrengths {
+                    hair: self.settings.avatar_physics_hair,
+                    breasts: self.settings.avatar_physics_breasts,
+                    butt: self.settings.avatar_physics_butt,
+                    belly: self.settings.avatar_physics_belly,
+                    tail: self.settings.avatar_physics_tail,
+                    ears: self.settings.avatar_physics_ears,
+                },
+                hair_wind: self.settings.avatar_physics_hair_wind,
+                jewelry: [
+                    self.settings.avatar_physics_earrings,
+                    self.settings.avatar_physics_necklaces,
+                    self.settings.avatar_physics_bracelets,
+                ],
             };
             self.scene.lod_factor = self.settings.lod_factor;
             self.scene.set_pbr_enabled(&mut self.world, self.settings.pbr_enabled);
@@ -14630,6 +14674,7 @@ impl App {
             // the people lists' menus check the saved choice, before the
             // blocked residents' silhouettes below (allocation kept)
             self.world.render_exceptions.clone_from(&exceptions);
+            self.world.physics_exceptions = self.settings.physics_exceptions_map();
             // blocked residents: grey silhouettes (FIRE-11783)
             for id in self.world.mutes.blocked_ids() {
                 exceptions.insert(id, 3);
@@ -15263,6 +15308,7 @@ impl App {
             if let Some(wants) = self.scene.textures.take_host_wants() {
                 self.send(NetCommand::SyncHostImages(wants));
             }
+            self.poll_hair_names(Instant::now());
             texture_frame = Some(frame_time);
         } else {
             let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
@@ -26878,8 +26924,13 @@ impl ApplicationHandler for App {
                     crate::demo::physics::HOP_ANIM,
                     Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::physics::animation(mode), &rig)),
                 );
-                if mode == crate::demo::physics::Mode::Off {
-                    self.settings.avatar_physics = false;
+                match mode {
+                    crate::demo::physics::Mode::Off => self.settings.avatar_physics = false,
+                    crate::demo::physics::Mode::Legacy => self.settings.avatar_physics_mode = 0,
+                    crate::demo::physics::Mode::Enhanced | crate::demo::physics::Mode::Spin => {
+                        self.settings.avatar_physics_mode = 1;
+                    }
+                    _ => {}
                 }
             }
             if let Some(mode) = crate::demo::deform::mode() {
@@ -29611,6 +29662,9 @@ impl ApplicationHandler for App {
                     self.scene.install_demo_hair(&mut g.renderer, hair);
                 }
                 for ev in crate::demo::hair_events(hair, crate::demo::crowd_count().unwrap_or(0)) {
+                    if let NetEvent::ObjectProperties(properties) = &ev {
+                        self.scene.on_hair_object_properties(&mut self.world, properties);
+                    }
                     self.world.apply(ev);
                 }
             }

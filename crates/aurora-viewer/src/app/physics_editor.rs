@@ -226,7 +226,20 @@ impl App {
         if let Some(item) = self.physics_ui.update(&mut self.world) {
             self.open_physics_editor(item);
         }
-        let actions = ui::physics::show(ctx, p, &mut self.world, &mut self.physics_ui, self.settings.avatar_physics);
+        let config = crate::scene::body_physics::Config {
+            mode: crate::scene::body_physics::Mode::from_u8(self.settings.avatar_physics_mode),
+            ..Default::default()
+        };
+        let enhanced = config.mode_for(true, false, self.settings.physics_exception(&self.world.agent_id))
+            == Some(crate::scene::body_physics::Mode::Enhanced);
+        let actions = ui::physics::show(
+            ctx,
+            p,
+            &mut self.world,
+            &mut self.physics_ui,
+            self.settings.avatar_physics,
+            enhanced,
+        );
         self.demo_physics_drag();
         for action in actions {
             self.physics_action(action);

@@ -671,12 +671,16 @@ mod tests {
         }
         let material = uuid::Uuid::from_u128(5);
         scene.legacy_mats.insert(material, Default::default());
+        let chest = (uuid::Uuid::from_u128(6), 2, true);
+        scene.chest_decode_cache.pending.insert(chest);
+        let reply = scene.chest_decode_cache.tx.clone();
         let downloaded = uuid::Uuid::from_u128(4);
         scene.anims.get(&downloaded);
         let built_in = scene.anims.local_ids();
         assert!(!built_in.is_empty());
 
         assert!(!scene.change_store(&dir));
+        assert!(scene.chest_decode_cache.pending.contains(&chest));
         assert!(scene.geoms.contains_key(&mesh), "the same grid: a relog keeps everything");
 
         // still held by the Build window's mesh details at the logout
@@ -684,6 +688,8 @@ mod tests {
         scene.inspected_mesh = Some(uuid::Uuid::from_u128(1));
         let next = dir.join("next");
         assert!(scene.change_store(&next));
+        assert!(scene.chest_decode_cache.pending.is_empty());
+        assert!(reply.send((chest, None)).is_err(), "a previous grid's reply has no receiver");
         assert!(scene.inspected_mesh.is_none());
         assert_eq!(scene.textures.cache_dir(), next);
         assert!(!scene.geoms.contains_key(&mesh) && !scene.geoms.contains_key(&sculpt));

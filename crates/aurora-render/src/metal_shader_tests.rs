@@ -155,6 +155,10 @@ fn modules() -> Vec<Module> {
         "common.wgsl",
         "shadow_plane.wgsl",
         "softbox_shadow.wgsl",
+        "jewelry.wgsl",
+        "finger_contacts.wgsl",
+        "chest_motion.wgsl",
+        "lower_motion.wgsl",
         "water_spectrum.wgsl",
         "object.wgsl",
         "env.wgsl",
@@ -304,6 +308,8 @@ fn modules() -> Vec<Module> {
         // the skinning's matrices, worked out once for every view
         plain!("skin_products.wgsl"),
         plain!("pick_bounds.wgsl"),
+        // The shared hair pass is built only on devices with ray queries.
+        traced("hair pose", &["hair_read.wgsl", "hair_pose.wgsl"], crate::hair_pose::source),
         // contact shadows: Bend's and the variants, and a photo's sample counts
         module("contact shadows, Bend", &["contact_shadows.wgsl"], |_| {
             crate::contact_shadows::variant_source(crate::contact_shadows::Variant::Bend)
@@ -370,8 +376,8 @@ fn modules() -> Vec<Module> {
                 ])
             },
         ),
-        traced("rt pose", &["rt_common.wgsl", "rt_pose.wgsl"], |_| {
-            rt(&[include_str!("shaders/rt_pose.wgsl")])
+        traced("rt pose", &["rt_common.wgsl", "hair_read.wgsl", "rt_pose.wgsl"], |_| {
+            rt(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")])
         }),
         traced(
             "rt lights",
