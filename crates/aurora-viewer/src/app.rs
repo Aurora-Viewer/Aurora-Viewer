@@ -8250,8 +8250,9 @@ impl App {
         }
         // an Omnifilter rule's "Gotopage" (callback_load_url ->
         // LLWeb::loadURL): web links only, through the same link
-        // checks and browser routing as a click on "Go to page"
-        for u in self.world.take_omnifilter_urls() {
+        // checks and browser routing as a click on "Go to page"; over the
+        // photo mode they wait for its end
+        for u in self.world.take_omnifilter_urls(full_frame) {
             if u.starts_with("https://") || u.starts_with("http://") {
                 self.open_web_link(u, None);
             }
