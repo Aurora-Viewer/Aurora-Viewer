@@ -646,6 +646,9 @@ enum Layers {
     ReplaceAll,
 }
 
+/// Layers of clothing worn at most, of all types together.
+pub(crate) const MAX_CLOTHING_LAYERS: usize = 60;
+
 /// Port of LLWearableData::canAddWearable (indra/llappearance/llwearabledata.cpp)
 /// for clothing of wearable type `kind`, on the planned COF: one physics
 /// layer at most, other clothing below MAX_CLOTHING_LAYERS (60) in all.
@@ -658,7 +661,7 @@ fn can_add_clothing(inv: &Inventory, links: &[OutfitLink], kind: u32) -> bool {
     if kind == u32::from(crate::physics_editor::KIND) {
         !clothing.any(|it| it.flags & 0xff == kind)
     } else {
-        clothing.count() < 60
+        clothing.count() < MAX_CLOTHING_LAYERS
     }
 }
 
@@ -1439,6 +1442,22 @@ fn drop_coalesced(inv: &Inventory, links: &mut Vec<OutfitLink>) {
 /// layers worn share this order, so a list shows what the avatar wears.
 pub fn layer_rank(link: &OutfitLink, kind: u32) -> (u32, String) {
     (layer_order(&link.desc, kind).unwrap_or(u32::MAX), link.name.to_lowercase())
+}
+
+/// The top layer of clothing type `kind` in the current outfit: the one that
+/// goes when another takes its place (`wear_link`).
+pub(crate) fn top_layer(inv: &Inventory, kind: u32) -> Option<&InvItem> {
+    let links = folder_links(inv, cof(inv)?);
+    let layer = |link: &OutfitLink| {
+        inv.items
+            .get(&link.target)
+            .is_some_and(|it| it.asset_type == 5 && it.flags & 0xff == kind)
+    };
+    let top = links
+        .iter()
+        .filter(|link| !link.folder && layer(link))
+        .max_by_key(|link| layer_rank(link, kind))?;
+    inv.items.get(&top.target)
 }
 
 fn layer_order(desc: &str, kind: u32) -> Option<u32> {

@@ -25,7 +25,7 @@ fn bench() -> Bench {
 }
 
 fn about(b: &Bench) -> bool {
-    b.text_at(tr!("command-search-help-about")).is_some()
+    b.text_at(tr!("command-search-help-finds")).is_some()
 }
 
 /// The middle of the `?` in the field.
@@ -44,6 +44,8 @@ fn every_word_of_the_help_brings_the_row_its_line_tells_of() {
         // (what follows is made from the landmark)
         "place:",
         "graphics.0:draw_distance",
+        // (only where there are tabs: `tabs_tests.rs` chooses it)
+        "tab",
         "answer:calc",
         "answer:calc",
         "answer:timer",
@@ -56,9 +58,14 @@ fn every_word_of_the_help_brings_the_row_its_line_tells_of() {
     let now = Now {
         place: Some(PLACE),
         timers: true,
+        tabs: false,
     };
     let mut wrong = Vec::new();
     for (example, key) in EXAMPLES.iter().zip(brings) {
+        if key == "tab" {
+            assert!((example.typed)(&now).is_none());
+            continue;
+        }
         let Some(Typed::Try(typed)) = (example.typed)(&now) else {
             panic!("{key} is not proposed");
         };
@@ -84,7 +91,8 @@ fn every_word_of_the_help_brings_the_row_its_line_tells_of() {
 fn a_word_chosen_only_goes_into_the_field() {
     let mut b = bench();
     let settings = saved(&b);
-    for n in 0..EXAMPLES.len() {
+    // (without the one of the tabs, not shown here)
+    for n in 0..EXAMPLES.len() - 1 {
         b.clear();
         b.type_in("?");
         assert!(about(&b), "{n}");
@@ -268,7 +276,7 @@ fn the_help_fits_the_list_and_scrolls_with_a_larger_text() {
     let mut b = bench();
     b.type_in("?");
     b.idle(5);
-    let (first, last) = (tr!("command-search-help-about"), tr!("command-search-help-escape"));
+    let (first, last) = (tr!("command-search-help-finds"), tr!("command-search-help-escape"));
     let palette = b.ctx.memory(|m| m.area_rect(popup_id())).expect("the palette").height();
     let most = 9.0 * 40.0 + 45.0;
     assert!(visible(&b, first) && visible(&b, last), "{palette}");

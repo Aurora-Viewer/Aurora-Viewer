@@ -8,13 +8,19 @@
 //! Command Search.
 
 mod calc;
+pub(crate) mod demo;
 mod entries;
 mod help;
+mod items;
+mod kinds;
 mod list;
 #[cfg(test)]
 mod list_tests;
+mod names;
 mod order;
 pub(crate) mod rank;
+#[cfg(test)]
+mod tabs_tests;
 mod timer;
 pub(crate) mod usage;
 
@@ -56,6 +62,23 @@ pub(crate) enum Action {
         name: String,
     },
     StopTimer(u64),
+    /// The item of an environment, in Inventory.
+    ShowEnvironment {
+        asset: Uuid,
+        name: String,
+    },
+    Item(Uuid, ItemDo),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemDo {
+    /// Puts it on beside what is worn; a body part takes the other's place.
+    Add,
+    TakeOff,
+    /// Puts it on in place of what is worn there.
+    Wear,
+    Open,
+    Show,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -106,6 +129,8 @@ pub(crate) struct CommandSearch {
     /// Kept while the palette is closed: thousands of landmarks are not
     /// listed again at each opening.
     saved: entries::Saved,
+    /// As the landmarks: the names of the inventory are not read again.
+    names: names::Names,
     usage: usage::Usage,
     /// They run on while the palette is closed.
     pub(crate) timers: timer::Timers,
@@ -130,6 +155,8 @@ fn restores_focus(clicked_outside: bool, action: Option<&Action>) -> bool {
                     | Action::TeleportHome
                     | Action::ShowOnMap(_)
                     | Action::LogOut
+                    | Action::ShowEnvironment { .. }
+                    | Action::Item(_, ItemDo::Open | ItemDo::Show)
             )
         )
 }
@@ -225,6 +252,7 @@ impl CommandSearch {
         *self = Self {
             usage: std::mem::take(&mut self.usage),
             saved: std::mem::take(&mut self.saved),
+            names: std::mem::take(&mut self.names),
             timers: std::mem::take(&mut self.timers),
             unsaved: self.unsaved,
             ..Self::default()
@@ -325,7 +353,7 @@ impl CommandSearch {
         self.list.lit_name()
     }
 
-    /// `show_with` without the settings.
+    /// `show_in` without a world and its tabs, nor the settings.
     #[cfg(test)]
     pub(crate) fn show(
         &mut self,
@@ -338,8 +366,24 @@ impl CommandSearch {
         self.show_with(ctx, p, panels, status, sources, None)
     }
 
+    /// `show_in` without a world and its tabs.
+    #[cfg(test)]
     pub(crate) fn show_with(
         &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        panels: &mut Panels,
+        status: &StatusInfo<'_>,
+        sources: Sources<'_>,
+        preferences: Option<Preferences<'_>>,
+    ) -> (BarAction, Option<Action>) {
+        self.show_in(None, ctx, p, panels, status, sources, preferences)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show_in(
+        &mut self,
+        world: Option<&crate::world::World>,
         ctx: &egui::Context,
         p: &Palette,
         panels: &mut Panels,
@@ -361,19 +405,21 @@ impl CommandSearch {
         let width = WIDTH.min(screen.width());
         let pos = place(screen);
         let room = (screen.bottom() - pos.y - BELOW).max(120.0);
-        let (list, saved, usage) = (&mut self.list, &mut self.saved, &mut self.usage);
+        let (list, saved, names, usage) = (&mut self.list, &mut self.saved, &mut self.names, &mut self.usage);
         let timers = &self.timers;
         list.take_escape(ctx);
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
             // (the frame of a menu is around it)
             ui.set_width((width - 10.0).max(1.0));
             let mut frame = list::Frame {
+                world,
                 p,
                 panels,
                 status,
                 sources,
                 preferences,
                 saved,
+                names,
                 usage,
                 timers,
                 bar: &mut bar,
@@ -441,6 +487,15 @@ impl CommandSearch {
                 "escape" => Key::Escape,
                 "page" => {
                     input.events.extend(stroke(Key::Enter, Modifiers::COMMAND));
+                    return;
+                }
+                // the palette once more, and what was typed there
+                "again" => {
+                    self.open = true;
+                    return;
+                }
+                "type" => {
+                    input.events.push(egui::Event::Text(query.to_owned()));
                     return;
                 }
                 "clear" => {

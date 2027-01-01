@@ -684,6 +684,12 @@ impl App {
                 format!(
                     "@setsphere=n,setsphere_mode:{number}=force,setsphere_origin:1=force,setsphere_distmin:2=force,setsphere_distmax:15=force,setsphere_valuemin:0=force,setsphere_valuemax:{strength}=force,setsphere_param:{params}=force"
                 )
+            } else if scenario == "locked-jacket" {
+                self.panels.settings = false;
+                "@remoutfit:jacket=n".to_owned()
+            } else if scenario == "all-hidden" {
+                self.panels.settings = false;
+                "@showinv=n,shownames=n,showloc=n".to_owned()
             } else if scenario == "resolution" {
                 self.panels.settings = false;
                 "@setdebug_renderresolutiondivisor:12=force".to_owned()

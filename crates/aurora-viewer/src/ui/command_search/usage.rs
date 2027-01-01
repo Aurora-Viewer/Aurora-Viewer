@@ -48,6 +48,8 @@ pub(crate) struct Usage {
     /// Where it is kept; `None`: for the session only (nobody logged in,
     /// the tests, a demo).
     path: Option<PathBuf>,
+    /// Another number after each change.
+    changes: u64,
     /// The file that could not be read, in place of `path`: nothing is
     /// written over it until it is asked to go (`clear`).
     unread: Option<PathBuf>,
@@ -75,6 +77,7 @@ impl Usage {
             return Self {
                 entries: owed.map(|bytes| parse(&bytes)).unwrap_or_default(),
                 path: Some(path),
+                changes: 0,
                 unread: None,
             };
         }
@@ -82,11 +85,13 @@ impl Usage {
             Published::Bytes(bytes) => Self {
                 entries: parse(&bytes),
                 path: Some(path),
+                changes: 0,
                 unread: None,
             },
             Published::Absent => Self {
                 entries: Vec::new(),
                 path: Some(path),
+                changes: 0,
                 unread: None,
             },
             // not replaced by what this session makes of it
@@ -105,6 +110,7 @@ impl Usage {
         if key.is_empty() || key.len() > LONGEST_KEY {
             return;
         }
+        self.changes += 1;
         match self.entries.iter_mut().find(|used| used.key == key) {
             Some(used) => {
                 used.score = used.score(now) + 1.0;
@@ -144,7 +150,12 @@ impl Usage {
     pub(crate) fn clear(&mut self) {
         self.path = self.path.take().or(self.unread.take());
         self.entries.clear();
+        self.changes += 1;
         self.save();
+    }
+
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// Written on the save thread; the file goes with its last entry.

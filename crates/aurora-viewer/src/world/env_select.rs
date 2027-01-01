@@ -196,6 +196,14 @@ impl SettingsCatalog {
         Self::from_items(items.into_iter().map(|(it, _)| it))
     }
 
+    /// The item of these lists with `asset`, of several the one named `name`.
+    pub fn item_of(&self, asset: Uuid, name: &str) -> Option<Uuid> {
+        let lists = [&self.sky, &self.water, &self.day];
+        let mut same = lists.into_iter().flatten().filter(|choice| choice.asset == asset);
+        let first = same.clone().next()?.item;
+        Some(same.find(|choice| choice.name == name).map_or(first, |choice| choice.item))
+    }
+
     /// Settings items of one type an editor can load (LLFloaterSettingsPicker
     /// filtered by type): (item, name), the user's before the library's,
     /// Trash and Marketplace listings left out.

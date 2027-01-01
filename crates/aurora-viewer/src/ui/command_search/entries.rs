@@ -4,6 +4,7 @@
 //! (`toolbar::commands::scope`), so a command keeps its own rules and runs
 //! through its own handler.
 
+use super::kinds::Kind;
 use super::rank::Text;
 use super::{Action, Sources};
 use crate::theme::Palette;
@@ -43,6 +44,15 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    /// The tab it is under.
+    pub(super) fn kind(&self) -> Kind {
+        match &self.run {
+            Run::Act(Action::Teleport { .. } | Action::ShowOnMap(_)) => Kind::Places,
+            Run::Act(Action::Environment(_)) => Kind::Inventory,
+            _ => Kind::Settings,
+        }
+    }
+
     pub(super) fn new(key: String, icon: &str, name: &str, place: &str, run: Run) -> Self {
         Self {
             text: Text::new(name, place, ""),

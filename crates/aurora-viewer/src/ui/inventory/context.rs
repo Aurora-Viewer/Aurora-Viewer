@@ -114,6 +114,46 @@ pub(super) fn wear_toggle(it: &aurora_net::inventory::InvItem, worn: bool, prefs
     })
 }
 
+/// Something wearable that is in the marketplace listings.
+pub(crate) fn listed_for_sale(inv: &Inventory, id: Uuid) -> bool {
+    let wearable = rules::original(inv, id)
+        .and_then(|original| inv.items.get(&original))
+        .filter(|it| matches!(it.asset_type, 5 | 6 | 13));
+    let root = crate::world::marketplace::root(inv);
+    wearable
+        .zip(root)
+        .is_some_and(|(item, root)| rules::under(inv, id, root) || (item.id != id && rules::under(inv, item.id, root)))
+}
+
+/// What Command Search does with a wearable of ours: a double-click that
+/// always adds (`wear_toggle`), whatever the double-click preferences say:
+/// after a few letters typed, nothing worn is to go by mistake.
+pub(crate) fn add_or_take_off(inv: &Inventory, id: Uuid, worn: bool) -> Option<Wear> {
+    let prefs = InventoryPreferences {
+        double_click_add_objects: true,
+        double_click_add_clothes: true,
+        ..Default::default()
+    };
+    let item = inv.items.get(&id).filter(|it| matches!(it.asset_type, 5 | 6 | 13))?;
+    if listed_for_sale(inv, id) || rules::library(inv, id) {
+        return None;
+    }
+    wear_toggle(item, worn, &prefs, id)
+}
+
+/// What "Open" does with an item Command Search found. The keyboard goes back
+/// to no list: Inventory need not be open.
+pub(crate) fn open_found(inv: &Inventory, id: Uuid, st: &mut InventoryUi) -> Vec<InvAction> {
+    let mut actions = Vec::new();
+    open(inv, id, st, &mut actions);
+    for action in &mut actions {
+        if let InvAction::Preview(_, back) = action {
+            *back = None;
+        }
+    }
+    actions
+}
+
 /// The "Open" entry, and the double-click of what is not worn: objects,
 /// clothing and body parts never come here (`double_click`).
 /// AlertMerchantListingCannotWear (LLInventoryAction::doToSelected,
@@ -121,13 +161,7 @@ pub(super) fn wear_toggle(it: &aurora_net::inventory::InvItem, worn: bool, prefs
 /// listings, active or not. The Legacy Viewer checks it on "open" only, and
 /// a double-click there still wears the item: here neither does.
 pub(super) fn listing_wear(inv: &Inventory, id: Uuid, st: &mut InventoryUi) -> bool {
-    let wearable = rules::original(inv, id)
-        .and_then(|original| inv.items.get(&original))
-        .filter(|it| matches!(it.asset_type, 5 | 6 | 13));
-    if let Some(item) = wearable
-        && let Some(root) = crate::world::marketplace::root(inv)
-        && (rules::under(inv, id, root) || (item.id != id && rules::under(inv, item.id, root)))
-    {
+    if listed_for_sale(inv, id) {
         st.message = aurora_i18n::tr!("marketplace-alert-cannot-wear").into();
         return true;
     }
@@ -483,6 +517,29 @@ mod tests {
             open(&inv, hoodie, &mut st, &mut actions);
             assert!(actions.is_empty());
             assert_eq!(st.message, aurora_i18n::tr!("marketplace-alert-cannot-wear"));
+        }
+    }
+    #[test]
+    fn what_command_search_found_opens_as_from_the_inventory() {
+        let mut inv = Inventory::default();
+        let creator = Uuid::from_u128(7);
+        let mut opened = |number: u128, asset_type: i32| {
+            let id = Uuid::from_u128(number);
+            inv.add_items(vec![aurora_net::inventory::InvItem {
+                id,
+                asset_type,
+                creator,
+                ..Default::default()
+            }]);
+            open_found(&inv, id, &mut InventoryUi::default())
+        };
+        assert!(
+            matches!(opened(101, 2)[..], [InvAction::Profile(id)] if id == creator),
+            "a calling card"
+        );
+        assert!(matches!(opened(102, 21)[..], [InvAction::Gesture(_)]));
+        for (number, asset_type) in [(103, 7), (104, 10), (105, 0)] {
+            assert!(matches!(opened(number, asset_type)[..], [InvAction::Preview(id, None)] if id == Uuid::from_u128(number)));
         }
     }
     #[test]
