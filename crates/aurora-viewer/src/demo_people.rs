@@ -22,6 +22,9 @@
 //! `blocked-parts`: one more resident, blocked in part on this PC only).
 //! `friends-legacy` and `sets-legacy`: the Friends and Contact sets tabs in
 //! Firestorm's look.
+//! `friends-invisible`, `sets-invisible` and `rows-invisible`: the wolf, who
+//! stands near us, is offline for the friend list, as a friend who went
+//! invisible; `friends-invisible` opens his sheet (#7784).
 
 use super::{DEMO_LOUP, HANDLE, IDLE_ANIM, floor_at, prim, shape, te};
 use crate::world::radar::{ANIM_AGENT_SIT_GROUND, ANIM_AGENT_TYPE};
@@ -60,7 +63,7 @@ pub fn mode() -> Option<Mode> {
             "crowd-hover" => Some(Mode::CrowdHover),
             "sheet" | "fiche" => Some(Mode::Sheet),
             "legacy" => Some(Mode::Legacy),
-            "friends" | "amis" | "friends-symbols" | "friends-legacy" => Some(Mode::Friends),
+            "friends" | "amis" | "friends-symbols" | "friends-legacy" | "friends-invisible" => Some(Mode::Friends),
             "groups" | "groupes" | "groups-hover" | "groups-hover-active" => Some(Mode::Groups),
             "sets" | "sets-import" | "cercles" | "visuals" | "visuals-stack" | "visuals-legacy" => Some(Mode::Sets),
             "recent" | "récent" | "recent-save" | "recent-restore" => Some(Mode::Recent),
@@ -520,7 +523,8 @@ fn rich() -> Vec<Resident> {
             4.7,
             2.0,
             s(|s| {
-                s.busy = true;
+                // the `…-invisible` scenes: the plain online dot
+                s.busy = !invisible_friend();
                 s.voice = Some(true);
                 s.pays = true;
             }),
@@ -677,11 +681,20 @@ pub fn friends() -> Vec<(Uuid, i32, i32)> {
 
 /// Our friends online: Nova and the wolf in the tabs' modes.
 fn online_friends() -> Vec<Uuid> {
-    if contacts_mode() {
+    let mut online = if contacts_mode() {
         vec![NOVA, DEMO_LOUP]
     } else {
         friends().into_iter().map(|(id, _, _)| id).collect()
+    };
+    if invisible_friend() {
+        online.retain(|id| *id != DEMO_LOUP);
     }
+    online
+}
+
+/// The `…-invisible` scenes: the wolf near us, offline for the friend list.
+fn invisible_friend() -> bool {
+    std::env::var("AURORA_DEMO_PEOPLE").is_ok_and(|v| v.split(':').next().is_some_and(|m| m.trim().ends_with("-invisible")))
 }
 
 /// The resident whose sheet opens with `sheet` and `friends`.
@@ -689,7 +702,7 @@ pub fn sheet() -> Option<Uuid> {
     if mode() == Some(Mode::Friends) && width_override().is_some() {
         return None;
     }
-    matches!(mode(), Some(Mode::Sheet | Mode::Friends)).then_some(NOVA)
+    matches!(mode(), Some(Mode::Sheet | Mode::Friends)).then_some(if invisible_friend() { DEMO_LOUP } else { NOVA })
 }
 
 /// The row shown selected and under the pointer with `rows`, as in the

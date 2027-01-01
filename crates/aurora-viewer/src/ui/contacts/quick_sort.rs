@@ -335,7 +335,8 @@ fn current(
         ui.spacing_mut().item_spacing.x = 18.0;
         let (disc, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
         widgets::avatar_disc(ui, p, disc, pics.get(&id), &name, false);
-        crate::ui::presence::paint_dot(ui.painter(), p, disc, crate::ui::presence::of(world, &id), p.panel);
+        let status = crate::ui::presence::of_in(world, NameScope::Roster, &id);
+        crate::ui::presence::paint_dot(ui.painter(), p, disc, status, p.panel);
         ui.vertical(|ui| {
             ui.add_space(10.0);
             ui.label(
