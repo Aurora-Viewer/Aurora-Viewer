@@ -186,6 +186,8 @@ mod hud_layer;
 mod label_depth;
 mod lamp_casters;
 mod lens_points;
+#[cfg(test)]
+mod light_gain_tests;
 pub mod light_list;
 #[cfg(test)]
 mod light_skip_tests;
