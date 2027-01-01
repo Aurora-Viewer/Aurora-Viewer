@@ -1695,7 +1695,8 @@ mod tests {
         let mut frame = |view: &mut View, width, next_offset| {
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(width);
-                let out = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "rewrap-return")
+                let area = crate::ui::scroll_area::ScrollArea::vertical();
+                let out = crate::ui::widgets::scroll_offset::show(ui, area, "rewrap-return")
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
