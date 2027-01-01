@@ -171,6 +171,10 @@ const PAGE_MAX_BYTES: u64 = 32 << 20;
 /// Under pressure a page is still up to `PAGE_FIRST_BYTES`: pages this small
 /// for the common sizes would be made and dropped five times as often.
 const SMALL_CARD_FIRST_BYTES: u64 = 256 << 10;
+/// A few common sizes can otherwise grow by 32 MiB at a time, just
+/// as the same card needs room for mesh uploads and render targets.
+/// One layer always fits, even if it is larger than this limit.
+const SMALL_CARD_GROWTH_BYTES: u64 = 8 << 20;
 /// Fewer bindings than this are not spent on small pages.
 const SMALL_PAGES_MIN: u32 = 1024;
 /// A location packs the page above `LAYER_BITS` and the layer below
@@ -932,6 +936,15 @@ impl PageStore {
         self.pages.get(page as usize)?.as_ref()
     }
 
+    /// Mirror `rez_still_grey` in object.wgsl. A slot can share the
+    /// loading texel regardless of its index, including after reuse.
+    fn ready_for_blend(&self, slot: u32) -> bool {
+        self.loc
+            .get(slot as usize)
+            .zip(self.loc.get(PLACEHOLDER as usize))
+            .is_some_and(|(base, grey)| base != grey)
+    }
+
     fn set_loc(&mut self, slot: u32, loc: u32) {
         let i = slot as usize;
         if let Some(l) = self.loc.get_mut(i) {
@@ -983,10 +996,14 @@ impl PageStore {
     /// Then let common sizes grow up to their share of the remaining
     /// bytes. A first page is still needed for reductions to free memory.
     fn page_growth_limit(&self) -> u64 {
-        let Some(target) = self.recovery_target else {
-            return PAGE_MAX_BYTES;
-        };
         let free = self.page_capacity - (self.pages.len() - self.free_pages.len()) as u32;
+        let Some(target) = self.recovery_target else {
+            return if self.first_page == SMALL_CARD_FIRST_BYTES && free > self.page_capacity / 2 {
+                SMALL_CARD_GROWTH_BYTES
+            } else {
+                PAGE_MAX_BYTES
+            };
+        };
         if free > self.page_capacity / 2 {
             PAGE_FIRST_BYTES
         } else {
@@ -1862,6 +1879,10 @@ pub(crate) fn vertex_textures(limits: &wgpu::Limits) -> bool {
 }
 
 impl TextureTable {
+    pub(crate) fn ready_for_blend(&self, slot: u32) -> bool {
+        self.store.ready_for_blend(slot)
+    }
+
     /// `capacity`: slots (textures) of the table; `bindable`: elements the
     /// device lets a shader bind in one array, which bounds the pages.
     pub fn new(device: &wgpu::Device, writes: &mut GpuWrites, capacity: u32, bindable: u32, anisotropy: u16) -> Self {
@@ -3295,10 +3316,14 @@ mod tests {
         }
         let waiting = store.create_placeholder().expect("slot");
         let other = store.create_placeholder().expect("slot");
+        assert!(!store.ready_for_blend(waiting));
+        assert!(!store.ready_for_blend(u32::MAX));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
         // the missing grey, without a layer of its own; the others still load
         let (bytes, live) = (store.bytes, store.live);
         assert!(store.show_missing(waiting));
+        assert!(store.ready_for_blend(waiting));
+        assert!(!store.ready_for_blend(other));
         assert_eq!(store.loc[waiting as usize], store.loc[MISSING as usize]);
         assert_ne!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
         assert_eq!(store.loc[other as usize], store.loc[PLACEHOLDER as usize]);
@@ -3317,6 +3342,7 @@ mod tests {
         store.free(waiting);
         assert_eq!(store.loc[waiting as usize], WHITE_LOC);
         assert_eq!(store.create_placeholder(), Some(waiting));
+        assert!(!store.ready_for_blend(waiting));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
     }
 
@@ -3762,6 +3788,38 @@ mod tests {
         assert_eq!(page_layers(layer, allocated, MAX_LAYERS, tight), first);
         assert_eq!(page_layers(4, allocated, 256, tight), 256);
         assert_eq!(page_layers(4 << 20, allocated, MAX_LAYERS, tight), 1);
+    }
+
+    #[test]
+    fn small_pages_leave_binding_room_and_yield_to_recovery() {
+        let mut few = bare_store(4096, 1023);
+        few.start_small();
+        assert_eq!(few.page_growth_limit(), PAGE_MAX_BYTES);
+        let mut store = bare_store(4096, 1024);
+        assert_eq!(store.page_growth_limit(), PAGE_MAX_BYTES);
+        store.start_small();
+        let limit = store.page_growth_limit();
+        assert_eq!(limit, 8 << 20);
+        let size = (store.first_page, limit);
+        assert_eq!(page_layers(1 << 20, 64 << 20, MAX_LAYERS, size), 8);
+        // Even a single layer can be larger than the growth limit.
+        assert_eq!(page_layers(12 << 20, 64 << 20, MAX_LAYERS, size), 1);
+
+        store.pages.resize_with(512, || None);
+        assert_eq!(store.page_growth_limit(), PAGE_MAX_BYTES);
+        store.free_pages.push(Reverse(511));
+        assert_eq!(store.page_growth_limit(), limit);
+        store.recovery_target = Some(256 << 20);
+        assert_eq!(store.page_growth_limit(), PAGE_FIRST_BYTES);
+        store.free_pages.clear();
+        // Eight bindings left, all available to recovery.
+        store.pages.resize_with(1016, || None);
+        store.page_bytes = 128 << 20;
+        assert_eq!(store.page_growth_limit(), 16 << 20);
+        store.recovery_target = None;
+        assert_eq!(store.page_growth_limit(), PAGE_MAX_BYTES);
+        store.free_pages.extend((3..1016).map(Reverse));
+        assert_eq!(store.page_growth_limit(), limit);
     }
 
     #[test]

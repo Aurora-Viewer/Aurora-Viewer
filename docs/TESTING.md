@@ -303,6 +303,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_MIRRORS=0\|1\|2\|3\|4` | Overrides "Mirrors" (Graphics › Reflections): off to ultra |
 | `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
+| `AURORA_PBR=0\|1` | Turn PBR lighting off or on for this launch only. Check `pbr_enabled` in the `perf settings` line. |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 
 `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
@@ -5422,6 +5423,7 @@ To check with these scenarios:
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
+| `AURORA_DEMO_COUPLE_DANCE=<m>` | Two residents whose dance draws them `m` metres from their seats (see Details) |
 | `AURORA_DEMO_DISPLAYNAME="<name>"` | Display name change (simulated) |
 | `AURORA_DEMO_DISPLAYNAME_ERROR=<error_tag>` | Server error on the name change |
 
@@ -6222,6 +6224,18 @@ tests do not establish that this report uses an invalid joint or index.
   stand on the plaza; only the cushion goes. Screenshots with
   `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_CAMERA=close,830,330,40` and
   `AURORA_CAPTURE_FRAMES=760,850,960`.
+- **`AURORA_DEMO_COUPLE_DANCE=<metres>`** (3 if not a number, 5 at most):
+  from frame 60, Dancer1 and Dancer2 sit on a violet couples dancer whose
+  animations draw them that far to the left of it, as on the grid. They
+  must be on screen wherever the camera looks at them from, in full or as
+  their card: with their seats out of the view they vanished (AV-5714).
+  Put more people behind them than the avatar limit, and look at the couple
+  on the right of the picture: `AURORA_DEMO_CROWD=14`,
+  `AURORA_MAX_AVATARS=5`, `AURORA_DEMO_POS=129,133`,
+  `AURORA_DEMO_VIEW=0.8,0,0.5,5,2.5,0.3,50` and
+  `AURORA_CAPTURE_FRAMES=620`. With `AURORA_MAX_AVATARS=1` and
+  `AURORA_DEMO_VIEW=0.8,0,0.5,5,-0.5,0.3,50` both are cards, which must be
+  whole and stand where they dance.
 
 Concurrent object editing: `build-edit` opens the real Build menu while IK
 is active, `build-before` reopens IK while preserving a selected linked prim,
@@ -6854,7 +6868,9 @@ both open states and the selection count. Capture at frame 620.
   hat took the frame's budget and the same run said 239 of them, 5.33 m.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
   skeleton (`… left waiting at most, for … frames at most, … m behind at
-  most; a frame may pose … vertices`).
+  most, its pose … m off its level's at most; a frame may pose … vertices`:
+  the last is how far the pose of a waiting skeleton went from the one its
+  level was built in, which a shadow ray lets by, `AURORA_RT_AB`'s `late`).
 - **`AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,<frame>:<order>…]`**:
   the order of transparent surfaces changes at each frame given (orders of
   `AURORA_BLEND_ORDER`, above), as Preferences › Graphics would. The log
@@ -7399,6 +7415,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
+| `AURORA_DEMO_ALPHA_MATERIAL=pbr\|legacy\|mixed` | With `AURORA_DEMO_ALPHA_PLANES`, give the panes normal-mapped PBR or Legacy materials, or alternate them starting with Legacy |
 | `AURORA_DEMO_GLASS_PATCH=<percent>[,<alpha>]` | One translucent pane covering that part of the view (10 % by default), the rest holding no blended face: what the stochastic transparency spends outside the transparency |
 | `AURORA_DEMO_OIT_COLUMN=<tubes>[,<alpha>]` | A tall translucent column of nested tubes with a fine woven texture, left of the start view: many curved blended layers for the transparency in each anti-aliasing mode |
 | `AURORA_DEMO_BLEND_AO=1` or `layer` | A face whose two halves differ in alpha mode, under a hat brim, ahead and left of the start position (#882); `layer`: two skin spheres in niches, one under a layer that fades in soft patches |
@@ -8424,8 +8441,14 @@ both open states and the selection count. Capture at frame 620.
   place, `AURORA_GPU_OOM=8,20,10` refuses its blocks from the 10th second on:
   the log says once `geometry memory could not grow past … MB`, the demo's
   meshes stop there (`no room left in the arena`), and the view keeps drawing.
-  Objects refused that way come back, 8 s later at the soonest, whatever the
-  driver's budget said meanwhile: with `AURORA_DEMO_ARRIVAL` and
+  The ordinary retry delay is 8 s. On a small discrete card, two events
+  can bring a retry forward. A late reply can deliver the requested block,
+  or the renderer can return unused lighting targets after a refusal.
+  In the second case, `seen_ms` and `ready_ms` count from the release
+  decision. A later refusal closes the early retry window. In `mesh cache`,
+  check `retries_after_release` and `retries_after_late_block` separately
+  from `released_for_upload`, which counts reclaimed mesh entries.
+  With `AURORA_DEMO_ARRIVAL` and
   `AURORA_GPU_OOM=8,8,5`, `retry_queue=` in the `mesh cache:` lines goes back
   to 0 and `prepared=` in `object flow:` reaches `known=`.
   With `AURORA_GPU_OOM=1,20,3`, `AURORA_DEMO_TEXTURES=3000` and
@@ -8798,6 +8821,10 @@ both open states and the selection count. Capture at frame 620.
   sphere's by its weight. Used to check `AURORA_PROBE_WALK` on the probes
   the plaza does not have otherwise (its only probe is the mirror's, which
   is a hero probe and no cube map).
+  With `AURORA_PROBE_LEVEL` unset, turn local probes off, on and off
+  again. The sky must remain visible in reflective objects after each
+  capture. In a separate run with `AURORA_PROBE_LEVEL=0`, verify that
+  changing the number of local probes has no effect on the sky.
 - **`AURORA_DEMO_FOOT_TRACES=1`**: two layers of spheres (7 × 7 each)
   under the start position (`AURORA_DEMO_POS="132,126"`), their tops
   level just under the avatar's feet. With `AURORA_GROUND_FEET=1` the
@@ -9745,7 +9772,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_SELECT=all\|part` | Conversations open with its lines selected (Ctrl+A, or across three lines) |
 | `AURORA_DEMO_CONV_MENU=local\|im\|group\|conference` | Right-click menu of a conversation of the list open (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_FRIEND_LOCATION=allowed\|denied\|offline\|altitude\|join-map\|join-contact\|join-fly\|join-fly-blocked\|join-fly-late\|join-fly-custom` | Remote friend's received map rights in contact, conversation and profile actions |
-| `AURORA_DEMO_CONV_POPOUT=1\|option\|nearby\|nearby-out\|dock\|dock-hold` | Detached conversations and title-bar docking (with `AURORA_DEMO_CONV`) |
+| `AURORA_DEMO_CONV_POPOUT=1\|option\|nearby\|nearby-out\|nearby-closed\|dock\|dock-hold` | Detached conversations and title-bar docking (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_REORDER=1\|hold\|out\|nearby` | Drag the first conversation after the next of its category, or hold it over its new place, or drag it (or the nearby chat) out of the window (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_GIVE=away\|over\|many\|drop\|give` | Inventory carried to the IM shown: drop feedback, give confirmation, or give and its notice (all conversation styles) |
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
@@ -12387,7 +12414,7 @@ Viewer's upload window.
   Nearby chat stays open. With `AURORA_DEMO_CALL=p2p`, wait for the call
   to connect, then try Cancel and OK. The transcript rows are greyed in
   the demo (no transcript folder).
-- **`AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|dock|dock-hold`** (#717, #995, #1026): with an `AURORA_DEMO_CONV`
+- **`AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|nearby-closed|dock|dock-hold`** (#717, #995, #1026, #6938): with an `AURORA_DEMO_CONV`
   scenario (`aurora`, `aurora:compact`, `bubbles` or `bubbles:legacy`), at
   frame 640: `1` pops the friend's IM (Nova) and the Aurora Builders group
   out into their own windows, at the left of the screen, one above the
@@ -12404,13 +12431,22 @@ Viewer's upload window.
   `dock` uses the real pointer events at frames 700–741 to drag the friend's
   title onto the container; capture frame 780 for the attached result.
   `dock-hold` keeps the button down; capture frame 730 for the target outline.
-  Contacts uses the same title drop; closing Contacts or nearby chat restores
-  its pinned entry without opening the container. The Conversations window shows another conversation and its
+  Contacts uses the same title drop; closing a detached Contacts or nearby
+  chat (its cross or Ctrl+W) only puts its window away: it stays detached,
+  has no entry in Conversations, and opens again in its own window, at its
+  place and size (#6938). The Conversations window shows another conversation and its
   title bar a "Detach" button, including when nearby chat alone is left
   there. `nearby` clears the open IMs and shows nearby chat alone: Detach
   must already be available. `nearby-out` also detaches it: its own window
   stays open, the empty Conversations window closes, and "Attach to
-  Conversations" reopens it on nearby chat. Opening a private conversation
+  Conversations" reopens it on nearby chat. Close the detached window: the
+  chat bar's Conversations button, Communicate › Conversations and Ctrl+H
+  each show it again where it was, never an empty Conversations window
+  (with the Contacts tab shown, Communicate › Conversations opens that
+  tab). `nearby-closed` does it by itself, without the Contacts tab: the
+  window is closed as by its cross at frame 760 and the Conversations
+  button pressed at frame 900 (capture frames 740, 850 and 1000: shown,
+  away, back at the same place). Opening a private conversation
   afterwards must leave nearby chat detached. While the detached nearby
   window is visible, nearby overlay lines stay hidden even with Conversations
   closed or showing an IM (#2546). Hide or minimize the nearby window:
@@ -17865,6 +17901,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | Submit even faces excluded by the opacity tests for occlusion depth and the rigged solid, fringe colour and coverage passes, continuously or five seconds in ten, to compare the cost at the same image |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_DRY=off` or `alt` | Disable or alternate the dry-avatar shaders and the Exact material variants |
 | `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the scene's folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
@@ -18100,6 +18137,26 @@ What the inventory must show with these scenarios:
     blotches on the back of the head, smooth with the rule). With
     `AURORA_RT_NOISE=1`, the lamps' pixels whose history has just begun
     are fewer in the first state.
+  - `late`: the old pose of an avatar left waiting does not shadow the
+    skin drawn over it (rt_common.wgsl `late_lets_by`, rt_shadows.rs
+    `Skeleton::late`): a frame with no time to pose every avatar of a crowd
+    leaves some traced in the pose of an earlier frame, and a face of such
+    a level lets a shadow ray by no further from the ray's start than 2 cm
+    and twice as far as its pose went since (`LATE_MARGIN`, `LATE_REACH`:
+    12 cm for a pose 5 cm off), for a ray that starts on that avatar, its
+    skin or what it wears (`late_passes`: the nearest traced face under the
+    ray's start is of the same body, and no still face stands between
+    them or within the ray's lift past it). A ray that starts anywhere else (a floor,
+    the ground, another avatar) is stopped by the old pose as before, so
+    the avatar keeps its shadow about it. Taken out, the old pose stands
+    through the skin and shadows it, in dark patches over a face, a chest,
+    an arm, which change at every frame (a club of some 420 skeletons
+    under lamps, 2026-12-31). With `AURORA_RT_POSE_EVERY=30` every avatar
+    waits 29 frames in 30, which shows it on any group that moves: the
+    dancers of `AURORA_DEMO_ANIMESH=1 AURORA_DEMO_CROWD=12,1,20000
+    AURORA_DEMO_CROWD_SKIN=mix AURORA_DEMO_CAM=0,0,3.8
+    AURORA_DEMO_SUN=180,50`, whose skirts and chests go black in patches
+    without the rule and keep their shadows on the ground with it.
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).
@@ -18842,8 +18899,10 @@ What the inventory must show with these scenarios:
   a minute.
 - **`AURORA_GEOMETRY_IN_PLACE=0|1|whole`**: with NVIDIA's driver on Vulkan,
   the three buffers of the meshes are made once, as large as they may ever be,
-  and get their video memory by blocks: 12 MB of vertices (18 with bones), 8 MB
-  of indices (`aurora-render/src/geometry_memory.rs`, `arena/in_place.rs`).
+  and usually grow by 12 MiB of vertices (18 with bones) or 8 MiB of
+  indices (`aurora-render/src/geometry_memory.rs`, `arena/in_place.rs`). With
+  severe memory pressure, new runs usually grow by quarters of a block.
+  A limited number of smaller runs help start compaction on a full card.
   Nothing is copied when the meshes need more, and a block that stays empty for
   5 s goes back to the driver (1 s when video memory is short). `0` makes a
   larger buffer and copies the full one, as with the other drivers, on Metal,
@@ -18857,22 +18916,34 @@ What the inventory must show with these scenarios:
   which it would hold for several frames (`present_apart.rs`): the time that it
   waits for that is not counted. `AURORA_DEMO_GEOMETRY` fills the arena, and
   `memory largest:` (`AURORA_PROFILE=1`) names what it holds `geometry blocks`.
+  The warning reports whole MiB, rounded down, and can refer to a spare
+  block. Under `AURORA_PROFILE=1`, check `refused` and `retry_queue` in the
+  mesh cache separately from `geom_pending` in the ordinary upload queue.
+  On small discrete GPUs, watch `pages_mb` during texture churn. Common
+  sizes grow in pages up to 8 MiB while more than half of the page bindings
+  remain free. A single layer can be larger. A crowd using more than 16 MiB
+  of `skin binds` can grow that buffer in steps of 4 MiB up to 32 MiB,
+  doubling the step size at each power of two.
   On a PC with a GPU, `cargo test --workspace --offline arena_in_place_round_trip
   -- --ignored` writes 80 meshes, reads them back, squeezes the blocks that most
   of them leave while others come (below) and gives the memory back, both ways,
   with and without ray tracing.
 - **`AURORA_GEOMETRY_SQUEEZE=0|1`**: a block of the meshes goes back to the
   driver once it is empty, and in a crowd few of them are. Where video memory is
-  short (a card under 2 GB, or textures cut for want of room on the card), those
-  that hold the most for nothing keep memory behind the pages (64 KB) where
-  something lies, and only there: once a second at most, 32 MB copied at a time
+  short (a card under 2 GB, or textures cut for want of room on the card), compaction
+  retains the 64 KiB pages that still hold data. Each batch takes up to eight
+  runs and normally copies at most 32 MiB. A single longer run can exceed that
+  limit. The usual interval is one second. Under severe pressure with at least
+  128 MiB still unused after a batch, it can fall to half a second
   (`aurora-render/src/arena/in_place/squeeze.rs`). `0` never does it, `1` does it
   on any card, to try it on a large one. Nothing moves in the scene: an object
   that shows holes or spikes, or blinks, is a fault. In `memory summary:`,
   `geometry_mb` comes closer to `geometry_used_mb`, and the `geometry blocks:`
   line (`AURORA_PROFILE=1`) counts the squeezes since the one before it, what
   those blocks held before and after, and what was given again to the blocks that
-  meshes came back to. The orders are the thread's as above, one block at a time.
+  meshes came back to. `stalled` counts batches where even the first copy could
+  not get memory. `returned empty` reports memory released without a copy.
+  The orders are the thread's as above, one run at a time.
 - **`AURORA_MAPPABLE_MB=<n>`**: the size of the video memory the CPU can
   map is taken as n MB (`aurora-render/src/vram.rs`, `mappable_mb`). A
   discrete GPU with no Resizable BAR gives the CPU a window of about
@@ -20580,6 +20651,28 @@ What the inventory must show with these scenarios:
   1600 × 900 and the frame is drawn again in the sorted order (the image
   stays the same as with `AURORA_OIT=0`). In `perf summary`, compare
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
+- **`AURORA_DEMO_ALPHA_MATERIAL=pbr|legacy|mixed`** selects the materials of
+  `AURORA_DEMO_ALPHA_PLANES`. Leaving it unset keeps the plain coloured panes.
+  Both materials use the same normal map. Legacy repeats it twice in each
+  direction and keeps the hue ramp. PBR uses a blue tint, metallic factor
+  0.1 and roughness 0.6. Both use the requested opacity. In `mixed` the
+  nearest pane is Legacy, the next is PBR, and the pair repeats.
+  Compare `AURORA_BLEND_ORDER=0` and `4` in separate runs. Use
+  `AURORA_PIPELINE_FOLD=alt` for a check within each mode. Watch the
+  edges of the cutouts, the highlights and the order of the colours.
+  For an animated case, add `AURORA_DEMO_HAIR_CARDS=100,layered,long`
+  and check dry and wet clothing separately.
+  Run each material choice with `AURORA_PBR=1`,
+  `AURORA_DEMO_ALPHA_PLANES=6,0.3,0.25` and `AURORA_PROFILE=1`. Keep the
+  same camera, resolution and transparency mode. Check `pbr_enabled=true`
+  in the `perf settings` line.
+  Compare `g_transparent` in the `perf summary` after the shaders have
+  compiled. Keep opacity below 0.999 so the Legacy panes stay blended.
+  Repeat `mixed` with `AURORA_PBR=0`. Look for changes in the blue tint,
+  coverage and glow of the glTF panes when the diffuse set becomes ready.
+  Run again with `AURORA_PBR=1`. The mapped highlights should return. Check
+  `calls` as well as `blend` when alternating materials. Exact can issue
+  more draws for the same faces.
 - **`AURORA_LOD_AFTER_LOAD`** (`scene/lod_hold.rs`, `scene/meshes.rs`).
   With either mesh optimization enabled, Aurora can show the uploaded
   geometry first. A cached repair can supply the first geometry of a
@@ -20924,6 +21017,39 @@ What the inventory must show with these scenarios:
   one state give both figures from one session, one place). Measure with
   a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
   comes and goes under both states.
+- **`AURORA_PIPELINE_FOLD_DRY=off|alt`** controls the dry-avatar part of
+  scene folding. With `off`, the shaders keep the avatar weather checks
+  and Exact uses the full materials. Layers and Split keep the general
+  PBR and Legacy shaders but can still specialise a diffuse material
+  with weather checks. With `alt`, the dry path runs
+  in the same half as `AURORA_PIPELINE_FOLD=alt`. Leave that variable unset
+  to measure just the dry path.
+
+  Try `AURORA_DEMO_ALPHA_PLANES=6` or `AURORA_DEMO_HAIR_CARDS=100,layered,long`
+  with `AURORA_BLEND_ORDER=4` and `AURORA_PROFILE=1`. After the last
+  settings change, wait for `pipeline fold: a set made` for Exact and the
+  sets of the visible materials (`a diffuse set made`, `a PBR set made`,
+  `a legacy set made` when enabled). Compare `g_transparent` at the
+  same resolution and check `blend` and `blend_tris_k`. Add
+  `AURORA_DEMO_PROJECTOR=1` to check the path with projectors. Check
+  coverage and glow on both sides of the switch. To measure a rainy view
+  separately, set `AURORA_RAIN=1` and leave `AURORA_SNOW` unset. Check
+  `g_wet_ground` separately from the cost of the transparent faces.
+  Switch rain on while viewing a dry surface through several panes.
+  Distant rain must veil the faces as soon as the rain pass appears.
+  Switch it off again and check the panes while the ground is still wet.
+
+  For the rigged mask, use Exact with a single depth sample and
+  `AURORA_DEMO_HAIR=27,18,60,16` with long layered cards. Test a view
+  with particles in front of and behind the hair. Compare a small and
+  a large crowd at the same resolution. On hardware with blendable
+  RGBA32Float and Depth32Float the larger draw can reuse the mask.
+  A graphics capture should show one triangle for the rigged depth pass.
+  Check the same scene with a lower triangle count and verify that the
+  rigged geometry is drawn for depth again. Both paths use the same
+  half-coverage rule. The GPU test
+  `the_rigged_mask_keeps_raw_half_coverage_even_behind_a_colour_cut_on_gpu`
+  checks a contact behind several layers which together block the light.
 - **`AURORA_PIPELINE_FOLD_BREAK=refused|accepted|water|all`**: every folded set of
   `AURORA_PIPELINE_FOLD` gets an opaque pipeline with a fragment entry
   point its module lacks, which any device refuses: on any PC, what a Mac
@@ -21037,7 +21163,7 @@ What the inventory must show with these scenarios:
   The start's compile is compared between two launches (`off` against the
   default), Aurora's pipeline cache and the driver's emptied before each.
 - **`AURORA_ALT_SECONDS=<n>`**: the length, in seconds, of each half of
-  the alternations of `AURORA_PIPELINE_FOLD=alt`,
+  the alternations of `AURORA_PIPELINE_FOLD=alt`, `AURORA_PIPELINE_FOLD_DRY=alt`,
   `AURORA_PIPELINE_FOLD_MORE=alt`, `AURORA_RT_SUN_MORE_PASS=alt`,
   `AURORA_RT_GLASS=alt`, `AURORA_SHADOW_OCCLUSION=alt` and
   `AURORA_SHADER_PRUNE=alt` or `alt:all` (a whole number from 1 to 3600; five without it): a half is
@@ -21755,6 +21881,24 @@ What the inventory must show with these scenarios:
     a little (its targets cost the same whatever it holds). Its video memory
     is given back after a minute unused. `0` never takes it, `1` takes it
     wherever it can, `alt` changes every `AURORA_ALT_SECONDS`.
+  - With automatic selection and Exact on a small discrete GPU, test a
+    scene that fills gradually and one already dense on arrival. After
+    Exact measures its pool, the main view can prepare the targets from
+    0.2 solid triangles per pixel. The pass still starts at the usual
+    threshold. The pair costs 32 bytes per world pixel, or 36 with the
+    full-size normals plane. It waits at most 15 s before first use.
+    In the last tenth of the budget, allow at most 6 s of that wait,
+    plus up to a second to finish a density check already under way.
+    A budget fluctuation of up to 512 KiB can leave a pair in place when
+    the other limits allow it. It never gives a new pair extra budget.
+  - Under `AURORA_PROFILE=1`, look for `shade once: prepared targets`
+    and `using prepared targets`. Check `shade_once=` for actual use.
+    Resizing the window or the Exact pool should release an unused pair.
+    Compare `g_depth` and `g_objects` at the same resolution, visible
+    geometry and `blend_gpu`. Check for missing parts after loading.
+  - A `shade once: dropped unused targets` line means the renderer let
+    go of its references. The `live_kib` change measures the engine's
+    counters. The driver's estimate can take longer to fall.
   - The forward pass always lights the frames it does not fit (`Limits`):
     MSAA, the sun's shadows without mesh normals, wet or snowy
     avatars where their faces are not drawn apart (`AURORA_WEATHER_APART=off`,
@@ -22385,6 +22529,24 @@ parts, against the scene without weather. `--scenes` picks some,
     drawn that gave no time (every readback still waiting for the GPU, a
     frame the card refused, or timestamps that made no sense), which are in
     no average;
+  - `blend_draw` reports the transparency paths in the render statistics.
+    `blend_gpu` describes the frames with GPU timings in that summary.
+    Results can arrive later. For a steady comparison in full precision,
+    check that both say `Exact(Full)`. `Mixed` means more than one result,
+    `Unmeasured` means no reading, and `Empty` means no transparent draw.
+    `StandardMemory` and `StandardMsaa` identify fallbacks. `ReversedMemory`
+    and `ReversedMsaa` mark frames drawn by reversing an existing list
+    before a sorted list was available.
+  - Where shared skinning is supported, `skin_faces` and `skin_vertices`
+    give cumulative counts with a table over total uploads. `skin_kb`
+    reports the current CPU table budget in use, in KiB. `skin_samples`
+    counts distinct culling readbacks observed by the main thread in
+    the interval. Several can finish together and only the latest result
+    may reach the summary. `skin_draws`,
+    `skin_tris_k` and `skin_matrices` are averages per such readback for
+    the shared depth path, with triangles in thousands. A loaded table
+    need not be visible or selected. Compare `g_depth`, `g_shadows_depth`
+    and `gpu` at the same camera and geometry load.
   - the GPU time per element (`g_*`), over the same frames. On a Mac, Apple GPUs time only the
     boundaries of a pass: the elements are timed pass by pass (a mark
     between passes is the end of the pass before it, with the

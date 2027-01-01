@@ -83,6 +83,7 @@ fn host_bytes(available: u64, asked: Option<&str>) -> Option<u64> {
 
 /// Staging memory shared by the background jobs and the renderer.
 pub struct StagingPool {
+    skin_slots: Option<crate::SkinSlotWeights>,
     /// Unique to the pool: data a job staged before the GPU device was lost
     /// belongs to the old device's pool and is never copied with the new one
     /// (`Staged::is_from`, the viewer's GPU recovery).
@@ -169,7 +170,16 @@ impl StagingPool {
     fn with(memory: Memory, size: PoolSize) -> Arc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Arc::new(StagingPool { id, memory, size })
+        Arc::new(StagingPool {
+            skin_slots: None,
+            id,
+            memory,
+            size,
+        })
+    }
+
+    pub fn skin_slot_weights(&self) -> Option<&crate::SkinSlotWeights> {
+        self.skin_slots.as_ref()
     }
 
     /// Bytes that textures can take now without waiting, in one region or, where
@@ -641,6 +651,13 @@ impl UploadQueue {
             encoder: None,
             copied: 0,
         }
+    }
+
+    /// Only at startup, before a job can hold the pool. Leave both sides
+    /// disabled if it is already shared.
+    pub(crate) fn configure_skin_slots(&mut self, policy: Option<crate::SkinSlotWeights>) -> Option<crate::SkinSlotWeights> {
+        Arc::get_mut(&mut self.pool)?.skin_slots = policy.clone();
+        policy
     }
 
     pub fn pool(&self) -> &Arc<StagingPool> {

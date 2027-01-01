@@ -395,14 +395,72 @@ impl Default for DrawRecord {
     }
 }
 
+/// Shading available to a blended face in this frame's draw lists.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BlendClass {
+    #[default]
+    Full,
+    Diffuse,
+    Pbr,
+    Legacy,
+}
+
+/// Cached at record writes, before a frame knows which avatars are wet.
+/// Keep the palette index small even for a million mostly opaque records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BlendMaterial {
+    Full,
+    Static(BlendClass),
+    Palette(BlendClass, u16),
+}
+
+impl BlendMaterial {
+    pub(crate) fn of(record: &DrawRecord) -> Self {
+        use flags::{ANCHORED, SKINNED};
+        let class = record.blend_class();
+        if class == BlendClass::Full {
+            return Self::Full;
+        }
+        let [flags, matrix, ..] = record.flags;
+        if flags & (SKINNED | ANCHORED) == 0 {
+            return Self::Static(class);
+        }
+        // avatar_snow_base takes the root on a skin and rounds down
+        // the attachment's joint. Only whole palette slots are tracked.
+        if flags & SKINNED != 0 && !matrix.is_multiple_of(PALETTE_STRIDE) {
+            return Self::Full;
+        }
+        u16::try_from(matrix / PALETTE_STRIDE).map_or(Self::Full, |slot| Self::Palette(class, slot))
+    }
+}
+
 impl DrawRecord {
-    /// Facts baked into the split colour pipelines. Only the reserved
-    /// constant maps qualify, even while a real texture is still loading.
-    pub(crate) fn blend_color_only(&self) -> bool {
+    /// Match the fragment shader assumptions. PBR and legacy keep all
+    /// maps, while diffuse needs constant normal, specular and emissive maps.
+    fn blend_class(&self) -> BlendClass {
+        use crate::textures::{FLAT_NORMAL, WHITE};
         use flags::*;
-        let excluded = PBR | LEGACY_MAT | EMISSIVE_MASK | PORTAL_EFFECT | ALPHA_MASK | TERRAIN;
-        self.flags[0] & (SKINNED | ALPHA_BLEND | excluded) == (SKINNED | ALPHA_BLEND)
-            && self.tex[1..] == [crate::textures::FLAT_NORMAL, crate::textures::WHITE, crate::textures::WHITE]
+        let excluded = EMISSIVE_MASK | PORTAL_EFFECT | PORTAL_CLIP | TERRAIN;
+        if self.flags[0] & (ALPHA_BLEND | excluded) != ALPHA_BLEND || self.rez[1] & 0xff != rez_mode::NONE {
+            return BlendClass::Full;
+        }
+        match self.flags[0] & (PBR | LEGACY_MAT) {
+            PBR if self.legacy[3] >= 0.0 => BlendClass::Pbr,
+            // display_material keeps glTF UVs, linear tint and coverage
+            // when PBR lighting is off. Check the actual record as well as
+            // its marker. TE glow in emissive.w has no effect on glTF here.
+            PBR if self.legacy[3] == -1.0
+                && self.tex[1..] == [FLAT_NORMAL, WHITE, WHITE]
+                && self.params[1] == 0.0
+                && self.params[2] == 1.0
+                && self.emissive[..3] == [0.0; 3] =>
+            {
+                BlendClass::Diffuse
+            }
+            LEGACY_MAT => BlendClass::Legacy,
+            0 if self.tex[1..] == [FLAT_NORMAL, WHITE, WHITE] => BlendClass::Diffuse,
+            _ => BlendClass::Full,
+        }
     }
 
     /// Bit of `identity[2]`: a foliage texture, a Linden tree or grass
@@ -833,15 +891,18 @@ pub struct DrawLists {
     /// Filled at packet submission from this frame's draw records, in
     /// the order of the rigged prefix. Missing entries keep every face.
     pub blend_coverage: Vec<RiggedCoverage>,
-    /// Colour-only material eligibility in the submitted rigged prefix.
-    /// Empty outside the two split passes and before packet submission.
-    pub blend_color_only: Vec<bool>,
+    /// Blend shader classes in draw order. Empty before packet submission.
+    /// Missing entries use full shading.
+    pub blend_materials: Vec<BlendClass>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact` is what is asked, but the faces are given
     /// sorted while the video memory has no room for it
     /// (`RenderStats::blend_exact_refused`): it is tried again.
     pub blend_exact_held: bool,
+    /// The chosen Exact order was unavailable even before allocating
+    /// the fronts (MSAA or a device without the early depth test).
+    pub blend_exact_blocked: bool,
     /// `RiggedBlendDepth::Exact`: from which alpha a fragment is composed
     /// in its exact place.
     pub blend_precision: BlendPrecision,
@@ -967,10 +1028,14 @@ pub struct DrawLists {
 
 /// Impostor atlas: square tiles of `IMPOSTOR_TILE` pixels.
 pub const IMPOSTOR_TILE: u32 = 256;
-pub const IMPOSTOR_TILES_PER_ROW: u32 = 8;
-pub const IMPOSTOR_TILES: u32 = IMPOSTOR_TILES_PER_ROW * IMPOSTOR_TILES_PER_ROW;
-/// At most four 32 MiB atlas pages; offscreen pictures are reclaimed first.
-pub const IMPOSTOR_MAX_TILES: u32 = IMPOSTOR_TILES * 4;
+/// A physical page holds sixteen pictures (8 MiB). Keep this in sync with
+/// `impostor_tiles_per_row` in object.wgsl.
+pub const IMPOSTOR_TILES_PER_ROW: u32 = 4;
+pub(crate) const IMPOSTOR_PAGE_TILES: u32 = IMPOSTOR_TILES_PER_ROW * IMPOSTOR_TILES_PER_ROW;
+/// The initial number of slots in the scene, independent of GPU pages.
+pub const IMPOSTOR_TILES: u32 = 64;
+/// At most 128 MiB of pictures. Offscreen pictures are reclaimed first.
+pub const IMPOSTOR_MAX_TILES: u32 = 256;
 /// A visible avatar waiting for a picture uses a cheap silhouette card.
 pub const IMPOSTOR_PENDING: u32 = 1 << 30;
 /// Impostor pictures taken per frame.
@@ -1019,9 +1084,9 @@ impl DrawLists {
     /// Keep a mixed or incomplete indirect draw on the full shader. Never
     /// turn alternating materials into extra commands to switch pipelines.
     pub(crate) fn color_only_run(&self, run: std::ops::Range<u32>) -> bool {
-        self.blend_color_only
+        self.blend_materials
             .get(run.start as usize..run.end as usize)
-            .is_some_and(|faces| !faces.is_empty() && faces.iter().all(|&plain| plain))
+            .is_some_and(|faces| !faces.is_empty() && faces.iter().all(|&class| class == BlendClass::Diffuse))
     }
 
     /// Remove build object decorations from a photo while retaining HUD
@@ -1092,9 +1157,10 @@ impl DrawLists {
         self.blend_depth = src.blend_depth;
         self.blend_coverage.clone_from(&src.blend_coverage);
         // Classification belongs to the submitted records of this packet.
-        self.blend_color_only.clear();
+        self.blend_materials.clear();
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_exact_held = src.blend_exact_held;
+        self.blend_exact_blocked = src.blend_exact_blocked;
         self.blend_precision = src.blend_precision;
         self.blend_depth_runs.clone_from(&src.blend_depth_runs);
         self.blend_depth_quiet.clone_from(&src.blend_depth_quiet);
@@ -1170,9 +1236,10 @@ impl DrawLists {
         self.blend_under_water.clear();
         self.blend_depth = 0;
         self.blend_coverage.clear();
-        self.blend_color_only.clear();
+        self.blend_materials.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_exact_held = false;
+        self.blend_exact_blocked = false;
         self.blend_precision = BlendPrecision::default();
         self.blend_depth_runs.clear();
         self.blend_depth_quiet.clear();
@@ -3665,6 +3732,44 @@ pub struct TargetMemory {
     pub blend_lists: u64,
 }
 
+/// The order used for the scene's transparent faces, independently of
+/// whether its specialised pipelines were ready. Standard is Layers.
+/// A failed Exact frame first draws its nearest-first list in reverse;
+/// later packets arrive sorted while the allocation is held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BlendDraw {
+    #[default]
+    Unmeasured,
+    Empty,
+    Exact(BlendPrecision),
+    Standard,
+    Split,
+    Stochastic,
+    StandardMemory,
+    StandardMsaa,
+    StandardDevice,
+    StandardStochasticFallback,
+    ReversedMemory,
+    ReversedMsaa,
+    ReversedUnavailable,
+    Other(RiggedBlendDepth),
+    Mixed,
+}
+
+impl BlendDraw {
+    /// A summary can receive no result, several together or readbacks
+    /// out of order. Never attribute a mixed average to the last draw.
+    pub fn include(&mut self, draw: Self) {
+        if draw != Self::Unmeasured {
+            *self = if *self == Self::Unmeasured || *self == draw {
+                draw
+            } else {
+                Self::Mixed
+            };
+        }
+    }
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
@@ -3710,6 +3815,9 @@ pub struct RenderStats {
     /// (`RiggedBlendDepth::Exact`): the blended faces are to come sorted, as
     /// for a device that cannot draw it, until there is room for them.
     pub blend_exact_refused: bool,
+    /// Orders submitted since the last result, independently of GPU
+    /// timestamps. Multiple orders in one result are reported as Mixed.
+    pub blend_draw: BlendDraw,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.
@@ -3735,6 +3843,8 @@ pub struct RenderStats {
     /// The geometry arena's memory, and what the meshes take of it.
     pub geometry_bytes: u64,
     pub geometry_used: u64,
+    /// Successful uploads and most recent cull counts (profiling).
+    pub skin_slots: Option<crate::SkinSlotCounts>,
     pub records: u32,
     /// The GPU time of the newest frame measured, the same until a newer
     /// one comes, as for the other `gpu_*` times: an average takes
@@ -4123,41 +4233,90 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_rigged_blends_with_reserved_maps_qualify() {
-        use super::{DrawRecord, flags::*};
+    fn blend_weather_uses_the_same_roots_as_avatar_snow_base() {
+        use BlendClass::{Diffuse, Legacy, Pbr};
+        use BlendMaterial::{Full, Palette, Static};
+        use flags::{ALPHA_BLEND, ANCHORED, LEGACY_MAT, PBR, SKINNED};
+        assert_eq!(std::mem::size_of::<BlendClass>(), 1);
+        assert_eq!(std::mem::size_of::<(BlendMaterial, u32)>(), 8);
+        let classify = |kind, matrix| {
+            BlendMaterial::of(&DrawRecord {
+                flags: [ALPHA_BLEND | kind, matrix, 0, 0],
+                tex: [7, crate::textures::FLAT_NORMAL, crate::textures::WHITE, crate::textures::WHITE],
+                ..Default::default()
+            })
+        };
+        assert_eq!(classify(0, 37), Static(Diffuse));
+        assert_eq!(classify(ANCHORED, PALETTE_STRIDE + 12), Palette(Diffuse, 1));
+        assert_eq!(classify(SKINNED, 2 * PALETTE_STRIDE), Palette(Diffuse, 2));
+        assert_eq!(classify(SKINNED | PBR, 2 * PALETTE_STRIDE), Palette(Pbr, 2));
+        assert_eq!(classify(ANCHORED | LEGACY_MAT, PALETTE_STRIDE + 12), Palette(Legacy, 1));
+        assert_eq!(classify(SKINNED | ANCHORED, PALETTE_STRIDE + 1), Full);
+        assert_eq!(classify(ANCHORED, u32::MAX), Full);
+        assert_eq!(BlendMaterial::of(&DrawRecord::default()), Full);
+    }
+
+    #[test]
+    fn blend_classes_match_the_fragment_guards() {
+        use BlendClass::*;
+        use flags::*;
+        for (kind, class) in [(0, Diffuse), (PBR, Pbr), (LEGACY_MAT, Legacy)] {
+            let mut r = DrawRecord::default();
+            r.flags[0] = SKINNED | ALPHA_BLEND | kind;
+            r.tex[0] = 18;
+            r.emissive[3] = 0.1;
+            r.rez[1] = 1 << 20;
+            assert_eq!(r.blend_class(), class);
+            r.flags[0] |= DOUBLE_SIDED | FULLBRIGHT | TEX_ANIM | PLANAR | ANCHORED | ALPHA_MASK;
+            assert_eq!(r.blend_class(), class);
+            for flag in [EMISSIVE_MASK, PORTAL_EFFECT, PORTAL_CLIP, TERRAIN, ALPHA_BLEND] {
+                let mut changed = r;
+                changed.flags[0] ^= flag;
+                assert_eq!(changed.blend_class(), Full, "{class:?}, flag {flag}");
+            }
+            for map in 1..=3 {
+                let mut changed = r;
+                changed.tex[map] = 23;
+                assert_eq!(
+                    changed.blend_class(),
+                    if class == Diffuse { Full } else { class },
+                    "{class:?}, texture {map}"
+                );
+            }
+            r.rez[1] |= rez_mode::DEREZ;
+            assert_eq!(r.blend_class(), Full);
+        }
         let mut r = DrawRecord::default();
-        r.flags[0] = SKINNED | ALPHA_BLEND;
+        r.flags[0] = ALPHA_BLEND | PBR | LEGACY_MAT;
+        assert_eq!(r.blend_class(), Full);
+        r.flags[0] = ALPHA_BLEND | PBR | TEX_ANIM | DOUBLE_SIDED | ALPHA_MASK;
+        r.emissive[3] = 0.6;
+        r.legacy[3] = -1.0;
+        assert_eq!(r.blend_class(), Full);
+        r.params[2] = 1.0;
+        assert_eq!(r.blend_class(), Diffuse);
         r.tex[0] = 18;
-        assert!(r.blend_color_only());
-        let ordinary = r;
-        for flag in [
-            PBR,
-            LEGACY_MAT,
-            EMISSIVE_MASK,
-            PORTAL_EFFECT,
-            ALPHA_MASK,
-            TERRAIN,
-            SKINNED,
-            ALPHA_BLEND,
-        ] {
-            r = ordinary;
-            r.flags[0] ^= flag;
-            assert!(!r.blend_color_only(), "flag {flag}");
-        }
+        assert_eq!(r.blend_class(), Diffuse);
         for map in 1..=3 {
-            r = ordinary;
-            r.tex[map] = 23;
-            assert!(!r.blend_color_only(), "texture {map}");
+            let mut changed = r;
+            changed.tex[map] = 23;
+            assert_eq!(changed.blend_class(), Full);
         }
-        r = ordinary;
-        r.flags[0] |= DOUBLE_SIDED | FULLBRIGHT | TEX_ANIM | PLANAR | ANCHORED | PORTAL_CLIP;
-        r.emissive[3] = 0.1;
-        assert!(r.blend_color_only());
+        let mut changed = r;
+        changed.params[1] = 0.1;
+        assert_eq!(changed.blend_class(), Full);
+        changed = r;
+        changed.emissive[2] = 0.1;
+        assert_eq!(changed.blend_class(), Full);
+        for unlit in [-0.5, f32::NAN] {
+            r.legacy[3] = unlit;
+            assert_eq!(r.blend_class(), Full);
+        }
     }
 
     #[test]
     fn split_materials_are_local_to_a_complete_draw_and_a_single_packet() {
-        use super::{DrawLists, RiggedBlendDepth::*};
+        use super::{BlendClass::*, DrawLists, RiggedBlendDepth::*};
         let mut packet = DrawLists::default();
         for order in [Write, HalfCovered, Layered, Runs, Split, Layers, Exact] {
             packet.blend_depth_mode = order;
@@ -4166,18 +4325,18 @@ mod tests {
             packet.blend_exact_held = true;
             assert!(!packet.split_materials());
         }
-        packet.blend_color_only.extend([false, true, true, false, true]);
+        packet.blend_materials.extend([Full, Diffuse, Diffuse, Legacy, Diffuse, Pbr]);
         assert!(packet.color_only_run(1..3));
         assert!(packet.color_only_run(4..5));
-        for range in [0..3, 1..4, 2..5, 4..6, 1..1] {
+        for range in [0..3, 1..4, 2..5, 3..4, 4..6, 5..6, 4..7, 1..1] {
             assert!(!packet.color_only_run(range));
         }
         let mut other = DrawLists::default();
-        other.blend_color_only.push(true);
+        other.blend_materials.push(Diffuse);
         packet.copy_from(&other);
-        assert!(packet.blend_color_only.is_empty());
+        assert!(packet.blend_materials.is_empty());
         other.clear();
-        assert!(other.blend_color_only.is_empty());
+        assert!(other.blend_materials.is_empty());
     }
 
     #[test]
@@ -4767,6 +4926,15 @@ mod tests {
         destination.clear();
         assert_eq!(destination.blend_depth_mode, RiggedBlendDepth::default());
         assert_eq!(destination.blend_precision, BlendPrecision::Full);
+        let blocked = DrawLists {
+            blend_depth_mode: RiggedBlendDepth::Layers,
+            blend_exact_blocked: true,
+            ..Default::default()
+        };
+        destination.copy_from(&blocked);
+        assert!(destination.blend_exact_blocked);
+        destination.clear();
+        assert!(!destination.blend_exact_blocked);
     }
 
     #[test]

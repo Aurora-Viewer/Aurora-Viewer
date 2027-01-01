@@ -2261,6 +2261,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_HDR") {
         settings.hdr_emissive = v != "0";
     }
+    match std::env::var("AURORA_PBR").as_deref() {
+        Ok("0") => settings.pbr_enabled = false,
+        Ok("1") => settings.pbr_enabled = true,
+        _ => {}
+    }
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
@@ -4670,7 +4675,7 @@ impl App {
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
-        self.chat_ui.remember_layout(&mut self.settings);
+        self.remember_chat_windows();
         self.settings.show_camera_controls = self.panels.camera_controls;
         self.settings.show_movement_controls = self.panels.movement_controls;
         self.settings.save();
@@ -4869,7 +4874,7 @@ impl App {
         // and the conversation log's filter and selection
         self.conversation_log_ui = Default::default();
         self.chat_import_closed();
-        self.chat_ui = ChatUi::from_settings(&self.settings);
+        self.chat_ui.end_session(&self.egui_ctx, &self.settings);
         self.ao_agent = uuid::Uuid::nil();
         self.appearance_ui = Default::default();
         self.shape_ui = Default::default();
@@ -9255,6 +9260,30 @@ impl App {
         event_loop.exit();
     }
 
+    /// A conversation opens in a window of its own (`conversations_own_windows`).
+    fn conversations_own_windows(&self) -> bool {
+        self.settings.conversations_own_windows || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option))
+    }
+
+    /// Keeps the nearby chat's and Contacts' own windows as they are now.
+    fn remember_chat_windows(&mut self) {
+        let contacts_tab = self.settings.show_contacts_tab && !self.settings.contacts.torn_off;
+        // (the chat may not have been drawn yet, where this is set)
+        let own_windows = self.conversations_own_windows();
+        self.chat_ui
+            .answer_asked_open(&self.egui_ctx, &mut self.world, self.panels.chat, contacts_tab, own_windows);
+        self.chat_ui.remember_layout(&mut self.settings);
+        // a window outside closed while the interface is not drawn: its
+        // code, which records it, has not run yet
+        let closing = |id: &str| ui::widgets::close_waits(&self.egui_ctx, id);
+        if closing(&ui::chat::popout::floater_id(None)) && self.settings.nearby_chat_window == crate::settings::NearbyChatWindow::Detached {
+            self.settings.nearby_chat_window = crate::settings::NearbyChatWindow::Hidden;
+        }
+        // (nor may the next session open it again: the panels outlive a logout)
+        self.panels.contacts &= !closing("contacts");
+        self.settings.contacts.remember_window(self.panels.contacts);
+    }
+
     /// Hide as soon as Quit is confirmed. A hidden native window may lose its
     /// reported geometry, so capture it before hiding either recovery window.
     fn hide_windows_for_exit(&mut self) {
@@ -9262,6 +9291,11 @@ impl App {
             return;
         }
         self.exit_windows_hidden = true;
+        // opened or closed by a shortcut or their own windows while the
+        // interface was not drawn (after a logout, `back_to_login` did it)
+        if self.in_world() {
+            self.remember_chat_windows();
+        }
         if let Some(window) = self.current_window.upgrade() {
             // (a capture's window is not the user's either: opened neither
             // maximized nor where they left theirs)
@@ -10108,7 +10142,7 @@ impl App {
         // a new call shows its conversation (started, accepted, answered by text)
         let call = self.world.calls.active.as_ref().map(|c| c.initial_session);
         if call.is_some() && call != self.call_shown {
-            ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
+            self.chat_ui.open_unasked(&self.egui_ctx, &mut self.panels.chat);
         }
         self.call_shown = call;
         // the microphone a call wants when it connects or ends (toggle mode)
@@ -12260,7 +12294,7 @@ impl App {
                     self.settings.contacts.torn_off = true;
                 } else {
                     ui::contacts::dock_back(&self.egui_ctx, &mut self.settings.contacts);
-                    ui::widgets::open_floater(&self.egui_ctx, "conversations", &mut self.panels.chat);
+                    self.chat_ui.open_asked(&self.egui_ctx, &mut self.panels.chat);
                 }
             }
         }
@@ -15874,9 +15908,8 @@ impl App {
         };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
-            let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
-            // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
-            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
+            let (level, requested) = crate::scene::probes::request(self.settings.reflection_probes, self.settings.probe_count);
+            let slots = gfx.renderer.probe_slots_held(requested);
             self.probes.follow(slots, level, gfx.renderer.probe_set());
             self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
             self.probes.refresh_per_sec = crate::scene::probes::refresh_rate(self.settings.probe_refresh);
@@ -17976,6 +18009,13 @@ impl App {
                 let to = self.world.agent.position + crate::demo::freeze_world::TELEPORT_BY;
                 self.teleport_to_location(aurora_i18n::tr!("common-aurora-demo").into(), to);
                 log::info!("demo freeze world: teleport to {to:.1?}, frozen {}", self.photo_world_frozen());
+            }
+        }
+        if self.demo
+            && let Some(away) = crate::demo::couple_dance::away()
+        {
+            for event in crate::demo::couple_dance::events(self.frame_count, away) {
+                self.world.apply(event);
             }
         }
         if self.demo && crate::demo::seat_kill::on() {
@@ -24041,7 +24081,7 @@ impl App {
                 {
                     match choice {
                         ui::chat::ButtonMenu::Open => {
-                            ui::widgets::open_floater(ui.ctx(), "conversations", &mut self.panels.chat);
+                            self.chat_ui.open_asked(ui.ctx(), &mut self.panels.chat);
                         }
                         ui::chat::ButtonMenu::CloseAll => {
                             self.chat_ui.request_close_all(&mut self.world, self.settings.confirm_close_all_ims)
@@ -24412,7 +24452,7 @@ impl App {
                 self.chat_ui.plain_text = ui::chat::conversation_options::plain_text_override().unwrap_or(conversation_options.plain_text);
                 // FSOpenIMContainerOnOfflineMessage
                 if std::mem::take(&mut self.world.social.offline_ims) && conversation_options.open_on_offline {
-                    crate::ui::notifications::open_conversations(&ctx, &mut open);
+                    self.chat_ui.open_unasked(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
                 self.chat_ui.unread_mark = self
@@ -24421,8 +24461,7 @@ impl App {
                     .flatten()
                     .unwrap_or(self.settings.conversation_unread_mark);
                 self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
-                self.chat_ui.own_windows = self.settings.conversations_own_windows
-                    || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option));
+                self.chat_ui.own_windows = self.conversations_own_windows();
                 // AURORA_DEMO_CONV_POPOUT: at frame 640, the friend's IM and
                 // the group popped out, or the group opened with the option
                 // on, their windows at the left of the Conversations window
@@ -24442,15 +24481,30 @@ impl App {
                             self.world.social.focus_im = group;
                             ui::chat::demo_place_window(&ctx, group, egui::pos2(40.0, 60.0), size);
                         }
-                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut => {
+                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut | crate::demo::Popout::NearbyClosed => {
                             self.world.social.ims.clear();
                             self.world.social.focus_im = None;
                             self.chat_ui.selected = None;
                             self.chat_ui.contacts = false;
-                            if mode == crate::demo::Popout::NearbyOut {
+                            if mode == crate::demo::Popout::NearbyClosed {
+                                // nothing is left for Conversations to show
+                                // (as AURORA_DEMO_CONTACTS=hidden does)
+                                self.settings.show_contacts_tab = false;
+                            }
+                            if mode != crate::demo::Popout::Nearby {
                                 self.chat_ui.demo_pop_out(&ctx, None, egui::pos2(40.0, 60.0), size);
                             }
                         }
+                    }
+                }
+                if self.demo
+                    && matches!(self.frame_count, 760 | 900)
+                    && crate::demo::popout_scenario() == Some(crate::demo::Popout::NearbyClosed)
+                {
+                    if self.frame_count == 760 {
+                        self.chat_ui.demo_close_nearby(&ctx);
+                    } else {
+                        ui::widgets::toggle_floater(&ctx, "conversations", &mut open);
                     }
                 }
                 // the cards under links, their videos played by the media
@@ -26260,7 +26314,7 @@ impl App {
                 crate::frame_profile::step("env_windows", t);
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
-                self.chat_ui.remember_layout(&mut self.settings);
+                self.remember_chat_windows();
                 self.settings.show_camera_controls = self.panels.camera_controls;
                 self.settings.show_movement_controls = self.panels.movement_controls;
                 self.settings.audio.stream_title_window = self.panels.stream_title;
@@ -26998,6 +27052,13 @@ impl ApplicationHandler for App {
                     crate::demo::avatar_cache::WORN_MOTION,
                     Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::typing_animation(), &rig)),
                 );
+            }
+            if let Some(away) = crate::demo::couple_dance::away() {
+                for (id, anim) in crate::demo::couple_dance::animations(away) {
+                    self.scene
+                        .anims
+                        .insert(id, Arc::new(crate::scene::anim::BoundAnim::bind(anim, &rig)));
+                }
             }
             if crate::demo::pose_stand::mode().is_some() {
                 for (id, anim) in crate::demo::pose_stand::animations() {

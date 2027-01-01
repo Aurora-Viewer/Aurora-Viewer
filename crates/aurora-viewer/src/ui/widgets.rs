@@ -1801,7 +1801,11 @@ impl<'a> Floater<'a> {
                         // Layout, the bar's right-click menu)
                         let kind = title_buttons::window_kind(self.id);
                         let shows = |key: &str| title_buttons::shown_in(kind, key);
-                        if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
+                        let response = title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
+                        #[cfg(test)]
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_close", self.id)), response.rect));
+                        if response.clicked() {
                             close = true;
                         }
                         // a window with a compact body when minimized says
@@ -3813,9 +3817,50 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
         closed_by_user(ctx, id);
     }
     unminimize_quietly(ctx, id);
+    asked_open(ctx, id, *open);
     if *open {
         queue_floater_front(ctx, id);
     }
+}
+
+/// Notes that the user opened the floater `id` (or closed it: `asked`
+/// false), for a window that does more for the user than for the viewer
+/// opening it by itself ([`take_asked_open`]).
+pub fn asked_open(ctx: &egui::Context, id: &str, asked: bool) {
+    let id = egui::Id::unique(id).with("asked_open");
+    ctx.data_mut(|d| {
+        if asked {
+            d.insert_temp(id, true);
+        } else {
+            d.remove_temp::<bool>(id);
+        }
+    });
+}
+
+/// The user opened the floater `id`, its window has not read it yet
+/// ([`take_asked_open`]), and nothing they did since answers it
+/// ([`answer_open`]).
+pub fn open_is_asked(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .unwrap_or_default()
+}
+
+/// What the user does now comes after their opening of the floater `id`,
+/// when its window has not read it yet: that window still opens, without
+/// what it would have done more for them. Opening it again asks anew.
+pub fn answer_open(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(id).with("asked_open");
+        if d.get_temp::<bool>(id).is_some() {
+            d.insert_temp(id, false);
+        }
+    });
+}
+
+/// The user opened the floater `id` since the last call ([`asked_open`]).
+pub fn take_asked_open(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .is_some()
 }
 
 /// The user closed the floater `id` other than by its cross, Ctrl+W or
@@ -3893,6 +3938,20 @@ pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
         }
         waits
     })
+}
+
+/// A close asked of the floater `id` still waits: its window outside is
+/// closed, but its code has not run since (the interface not drawn).
+pub fn close_waits(ctx: &egui::Context, id: &str) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(id).with(CLOSE)))
+        .is_some_and(|at| at + 1 >= frame)
+}
+
+/// The user opens the floater `id` again: a close that still waits
+/// ([`close_waits`]) is over, or it would close the window just opened.
+pub fn drop_close(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique(id).with(CLOSE)));
 }
 
 /// The floater `id` was asked to close ([`close_floater`]), once.
