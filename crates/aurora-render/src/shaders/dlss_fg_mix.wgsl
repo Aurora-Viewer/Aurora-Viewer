@@ -1,5 +1,7 @@
 // DLSS frame generation's shown frame (dlss_fg.rs): the interface of the
-// real frame over the frame NGX generated without it. A pixel the interface
+// real frame over the frame NGX generated without it. `fs_apart` lays it over
+// by its own coverage, kept in the real frame's alpha (fg_interface.rs). `fs`
+// is for a frame whose coverage is not kept: a pixel the interface
 // drew on differs between the frame as shown and the frame before the
 // interface (the rest are the same image, copied twice); it takes the real
 // frame's pixel, the others the generated one.

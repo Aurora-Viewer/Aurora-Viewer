@@ -1,6 +1,8 @@
 // FSR frame generation's presentation (frame_gen_present.rs): the
-// generated or the real frame copied to the swapchain image. The generated
-// frame takes the real frame's pixel wherever the interface drew (the real
+// generated or the real frame copied to the swapchain image. `fs_apart` lays
+// the real frame's interface over the generated frame by its own coverage,
+// kept in the real frame's alpha (fg_interface.rs). In `fs_gen`, for a frame
+// whose coverage is not kept, it takes the real frame's pixel wherever the interface drew (the real
 // frame differs there from its scene before the interface: elsewhere they
 // are the same image, copied twice), as DLSS frame generation's mix does
 // (dlss_fg_mix.wgsl). The SDK blends by how much they differ

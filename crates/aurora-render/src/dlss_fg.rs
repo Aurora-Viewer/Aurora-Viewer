@@ -6,9 +6,10 @@
 //! interface (`hudless`) and as shown (`back`). NGX makes from the first,
 //! with the frame's depth and motion, the frame halfway between the last
 //! frame and this one, without the interface (`out`); the shown frame is
-//! `out` with the real frame's pixels wherever the two copies differ,
-//! which is where the interface drew (shaders/dlss_fg_mix.wgsl), drawn
-//! straight into the image presented.
+//! `out` under the interface, by how much that covers each pixel (the alpha
+//! of `back`, fg_interface.rs), drawn straight into the image presented
+//! (shaders/dlss_fg_mix.wgsl). Where that is not known, it is `out` with the
+//! real frame's pixels wherever the two copies differ.
 //! NGX can take the interface from that difference itself, but smeared the
 //! dock and chat bar at some window sizes (1226x2055, not 1226x2050 or
 //! 1836x995). One format for the images NGX reads and writes, as storage: the

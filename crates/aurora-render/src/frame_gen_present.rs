@@ -3,8 +3,9 @@
 //!
 //! The renderer draws each frame offscreen (`target`, three images in
 //! turn). At its end the render thread composes the generated frame with
-//! the interface of the real one (`shaders/frame_gen_present.wgsl`: the
-//! real pixel wherever the interface drew) into a second offscreen image and hands both
+//! the interface of the real one (`shaders/frame_gen_present.wgsl`: by how
+//! much the interface covers each pixel, fg_interface.rs, or else the real
+//! pixel wherever it drew) into a second offscreen image and hands both
 //! to the pacing thread, which copies them to the swapchain in turn:
 //!
 //! the generated one at once, it shows when the GPU is through the frame;

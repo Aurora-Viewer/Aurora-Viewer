@@ -19265,7 +19265,8 @@ What the inventory must show with these scenarios:
   real frames drew it; any other label by the camera's motion), hidden
   where the generated frame has what stands in front of it (that moved by
   its own motion, not by the label's); the HUD
-  attachments and the windows stay the real frame's. To see it:
+  attachments and the windows stay the real frame's (but a dragged window:
+  `AURORA_FG_INTERFACE`). To see it:
   `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
   AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60
   AURORA_DEMO_CAMERA=drift,960,620,10,12,1200` (the crowd's plates, the
