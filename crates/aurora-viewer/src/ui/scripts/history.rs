@@ -325,6 +325,17 @@ impl History {
     /// anyway (as `finish_writes` does at exit).
     fn poll_marker(&mut self, ctx: &Context) {
         let outcome = self.marker_pending.as_ref().map(|(_, _, rx)| rx.try_recv());
+        // The intermediate publication failure is logged separately: the
+        // user-facing notice waits for the queued clear's outcome below.
+        match &outcome {
+            Some(Ok(Err(error))) => {
+                log::warn!("script history: could not publish the clear marker: {error}");
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                log::warn!("script history: clear marker publisher disconnected");
+            }
+            _ => {}
+        }
         match outcome {
             Some(Ok(Ok(()))) => {
                 let (scope, token, _) = self.marker_pending.take().expect("marker pending was checked");

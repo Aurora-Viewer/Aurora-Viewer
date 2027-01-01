@@ -1262,38 +1262,80 @@ impl Editors {
                 }
             }
         }
-        // Another window's bar answers before the reorder shortcut:
-        // two windows standing at the same height keep the pointer
-        // inside the origin bar's vertical range all the way across,
-        // and a drop on the other bar was misread as a reorder here.
-        let right_bar_candidates: Vec<usize> = self
-            .windows
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| {
-                w.tabs_state.os_viewport == source_viewport
-                    && w.split
-                        .as_ref()
-                        .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
-            })
-            .map(|(wi, _)| wi)
-            .collect();
-        if let Some(wi) = pick_window(&right_bar_candidates).filter(|wi| *wi != d.from_window) {
-            let at = insert_at(wi, true);
-            self.move_tab_to_pane(d.target, wi, true, at);
+        // Another editor window on top at the pointer: only its drop
+        // regions answer — its right bar, its left bar, then its body —
+        // never a covered window's, even when a covered window's bar
+        // also contains the pointer (the per-category searches below
+        // would otherwise pick the covered one). They run only when no
+        // topmost editor window was identified at all.
+        if let Some(wi) = topmost_window.filter(|wi| *wi != d.from_window) {
+            let w = &self.windows[wi];
+            let over_right_bar = w
+                .split
+                .as_ref()
+                .and_then(|s| s.tabs_state.bar_rect)
+                .is_some_and(|r| r.contains(pointer));
+            let over_left_bar = w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer));
+            let over_body = ctx
+                .memory(|m| m.area_rect(egui::Id::unique(&w.id)))
+                .is_some_and(|r| r.contains(pointer));
+            if over_right_bar {
+                let at = insert_at(wi, true);
+                self.move_tab_to_pane(d.target, wi, true, at);
+                return;
+            }
+            if over_left_bar {
+                let at = insert_at(wi, false);
+                self.move_tab_to_window(d.target, wi, at);
+                return;
+            }
+            if over_body {
+                let right = self.windows[wi].split.is_some() && self.pane_drop_side(wi, pointer) == Some(true);
+                let at = if right {
+                    self.windows[wi].split.as_ref().expect("checked above").tabs.len()
+                } else {
+                    self.windows[wi].tabs.len()
+                };
+                self.move_tab_to_pane(d.target, wi, right, at);
+                return;
+            }
+            self.detach_tab(ctx, d.target, Some(pointer - Vec2::new(d.grab_dx, d.grab_dy)));
             return;
         }
-        let left_bar_candidates: Vec<usize> = self
-            .windows
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| w.tabs_state.os_viewport == source_viewport && w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
-            .map(|(wi, _)| wi)
-            .collect();
-        if let Some(wi) = pick_window(&left_bar_candidates).filter(|wi| *wi != d.from_window) {
-            let at = insert_at(wi, false);
-            self.move_tab_to_window(d.target, wi, at);
-            return;
+        if topmost_window.is_none() {
+            // Another window's bar answers before the reorder shortcut:
+            // two windows standing at the same height keep the pointer
+            // inside the origin bar's vertical range all the way across,
+            // and a drop on the other bar was misread as a reorder here.
+            let right_bar_candidates: Vec<usize> = self
+                .windows
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| {
+                    w.tabs_state.os_viewport == source_viewport
+                        && w.split
+                            .as_ref()
+                            .is_some_and(|s| s.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+                })
+                .map(|(wi, _)| wi)
+                .collect();
+            if let Some(wi) = pick_window(&right_bar_candidates).filter(|wi| *wi != d.from_window) {
+                let at = insert_at(wi, true);
+                self.move_tab_to_pane(d.target, wi, true, at);
+                return;
+            }
+            let left_bar_candidates: Vec<usize> = self
+                .windows
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| w.tabs_state.os_viewport == source_viewport && w.tabs_state.bar_rect.is_some_and(|r| r.contains(pointer)))
+                .map(|(wi, _)| wi)
+                .collect();
+            if let Some(wi) = pick_window(&left_bar_candidates).filter(|wi| *wi != d.from_window) {
+                let at = insert_at(wi, false);
+                self.move_tab_to_window(d.target, wi, at);
+                return;
+            }
         }
         if !torn_now {
             // Never left the bar vertically: a reorder in place,
@@ -1339,7 +1381,9 @@ impl Editors {
             })
             .map(|(wi, _)| wi)
             .collect();
-        if let Some(wi) = pick_window(&body_candidates).filter(|wi| *wi != d.from_window) {
+        if topmost_window.is_none()
+            && let Some(wi) = pick_window(&body_candidates).filter(|wi| *wi != d.from_window)
+        {
             let right = self.windows[wi].split.is_some() && self.pane_drop_side(wi, pointer) == Some(true);
             let at = if right {
                 self.windows[wi].split.as_ref().expect("checked above").tabs.len()
@@ -7249,6 +7293,106 @@ print(\"bye\")"
             "console closed: tab bottom {} vs source top {}",
             tab2.bottom(),
             source2.top()
+        );
+    }
+
+    #[test]
+    fn dropping_over_a_covered_windows_bar_stays_in_the_topmost_window() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(231);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(232),
+        };
+        let gamma = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(233),
+        };
+        for (target, name) in [(alpha, "Alpha"), (beta, "Beta"), (gamma, "Gamma")] {
+            open_loaded(&mut editors, target, name, "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Beta gets its own window, later in the window list; Gamma
+        // joins it and splits it, so Beta has a right-pane bar.
+        editors.detach_tab(&ctx, beta, None);
+        editors.detach_tab(&ctx, gamma, None);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let b = editors.window_of(beta).expect("beta's window");
+        editors.move_tab_to_window(gamma, b, 1);
+        editors.load_into_right_pane(b, gamma);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let a = editors.window_of(alpha).expect("alpha's window");
+        assert!(a < b, "the covered window stands later in the list");
+        // Stand Beta's right bar over Alpha's left bar.
+        let a_bar = editors.windows[a].tabs_state.bar_rect.expect("alpha bar");
+        let b_id = editors.windows[b].id.clone();
+        let b_area = ctx.memory(|m| m.area_rect(egui::Id::unique(&b_id))).expect("beta area");
+        let b_right_bar = editors.windows[b]
+            .split
+            .as_ref()
+            .expect("split")
+            .tabs_state
+            .bar_rect
+            .expect("right bar");
+        let b_pos = a_bar.center() - (b_right_bar.center() - b_area.min.to_vec2());
+        super::super::widgets::place_floater(&ctx, &b_id, b_pos.to_pos2(), b_area.size());
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let a_bar = editors.windows[a].tabs_state.bar_rect.expect("alpha bar");
+        let b_right_bar = editors.windows[b]
+            .split
+            .as_ref()
+            .expect("split")
+            .tabs_state
+            .bar_rect
+            .expect("right bar");
+        let overlap = egui::Rect::from_min_max(
+            egui::pos2(a_bar.left().max(b_right_bar.left()), a_bar.top().max(b_right_bar.top())),
+            egui::pos2(a_bar.right().min(b_right_bar.right()), a_bar.bottom().min(b_right_bar.bottom())),
+        );
+        assert!(
+            overlap.width() > 1.0 && overlap.height() > 1.0,
+            "bars overlap: {a_bar:?} vs {b_right_bar:?}"
+        );
+        // Raise Alpha's window over Beta's (egui area order, which the
+        // windows vec order does not follow).
+        let raise_point = egui::pos2(a_bar.right() - 30.0, a_bar.center().y);
+        let b_area = ctx.memory(|m| m.area_rect(egui::Id::unique(&b_id))).expect("beta area");
+        assert!(
+            !b_area.contains(raise_point),
+            "raise point {raise_point:?} is covered by {b_area:?}"
+        );
+        let layer = ctx.layer_id_at(raise_point).expect("alpha layer");
+        ctx.memory_mut(|m| m.areas_mut().move_to_top(layer));
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Drop Alpha's tab on the overlap: Beta's right bar also
+        // contains the point, but Alpha is on top, so the tab must
+        // stay in Alpha's window (a reorder there), not move into Beta.
+        editors.drag_tab = Some(view::TabDrag {
+            target: alpha,
+            grab_dx: 0.0,
+            grab_dy: 0.0,
+            width: 90.0,
+            from: 0,
+            from_window: a,
+            from_right: false,
+            viewport: egui::ViewportId::ROOT,
+            insert_at: 0,
+            torn_off: false,
+            over_window: None,
+            name: "Alpha".into(),
+            dirty: false,
+            lua: false,
+        });
+        frame_settings(&ctx, &mut editors, &mut settings, vec![egui::Event::PointerMoved(overlap.center())]);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows[a].tabs, [alpha], "Alpha stayed in the topmost window");
+        assert_eq!(editors.windows[b].tabs, [beta], "Beta's left list unchanged");
+        assert_eq!(
+            editors.windows[b].split.as_ref().expect("split").tabs,
+            [gamma],
+            "the covered right pane did not take the tab"
         );
     }
 
