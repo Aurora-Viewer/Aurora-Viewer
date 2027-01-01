@@ -282,8 +282,8 @@ fn row(
 
 /// The status mark of a member's picture, none when nothing is known. Ours is
 /// the top bar's, for the status we chose: online to ourselves while Invisible
-/// would say that the others still see us so (#7760). The Legacy Viewer's list
-/// draws no such mark.
+/// would say that the others still see us so (#7760). Firestorm's list
+/// (FSParticipantList, indra/newview/fsparticipantlist.cpp) draws no mark.
 fn mark(p: &Palette, world: &World, m: &Member) -> Option<(presence::Shape, egui::Color32)> {
     if m.id == world.agent_id {
         let modes = world.status.modes();
