@@ -9,7 +9,8 @@
 //! MSAA), or between its start and the feature (Ray Reconstruction's).
 //! At the viewer's own start nothing waits: no frame was shown yet. Nor does
 //! anything with Streamline ([`HOLDS`]), nor once another view (the second
-//! camera, a headset) has started the library ([`begun`]).
+//! camera, a headset) has started the library ([`begun`]). An open second
+//! camera waits with the window ([`waiting`]).
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -80,6 +81,11 @@ fn first() -> MutexGuard<'static, FirstStart> {
 /// included, `wanted`: its settings ask for DLSS. True while the choice waits.
 pub(crate) fn waits(wanted: bool) -> bool {
     first().waits(wanted)
+}
+
+/// The window's choice waits: the second camera's does with it.
+pub(crate) fn waiting() -> bool {
+    first().left > 0
 }
 
 /// NVIDIA's library starts now, whichever view asked. Unless the window's
@@ -189,8 +195,8 @@ mod tests {
         first.begun();
         assert!(!first.waits(true));
         assert!(!first.said);
-        // (the second camera, drawn in the frame that began to wait: the
-        // window's own DLSS is still to come)
+        // (the second camera's, started while the window's pipelines still
+        // compile: the window's own DLSS is to come)
         let mut first = running();
         assert!(first.waits(true));
         first.begun();

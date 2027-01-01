@@ -14985,12 +14985,15 @@ impl Backend {
     }
 
     /// The DLSS chosen in Preferences is made, or was refused: applied, with
-    /// no pipelines of Ray Reconstruction's to compile nor a resize to wait
-    /// for, what draws now stays. The settings say DLSS only once the
-    /// pipelines it needs are there (`settings_meanwhile`).
+    /// no pipelines of Ray Reconstruction's to compile, nor a resize or a
+    /// photo to wait for, what draws now stays. The settings say DLSS only
+    /// once the pipelines it needs are there (`settings_meanwhile`).
     fn dlss_start_over(&self) -> bool {
         self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
-            || (self.dlss_wanted() && self.dlss_due.get().is_none() && self.rr_compiled == self.rr_here(&self.settings))
+            || (self.dlss_wanted()
+                && self.dlss_due.get().is_none()
+                && self.snapshot_window.is_none()
+                && self.rr_compiled == self.rr_here(&self.settings))
     }
 
     /// Even when the surface and device live on, the old tracer will
@@ -17433,6 +17436,11 @@ impl Backend {
                 Ok(result) => {
                     // (the headset draws no second camera)
                     self.withdraw_second_build();
+                    // (nor the window's own view: a choice under way there is
+                    // the eyes' now)
+                    if crate::dlss_start::starting() {
+                        crate::dlss_start::over();
+                    }
                     return (result, self.xr_world.is_some());
                 }
                 Err(packet) => *packet,
@@ -17545,7 +17553,7 @@ impl Backend {
             self.withdraw_second_build();
             return;
         }
-        let packet = match asked {
+        let mut packet = match asked {
             SecondAsked::Waits => return,
             SecondAsked::Draws(packet) => *packet,
             SecondAsked::Not => {
@@ -17564,6 +17572,14 @@ impl Backend {
                 return;
             }
         };
+        // (DLSS's first start holds the window whichever view asks for it:
+        // the choice waits here with the window's, `dlss_start::waits`)
+        if crate::dlss_start::waiting()
+            && let Some(second) = &self.second
+        {
+            let drawn = &second.backend.settings;
+            (packet.settings.aa, packet.settings.dlss) = (drawn.aa, drawn.dlss);
+        }
         let size = [packet.surface.width, packet.surface.height];
         self.draw_second_view(packet);
         // (its first settings refused by the video memory: made again on a
