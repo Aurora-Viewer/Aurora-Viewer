@@ -76,6 +76,20 @@ impl AoUi {
         std::mem::take(&mut self.preview.shown)
     }
 
+    /// What is said of a save while the preview is hidden, as `saved_notice`
+    /// says it over the preview: the words, and whether the edit is saved
+    /// (not still on its way).
+    pub(super) fn save_status(&mut self) -> Option<(bool, &'static str)> {
+        if self.busy() {
+            return Some((false, aurora_i18n::tr!("ao-saving")));
+        }
+        if self.saved_at?.elapsed().as_secs_f32() >= SAVED_FOR {
+            self.saved_at = None;
+            return None;
+        }
+        Some((true, aurora_i18n::tr!("ao-saved")))
+    }
+
     /// The animations the skeleton plays: the previewed entry's (all members
     /// of a stack) with the entry each layer plays now; the slot's stock
     /// animation while it is empty.

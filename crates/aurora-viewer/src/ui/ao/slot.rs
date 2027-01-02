@@ -752,7 +752,7 @@ impl Editor<'_> {
                 },
                 together: step.group,
                 playing: playing == Some(index),
-                previewed: self.state.preview.previews(None, index),
+                previewed: !self.state.preview_hidden && self.state.preview.previews(None, index),
             })
             .collect();
         let rows = self.rows(ui, List::Main, &specs);
@@ -777,7 +777,7 @@ impl Editor<'_> {
         let p = self.p;
         let busy = self.busy();
         super::super::menu::context_menu(response, p, |ui| {
-            if super::super::menu::item(ui, p, "eye-filled", aurora_i18n::tr!("ao-preview")) {
+            if !self.state.preview_hidden && super::super::menu::item(ui, p, "eye-filled", aurora_i18n::tr!("ao-preview")) {
                 self.state.preview.show_entry(index);
             }
             if super::super::menu::item(ui, p, "player-play-filled", aurora_i18n::tr!("ao-play-in-world")) {
@@ -854,7 +854,7 @@ impl Editor<'_> {
                 names: vec![member.name.as_str()],
                 together: false,
                 playing: playing == Some(index),
-                previewed: self.state.preview.previews(Some(track.id), index),
+                previewed: !self.state.preview_hidden && self.state.preview.previews(Some(track.id), index),
             })
             .collect();
         let rows = self.rows(ui, list, &specs);
@@ -866,7 +866,7 @@ impl Editor<'_> {
             let p = self.p;
             let busy = self.busy();
             super::super::menu::context_menu(&response, p, |ui| {
-                if super::super::menu::item(ui, p, "eye-filled", aurora_i18n::tr!("ao-preview")) {
+                if !self.state.preview_hidden && super::super::menu::item(ui, p, "eye-filled", aurora_i18n::tr!("ao-preview")) {
                     self.state.preview.show_layer(track.id, index);
                 }
                 if super::super::menu::item(ui, p, "player-play-filled", aurora_i18n::tr!("ao-play-in-world")) {
@@ -1054,9 +1054,12 @@ impl Editor<'_> {
             return false;
         }
         let full = spec.names.join(" + ");
-        response
-            .clone()
-            .on_hover_text(format!("{full}\n\n{}", aurora_i18n::tr!("ao-row-help")));
+        let help = if self.state.preview_hidden {
+            aurora_i18n::tr!("ao-row-help-no-preview")
+        } else {
+            aurora_i18n::tr!("ao-row-help")
+        };
+        response.clone().on_hover_text(format!("{full}\n\n{help}"));
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, spec.previewed, &full));
         // its remove button, where the row ends
         let bin = egui::Rect::from_center_size(egui::pos2(rect.right() - 16.0, y), Vec2::splat(24.0));
