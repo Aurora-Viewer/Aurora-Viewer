@@ -3,14 +3,18 @@
 //   [Second Life viewer] newview/llfloaterwebcontent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
-//   newview/llmediactrl.h, newview/llurldispatcher.cpp,
-//   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
-//   newview/llviewermedia.cpp, newview/llviewermedia.h,
-//   newview/llviewermediaobserver.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h, newview/llweb.cpp, newview/llweb.h,
-//   media_plugins/cef/media_plugin_cef.cpp
+//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h,
+//   llplugin/llpluginclassmedia.cpp, llplugin/llpluginclassmedia.h,
+//   newview/llmediactrl.cpp, newview/llmediactrl.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   llui/llview.cpp, llui/llview.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermediaobserver.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llweb.cpp, newview/llweb.h, media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llfloatermarketplace.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
@@ -529,7 +533,12 @@ impl WebView {
             match launched {
                 Some(launched) => match launched {
                     Ok(mut p) => {
-                        // LLViewerMedia::getOpenIDCookie before the first page
+                        // LLViewerMedia::injectOpenIDCookie before the first page
+                        // (Firestorm, llviewermedia.cpp): set the OpenID cookie on a
+                        // new browser so the SSO redirect can complete.
+                        // LLFloaterMarketplace::postBuild
+                        // (newview/llfloatermarketplace.cpp) navigates then hands the
+                        // cookie over.
                         if let Some(c) = cookie {
                             p.set_cookie(c);
                             self.cookie_set = true;
@@ -583,14 +592,29 @@ impl WebView {
             p.set_size(px.0, px.1);
             self.size = px;
         }
-        // a cookie that arrived after the browser started (the sign-in takes a
-        // moment): install it, and reload the page that went out without it
+        // A cookie that arrived after the browser started (the OpenID
+        // sign-in takes a moment): install it and navigate again so the SSO
+        // redirect can run. Firestorm's getOpenIDCookieCoro only sets the
+        // cookie and loads nothing (llviewermedia.cpp); this fresh navigation
+        // is Aurora's own recovery so a page that already loaded signed out
+        // can re-enter the SSO flow.
         let late_cookie = !self.cookie_set && cookie.is_some();
         if let Some(c) = cookie.filter(|_| late_cookie) {
             p.set_cookie(c);
             self.cookie_set = true;
             if !self.nav_pending && !self.url.is_empty() {
-                p.browse_reload(false);
+                // Re-navigate so the SSO redirect runs. Keep self.url unchanged:
+                // navigate() compares against it to decide whether to load the
+                // requested page. Use the in-flight destination while a
+                // navigation is loading (location stays on the previously
+                // committed page until the new one commits).
+                let target = late_cookie_target(&self.url, &self.location, self.nav_started.is_some());
+                p.load_uri(&target);
+                self.nav_started = Some(Instant::now());
+                self.load_secs = None;
+                asked_location(self.committed, &mut self.location, &target);
+                self.loading = true;
+                self.document = None;
             }
         }
         if std::mem::take(&mut self.nav_pending) {
@@ -1340,6 +1364,17 @@ fn begin_document(
 fn asked_location(committed: bool, location: &mut String, url: &str) {
     if !committed {
         *location = url.to_owned();
+    }
+}
+
+/// Where a late OpenID cookie recovery navigates: the in-flight destination
+/// while a navigation is loading (location still names the previously
+/// committed page), otherwise the current committed page.
+fn late_cookie_target(url: &str, location: &str, nav_in_flight: bool) -> String {
+    if location.is_empty() || nav_in_flight {
+        url.to_owned()
+    } else {
+        location.to_owned()
     }
 }
 
@@ -3026,5 +3061,25 @@ mod tests {
             &menu,
         );
         assert_eq!(chosen, Some(PageAction::CopyLink(link.to_owned())));
+    }
+
+    #[test]
+    fn late_cookie_recovery_keeps_the_in_flight_destination() {
+        // A committed page (location) while a new navigation is loading (url).
+        let url = "https://marketplace.secondlife.com/p/item/42";
+        let location = "https://marketplace.secondlife.com/";
+        assert_eq!(
+            late_cookie_target(url, location, true),
+            url,
+            "in-flight navigation: reload the destination, not the stale committed page"
+        );
+        // A settled page: keep the page the resident is on.
+        assert_eq!(
+            late_cookie_target(url, location, false),
+            location,
+            "settled page: reload the current committed page"
+        );
+        // Before any page commits, fall back to the requested URL.
+        assert_eq!(late_cookie_target(url, "", false), url);
     }
 }
