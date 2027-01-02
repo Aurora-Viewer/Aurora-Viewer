@@ -137,9 +137,19 @@ try {
     # Where a branch was pushed, in a fixture repository whose git reads no
     # global or system setting (a pushDefault of the PC would change it).
     $repo = Join-Path $fixture 'repo'
+    $forkClone = Join-Path $fixture 'fork-clone'
     $savedGlobal = $env:GIT_CONFIG_GLOBAL; $savedNoSystem = $env:GIT_CONFIG_NOSYSTEM
     $env:GIT_CONFIG_GLOBAL = Join-Path $fixture 'empty.gitconfig'; $env:GIT_CONFIG_NOSYSTEM = '1'
+    # The fixture's own repositories are trusted, and nothing else: git sees
+    # no owner on a drive without ownership (exFAT, FAT32, some network
+    # shares) and refuses the repository ("dubious ownership"), which the
+    # PC's own safe.directory, hidden here, would allow. Git writes the
+    # values itself, quoted, so a '#' or ';' in the path stays in it; --file,
+    # never --global, so no real configuration is ever written.
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
+    foreach ($dir in $repo, $forkClone) {
+        git config --file $env:GIT_CONFIG_GLOBAL --add safe.directory ($dir -replace '\\', '/')
+    }
     try {
         git init -q $repo
         git -C $repo -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
@@ -173,7 +183,6 @@ try {
         # the main repository: origin here, whatever the other remotes
         Assert-CleanupTest ((Get-MainRepo $repo) -eq 'Upstream/Aurora-Viewer') 'Clone of the main repository: origin.'
         # a clone of a personal fork: origin is the fork, upstream the main one
-        $forkClone = Join-Path $fixture 'fork-clone'
         git init -q $forkClone
         git -C $forkClone remote add origin git@github.com:Me/Aurora-Viewer.git
         Assert-CleanupTest ((Get-MainRepo $forkClone) -eq 'Me/Aurora-Viewer') 'Only origin: origin.'
