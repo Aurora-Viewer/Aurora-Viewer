@@ -14,6 +14,7 @@ mod build;
 pub(crate) mod heights;
 pub mod objects;
 pub mod saved;
+pub mod sky;
 pub mod survey;
 pub mod tiles;
 pub mod tree;
@@ -260,6 +261,8 @@ pub struct FarTerrain {
     asked: HashMap<Cell, Instant>,
     next_let_go: Option<Instant>,
     rounds: Rounds,
+    /// The same of what is built in the sky, a floor at a time (sky.rs).
+    pub sky: sky::Sky,
     /// The squares' objects, as `square_prints` last gave them, and since
     /// when; those pictured this session; those compared this visit; those
     /// changed, to be surveyed again.
@@ -381,6 +384,7 @@ impl FarTerrain {
             draws_land: true,
             store: Store::new(dir.clone()),
             surveys: Store::new(dir.clone()),
+            sky: sky::Sky::new(dir.clone()),
             asked: HashMap::new(),
             next_let_go: None,
             with_objects: false,
@@ -846,6 +850,7 @@ impl FarTerrain {
         // (its request numbers go on: a late picture of the other grid
         // answers none of this one's)
         self.rounds.reset();
+        self.sky.start_over();
         self.asked.clear();
         self.prints.clear();
         self.taken.clear();
@@ -902,6 +907,7 @@ impl FarTerrain {
     pub fn prints_off(&mut self) {
         self.prints.clear();
         self.checked.clear();
+        self.sky.prints_off();
     }
 
     /// Whether the squares in range (`places`) need their objects' prints
@@ -995,6 +1001,7 @@ impl FarTerrain {
         }
         self.store.forget(cell);
         self.surveys.forget(cell);
+        self.sky.forget(cell);
         self.objects.forget(cell);
         if let Some((c, gone)) = self.making.as_mut()
             && *c == cell
@@ -1039,6 +1046,15 @@ impl FarTerrain {
                 (f64::from(origin.1) + f64::from(input.eye.y)).max(0.0),
             );
             self.survey(input, global, world.main_water_height(), now);
+            let ground = self.to_survey.is_some();
+            self.sky.update(
+                &mut self.worker,
+                input,
+                (global, world.main_water_height()),
+                &self.land,
+                ground,
+                now,
+            );
             self.log(now);
             return None;
         }
@@ -1078,6 +1094,8 @@ impl FarTerrain {
         }
         self.follow_map(world);
         self.survey(input, global, water, now);
+        let ground = self.to_survey.is_some();
+        self.sky.update(&mut self.worker, input, (global, main), &self.land, ground, now);
         self.follow_objects(input, origin, global, now);
         let mut changed = self.take_made();
         changed |= self.take_tiles();

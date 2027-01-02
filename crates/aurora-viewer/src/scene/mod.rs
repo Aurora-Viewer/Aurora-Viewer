@@ -7229,15 +7229,20 @@ impl Scene {
     /// one whose shape is still to come, or one drawn with the shape it had
     /// before while the one that replaces it is made. The picture is not
     /// kept under the objects' print then (`survey::print_taken`).
+    /// With a `slab`, the bottom of a floor of the sky (far_terrain/sky.rs),
+    /// what stands on that floor instead: no objects in what comes back when
+    /// nothing does, and the terrain only where the ground's own picture may
+    /// reach into the floor (its heights tell where that picture ends).
     pub fn survey(
         &self,
         world: &World,
         ((cell_x, cell_y), (square_x, square_y)): crate::far_terrain::survey::Place,
+        slab: Option<f32>,
         wait: bool,
         tag: u64,
         reply: std::sync::mpsc::Sender<aurora_render::far_survey::Picture>,
     ) -> Option<(aurora_render::far_survey::Survey, bool)> {
-        use crate::far_terrain::survey::SQUARE;
+        use crate::far_terrain::{sky, survey::SQUARE};
         let mut old_shape = false;
         let (ox, oy) = world.main_origin()?;
         let corner = glam::Vec2::new(
@@ -7258,11 +7263,13 @@ impl Scene {
                 .get(&aurora_net::origin_to_handle(cell_x * 256, cell_y * 256))
                 .and_then(|r| r.info.as_ref())
                 .map_or(world.main_water_height(), |i| i.water_height),
+            slab: slab.map(|bottom| [bottom, sky::TALL / sky::LAYERS as f32]),
             terrain: Vec::new(),
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
             see_through: Vec::new(),
-            cuts: aurora_render::far_survey::FIRST_CUT,
+            // (a floor of the sky: its layers, the first cuts)
+            cuts: slab.map_or(aurora_render::far_survey::FIRST_CUT, |_| sky::WHOLE),
             tag,
             reply,
         };
@@ -7296,14 +7303,27 @@ impl Scene {
         let base = [survey.range[0].max(survey.water), survey.range[1].max(survey.water)];
         // the highest cut goes that far over the ground, and no farther
         let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
+        // (a floor of the sky: from its bottom, or from where the ground's
+        // picture ends at its lowest, to its top)
+        let mut lowest = f32::MIN;
         survey.range[0] = survey.range[0].min(survey.water);
+        if let Some(bottom) = slab {
+            lowest = bottom.max(survey.range[0] + sky::GROUND_TOP);
+            if bottom >= highest {
+                survey.terrain.clear();
+                survey.terrain_pbr.clear();
+                survey.range[0] = bottom;
+            }
+        }
+        let highest = slab.map_or(highest, |bottom| bottom + sky::TALL);
         survey.range[1] = highest;
+        let within = |center: Vec3, radius: f32| center.z - radius <= highest && center.z + radius >= lowest;
         // an object of the square come but not synced yet (its first sync
         // waits its turn, `sync_arrivals`) has no bounds below, and one
         // whose full sync is put off may still show what it was: where the
         // world puts them decides (the maps survey before the backlog is
         // empty)
-        if self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
+        if self.arriving_over(world, |center, radius| within(center, radius) && over(center, radius)) {
             if wait {
                 return None;
             }
@@ -7321,9 +7341,9 @@ impl Scene {
             // (one whose shape is being replaced is waited for below where
             // the new shape may reach, which the bounds of the one still
             // drawn do not tell: a cut box made whole)
-            let within = |center: Vec3, radius: f32| center.z - radius <= highest && over(center, radius);
-            let drawn_here = within(g.center, g.radius);
-            if !drawn_here && !Self::next_shape_over(world, idx, g, within) {
+            let here = |center: Vec3, radius: f32| within(center, radius) && over(center, radius);
+            let drawn_here = here(g.center, g.radius);
+            if !drawn_here && !Self::next_shape_over(world, idx, g, here) {
                 continue;
             }
             // (an object the simulator removed, its faces still drawn while
@@ -7394,7 +7414,9 @@ impl Scene {
             // survey's shader: roads and decals are often blended; those
             // parts drawn again apart, laid over what is under them: a
             // lake's water)
-            survey.cuts |= aurora_render::far_survey::cuts_reached(base, g.center.z - g.radius, g.center.z + g.radius);
+            if slab.is_none() {
+                survey.cuts |= aurora_render::far_survey::cuts_reached(base, g.center.z - g.radius, g.center.z + g.radius);
+            }
             survey
                 .objects
                 .extend(g.faces.iter().filter(|f| f.pass != Pass::Hidden).map(|f| f.cmd));
