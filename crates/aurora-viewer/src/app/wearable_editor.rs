@@ -25,12 +25,7 @@ impl App {
             return true;
         }
         self.wearable_ui.dismiss_picker();
-        if self
-            .wearable_ui
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.pending.is_some() || draft.dirty())
-        {
+        if self.wearable_ui.draft.as_ref().is_some_and(|draft| draft.pending.is_some()) || self.wearable_ui.unsaved(&self.world) {
             self.wearable_ui.close_confirmation = self.wearable_ui.draft.as_ref().is_some_and(|draft| draft.pending.is_none());
             return false;
         }
@@ -124,7 +119,7 @@ impl App {
             && self.frame_count == 650
             && std::env::var("AURORA_DEMO_WEARABLE").is_ok_and(|mode| {
                 mode.split_once(':')
-                    .is_some_and(|(_, mode)| matches!(mode, "save" | "local-save" | "local-save-shape"))
+                    .is_some_and(|(_, mode)| matches!(mode, "save" | "rename-save" | "local-save" | "local-save-shape"))
             })
             && let Some(command) = self.wearable_ui.save(&self.world, None)
         {
@@ -285,6 +280,16 @@ impl App {
         }
         if variant == "save-as" {
             self.wearable_ui.copy_name = Some(aurora_i18n::tr!("wearable-demo-copy").into());
+        }
+        if matches!(variant, "rename" | "rename-edit" | "rename-save") {
+            // typed in the title's field; an inventory name, in English when
+            // the translation is not plain ASCII
+            let name = crate::text_validation::default_name("wearable-demo-renamed");
+            self.wearable_ui.name = Some(name.into());
+            if variant == "rename-edit" {
+                // the field still open, its name selected
+                self.wearable_ui.name_edit.begin(name);
+            }
         }
         if variant == "dirty" {
             self.wearable_ui.close_confirmation = true;

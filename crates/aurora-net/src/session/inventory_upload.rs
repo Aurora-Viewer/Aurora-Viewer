@@ -575,7 +575,7 @@ mod tests {
                     ..Default::default()
                 };
                 let data: Vec<_> = (0..2500).map(|i| (i % 251) as u8).collect();
-                session.save_wearable(request, item.clone(), data.clone(), Some("Edited copy".into()));
+                session.save_wearable(request, item.clone(), data.clone(), Some("Edited copy".into()), None);
                 let upload: AssetUploadRequest = receive(&simulator).await;
                 assert_eq!(i32::from(upload.asset_block.type_), item.asset_type);
                 assert!(upload.asset_block.asset_data.is_empty(), "large assets use Xfer");

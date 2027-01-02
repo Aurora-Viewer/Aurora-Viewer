@@ -29,7 +29,7 @@ impl App {
             return true;
         }
         if let Some(draft) = &self.shape_ui.draft
-            && (draft.pending.is_some() || draft.dirty())
+            && (draft.pending.is_some() || self.shape_ui.unsaved(&self.world))
         {
             if draft.pending.is_none() {
                 self.shape_ui.close_confirmation = true;
@@ -102,13 +102,15 @@ impl App {
 
     /// A save of the shape or physics editor in the demo: the exact encoder
     /// and parser, the asset kept as the item's document, and the appearance
-    /// a simulator would bake from it; no grid traffic.
+    /// a simulator would bake from it; no grid traffic. A rename comes back
+    /// in the item read back, as the grid's update gives it.
     pub(super) fn demo_save_wearable(&mut self, command: NetCommand) {
         let NetCommand::SaveWearable {
             request,
             item,
             data,
             copy_name,
+            rename,
         } = command
         else {
             return;
@@ -116,6 +118,9 @@ impl App {
         let mut item = *item;
         if let Some(name) = copy_name {
             item.id = uuid::Uuid::new_v4();
+            item.name = name;
+        }
+        if let Some(name) = rename {
             item.name = name;
         }
         item.asset_id = uuid::Uuid::new_v4();

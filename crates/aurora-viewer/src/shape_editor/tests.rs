@@ -5,6 +5,7 @@ use aurora_net::{AvatarAppearance, NetEvent};
 pub(crate) fn fixture() -> (World, State) {
     let mut world = World::new(Arc::new(AvatarLibrary::load()));
     world.agent_id = Uuid::from_u128(42);
+    world.inventory.owner = world.agent_id;
     world.inventory.root = Uuid::from_u128(43);
     crate::world::appearance::seed_demo(&mut world.inventory, world.agent_id);
     let item = worn_shape(&world).expect("worn shape");
