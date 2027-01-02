@@ -104,8 +104,15 @@ fn vs_key_depth(v: KeySceneIn) -> ThinVs {
     let pbr = (link.x >> 16u) & FLAG_PBR;
     let rank = link.x & (LAYER_RANK_MAX << LAYER_RANK_SHIFT);
     pose.flags = vec4<u32>(SIMPLE_RIG | pbr, 0u, 0u, rank);
+    // Only undeformed draws reach this pass. Keep the ordinary skin
+    // calculation and the order of operations used by thin_at.
+    let rest = vec4<f32>(in.pos + vec3<f32>(0.0), 1.0);
+    let ep = model * rest;
+    var placed: ThinVs;
+    placed.clip = eye_clip(pose, in, model, ep);
+    placed.normal = normal_matrix(pose, model) * (in.normal.xyz + vec3<f32>(0.0));
     if ((link.x & 65536u) == 0u) {
-        return thin_at(in, pose, model, mat2x3<f32>(), false).out;
+        return thin_surface(in, pose, model, false, placed);
     }
-    return thin_at(in, pose, model, mat2x3<f32>(), true).out;
+    return thin_surface(in, pose, model, true, placed);
 }

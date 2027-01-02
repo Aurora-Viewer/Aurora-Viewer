@@ -340,6 +340,10 @@ impl SkinDepth {
                         binding: 4,
                         resource: temp.jobs.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: scene.palettes.as_entire_binding(),
+                    },
                 ],
             });
             // One argument is five words, a matrix sixteen.

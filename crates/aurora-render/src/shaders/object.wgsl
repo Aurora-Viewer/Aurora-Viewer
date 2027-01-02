@@ -1627,6 +1627,10 @@ struct HairEval {
     rot: vec3<f32>,
 };
 
+// Set by the vertex path and false for the shared skin pass, which
+// binds precomputed transforms in place of the previous pose.
+var<private> cached_hair_active: bool;
+var<private> cached_soft_active: bool;
 var<private> cached_hair_rot: vec3<f32>;
 var<private> cached_soft_skin: mat4x4<f32>;
 var<private> cached_soft_p_skel: vec3<f32>;
@@ -2133,6 +2137,7 @@ fn attached_eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, vp: vec4<f
     if (has_hair_physics(rec, false)) {
         let skel_base = hair_skel_base(rec);
         let he = current_hair_skel(rec, in, vp, true);
+        cached_hair_active = true;
         cached_hair_rot = he.rot;
         return from_eye(palettes[skel_base + SKELETON_ANCHOR], frame.eye.xyz) * vec4<f32>(he.pos, 1.0);
     }
@@ -2141,6 +2146,7 @@ fn attached_eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, vp: vec4<f
         let skin = skin_matrix(rec, in.joints, in.weights, true);
         let p_skel = skin * vp;
         let d_skel = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel.xyz, false);
+        cached_soft_active = true;
         cached_soft_skin = skin;
         cached_soft_p_skel = p_skel.xyz;
         cached_soft_d0 = d_skel;
@@ -2341,10 +2347,10 @@ fn normal_matrix(rec: DrawRecord, model: mat4x4<f32>) -> mat3x3<f32> {
 // Both forward and thin shading use the same tangent frame after deformation.
 fn eye_tangent(rec: DrawRecord, model: mat4x4<f32>, t_local: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let t = normal_matrix(rec, model) * t_local;
-    if (has_hair_physics(rec, false)) {
+    if (cached_hair_active) {
         return hair_eye_direction(rec, t);
     }
-    if (has_soft_deform(rec) && dot(n, n) > 1e-20) {
+    if (cached_soft_active && dot(n, n) > 1e-20) {
         let nn = normalize(n);
         return t - nn * dot(t, nn);
     }
@@ -8997,12 +9003,19 @@ fn thin_at(in: VsIn, rec: DrawRecord, model: mat4x4<f32>, morph: mat2x3<f32>, no
     var out: ThinVs;
     out.clip = eye_clip(rec, in, model, ep);
     out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));
+    return ThinPlaced(thin_surface(in, rec, model, normal_mapped, out), ep, rest);
+}
+
+// The shared skin pass has already placed its vertices. Texture and
+// tangent handling must not read the previous frame's pose buffers.
+fn thin_surface(in: VsIn, rec: DrawRecord, model: mat4x4<f32>, normal_mapped: bool, placed: ThinVs) -> ThinVs {
+    var out = placed;
     // No normal map, planar mapping or animation. The diffuse transform
     // and mask are evaluated from the original record in the fragment.
     if ((rec.flags.x & (FLAG_PLANAR | FLAG_TEX_ANIM)) == 0u && !normal_mapped) {
         out.st = in.uv;
         out.word = in.instance & ONCE_RECORD;
-        return ThinPlaced(out, ep, rest);
+        return out;
     }
     // Use the original record for planar coordinates and animation.
     // The pose of a rigged attachment can omit the model matrix.
@@ -9050,7 +9063,7 @@ fn thin_at(in: VsIn, rec: DrawRecord, model: mat4x4<f32>, morph: mat2x3<f32>, no
         }
     }
     out.word = (in.instance & ONCE_RECORD) | (hand << ONCE_HAND_SHIFT);
-    return ThinPlaced(out, ep, rest);
+    return out;
 }
 
 // A translucent static surface still needs sheet_lead in eye_clip.
