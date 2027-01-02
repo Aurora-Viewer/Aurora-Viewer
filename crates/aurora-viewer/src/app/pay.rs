@@ -58,7 +58,13 @@ impl App {
                 .show_object(ctx, p, &mut self.interactions, &self.world, rules)
                 .map(Some);
         } else {
+            let amount_before = self.interactions.dialog.as_ref().map(|d| d.amount.clone());
             let answer = ui::object_actions::show(ctx, p, &mut self.interactions, &self.world);
+            if self.interactions.dialog.as_ref().is_none_or(|d| d.target.action != Action::Pay)
+                || self.interactions.dialog.as_ref().map(|d| d.amount.as_str()) != amount_before.as_deref()
+            {
+                self.pay_ui.object_confirm = None;
+            }
             // PayConfirmation before a payment to an object (LLFloaterPay::onGive)
             match answer {
                 Some(Some(amount)) if ui::pay::needs_confirmation(confirm, threshold, amount, self.world.balance, false) => {
