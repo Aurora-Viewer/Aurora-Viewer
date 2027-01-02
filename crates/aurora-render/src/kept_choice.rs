@@ -60,7 +60,7 @@ pub(crate) fn mode() -> Mode {
 fn mode_of(value: Option<&str>) -> Mode {
     match value {
         Some("0") => Mode::Off,
-        Some("1" | "check" | "part") => Mode::On,
+        Some("1" | "check" | "check-ways" | "part") => Mode::On,
         _ => Mode::Measured,
     }
 }
@@ -235,6 +235,7 @@ mod tests {
         assert_eq!(mode_of(Some("1")), Mode::On);
         assert_eq!(mode_of(Some("check")), Mode::On);
         assert_eq!(mode_of(Some("part")), Mode::On);
+        assert_eq!(mode_of(Some("check-ways")), Mode::On);
         assert_eq!(mode_of(Some("yes")), Mode::Measured);
     }
 

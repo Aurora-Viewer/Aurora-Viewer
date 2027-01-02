@@ -17795,7 +17795,7 @@ What the inventory must show with these scenarios:
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
 | `AURORA_KEPT_LAMPS=0` or `check` | The projectors' shadow maps drawn whole at each frame, as before, or kept and how each stands logged once a second |
-| `AURORA_KEPT_SUN=0`, `1`, `check` or `part` | The sun's cascades drawn whole at each frame, as before; kept whatever the timings say; kept, how they stand logged once a second and each layer drawn again compared with what it held; or kept with every layer left at the first share of its casters |
+| `AURORA_KEPT_SUN=0`, `1`, `check`, `check-ways` or `part` | The sun's cascades drawn whole at each frame, as before; kept whatever the timings say; kept, how they stand logged once a second and each layer drawn again compared with what it held; the same, a layer that can wait made whole in one frame and beside the serving one by turns; or kept with every layer left at the first share of its casters |
 | `AURORA_SHADOW_OCCLUSION=0`, `alt`, `alt,1` or `check` | The sun's cascades draw the casters no light reaches too, by turns, or once more over the finished maps, the texels that this changes counted in the log |
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
@@ -22244,6 +22244,33 @@ What the inventory must show with these scenarios:
     triangle's edge that falls on the other side. A is the texels more than
     0.00001 apart: more than a few of them is a layer that no longer holds
     what is drawn.
+  - The line goes on with what the layer went through: `; Compared T ms
+    before, S strips and P parts since, C told changed in that frame and U
+    just changed`. First how it was made (`Place`: in place, a share a
+    frame; `Beside`: beside the serving layer; `Whole`: whole in one frame;
+    `Compared`: whole for the comparison before) and how long ago, then
+    the strips its window uncovered and the places of changed casters
+    drawn again in it since, the still casters told changed in the frame
+    of the comparison and those drawn with what moves then. With texels
+    far off, before that: `; far off: N nearer in the layer, E on the even
+    texels, in x a..b y c..d, F of them where no strip was drawn again (x
+    a..b y c..d)`, and after it `; in the 3 frames after, T told changed,
+    H of them there, A over all of it`. N of the A texels are nearer the
+    light in the layer than in what is drawn (a caster the layer holds and
+    the frame does not draw; the others the reverse). E are on the
+    layer's texels whose column and row add up even: all or none of them
+    is a chessboard, the one a half-clear face casts through. The box is
+    the tile's texels that hold them all, and F of them are in the part of
+    the tile the layer has held since it was made, the others in a strip
+    drawn since. T still casters were told changed in the frames after the
+    comparison, H of them where the box is and A over all of it: a caster
+    drawn changed a frame before it is told differs for that frame alone.
+  - `check-ways` is `check`, and every 20 seconds a layer that can wait
+    for the eye's way or the sun's turn is made whole in one frame, as
+    before the shares, instead of beside the one that serves, then beside
+    it again for 20 seconds: one session at one place tells the two ways
+    apart. The line ends with `ways: whole` or `ways: beside`, the turn the
+    comparison was made in.
   - `part` keeps them, without trials, and leaves every layer at its first
     share: the other three quarters of the still casters are drawn by the
     rules of a frame without layers at every frame, which is what a layer

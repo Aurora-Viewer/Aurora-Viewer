@@ -16284,6 +16284,7 @@ impl Backend {
                 now,
                 check: crate::held_cascades::logged(),
                 part: crate::held_cascades::part(),
+                ways: crate::held_cascades::ways(),
             }),
             None => {
                 held.sun.forget();

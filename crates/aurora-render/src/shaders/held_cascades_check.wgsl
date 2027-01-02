@@ -10,6 +10,9 @@ struct Check {
     layer: vec4<u32>,
     // parts of the tile left out (x0, y0 in; x1, y1 out)
     parts: array<vec4<u32>, 8>,
+    // the part of the tile no strip was drawn again in since the layer was
+    // made
+    first: vec4<i32>,
 }
 
 struct Found {
@@ -22,6 +25,18 @@ struct Found {
     most: atomic<u32>,
     covered: atomic<u32>,
     far_off: atomic<u32>,
+    // of those far off: the nearer in the layer; the box they are in, its
+    // least texel kept as what is left of the side and its last as one
+    // more, so that nothing found reads 0; and those in `first`
+    far_nearer: atomic<u32>,
+    low_x: atomic<u32>,
+    low_y: atomic<u32>,
+    high_x: atomic<u32>,
+    high_y: atomic<u32>,
+    far_first: atomic<u32>,
+    // and those on the texels of the layer whose column and row add up
+    // even: all or none of them where a half-clear face's chessboard is off
+    far_even: atomic<u32>,
 }
 
 // A depth drawn through a tile some texels away differs by the rounding of
@@ -63,6 +78,20 @@ fn cs_compare(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicMax(&found.most, bitcast<u32>(abs(d)));
         if (abs(d) > FAR_OFF) {
             atomicAdd(&found.far_off, 1u);
+            if (d < 0.0) {
+                atomicAdd(&found.far_nearer, 1u);
+            }
+            atomicMax(&found.low_x, side - id.x);
+            atomicMax(&found.low_y, side - id.y);
+            atomicMax(&found.high_x, id.x + 1u);
+            atomicMax(&found.high_y, id.y + 1u);
+            let at_tile = vec2<i32>(id.xy);
+            if (all(at_tile >= check.first.xy) && all(at_tile < check.first.zw)) {
+                atomicAdd(&found.far_first, 1u);
+            }
+            if (((at.x + at.y) & 1u) == 0u) {
+                atomicAdd(&found.far_even, 1u);
+            }
         }
     }
 }
