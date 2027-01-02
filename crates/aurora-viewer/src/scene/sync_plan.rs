@@ -635,8 +635,12 @@ impl SyncCtx<'_> {
                 Some(model_for_bounds * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&b.inverse_bind))
             })
         {
+            let st_active = self
+                .palettes
+                .get(slot as usize * anim::PALETTE_JOINTS + anim::AVATAR_SOFT_TISSUE)
+                .is_some_and(|m| m[3][3] == aurora_render::AVATAR_SNOW_MARK);
             center = c;
-            radius = r;
+            radius = r + if st_active { aurora_render::SOFT_TISSUE_MARGIN } else { 0.0 };
         }
         let local_center = match (skeleton_anchor, point_anchor) {
             (Some(_), _) => world_model.inverse().transform_point3(center),

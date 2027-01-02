@@ -1243,6 +1243,52 @@ fn quality(cx: &mut Cx) {
                 },
             );
         });
+        {
+            use crate::scene::soft_tissue::{SoftTissueScope, SoftTissueTier};
+            cx.combo(
+                tr!("ui-options-soft-tissue-scope"),
+                tr!("ui-options-soft-tissue-scope-help"),
+                &field!(soft_tissue.scope),
+                &[
+                    (SoftTissueScope::Off, tr!("ui-options-soft-tissue-off")),
+                    (SoftTissueScope::SelfOnly, tr!("ui-options-soft-tissue-self")),
+                    (SoftTissueScope::AllAvatars, tr!("ui-options-soft-tissue-all")),
+                ],
+            );
+            let p = cx.p;
+            cx.subs(off, |cx| {
+                cx.combo(
+                    tr!("ui-options-soft-tissue-tier"),
+                    tr!("ui-options-soft-tissue-tier-help"),
+                    &field!(soft_tissue.tier),
+                    &[
+                        (SoftTissueTier::EnhancedBone, tr!("ui-options-soft-tissue-tier-bone")),
+                        (SoftTissueTier::ModalRom, tr!("ui-options-soft-tissue-tier-rom")),
+                    ],
+                );
+                cx.link_as("graphics.soft_tissue_tuner").row_with(
+                    tr!("ui-options-soft-tissue-tuner"),
+                    tr!("ui-options-soft-tissue-tuner-help"),
+                    &Nothing,
+                    |ui, _, _, r| {
+                        use crate::ui::widgets::{ActionKind, action_button};
+                        if action_button(
+                            ui,
+                            &p,
+                            "adjustments",
+                            tr!("ui-options-soft-tissue-tuner-open"),
+                            ActionKind::Flat,
+                            egui::Vec2::new(0.0, 24.0),
+                        )
+                        .clicked()
+                        {
+                            r.open_soft_tissue = true;
+                        }
+                        false
+                    },
+                );
+            });
+        }
     });
     // the photo window's own switch, also here: a PC that crashes as soon
     // as the window opens with it on can still turn it off

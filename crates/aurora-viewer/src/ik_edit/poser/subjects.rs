@@ -193,6 +193,81 @@ impl Editor {
             .map(|(id, s)| (*id, s.pose.clone()))
             .collect()
     }
+
+    /// Per-avatar bitmask of zones manually edited in the Poser.
+    pub fn poser_edited_soft_tissue_zones(&self, rig: &Rig) -> std::collections::HashMap<Uuid, u32> {
+        if !self.poser.active {
+            return Default::default();
+        }
+        const NAMES: [&str; 12] = [
+            "LEFT_PEC",
+            "RIGHT_PEC",
+            "BUTT",
+            "BELLY",
+            "L_UPPER_LEG",
+            "R_UPPER_LEG",
+            "LEFT_HANDLE",
+            "RIGHT_HANDLE",
+            "L_UPPER_ARM",
+            "R_UPPER_ARM",
+            "L_LOWER_LEG",
+            "R_LOWER_LEG",
+        ];
+        const FACE_GROUPS: [&[&str]; 6] = [
+            &["mFaceCheekUpperLeft", "mFaceCheekLowerLeft"],
+            &["mFaceCheekUpperRight", "mFaceCheekLowerRight"],
+            &[
+                "mFaceLipUpperCenter",
+                "mFaceLipLowerCenter",
+                "mFaceLipUpperLeft",
+                "mFaceLipUpperRight",
+                "mFaceLipLowerLeft",
+                "mFaceLipLowerRight",
+                "mFaceLipCornerLeft",
+                "mFaceLipCornerRight",
+            ],
+            &["mFaceNoseCenter", "mFaceNoseLeft", "mFaceNoseRight", "mFaceNoseBase"],
+            &["mFaceEar1Left", "mFaceEar2Left"],
+            &["mFaceEar1Right", "mFaceEar2Right"],
+        ];
+        let indices: [Option<usize>; 12] = NAMES.map(|n| rig.names.get(n).copied());
+        let mut out = std::collections::HashMap::new();
+        for (&id, s) in &self.poser.sessions {
+            if !s.enabled || !s.pose.valid(rig) {
+                continue;
+            }
+            let mut mask = 0u32;
+            for (i, bone) in indices.into_iter().enumerate() {
+                if let Some(bone) = bone
+                    && s.pose.bone_edited_from(&s.base, rig, &s.rest, bone)
+                {
+                    mask |= 1u32 << i;
+                }
+            }
+            for (fi, group) in FACE_GROUPS.iter().enumerate() {
+                if group.iter().any(|name| {
+                    rig.names
+                        .get(*name)
+                        .copied()
+                        .is_some_and(|bone| s.pose.bone_edited_from(&s.base, rig, &s.rest, bone))
+                }) {
+                    mask |= 1u32 << (12 + fi);
+                }
+            }
+            if rig
+                .names
+                .get("mGroin")
+                .copied()
+                .is_some_and(|bone| s.pose.bone_edited_from(&s.base, rig, &s.rest, bone))
+            {
+                mask |= 1u32 << 18;
+            }
+            if mask != 0 {
+                out.insert(id, mask);
+            }
+        }
+        out
+    }
     /// Who else a click can pose: those already posed, and the nearby
     /// avatars who accepted, before they are chosen once in the menu.
     pub(super) fn poseable_others(&self, world: &World) -> Vec<Uuid> {

@@ -1730,14 +1730,18 @@ impl Skeleton {
     /// Weather's block, `AVATAR_SNOW` on: it moves no vertex, and its
     /// header turns with the avatar, which rebuilt a snowy avatar's shadow
     /// at every frame it turned).
-    fn posing(&self, len: usize) -> [std::ops::Range<usize>; 2] {
+    fn posing(&self, len: usize) -> [std::ops::Range<usize>; 3] {
         let anchor = crate::types::SKELETON_ANCHOR as usize;
         let morphs = crate::types::LIVE_MORPH_WEIGHTS as usize;
         let end = len.min(crate::types::AVATAR_SNOW as usize);
+        let st_start = len.min(crate::types::AVATAR_SOFT_TISSUE as usize);
+        let st_end = len.min((crate::types::AVATAR_SOFT_TISSUE + crate::types::AVATAR_SOFT_TISSUE_ENTRIES) as usize);
+        let st = st_start..st_end;
         match (self.first & flags::ANCHORED != 0, self.first & flags::SKINNED != 0) {
-            (true, true) => [0..anchor.min(end), morphs.min(end)..end],
-            (true, false) => [0..0, 0..0],
-            _ => [0..end, end..end],
+            (true, true) => [0..anchor.min(end), morphs.min(end)..end, st],
+            (true, false) => [0..0, 0..0, 0..0],
+            (_, true) => [0..end, end..end, st],
+            _ => [0..end, end..end, 0..0],
         }
     }
 
@@ -1756,7 +1760,7 @@ impl Skeleton {
         if !self.built || self.joints.len() != joints.len() || self.built_models.len() != self.models.len() {
             return PACE_UNKNOWN;
         }
-        let [bones, morphs] = self.posing(joints.len());
+        let [bones, morphs, soft] = self.posing(joints.len());
         let moved = |range: std::ops::Range<usize>, by: fn(&[[f32; 4]; 4], &[[f32; 4]; 4]) -> f32| {
             self.joints[range.clone()]
                 .iter()
@@ -1773,6 +1777,9 @@ impl Skeleton {
         }));
         if self.morphed {
             most = most.max(moved(morphs, morph_drift));
+        }
+        if !soft.is_empty() && (self.joints[soft.start][3][3] != 0.0 || joints[soft.start][3][3] != 0.0) {
+            most = most.max(moved(soft, soft_tissue_drift));
         }
         most.min(PACE_UNKNOWN)
     }
@@ -1865,6 +1872,29 @@ fn drift(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
 fn morph_drift(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
     let weights = a.iter().flatten().zip(b.iter().flatten());
     weights.fold(0.0f32, |d, (a, b)| d.max((a - b).abs())) * MORPH_REACH
+}
+
+/// Upper bound (m) on per-vertex displacement from soft-tissue block updates,
+/// capping sentinel/phase jumps so they trigger a rebuild without skewing pace.
+const SOFT_TISSUE_REACH: f32 = 0.08;
+
+fn soft_tissue_drift(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .fold(0.0f32, |d, (x, y)| d.max((x - y).abs()))
+        .min(SOFT_TISSUE_REACH)
+}
+
+fn soft_tissue_block_drift(built: &[[[f32; 4]; 4]], now: &[[[f32; 4]; 4]], allowed: f32) -> f32 {
+    let mut most = 0.0f32;
+    for (a, b) in built.iter().zip(now) {
+        most = most.max(soft_tissue_drift(a, b));
+        if most > allowed {
+            return f32::INFINITY;
+        }
+    }
+    most
 }
 
 /// The most a vertex can have moved between the joints `built` and `now`:
@@ -2702,10 +2732,15 @@ fn choose_rebuilds(
             && let Some(w) = written.get(at).filter(|w| w.start < first + joints.len())
         {
             let (a, b) = (w.start.max(first) - first, w.end.min(first + joints.len()) - first);
-            for part in &posing {
+            for (pi, part) in posing.iter().enumerate() {
                 let (a, b) = (a.max(part.start), b.min(part.end));
                 if a < b {
-                    s.drifted = s.drifted.max(joint_drift(&s.joints[a..b], &joints[a..b], allowed));
+                    let d = if pi == 2 {
+                        soft_tissue_block_drift(&s.joints[a..b], &joints[a..b], allowed)
+                    } else {
+                        joint_drift(&s.joints[a..b], &joints[a..b], allowed)
+                    };
+                    s.drifted = s.drifted.max(d);
                 }
             }
             at += 1;

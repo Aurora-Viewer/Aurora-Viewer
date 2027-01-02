@@ -775,7 +775,7 @@ impl Scene {
                     // only the skeletons' entries are written each frame;
                     // the snow's header and the water's entry cleared, no
                     // mark)
-                    for entry in [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER] {
+                    for entry in [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER, super::anim::AVATAR_SOFT_TISSUE] {
                         if let Some(m) = palettes.get_mut(slot as usize * PALETTE_JOINTS + entry) {
                             *m = [[0.0; 4]; 4];
                         }
@@ -1089,6 +1089,40 @@ impl Scene {
                 match moved.last_mut() {
                     Some(last) if last.end == index => last.end += 1,
                     _ => moved.push(index..index + 1),
+                }
+            }
+        }
+        // Soft-tissue GPU block after AVATAR_WATER (skip per-skeleton work when off, Tier 1, or unsimulated).
+        let st_gpu_on = self.soft_tissue.tier == super::soft_tissue::SoftTissueTier::ModalRom && self.soft_tissue.active();
+        for (id, slot) in &self.palette_slots {
+            let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SOFT_TISSUE;
+            if !st_gpu_on || !self.soft_tissue_states.contains_key(id) {
+                if let Some(m) = self.palettes.get_mut(index)
+                    && m[3][3] == aurora_render::AVATAR_SNOW_MARK
+                {
+                    *m = [[0.0; 4]; 4];
+                    match moved.last_mut() {
+                        Some(last) if last.end == index => last.end += 1,
+                        _ => moved.push(index..index + 1),
+                    }
+                }
+                continue;
+            }
+            let block = self.soft_tissue_gpu_block(id);
+            let entries: &[[[f32; 4]; 4]] = if block[0][3][3] == aurora_render::AVATAR_SNOW_MARK {
+                &block
+            } else {
+                &[[[0.0; 4]; 4]]
+            };
+            for (k, entry) in entries.iter().enumerate() {
+                if let Some(m) = self.palettes.get_mut(index + k)
+                    && *m != *entry
+                {
+                    *m = *entry;
+                    match moved.last_mut() {
+                        Some(last) if last.end == index + k => last.end += 1,
+                        _ => moved.push(index + k..index + k + 1),
+                    }
                 }
             }
         }

@@ -59,7 +59,7 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 /// of the objects it wears (anchors.rs), the weights of its live morphs
 /// (live_morphs.rs), the snow on it (avatar_snow.rs), then enhanced water
 /// on it (avatar_wet.rs).
-pub const PALETTE_JOINTS: usize = AVATAR_WATER + 1;
+pub const PALETTE_JOINTS: usize = AVATAR_SOFT_TISSUE + AVATAR_SOFT_TISSUE_ENTRIES;
 
 /// The first palette entry of the snow on the avatar (a block of
 /// `avatar_snow::ENTRIES` matrices): after the live morphs' weights.
@@ -70,8 +70,13 @@ pub const AVATAR_SNOW: usize = super::live_morphs::WEIGHTS + super::live_morphs:
 /// its block of wet memory, avatar_wet.rs `palette_entry`): after the snow.
 pub const AVATAR_WATER: usize = AVATAR_SNOW + super::avatar_snow::ENTRIES;
 
+/// Soft-tissue GPU block after `AVATAR_WATER`.
+pub const AVATAR_SOFT_TISSUE: usize = AVATAR_WATER + 1;
+pub const AVATAR_SOFT_TISSUE_ENTRIES: usize = aurora_render::AVATAR_SOFT_TISSUE_ENTRIES as usize;
+
 const _: () = assert!(AVATAR_SNOW == aurora_render::AVATAR_SNOW as usize);
 const _: () = assert!(AVATAR_WATER == aurora_render::AVATAR_WATER as usize);
+const _: () = assert!(AVATAR_SOFT_TISSUE == aurora_render::AVATAR_SOFT_TISSUE as usize);
 const _: () = assert!(PALETTE_JOINTS == aurora_render::PALETTE_STRIDE as usize);
 
 /// First anchor matrix of a palette; the joints are below it.

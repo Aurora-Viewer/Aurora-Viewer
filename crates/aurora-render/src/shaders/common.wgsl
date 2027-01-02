@@ -650,7 +650,10 @@ const AVATAR_SNOW_MARK: f32 = -2.0;
 // AVATAR_WATER: its water line and its block of wet memory, object.wgsl
 // avatar_water), marked as the snow's header
 const AVATAR_WATER: u32 = 276u;
-const PALETTE_STRIDE: u32 = 277u;
+// Soft-tissue GPU block (see types.rs AVATAR_SOFT_TISSUE).
+const AVATAR_SOFT_TISSUE: u32 = 277u;
+const AVATAR_SOFT_TISSUE_ENTRIES: u32 = 33u;
+const PALETTE_STRIDE: u32 = 310u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)
