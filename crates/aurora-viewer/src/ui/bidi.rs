@@ -27,9 +27,9 @@
 //! that need the place of a character (links, selection) ask [`Visual`],
 //! which keeps the box of each character of the original text.
 //!
-//! The Legacy Viewer has neither shaping nor bidi (no HarfBuzz nor FriBidi in
-//! its sources, LLFontGL draws characters in memory order): this goes beyond
-//! it.
+//! The Second Life viewer has neither shaping nor bidi (no HarfBuzz nor
+//! FriBidi in its sources, LLFontGL draws characters in memory order): this
+//! goes beyond it.
 
 use egui::epaint::text::{ByteIndex, FontsView, Galley, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Pos2, Rect, Vec2};
@@ -51,11 +51,39 @@ pub enum Base {
     Sender(Range<usize>),
 }
 
-/// Whether egui would misplace part of `text`: a right-to-left letter or an
-/// Arabic-Indic digit. The other texts are laid out as they are.
+/// Whether egui would misplace part of `text`: a right-to-left word (two or
+/// more letters) or an Arabic-Indic digit. A lone right-to-left letter among
+/// left-to-right letters is left in memory order, as the Second Life viewer
+/// and Firestorm draw it: decorative chat and gestures often drop one Arabic
+/// letter among Latin letters and signs, and reordering that run makes the
+/// line look reversed to the sender. Pure right-to-left text (initials,
+/// single letters beside numbers or spaces) still takes the bidi path.
 pub fn has_rtl(text: &str) -> bool {
-    text.chars()
-        .any(|c| c >= '\u{0590}' && matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN))
+    let mut letters = 0usize;
+    let mut saw_rtl = false;
+    let mut saw_ltr = false;
+    for c in text.chars() {
+        match bidi_class(c) {
+            BidiClass::AN => return true,
+            BidiClass::R | BidiClass::AL => {
+                saw_rtl = true;
+                letters += 1;
+                if letters >= 2 {
+                    return true;
+                }
+            }
+            BidiClass::L => {
+                saw_ltr = true;
+                letters = 0;
+            }
+            // marks and boundary neutrals stay on the letter they follow,
+            // even when their code point sits below the Hebrew block
+            BidiClass::NSM | BidiClass::BN => {}
+            _ => letters = 0,
+        }
+    }
+    // no left-to-right letter: any right-to-left letter needs reading order
+    saw_rtl && !saw_ltr
 }
 
 /// Whether a paragraph of `text` reads from right to left: its first
@@ -79,6 +107,13 @@ pub fn galley(ctx: &egui::Context, job: LayoutJob, base: Base) -> Arc<Galley> {
 /// text) does without.
 fn lay_out(fonts: &mut FontsView<'_>, job: LayoutJob, base: Base, with_map: bool) -> Visual {
     if !has_rtl(&job.text) {
+        // Epaint shapes by font face, not by script, and guesses a run's
+        // direction from its first strong character. A lone right-to-left
+        // letter that shares a face with Latin letters can then reverse those
+        // Latin glyphs. Epaint exposes no way to force left-to-right shaping,
+        // so each right-to-left letter gets its own section and the sections
+        // stay in memory order.
+        let job = keep_memory_order(job);
         return Visual {
             galley: fonts.layout_job(job),
             map: None,
@@ -106,6 +141,79 @@ fn lay_out(fonts: &mut FontsView<'_>, job: LayoutJob, base: Base, with_map: bool
 /// direction: a name, a title, an object's floating text.
 pub fn no_wrap(ctx: &egui::Context, text: String, font_id: egui::FontId, color: egui::Color32) -> Arc<Galley> {
     galley(ctx, LayoutJob::simple(text, font_id, color, f32::INFINITY), Base::Auto)
+}
+
+/// Byte ranges of each right-to-left letter in `text`, with the combining
+/// marks and boundary neutrals that follow it. Neutrals before or between
+/// letters are left out, so they stay in the surrounding left-to-right
+/// sections and are not shaped as part of a right-to-left run.
+fn rtl_letter_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match bidi_class(c) {
+            BidiClass::R | BidiClass::AL => {
+                let mut end = i + c.len_utf8();
+                while let Some(&(j, n)) = chars.peek() {
+                    match bidi_class(n) {
+                        BidiClass::NSM | BidiClass::BN => {
+                            end = j + n.len_utf8();
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                ranges.push(i..end);
+            }
+            _ => {}
+        }
+    }
+    ranges
+}
+
+/// Split `job` so each right-to-left letter is its own [`LayoutSection`], in
+/// memory order. Epaint shapes each section on its own; a section that holds
+/// only that letter cannot reverse neighbouring Latin letters. Plain text
+/// with no right-to-left letter is returned unchanged.
+fn keep_memory_order(mut job: LayoutJob) -> LayoutJob {
+    if rtl_letter_ranges(&job.text).is_empty() {
+        return job;
+    }
+    let old = std::mem::take(&mut job.sections);
+    for section in old {
+        let start = section.byte_range.start.0;
+        let end = section.byte_range.end.0;
+        let atoms: Vec<Range<usize>> = rtl_letter_ranges(&job.text[start..end])
+            .into_iter()
+            .map(|r| (start + r.start)..(start + r.end))
+            .collect();
+        if atoms.is_empty() {
+            job.sections.push(section);
+            continue;
+        }
+        let format = section.format;
+        let mut cursor = start;
+        let mut leading = section.leading_space;
+        let mut parts: Vec<(usize, usize)> = Vec::with_capacity(atoms.len() * 2 + 1);
+        for atom in atoms {
+            if cursor < atom.start {
+                parts.push((cursor, atom.start));
+            }
+            parts.push((atom.start, atom.end));
+            cursor = atom.end;
+        }
+        if cursor < end {
+            parts.push((cursor, end));
+        }
+        for (from, to) in parts {
+            job.sections.push(LayoutSection {
+                leading_space: std::mem::take(&mut leading),
+                byte_range: ByteIndex(from)..ByteIndex(to),
+                format: format.clone(),
+            });
+        }
+    }
+    job
 }
 
 /// A text laid out in display order, and where each of its characters went.
@@ -940,6 +1048,129 @@ mod tests {
         assert!(has_rtl("مرحبا"));
         assert!(has_rtl("שלום"));
         assert!(has_rtl("١٢٣"), "Arabic-Indic digits are reversed by the shaper");
+        // one Arabic letter among Latin letters and signs: memory order
+        assert!(!has_rtl("♫ †نeN! ♫"));
+        // a lone right-to-left letter with no Latin letter still needs bidi
+        assert!(has_rtl("ن"));
+        assert!(has_rtl("א ב ג"), "spaces between right-to-left initials");
+        assert!(has_rtl("ו 123"), "a right-to-left initial beside numbers");
+        // combining marks and soft hyphens must not break a two-letter word.
+        // Prefix with a Latin letter so the check cannot fall through the
+        // pure right-to-left path (`saw_rtl && !saw_ltr`).
+        assert!(has_rtl("x ب\u{0301}ت"), "U+0301 NSM below the Hebrew block");
+        assert!(has_rtl("x ب\u{00AD}ت"), "U+00AD soft hyphen (BN)");
+        // two letters make a word that needs reading order
+        assert!(has_rtl("نن"));
+        assert!(has_rtl("Hi مرحبا"));
+        assert!(rtl_paragraph("א ב ג"));
+        assert!(rtl_paragraph("و 123"));
+        assert!(!rtl_paragraph("♫ †نeN! ♫"));
+    }
+
+    /// Decorative gestures that drop one Arabic letter into Latin text must
+    /// keep the characters in the order they were typed. The Unicode
+    /// Bidirectional Algorithm would otherwise reverse the signs around that
+    /// letter (`†نeN!` becomes `!eNن†`), which matches neither the Second
+    /// Life viewer nor Firestorm, and which other residents on those viewers
+    /// do not see.
+    #[test]
+    fn a_lone_right_to_left_letter_in_latin_text_stays_in_memory_order() {
+        let text = "♫ †نeN! ♫ †نeN! ♫ †نeN! ♫";
+        assert!(!has_rtl(text));
+        // without the gate, visual rows would reorder each ornament
+        assert_ne!(
+            shown(&job(text), Base::Auto),
+            vec![format!("[{text}]")],
+            "sanity: the algorithm alone would reorder this line"
+        );
+        let ctx = fonts_ctx();
+        let visual = ctx.fonts_mut(|f| layout(f, job(text), Base::Auto));
+        assert!(!visual.reordered());
+        assert_eq!(visual.galley.job.text.as_str(), text);
+        // each right-to-left letter is its own section, neutrals stay with Latin
+        let sections: Vec<&str> = visual
+            .galley
+            .job
+            .sections
+            .iter()
+            .map(|s| &visual.galley.job.text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert!(
+            sections.contains(&"ن"),
+            "lone right-to-left letters must be sectioned alone, got {sections:?}"
+        );
+        // a real Arabic word in an English line still goes through bidi
+        assert_eq!(shown(&job("Hi مرحبا"), Base::Auto), ["[Hi ][*مرحبا]"]);
+    }
+
+    #[test]
+    fn keep_memory_order_splits_each_right_to_left_letter_alone() {
+        let out = keep_memory_order(job("†نeN"));
+        let parts: Vec<&str> = out
+            .sections
+            .iter()
+            .map(|s| &out.text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert_eq!(parts, ["†", "ن", "eN"]);
+        assert_eq!(keep_memory_order(job("hello")).sections.len(), 1);
+    }
+
+    /// A context whose proportional family is a single face that draws both
+    /// Latin and Arabic: the case where epaint would otherwise shape them as
+    /// one run. No such face on this system: the check is skipped.
+    fn shared_latin_arabic_ctx() -> Option<egui::Context> {
+        let face = crate::ui::fonts::fallback::wait().iter().find(|f| f.has('a') && f.has('ن'))?;
+        let mut defs = egui::FontDefinitions::empty();
+        defs.font_data
+            .insert(face.key.clone(), std::sync::Arc::new(face.font_data(None, 0.0)));
+        defs.families.insert(egui::FontFamily::Proportional, vec![face.key.clone()]);
+        defs.families.insert(egui::FontFamily::Monospace, vec![face.key.clone()]);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        Some(ctx)
+    }
+
+    /// When one face covers Latin and a lone Arabic letter, the skipped bidi
+    /// path must still place the Latin glyphs in memory order. Checking only
+    /// the stored job text would miss a reversed shaping run.
+    #[test]
+    fn a_shared_face_keeps_latin_glyphs_in_memory_order_beside_a_lone_rtl_letter() {
+        let Some(ctx) = shared_latin_arabic_ctx() else {
+            eprintln!("no installed face covers both Latin and Arabic: not checked");
+            return;
+        };
+        let text = "نabc";
+        assert!(!has_rtl(text));
+        let visual = ctx.fonts_mut(|f| layout(f, job(text), Base::Auto));
+        assert!(!visual.reordered());
+        assert_eq!(visual.galley.job.text.as_str(), text);
+        let glyphs: Vec<_> = visual.galley.rows.iter().flat_map(|r| r.glyphs.iter()).collect();
+        assert!(
+            glyphs.len() >= text.chars().count(),
+            "expected one glyph per character, got {}",
+            glyphs.len()
+        );
+        // the context installed only one face, and it covers the whole string
+        assert!(
+            ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(14.0), text)),
+            "the shared face must cover the whole mixed string"
+        );
+        assert!(glyphs.iter().any(|g| g.chr == 'ن'), "Arabic letter drawn");
+        let latin: Vec<_> = glyphs.iter().filter(|g| matches!(g.chr, 'a' | 'b' | 'c')).collect();
+        assert_eq!(latin.len(), 3, "Latin letters drawn");
+        let xs: Vec<f32> = latin.iter().map(|g| g.pos.x).collect();
+        assert!(
+            xs.windows(2).all(|w| w[0] < w[1]),
+            "Latin glyphs must advance left to right in memory order, got x={xs:?} chars={:?}",
+            latin.iter().map(|g| g.chr).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            latin.iter().map(|g| g.chr).collect::<Vec<_>>(),
+            vec!['a', 'b', 'c'],
+            "glyph list order follows memory order for the Latin letters"
+        );
     }
 
     #[test]
