@@ -519,6 +519,16 @@ pub fn coarse_in(world: &World, region: RegionHandle) -> impl Iterator<Item = (U
         .map(move |(id, position)| (*id, offset + *position, position.z != 0.0 && position.z != 1020.0))
 }
 
+/// A remote avatar sits on a parent object or plays a simulator ground sit.
+/// A bent pose by itself (for example, a crouch) does not count.
+pub(crate) fn remote_avatar_sitting(world: &World, avatar: &super::objects::Object) -> bool {
+    avatar.parent_id != 0
+        || world
+            .animations_of(&avatar.full_id)
+            .iter()
+            .any(|a| matches!(a.id, ANIM_AGENT_SIT_GROUND | super::body::ANIM_SIT_GROUND_CONSTRAINED))
+}
+
 /// The avatars around us: the loaded ones first (exact position), then the
 /// coarse locations of every region we see, neighbors included
 /// (`coarse_in`).

@@ -188,6 +188,7 @@ impl Scene {
     }
 
     /// Short proximity raycast for soft-tissue contact; starts `back_offset` m behind `origin` to catch touching surfaces.
+    #[allow(dead_code)]
     pub(super) fn soft_tissue_world_hit(
         &self,
         world: &World,
@@ -264,6 +265,257 @@ impl Scene {
         }
 
         best.map(|(_, p, n, v)| (p, n, v))
+    }
+
+    /// Batched Euclidean world-surface query across solid non-phantom unworn world volumes
+    /// (`GpuGeom::pick_faces` + `PickAccel::for_each_in_box`, analytical OBB/ellipsoid fallback)
+    /// and terrain heightfields, transforming winning contact planes into `root` skeleton space.
+    pub(super) fn gather_world_surface_planes(
+        &self,
+        world: &World,
+        root: (Vec3, glam::Quat),
+        probes: &[super::collider_bank::WorldSurfaceProbe],
+        include_objects: bool,
+        now: Instant,
+        out_planes: &mut Vec<super::soft_tissue::ContactPlane>,
+    ) {
+        if probes.is_empty() || !root.0.is_finite() || !root.1.is_finite() {
+            return;
+        }
+        let inv_root = root.1.inverse();
+        let mut push_plane = |pt_w: Vec3, n_w: Vec3, vel_w: Vec3, zone: u8| {
+            let point = inv_root * (pt_w - root.0);
+            let normal = (inv_root * n_w).normalize_or_zero();
+            if !point.is_finite() || normal.length_squared() < 0.5 {
+                return;
+            }
+            let velocity = if vel_w.is_finite() {
+                (inv_root * vel_w).clamp_length_max(8.0)
+            } else {
+                Vec3::ZERO
+            };
+            for existing in out_planes.iter() {
+                if existing.zone == zone
+                    && existing.normal.dot(normal) > 0.965
+                    && (existing.point - point).dot(normal).abs() < 0.015
+                    && existing.point.distance_squared(point) < 0.35 * 0.35
+                {
+                    return;
+                }
+            }
+            out_planes.push(super::soft_tissue::ContactPlane {
+                point,
+                normal,
+                velocity,
+                zone,
+            });
+        };
+
+        // 1. Terrain heightfield Euclidean signed-distance contacts.
+        for probe in probes {
+            if !probe.center_w.is_finite() || probe.radius <= 0.0 {
+                continue;
+            }
+            if let Some(gz) = world.ground_height(probe.center_w).filter(|z| z.is_finite()) {
+                let dz = probe.center_w.z - gz;
+                if dz <= probe.radius && dz >= -0.18 {
+                    let n_w = terrain_normal(world, probe.center_w);
+                    let ground_pt = Vec3::new(probe.center_w.x, probe.center_w.y, gz);
+                    let signed_d = (probe.center_w - ground_pt).dot(n_w);
+                    if signed_d <= probe.radius && signed_d >= -0.18 {
+                        let closest_w = probe.center_w - n_w * signed_d;
+                        push_plane(closest_w, n_w, Vec3::ZERO, probe.zone);
+                    }
+                }
+            }
+        }
+
+        if !include_objects {
+            return;
+        }
+
+        // 2. Solid world objects (non-Phantom, unworn, non-HUD volumes/meshes/sculpts) in one union AABB pass.
+        let mut box_min = Vec3::splat(f32::INFINITY);
+        let mut box_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut any_valid = false;
+        for probe in probes {
+            if probe.center_w.is_finite() && probe.radius > 0.0 {
+                let pad = Vec3::splat(probe.radius + 0.04);
+                box_min = box_min.min(probe.center_w - pad);
+                box_max = box_max.max(probe.center_w + pad);
+                any_valid = true;
+            }
+        }
+        if !any_valid {
+            return;
+        }
+
+        let sphere_vol = aurora_prim::VolumeParams {
+            profile: aurora_prim::ProfileParams {
+                curve_type: aurora_prim::params::LL_PCODE_PROFILE_CIRCLE_HALF,
+                ..Default::default()
+            },
+            path: aurora_prim::PathParams {
+                curve_type: aurora_prim::params::LL_PCODE_PATH_CIRCLE,
+                ..Default::default()
+            },
+            sculpt: None,
+        };
+
+        let mut candidates = Vec::new();
+        self.pick.box_candidates(box_min, box_max, &mut candidates);
+        for idx in candidates {
+            let Some(g) = self.gpu.get(idx) else {
+                continue;
+            };
+            let Some(o) = world.objects.get(idx) else {
+                continue;
+            };
+            if !Self::foot_support_candidate(g, o) {
+                continue;
+            }
+            // Walk up parent links (up to 8) to reject freshly arrived avatar attachments before owner_avatar syncs.
+            let mut attached_to_avatar = false;
+            let mut cur = o;
+            for _ in 0..8 {
+                if cur.is_avatar() {
+                    attached_to_avatar = true;
+                    break;
+                }
+                if cur.parent_id == 0 {
+                    break;
+                }
+                let Some(parent) = world.objects.parent_of(cur).and_then(|p| world.objects.get(p)) else {
+                    break;
+                };
+                cur = parent;
+            }
+            if attached_to_avatar {
+                continue;
+            }
+
+            let Some((obj_pos, obj_rot, _)) = Self::object_transform(world, idx, now, 0) else {
+                continue;
+            };
+            let scale = world.visual_scale_at(idx, now);
+            if !scale.is_finite() || scale.abs().min_element() < 1e-4 {
+                continue;
+            }
+            let (obj_c, obj_r) = g.sphere();
+            if obj_c.is_finite() && obj_r.is_finite() && obj_r > 0.0 {
+                let r_pad = obj_r * 1.08 + 0.25;
+                if obj_c.clamp(box_min, box_max).distance_squared(obj_c) > r_pad * r_pad
+                    && obj_pos.clamp(box_min, box_max).distance_squared(obj_pos) > r_pad * r_pad
+                {
+                    continue;
+                }
+            }
+            let obj_vel_at = |p_w: Vec3| -> Vec3 {
+                let v = o.velocity + o.angular_velocity.cross(p_w - obj_pos);
+                if v.is_finite() { v } else { Vec3::ZERO }
+            };
+
+            let held = self.foot_support.key(idx, o.full_id).filter(|k| self.geom_ready(k).is_some());
+            let ready = held.or(g.geom).and_then(|k| self.geom_ready(&k).map(|geom| (k, geom)));
+            let exact_ellipsoid = o.volume == sphere_vol && o.extra.sculpt.is_none();
+
+            if let Some((key, geom)) = ready.filter(|_| !exact_ellipsoid) {
+                let model = self.drawn_model(g, o, scale, Some(key), obj_pos, obj_rot);
+                let det = model.determinant();
+                if !det.is_finite() || det.abs() <= 1e-10 {
+                    continue;
+                }
+                let inv = model.inverse();
+                let det_sign = det.signum();
+
+                for probe in probes {
+                    if !probe.center_w.is_finite() || probe.radius <= 0.0 {
+                        continue;
+                    }
+                    let reach = probe.radius;
+                    let c_loc = inv.transform_point3(probe.center_w);
+                    let half_loc = super::collider_bank::local_search_extents(inv, reach);
+                    if (c_loc + half_loc).cmplt(geom.min).any() || (c_loc - half_loc).cmpgt(geom.max).any() {
+                        continue;
+                    }
+                    let q_min = c_loc - half_loc;
+                    let q_max = c_loc + half_loc;
+
+                    let mut best: Option<(f32, Vec3, Vec3)> = None;
+                    for face in geom.pick_faces.iter().flatten() {
+                        if (c_loc - face.bounds.center).abs().cmpgt(face.bounds.half + half_loc).any() {
+                            continue;
+                        }
+                        let mut test_tri = |p0: Vec3, p1: Vec3, p2: Vec3| {
+                            let w0 = model.transform_point3(p0);
+                            let w1 = model.transform_point3(p1);
+                            let w2 = model.transform_point3(p2);
+                            let Some(n_w) = ((w1 - w0).cross(w2 - w0) * det_sign).try_normalize() else {
+                                return;
+                            };
+                            let cp_w = super::collider_bank::closest_point_on_triangle(probe.center_w, w0, w1, w2);
+                            let d2 = probe.center_w.distance_squared(cp_w);
+                            if d2 <= reach * reach && best.is_none_or(|b| d2 < b.0) {
+                                best = Some((d2, cp_w, n_w));
+                            }
+                        };
+                        if face.indices.len() / 3 >= super::pick_accel::MIN_TRIANGLES {
+                            let accel = face.accel.get_or_build(&face.positions, &face.indices);
+                            accel.for_each_in_box(&face.positions, &face.indices, q_min, q_max, test_tri);
+                        } else {
+                            for tri in face.indices.as_chunks::<3>().0 {
+                                let p = |i: u16| face.positions.get(i as usize).map(|v| Vec3::from_array(*v));
+                                if let (Some(p0), Some(p1), Some(p2)) = (p(tri[0]), p(tri[1]), p(tri[2])) {
+                                    let t_min = p0.min(p1).min(p2);
+                                    let t_max = p0.max(p1).max(p2);
+                                    if !t_max.cmplt(q_min).any() && !t_min.cmpgt(q_max).any() {
+                                        test_tri(p0, p1, p2);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some((_, cp_w, tri_n_w)) = best {
+                        let n_w = super::collider_bank::resolve_surface_normal(probe.center_w, probe.core_w, cp_w, tri_n_w);
+                        push_plane(cp_w, n_w, obj_vel_at(cp_w), probe.zone);
+                    }
+                }
+            } else {
+                let half_w = scale.abs() * 0.5;
+                let inv_rot = obj_rot.inverse();
+                for probe in probes {
+                    if !probe.center_w.is_finite() || probe.radius <= 0.0 {
+                        continue;
+                    }
+                    let p_obj = inv_rot * (probe.center_w - obj_pos);
+                    if (p_obj.abs() - half_w).max_element() > probe.radius {
+                        continue;
+                    }
+                    let (surf_obj, norm_obj) = super::collider_bank::primitive_surface(p_obj, half_w, exact_ellipsoid);
+                    let cp_w = obj_pos + obj_rot * surf_obj;
+                    let face_n_w = (obj_rot * norm_obj).normalize_or(Vec3::Z);
+                    let inside = if exact_ellipsoid {
+                        (p_obj / half_w.max(Vec3::splat(1e-4))).length_squared() <= 1.0
+                    } else {
+                        (half_w - p_obj.abs()).min_element() >= 0.0
+                    };
+                    let hit_ok = if inside {
+                        cp_w.distance(probe.center_w) <= 0.14
+                    } else {
+                        cp_w.distance_squared(probe.center_w) <= probe.radius * probe.radius
+                    };
+                    if hit_ok {
+                        let n_w = if inside {
+                            face_n_w
+                        } else {
+                            (probe.center_w - cp_w).try_normalize().unwrap_or(face_n_w)
+                        };
+                        push_plane(cp_w, n_w, obj_vel_at(cp_w), probe.zone);
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn ground_surface(

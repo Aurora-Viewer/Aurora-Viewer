@@ -59,6 +59,9 @@ pub struct TailCollisionSettings {
     /// Collide tail against world floors, seats, couches, walls, and terrain.
     #[serde(default = "default_true")]
     pub world_collision: bool,
+    /// Keep solid world-object collisions active for the tail while sitting (terrain drape stays active when false).
+    #[serde(default = "default_true", alias = "tail_objects_while_sitting")]
+    pub collide_objects_while_sitting: bool,
     /// Collide tail against nearby avatars' limbs and torsos.
     #[serde(default = "default_true")]
     pub other_avatar_collision: bool,
@@ -88,6 +91,7 @@ impl Default for TailCollisionSettings {
             all_avatars: false,
             self_body_collision: true,
             world_collision: true,
+            collide_objects_while_sitting: true,
             other_avatar_collision: true,
             active_in_poser: false,
             stiffness: default_stiffness(),
@@ -264,6 +268,62 @@ impl TailState {
 
     /// Probe world surfaces (floor, seats, furniture, nearby walls) along the animated tail chain
     /// and insert them into `bank` in skeleton space.
+    /// Build 360-degree Euclidean world-surface probes along all Bento tail joints and virtual tip
+    /// (covering both animated target positions and live deflected positions).
+    pub fn build_world_surface_probes(
+        &self,
+        tail_rig: &TailRig,
+        settings: &TailCollisionSettings,
+        root: (Vec3, Quat),
+        palette: &[[[f32; 4]; 4]],
+        out: &mut Vec<super::collider_bank::WorldSurfaceProbe>,
+    ) {
+        out.clear();
+        let Some((anim_nodes, _, _)) = sample_animated_chain(tail_rig, palette) else {
+            return;
+        };
+        let n_nodes = tail_rig.node_count();
+        let scale = settings.radius_scale.clamp(0.40, 2.20);
+        for i in 0..n_nodes {
+            let r = (tail_rig.base_radii[i] * scale).max(0.022) + 0.055;
+            let anim_w = root.0 + root.1 * anim_nodes[i];
+            let core_anim_w = if i == 0 {
+                anim_w + root.1 * Vec3::new(0.06, 0.0, 0.04)
+            } else {
+                root.0 + root.1 * anim_nodes[i - 1]
+            };
+            if anim_w.is_finite() && core_anim_w.is_finite() {
+                out.push(super::collider_bank::WorldSurfaceProbe {
+                    center_w: anim_w,
+                    core_w: core_anim_w,
+                    radius: r,
+                    zone: super::collider_bank::TAIL_LOCAL_SURFACE_ZONE,
+                });
+            }
+            if self.initialized {
+                let sim_w = root.0 + root.1 * self.nodes[i];
+                let core_sim_w = if i == 0 {
+                    core_anim_w
+                } else {
+                    root.0 + root.1 * self.nodes[i - 1]
+                };
+                if sim_w.is_finite()
+                    && core_sim_w.is_finite()
+                    && sim_w.distance_squared(anim_w) > 0.03 * 0.03
+                    && sim_w.distance_squared(anim_w) < 1.25 * 1.25
+                {
+                    out.push(super::collider_bank::WorldSurfaceProbe {
+                        center_w: sim_w,
+                        core_w: core_sim_w,
+                        radius: r,
+                        zone: super::collider_bank::TAIL_LOCAL_SURFACE_ZONE,
+                    });
+                }
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn probe_world_surfaces(
         tail_rig: &TailRig,
         root: (Vec3, Quat),
@@ -863,6 +923,17 @@ mod tests {
         assert!(base_rings[0].radius > base_rings[6].radius, "tail rings must taper from base to tip");
         let wide_rings = tail_rig.preview_rings(&pal, root, 1.5);
         assert!((wide_rings[0].radius - base_rings[0].radius * 1.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn seated_tail_collision_setting_defaults_on_and_roundtrips_json() {
+        let s = TailCollisionSettings::default();
+        assert!(s.collide_objects_while_sitting);
+        let mut off = s.clone();
+        off.collide_objects_while_sitting = false;
+        let json = serde_json::to_string(&off).unwrap();
+        let loaded: TailCollisionSettings = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.collide_objects_while_sitting);
     }
 
     #[test]

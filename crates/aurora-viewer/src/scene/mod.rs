@@ -9110,7 +9110,9 @@ impl Scene {
                         now,
                         *owner,
                         world_colliders,
-                        |origin, dir, back, reach| self.soft_tissue_world_hit(world, origin, dir, back, reach, now, &support_rays),
+                        |root, probes, include_objects, out| {
+                            self.gather_world_surface_planes(world, root, probes, include_objects, now, out)
+                        },
                         chunk,
                     );
                 }
@@ -9863,6 +9865,18 @@ impl Scene {
             (sp, sr.normalize())
         };
         let is_self = owner == world.agent_id;
+        let is_sitting = if is_self {
+            world.agent.is_sitting()
+                || world
+                    .objects
+                    .get(idx)
+                    .is_some_and(|o| crate::world::radar::remote_avatar_sitting(world, o))
+        } else {
+            world
+                .objects
+                .get(idx)
+                .is_some_and(|o| crate::world::radar::remote_avatar_sitting(world, o))
+        };
         let is_friend = !is_self && world.social.friends.has(&owner);
         let phys_exception = world.physics_exceptions.get(&owner).copied().unwrap_or(0);
         let prioritized = is_self || self.watched.contains(&owner) || phys_exception == 1;
@@ -9904,6 +9918,7 @@ impl Scene {
                 legacy_root: (position, rotation),
                 skel_root,
                 update: false,
+                is_sitting,
             });
         }
 
@@ -9926,6 +9941,7 @@ impl Scene {
                 legacy_root: (position, rotation),
                 skel_root,
                 update: false,
+                is_sitting,
             });
         };
         let update = self.body_physics.updates(prioritized, distance);
@@ -9952,6 +9968,7 @@ impl Scene {
                 legacy_root: (position, rotation),
                 skel_root,
                 update,
+                is_sitting,
             })
         } else {
             self.soft_tissue_states.remove(&owner);
@@ -9966,6 +9983,7 @@ impl Scene {
                 legacy_root: (position, rotation),
                 skel_root,
                 update,
+                is_sitting,
             })
         }
     }
@@ -10092,6 +10110,7 @@ struct PhysicsJob {
     /// Rendered skeleton origin (with shape/sit offsets) used by soft-tissue and tail collision.
     skel_root: (Vec3, Quat),
     update: bool,
+    is_sitting: bool,
 }
 
 impl PhysicsJob {
@@ -10109,12 +10128,19 @@ impl PhysicsJob {
         now: Instant,
         owner: Uuid,
         world_colliders: &[(Uuid, Vec3, Vec<soft_tissue::LimbCapsule>)],
-        mut world_probe: impl FnMut(Vec3, Vec3, f32, f32) -> Option<(Vec3, Vec3, Vec3)>,
+        mut world_surface_query: impl FnMut(
+            (Vec3, Quat),
+            &[collider_bank::WorldSurfaceProbe],
+            bool,
+            &mut Vec<soft_tissue::ContactPlane>,
+        ),
         palette: &mut [[[f32; 4]; 4]],
     ) {
         let mut enhanced_colliders_ready = false;
         let mut enhanced_ext_ready = false;
         let mut enhanced_planes_ready = false;
+        let mut probes_scratch: Vec<collider_bank::WorldSurfaceProbe> = Vec::new();
+        let mut planes_scratch: Vec<soft_tissue::ContactPlane> = Vec::new();
 
         if run_body {
             match (&mut self.state, physics_rig, self.params.as_deref()) {
@@ -10146,15 +10172,20 @@ impl PhysicsJob {
                             state.update(physics_rig, soft_rig, params, &effective, now, self.skel_root, palette);
                             enhanced_colliders_ready = true;
                         }
-                        state.collect_external_colliders(
+                        state.collect_external_avatars(
                             soft_rig,
                             &effective,
                             self.skel_root,
                             owner,
                             world_colliders,
-                            &mut world_probe,
                             palette,
                         );
+                        if effective.collisions_enabled && effective.world_collisions {
+                            state.build_world_surface_probes(soft_rig, &effective, self.skel_root, palette, &mut probes_scratch);
+                            planes_scratch.clear();
+                            world_surface_query(self.skel_root, &probes_scratch, true, &mut planes_scratch);
+                            state.append_world_planes_dedup(&planes_scratch);
+                        }
                         enhanced_ext_ready = effective.collisions_enabled && effective.other_avatar_collisions;
                         enhanced_planes_ready = effective.collisions_enabled && effective.world_collisions;
                         state.apply_to_palette(rig, physics_rig, soft_rig, params, &effective, palette);
@@ -10167,10 +10198,15 @@ impl PhysicsJob {
             if !run_tail {
                 tail_state.reset(now);
             } else if let Some(tail_rig) = tail_rig {
+                let skip_tail_objects = self.is_sitting && !soft_settings.tail.collide_objects_while_sitting;
                 let mut bank = match &self.state {
                     PhysicsState::Enhanced(state) if enhanced_colliders_ready => {
                         let ext = if enhanced_ext_ready { state.external_capsules() } else { &[] };
-                        let planes = if enhanced_planes_ready { state.world_planes() } else { &[] };
+                        let planes = if enhanced_planes_ready && !skip_tail_objects {
+                            state.world_planes()
+                        } else {
+                            &[]
+                        };
                         collider_bank::AvatarColliderBank::from_palette(
                             rig,
                             soft_rig,
@@ -10196,13 +10232,18 @@ impl PhysicsJob {
                     bank.append_world_avatars(owner, self.skel_root, world_colliders);
                 }
                 if soft_settings.tail.world_collision {
-                    tail_physics::TailState::probe_world_surfaces(
+                    tail_state.build_world_surface_probes(
                         tail_rig,
+                        &soft_settings.tail,
                         self.skel_root,
                         palette,
-                        &mut bank,
-                        &mut world_probe,
+                        &mut probes_scratch,
                     );
+                    planes_scratch.clear();
+                    world_surface_query(self.skel_root, &probes_scratch, !skip_tail_objects, &mut planes_scratch);
+                    for plane in &planes_scratch {
+                        bank.push_plane_dedup(*plane);
+                    }
                 }
                 tail_state.step_and_apply(tail_rig, &soft_settings.tail, now, self.skel_root, &bank, palette);
             }

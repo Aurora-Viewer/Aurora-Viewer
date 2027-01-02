@@ -10,6 +10,259 @@ impl SoftTissueState {
     /// Gather other nearby avatars' capsules and solid world-object / furniture / wall
     /// contact planes in this avatar's skeleton space.
     #[allow(clippy::too_many_arguments)]
+    /// Collect nearby avatars' world-space limb capsules into skeleton space and reset `world_planes`.
+    pub fn collect_external_avatars(
+        &mut self,
+        soft_rig: &SoftTissueRig,
+        settings: &SoftTissueSettings,
+        root: (Vec3, Quat),
+        owner: uuid::Uuid,
+        world_avatars: &[(uuid::Uuid, Vec3, Vec<LimbCapsule>)],
+        palette: &[[[f32; 4]; 4]],
+    ) {
+        self.external_capsules.clear();
+        self.world_planes.clear();
+        if !settings.collisions_enabled || !settings.other_avatar_collisions {
+            return;
+        }
+
+        let inv_root = root.1.inverse();
+        const MAX_AVATAR_DIST2: f32 = 2.6 * 2.6;
+        let chest_skel = palette
+            .get(soft_rig.parents[0])
+            .map(|m| Vec3::from_slice(&m[3][..3]))
+            .filter(|v| v.is_finite())
+            .unwrap_or(Vec3::new(0.0, 0.0, 1.35));
+        let pelvis_skel = palette
+            .get(soft_rig.parents[1])
+            .map(|m| Vec3::from_slice(&m[3][..3]))
+            .filter(|v| v.is_finite())
+            .unwrap_or(Vec3::new(0.0, 0.0, 1.05));
+        let torso_center_skel = 0.5 * (chest_skel + pelvis_skel);
+
+        for (other_id, other_pos, caps) in world_avatars {
+            if *other_id == owner || other_pos.distance_squared(root.0) > MAX_AVATAR_DIST2 {
+                continue;
+            }
+            for cap in caps {
+                if self.external_capsules.len() >= 24 {
+                    break;
+                }
+                let a = inv_root * (cap.a - root.0);
+                let b = inv_root * (cap.b - root.0);
+                let (closest, _) = closest_point_on_segment_t(torso_center_skel, a, b);
+                if closest.distance_squared(torso_center_skel) < 1.15 * 1.15 {
+                    self.external_capsules.push(LimbCapsule {
+                        a,
+                        b,
+                        radius_a: cap.radius_a,
+                        radius_b: cap.radius_b,
+                        vel_a: inv_root * cap.vel_a,
+                        vel_b: inv_root * cap.vel_b,
+                        soft_limb: cap.soft_limb,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Build 3D Euclidean world-surface probes for all active soft-tissue zones (classic, limbs, face, self-groin).
+    pub fn build_world_surface_probes(
+        &self,
+        soft_rig: &SoftTissueRig,
+        settings: &SoftTissueSettings,
+        root: (Vec3, Quat),
+        palette: &[[[f32; 4]; 4]],
+        out: &mut Vec<crate::scene::collider_bank::WorldSurfaceProbe>,
+    ) {
+        out.clear();
+        if !settings.collisions_enabled || !settings.world_collisions {
+            return;
+        }
+        let clearance = settings.collision_clearance;
+        let push_probe = |dst: &mut Vec<crate::scene::collider_bank::WorldSurfaceProbe>, c_w: Vec3, core_w: Vec3, r: f32, zone: u8| {
+            if c_w.is_finite() && core_w.is_finite() && r > 0.005 {
+                dst.push(crate::scene::collider_bank::WorldSurfaceProbe {
+                    center_w: c_w,
+                    core_w,
+                    radius: r,
+                    zone,
+                });
+            }
+        };
+
+        for (i, zone) in Zone::ALL.iter().copied().enumerate() {
+            if !self.zones[i].active {
+                continue;
+            }
+            let vol_j = soft_rig.volumes[i];
+            let parent_j = soft_rig.parents[zone.parent_index()];
+            let (Some(vol_m), Some(parent_m)) = (palette.get(vol_j), palette.get(parent_j)) else {
+                continue;
+            };
+            let vol_pos_skel = Vec3::from_slice(&vol_m[3][..3]);
+            let parent_pos_skel = Vec3::from_slice(&parent_m[3][..3]);
+            if !vol_pos_skel.is_finite() || !parent_pos_skel.is_finite() {
+                continue;
+            }
+            let (_, parent_rot_skel, _) = Mat4::from_cols_array_2d(parent_m).to_scale_rotation_translation();
+            let p_rot_w = (root.1 * parent_rot_skel.normalize()).normalize();
+            let center_w = root.0 + root.1 * vol_pos_skel;
+            let core_w = root.0 + root.1 * parent_pos_skel;
+            let reach = match zone {
+                Zone::LeftPec | Zone::RightPec => 0.092 * clearance * settings.chest.contact_radius_scale,
+                Zone::Butt => 0.122 * clearance * settings.butt.contact_radius_scale,
+                Zone::Belly => 0.116 * clearance * settings.belly.contact_radius_scale,
+            };
+            push_probe(out, center_w, core_w, reach, i as u8);
+            if zone == Zone::Butt {
+                for side in [-1.0_f32, 1.0] {
+                    let cheek_w = center_w + p_rot_w * Vec3::new(-0.015, side * 0.075, -0.035);
+                    push_probe(out, cheek_w, core_w, reach * 0.92, i as u8);
+                }
+            }
+        }
+
+        let pelvis_pos_skel = palette
+            .get(soft_rig.parents[1])
+            .map(|m| Vec3::from_slice(&m[3][..3]))
+            .filter(|v| v.is_finite());
+        let pelvis_rot_skel = palette
+            .get(soft_rig.parents[1])
+            .map(|m| Mat4::from_cols_array_2d(m).to_scale_rotation_translation().1.normalize())
+            .unwrap_or(Quat::IDENTITY);
+
+        for (ez, ja, jb) in [
+            (0usize, soft_rig.left_hip, soft_rig.left_knee),
+            (1usize, soft_rig.right_hip, soft_rig.right_knee),
+        ] {
+            if settings.thighs.enabled
+                && self.extras[ez].active
+                && let Some((pa, pb)) = capsule_segment(palette, ja, jb)
+            {
+                let reach = 0.132 * clearance * settings.thighs.contact_radius_scale;
+                for t in [0.36_f32, 0.68] {
+                    let bone_w = root.0 + root.1 * pa.lerp(pb, t);
+                    push_probe(out, bone_w, bone_w + Vec3::Z * 0.04, reach, (4 + ez) as u8);
+                }
+            }
+        }
+
+        if settings.hips.enabled
+            && let Some(p_skel) = pelvis_pos_skel
+        {
+            let core_w = root.0 + root.1 * p_skel;
+            let reach = 0.118 * clearance * settings.hips.contact_radius_scale;
+            for (ez, side) in [(2usize, 1.0_f32), (3usize, -1.0_f32)] {
+                if self.extras[ez].active {
+                    let flank_w = root.0 + root.1 * (p_skel + pelvis_rot_skel * Vec3::new(0.005, side * 0.125, 0.055));
+                    push_probe(out, flank_w, core_w, reach, (4 + ez) as u8);
+                }
+            }
+        }
+
+        for (ez, ja, jb) in [
+            (4usize, soft_rig.left_shoulder, soft_rig.left_elbow),
+            (5usize, soft_rig.right_shoulder, soft_rig.right_elbow),
+        ] {
+            if settings.upper_arms.enabled
+                && self.extras[ez].active
+                && let Some((pa, pb)) = capsule_segment(palette, ja, jb)
+            {
+                let reach = 0.090 * clearance * settings.upper_arms.contact_radius_scale;
+                for t in [0.40_f32, 0.72] {
+                    let bone_w = root.0 + root.1 * pa.lerp(pb, t);
+                    push_probe(out, bone_w, bone_w, reach, (4 + ez) as u8);
+                }
+            }
+        }
+
+        for (ez, ja, jb) in [
+            (6usize, soft_rig.left_knee, soft_rig.left_ankle),
+            (7usize, soft_rig.right_knee, soft_rig.right_ankle),
+        ] {
+            if settings.calves.enabled
+                && self.extras[ez].active
+                && let Some((pa, pb)) = capsule_segment(palette, ja, jb)
+            {
+                let reach = 0.094 * clearance * settings.calves.contact_radius_scale;
+                for t in [0.36_f32, 0.68] {
+                    let bone_w = root.0 + root.1 * pa.lerp(pb, t);
+                    push_probe(out, bone_w, bone_w + Vec3::Z * 0.03, reach, (4 + ez) as u8);
+                }
+            }
+        }
+
+        if settings.face_enabled
+            && let Some((f_anchors, _, f_geom, _)) = sample_face_geometry(palette, soft_rig)
+        {
+            let head_core_skel = (f_anchors[0] + f_anchors[1]) * 0.5;
+            let head_core_w = root.0 + root.1 * head_core_skel;
+            let face_reaches: [(usize, bool, f32); FACE_ZONES] = [
+                (0, settings.cheeks.enabled, 0.055 * settings.cheeks.contact_radius_scale),
+                (1, settings.cheeks.enabled, 0.055 * settings.cheeks.contact_radius_scale),
+                (2, settings.lips.enabled, 0.040 * settings.lips.contact_radius_scale),
+                (3, settings.nose.enabled, 0.040 * settings.nose.contact_radius_scale),
+                (
+                    4,
+                    settings.ears.enabled,
+                    (f_geom[4].radius * 1.45).clamp(0.044, 0.14) * settings.ears.contact_radius_scale,
+                ),
+                (
+                    5,
+                    settings.ears.enabled,
+                    (f_geom[5].radius * 1.45).clamp(0.044, 0.14) * settings.ears.contact_radius_scale,
+                ),
+            ];
+            for (fz, enabled, r_base) in face_reaches {
+                if enabled && self.face[fz].active {
+                    let origin_w = root.0 + root.1 * f_anchors[fz];
+                    push_probe(out, origin_w, head_core_w, r_base * clearance, (12 + fz) as u8);
+                }
+            }
+        }
+
+        if self.own
+            && settings.groin.enabled
+            && self.groin_primary.active
+            && let Some(gj) = soft_rig.groin
+            && let Some(gm) = palette.get(gj)
+        {
+            let (_, g_rot_s, g_pos_s) = Mat4::from_cols_array_2d(gm).to_scale_rotation_translation();
+            if g_pos_s.is_finite() {
+                let g_axis_s = (g_rot_s.normalize() * GROIN_REST_AXIS).normalize_or(GROIN_REST_AXIS);
+                let len = 0.115 * settings.groin_length_scale;
+                let core_w = root.0 + root.1 * g_pos_s;
+                let mid_w = root.0 + root.1 * (g_pos_s + g_axis_s * (len * 0.55));
+                let reach = (len * 0.85 + 0.034 * settings.groin.contact_radius_scale) * clearance;
+                push_probe(out, mid_w, core_w, reach, 18);
+            }
+        }
+    }
+
+    /// Ingest deduplicated skeleton-space world contact planes from Euclidean BVH queries.
+    pub fn append_world_planes_dedup(&mut self, planes: &[ContactPlane]) {
+        for plane in planes {
+            if !plane.point.is_finite() || !plane.normal.is_finite() {
+                continue;
+            }
+            let n = plane.normal.normalize_or_zero();
+            if n.length_squared() < 0.5 {
+                continue;
+            }
+            let dup = self.world_planes.iter().any(|e| {
+                e.zone == plane.zone
+                    && e.normal.dot(n) > 0.965
+                    && (e.point - plane.point).dot(n).abs() < 0.015
+                    && e.point.distance_squared(plane.point) < 0.35 * 0.35
+            });
+            if !dup {
+                self.world_planes.push(ContactPlane { normal: n, ..*plane });
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn collect_external_colliders(
         &mut self,
         soft_rig: &SoftTissueRig,
@@ -20,55 +273,11 @@ impl SoftTissueState {
         mut world_probe: impl FnMut(Vec3, Vec3, f32, f32) -> Option<(Vec3, Vec3, Vec3)>,
         palette: &[[[f32; 4]; 4]],
     ) {
-        self.external_capsules.clear();
-        self.world_planes.clear();
+        self.collect_external_avatars(soft_rig, settings, root, owner, world_avatars, palette);
         if !settings.collisions_enabled {
             return;
         }
-
         let inv_root = root.1.inverse();
-
-        // 1. Other avatars within ~2.6 m: transform their world capsules into our skeleton space.
-        if settings.other_avatar_collisions {
-            const MAX_AVATAR_DIST2: f32 = 2.6 * 2.6;
-            let chest_skel = palette
-                .get(soft_rig.parents[0])
-                .map(|m| Vec3::from_slice(&m[3][..3]))
-                .filter(|v| v.is_finite())
-                .unwrap_or(Vec3::new(0.0, 0.0, 1.35));
-            let pelvis_skel = palette
-                .get(soft_rig.parents[1])
-                .map(|m| Vec3::from_slice(&m[3][..3]))
-                .filter(|v| v.is_finite())
-                .unwrap_or(Vec3::new(0.0, 0.0, 1.05));
-            let torso_center_skel = 0.5 * (chest_skel + pelvis_skel);
-
-            for (other_id, other_pos, caps) in world_avatars {
-                if *other_id == owner || other_pos.distance_squared(root.0) > MAX_AVATAR_DIST2 {
-                    continue;
-                }
-                for cap in caps {
-                    if self.external_capsules.len() >= 24 {
-                        break;
-                    }
-                    let a = inv_root * (cap.a - root.0);
-                    let b = inv_root * (cap.b - root.0);
-                    // Reject capsules far from our actual torso midpoint (height- and pose-independent).
-                    let (closest, _) = closest_point_on_segment_t(torso_center_skel, a, b);
-                    if closest.distance_squared(torso_center_skel) < 1.15 * 1.15 {
-                        self.external_capsules.push(LimbCapsule {
-                            a,
-                            b,
-                            radius_a: cap.radius_a,
-                            radius_b: cap.radius_b,
-                            vel_a: inv_root * cap.vel_a,
-                            vel_b: inv_root * cap.vel_b,
-                            soft_limb: cap.soft_limb,
-                        });
-                    }
-                }
-            }
-        }
 
         // 2. Solid world objects, walls, beds, chairs, and terrain via directional probes.
         if settings.world_collisions {

@@ -931,6 +931,18 @@ fn show_tail_card(
                     d.tail.world_collision,
                     SUB_INDENT,
                 );
+                ui.add_enabled_ui(s.tail.world_collision, |ui| {
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_tail_seated",
+                        tr!("soft-tissue-tail-seated"),
+                        tr!("soft-tissue-tip-tail-seated"),
+                        &mut s.tail.collide_objects_while_sitting,
+                        d.tail.collide_objects_while_sitting,
+                        SUB_INDENT * 1.75,
+                    );
+                });
                 if advanced {
                     changed |= switch_row(
                         ui,
