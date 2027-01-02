@@ -919,6 +919,8 @@ pub struct App {
     rt_walk_demo: double_click::RtWalkDemo,
     /// Cursor position in physical pixels.
     cursor_pos: (f32, f32),
+    /// The pointer left the window: `cursor_pos` is where it was last.
+    cursor_left: bool,
     /// Last walk-key press (for double-tap running) and the active temporary run.
     last_tap: Option<(u8, Instant)>,
     temp_run: Option<u8>,
@@ -2766,6 +2768,7 @@ impl App {
             build_demo: Default::default(),
             rt_walk_demo: Default::default(),
             cursor_pos: (0.0, 0.0),
+            cursor_left: false,
             last_tap: None,
             temp_run: None,
             rlva_temprun: false,
@@ -7872,12 +7875,17 @@ impl App {
         );
     }
 
-    /// The avatar a hover found at `point`: itself, or the wearer of `idx`.
-    fn avatar_hovered(&self, idx: usize, point: glam::Vec3) -> Option<uuid::Uuid> {
-        match crate::hover_tips::subject_at(&self.world, Some(idx), point) {
-            Some(crate::hover_tips::Subject::Avatar { id, .. }) => Some(id),
-            _ => None,
-        }
+    /// The avatar under the pointer for its name tag, itself or the wearer
+    /// of what is there: the face drawn there first, our own body and the
+    /// worn meshes a click passes through included, then what the hover
+    /// `found`.
+    fn avatar_hovered(&self, found: Option<(usize, glam::Vec3)>) -> Option<uuid::Uuid> {
+        [self.hover_drawn.shown(), found].into_iter().flatten().find_map(|(idx, point)| {
+            match crate::hover_tips::subject_at(&self.world, Some(idx), point) {
+                Some(crate::hover_tips::Subject::Avatar { id, .. }) => Some(id),
+                _ => None,
+            }
+        })
     }
 
     /// The point under the cursor the head looks at (`lookat::cursor_look`):
@@ -10340,6 +10348,8 @@ impl App {
             && let Some(cursor) = crate::demo::hover_sweep(self.frame_count, g.renderer.size())
         {
             self.cursor_pos = cursor;
+            // (the real pointer may cross the window of a capture)
+            self.cursor_left = false;
         }
         let Ok(mode) = std::env::var("AURORA_DEMO_ACTIONS") else {
             return;
@@ -16768,8 +16778,9 @@ impl App {
         self.name_tag_visibility.hovered = None;
         let tips_on = self.hover_tips_on();
         // a faded name tag shown again under the pointer: its avatar is
-        // found as the hover tips find theirs
-        let tag_reveal = self.settings.temporary_name_tags && self.settings.name_tag_hover_reveal;
+        // found as the hover tips find theirs; none once the pointer has left
+        // the window, where `cursor_pos` keeps its last place
+        let tag_reveal = self.settings.temporary_name_tags && self.settings.name_tag_hover_reveal && !self.cursor_left;
         let mut on_ray = None;
         let over_world = matches!(self.screen, Screen::World)
             && !self.alt
@@ -16816,7 +16827,7 @@ impl App {
             });
             if tag_reveal {
                 let target = on_ray.or(self.look_hover.and_then(|(idx, point)| idx.map(|idx| (idx, point))));
-                self.name_tag_visibility.hovered = target.and_then(|(idx, point)| self.avatar_hovered(idx, point));
+                self.name_tag_visibility.hovered = self.avatar_hovered(target);
             }
             if self.demo
                 && ((self.frame_count == 650 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some())
@@ -16878,7 +16889,7 @@ impl App {
                 let far = point.map_or(self.settings.draw_distance, |p| (p - ray.0).length() + 0.05);
                 self.scene.avatar_on_ray(&self.world, ray, far)
             });
-            self.name_tag_visibility.hovered = on_ray.or(idx.zip(point)).and_then(|(idx, point)| self.avatar_hovered(idx, point));
+            self.name_tag_visibility.hovered = self.avatar_hovered(on_ray.or(idx.zip(point)));
         } else {
             self.hover_drawn.cancel(&mut gfx.renderer);
         }
@@ -30908,8 +30919,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = (position.x as f32, position.y as f32);
+                self.cursor_left = false;
                 self.recenter_mouselook_cursor();
             }
+            WindowEvent::CursorLeft { .. } => self.cursor_left = true,
             WindowEvent::MouseInput { state, button, .. } => {
                 self.last_input = Instant::now();
                 // (AURORA_DEMO_BUSY_PAUSE: a click ends the demo's busy card,

@@ -95,7 +95,18 @@ fn keep(
         at: now,
         under: scene.drawn_hover_under_of(world, drawn, objects, asked.ray),
         behind: behind(hit, &question),
+        shown: nearest_drawn(drawn, objects),
     }
+}
+
+/// The object of the nearest face drawn at the pixel, whatever a click does
+/// with it.
+fn nearest_drawn(drawn: &aurora_render::Drawn, objects: &crate::scene::drawn::DrawnObjects) -> Option<(usize, Vec3)> {
+    let (face, object) = match drawn.blend {
+        Some(face) => (face, objects[0]),
+        None => (drawn.opaque?, objects[1]),
+    };
+    Some((object?.0, face.point))
 }
 
 /// The CPU still preempts a kept GPU target when it finds a different
@@ -120,6 +131,8 @@ struct Kept {
     /// How far (m) behind the opaque depth of its pixel `hit` is: 0 in
     /// front of it.
     behind: f32,
+    /// The object of the nearest face at its pixel ([`nearest_drawn`]).
+    shown: Option<(usize, Vec3)>,
 }
 
 /// What `Kept::behind` keeps of an answer.
@@ -263,6 +276,13 @@ impl HoverDrawn {
             renderer.forget_drawn(ticket);
         }
         self.kept = None;
+    }
+
+    /// The object the last answer saw under the pointer and where, our own
+    /// body and the worn meshes a click passes through included: whose name
+    /// tag to show again. None while nothing worn nor rigged is near the ray.
+    pub(super) fn shown(&self) -> Option<(usize, Vec3)> {
+        self.kept.filter(|kept| kept.at.elapsed() < REFRESH * 2)?.shown
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -559,6 +579,22 @@ mod tests {
         assert_eq!(under, mesh);
         assert!((at - 2.5).abs() < 1e-3, "{at}");
         assert_eq!(kept.question.ray, drew);
+        // the click passes through this mesh of another avatar, and its
+        // wearer's name tag still comes back
+        assert!(scene.touch_passes_through(&world, mesh));
+        assert_eq!(kept.shown, Some((mesh, on_body)));
+        // a blended face is in front of the opaque one
+        let over = aurora_render::DrawnFace {
+            point: on_body - Vec3::X,
+            ..drawn.opaque.unwrap()
+        };
+        let covered = aurora_render::Drawn {
+            blend: Some(over),
+            ..drawn
+        };
+        assert_eq!(nearest_drawn(&covered, &[Some((7, None)), objects[1]]), Some((7, over.point)));
+        assert_eq!(nearest_drawn(&covered, &[None, objects[1]]), None, "an object gone since");
+        assert_eq!(nearest_drawn(&aurora_render::Drawn::default(), &[None; 2]), None);
         assert_eq!(kept.between(&now), Some((mesh, on_body + Vec3::Y * 0.002)));
         // an answer no frame drew is measured along the ray asked, as before
         let undrawn = aurora_render::Drawn { ray: None, ..drawn };
@@ -580,6 +616,7 @@ mod tests {
             at: Instant::now(),
             under: Some((2, 5.0)),
             behind: 0.0,
+            shown: None,
         };
         // the pointer moved over the same body: its surface is a little
         // nearer or farther there
