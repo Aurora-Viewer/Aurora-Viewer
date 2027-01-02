@@ -7492,7 +7492,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
-| `AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,still][,shuttle][,bench]` | Sixteen ceiling projectors over a plate with n spheres standing still and six boxes spinning (none with `still`); with `seconds`, a crate changes size that often; `shuttle` adds a box going to and fro; `bench` exits after 50 seconds |
+| `AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,slide][,still][,shuttle][,bench]` | Sixteen ceiling projectors over a plate with n spheres standing still and six boxes spinning (none with `still`); with `seconds`, a crate changes size that often, or with `slide` its texture slides; `shuttle` adds a box going to and fro; `bench` exits after 50 seconds |
 | `AURORA_DEMO_TREE_LIGHTS=1` | Eight trees full of small lights and two strings of bulbs ahead of our avatar, for the discs of a true lens; in the dark with `AURORA_DEMO_LIGHT_PILLARS=walk` and `AURORA_DEMO_POS=200,90` |
 | `AURORA_DEMO_LAMP_ROWS=1` or `walk` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
@@ -8634,7 +8634,7 @@ both open states and the selection count. Capture at frame 620.
   off), a capture a few frames after `stop` must show the light the wall bounces
   where one taken 600 frames later does, not a trail of where the beam was
   (rt_gi.wgsl `lamp_step`).
-- **`AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,still][,shuttle][,bench]`**
+- **`AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,slide][,still][,shuttle][,bench]`**
   (`demo_kept_lamps.rs`): from 4 m to 18 m ahead of the start view and 16 m
   up, a pale plate under sixteen projectors in a 4 × 4 grid 3 m apart, 4 m above it and
   shining down, `n` small spheres standing still in their beams (1500 with
@@ -8649,7 +8649,11 @@ both open states and the selection count. Capture at frame 620.
   the beams it stands in as whole for half a second, then their layers
   drawn again. In a run that captures a frame (`AURORA_CAPTURE`) the
   seconds are counted in frames, 60 to a second, so that the same frame
-  shows the same crate. `still`: no box spins, so that a
+  shows the same crate. `slide`: the crate keeps its size and its texture
+  slides that often instead, as a script steps one on a timer: with
+  `0.1,slide`, `AURORA_KEPT_LAMPS=check` must count the maps of its beams
+  as kept again half a second after the start, where each step drew them
+  whole. `still`: no box spins, so that a
   capture of the same frame (`AURORA_CAPTURE`) is the same picture with
   `AURORA_KEPT_LAMPS=0` and without. `shuttle`: a green box goes to and fro
   under four of the projectors in eight seconds, placed again at each frame

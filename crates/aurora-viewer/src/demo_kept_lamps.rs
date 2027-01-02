@@ -1,4 +1,4 @@
-//! AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,still][,shuttle][,bench]: sixteen ceiling
+//! AURORA_DEMO_KEPT_LAMPS=<n>[,<seconds>][,slide][,still][,shuttle][,bench]: sixteen ceiling
 //! projectors over a floor full of things that stand still, for the
 //! projectors' shadow maps kept from frame to frame (aurora-render
 //! held_projectors.rs, `AURORA_KEPT_LAMPS`).
@@ -11,7 +11,9 @@
 //! size that often, as one edited in place: its shadow is the new size in
 //! the same frame, and the maps of the projectors it stands under are drawn
 //! whole until they settle again (in a run that captures a frame, the
-//! seconds are frames, 60 to a second). `still`: no box spins, so that a
+//! seconds are frames, 60 to a second). `slide`: the crate keeps its size
+//! and its texture slides that often instead, as a script steps one on a
+//! timer: under half a second, its maps are kept without it. `still`: no box spins, so that a
 //! capture of the same frame is the same picture with the maps kept and
 //! drawn whole. `shuttle`: a green box goes to and fro under four of the
 //! projectors, placed again at each frame as a script steps an object; in a
@@ -62,6 +64,7 @@ const SPINNERS: u32 = 6;
 struct Scenario {
     spheres: u32,
     seconds: f32,
+    slide: bool,
     still: bool,
     shuttle: bool,
     bench: bool,
@@ -77,6 +80,7 @@ fn parse(value: &str) -> Option<Scenario> {
     let mut scenario = Scenario {
         spheres,
         seconds: 0.0,
+        slide: false,
         still: false,
         shuttle: false,
         bench: false,
@@ -85,6 +89,7 @@ fn parse(value: &str) -> Option<Scenario> {
         match part.parse::<f32>() {
             Ok(seconds) if seconds > 0.0 => scenario.seconds = seconds,
             _ => {
+                scenario.slide |= part == "slide";
                 scenario.still |= part == "still";
                 scenario.shuttle |= part == "shuttle";
                 scenario.bench |= part == "bench";
@@ -182,7 +187,7 @@ pub fn events() -> Vec<NetEvent> {
     let ball = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
     let mut objects = Vec::new();
     // the crate, then the plate: plain, pale and matte, its top at `level`
-    objects.push(crate_prim(false));
+    objects.push(crate_prim(0, scenario.slide));
     if scenario.shuttle {
         objects.push(prim(
             SHUTTLE_ID,
@@ -281,16 +286,25 @@ pub fn events() -> Vec<NetEvent> {
 }
 
 /// The crate at one of its two sizes, as the simulator tells an object.
-fn crate_prim(grown: bool) -> aurora_net::objects::ObjectUpdate {
+/// The crate at its `step`-th change: of its size, or of where its texture
+/// lies (`slide`).
+fn crate_prim(step: u32, slide: bool) -> aurora_net::objects::ObjectUpdate {
     let (look, centre, level) = layout();
     let across = Vec3::new(-look.y, look.x, 0.0);
+    let grown = !slide && step % 2 == 1;
+    let mut faces = te([0.95, 0.45, 0.1, 1.0], 0, false, 0.0);
+    if let Some(entry) = std::sync::Arc::get_mut(&mut faces).filter(|_| slide) {
+        for face in entry.faces.iter_mut() {
+            face.offset_s = (step % 8) as f32 * 0.125 - 0.5;
+        }
+    }
     prim(
         CRATE_ID,
         Vec3::new(centre.x, centre.y, level) + look * CRATE_AT.x + across * CRATE_AT.y + Vec3::Z * CRATE_AT.z,
         Quat::from_rotation_z(look.y.atan2(look.x)),
         Vec3::splat(CRATE_SIZES[usize::from(grown)]),
         shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
-        te([0.95, 0.45, 0.1, 1.0], 0, false, 0.0),
+        faces,
         ExtraParams::default(),
         "",
     )
@@ -304,14 +318,14 @@ fn crate_prim(grown: bool) -> aurora_net::objects::ObjectUpdate {
 /// `seconds`: the scenario's clock (`clock`).
 pub fn tick(seconds: f32) -> Option<NetEvent> {
     static STEPS: AtomicU32 = AtomicU32::new(0);
-    let every = scenario().map(|s| s.seconds).filter(|s| *s > 0.0)?;
-    let due = (seconds / every) as u32;
+    let scenario = scenario().filter(|s| s.seconds > 0.0)?;
+    let due = (seconds / scenario.seconds) as u32;
     if STEPS.swap(due, Ordering::Relaxed) == due {
         return None;
     }
     Some(NetEvent::ObjectUpdates {
         handle: HANDLE,
-        objects: vec![crate_prim(due % 2 == 1)],
+        objects: vec![crate_prim(due, scenario.slide)],
     })
 }
 
@@ -360,6 +374,7 @@ mod tests {
             Some(Scenario {
                 spheres,
                 seconds,
+                slide: false,
                 still: false,
                 shuttle: false,
                 bench,
@@ -377,11 +392,31 @@ mod tests {
             Some(Scenario {
                 spheres: SPHERES,
                 seconds: 0.0,
+                slide: false,
                 still: true,
                 shuttle: true,
                 bench: false
             })
         );
+        assert_eq!(
+            parse("1,0.1,slide"),
+            Some(Scenario {
+                spheres: SPHERES,
+                seconds: 0.1,
+                slide: true,
+                still: false,
+                shuttle: false,
+                bench: false
+            })
+        );
+        // the crate that slides keeps its size, and no two steps in a row
+        // leave its texture where it lay
+        let offsets: Vec<f32> = (0..9)
+            .map(|step| crate_prim(step, true).texture_entry.map_or(9.0, |entry| entry.faces[0].offset_s))
+            .collect();
+        assert!(offsets.windows(2).all(|w| w[0] != w[1]) && offsets.iter().all(|o| (-1.0..=1.0).contains(o)));
+        assert_eq!(crate_prim(1, true).scale, crate_prim(0, true).scale);
+        assert_ne!(crate_prim(1, false).scale, crate_prim(0, false).scale);
         assert_eq!(parse("0"), None);
         assert_eq!(parse(""), None);
         assert_eq!(parse("bench"), None);
