@@ -21156,6 +21156,9 @@ impl Backend {
                 frame.water_air = crate::gpu_cull::view_planes(air_vp).map(|p| p.to_array());
                 frame.dist[1] = frame.dist[1].max(g.draw_distance.min(200.0));
             }
+            if let Some(plan) = &kept_sun {
+                self.held_cascades.keep_told(plan, &frame);
+            }
             // the same limit as the CPU-built lists' bound (`push`)
             self.cull
                 .prepare(&self.device, &self.queue, scene.face_count, scene.object_count, index_limit, frame);

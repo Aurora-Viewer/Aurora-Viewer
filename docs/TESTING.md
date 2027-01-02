@@ -22270,6 +22270,32 @@ What the inventory must show with these scenarios:
     drawn since. T still casters were told changed in the frames after the
     comparison, H of them where the box is and A over all of it: a caster
     drawn changed a frame before it is told differs for that frame alone.
+    The line ends with the frames whose strips uncovered the box, of the
+    48 before the comparison: `; uncovered there in N frames: K before (x
+    a..b y c..d: T told changed, S settled, U just changed), …`, each with
+    how many frames before it was, its strip in the comparison's tile, and
+    the still casters told changed, drawn again once settled and drawn
+    with what moves in that frame; or `uncovered there in none of the N
+    frames before`.
+  - With texels far off, a second line names what stands there: `kept sun
+    check: cascade k: where texels are far off (x a..b y c..d), T casters'
+    spheres reach and H hold them all; the nearest: object I, A texels
+    away, r R m, x a..b y c..d, flags F, arrive E, N faces (bits), still,
+    of the layer, just changed, holds them all, faces taken: 0 before: n
+    (kind yes, near yes, parts yes, tile yes), K before: …`. These are the
+    eight casters nearest the box, by the tables as they are when the line
+    is written (a caster changed since reads as it is now). For each, in
+    the comparison's frame (`0 before`) and in up to three of the frames
+    that uncovered the box: how many of its faces the culling's rules took
+    for the layer with that frame's own inputs, and the rules one by one.
+    `kind`: a face of it is one a layer keeps. `near`: it is within the
+    layer's depths and distance. `parts`: it reaches a part that frame
+    drew again. `tile`: it reaches the cascade's tile. A caster that
+    covers the box and reads `parts no` in the frame that uncovered it was
+    left out of that strip: this is how the sizing of a caster by a column
+    of the cascade's matrix was found (under a sun with a part along the
+    world's x a caster reached less far than it does, and a strip the tile
+    uncovered was drawn without it).
   - `check-ways` is `check`, and every 20 seconds a layer that can wait
     for the eye's way or the sun's turn is made whole in one frame, as
     before the shares, instead of beside the one that serves, then beside

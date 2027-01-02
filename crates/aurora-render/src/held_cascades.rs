@@ -165,6 +165,86 @@ pub(crate) struct Watched {
     vp: Mat4,
     frames: u32,
     told: Vec<Rect>,
+    /// The layer's window at the comparison, and at the frames before it,
+    /// the last first, with what those frames were told ([`Step`]).
+    window: [i64; 2],
+    trail: Vec<Step>,
+    /// The frame of the comparison ([`Plan::frame`]).
+    frame: u64,
+    /// What the layer's rule was made of (`Map::eye`, `rule`, `light`) and
+    /// the casters that had just changed, for [`Asked`].
+    near: ([f32; 4], [f32; 4], Vec3),
+    unsettled: Vec<[f32; 4]>,
+}
+
+/// `AURORA_KEPT_SUN=check`: a frame of a cascade, for [`Watched::trail`]:
+/// its layer's window, how many casters were told changed and settled in
+/// it, and how many had just changed.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    /// [`Plan::frame`].
+    frame: u64,
+    window: [i64; 2],
+    told: u32,
+    settled: u32,
+    unsettled: u32,
+}
+
+/// How many frames a cascade's trail holds: more than a comparison is apart
+/// from the one before.
+const TRAIL: usize = 48;
+
+/// `AURORA_KEPT_SUN=check`: where a comparison found texels far off, for
+/// the thread that holds the objects to tell which casters stand there
+/// ([`asked`]).
+pub(crate) struct Asked {
+    pub cascade: usize,
+    pub found: Rect,
+    /// What the culling was told in the frame of the comparison, then in
+    /// those whose strips uncovered the texels far off, with how many
+    /// frames before it they were; None once it is no longer kept.
+    pub frames: Vec<(usize, Option<Box<crate::gpu_cull::CullFrame>>)>,
+    vp: Mat4,
+    side: u32,
+    near: ([f32; 4], [f32; 4], Vec3),
+    unsettled: Vec<[f32; 4]>,
+}
+
+static ASKED: std::sync::Mutex<Option<Asked>> = std::sync::Mutex::new(None);
+
+/// The last comparison that found texels far off, once.
+pub(crate) fn asked() -> Option<Asked> {
+    ASKED.lock().ok()?.take()
+}
+
+impl Asked {
+    /// The part of the tile a caster's sphere covers, and how many texels
+    /// of it are between it and the texels far off (0: it touches them).
+    pub fn part(&self, sphere: [f32; 4]) -> Option<(Rect, u32)> {
+        let rect = rect_of(&self.vp, self.side, sphere)?;
+        let apart = |a0: u32, a1: u32, b0: u32, b1: u32| b0.saturating_sub(a1).max(a0.saturating_sub(b1));
+        let away = apart(rect.x0, rect.x1, self.found.x0, self.found.x1).max(apart(rect.y0, rect.y1, self.found.y0, self.found.y1));
+        Some((rect, away))
+    }
+
+    /// Whether the caster's part of the tile holds all the texels far off.
+    pub fn holds(&self, rect: &Rect) -> bool {
+        rect.x0 <= self.found.x0 && self.found.x1 <= rect.x1 && rect.y0 <= self.found.y0 && self.found.y1 <= rect.y1
+    }
+
+    /// Whether the layer's rule takes a caster, and whether it had just
+    /// changed.
+    pub fn takes(&self, sphere: [f32; 4]) -> (bool, bool) {
+        let (eye, rule, light) = self.near;
+        let near = crate::gpu_cull::kept_near_of(
+            eye,
+            rule,
+            light.extend(0.0).to_array(),
+            Vec3::new(sphere[0], sphere[1], sphere[2]),
+            sphere[3],
+        );
+        (near, self.unsettled.contains(&sphere))
+    }
 }
 
 /// How a layer came to hold what it holds ([`History`]).
@@ -238,7 +318,7 @@ impl Rect {
         self.y1.saturating_sub(self.y0)
     }
 
-    fn area(&self) -> u64 {
+    pub fn area(&self) -> u64 {
         u64::from(self.width()) * u64::from(self.height())
     }
 
@@ -395,6 +475,8 @@ pub(crate) struct Plan {
     pub beside: Option<(usize, Map)>,
     /// `CullFrame::unsettled`.
     pub unsettled: Vec<[f32; 4]>,
+    /// `AURORA_KEPT_SUN=check`: which frame this is, from 1; 0 otherwise.
+    pub frame: u64,
 }
 
 /// What a frame's cascades are made from.
@@ -851,6 +933,10 @@ pub(crate) struct HeldSun {
     /// `AURORA_KEPT_SUN=check`: the comparison of each cascade's layer
     /// and what was told changed after it.
     watched: [Option<Watched>; CASCADES],
+    /// `AURORA_KEPT_SUN=check`: the last frames of each cascade, and how
+    /// many frames were planned.
+    trail: [std::collections::VecDeque<Step>; CASCADES],
+    frame: u64,
     /// The still casters that changed a moment ago, and when.
     unsettled: Vec<([f32; 4], Instant)>,
     /// Since the last log: frames kept, frames drawn as before, layers made
@@ -872,6 +958,8 @@ impl Default for HeldSun {
             resting: None,
             began: None,
             watched: Default::default(),
+            trail: Default::default(),
+            frame: 0,
             unsettled: Vec::new(),
             counts: [0; 4],
         }
@@ -976,6 +1064,7 @@ impl HeldSun {
         let age = if i.check { CHECK_AGE } else { REFRESH };
         let unsettled = self.unsettled.len() as u32;
         if i.check {
+            self.frame += 1;
             for w in self.watched.iter_mut().flatten().filter(|w| w.frames < WATCH) {
                 w.frames += 1;
                 let told = i.changes.bounds.iter().filter_map(|s| rect_of(&w.vp, i.side, *s));
@@ -1130,11 +1219,27 @@ impl HeldSun {
                 holes,
                 ..map_of(h, fit, i.side, window, self.layers[k])
             });
+            if i.check {
+                let trail = &mut self.trail[k];
+                trail.truncate(TRAIL - 1);
+                trail.push_front(Step {
+                    frame: self.frame,
+                    window,
+                    told: i.changes.bounds.len() as u32,
+                    settled: settled.len() as u32,
+                    unsettled,
+                });
+            }
             if let Some(m) = maps.last().filter(|m| m.aged.is_some()) {
                 self.watched[k] = Some(Watched {
                     vp: m.vp,
                     frames: 0,
                     told: Vec::new(),
+                    window,
+                    trail: self.trail[k].iter().copied().collect(),
+                    frame: self.frame,
+                    near: (m.eye, m.rule, m.light),
+                    unsettled: self.unsettled.iter().map(|u| u.0).collect(),
                 });
             }
             if let Some(mut b) = other {
@@ -1155,6 +1260,7 @@ impl HeldSun {
             maps: maps.try_into().ok()?,
             beside,
             unsettled: self.unsettled.iter().map(|u| u.0).collect(),
+            frame: if i.check { self.frame } else { 0 },
         })
     }
 }
@@ -1297,7 +1403,7 @@ impl Checker {
     }
 
     /// The counts of a past frame, once they can be read.
-    fn poll(&self, watched: &[Option<Watched>; CASCADES]) {
+    fn poll(&self, watched: &[Option<Watched>; CASCADES], told: &Told) {
         use std::sync::atomic::Ordering::{Acquire, Release};
         match self.state.load(Acquire) {
             1 => {
@@ -1312,6 +1418,27 @@ impl Checker {
                     let n = crate::readback::u32_array::<FOUND_WORDS>(&view[..FOUND as usize]);
                     let [layers, off] = self.totals.get();
                     self.totals.set([layers + 1, off + u32::from(n[5] > 0)]);
+                    if let (true, Some(h), Some(w)) = (n[5] > 0, self.history.get(), &watched[self.cascade.get()])
+                        && let Ok(mut asked) = ASKED.lock()
+                    {
+                        let found = found_of(&n, h.side);
+                        let before = uncovered(w, &found, h.side)
+                            .into_iter()
+                            // (the comparison's own strips are not compared)
+                            .filter(|u| u.0 > 0)
+                            .take(3)
+                            .map(|(before, _, step)| (before, step.frame));
+                        let then = |(before, frame)| (before, told.iter().find(|t| t.0 == frame).map(|t| t.1.clone()));
+                        *asked = Some(Asked {
+                            cascade: self.cascade.get(),
+                            found,
+                            frames: std::iter::once((0, w.frame)).chain(before).map(then).collect(),
+                            vp: w.vp,
+                            side: h.side,
+                            near: w.near,
+                            unsettled: w.unsettled.clone(),
+                        });
+                    }
                     log::info!(
                         "kept sun check: cascade {}: {} texels differ, {} of them far off ({} nearer, {} farther, by {} at most) of {} covered{}",
                         self.cascade.get(),
@@ -1354,28 +1481,96 @@ fn far_off_text(n: &[u32; FOUND_WORDS], h: &History, watched: Option<&Watched>) 
     if n[5] == 0 {
         return format!("; {past}");
     }
-    // (the least are kept as what is left of the side: held_cascades_check.wgsl)
-    let found = Rect {
-        x0: h.side.saturating_sub(n[7]),
-        y0: h.side.saturating_sub(n[8]),
-        x1: n[9],
-        y1: n[10],
-    };
+    let found = found_of(n, h.side);
     let after = watched.map_or_else(String::new, |w| {
         let touch = |r: &&Rect| r.x0 < found.x1 && found.x0 < r.x1 && r.y0 < found.y1 && found.y0 < r.y1;
         let holds = |r: &&Rect| r.x0 <= found.x0 && found.x1 <= r.x1 && r.y0 <= found.y0 && found.y1 <= r.y1;
         format!(
-            "; in the {} frames after, {} told changed, {} of them there, {} over all of it",
+            "; in the {} frames after, {} told changed, {} of them there, {} over all of it{}",
             w.frames,
             w.told.len(),
             w.told.iter().filter(touch).count(),
             w.told.iter().filter(holds).count(),
+            uncovered_text(w, &found, h.side),
         )
     });
     format!(
         "; far off: {} nearer in the layer, {} on the even texels, in x {}..{} y {}..{}, {} of them where no strip was drawn again (x {}..{} y {}..{}); {past}{after}",
         n[6], n[12], found.x0, found.x1, found.y0, found.y1, n[11], h.first[0], h.first[2], h.first[1], h.first[3],
     )
+}
+
+/// The box of the texels far off a comparison found (the least are kept as
+/// what is left of the side: held_cascades_check.wgsl).
+fn found_of(n: &[u32; FOUND_WORDS], side: u32) -> Rect {
+    Rect {
+        x0: side.saturating_sub(n[7]),
+        y0: side.saturating_sub(n[8]),
+        x1: n[9],
+        y1: n[10],
+    }
+}
+
+/// The frames before a comparison whose strips uncovered the texels far
+/// off, in the comparison's tile: how long before, the columns or rows
+/// uncovered, and what the frame was told.
+fn uncovered(w: &Watched, found: &Rect, side: u32) -> Vec<(usize, [i64; 4], Step)> {
+    let n = i64::from(side);
+    let at = w.window;
+    let mut out = Vec::new();
+    for (before, pair) in w.trail.windows(2).enumerate() {
+        let (is, was) = (pair[0].window, pair[1].window);
+        let (dx, dy) = (is[0] - was[0], is[1] - was[1]);
+        if dx.abs() >= n || dy.abs() >= n {
+            break;
+        }
+        // (`strips`, then from that frame's tile to the comparison's: a
+        // texel of the tile is a column of the layer plus the window
+        // across, a row less the window up)
+        let (across, up) = (at[0] - is[0], is[1] - at[1]);
+        let xs = match dx {
+            1.. => [0, dx],
+            ..0 => [n + dx, n],
+            0 => [0, 0],
+        };
+        let ys = match dy {
+            1.. => [n - dy, n],
+            ..0 => [0, -dy],
+            0 => [0, 0],
+        };
+        let reaches = |x: [i64; 2], y: [i64; 2]| {
+            x[0] + across < i64::from(found.x1)
+                && i64::from(found.x0) < x[1] + across
+                && y[0] + up < i64::from(found.y1)
+                && i64::from(found.y0) < y[1] + up
+        };
+        let (columns, rows) = (reaches(xs, [0, n]), reaches([0, n], ys));
+        if columns || rows {
+            let none = [0, 0];
+            let xs = if columns { [xs[0] + across, xs[1] + across] } else { none };
+            let ys = if rows { [ys[0] + up, ys[1] + up] } else { none };
+            out.push((before, [xs[0], xs[1], ys[0], ys[1]], pair[0]));
+        }
+    }
+    out
+}
+
+fn uncovered_text(w: &Watched, found: &Rect, side: u32) -> String {
+    let frames = uncovered(w, found, side);
+    if frames.is_empty() {
+        return format!("; uncovered there in none of the {} frames before", w.trail.len().saturating_sub(1));
+    }
+    let each: Vec<String> = frames
+        .iter()
+        .take(6)
+        .map(|(before, at, step)| {
+            format!(
+                "{before} before (x {}..{} y {}..{}: {} told changed, {} settled, {} just changed)",
+                at[0], at[1], at[2], at[3], step.told, step.settled, step.unsettled
+            )
+        })
+        .collect();
+    format!("; uncovered there in {} frames: {}", frames.len(), each.join(", "))
 }
 
 /// First texel of a cascade's tile in the shadow atlas.
@@ -1401,9 +1596,24 @@ pub(crate) struct HeldCascades {
     /// The changes told since the last log.
     changes: usize,
     checker: Option<Checker>,
+    /// `AURORA_KEPT_SUN=check`: what the culling was told in the last
+    /// frames, by [`Plan::frame`], the last first.
+    told: Told,
 }
 
+type Told = std::collections::VecDeque<(u64, Box<crate::gpu_cull::CullFrame>)>;
+
 impl HeldCascades {
+    /// `AURORA_KEPT_SUN=check`: keeps what the culling is told in a frame
+    /// of `plan`, for the casters a comparison asks about ([`Asked`]).
+    pub fn keep_told(&mut self, plan: &Plan, frame: &crate::gpu_cull::CullFrame) {
+        if plan.frame == 0 {
+            return;
+        }
+        self.told.truncate(TRAIL - 1);
+        self.told.push_front((plan.frame, Box::new(*frame)));
+    }
+
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         use crate::held_projectors::{depth_copy_layout, depth_copy_pipeline};
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1458,6 +1668,7 @@ impl HeldCascades {
             logged_at: None,
             changes: 0,
             checker: logged().then(|| Checker::new(device)),
+            told: Default::default(),
         }
     }
 
@@ -1724,7 +1935,7 @@ impl HeldCascades {
             return;
         }
         if let Some(c) = &self.checker {
-            c.poll(&self.sun.watched);
+            c.poll(&self.sun.watched, &self.told);
         }
         self.changes += changes;
         let since = *self.logged_at.get_or_insert(now);
@@ -2162,6 +2373,184 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The self-check names the frames whose strips uncovered a texel: the
+    /// ones whose strip held that place of the world.
+    #[test]
+    fn the_check_names_the_frames_that_uncovered_a_texel() {
+        const N: u32 = 32;
+        let mut seed = 7u32;
+        let mut next = move |most: i64| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            i64::from(seed >> 16) % (2 * most + 1) - most
+        };
+        for _ in 0..40 {
+            // (the last frame first, as the trail)
+            let mut windows = vec![[next(40), next(40)]];
+            for _ in 0..6 {
+                let was = windows[windows.len() - 1];
+                windows.push([was[0] - next(2), was[1] - next(2)]);
+            }
+            let step = |window| Step {
+                frame: 0,
+                window,
+                told: 0,
+                settled: 0,
+                unsettled: 0,
+            };
+            let at = windows[0];
+            let w = Watched {
+                vp: Mat4::IDENTITY,
+                frames: 0,
+                told: Vec::new(),
+                window: at,
+                trail: windows.iter().copied().map(step).collect(),
+                frame: 0,
+                near: ([0.0; 4], [0.0; 4], Vec3::Y),
+                unsettled: Vec::new(),
+            };
+            for y in 0..N {
+                for x in 0..N {
+                    let world = [i64::from(x) - at[0], i64::from(y) + at[1]];
+                    let mut expected = Vec::new();
+                    for (before, pair) in windows.windows(2).enumerate() {
+                        let (is, was) = (pair[0], pair[1]);
+                        let held = strips(was, is, N).expect("a small step").iter().any(|r| {
+                            let (tx, ty) = (world[0] + is[0], world[1] - is[1]);
+                            tx >= i64::from(r.x0) && tx < i64::from(r.x1) && ty >= i64::from(r.y0) && ty < i64::from(r.y1)
+                        });
+                        if held {
+                            expected.push(before);
+                        }
+                    }
+                    let found = Rect {
+                        x0: x,
+                        y0: y,
+                        x1: x + 1,
+                        y1: y + 1,
+                    };
+                    let named: Vec<usize> = uncovered(&w, &found, N).iter().map(|u| u.0).collect();
+                    assert_eq!(named, expected, "texel {x} {y}, windows {windows:?}");
+                }
+            }
+        }
+    }
+
+    /// Whatever the eye, the view and the casters do, every texel of a
+    /// cascade's tile is its layer's texel of that place of the world, but
+    /// for the holes the frame declares: the layers are followed here
+    /// texel by texel, as the frames' maps say to draw them.
+    #[test]
+    fn a_serving_layer_holds_the_world_under_its_tile() {
+        const N: u32 = 64;
+        let n = N as usize;
+        let within = |r: &Rect, x: u32, y: u32| x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1;
+        // what a frame's map draws into its layer, whose texels hold the
+        // place of the world drawn there
+        let draw = |layer: &mut Vec<Option<[i64; 2]>>, m: &Map, window: [i64; 2], what: &str| {
+            assert_eq!(m.shift, shift_of(window, N), "{what}");
+            if m.anew {
+                layer.fill(None);
+            }
+            let parts = m.again.parts(N);
+            for y in 0..N {
+                for x in 0..N {
+                    let at = ((y + N - m.shift[1]) % N) as usize * n + ((x + N - m.shift[0]) % N) as usize;
+                    let world = [i64::from(x) - window[0], i64::from(y) + window[1]];
+                    if parts.iter().any(|r| within(r, x, y)) {
+                        layer[at] = Some(world);
+                    } else if m.share.is_some() {
+                        // (a share is added to what the layer holds there)
+                        match layer[at] {
+                            None => layer[at] = Some(world),
+                            Some(held) => assert_eq!(held, world, "{what}: a share over another place, texel {x} {y}"),
+                        }
+                    }
+                }
+            }
+        };
+        for (run, (check, ways)) in [(false, false), (true, false), (true, true), (false, false), (true, true)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut seed = 0x9E37_79B9u32.wrapping_mul(run as u32 + 1);
+            let mut rand = move || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 16_777_216.0
+            };
+            let mut sun = HeldSun::default();
+            let mut layers = vec![vec![None; n * n]; CASCADES + 1];
+            let t0 = Instant::now();
+            let (mut eye, mut turn) = (Vec3::new(120.0, 80.0, 25.0), 0.0f32);
+            // frames kept, with a layer made beside, with holes, with parts
+            // and with a whole layer drawn again
+            let mut seen = [0u32; 5];
+            // (a camera that goes round, stops, and goes on faster)
+            for frame in 0..3000u32 {
+                let pace = match frame / 300 % 4 {
+                    0 => 0.02,
+                    1 => 0.0,
+                    2 => 0.2,
+                    _ => 1.0,
+                };
+                turn += pace * 0.05 * (0.5 + rand());
+                eye += Vec3::new(rand() - 0.5, rand() - 0.5, 0.1 * (rand() - 0.5)) * pace;
+                let ahead = Vec3::new(turn.cos(), turn.sin(), 0.0);
+                let mut changes = StillChanges::default();
+                if rand() < 0.15 {
+                    let at = eye + Vec3::new(rand() - 0.5, rand() - 0.5, 0.0) * 80.0;
+                    let sphere = [at.x, at.y, at.z, 0.5 + 4.0 * rand()];
+                    changes.bounds.push(sphere);
+                    if rand() < 0.5 {
+                        changes.changed.push(sphere);
+                    }
+                }
+                let mut i = inputs(eye, &changes, t0 + Duration::from_millis(16 * u64::from(frame)));
+                i.side = N;
+                i.check = check;
+                i.ways = ways;
+                i.fits = [(8.0, 6.0), (30.0, 25.0), (70.0, 60.0)].map(|(far, radius)| Fit {
+                    center: eye + ahead * far,
+                    radius,
+                });
+                let Some(plan) = sun.plan(&i) else { continue };
+                let any = |of: &dyn Fn(&Map) -> bool| u32::from(plan.maps.iter().any(of));
+                seen[0] += 1;
+                seen[1] += u32::from(plan.beside.is_some());
+                seen[2] += any(&|m| !m.holes.is_empty());
+                seen[3] += any(&|m| matches!(m.again, Again::Parts(_)));
+                seen[4] += any(&|m| m.again == Again::Whole);
+                if let Some((k, m)) = &plan.beside {
+                    let window = sun.beside.as_ref().expect("made beside").held.window;
+                    draw(
+                        &mut layers[m.layer as usize],
+                        m,
+                        window,
+                        &format!("run {run} frame {frame} beside {k}"),
+                    );
+                }
+                for (k, m) in plan.maps.iter().enumerate() {
+                    let window = sun.held[k].expect("held").window;
+                    let what = format!("run {run} frame {frame} cascade {k}");
+                    draw(&mut layers[m.layer as usize], m, window, &what);
+                    let layer = &layers[m.layer as usize];
+                    for y in 0..N {
+                        for x in 0..N {
+                            if m.holes.iter().any(|r| within(r, x, y)) {
+                                continue;
+                            }
+                            let at = ((y + N - m.shift[1]) % N) as usize * n + ((x + N - m.shift[0]) % N) as usize;
+                            let world = [i64::from(x) - window[0], i64::from(y) + window[1]];
+                            assert_eq!(layer[at], Some(world), "{what}: texel {x} {y} ({:?})", m.again);
+                        }
+                    }
+                }
+            }
+            assert!(seen[0] > 1500 && seen[3] > 300, "run {run}: {seen:?}");
+            assert!(check || (seen[1] > 20 && seen[2] > 5), "run {run}: {seen:?}");
+            assert!(!check || seen[4] > 100, "run {run}: {seen:?}");
         }
     }
 
