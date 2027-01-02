@@ -1,9 +1,11 @@
 // FSR frame generation's presentation (frame_gen_present.rs): the
-// generated or the real frame copied to the swapchain image. The generated
-// frame takes the real frame's pixel wherever the interface drew (the real
-// frame differs there from its scene before the interface: elsewhere they
-// are the same image, copied twice), as DLSS frame generation's mix does
-// (dlss_fg_mix.wgsl). The SDK blends by how much they differ
+// generated or the real frame copied to the swapchain image. `fs_apart` lays
+// the real frame's interface over the generated frame by its own coverage,
+// kept in the real frame's alpha (fg_interface.rs). In `fs_gen`, for a frame
+// whose coverage is not kept, it takes the real frame's pixel wherever the
+// interface drew (the real frame differs there from its scene before the
+// interface: elsewhere they are the same image, copied twice), as DLSS
+// frame generation's mix does (dlss_fg_mix.wgsl). The SDK blends by how much they differ
 // (ffx_frameinterpolation_inpainting.h, CalculateStaticContentFactor),
 // which left faint interface pixels (text edges, glass, a name tag fading
 // with distance) partly generated: weaker in the generated frames than in
@@ -64,4 +66,21 @@ fn fs_gen(in: VsOut) -> @location(0) vec4<f32> {
         return to_target(real);
     }
     return to_target(textureLoad(gen_tex, p, 0).rgb);
+}
+
+// The real frame's interface over the generated frame, where the real
+// frame's alpha holds what it covers (fg_interface.rs): a window's shadow
+// lies over the generated world, not over a strip of the real one, and a glow
+// that covers nothing is added to it. (The same in
+// dlss_fg_mix.wgsl and fg_interface.wgsl)
+fn over_generated(real: vec4<f32>, world: vec3<f32>, generated: vec3<f32>) -> vec3<f32> {
+    return real.rgb + (generated - world) * (1.0 - real.a);
+}
+
+// (never to an sRGB image)
+@fragment
+fn fs_apart(in: VsOut) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(in.pos.xy);
+    let c = over_generated(textureLoad(real_tex, p, 0), textureLoad(scene_tex, p, 0).rgb, textureLoad(gen_tex, p, 0).rgb);
+    return vec4<f32>(c, 1.0);
 }

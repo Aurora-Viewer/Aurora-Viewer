@@ -64,7 +64,7 @@ const MASK_WEATHER: u32 = 0x80000000u;
 // COUNT_KEPT.
 const BIN_KEPT: u32 = 35u;
 const BIN_KEPT_ALPHA: u32 = 38u;
-const COUNT_KEPT: u32 = 65u;
+const COUNT_KEPT: u32 = 68u;
 // Parts of its layer a cascade makes again in a frame (CullFrame.kept_rects).
 const KEPT_RECTS: u32 = 8u;
 // Casters drawn as what moves for having just changed (CullFrame.unsettled).
@@ -295,7 +295,7 @@ struct OcclParams {
 @group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
 // per workgroup and bin: face count, then (after cs_scan) offset
 @group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
-@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 71>;
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 74>;
 // DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance
 @group(0) @binding(7) var<storage, read_write> args: array<u32>;
 @group(0) @binding(8) var<uniform> occl: OcclParams;

@@ -47,14 +47,15 @@
 //! for both the cut and composition, with the same tie order as the
 //! general sort of a pixel with pages.
 //!
-//! Before each view the heads of the pixels and the count of the pool are
-//! emptied (`Lists::clear`), which a device does at the speed of its
-//! memory. The slots keep what the view before left: the count of a pixel
-//! says which are of this view.
+//! Before each view, Lists::clear empties the pixel heads, the keys
+//! previously used in each pixel and all reserved pages. A cut that
+//! sees a new count before the matching key must see zero there.
 //!
 //! The pass needs the depth test before its shader, which is a device
 //! feature (`EARLY_TEST`): only what shows may be filed. Without it the
 //! faces are drawn sorted, as without the exact order.
+
+use std::time::{Duration, Instant};
 
 /// The depth test before the fragment shader, where the device has it.
 pub(crate) const EARLY_TEST: wgpu::Features = wgpu::Features::SHADER_EARLY_DEPTH_TEST;
@@ -154,8 +155,9 @@ pub(crate) const PAGES: u32 = 6;
 /// of object.wgsl).
 const PIXEL_WORDS: u32 = 4 + 2 * SLOTS;
 
-/// Words of a pixel that are emptied before each view: its head.
-const PIXEL_WORDS_EMPTIED: u32 = 4;
+/// The full clear covers the head and the two planes with slot keys.
+/// Lights are only read in the later composition pass, after the writes.
+const PIXEL_WORDS_EMPTIED: u32 = 12;
 
 /// Words of a page of the pool (`BLEND_PAGE_WORDS` of object.wgsl): two for
 /// each slot, two of glows, the pages before it, and one to make a cache
@@ -176,6 +178,8 @@ pub(crate) const WIDE_RANGE: wgpu::Features = wgpu::Features::FLOAT32_BLENDABLE;
 
 /// The second target of the pass (`BlendOnce::range`): the nearest and the
 /// farthest place of the haze of a pixel, and what it stops.
+/// The wide format can also keep the nearest rigged half coverage in z.
+/// This is the original fragment depth, independent of the haze and cut.
 pub(crate) fn range_format(features: wgpu::Features) -> wgpu::TextureFormat {
     if features.contains(WIDE_RANGE) {
         wgpu::TextureFormat::Rgba32Float
@@ -332,12 +336,29 @@ struct Info {
     shift: u32,
     /// `BlendPrecision::faint`.
     faint: u32,
+    /// Collect raw rigged half coverage in the third channel of the wide range.
+    contact: u32,
+}
+
+const MAPPING: u8 = 0;
+const MAPPED: u8 = 1;
+const FAILED: u8 = 2;
+
+fn count_buffer() -> wgpu::BufferDescriptor<'static> {
+    wgpu::BufferDescriptor {
+        label: Some("blend order pool count"),
+        size: crate::readback::readback_size(8),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    }
 }
 
 /// What a view took of its pool, read back a few frames later.
 struct Watch {
-    readback: wgpu::Buffer,
-    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    readback: Option<wgpu::Buffer>,
+    /// Delay only replacements refused by the allocator.
+    retry: crate::gpu_alloc::Backoff,
+    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// The count was copied this frame; its mapping was asked for.
     copied: bool,
     pending: bool,
@@ -396,8 +417,26 @@ pub(crate) fn layouts(device: &wgpu::Device) -> [wgpu::BindGroupLayout; 2] {
     ]
 }
 
+/// Only consecutive window frames of the sorted order count. A suspended
+/// window or an alternating view must not evict the other view's lists.
+fn idle_elapsed(idle: &mut Option<(Instant, Instant)>, now: Instant, standard: bool, pressure: impl FnOnce() -> bool) -> bool {
+    if !standard {
+        *idle = None;
+        return false;
+    }
+    let (since, last) = idle.get_or_insert((now, now));
+    if now.saturating_duration_since(*last) > Duration::from_secs(2) {
+        *since = now;
+    }
+    *last = now;
+    let elapsed = now.saturating_duration_since(*since);
+    elapsed >= Duration::from_secs(60) || elapsed >= Duration::from_secs(5) && pressure()
+}
+
 /// The fronts and the haze of one view size.
 pub(crate) struct Lists {
+    idle: Option<(Instant, Instant)>,
+    page_clear: Option<PageClear>,
     fronts: wgpu::Buffer,
     info: wgpu::Buffer,
     /// `Info::faint` as the uniform holds it.
@@ -419,8 +458,131 @@ pub(crate) struct Lists {
     pub depth: wgpu::TextureView,
     /// Group 3 of the pass of the blended faces.
     pub write: wgpu::BindGroup,
+    /// As write, with the half-coverage mask in the wide range.
+    pub contact: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     /// Group 3 of the pass over the screen.
     pub read: wgpu::BindGroup,
+}
+
+/// Each reservation increments the pool count, even if the fragment
+/// loses the race for the head and never uses the page. A new buffer is
+/// zero, so clearing this prefix before each draw keeps every page clean.
+/// The count is read on the GPU, independently of the delayed resize hint.
+struct PageClear {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    /// Workgroups of a row, and rows.
+    groups: [u32; 2],
+}
+
+impl PageClear {
+    const SOURCE: &'static str = r#"
+struct View {
+    width: u32, height: u32, pool: u32, pages: u32,
+}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read_write> fronts: array<vec4<u32>>;
+
+@compute @workgroup_size(128)
+fn clear(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) size: vec3<u32>) {
+    let pixels = view.width * view.height;
+    let pixel = id.y * size.x * 128u + id.x;
+    if (pixel >= pixels) { return; }
+    // The rank is claimed before its key is stored. Leave no opaque
+    // key from the previous view for a concurrent depth cut to see.
+    let head = fronts[pixel];
+    // Most pixels hold nothing. Writing zeros over their empty heads took
+    // three quarters of this pass at 3840 x 2160 (RTX 3090).
+    if (any(head != vec4u(0))) {
+        fronts[pixel] = vec4u(0);
+        if (head.x != 0u) {
+            fronts[pixels + pixel] = vec4u(0);
+        }
+        if (head.x > 4u) {
+            fronts[2u * pixels + pixel] = vec4u(0);
+        }
+    }
+    // Four vectors per page, at most two pages per pixel. Skip the
+    // reserved page so all workgroups can read the same count.
+    let pool = view.pool / 4u;
+    let end = min(fronts[pool].x, view.pages) * 4u;
+    var at = pixel;
+    for (var batch = 0u; batch < 8u; batch++) {
+        if (at >= end) { break; }
+        fronts[pool + 4u + at] = vec4u(0);
+        at += pixels;
+    }
+}
+"#;
+
+    /// One workgroup for 128 pixels. A row of them has 65 535 on desktop
+    /// GPUs, 8 388 480 pixels: just over 3840 x 2160. A larger view takes
+    /// several rows of the same length.
+    fn groups(limits: &wgpu::Limits, pixels: u64, pages: u64) -> Option<[u32; 2]> {
+        let most = u64::from(limits.max_compute_workgroups_per_dimension).max(1);
+        let groups = pixels.div_ceil(128);
+        let rows = groups.div_ceil(most);
+        (groups > 0
+            && rows <= most
+            && limits.max_compute_workgroup_size_x >= 128
+            && limits.max_compute_invocations_per_workgroup >= 128
+            && pages <= pixels * 2)
+            .then(|| [groups.div_ceil(rows) as u32, rows as u32])
+    }
+
+    fn new(device: &wgpu::Device, info: &wgpu::Buffer, fronts: &wgpu::Buffer, pixels: u64, pages: u64, old: Option<&Self>) -> Option<Self> {
+        use crate::compute_modules::ComputeModules;
+        use crate::pipeline_cache::CachedPipelines;
+        let Some(groups) = Self::groups(&device.limits(), pixels, pages) else {
+            log::warn!("blend page clear does not fit {pixels} pixels and {pages} pages, clearing the whole pool");
+            return None;
+        };
+        let label = Some("blend order heads and used pages");
+        let pipeline = if let Some(old) = old {
+            old.pipeline.clone()
+        } else {
+            let (pipeline, error) = crate::gpu_alloc::scoped_error(device, || {
+                let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+                    label,
+                    source: wgpu::ShaderSource::Wgsl(Self::SOURCE.into()),
+                });
+                device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                    label,
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("clear"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            });
+            if let Some(why) = error {
+                log::warn!("blend page clear refused, clearing the whole pool: {why}");
+                return None;
+            }
+            pipeline
+        };
+        let (group, error) = crate::gpu_alloc::scoped_error(device, || {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: info.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: fronts.as_entire_binding(),
+                    },
+                ],
+            })
+        });
+        if let Some(why) = error {
+            log::warn!("blend page group refused, clearing the whole pool: {why}");
+            return None;
+        }
+        Some(Self { pipeline, group, groups })
+    }
 }
 
 impl Lists {
@@ -435,9 +597,27 @@ impl Lists {
         fits(pixels, device.limits().max_storage_buffer_binding_size).then(|| Lists::with_pool(device, size, depth_format, pages))?
     }
 
+    /// Recreating an idle target must not forget a larger pool, a refused
+    /// growth, or a measurement that may still call for a larger one.
+    pub fn release_idle(&mut self, now: Instant, standard: bool, pressure: impl FnOnce() -> bool) -> bool {
+        idle_elapsed(&mut self.idle, now, standard, pressure)
+            && self.pages == pool_start(u64::from(self.size.0) * u64::from(self.size.1))
+            && self
+                .watch
+                .get_mut()
+                .is_ok_and(|w| !w.pending && !w.copied && !w.refused && w.taken * 4 < self.pages * 3)
+    }
+
     /// The view these fronts are of.
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// The first page count has come back. Before then, an apparently
+    /// empty pool may be about to grow. A view taking zero pages counts
+    /// too: it adds to the run of quiet views.
+    pub fn pool_measured(&self) -> bool {
+        self.watch.lock().is_ok_and(|w| !w.refused && (w.taken > 0 || w.quiet > 0))
     }
 
     /// The pool these fronts should have instead of theirs, from what the
@@ -471,38 +651,79 @@ impl Lists {
         if watch.pending || watch.copied {
             return;
         }
-        encoder.copy_buffer_to_buffer(&self.fronts, self.pool, &watch.readback, 0, 8);
-        watch.copied = true;
+        if let Some(buffer) = &watch.readback {
+            encoder.copy_buffer_to_buffer(&self.fronts, self.pool, buffer, 0, 8);
+            watch.copied = true;
+        }
+    }
+
+    /// The frame was discarded before its copy ran. Mapping the buffer now
+    /// would count the previous measurement twice. Leave older maps alone.
+    pub fn discard_count(&self) {
+        if let Ok(mut watch) = self.watch.lock() {
+            watch.copied = false;
+        }
     }
 
     /// Once the frame is sent: the count copied by `count_pool` is asked
     /// for, and the one of an earlier frame read if it came.
-    pub fn after_submit(&self) {
+    pub fn after_submit(&self, device: &wgpu::Device) {
+        self.finish_count(Instant::now, || crate::gpu_alloc::try_buffer(device, &count_buffer()).ok());
+    }
+
+    fn finish_count(&self, now: impl FnOnce() -> Instant, replace: impl FnOnce() -> Option<wgpu::Buffer>) {
         use std::sync::atomic::Ordering;
         let Ok(mut watch) = self.watch.lock() else { return };
-        if watch.pending && watch.ready.load(Ordering::Acquire) {
-            let taken = watch
-                .readback
-                .get_mapped_range(..)
-                .ok()
-                .map(|view| u64::from(u32::from_le_bytes([view[0], view[1], view[2], view[3]])));
-            if let Some(taken) = taken {
-                watch.taken = taken;
-                watch.quiet = if taken * 4 < self.pages { watch.quiet.saturating_add(1) } else { 0 };
+        if watch.pending {
+            match watch.state.load(Ordering::Acquire) {
+                MAPPED => {
+                    let taken = watch.readback.as_ref().and_then(|buffer| {
+                        let taken = buffer
+                            .get_mapped_range(..)
+                            .ok()
+                            .map(|view| u64::from(u32::from_le_bytes([view[0], view[1], view[2], view[3]])));
+                        buffer.unmap();
+                        taken
+                    });
+                    if let Some(taken) = taken {
+                        watch.taken = taken;
+                        watch.quiet = if taken * 4 < self.pages { watch.quiet.saturating_add(1) } else { 0 };
+                    }
+                }
+                FAILED => {
+                    // A failed map must not pin the fronts in Standard.
+                    // Keep the last count and never read or reuse this buffer.
+                    watch.quiet = 0;
+                    watch.readback = None;
+                }
+                _ => return,
             }
-            watch.readback.unmap();
             watch.pending = false;
-            watch.ready.store(false, Ordering::Release);
+        }
+        if watch.readback.is_none() {
+            // Until this succeeds, count_pool has nowhere to copy the count.
+            // The new buffer will first have data in a later submission.
+            let now = now();
+            if watch.retry.ready(now) {
+                watch.readback = replace();
+                if watch.readback.is_some() {
+                    watch.retry.succeeded();
+                } else {
+                    watch.retry.failed(now);
+                }
+            }
+            return;
         }
         if watch.copied {
             watch.copied = false;
-            watch.pending = true;
-            let ready = watch.ready.clone();
-            watch.readback.map_async(wgpu::MapMode::Read, .., move |r| {
-                if r.is_ok() {
-                    ready.store(true, Ordering::Release);
-                }
-            });
+            if let Some(buffer) = &watch.readback {
+                let state = watch.state.clone();
+                state.store(MAPPING, Ordering::Release);
+                buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+                    state.store(if r.is_ok() { MAPPED } else { FAILED }, Ordering::Release);
+                });
+                watch.pending = true;
+            }
         }
     }
 
@@ -511,11 +732,25 @@ impl Lists {
     pub fn set_faint(&self, queue: &wgpu::Queue, faint: u32) {
         if self.faint.swap(faint, std::sync::atomic::Ordering::Relaxed) != faint {
             queue.write_buffer(&self.info, 24, bytemuck::bytes_of(&faint));
+            if let Some((info, _)) = &self.contact {
+                queue.write_buffer(info, 24, bytemuck::bytes_of(&faint));
+            }
         }
     }
 
     /// As `new`, with a pool of `pages`.
     pub fn with_pool(device: &wgpu::Device, size: (u32, u32), depth_format: wgpu::TextureFormat, pages: u64) -> Option<Lists> {
+        Self::build(device, size, depth_format, pages, None)
+    }
+
+    /// The new fronts keep the targets of this view. The next pass clears
+    /// both colours and replaces the depth. On refusal the old lists can
+    /// still be used with their original groups.
+    pub fn resized_pool(&self, device: &wgpu::Device, pages: u64) -> Option<Lists> {
+        Self::build(device, self.size(), self.depth_tex.format(), pages, Some(self))
+    }
+
+    fn build(device: &wgpu::Device, size: (u32, u32), depth_format: wgpu::TextureFormat, pages: u64, old: Option<&Self>) -> Option<Lists> {
         if !device.features().contains(EARLY_TEST) {
             return None;
         }
@@ -524,20 +759,18 @@ impl Lists {
         let emptied = pixels.max(1) * u64::from(PIXEL_WORDS_EMPTIED) * 4;
         let pool = pixels.max(1) * u64::from(PIXEL_WORDS) * 4;
         let range_format = range_format(device.features());
-        let info = crate::gpu_alloc::buffer_init(
-            device,
-            "blend order info",
-            bytemuck::bytes_of(&Info {
-                width: size.0,
-                height: size.1,
-                pool: (pool / 4) as u32,
-                pages: pages as u32,
-                most: SLOTS * (1 + PAGES),
-                shift: range_shift(range_format),
-                faint: crate::BlendPrecision::default().faint(),
-            }),
-            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        );
+        let params = Info {
+            width: size.0,
+            height: size.1,
+            pool: (pool / 4) as u32,
+            pages: pages as u32,
+            most: SLOTS * (1 + PAGES),
+            shift: range_shift(range_format),
+            faint: crate::BlendPrecision::default().faint(),
+            contact: 0,
+        };
+        let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let info = crate::gpu_alloc::buffer_init(device, "blend order info", bytemuck::bytes_of(&params), usage);
         // a new buffer is all zeros: every front empty
         let fronts = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("blend order fronts"),
@@ -563,30 +796,40 @@ impl Lists {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let haze = target("blend order haze", HAZE_FORMAT);
-        let range = target("blend order range", range_format);
-        let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("blend order depth"),
-            size: wgpu::Extent3d {
-                width: size.0.max(1),
-                height: size.1.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: depth_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let depth = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let (haze, range, depth_tex, depth) = if let Some(old) = old {
+            (old.haze.clone(), old.range.clone(), old.depth_tex.clone(), old.depth.clone())
+        } else {
+            let haze = target("blend order haze", HAZE_FORMAT);
+            let range = target("blend order range", range_format);
+            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("blend order depth"),
+                size: wgpu::Extent3d {
+                    width: size.0.max(1),
+                    height: size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: depth_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let depth = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            (haze, range, depth_tex, depth)
+        };
         let [write_layout, read_layout] = layouts(device);
-        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
-        let write = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("blend order fronts (written)"),
-            layout: &write_layout,
-            entries: &[entry(8, info.as_entire_binding()), entry(9, fronts.as_entire_binding())],
-        });
+        fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource }
+        }
+        let make_write = |info: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("blend order fronts (written)"),
+                layout: &write_layout,
+                entries: &[entry(8, info.as_entire_binding()), entry(9, fronts.as_entire_binding())],
+            })
+        };
+        let write = make_write(&info);
         let read = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blend order fronts (read)"),
             layout: &read_layout,
@@ -598,20 +841,46 @@ impl Lists {
             ],
         });
         let watch = Watch {
-            readback: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("blend order pool count"),
-                size: crate::readback::readback_size(8),
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            readback: Some(device.create_buffer(&count_buffer())),
+            retry: crate::gpu_alloc::Backoff::default(),
+            state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(MAPPING)),
             copied: false,
             pending: false,
             taken: 0,
             quiet: 0,
             refused: false,
         };
+        // Keep the normal pair usable if the extra uniform or its group
+        // is refused. No second colour or depth target is needed.
+        let contact = if range_format == wgpu::TextureFormat::Rgba32Float && depth_format == wgpu::TextureFormat::Depth32Float {
+            let (pair, error) = crate::gpu_alloc::scoped_error(device, || {
+                let bytes = Info { contact: 1, ..params };
+                crate::gpu_alloc::try_buffer_init(device, "blend contact info", bytemuck::bytes_of(&bytes), usage).map(|buffer| {
+                    let group = make_write(&buffer);
+                    (buffer, group)
+                })
+            });
+            match (pair, error) {
+                (Ok(pair), None) => Some(pair),
+                (Err(why), _) | (_, Some(why)) => {
+                    log::warn!("blend contact refused, keeping the rigged depth draw: {why}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let page_clear = PageClear::new(
+            device,
+            &info,
+            &fronts,
+            pixels,
+            pages,
+            old.and_then(|lists| lists.page_clear.as_ref()),
+        );
         Some(Lists {
+            idle: None,
+            page_clear,
             fronts,
             info,
             faint: std::sync::atomic::AtomicU32::new(crate::BlendPrecision::default().faint()),
@@ -625,17 +894,32 @@ impl Lists {
             depth_tex,
             depth,
             write,
+            contact,
             read,
         })
     }
 
-    /// Empty the fronts before the blended faces of a view: the heads of
-    /// the pixels and the count of the pool, which the device does at the
-    /// speed of its memory. (Emptying only the pixels the last view used,
-    /// in a compute pass, costs twenty times that as soon as most of them
-    /// were.)
+    /// Clear all page links, keys and glows before the first fragment.
+    /// Publishing a head in the shader does not order initialization of
+    /// other words against concurrent deposits into the same page.
     pub fn clear(&self, encoder: &mut wgpu::CommandEncoder) {
-        encoder.clear_buffer(&self.fronts, 0, Some(self.emptied));
+        // A reloaded shader need not have kept the pool count intact.
+        let Some(clear) = self.page_clear.as_ref().filter(|_| !crate::compute_modules::used_checkout()) else {
+            encoder.clear_buffer(&self.fronts, 0, Some(self.emptied));
+            encoder.clear_buffer(&self.fronts, self.pool, None);
+            return;
+        };
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("blend order heads and used pages"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&clear.pipeline);
+            pass.set_bind_group(0, &clear.group, &[]);
+            let [columns, rows] = clear.groups;
+            pass.dispatch_workgroups(columns, rows, 1);
+        }
+        // All readers of the old count have now finished.
         encoder.clear_buffer(&self.fronts, self.pool, Some(u64::from(PAGE_WORDS) * 4));
     }
 }
@@ -644,8 +928,234 @@ impl Lists {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_sustained_switch_away_from_exact_releases_the_target() {
+        let start = Instant::now();
+        for (pressure, wait) in [(true, 5), (false, 60)] {
+            let mut idle = None;
+            let mut tick = |s, standard| idle_elapsed(&mut idle, start + Duration::from_secs(s), standard, || pressure);
+            for s in 0..180 {
+                assert!(!tick(s, s % 3 == 0));
+            }
+            for s in 180..180 + wait {
+                assert!(!tick(s, true));
+            }
+            assert!(!tick(180 + wait, false));
+            assert!(!tick(181 + wait, true));
+            for s in 300..300 + wait {
+                assert!(!tick(s, true));
+            }
+            assert!(tick(300 + wait, true));
+        }
+    }
+
+    #[test]
+    fn the_page_clear_covers_every_reservation_or_defers_to_the_full_clear() {
+        assert_eq!((PIXEL_WORDS_EMPTIED, PAGE_WORDS), (12, 16));
+        let mut limits = wgpu::Limits {
+            max_compute_workgroups_per_dimension: 2,
+            ..Default::default()
+        };
+        assert_eq!(PageClear::groups(&limits, 0, 1), None);
+        assert_eq!(PageClear::groups(&limits, 128, 256), Some([1, 1]));
+        assert_eq!(PageClear::groups(&limits, 129, 258), Some([2, 1]));
+        assert_eq!(PageClear::groups(&limits, 129, 259), None);
+        assert_eq!(PageClear::groups(&limits, 256, 512), Some([2, 1]));
+        // more than a row holds, then more than all the rows do
+        assert_eq!(PageClear::groups(&limits, 257, 1), Some([2, 2]));
+        assert_eq!(PageClear::groups(&limits, 512, 1024), Some([2, 2]));
+        assert_eq!(PageClear::groups(&limits, 513, 1), None);
+        limits.max_compute_workgroup_size_x = 64;
+        assert_eq!(PageClear::groups(&limits, 1, 1), None);
+        limits.max_compute_workgroup_size_x = 128;
+        limits.max_compute_invocations_per_workgroup = 64;
+        assert_eq!(PageClear::groups(&limits, 1, 1), None);
+    }
+
+    /// A view above 8 388 480 pixels was refused the clear of the pages it
+    /// took: each frame then emptied its whole pool.
+    #[test]
+    fn the_page_clear_serves_every_view_that_has_fronts() {
+        let limits = wgpu::Limits::default();
+        assert_eq!(limits.max_compute_workgroups_per_dimension, 65_535, "what desktop GPUs offer");
+        let groups = |pixels| PageClear::groups(&limits, pixels, pool_pages(pixels)).unwrap();
+        assert_eq!(groups(3840 * 2160), [64_800, 1]);
+        assert_eq!(groups(65_535 * 128), [65_535, 1]);
+        assert_eq!(groups(65_535 * 128 + 1), [32_768, 2]);
+        assert_eq!(groups(5120 * 2160), [43_200, 2]);
+        assert_eq!(groups(5120 * 2880), [57_600, 2]);
+        // the widest the fronts allow, with the bindings of 2 and 4 GB
+        for binding in [1 << 31, 1 << 32] {
+            let pixels = most_pixels(binding);
+            let [columns, rows] = groups(pixels).map(u64::from);
+            assert!(columns <= 65_535 && columns * rows * 128 >= pixels, "{pixels}: {columns} x {rows}");
+            assert!(
+                columns * rows * 128 <= u64::from(u32::MAX),
+                "the shader counts its pixels in 32 bits"
+            );
+        }
+    }
+
+    #[test]
+    fn clearing_the_fronts_covers_the_last_reserved_page_on_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        if !adapter.features().contains(EARLY_TEST) {
+            return;
+        }
+        // Partial last workgroup, maximum eight batches. The count includes pages reserved but never published.
+        // Then the rows of a view too wide for one: full ones, and a last one that ends before its last workgroup.
+        for (size, most, groups) in [
+            ((43, 3), 65_535, [2, 1]),
+            ((43, 9), 2, [2, 2]),
+            ((43, 13), 3, [3, 2]),
+            ((43, 25), 3, [3, 3]),
+        ] {
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: EARLY_TEST,
+                required_limits: wgpu::Limits {
+                    max_compute_workgroups_per_dimension: most,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }))
+            .expect("blend page test device");
+            let pages = pool_pages(u64::from(size.0 * size.1));
+            let mut lists = Lists::with_pool(&device, size, wgpu::TextureFormat::Depth32Float, pages).unwrap();
+            assert_eq!(lists.page_clear.as_ref().unwrap().groups, groups);
+            let pool = (lists.pool / 4) as usize;
+            let words = (lists.fronts.size() / 4) as usize;
+            for (taken, fallback) in [(pages as u32 + 1, false), (1, false), (0, false), (1, true)] {
+                if fallback {
+                    lists.page_clear = None;
+                }
+                let mut expected = vec![0x5555_5555u32; words];
+                // A sentinel after the used prefix must survive only a selective clear.
+                expected[pool] = taken;
+                // No keys, just the first plane, and both planes, including the
+                // last pixel in the partial workgroup. The high bits hold glow.
+                let pixels = pool / PIXEL_WORDS as usize;
+                for (pixel, count) in [(0, 0), (1, 1), (2, 4), (3, 5), (pixels - 1, 0xff00_0006)] {
+                    expected[pixel * 4] = count;
+                }
+                // one head with nothing in it: the keys it does not name stay
+                expected[4 * 4..5 * 4].fill(0);
+                // and three with a single word each: the cut, the glows, the page
+                for word in 1..4 {
+                    let head = (4 + word) * 4;
+                    expected[head..head + 4].fill(0);
+                    expected[head + word] = 0x5555_5555;
+                }
+                queue.write_buffer(&lists.fronts, 0, bytemuck::cast_slice(&expected));
+                let mut encoder = device.create_command_encoder(&Default::default());
+                lists.clear(&mut encoder);
+                queue.submit([encoder.finish()]);
+                let got = crate::test_gpu::read::<u32>(&device, &queue, &lists.fronts);
+                let selective = !fallback && !crate::compute_modules::used_checkout();
+                let end = if selective {
+                    (pool + (1 + taken as usize) * PAGE_WORDS as usize).min(words)
+                } else {
+                    words
+                };
+                if selective {
+                    for pixel in 0..pixels {
+                        let used = expected[pixel * 4];
+                        let planes = 1 + usize::from(used != 0) + usize::from(used > 4);
+                        for i in 0..planes {
+                            let at = (i * pixels + pixel) * 4;
+                            expected[at..at + 4].fill(0);
+                        }
+                    }
+                } else {
+                    expected[..(lists.emptied / 4) as usize].fill(0);
+                }
+                expected[pool..end].fill(0);
+                if let Some(i) = got.iter().zip(&expected).position(|(a, b)| a != b) {
+                    panic!(
+                        "{size:?}, taken {taken}, selective {selective}: word {i} is {}, expected {}",
+                        got[i], expected[i]
+                    );
+                }
+            }
+        }
+    }
+
     /// #7166: a window too large for the fronts counted as a full memory, and
     /// a photo they fit came in the Standard order, with a notice of it.
+    #[test]
+    fn a_failed_map_keeps_the_last_count_and_allows_the_next() {
+        use std::sync::atomic::Ordering;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        if !adapter.features().contains(EARLY_TEST) {
+            return;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: EARLY_TEST,
+            ..Default::default()
+        }))
+        .expect("blend counter test device");
+        let mut lists = Lists::new(&device, (32, 32), wgpu::TextureFormat::Depth32Float).unwrap();
+        let watch = lists.watch.get_mut().unwrap();
+        watch.taken = 3;
+        watch.quiet = 7;
+        watch.pending = true;
+        watch.state.store(FAILED, Ordering::Release);
+        lists.after_submit(&device);
+        let watch = lists.watch.get_mut().unwrap();
+        assert_eq!((watch.taken, watch.quiet), (3, 0));
+        assert!(!watch.copied && !watch.pending);
+        assert!(watch.readback.is_some());
+        let start = Instant::now();
+        for i in 0..5 {
+            assert!(!lists.release_idle(start + Duration::from_secs(i), true, || true));
+        }
+        assert!(lists.release_idle(start + Duration::from_secs(5), true, || true));
+
+        // A failed first map followed by two refused replacements must
+        // neither retry every frame nor lose the counter for good.
+        let watch = lists.watch.get_mut().unwrap();
+        watch.taken = 0;
+        watch.pending = true;
+        watch.state.store(FAILED, Ordering::Release);
+        let step = crate::gpu_alloc::Backoff::FIRST;
+        for at in [start, start + step] {
+            lists.finish_count(|| at, || None);
+            let watch = lists.watch.get_mut().unwrap();
+            assert!(watch.readback.is_none() && !watch.pending && !watch.copied);
+            lists.finish_count(|| at + step / 2, || panic!("retried before the delay elapsed"));
+        }
+        lists.finish_count(|| start + step * 2, || panic!("the second delay should double"));
+        lists.finish_count(|| start + step * 3, || Some(device.create_buffer(&count_buffer())));
+        let watch = lists.watch.get_mut().unwrap();
+        assert!(watch.readback.is_some() && !watch.retry.waiting());
+        assert!(!watch.copied && !watch.pending);
+        assert!(!lists.pool_measured());
+
+        queue.write_buffer(&lists.fronts, lists.pool, bytemuck::cast_slice(&[11u32, 0]));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        lists.count_pool(&mut encoder);
+        queue.submit([encoder.finish()]);
+        lists.after_submit(&device);
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .unwrap();
+        lists.after_submit(&device);
+        assert!(lists.pool_measured());
+        let watch = lists.watch.get_mut().unwrap();
+        assert_eq!(watch.taken, 11);
+        assert!(!watch.pending);
+    }
+
     #[test]
     fn a_window_too_large_for_the_fronts_is_no_full_memory() {
         let max = 1 << 31;
@@ -797,16 +1307,15 @@ mod tests {
         let at = source.find("struct BlendOrderInfo").expect("the struct");
         let body = &source[at..at + source[at..].find("};").expect("its end")];
         let fields: Vec<_> = body.lines().filter_map(|line| line.trim().strip_suffix(": u32,")).collect();
-        assert_eq!(fields, ["width", "height", "pool", "pages", "most", "shift", "faint"]);
+        assert_eq!(fields, ["width", "height", "pool", "pages", "most", "shift", "faint", "contact"]);
         assert_eq!(fields.len() * 4, std::mem::size_of::<Info>());
         assert!(source.contains(&format!("const BLEND_SLOTS: u32 = {SLOTS}u;")));
         assert!(source.contains(&format!("const BLEND_PAGES: u32 = {PAGES}u;")));
         assert!(source.contains(&format!("const BLEND_MOST: u32 = {}u;", SLOTS * (1 + PAGES))));
         assert!(source.contains(&format!("const BLEND_PAGE_WORDS: u32 = {PAGE_WORDS}u;")));
         assert!(source.contains(&format!("const BLEND_LINK_MASK: u32 = {POOL_MOST:#010x}u;")));
-        // four planes of four words, the heads first: they alone are
-        // emptied
-        assert_eq!((PIXEL_WORDS, PIXEL_WORDS_EMPTIED), (16, 4));
+        // The last of the four pixel planes contains only lights.
+        assert_eq!((PIXEL_WORDS, PIXEL_WORDS_EMPTIED), (16, 12));
         assert!(source.contains("let head = pixel * 4u;"));
         assert!(source.contains("return (pixels + pixel) * 4u + s;"));
         assert!(source.contains("return (2u * pixels + pixel) * 4u + s - 4u;"));

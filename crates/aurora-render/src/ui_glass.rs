@@ -188,11 +188,10 @@ pub(crate) fn skip(primitives: &mut [egui::ClippedPrimitive]) {
 }
 
 pub(crate) struct Glass {
-    blur: super::ui_blur::Blur,
+    pub blur: Arc<super::ui_blur::Blur>,
     output: wgpu::TextureView,
     pub texture: egui::TextureId,
-    /// The scene alone, blurred where the world's labels show it
-    /// (`encode_under`): made with the first of them that asks for it.
+    /// The labels' own copy when a generated frame will read them again.
     under: Option<(wgpu::TextureView, egui::TextureId)>,
     format: wgpu::TextureFormat,
     size: [u32; 2],
@@ -227,8 +226,9 @@ fn target(
 }
 
 impl Glass {
-    pub fn new(device: &wgpu::Device, renderer: &mut egui_wgpu::Renderer, format: wgpu::TextureFormat, size: [u32; 2], scale: f32) -> Self {
-        let blur = super::ui_blur::Blur::new(device, format, size, scale);
+    pub fn new(device: &wgpu::Device, renderer: &mut egui_wgpu::Renderer, blur: Arc<super::ui_blur::Blur>) -> Self {
+        let format = blur.source.format();
+        let size = [blur.source.width(), blur.source.height()];
         let (output, texture) = target(device, renderer, "Window glass", format, size);
         Self {
             blur,
@@ -238,10 +238,6 @@ impl Glass {
             format,
             size,
         }
-    }
-
-    pub fn matches(&self, size: [u32; 2], scale: f32) -> bool {
-        self.blur.matches(size, scale)
     }
 
     /// The labels' target is made (`make_under`).
@@ -256,35 +252,40 @@ impl Glass {
             .get_or_insert_with(|| target(device, renderer, "Label glass", format, size));
     }
 
-    pub fn free(self, renderer: &mut egui_wgpu::Renderer) {
-        renderer.free_texture(&self.texture);
-        if let Some((_, texture)) = &self.under {
-            renderer.free_texture(texture);
+    pub fn free_under(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        if let Some((_, texture)) = self.under.take() {
+            renderer.free_texture(&texture);
         }
     }
 
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::Texture) {
-        encoder.copy_texture_to_texture(
-            scene.as_image_copy(),
-            self.blur.source.as_image_copy(),
-            wgpu::Extent3d {
-                width: self.size[0],
-                height: self.size[1],
-                depth_or_array_layers: 1,
-            },
-        );
-        self.blur.encode(encoder, &self.output);
+    pub fn free(mut self, renderer: &mut egui_wgpu::Renderer) {
+        renderer.free_texture(&self.texture);
+        self.free_under(renderer);
+    }
+
+    /// `opaque`: the alpha of `scene` holds what the interface covers, for
+    /// frame generation (fg_interface.rs), not the world's: the glass is
+    /// opaque over it. Otherwise the blur keeps it, and glass over the empty
+    /// background of a cut-out photo adds nothing of its own.
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::Texture, opaque: bool) {
+        self.copy_part(encoder, scene, [0, 0, self.size[0], self.size[1]]);
+        self.blur.encode(encoder, &self.output, opaque);
     }
 
     /// Blur `shown`, the scene with the interface drawn so far, in `area`
     /// alone: the regions drawn from here on sample it there.
-    pub fn encode_over(&self, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::Texture, area: [u32; 4]) {
+    /// `opaque`: as for [`Self::encode`].
+    pub fn encode_over(&self, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::Texture, area: [u32; 4], opaque: bool) {
         let part = self.blur.part(area);
         self.copy_part(encoder, shown, part.source);
-        self.blur.encode_part(encoder, &self.output, &part);
+        self.blur.encode_part(encoder, &self.output, &part, opaque);
     }
 
     fn copy_part(&self, encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, [x, y, width, height]: [u32; 4]) {
+        // With a modal, the scene is already in this same blur's source.
+        if std::ptr::eq(from, &self.blur.source) {
+            return;
+        }
         let origin = wgpu::Origin3d { x, y, z: 0 };
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
@@ -306,22 +307,13 @@ impl Glass {
     /// Blur `scene` as it is before the world's labels are drawn on it, in
     /// `area` alone (their `bounds`): the labels cover little of the screen.
     /// Returns the texture their regions sample (`resolve`).
-    pub fn encode_under(
-        &mut self,
-        device: &wgpu::Device,
-        renderer: &mut egui_wgpu::Renderer,
-        encoder: &mut wgpu::CommandEncoder,
-        scene: &wgpu::Texture,
-        area: [u32; 4],
-    ) -> egui::TextureId {
-        let (format, size) = (self.format, self.size);
+    pub fn encode_under(&self, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::Texture, area: [u32; 4]) -> egui::TextureId {
         let part = self.blur.part(area);
         self.copy_part(encoder, scene, part.source);
-        let (view, texture) = self
-            .under
-            .get_or_insert_with(|| target(device, renderer, "Label glass", format, size));
-        self.blur.encode_part(encoder, view, &part);
-        *texture
+        let (view, texture) = self.under.as_ref().map_or((&self.output, self.texture), |(view, id)| (view, *id));
+        // (before frame generation empties the alpha)
+        self.blur.encode_part(encoder, view, &part, false);
+        texture
     }
 
     /// Turn the regions of `primitives` into meshes that sample `texture`.
@@ -578,5 +570,117 @@ mod tests {
             blur_region(true, rect, 8.0, 1.0, 1.0, false, None),
             egui::Shape::Callback(_)
         ));
+    }
+
+    /// Glass over the empty background of a cut-out photo: no more than its
+    /// tint covers, as it has nothing to blur there. Opaque over the alpha
+    /// that frame generation empties.
+    #[test]
+    fn glass_over_an_empty_background_covers_its_tint_alone_gpu() {
+        const SIDE: u32 = 64;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut egui = egui_wgpu::Renderer::new(&device, format, Default::default());
+        let glass = Glass::new(
+            &device,
+            &mut egui,
+            Arc::new(crate::ui_blur::Blur::new(&device, format, [SIDE, SIDE], 1.0)),
+        );
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(SIDE as f32))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let window = egui::Rect::from_min_size(egui::pos2(8.0, 8.0), egui::Vec2::splat(48.0));
+            let tint = egui::Color32::from_rgba_unmultiplied(20, 30, 60, 120);
+            ui.painter().add(glass_region(window, 6.0, 0.9, 1.0));
+            ui.painter().rect_filled(window, 6.0, tint);
+        });
+        for (id, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                egui.update_texture(&device, &queue, *id, delta);
+            }
+        }
+        output.textures_delta.clear();
+        let mut primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        glass.resolve(&mut primitives, 1.0, glass.texture);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [SIDE, SIDE],
+            pixels_per_point: 1.0,
+        };
+        let size = wgpu::Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        };
+        let mut upload = device.create_command_encoder(&Default::default());
+        let mut commands = egui.update_buffers(&device, &queue, &mut upload, &primitives, &screen);
+        commands.push(upload.finish());
+        queue.submit(commands);
+        for (over, opaque) in [(false, false), (true, false), (false, true), (true, true)] {
+            let shown = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = shown.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let pass = |encoder: &mut wgpu::CommandEncoder, load, primitives: &[egui::ClippedPrimitive]| {
+                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                egui.render(&mut pass.forget_lifetime(), primitives, &screen);
+            };
+            pass(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), &[]);
+            if over {
+                glass.encode_over(&mut encoder, &shown, [0, 0, SIDE, SIDE], opaque);
+            } else {
+                glass.encode(&mut encoder, &shown, opaque);
+            }
+            pass(&mut encoder, wgpu::LoadOp::Load, &primitives);
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(SIDE * SIDE * 4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                shown.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SIDE * 4),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            queue.submit([encoder.finish()]);
+            let pixels = crate::test_gpu::read::<[u8; 4]>(&device, &queue, &read);
+            let alpha = |x: u32, y: u32| pixels[(y * SIDE + x) as usize][3];
+            assert_eq!(alpha(2, 2), 0, "beside the window");
+            let expected: u8 = if opaque { 241 } else { 120 };
+            let got = alpha(SIDE / 2, SIDE / 2);
+            assert!(got.abs_diff(expected) <= 1, "over {over}, opaque {opaque}: {got}, not {expected}");
+        }
     }
 }

@@ -254,6 +254,15 @@ impl Isolation {
         }
     }
 
+    /// For a frame that draws a part of a photo: `photo`, the isolation its
+    /// shutter found, in the place of the panel's, which is given back to
+    /// return once the frame is laid out; None when they are the same. Each
+    /// keeps its version, so the scene flags its objects again both ways.
+    #[must_use]
+    pub fn lend(&mut self, photo: &Isolation) -> Option<Isolation> {
+        (*self != *photo).then(|| std::mem::replace(self, photo.clone()))
+    }
+
     fn choice_changed(&mut self) {
         if self.applied() && self.mode == Mode::Chosen {
             self.bump();
@@ -414,6 +423,50 @@ mod tests {
         iso.set_open(true);
         iso.set_own(id(9));
         iso
+    }
+
+    /// Whether the scene would flag its objects again (`Scene::sync_photo_isolation`)
+    /// and whether the avatar `root` is drawn then.
+    fn drawn(seen: &mut u64, iso: &Isolation, root: u128) -> (bool, bool) {
+        let again = std::mem::replace(seen, iso.version) != iso.version;
+        (again, iso.root_visible(&id(root), true))
+    }
+
+    #[test]
+    fn every_part_of_a_photo_shows_what_its_shutter_found() {
+        let mut iso = opened();
+        iso.set_mode(Mode::Chosen);
+        iso.toggle(id(5));
+        let photo = iso.clone();
+        let mut seen = iso.version;
+        assert_eq!(iso.lend(&photo), None, "nothing changed: nothing is put aside");
+        type Change = fn(&mut Isolation);
+        let changes: [(&str, Change); 6] = [
+            ("back to the entire scene", |iso| iso.set_mode(Mode::Off)),
+            ("My avatar", |iso| iso.set_mode(Mode::Own)),
+            ("taken off the list", |iso| iso.remove(&id(5))),
+            ("another one chosen", |iso| {
+                iso.toggle(id(6));
+            }),
+            ("it left the scene", |iso| iso.retain(|_| false)),
+            ("the photo mode closed", |iso| iso.set_open(false)),
+        ];
+        for (what, change) in changes {
+            change(&mut iso);
+            let panel = iso.clone();
+            drawn(&mut seen, &iso, 5);
+            // a part of the photo
+            let aside = iso.lend(&photo).expect(what);
+            assert_eq!(drawn(&mut seen, &iso, 5), (true, true), "{what}: what was chosen");
+            assert_eq!(drawn(&mut seen, &iso, 6), (false, false), "{what}: nothing else");
+            assert!(iso.empty_background(), "{what}: still cut out");
+            // then the view again, as the panel left it
+            iso = aside;
+            assert_eq!(iso, panel, "{what}: the panel's choice is kept");
+            assert!(drawn(&mut seen, &iso, 5).0, "{what}: the scene follows the panel again");
+            iso = photo.clone();
+            seen = iso.version;
+        }
     }
 
     #[test]

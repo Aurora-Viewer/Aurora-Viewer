@@ -282,7 +282,8 @@ simulator's physics.
 - **Group photos, sharp**: Shift + click adds every avatar of a group shot
   to the focus, while the background keeps its blur.
 - **Pose without leaving the shot**: your HUDs answer clicks in the
-  viewfinder, and its Poser button poses the avatar over the shot.
+  viewfinder, the menus of pose balls, furniture and HUDs open over it, and
+  its Poser button poses the avatar over the shot.
 - **Light the shot**: a light button above the shutter opens personal
   lighting, and the sky, water and day cycle can change for the photo only,
   or stay after it.
@@ -562,7 +563,8 @@ simulator's physics.
   ([details](UPDATES.md)).
 - **Maps that read at a glance**: a mini-map that draws buildings as the ground
   they cover, and a globe for the world map.
-- **About Land in three pages**, and a main menu you can rearrange.
+- **About Land in three pages**, and a main menu you can rearrange. Click the
+  heading of one of its sub-menus to keep it open as a small window.
 - **Double-click to walk, run or teleport**, and content-rating controls for
   places and teleport offers.
 - **For the curious**: debug overlays, and a resource monitor that shows where

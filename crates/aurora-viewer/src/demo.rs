@@ -175,6 +175,9 @@ pub mod coplanar_decal;
 /// (AURORA_DEMO_COPLANAR_LAYERS).
 #[path = "demo_coplanar_layers.rs"]
 pub mod coplanar_layers;
+/// Two residents drawn away from their seats (AURORA_DEMO_COUPLE_DANCE).
+#[path = "demo_couple_dance.rs"]
+pub mod couple_dance;
 #[path = "demo_crowd_skin.rs"]
 pub(crate) mod crowd_skin;
 /// AURORA_DEMO_DECK: a wide pale deck over a white floor.
@@ -241,6 +244,9 @@ pub mod grounding;
 /// The demo group server (AURORA_DEMO_GROUP_PROFILE).
 #[path = "demo_group.rs"]
 pub mod group;
+/// The group chat service failing on our messages (AURORA_DEMO_GROUP_ERROR).
+#[path = "demo_group_error.rs"]
+pub mod group_error;
 /// The Group titles window and the title worn by region
 /// (AURORA_DEMO_GROUP_REGION).
 #[path = "demo_group_region.rs"]
@@ -745,6 +751,45 @@ fn alpha_planes_spec(value: Option<&str>) -> Option<(u32, f32, f32)> {
     let alpha = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.3).clamp(0.02, 1.0);
     let spacing = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.25).clamp(0.0, 2.0);
     Some((n, alpha, spacing))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaneMaterial {
+    Plain,
+    Legacy,
+    Pbr,
+}
+
+/// Materials of the first two panes, repeated from near to far.
+fn pane_materials(mode: Option<&str>) -> [PaneMaterial; 2] {
+    use PaneMaterial::{Legacy, Pbr, Plain};
+    match mode.map(str::trim) {
+        Some("legacy") => [Legacy; 2],
+        Some("pbr") => [Pbr; 2],
+        Some("mixed") => [Legacy, Pbr],
+        _ => [Plain; 2],
+    }
+}
+
+fn alpha_planes() -> Option<(u32, f32, f32, [PaneMaterial; 2])> {
+    let (n, alpha, spacing) = alpha_planes_spec(std::env::var("AURORA_DEMO_ALPHA_PLANES").ok().as_deref())?;
+    let materials = pane_materials(std::env::var("AURORA_DEMO_ALPHA_MATERIAL").ok().as_deref());
+    Some((n, alpha, spacing, materials))
+}
+
+fn alpha_pane(materials: [PaneMaterial; 2], i: u32, color: [f32; 4]) -> (Arc<TextureEntry>, ExtraParams) {
+    let mut entry = te(color, 0, false, 0.0);
+    let mut extra = ExtraParams::default();
+    match materials[(i % 2) as usize] {
+        PaneMaterial::Plain => {}
+        PaneMaterial::Legacy => {
+            for face in Arc::make_mut(&mut entry).faces.iter_mut() {
+                face.material_id = MAT_ALPHA_LEGACY;
+            }
+        }
+        PaneMaterial::Pbr => extra.render_materials = (0..6).map(|face| (face, MAT_ALPHA_PBR)).collect(),
+    }
+    (entry, extra)
 }
 
 /// `AURORA_DEMO_GLASS_PATCH=<percent>[,<alpha>]`: the part of the view one
@@ -4770,6 +4815,10 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
         aurora_net::NetCommand::SendImDialog {
             dialog: 16, id, bucket, ..
         } => calls::legacy_conference(*id, bucket),
+        // a line of ours in a group chat (AURORA_DEMO_GROUP_ERROR)
+        aurora_net::NetCommand::SendImDialog {
+            dialog: 17, id, message, ..
+        } => group_error::reply(*id, message),
         // opening a group chat ourselves
         aurora_net::NetCommand::SendImDialog { dialog: 15, id, .. } => vec![NetEvent::SessionStarted {
             temp_session: *id,
@@ -7938,7 +7987,7 @@ pub fn events() -> Vec<NetEvent> {
     // over nearly every pixel (the load of the order-independent
     // transparency, aurora-render oit_stochastic.rs). A hue ramp from the
     // nearest to the farthest, so that a wrong order shows.
-    if let Some((n, alpha, spacing)) = alpha_planes_spec(std::env::var("AURORA_DEMO_ALPHA_PLANES").ok().as_deref()) {
+    if let Some((n, alpha, spacing, materials)) = alpha_planes() {
         let (sx, sy) = std::env::var("AURORA_DEMO_POS")
             .ok()
             .and_then(|v| {
@@ -7956,14 +8005,15 @@ pub fn events() -> Vec<NetEvent> {
             let (w, h) = (4.0 + 1.6 * d, 2.0 + 0.8 * d);
             let t = i as f32 / n.max(2) as f32 * std::f32::consts::TAU;
             let color = [0.5 + 0.5 * t.sin(), 0.5 + 0.5 * (t + 2.1).sin(), 0.5 + 0.5 * (t + 4.2).sin(), alpha];
+            let (entry, extra) = alpha_pane(materials, i, color);
             add(prim(
                 id,
                 Vec3::new(px, py, g(px, py) + 1.5 + 0.3 * d),
                 Quat::from_rotation_z(dy.atan2(dx)),
                 Vec3::new(0.05, w, h),
                 boxp,
-                te(color, 0, false, 0.0),
-                ExtraParams::default(),
+                entry,
+                extra,
                 "",
             ));
             id += 1;
@@ -8566,6 +8616,16 @@ fn land_beside_events() -> Vec<NetEvent> {
     }]
 }
 
+/// AURORA_DEMO_DIALOG=url: the link's button, pressed at frame 650.
+pub fn dialog_press(frame: u64, list: &crate::world::notifications::Notifications) -> Option<(u64, crate::world::notifications::Response)> {
+    use crate::world::notifications::{Data, Response};
+    if frame != 650 || !std::env::var("AURORA_DEMO_DIALOG").is_ok_and(|mode| mode == "url") {
+        return None;
+    }
+    let link = list.list.iter().find(|n| matches!(n.data, Data::Url(_)))?;
+    Some((link.id, Response::OpenUrl))
+}
+
 /// Unrelated demos stay quiet; each explicit scenario gets only its fixtures.
 fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option<&str>) -> Vec<NetEvent> {
     let mut ev = Vec::new();
@@ -8704,6 +8764,19 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
         }
         ev.push(dialog(0xF0, fountain, -4243, 4));
         ev.push(dialog(0xF7, aurora_i18n::tr!("demo-game-table"), -4242, 5));
+        return ev;
+    }
+    // `url`: a shop's llLoadURL alone, its button pressed by the demo
+    // (`dialog_press`)
+    if menu == "url" {
+        ev.push(NetEvent::LoadUrl {
+            object_name: aurora_i18n::tr!("demo-shop").into(),
+            object_id: Uuid::from_u128(0xF5),
+            owner_id: DEMO_GIVER,
+            owner_is_group: false,
+            message: aurora_i18n::tr!("demo-scripted-url").into(),
+            url: "https://example.invalid/shop".into(),
+        });
         return ev;
     }
     // `scripted`: every window a scripted object sends (llDialog, llTextBox,
@@ -11445,6 +11518,30 @@ mod sun_tests {
     }
 
     #[test]
+    fn alpha_panes_alternate_whole_materials_and_keep_the_plain_default() {
+        use PaneMaterial::{Legacy, Pbr, Plain};
+        let color = [0.4, 0.6, 0.8, 0.3];
+        for (mode, expected) in [
+            (None, [Plain; 4]),
+            (Some("other"), [Plain; 4]),
+            (Some("legacy"), [Legacy; 4]),
+            (Some("pbr"), [Pbr; 4]),
+            (Some("mixed"), [Legacy, Pbr, Legacy, Pbr]),
+        ] {
+            for (i, kind) in expected.into_iter().enumerate() {
+                let (entry, extra) = alpha_pane(pane_materials(mode), i as u32, color);
+                let legacy = if kind == Legacy { MAT_ALPHA_LEGACY } else { Uuid::nil() };
+                assert!(entry.faces.iter().all(|face| face.material_id == legacy && face.color == color));
+                if kind == Pbr {
+                    assert!(extra.render_materials.iter().copied().eq((0..6).map(|face| (face, MAT_ALPHA_PBR))));
+                } else {
+                    assert!(extra.render_materials.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_pond_reads_its_opacity() {
         assert_eq!(pond_spec(None), None);
         assert_eq!(pond_spec(Some("on")), Some((0.3, false)));
@@ -12082,6 +12179,8 @@ pub(crate) const MAT_MASK: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_000
 const MAT_EMISSIVE: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0003);
 const MAT_BUMPY: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0004);
 const MAT_BLEND: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0005);
+const MAT_ALPHA_LEGACY: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_A0B1);
+const MAT_ALPHA_PBR: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_A0B2);
 /// Mask with a cutoff of 0 (AURORA_DEMO_MASK_ZERO): every texel drawn.
 const MAT_MASK_ZERO: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0006);
 const MAT_MASK_255: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0007);
@@ -12566,6 +12665,22 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     if bom_rezzed::pbr() {
         list.push((bom_rezzed::MATERIAL, bom_rezzed::material()));
     }
+    if let Some((_, alpha, _, materials)) = alpha_planes()
+        && materials.contains(&PaneMaterial::Pbr)
+    {
+        // The glTF factor replaces the face tint, including its opacity.
+        list.push((
+            MAT_ALPHA_PBR,
+            aurora_assets::PbrMaterial {
+                base_color_factor: [0.35, 0.6, 0.8, alpha],
+                normal_texture: Some(TEX_BUMPS),
+                metallic_factor: 0.1,
+                roughness_factor: 0.6,
+                alpha_mode: aurora_assets::AlphaMode::Blend,
+                ..Default::default()
+            },
+        ));
+    }
     if let Some((alpha, true)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
         list.push((
             MAT_PBR_POND,
@@ -12666,6 +12781,17 @@ pub fn legacy_materials() -> Vec<(Uuid, crate::scene::legacy_mat::LegacyMaterial
     }
     if wet_layer::enabled() {
         list.push((wet_layer::MATERIAL, wet_layer::material()));
+    }
+    if alpha_planes().is_some_and(|(_, _, _, materials)| materials.contains(&PaneMaterial::Legacy)) {
+        list.push((
+            MAT_ALPHA_LEGACY,
+            LegacyMaterial {
+                normal_map: TEX_BUMPS,
+                normal_st: [2.0, 2.0, 0.0, 0.0],
+                diffuse_alpha_mode: alpha_mode::BLEND,
+                ..Default::default()
+            },
+        ));
     }
     list
 }
