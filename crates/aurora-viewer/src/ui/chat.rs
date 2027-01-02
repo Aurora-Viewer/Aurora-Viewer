@@ -306,6 +306,10 @@ pub struct ChatUi {
     /// Voice is enabled (calls possible), given every frame by the app.
     pub voice_on: bool,
     pub conversation_voice_indicator: bool,
+    /// The workspace's column is the slim one, entries of one line
+    /// (Preferences › Aurora › Windows, `chat_slim_list`), given every frame
+    /// by the app.
+    pub slim_list: bool,
     /// The microphone in toggle mode (None: hold to talk), for the call's
     /// mute button.
     pub mic: Option<bool>,
@@ -4939,6 +4943,7 @@ pub fn show(
                 friends: friends.take(),
                 docked,
                 compact: style == crate::settings::ChatStyle::Compact,
+                slim: st.slim_list,
             };
             workspace::show(ui, env, world, st, &mut actions);
             if !st.contacts && !minimized {

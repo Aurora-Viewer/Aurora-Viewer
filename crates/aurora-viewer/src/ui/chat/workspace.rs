@@ -45,6 +45,22 @@ pub(super) const RAIL_BELOW: f32 = 600.0;
 /// resident's name and the field's hint wrap. The column does not fit: the
 /// button is greyed out and the column opened closes.
 pub(super) const OPEN_FROM: f32 = 560.0;
+
+/// How much narrower the slim list's column is than the usual one: its window
+/// keeps the messages the same room, so its thresholds move down as much.
+fn slimmer(slim: bool) -> f32 {
+    if slim { sidebar::WIDTH - sidebar::SLIM_WIDTH } else { 0.0 }
+}
+
+/// `RAIL_BELOW` for the column drawn.
+pub(super) fn rail_below(slim: bool) -> f32 {
+    RAIL_BELOW - slimmer(slim)
+}
+
+/// `OPEN_FROM` for the column drawn.
+pub(super) fn open_from(slim: bool) -> f32 {
+    OPEN_FROM - slimmer(slim)
+}
 /// The members' panel shows when the messages keep at least this width.
 const MESSAGES_MIN: f32 = 360.0;
 /// How far past a threshold a window must go back before the layout
@@ -126,10 +142,11 @@ impl ColumnChoice {
 
 /// The window is narrow enough for the rail at this width, given what it
 /// was last frame.
-fn narrow_now(was: Option<bool>, width: f32) -> bool {
+fn narrow_now(was: Option<bool>, width: f32, slim: bool) -> bool {
+    let below = rail_below(slim);
     match was {
-        Some(true) => width < RAIL_BELOW + HYSTERESIS,
-        _ => width < RAIL_BELOW,
+        Some(true) => width < below + HYSTERESIS,
+        _ => width < below,
     }
 }
 
@@ -159,6 +176,8 @@ pub(super) struct Env<'a> {
     pub friends: Option<crate::ui::people::FriendsPane<'a, 'a>>,
     pub docked: bool,
     pub compact: bool,
+    /// The slim list: a narrower column of one-line entries.
+    pub slim: bool,
 }
 
 pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut ChatUi, actions: &mut Vec<ConvAction>) {
@@ -175,23 +194,25 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
         mut friends,
         docked,
         compact,
+        slim,
     } = env;
     let size = ui.available_size();
     let h = size.y.max(160.0);
     // the window's edge dragged: its width changes under a held button
     st.layout_dragged = ui.input(|i| i.pointer.primary_down()) && st.layout_width.is_some_and(|w| (w - size.x).abs() > 0.1);
     st.layout_width = Some(size.x);
-    let narrow = narrow_now(st.layout_narrow, size.x);
+    let narrow = narrow_now(st.layout_narrow, size.x, slim);
     st.layout_narrow = Some(narrow);
-    st.column.opened &= narrow && size.x >= OPEN_FROM;
+    st.column.opened &= narrow && size.x >= open_from(slim);
+    let full = if slim { sidebar::SLIM_WIDTH } else { sidebar::WIDTH };
     let column = ease(
         ui.ctx(),
         ui.scope_id().with("column_width"),
-        if st.column.rail(narrow) { sidebar::RAIL } else { sidebar::WIDTH },
+        if st.column.rail(narrow) { sidebar::RAIL } else { full },
         st.layout_dragged,
     );
     // the entries take the rail's look once the column is closer to it
-    let rail = column < (sidebar::RAIL + sidebar::WIDTH) / 2.0;
+    let rail = column < (sidebar::RAIL + full) / 2.0;
     // the window moves by its title bar only: a drag on the workspace's
     // background (the column, the head, the strips) leaves it in place, as
     // one on the lines (#427)
@@ -217,6 +238,7 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
             contacts_sub,
             docked,
             rail,
+            slim,
             narrow,
             column,
             h,

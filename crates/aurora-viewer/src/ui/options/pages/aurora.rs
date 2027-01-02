@@ -209,6 +209,15 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     (ChatStyle::Legacy, tr!("ui-options-aurora-lines"), false),
                 ],
             );
+            // the workspace's column only: Bubbles and Lines keep their list
+            let workspace = cx.s.chat_style.workspace();
+            cx.subs(!workspace, |cx| {
+                cx.toggle(
+                    tr!("ui-options-aurora-slim-list"),
+                    tr!("ui-options-aurora-slim-list-help"),
+                    &field!(chat_slim_list),
+                );
+            });
             look(
                 cx,
                 tr!("ui-options-aurora-chat-lines"),

@@ -24,7 +24,9 @@
 //! counted, and marked at the left edge, by a grey pulse behind them or by
 //! a grey glow round their picture (Preferences › Chat, `UnreadMark`). Narrow, the column becomes a rail
 //! of pictures. A call in another conversation keeps its panel at the
-//! bottom (microphone, back to it, hang up).
+//! bottom (microphone, back to it, hang up). The slim list
+//! (`chat_slim_list`) draws a narrower column of one-line entries: the name
+//! alone, a smaller picture.
 
 use super::{ChatUi, ConvAction, close_tip, presence};
 use crate::settings::UnreadMark;
@@ -45,7 +47,51 @@ const ENTRY_H: f32 = 44.0;
 const LINE_GAP: f32 = 17.0;
 const PIC: f32 = 32.0;
 /// The glyph on an entry's square (nearby chat, a group without insignia).
-const GLYPH: f32 = 17.0;
+pub(super) const GLYPH: f32 = 17.0;
+/// The slim list's column (`Settings::chat_slim_list`): the width of the
+/// Bubbles and Lines styles' list (`LIST_W`), entries of one line with a
+/// smaller picture. An Aurora option: Firestorm's vertical conversation
+/// tabs are one line too. Its rail is the usual one.
+pub(super) const SLIM_WIDTH: f32 = 170.0;
+const SLIM_ENTRY_H: f32 = 28.0;
+const SLIM_PIC: f32 = 20.0;
+const SLIM_GLYPH: f32 = 12.0;
+
+/// How the entries are drawn: the rail's picture alone, Aurora's name over
+/// what happens there, or the slim list's name alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Look {
+    Rail,
+    TwoLines,
+    OneLine,
+}
+
+impl Look {
+    fn of(rail: bool, slim: bool) -> Look {
+        match (rail, slim) {
+            (true, _) => Look::Rail,
+            (false, false) => Look::TwoLines,
+            (false, true) => Look::OneLine,
+        }
+    }
+
+    /// An entry's height, and the gap between its two lines' middles.
+    fn entry_h(self, ui: &egui::Ui) -> (f32, f32) {
+        let gap = crate::ui::widgets::two_lines_gap(ui, &egui::FontId::proportional(13.0), &egui::FontId::proportional(11.0), LINE_GAP);
+        match self {
+            Look::OneLine => (SLIM_ENTRY_H, gap),
+            _ => (ENTRY_H + gap - LINE_GAP, gap),
+        }
+    }
+
+    /// The side of an entry's picture and of the glyph on its square.
+    fn pic(self) -> (f32, f32) {
+        match self {
+            Look::OneLine => (SLIM_PIC, SLIM_GLYPH),
+            _ => (PIC, GLYPH),
+        }
+    }
+}
 
 /// Who a conversation is with, for the column.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -308,14 +354,17 @@ pub(super) fn show(
     contacts_sub: ContactsSub,
     docked: bool,
     rail: bool,
+    // the slim list (`SLIM_WIDTH`)
+    slim: bool,
     // the window is narrow enough for the rail (`rail`: what is drawn)
     narrow: bool,
-    // RAIL or WIDTH, or on its way from one to the other
+    // RAIL, WIDTH or SLIM_WIDTH, or on its way from one to the other
     width: f32,
     height: f32,
 ) -> bool {
     let (column, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let mut contacts_clicked = false;
+    let look = Look::of(rail, slim);
     // the mockup's `.side`: the bar's colour at 75 %, a hairline at its
     // right, its bottom left corner the window's
     let corner = ui.visuals().window_corner_radius;
@@ -350,12 +399,13 @@ pub(super) fn show(
             actions,
             egui::Rect::from_center_size(row.center(), egui::Vec2::splat(SEARCH_H)),
             narrow,
+            slim,
         );
     } else {
         ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let (button, _) = ui.allocate_exact_size(egui::Vec2::splat(SEARCH_H), egui::Sense::hover());
-            column_toggle(ui, p, st, actions, button, narrow);
+            column_toggle(ui, p, st, actions, button, narrow, slim);
             let width = (ui.available_width() - SEARCH_H - 4.0).max(40.0);
             search_box(ui, p, &mut st.side_filter, width);
             new_conversation(ui, p, world, st, actions);
@@ -366,7 +416,7 @@ pub(super) fn show(
     let matches = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
     let voice = voice_panel_wanted(world, st);
     let room = column.bottom() - ui.cursor().top();
-    let list_h = (room - if voice { voice_panel_h(rail) + VOICE_PANEL_GAP } else { 0.0 } - LIST_FOOT).max(ENTRY_H);
+    let list_h = (room - if voice { voice_panel_h(rail) + VOICE_PANEL_GAP } else { 0.0 } - LIST_FOOT).max(look.entry_h(ui).0);
     // the list's top to the bottom of its second entry, as this frame lays
     // it out (headings and spacing included); the scroll offset moves both
     let mut two = TwoEntries::default();
@@ -401,7 +451,7 @@ pub(super) fn show(
                     popped: false,
                     offset: egui::Vec2::ZERO,
                 };
-                let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, entry_id(Pinned::Contacts));
+                let picked = entry(ui, p, emoji, &e, look, st.unread_mark, entry_id(Pinned::Contacts));
                 two.note(picked.resp.rect);
                 if picked.resp.clicked() {
                     contacts_clicked = true;
@@ -427,13 +477,13 @@ pub(super) fn show(
                     popped: false,
                     offset: egui::Vec2::ZERO,
                 };
-                let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, entry_id(Pinned::Local));
+                let picked = entry(ui, p, emoji, &e, look, st.unread_mark, entry_id(Pinned::Local));
                 two.note(picked.resp.rect);
                 super::conv_menu::demo_mark(ui.ctx(), world, st, None, picked.resp.rect);
                 super::conv_menu::attach(&picked.resp, p, world, actions, None);
                 st.reorder.local_row(&picked.resp);
                 if st.reorder.dragging(None) {
-                    ghost(ui.ctx(), p, emoji, st, e, rail, Pinned::Local);
+                    ghost(ui.ctx(), p, emoji, st, e, look, Pinned::Local);
                 }
                 if picked.resp.clicked() {
                     st.select_tab(None);
@@ -516,7 +566,7 @@ pub(super) fn show(
                     };
                     let eid = entry_id(Pinned::Conversation(id));
                     let picked = st.reorder.draw(ui, p, id, e.offset, Some(p.bar), |ui| {
-                        let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, eid);
+                        let picked = entry(ui, p, emoji, &e, look, st.unread_mark, eid);
                         let place = picked.resp.rect;
                         (picked, place)
                     });
@@ -529,7 +579,7 @@ pub(super) fn show(
                     super::conv_menu::attach(&picked.resp, p, world, actions, Some(id));
                     st.reorder.row(world, id, &picked.resp);
                     if st.reorder.dragging(Some(id)) {
-                        ghost(ui.ctx(), p, emoji, st, e, rail, Pinned::Conversation(id));
+                        ghost(ui.ctx(), p, emoji, st, e, look, Pinned::Conversation(id));
                     }
                     if picked.close {
                         actions.push(ConvAction::Close(id));
@@ -573,7 +623,7 @@ pub(super) fn show(
                             popped: false,
                             offset: egui::Vec2::ZERO,
                         };
-                        let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, egui::Id::unique(("conversation_start", id)));
+                        let picked = entry(ui, p, emoji, &e, look, st.unread_mark, egui::Id::unique(("conversation_start", id)));
                         two.note(picked.resp.rect);
                         if picked.resp.clicked() {
                             st.side_filter.clear();
@@ -596,7 +646,7 @@ pub(super) fn show(
                     popped: false,
                     offset: egui::Vec2::ZERO,
                 };
-                let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, egui::Id::unique("conversation_find"));
+                let picked = entry(ui, p, emoji, &e, look, st.unread_mark, egui::Id::unique("conversation_find"));
                 two.note(picked.resp.rect);
                 if picked.resp.clicked() {
                     st.start_picker(super::Start::Im);
@@ -613,8 +663,7 @@ pub(super) fn show(
     st.column_short = world.calls.active.is_some().then(|| {
         let two = two.height().unwrap_or_else(|| {
             // fewer than two entries: two of them and their spacing
-            let gap = crate::ui::widgets::two_lines_gap(ui, &egui::FontId::proportional(13.0), &egui::FontId::proportional(11.0), LINE_GAP);
-            2.0 * (ENTRY_H + gap - LINE_GAP) + ui.spacing().item_spacing.y
+            2.0 * look.entry_h(ui).0 + ui.spacing().item_spacing.y
         });
         least_column_short(room, two, voice_panel_h(rail))
     });
@@ -700,9 +749,17 @@ impl TwoEntries {
 /// (`ColumnChoice::by_hand`), plain while it follows the window, greyed out
 /// in a window too narrow for the column (`workspace::OPEN_FROM`). The rail
 /// ignores a search and keeps its text for the column (`ChatUi::side_search`).
-fn column_toggle(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi, actions: &mut Vec<ConvAction>, rect: egui::Rect, narrow: bool) {
+fn column_toggle(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &mut ChatUi,
+    actions: &mut Vec<ConvAction>,
+    rect: egui::Rect,
+    narrow: bool,
+    slim: bool,
+) {
     let rail = st.column.rail(narrow);
-    let fits = st.layout_width.is_some_and(|w| w >= super::workspace::OPEN_FROM);
+    let fits = st.layout_width.is_some_and(|w| w >= super::workspace::open_from(slim));
     let off = rail && !fits;
     let (icon, tip) = if off {
         ("layout-sidebar-left-expand-filled", aurora_i18n::tr!("ui-chat-column-no-room"))
@@ -946,7 +1003,7 @@ fn plain_head(ui: &mut egui::Ui, p: &Palette, title: &str) {
 /// The entry being dragged, under the pointer, as the conversation shown:
 /// its picture alone in the rail, and the mark of a window of its own
 /// while a drop pops it out there (`reorder::Ghost`).
-fn ghost(ctx: &egui::Context, p: &Palette, emoji: &mut crate::ui::emoji::Emoji, st: &ChatUi, e: Entry, rail: bool, pinned: Pinned) {
+fn ghost(ctx: &egui::Context, p: &Palette, emoji: &mut crate::ui::emoji::Emoji, st: &ChatUi, e: Entry, look: Look, pinned: Pinned) {
     let Some(g) = st.reorder.ghost(ctx) else { return };
     let e = Entry {
         current: true,
@@ -962,24 +1019,26 @@ fn ghost(ctx: &egui::Context, p: &Palette, emoji: &mut crate::ui::emoji::Emoji, 
         // the column's colour under it, which the entry's own face washes
         let face = egui::Rect::from_min_size(ui.cursor().min, g.size);
         ui.painter().rect_filled(face, ui.visuals().window_corner_radius, p.bar);
-        entry(ui, p, emoji, &e, rail, st.unread_mark, entry_id(pinned).with("ghost"));
+        entry(ui, p, emoji, &e, look, st.unread_mark, entry_id(pinned).with("ghost"));
     });
 }
 
 /// One entry of the column (or of the rail: its picture alone, the name
-/// in its tooltip).
+/// in its tooltip; or of the slim column: its name alone, no second line).
 fn entry(
     ui: &mut egui::Ui,
     p: &Palette,
     emoji: &mut crate::ui::emoji::Emoji,
     e: &Entry,
-    rail: bool,
+    look: Look,
     mark: UnreadMark,
     id: egui::Id,
 ) -> Picked {
     let width = ui.available_width();
-    let gap = crate::ui::widgets::two_lines_gap(ui, &egui::FontId::proportional(13.0), &egui::FontId::proportional(11.0), LINE_GAP);
-    let (place, _) = ui.allocate_exact_size(egui::vec2(width, ENTRY_H + gap - LINE_GAP), egui::Sense::hover());
+    let rail = look == Look::Rail;
+    let (entry_h, gap) = look.entry_h(ui);
+    let (side, glyph) = look.pic();
+    let (place, _) = ui.allocate_exact_size(egui::vec2(width, entry_h), egui::Sense::hover());
     // a conversation's entry drags, to its place or out of the window; the
     // nearby chat's, pinned, out of the window (#910)
     let sense = if e.close.is_some() || id == entry_id(Pinned::Local) {
@@ -1026,8 +1085,8 @@ fn entry(
         ui.painter()
             .rect_filled(tick, crate::ui::widgets::inner_radius(ui.visuals()), p.ink);
     }
-    let pic_x = if rail { rect.center().x - PIC * 0.5 } else { rect.left() + 6.0 };
-    let pic = egui::Rect::from_min_size(egui::pos2(pic_x, rect.center().y - PIC * 0.5), egui::Vec2::splat(PIC));
+    let pic_x = if rail { rect.center().x - side * 0.5 } else { rect.left() + 6.0 };
+    let pic = egui::Rect::from_min_size(egui::pos2(pic_x, rect.center().y - side * 0.5), egui::Vec2::splat(side));
     if mark == UnreadMark::Glow && grey > 0.0 {
         let glow = egui::Shadow {
             offset: [0, 0],
@@ -1035,19 +1094,19 @@ fn entry(
             spread: GLOW_SPREAD,
             color: p.ink.gamma_multiply(mark_ink(grey, GLOW_REST, GLOW_PEAK)),
         };
-        ui.painter().add(glow.as_shape(pic, PIC * 0.5));
+        ui.painter().add(glow.as_shape(pic, side * 0.5));
     }
     if e.ringing {
         let t = ui.input(|i| i.time) as f32;
         let pulse = (t * 3.0).sin().abs();
         ui.painter().circle_stroke(
             pic.center(),
-            PIC * 0.5 + 2.0 + pulse * 3.0,
+            side * 0.5 + 2.0 + pulse * 3.0,
             egui::Stroke::new(2.0, p.success.gamma_multiply(1.0 - pulse * 0.7)),
         );
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     }
-    paint_picture(ui, p, &e.icon, e.name, pic, face);
+    paint_picture(ui, p, &e.icon, e.name, pic, face, glyph);
     let tip_name = || e.name.to_owned();
     if rail {
         if e.unread > 0 {
@@ -1100,7 +1159,7 @@ fn entry(
             right = r.left() - 3.0;
         }
     }
-    let x = pic.right() + 9.0;
+    let x = pic.right() + if look == Look::OneLine { 7.0 } else { 9.0 };
     let bold = e.current || e.unread > 0;
     let name_color = if bold { p.ink } else { p.muted };
     let name_color = e.name_color.unwrap_or(name_color);
@@ -1109,7 +1168,8 @@ fn entry(
     } else {
         egui::FontId::proportional(13.0)
     };
-    let has_sub = e.sub.as_ref().is_some_and(|s| !s.is_empty());
+    let sub = e.sub.as_ref().filter(|s| look == Look::TwoLines && !s.is_empty());
+    let has_sub = sub.is_some();
     let name_y = if has_sub {
         rect.center().y - gap * 8.0 / LINE_GAP
     } else {
@@ -1117,7 +1177,7 @@ fn entry(
     };
     let sub_y = rect.center().y + gap * 9.0 / LINE_GAP;
     let cut = crate::ui::widgets::paint_elided(ui, e.name, egui::pos2(x, name_y), right - x, font, name_color);
-    if let Some(sub) = e.sub.as_ref().filter(|s| !s.is_empty()) {
+    if let Some(sub) = sub {
         let mut sx = x;
         if let Some((icon, color)) = e.sub_icon {
             let r = egui::Rect::from_min_size(egui::pos2(sx, sub_y - 6.0), egui::Vec2::splat(11.0));
@@ -1139,7 +1199,7 @@ fn entry(
 
 /// The picture of an entry: a resident's with its status, or their typing
 /// to us; a group's insignia, a glyph on a tinted square.
-pub(super) fn paint_picture(ui: &egui::Ui, p: &Palette, icon: &Icon, name: &str, rect: egui::Rect, ring: Color32) {
+pub(super) fn paint_picture(ui: &egui::Ui, p: &Palette, icon: &Icon, name: &str, rect: egui::Rect, ring: Color32, glyph_side: f32) {
     let radius = ui.visuals().window_corner_radius;
     match icon {
         Icon::Avatar(pic, status, typing) => {
@@ -1150,13 +1210,13 @@ pub(super) fn paint_picture(ui: &egui::Ui, p: &Palette, icon: &Icon, name: &str,
                 presence::paint_dot(ui.painter(), p, rect, *status, ring);
             }
         }
-        Icon::Group(insignia) => paint_group_picture(ui, p, rect, *insignia, GLYPH),
+        Icon::Group(insignia) => paint_group_picture(ui, p, rect, *insignia, glyph_side),
         Icon::Glyph(glyph, color) => {
             ui.painter().rect_filled(rect, radius, color.gamma_multiply(0.16));
             super::thread::paint_icon(
                 ui.painter(),
                 glyph,
-                egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(GLYPH)),
+                egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(glyph_side)),
                 *color,
             );
         }

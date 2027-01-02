@@ -545,6 +545,37 @@ fn an_unread_conversation_wears_the_chosen_mark() {
     }
 }
 
+/// The slim list (`slim_list`), in the Aurora and Compact styles: entries
+/// of one line, 28 points high, the name without the last message under
+/// it, in a 170-point column that a 600-point window (a rail with the usual
+/// column) still shows.
+#[test]
+fn slim_entries_are_one_line_in_a_narrower_column() {
+    use super::super::sidebar::{RAIL, SLIM_WIDTH};
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = Harness::new(style);
+        h.st.slim_list = true;
+        crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(600.0, 420.0));
+        let texts = h.settle();
+        let entry = h.rect(entry_id(Pinned::Conversation(BOB)));
+        assert!(entry.width() > RAIL && entry.width() <= SLIM_WIDTH, "{style:?} {entry:?}");
+        assert!((entry.height() - 28.0).abs() < 0.5, "{style:?} {entry:?}");
+        assert!(texts.iter().all(|t| t.source != "hello from Bob"), "{style:?}: no sub-line");
+    }
+    let mut aurora = Harness::new(ChatStyle::Aurora);
+    crate::ui::widgets::place_floater(
+        &aurora.frames.ctx,
+        "conversations",
+        egui::pos2(20.0, 20.0),
+        egui::vec2(600.0, 420.0),
+    );
+    aurora.settle();
+    assert!(
+        aurora.rect(entry_id(Pinned::Conversation(BOB))).width() <= RAIL,
+        "the usual column needs more"
+    );
+}
+
 /// A key pressed and released (a key egui still holds down comes back as
 /// a repeat).
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
@@ -1571,16 +1602,38 @@ fn empty_sections_are_not_drawn() {
 #[test]
 fn layout_thresholds_have_a_margin() {
     use super::{RAIL_BELOW, members_room_now, narrow_now};
-    assert!(narrow_now(None, RAIL_BELOW - 1.0));
-    assert!(!narrow_now(None, RAIL_BELOW + 1.0));
-    assert!(narrow_now(Some(true), RAIL_BELOW + 20.0), "a narrow window stays one past 600");
-    assert!(!narrow_now(Some(true), RAIL_BELOW + 41.0));
-    assert!(!narrow_now(Some(false), RAIL_BELOW + 1.0));
+    assert!(narrow_now(None, RAIL_BELOW - 1.0, false));
+    assert!(!narrow_now(None, RAIL_BELOW + 1.0, false));
+    assert!(
+        narrow_now(Some(true), RAIL_BELOW + 20.0, false),
+        "a narrow window stays one past 600"
+    );
+    assert!(!narrow_now(Some(true), RAIL_BELOW + 41.0, false));
+    assert!(!narrow_now(Some(false), RAIL_BELOW + 1.0, false));
     let room = super::members::WIDTH + super::MESSAGES_MIN;
     assert!(members_room_now(None, room));
     assert!(!members_room_now(None, room - 1.0));
     assert!(members_room_now(Some(true), room - 20.0), "the panel stays a little under its room");
     assert!(!members_room_now(Some(true), room - 41.0));
+}
+
+/// The slim list's column is 62 points narrower than the usual one: its window
+/// takes the rail below 538 points, the column back above 578, and the
+/// button opens the column from 498 (otherwise 600, 640, 560). The messages
+/// keep the same room either way.
+#[test]
+fn slim_thresholds_move_down_with_its_column() {
+    use super::{HYSTERESIS, OPEN_FROM, RAIL_BELOW, narrow_now, open_from, rail_below};
+    use crate::ui::chat::sidebar::{SLIM_WIDTH, WIDTH};
+    assert_eq!((rail_below(false), open_from(false)), (RAIL_BELOW, OPEN_FROM));
+    assert_eq!(
+        (rail_below(true), rail_below(true) + HYSTERESIS, open_from(true)),
+        (538.0, 578.0, 498.0)
+    );
+    assert_eq!(RAIL_BELOW - WIDTH, rail_below(true) - SLIM_WIDTH, "the same room for the messages");
+    assert!(narrow_now(None, 537.0, true) && !narrow_now(None, 539.0, true));
+    assert!(narrow_now(Some(true), 577.0, true) && !narrow_now(Some(true), 579.0, true));
+    assert!(narrow_now(None, 560.0, false), "the usual column needs 600 points");
 }
 
 /// The window narrowed past 600 points: the column eases to the rail over
