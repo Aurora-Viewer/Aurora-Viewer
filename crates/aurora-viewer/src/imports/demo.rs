@@ -138,6 +138,16 @@ pub(super) fn fixtures(root: &Path) -> Result<(), String> {
     write("sound-demo.wav", &wav)
 }
 
+/// `AURORA_DEMO_IMPORTS=drop`: this launch's files, dropped as the system
+/// gives them, with a full path.
+pub fn drop_root() -> PathBuf {
+    std::env::current_dir()
+        .unwrap_or_default()
+        .join(".scratch")
+        .join("import-demo")
+        .join(format!("drop-{}", std::process::id()))
+}
+
 pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
     let Ok(mut mode) = std::env::var("AURORA_DEMO_IMPORTS") else {
         return;
@@ -151,6 +161,16 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     if mode == "live" {
         imports.demo_mode = mode;
         imports.open = true;
+        return;
+    }
+    if mode == "drop" {
+        // the files the viewer's own drop of `app/file_drop.rs` takes
+        imports.demo_mode = mode;
+        let ready = imports.demo_drop_ready.clone();
+        jobs.execute(move || match fixtures(&drop_root()) {
+            Ok(()) => ready.store(true, std::sync::atomic::Ordering::Release),
+            Err(reason) => log::warn!("import demo drop: {reason}"),
+        });
         return;
     }
     if mode == "icon-bar" {

@@ -11,6 +11,9 @@ pub(super) struct Confirmed {
     requested: HashSet<Uuid>,
     /// A quick import's entries (`Imports::with_only`).
     only: Option<Vec<Uuid>>,
+    /// The window's rows that could not be read when it was confirmed: one
+    /// that fails to reload while the folders are made stays to be seen.
+    left_out: Vec<Uuid>,
 }
 
 impl Confirmed {
@@ -89,6 +92,7 @@ impl Imports {
                 meshes,
                 requested: HashSet::new(),
                 only: self.only.clone(),
+                left_out: if self.only.is_none() { self.unreadable_rows() } else { Vec::new() },
             });
         }
     }
@@ -158,7 +162,8 @@ impl Imports {
             self.message = ui::error(Error::PriceChanged(self.total(&confirmed.prices)));
             return Vec::new();
         }
-        self.start(world, inventory, &confirmed.permissions, &confirmed.prices);
+        let left_out = std::mem::take(&mut confirmed.left_out);
+        self.start_leaving(world, inventory, &confirmed.permissions, &confirmed.prices, Some(left_out));
         Vec::new()
     }
 }

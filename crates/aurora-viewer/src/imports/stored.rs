@@ -397,6 +397,20 @@ impl Budget {
         Self { kept, ..self }
     }
 
+    /// What is left of it once `rows`, loaded with it, joined: the next
+    /// load of the same batch (a folder dropped beside files) counts them.
+    pub(super) fn after_rows(&self, rows: &[Entry]) -> Self {
+        let loaded: usize = rows
+            .iter()
+            .filter_map(|entry| entry.source.as_ref())
+            .map(Source::retained_bytes)
+            .sum();
+        Self {
+            limit: self.limit,
+            kept: self.kept + loaded,
+        }
+    }
+
     /// Counts a row just loaded. Past the limit it lets go of its pixels,
     /// returned for the caller to free. The first row keeps its own whatever
     /// its size: one large image alone previews as fast as it always did.

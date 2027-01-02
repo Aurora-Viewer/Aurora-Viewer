@@ -275,6 +275,7 @@ mod cursor_hold;
 mod derender;
 mod describe;
 mod dev_toolbox;
+mod file_drop;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
@@ -25265,6 +25266,7 @@ impl App {
                 timed!("poll_inventory_animation_stats", self.poll_inventory_animation_stats());
                 timed!("poll_preview_animations", self.poll_preview_animations());
                 timed!("show_imports", self.show_imports(&ctx, &p));
+                timed!("show_file_drop", self.show_file_drop(&ctx, &p));
                 timed!("show_lod_repair_bar", self.show_lod_repair_bar(&ctx, &p));
                 timed!("show_blender_live", self.show_blender_live(&ctx, &p));
                 let inventory_preferences = self.settings.inventory.clone();
@@ -30400,6 +30402,13 @@ impl ApplicationHandler for App {
         let mut event = event;
         #[cfg(windows)]
         crate::wide_chars::attach(id, &mut event);
+        // files dragged from the system, over any window of the viewer
+        // (app/file_drop.rs), the retired one included: a drop or a cancel
+        // that lands while a lost device is replaced still reaches the
+        // importer, rather than leave the file out and the hint up
+        if self.file_drop_event(&event) {
+            return;
+        }
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {

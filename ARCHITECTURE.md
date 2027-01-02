@@ -992,6 +992,8 @@ links, not at every record (#1963). It indexes the environments too, for
 Quick Find. Reads go through `Deref` to the map; a
 record lent out by `get_mut` is indexed again before the next lookup.
 
+`app/file_drop.rs` takes winit's HoveredFile, HoveredFileCancelled and DroppedFile before any window reads them and paints the drop hint; `imports/files/dropped.rs` gathers the dropped paths and loads them as one Bulk batch on the next frame, or holds them while an import or its confirmation is under way.
+
 `imports/folders.rs` owns editable relative destinations for bulk uploads.
 `folders/roots.rs` applies the optional source wrapper in mirror, type and flat
 layouts. Include source folder defaults on and is persisted with import settings;
