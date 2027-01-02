@@ -695,6 +695,26 @@
     }
 
     #[test]
+    fn stage_2c_wearable_headroom_knee_and_bilateral_chest_detuning() {
+        use super::solver::{build_materials, ease_wearable};
+    
+        // 1. Standard [0..1] wearable inputs pass through 1:1; extreme legacy 3.0 eases to 1.40.
+        assert_eq!(ease_wearable(0.0, 1.0, 0.5), 0.0);
+        assert_eq!(ease_wearable(0.65, 1.0, 0.5), 0.65);
+        assert_eq!(ease_wearable(1.0, 1.0, 0.5), 1.0);
+        assert!((ease_wearable(3.0, 1.0, 0.5) - 1.40).abs() < 1e-6);
+    
+        // 2. Left and right chest frequencies have subtle ~2.5% natural detuning while keeping equal max_amp.
+        let (_, phys, soft) = rigs();
+        let params = female_params();
+        let settings = active_settings();
+        let mats = build_materials(&phys, &soft, &params, &settings, 0.0);
+        assert_ne!(mats[0].omega2.z, mats[1].omega2.z);
+        let freq_ratio = (mats[1].omega2.z / mats[0].omega2.z).sqrt();
+        assert!((freq_ratio - (1.0125 / 0.9875)).abs() < 1e-4, "got ratio={freq_ratio}");
+        assert!((mats[0].max_amp - mats[1].max_amp).length() < 1e-6);
+    }
+    #[test]
     fn stage_2a_friends_scope_and_per_avatar_overrides_stay_cohesive_and_honor_worn_layers() {
         let mut s = SoftTissueSettings::default();
         s.max_distance = 25.0;

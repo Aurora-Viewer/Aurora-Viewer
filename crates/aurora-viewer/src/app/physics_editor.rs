@@ -226,7 +226,24 @@ impl App {
         if let Some(item) = self.physics_ui.update(&mut self.world) {
             self.open_physics_editor(item);
         }
-        let actions = ui::physics::show(ctx, p, &mut self.world, &mut self.physics_ui, self.settings.avatar_physics);
+        let enhanced = self.settings.soft_tissue.resolve_avatar(
+            self.settings.avatar_physics,
+            true,
+            false,
+            self.settings.physics_exception(&self.world.agent_id),
+            false,
+            true,
+            0.0,
+            0,
+        ) == crate::scene::soft_tissue::ResolvedAvatarPhysics::Enhanced;
+        let actions = ui::physics::show(
+            ctx,
+            p,
+            &mut self.world,
+            &mut self.physics_ui,
+            self.settings.avatar_physics,
+            enhanced,
+        );
         self.demo_physics_drag();
         for action in actions {
             self.physics_action(action);

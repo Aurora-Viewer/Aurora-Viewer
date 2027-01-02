@@ -339,7 +339,8 @@ pub(super) fn build_materials(
             let Some(b) = b else { return 0.0 };
             let lad_span = physics_rig.motion_volume_span(m_idx, joint, false).length();
             let base_m = if lad_span > 1e-4 { lad_span } else { fallback_m };
-            (base_m * b.max_effect * tuning.strength * settings.intensity * support_amp).clamp(0.0, 0.095)
+            let eff_max = ease_wearable(b.max_effect, 1.0, 0.5);
+            (base_m * eff_max * tuning.strength * settings.intensity * support_amp).clamp(0.0, 0.095)
         };
 
         let mut max_amp = Vec3::new(amp_for(0, bx, 0.022), amp_for(2, by, 0.024), amp_for(1, bz, 0.032));
@@ -353,16 +354,22 @@ pub(super) fn build_materials(
             max_amp.y = max_amp.z * 0.55 * settings.cross_axis_coupling;
         }
 
+        // Subtle ~2.5% bilateral natural-frequency detuning breaks robotic left/right phase-lock on symmetric gaits.
+        let side_freq = if zone_idx == 0 { 0.9875_f32 } else { 1.0125_f32 };
+        let side_w2 = side_freq * side_freq;
         let omega_for = |b: Option<Behavior>| -> f32 {
             let s = b.map_or(shared.spring, |x| x.spring);
-            ((s / mass) * settings.stiffness * tuning.stiffness * support_stiff).clamp(MIN_OMEGA2, MAX_OMEGA2)
+            ((s / mass) * side_w2 * settings.stiffness * tuning.stiffness * support_stiff).clamp(MIN_OMEGA2, MAX_OMEGA2)
         };
         let damp_for = |b: Option<Behavior>| -> f32 {
             let d = b.map_or(shared.damping, |x| x.damping);
             ((d / mass) * settings.damping * tuning.damping * support_damp * water_damp_mult).clamp(0.4, 45.0)
         };
         let gain_drive = drive.powf(0.95);
-        let gain_for = |b: Option<Behavior>| -> f32 { ((b.map_or(shared.gain, |x| x.gain) / 10.0) * gain_drive).clamp(0.0, 18.0) };
+        let gain_for = |b: Option<Behavior>| -> f32 {
+            let g_eased = ease_wearable(b.map_or(shared.gain, |x| x.gain), 35.0, 20.0);
+            ((g_eased / 10.0) * gain_drive).clamp(0.0, 18.0)
+        };
 
         ZoneMaterial {
             enabled: max_amp.length_squared() > 1e-10,
@@ -398,7 +405,8 @@ pub(super) fn build_materials(
             let Some(b) = b else { return 0.0 };
             let lad_span = physics_rig.motion_volume_span(m_idx, joint, male).length();
             let base_m = lad_span.max(min_span);
-            (base_m * b.max_effect * drive * gender_amp * support_amp).clamp(0.0, 0.24)
+            let eff_max = ease_wearable(b.max_effect, 1.0, 0.5);
+            (base_m * eff_max * drive * gender_amp * support_amp).clamp(0.0, 0.24)
         };
 
         let az = amp_for(m_z, bz, if is_butt { 0.044 } else { 0.028 });
@@ -421,8 +429,10 @@ pub(super) fn build_materials(
         };
         let gain_mult = if is_butt { 1.85 } else { 1.15 };
         let gain_drive = drive.powf(0.95);
-        let gain_for =
-            |b: Option<Behavior>| -> f32 { ((b.map_or(shared.gain, |x| x.gain) / 10.0) * gain_mult * gain_drive).clamp(0.0, 22.0) };
+        let gain_for = |b: Option<Behavior>| -> f32 {
+            let g_eased = ease_wearable(b.map_or(shared.gain, |x| x.gain), 35.0, 20.0);
+            ((g_eased / 10.0) * gain_mult * gain_drive).clamp(0.0, 22.0)
+        };
 
         ZoneMaterial {
             enabled: Vec3::new(ax, ay, az).length_squared() > 1e-10,
@@ -448,13 +458,25 @@ pub(super) fn build_materials(
     ]
 }
 
+/// Unit-slope rational headroom curve for legacy SL wearable parameters:
+/// values `<= knee` pass through identically (`1:1`); extreme legacy inputs ease smoothly toward `knee + headroom`.
+#[inline]
+pub(crate) fn ease_wearable(value: f32, knee: f32, headroom: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    let excess = (value - knee).max(0.0);
+    value.min(knee) + excess / (1.0 + excess / headroom)
+}
+
 pub(super) fn effective_gravity_local(parent_rot: Quat, sl_gravity: f32, settings: &SoftTissueSettings, submersion: f32) -> Vec3 {
     if settings.gravity_scale <= 0.0 || sl_gravity < 0.0 {
         return Vec3::ZERO;
     }
     let buoyancy = 1.0 - 0.85 * submersion * settings.underwater_damping.min(1.0);
-    let base_g = if sl_gravity > 1e-4 {
-        (sl_gravity / 10.0).clamp(0.0, 4.0)
+    let eased_g = ease_wearable(sl_gravity, 10.0, 7.0);
+    let base_g = if eased_g > 1e-4 {
+        (eased_g / 10.0).clamp(0.0, 4.0)
     } else if settings.world_gravity_alignment {
         0.35
     } else {

@@ -256,6 +256,8 @@ pub fn show(
                         edited_tuning |= e;
                     });
                     changed |= show_tail_card(ui, p, s, &defaults, &mut preview, false);
+                    ui.add_space(6.0);
+                    changed |= show_bento_ears_card(ui, p, s, &defaults, false);
                 } else {
                     ui.add_enabled_ui(s.active(), |ui| {
                         let (c, e) = match active_tab {
@@ -270,6 +272,8 @@ pub fn show(
                     });
                     if active_tab == 1 {
                         changed |= show_tail_card(ui, p, s, &defaults, &mut preview, true);
+                        ui.add_space(6.0);
+                        changed |= show_bento_ears_card(ui, p, s, &defaults, true);
                     }
                 }
             });
@@ -883,6 +887,130 @@ fn show_tab_general(ui: &mut egui::Ui, p: &Palette, s: &mut SoftTissueSettings, 
     );
 
     (changed, edited)
+}
+
+fn show_bento_ears_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut SoftTissueSettings,
+    d: &SoftTissueSettings,
+    advanced: bool,
+) -> bool {
+    let mut changed = false;
+    section_card(
+        ui,
+        p,
+        tr!("soft-tissue-card-bento-ears"),
+        Some(tr!("soft-tissue-card-bento-ears-sub")),
+        |ui| {
+            changed |= switch_row(
+                ui,
+                p,
+                "st_bear_on",
+                tr!("soft-tissue-bento-ears-enabled"),
+                tr!("soft-tissue-tip-bento-ears-enabled"),
+                &mut s.tail.ears.enabled,
+                d.tail.ears.enabled,
+                0.0,
+            );
+            ui.add_enabled_ui(s.tail.ears.enabled, |ui| {
+                changed |= switch_row(
+                    ui,
+                    p,
+                    "st_bear_self",
+                    tr!("soft-tissue-tail-self"),
+                    tr!("soft-tissue-tip-tail-self"),
+                    &mut s.tail.ears.self_body_collision,
+                    d.tail.ears.self_body_collision,
+                    SUB_INDENT,
+                );
+                changed |= switch_row(
+                    ui,
+                    p,
+                    "st_bear_world",
+                    tr!("soft-tissue-tail-world"),
+                    tr!("soft-tissue-tip-tail-world"),
+                    &mut s.tail.ears.world_collision,
+                    d.tail.ears.world_collision,
+                    SUB_INDENT,
+                );
+                if advanced {
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_bear_oth",
+                        tr!("soft-tissue-tail-others"),
+                        tr!("soft-tissue-tip-tail-others"),
+                        &mut s.tail.ears.other_avatar_collision,
+                        d.tail.ears.other_avatar_collision,
+                        SUB_INDENT,
+                    );
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_bear_all",
+                        tr!("soft-tissue-tail-all-avatars"),
+                        tr!("soft-tissue-tip-tail-all-avatars"),
+                        &mut s.tail.ears.all_avatars,
+                        d.tail.ears.all_avatars,
+                        SUB_INDENT,
+                    );
+                    changed |= switch_row(
+                        ui,
+                        p,
+                        "st_bear_poser",
+                        tr!("soft-tissue-tail-poser"),
+                        tr!("soft-tissue-tip-tail-poser"),
+                        &mut s.tail.ears.active_in_poser,
+                        d.tail.ears.active_in_poser,
+                        SUB_INDENT,
+                    );
+                }
+                changed |= slider_row(
+                    ui,
+                    p,
+                    "st_bear_str",
+                    tr!("soft-tissue-bento-ears-strength"),
+                    tr!("soft-tissue-tip-bento-ears-strength"),
+                    &mut s.tail.ears.strength,
+                    d.tail.ears.strength,
+                    0.0..=2.0,
+                    0.05,
+                    2,
+                    "",
+                );
+                changed |= slider_row(
+                    ui,
+                    p,
+                    "st_bear_stf",
+                    tr!("soft-tissue-tail-stiffness"),
+                    tr!("soft-tissue-tip-tail-stiffness"),
+                    &mut s.tail.ears.stiffness,
+                    d.tail.ears.stiffness,
+                    0.10..=1.0,
+                    0.02,
+                    2,
+                    "",
+                );
+                if advanced {
+                    changed |= slider_row(
+                        ui,
+                        p,
+                        "st_bear_dmp",
+                        tr!("soft-tissue-tail-damping"),
+                        tr!("soft-tissue-tip-tail-damping"),
+                        &mut s.tail.ears.damping,
+                        d.tail.ears.damping,
+                        0.20..=0.98,
+                        0.02,
+                        2,
+                        "",
+                    );
+                }
+            });
+        },
+    );
+    changed
 }
 
 fn show_tail_card(

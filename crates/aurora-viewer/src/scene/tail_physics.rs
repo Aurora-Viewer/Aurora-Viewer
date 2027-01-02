@@ -62,6 +62,9 @@ pub struct TailCollisionSettings {
     /// Keep solid world-object collisions active for the tail while sitting (terrain drape stays active when false).
     #[serde(default = "default_true", alias = "tail_objects_while_sitting")]
     pub collide_objects_while_sitting: bool,
+    /// Mesh-length driven Bento ear chain physics (`mFaceEar1`..`mFaceEar2` Left/Right).
+    #[serde(default)]
+    pub ears: super::ear_physics::EarChainSettings,
     /// Collide tail against nearby avatars' limbs and torsos.
     #[serde(default = "default_true")]
     pub other_avatar_collision: bool,
@@ -92,6 +95,7 @@ impl Default for TailCollisionSettings {
             self_body_collision: true,
             world_collision: true,
             collide_objects_while_sitting: true,
+            ears: super::ear_physics::EarChainSettings::default(),
             other_avatar_collision: true,
             active_in_poser: false,
             stiffness: default_stiffness(),
@@ -105,6 +109,7 @@ impl Default for TailCollisionSettings {
 
 impl TailCollisionSettings {
     pub fn sanitize(&mut self) {
+        self.ears.sanitize();
         let clamp_f = |v: f32, lo: f32, hi: f32, fb: f32| if v.is_finite() { v.clamp(lo, hi) } else { fb };
         self.stiffness = clamp_f(self.stiffness, 0.10, 1.0, default_stiffness());
         self.damping = clamp_f(self.damping, 0.20, 0.98, default_damping());
@@ -146,6 +151,8 @@ pub struct TailRig {
     /// Precomputed descendant joint indices (including the joint itself and any tail attachments)
     /// for each joint in `joints`, enabling O(descendants) palette writeback.
     pub descendants_by_joint: Vec<Vec<usize>>,
+    /// Pre-resolved Bento ear chains (`mFaceEar1`..`mFaceEar2` Left/Right).
+    pub ears: Option<super::ear_physics::EarRig>,
 }
 
 impl TailRig {
@@ -194,12 +201,14 @@ impl TailRig {
 
         let base_radii = [0.038, 0.034, 0.030, 0.026, 0.022, 0.018, 0.015];
 
+        let ears = super::ear_physics::EarRig::new(rig);
         Some(Self {
             joints,
             tip_local_axis,
             tip_rest_len,
             base_radii,
             descendants_by_joint,
+            ears,
         })
     }
 
@@ -245,6 +254,10 @@ pub struct TailState {
     prev_root: Option<(Vec3, Quat)>,
     last_t: Option<Instant>,
     initialized: bool,
+    ears: super::ear_physics::EarState,
+    metrics: super::ear_physics::AppendageMeshMetrics,
+    run_tail_chain: bool,
+    run_ear_chains: bool,
 }
 
 impl TailState {
@@ -255,15 +268,78 @@ impl TailState {
             prev_root: None,
             last_t: Some(now),
             initialized: false,
+            ears: super::ear_physics::EarState::new(now),
+            metrics: super::ear_physics::AppendageMeshMetrics::default(),
+            run_tail_chain: true,
+            run_ear_chains: false,
         }
     }
 
-    /// Reset velocities and snap cleanly to the next animated pose (e.g. teleport or Poser exit).
-    pub fn reset(&mut self, now: Instant) {
+    pub fn set_appendage_metrics(
+        &mut self,
+        metrics: super::ear_physics::AppendageMeshMetrics,
+        run_tail_chain: bool,
+        run_ear_chains: bool,
+    ) {
+        self.metrics = metrics;
+        self.run_tail_chain = run_tail_chain;
+        self.run_ear_chains = run_ear_chains;
+    }
+
+    pub fn wants_tail(&self) -> bool {
+        self.run_tail_chain
+    }
+
+    pub fn wants_ears(&self) -> bool {
+        self.run_ear_chains
+    }
+
+    pub fn reset_tail(&mut self, now: Instant) {
         self.vels = [Vec3::ZERO; MAX_TAIL_NODES];
         self.prev_root = None;
         self.last_t = Some(now);
         self.initialized = false;
+    }
+
+    pub fn reset_ears(&mut self, now: Instant) {
+        self.ears.reset(now);
+    }
+
+    /// Reset velocities and snap cleanly to the next animated pose (e.g. teleport or Poser exit).
+    #[allow(dead_code)]
+    pub fn reset(&mut self, now: Instant) {
+        self.reset_tail(now);
+        self.reset_ears(now);
+    }
+
+    pub fn build_ear_world_surface_probes(
+        &self,
+        tail_rig: &TailRig,
+        settings: &TailCollisionSettings,
+        root: (Vec3, Quat),
+        palette: &[[[f32; 4]; 4]],
+        out: &mut Vec<super::collider_bank::WorldSurfaceProbe>,
+    ) {
+        out.clear();
+        if let Some(ear_rig) = tail_rig.ears.as_ref() {
+            self.ears
+                .build_world_surface_probes(ear_rig, &settings.ears, &self.metrics, root, palette, out);
+        }
+    }
+
+    pub fn step_and_apply_ears(
+        &mut self,
+        tail_rig: &TailRig,
+        settings: &TailCollisionSettings,
+        now: Instant,
+        root: (Vec3, Quat),
+        bank: &AvatarColliderBank,
+        palette: &mut [[[f32; 4]; 4]],
+    ) {
+        if let Some(ear_rig) = tail_rig.ears.as_ref() {
+            self.ears
+                .step_and_apply(ear_rig, &settings.ears, &self.metrics, now, root, bank, palette);
+        }
     }
 
     /// Probe world surfaces (floor, seats, furniture, nearby walls) along the animated tail chain
@@ -492,10 +568,15 @@ impl TailState {
                 let c_damp = 2.0 * damp_ratio * omega;
 
                 let rel_root = self.nodes[i] - self.nodes[0];
+                let len_freq = if self.metrics.tail.total_length > 0.05 {
+                    (0.55 / self.metrics.tail.total_length).sqrt().clamp(0.62, 1.42)
+                } else {
+                    1.0
+                };
                 let inertial_acc = (-root_vel_skel - root_ang_skel.cross(rel_root)) * (inertia_scale * 2.4 * frac);
-                let grav_acc = grav_skel * (settings.gravity_drape * 3.8 * frac * frac);
+                let grav_acc = grav_skel * ((settings.gravity_drape / len_freq.sqrt()) * 3.8 * frac * frac);
 
-                let spring_acc = (anim_nodes[i] - self.nodes[i]) * k_spring;
+                let spring_acc = (anim_nodes[i] - self.nodes[i]) * (k_spring * len_freq);
                 let acc = spring_acc + inertial_acc + grav_acc - self.vels[i] * c_damp;
 
                 let prev_p = self.nodes[i];

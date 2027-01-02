@@ -145,7 +145,8 @@ pub mod snow_detail;
 pub mod snow_trail;
 pub mod collider_bank;
 pub mod soft_tissue;
-pub mod tail_physics;
+pub mod ear_physics;
+mod tail_physics;
 pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
@@ -9087,7 +9088,6 @@ impl Scene {
                     let in_poser = motions.poser.is_some();
                     let run_body = !in_poser
                         || (soft_tissue_settings.active() && soft_tissue_settings.active_in_poser && job.is_enhanced());
-                    let run_tail = !in_poser || soft_tissue_settings.tail.active_in_poser;
                     if run_body {
                         let locked = if in_poser {
                             self.poser_locked_zones.get(owner).copied().unwrap_or(0)
@@ -9101,7 +9101,7 @@ impl Scene {
                     }
                     job.run(
                         run_body,
-                        run_tail,
+                        in_poser,
                         physics_rig.as_deref(),
                         soft_tissue_rig.as_deref(),
                         tail_rig.as_deref(),
@@ -9559,7 +9559,32 @@ impl Scene {
                     s.at = verified;
                     s.appearance_gen = generation;
                     s.recheck = false;
-                    return (s.base.clone(), s.shape_dz);
+                    let base = s.base.clone();
+                    let shape_dz = s.shape_dz;
+                    let pending_mesh = s.appendages.pending_mesh;
+                    let prev_ready = s.appendage_ready_geoms;
+                    if pending_mesh {
+                        let members_snapshot = s.members.clone();
+                        let ready_now = members_snapshot
+                            .iter()
+                            .filter(|&&i| {
+                                self.gpu
+                                    .get(i)
+                                    .and_then(|g| g.geom)
+                                    .and_then(|k| self.geom_ready(&k))
+                                    .is_some()
+                            })
+                            .count();
+                        if ready_now != prev_ready {
+                            let (measured, counted) =
+                                self.measure_avatar_appendages(world, &base, &members_snapshot);
+                            if let Some(sk) = self.skeletons.get_mut(&owner) {
+                                sk.appendages = measured;
+                                sk.appendage_ready_geoms = counted;
+                            }
+                        }
+                    }
+                    return (base, shape_dz);
                 }
             }
             overrides = std::mem::take(&mut s.overrides);
@@ -9636,6 +9661,7 @@ impl Scene {
             (overrides.pelvis_fixup, 0.0, 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
+        let (appendages, appendage_ready_geoms) = self.measure_avatar_appendages(world, &base, &members);
         // The scheduled skeleton refresh may coincide with a zoom. Keep
         // the size from the previous view, even across a shape tween.
         let (worn_band, mut saved) = self
@@ -9666,9 +9692,62 @@ impl Scene {
                 members,
                 physics,
                 male,
+                appendages,
+                appendage_ready_geoms,
             },
         );
         (base, shape_dz)
+    }
+
+    fn measure_avatar_appendages(
+        &self,
+        world: &World,
+        base: &anim::SkeletonBase,
+        members: &[usize],
+    ) -> (ear_physics::AppendageMeshMetrics, usize) {
+        let mut collected: Vec<(&aurora_assets::SkinInfo, Option<Arc<GpuGeom>>)> = Vec::new();
+        let mut pending = false;
+        let mut ready_count = 0usize;
+        for &i in members {
+            let Some(mesh_id) = world
+                .objects
+                .get(i)
+                .and_then(|o| o.visual_volume().sculpt)
+                .filter(|s| s.is_mesh())
+                .map(|s| s.texture)
+            else {
+                continue;
+            };
+            let Some(skin) = self.meshes.skin(&mesh_id) else {
+                pending = true;
+                continue;
+            };
+            let skin_ref: &aurora_assets::SkinInfo = skin;
+            let geom = self
+                .gpu
+                .get(i)
+                .and_then(|g| g.geom)
+                .and_then(|k| self.geom_ready(&k));
+            if geom.is_some() {
+                ready_count += 1;
+            } else {
+                pending = true;
+            }
+            collected.push((skin_ref, geom));
+        }
+        let ear_rig = self.tail_rig.as_deref().and_then(|tr| tr.ears.as_ref());
+        let tail_joints = self.tail_rig.as_deref().map(|tr| tr.joints.as_slice());
+        let metrics = ear_physics::AppendageMeshMetrics::measure(
+            ear_rig,
+            tail_joints,
+            &self.avatar_lib.rig,
+            base,
+            pending,
+            collected
+                .iter()
+                .map(|(skin, geom)| (*skin, geom.as_deref().map(|g| &*g.joint_bounds))),
+        );
+        (metrics, ready_count)
     }
 
     /// The weights of the body physics' driven parameters of an avatar at
@@ -9883,16 +9962,29 @@ impl Scene {
         let distance = position.distance(eye);
         let is_impostor = !prioritized && self.far_avatars.contains_key(&idx);
 
-        let use_tail = self.tail_rig.is_some()
+        let skel_appendages = self
+            .skeletons
+            .get(&owner)
+            .map(|s| s.appendages)
+            .unwrap_or_default();
+        let in_appendage_range = is_self || phys_exception == 1 || distance <= self.soft_tissue.max_distance;
+        let want_tail = self.tail_rig.is_some()
             && !is_impostor
+            && in_appendage_range
             && self.soft_tissue.tail.active_for_with_override(is_self, phys_exception)
-            && (is_self || phys_exception == 1 || distance <= self.soft_tissue.max_distance);
-        let tail = if use_tail {
-            Some(
-                self.tail_states
-                    .remove(&owner)
-                    .unwrap_or_else(|| tail_physics::TailState::new(now)),
-            )
+            && skel_appendages.has_worn_tail();
+        let want_ears = self.tail_rig.as_ref().is_some_and(|tr| tr.ears.is_some())
+            && !is_impostor
+            && in_appendage_range
+            && self.soft_tissue.tail.ears.active_for_with_override(is_self, phys_exception)
+            && skel_appendages.has_active_ears();
+        let tail = if want_tail || want_ears {
+            let mut st = self
+                .tail_states
+                .remove(&owner)
+                .unwrap_or_else(|| tail_physics::TailState::new(now));
+            st.set_appendage_metrics(skel_appendages, want_tail, want_ears);
+            Some(st)
         } else {
             self.tail_states.remove(&owner);
             None
@@ -10119,7 +10211,7 @@ impl PhysicsJob {
     fn run(
         &mut self,
         run_body: bool,
-        run_tail: bool,
+        in_poser: bool,
         physics_rig: Option<&body_physics::PhysicsRig>,
         soft_rig: Option<&soft_tissue::SoftTissueRig>,
         tail_rig: Option<&tail_physics::TailRig>,
@@ -10195,14 +10287,22 @@ impl PhysicsJob {
         }
 
         if let Some(tail_state) = &mut self.tail {
-            if !run_tail {
-                tail_state.reset(now);
-            } else if let Some(tail_rig) = tail_rig {
+            let active_tail = tail_state.wants_tail() && (!in_poser || soft_settings.tail.active_in_poser);
+            let active_ears = tail_state.wants_ears() && (!in_poser || soft_settings.tail.ears.active_in_poser);
+            if !active_tail {
+                tail_state.reset_tail(now);
+            }
+            if !active_ears {
+                tail_state.reset_ears(now);
+            }
+            if (active_tail || active_ears)
+                && let Some(tail_rig) = tail_rig
+            {
                 let skip_tail_objects = self.is_sitting && !soft_settings.tail.collide_objects_while_sitting;
                 let mut bank = match &self.state {
                     PhysicsState::Enhanced(state) if enhanced_colliders_ready => {
                         let ext = if enhanced_ext_ready { state.external_capsules() } else { &[] };
-                        let planes = if enhanced_planes_ready && !skip_tail_objects {
+                        let planes = if enhanced_planes_ready && (!skip_tail_objects || !active_tail) {
                             state.world_planes()
                         } else {
                             &[]
@@ -10228,24 +10328,47 @@ impl PhysicsJob {
                     ),
                 };
 
-                if soft_settings.tail.other_avatar_collision && !enhanced_ext_ready {
+                let want_ext = (active_tail && soft_settings.tail.other_avatar_collision)
+                    || (active_ears && soft_settings.tail.ears.other_avatar_collision);
+                if want_ext && !enhanced_ext_ready {
                     bank.append_world_avatars(owner, self.skel_root, world_colliders);
                 }
-                if soft_settings.tail.world_collision {
-                    tail_state.build_world_surface_probes(
-                        tail_rig,
-                        &soft_settings.tail,
-                        self.skel_root,
-                        palette,
-                        &mut probes_scratch,
-                    );
-                    planes_scratch.clear();
-                    world_surface_query(self.skel_root, &probes_scratch, !skip_tail_objects, &mut planes_scratch);
-                    for plane in &planes_scratch {
-                        bank.push_plane_dedup(*plane);
+
+                if active_tail {
+                    if soft_settings.tail.world_collision {
+                        tail_state.build_world_surface_probes(
+                            tail_rig,
+                            &soft_settings.tail,
+                            self.skel_root,
+                            palette,
+                            &mut probes_scratch,
+                        );
+                        planes_scratch.clear();
+                        world_surface_query(self.skel_root, &probes_scratch, !skip_tail_objects, &mut planes_scratch);
+                        for plane in &planes_scratch {
+                            bank.push_plane_dedup(*plane);
+                        }
                     }
+                    tail_state.step_and_apply(tail_rig, &soft_settings.tail, now, self.skel_root, &bank, palette);
                 }
-                tail_state.step_and_apply(tail_rig, &soft_settings.tail, now, self.skel_root, &bank, palette);
+
+                if active_ears {
+                    if soft_settings.tail.ears.world_collision {
+                        tail_state.build_ear_world_surface_probes(
+                            tail_rig,
+                            &soft_settings.tail,
+                            self.skel_root,
+                            palette,
+                            &mut probes_scratch,
+                        );
+                        planes_scratch.clear();
+                        world_surface_query(self.skel_root, &probes_scratch, true, &mut planes_scratch);
+                        for plane in &planes_scratch {
+                            bank.push_plane_dedup(*plane);
+                        }
+                    }
+                    tail_state.step_and_apply_ears(tail_rig, &soft_settings.tail, now, self.skel_root, &bank, palette);
+                }
             }
         }
     }
@@ -10327,6 +10450,10 @@ struct AvatarSkeleton {
     physics: Option<Arc<body_physics::Params>>,
     /// Avatar shape gender (Shape::male).
     male: bool,
+    /// Measured Bento ear and tail mesh extents from worn rigged meshes.
+    appendages: ear_physics::AppendageMeshMetrics,
+    /// Streamed `GpuGeom` count among `members` when `appendages` was last measured.
+    appendage_ready_geoms: usize,
 }
 
 /// A face `rebuild_faces` omits (LL's PASS_ALPHA_INVISIBLE): a zero
