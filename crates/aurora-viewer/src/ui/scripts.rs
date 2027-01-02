@@ -918,6 +918,12 @@ impl Editors {
         self.history.show(ctx, p, &mut self.documents, settings, demo_capture)
     }
 
+    /// Take the pending once-per-session no-wallet notice (a write
+    /// failed because the vault key is unavailable).
+    pub fn take_history_key_notice(&mut self) -> bool {
+        self.history.take_key_notice()
+    }
+
     pub fn saved_with_history(
         &mut self,
         request: Uuid,

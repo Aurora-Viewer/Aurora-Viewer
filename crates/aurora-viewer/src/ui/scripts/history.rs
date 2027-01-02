@@ -90,6 +90,11 @@ pub(super) struct History {
     source_view: bool,
     failed: bool,
     write_failed: bool,
+    /// A write failed because the vault key is unavailable (no system
+    /// wallet answers): the pending once-per-session notice, and
+    /// whether it was already shown this session.
+    key_unavailable: bool,
+    key_notice_shown: bool,
     /// The scope whose last clear failed (in this session, or left
     /// unfinished by an earlier exit): retained across window closes,
     /// cleared only by a successful clear for that same scope.
@@ -368,7 +373,17 @@ impl History {
                 }
                 Err(TryRecvError::Empty) => true,
                 _ => {
-                    self.write_failed |= relevant;
+                    // No readable vault key (Linux without a Secret
+                    // Service answering): every save fails the same way,
+                    // so say so once per session with the reason (the
+                    // pending notice the app shows) instead of the
+                    // generic warning at every save.
+                    if relevant && !self.key_notice_shown && !storage::key_readable(scope) {
+                        self.key_notice_shown = true;
+                        self.key_unavailable = true;
+                    } else {
+                        self.write_failed |= relevant;
+                    }
                     if relevant && target.is_none() {
                         // A failed clear may have removed only some records:
                         // reload what is actually stored and say so.
@@ -440,6 +455,12 @@ impl History {
                 Err(_) => self.generation_pending = None,
             }
         }
+    }
+
+    /// Take the pending once-per-session no-wallet notice, if a write
+    /// failed because the vault key is unavailable.
+    pub(super) fn take_key_notice(&mut self) -> bool {
+        std::mem::take(&mut self.key_unavailable)
     }
 
     fn selection(&self) -> Option<&Revision> {

@@ -112,8 +112,11 @@ fn vault_key(scope: &Scope, create: bool) -> io::Result<Key> {
 }
 
 /// The vault key, and whether it was just created. A created key means
-/// the old one is gone (an uninstall that kept the files): any sealed
-/// files still on disk can never be read again.
+/// no entry was in the wallet (a first run, an uninstall that removed
+/// it, or another desktop's wallet): any sealed files an older key
+/// left behind stay on disk — they are named from their key, so they
+/// can never be mistaken for the new key's, the account budget pruning
+/// clears them in time, and they read again if the old key returns.
 fn vault_key_inner(scope: &Scope, create: bool) -> io::Result<(Key, bool)> {
     if scope.demo {
         static DEMO: OnceLock<Option<Key>> = OnceLock::new();
@@ -364,6 +367,13 @@ pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
     Ok(list)
 }
 
+/// Whether the vault key can be read right now (a wallet answers and
+/// holds an entry, or this is a demo scope): distinguishes "no system
+/// wallet" failures from ordinary write failures.
+pub(super) fn key_readable(scope: &Scope) -> bool {
+    vault_key(scope, false).is_ok()
+}
+
 pub(super) fn append(
     scope: &Scope,
     target: ScriptTarget,
@@ -376,23 +386,12 @@ pub(super) fn append(
         return Err(io::Error::other("script history disabled"));
     }
     let _lock = scope.lock()?;
-    let (key, created) = vault_key_inner(scope, true)?;
-    if created && scope.account.is_dir() {
-        // The old key is gone for good (an uninstall that kept the
-        // files): those sealed files can never be read again, and
-        // leaving them would block recording forever. Remove them so
-        // recording starts from an empty store under the new key,
-        // invalidating each affected grid's cached lists first.
-        let mut bumped = std::collections::HashSet::new();
-        for file in account_files(scope)? {
-            if let Some(grid_folder) = file.path.parent()
-                && bumped.insert(grid_folder.to_path_buf())
-            {
-                bump_generation_in(grid_folder)?;
-            }
-            fs::remove_file(file.path)?;
-        }
-    }
+    // A just-created key (first run, or the wallet that held the old
+    // key is gone): keep whatever an older key sealed. Its files are
+    // named from that key, recording under the new one starts empty,
+    // the account budget clears the orphans in time, and if the old
+    // key returns its revisions are readable again.
+    let (key, _created) = vault_key_inner(scope, true)?;
     append_with_key(scope, target, opened, seed_epoch, saved, limit, &key)
 }
 
@@ -422,22 +421,34 @@ fn append_with_key(
             return Err(io::Error::other("script history source too large"));
         }
         fs::create_dir_all(&folder)?;
-        let order = files
+        let mut order = files
             .first()
             .map_or(saved.time, |file| saved.time.max(file.order.saturating_add(1)));
         let path = |order| folder.join(format!("{prefix}-{order}.{EXTENSION}"));
-        // The text the editor opened with, kept as the first revision to
-        // roll back to; absent when it belongs to another scope, or when
-        // a clear elsewhere moved the clear epoch on after the baseline
-        // was set (rechecked here, under the account lock, so a clear
+        // The text the editor opened with, kept whenever it differs
+        // from the newest stored revision (it may be newer than that
+        // revision: changed elsewhere, or while recording was off);
+        // absent when it belongs to another scope, or when a clear
+        // elsewhere moved the clear epoch on after the baseline was
+        // set (rechecked here, under the account lock, so a clear
         // racing this append still wins).
         let cleared_now = clear_epoch(scope).unwrap_or(u64::MAX);
-        let seed = if files.is_empty() && limit > 1 {
-            opened.filter(|opened| opened.source != saved.source && seed_epoch == Some(cleared_now))
+        let seed = if limit > 1 {
+            opened.filter(|opened| {
+                opened.source != saved.source
+                    && newest.as_ref().is_none_or(|last| last.source != opened.source)
+                    && seed_epoch == Some(cleared_now)
+            })
         } else {
             None
         };
         if let Some(opened) = seed {
+            // The seed sits between the newest stored revision and
+            // this save: move the save up one slot when it would land
+            // right after the newest file, so the seed has its own.
+            if files.first().is_some_and(|file| file.order + 1 >= order) {
+                order += 1;
+            }
             write(key, identity, &path(order.saturating_sub(1)), opened)?;
         }
         write(key, identity, &path(order), saved)?;
@@ -760,7 +771,12 @@ mod tests {
                 let scope = &scope;
                 let barrier = &barrier;
                 threads.spawn(move || {
-                    let opened = Revision::new(Uuid::new_v4(), "opened".into(), CompileTarget::Mono, Outcome::Opened);
+                    // Each writer opened a different text, as two
+                    // viewers of external changes would: the first
+                    // writer's opened text is kept as its save's
+                    // predecessor, the second's differs from the
+                    // newest revision too, so both are kept.
+                    let opened = Revision::new(Uuid::new_v4(), format!("opened by {text}"), CompileTarget::Mono, Outcome::Opened);
                     let saved = Revision::new(Uuid::new_v4(), text.into(), CompileTarget::Mono, Outcome::Compiled);
                     barrier.wait();
                     append(scope, target, Some(opened), Some(0), saved, 50).unwrap();
@@ -768,8 +784,8 @@ mod tests {
             }
         });
         let list = list(&scope, target).unwrap();
-        assert_eq!(list.revisions.len(), 3);
-        for expected in ["one", "two", "opened"] {
+        assert_eq!(list.revisions.len(), 4);
+        for expected in ["one", "two", "opened by one", "opened by two"] {
             assert!(list.revisions.iter().any(|revision| revision.source == expected));
         }
         clear_grid(&scope, "test").unwrap();
@@ -798,8 +814,27 @@ mod tests {
         append_with_key(&scope, target, Some(opened.clone()), Some(0), saved.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions.len(), 2);
         let failed = revision("saved with a compile error", Outcome::CompileFailed);
-        append_with_key(&scope, target, Some(opened), Some(0), failed.clone(), 2, &key).unwrap();
-        assert_eq!(list(&scope, target).unwrap().revisions, [failed, saved]);
+        append_with_key(&scope, target, Some(opened.clone()), Some(0), failed.clone(), 2, &key).unwrap();
+        // The opened text differs from the newest revision ("new
+        // source"), so it is kept between them as well.
+        assert_eq!(list(&scope, target).unwrap().revisions, [failed, opened.clone()]);
+        // The script changed elsewhere since the newest revision: the
+        // text opened here differs from it, so it is kept too (between
+        // the newest revision and this save), not only for an empty
+        // history.
+        let changed_elsewhere = revision("changed elsewhere", Outcome::Opened);
+        let saved_again = revision("another save", Outcome::Compiled);
+        append_with_key(
+            &scope,
+            target,
+            Some(changed_elsewhere.clone()),
+            Some(0),
+            saved_again.clone(),
+            2,
+            &key,
+        )
+        .unwrap();
+        assert_eq!(list(&scope, target).unwrap().revisions, [saved_again, changed_elsewhere]);
         let stored = generation(&scope).unwrap();
         assert!(stored > 0);
         assert_eq!(list(&scope, target).unwrap().generation, stored);
@@ -823,5 +858,42 @@ mod tests {
         fs::remove_file(temp.join("clear-marker.lock")).unwrap();
         fs::remove_dir(temp.join("demo")).unwrap();
         fs::remove_dir(temp).unwrap();
+    }
+
+    #[test]
+    fn a_new_key_keeps_the_old_keys_files() {
+        // A just-created key (another desktop's wallet has no entry)
+        // must not delete what an older key sealed: the files are
+        // named from their key, and read again if that key returns.
+        let temp = std::env::temp_dir().join(format!("aurora-history-test-{}", Uuid::new_v4()));
+        fs::create_dir(&temp).unwrap();
+        let scope = Scope {
+            account: temp.clone(),
+            agent: Uuid::new_v4(),
+            grid: "demo".into(),
+            demo: true,
+        };
+        let target = ScriptTarget {
+            item: Uuid::new_v4(),
+            object: Uuid::nil(),
+        };
+        let key1 = Key::random().expect("first key");
+        let key2 = Key::random().expect("second key");
+        let first = Revision::new(Uuid::new_v4(), "first".into(), CompileTarget::Mono, Outcome::Compiled);
+        let second = Revision::new(Uuid::new_v4(), "second".into(), CompileTarget::Mono, Outcome::Compiled);
+        append_with_key(&scope, target, None, None, first.clone(), 50, &key1).unwrap();
+        append_with_key(&scope, target, None, None, second.clone(), 50, &key2).unwrap();
+        let files = snapshots(&scope.folder(), None).unwrap();
+        assert_eq!(files.len(), 2, "both keys' files remain on disk");
+        let identity = scope.identity(target);
+        let read = |key: &Key| {
+            files
+                .iter()
+                .find_map(|file| decode(key, identity, file).ok())
+                .map(|revision| revision.source.as_str().to_owned())
+        };
+        assert_eq!(read(&key1).as_deref(), Some("first"), "the old key's revision reads again");
+        assert_eq!(read(&key2).as_deref(), Some("second"));
+        fs::remove_dir_all(&temp).unwrap();
     }
 }
