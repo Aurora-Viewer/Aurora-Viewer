@@ -576,15 +576,16 @@ const REBUILD_TRIANGLES: u64 = 1 << 19;
 /// every frame (RTX 5090, 10.5 million vertices). It was 0.15 while each
 /// triangle's corners were posed apart: the posed buffer's room then held a
 /// frame to less than that share in a crowd (2 ms of a 33 ms frame among
-/// 340 avatars, RTX 4090). With each vertex posed once the room is no
-/// longer the limit, and 0.15 cost that crowd 1.7 of its 31 frames a second
-/// for four times the avatars built, which nobody saw (2027-01-01, grid, a
-/// club, the card the limit). At 0.07 the frame rate is the one it had
-/// (31.7 against 31.3), 41 avatars are built a frame against 25 and the
-/// longest wait is 20 frames against 42. In the demo at 60 frames a second
-/// it builds every avatar of a group of 40 at each frame, in 0.7 ms against
-/// 1.7, and of 80 leaves 10 to 13 waiting a frame in 1.0 ms, where 15 to 19
-/// waited two in 2.0 ms.
+/// 90 avatars of 340 skeletons, RTX 4090). With each vertex posed once the
+/// room is no longer the limit, and 0.15 cost that crowd 1.7 of its 31
+/// frames a second for four times the skeletons built, which nobody saw
+/// (2027-01-01, grid, a club, the card the limit). At 0.07 the frame rate
+/// is the one it had (31.7 against 31.3), 41 skeletons are built a frame
+/// against 25 and the longest wait is 20 frames against 42. In the demo at
+/// 60 frames a second it builds every skeleton of a group of 40 avatars at
+/// each frame, in 0.7 ms against 1.7, and of 80 avatars leaves 10 to 13
+/// skeletons waiting a frame in 1.0 ms, where 15 to 19 waited two in
+/// 2.0 ms.
 const POSE_SHARE: f64 = 0.07;
 
 /// `AURORA_RT_POSE_SHARE=<percent>`: that share for this launch, to
