@@ -1,12 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llavatarlistitem.cpp, newview/llcallingcard.cpp,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -32,6 +33,10 @@
 //!    autorespond modes and its rejected teleport offers or friendship
 //!    requests: an automatic response is a hint, not a proof.
 //! 4. Anyone else is unknown.
+//!
+//! A list of people known besides the world (friends, contact sets, recent
+//! people) puts the friend list first for a friend (`of_in`): one it says is
+//! offline is offline there, even around us or after an automatic response.
 
 use crate::theme::Palette;
 use crate::world::World;
@@ -130,15 +135,29 @@ pub fn of(world: &World, id: &Uuid) -> Status {
     decide(known(world, id))
 }
 
-/// `of` for a row that names `id` in `scope`: the same status in every
-/// place. A list of people known besides the world (`NameScope::Roster`)
-/// tells of a friend RLVa's `@shownames` hides around us what it tells of
-/// anyone, as the Legacy Viewer's lists do: FSFloaterContacts
-/// (indra/newview/fsfloatercontacts.cpp) and the group panels have no
+/// `of` for a row that names `id` in `scope`.
+///
+/// A list of people known besides the world (`NameScope::Roster`) says that
+/// a friend is offline whenever the friend list does, even when they stand
+/// around us: someone who goes invisible close by reads as offline, by their
+/// dot as by the words beside it (#7784). The three reference viewers' rows
+/// take a friend's status from the friend list alone:
+/// LLAvatarListItem::changed (indra/newview/llavatarlistitem.cpp, which asks
+/// LLAvatarTracker::isBuddyOnline, indra/newview/llcallingcard.cpp), and
+/// Firestorm's FSFloaterContacts::updateFriendItem
+/// (indra/newview/fsfloatercontacts.cpp). A friend who is online keeps the
+/// away and do not disturb their avatar shows, which those rows leave out.
+///
+/// Such a list also tells of a friend RLVa's `@shownames` hides around us
+/// what it tells of anyone: FSFloaterContacts and the group panels have no
 /// `@shownames` test, and their menus already say who stands around
 /// (`context::avatar_roster_menu`). A row of the world (`NameScope::World`)
 /// names nobody the restriction hides, so its status tells of no one.
-pub fn of_in(world: &World, _scope: NameScope, id: &Uuid) -> Status {
+pub fn of_in(world: &World, scope: NameScope, id: &Uuid) -> Status {
+    let offline_friend = || world.social.friends.get(id).is_some_and(|f| !f.online);
+    if scope == NameScope::Roster && offline_friend() {
+        return Status::Offline;
+    }
     of(world, id)
 }
 
@@ -342,6 +361,50 @@ mod tests {
         for scope in [NameScope::Roster, NameScope::World] {
             assert_eq!(of_in(&world, scope, &friend), Status::Online, "{scope:?}");
         }
+    }
+
+    /// #7784: a friend around us whom the friend list says is offline (they
+    /// went invisible) is offline in the lists of friends, and still online
+    /// in the rows of the world, where they are seen.
+    #[test]
+    fn a_friend_offline_around_us_is_offline_in_a_roster_row_only() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let [shares, never_shared, online, stranger, far] = [7, 8, 9, 10, 11].map(Uuid::from_u128);
+        for (id, is_online, rights_has) in [
+            (shares, false, rights::ONLINE_STATUS),
+            (never_shared, false, 0),
+            (online, true, rights::ONLINE_STATUS),
+            (far, false, rights::ONLINE_STATUS),
+        ] {
+            world.social.friends.push(crate::world::social::Friend {
+                id,
+                online: is_online,
+                rights_given: 0,
+                rights_has,
+            });
+        }
+        let region = world.coarse.entry(1).or_default();
+        for id in [shares, never_shared, online, stranger] {
+            region.push((id, glam::Vec3::ONE));
+        }
+        for (id, roster, in_world) in [
+            (shares, Status::Offline, Status::Online),
+            (never_shared, Status::Offline, Status::Online),
+            (online, Status::Online, Status::Online),
+            (stranger, Status::Online, Status::Online),
+            (far, Status::Offline, Status::Offline),
+        ] {
+            assert_eq!(of_in(&world, NameScope::Roster, &id), roster, "{id} in a list");
+            assert_eq!(of_in(&world, NameScope::World, &id), in_world, "{id} in the world");
+        }
+        // they let themselves be seen again
+        world
+            .social
+            .friends
+            .iter_mut()
+            .filter(|f| f.id == shares)
+            .for_each(|f| f.online = true);
+        assert_eq!(of_in(&world, NameScope::Roster, &shares), Status::Online);
     }
 
     /// #418: the shape tells the status without the colour —

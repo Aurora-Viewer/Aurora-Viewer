@@ -14105,7 +14105,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   otherwise, #1104), `friends-legacy` and `sets-legacy` (462 × 420: the
   same contents in Firestorm's look, for this run only, #4458: the names of
   Friends in the colours of their sets, and the Contact sets tab, last of
-  the six, with its set list, filter, members and buttons), `groups` (860 × 500: "No active group", Aurora Builders active,
+  the six, with its set list, filter, members and buttons),
+  `friends-invisible`, `sets-invisible` and `rows-invisible` (Friends with
+  the wolf's sheet open, Contact sets and Near you, #7784: the wolf, who
+  stands near us, is offline for the friend list, as a friend who went
+  invisible: an offline ring in the first two, the green dot in Near you,
+  where he is seen; with `AURORA_DEMO_PROFILE=wolf`, his profile says
+  offline too), `groups` (860 × 500: "No active group", Aurora Builders active,
   pinned, two notices unread and its sheet open, the market's chat
   blocked, "3 groups out of 42"; `groups-hover` puts the Northern Wolves under the pointer, its Activate out, and `groups-hover-active` the active Aurora Builders, its Deactivate), `sets` (520 × 430: Family, Clubbing and
   Shop, the wolf's nickname, a non-friend, Nova chosen with her quick
