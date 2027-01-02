@@ -3755,6 +3755,9 @@ pub struct MicButton<'a> {
     pub hold: bool,
     /// Hold mode: button pressed this frame (output).
     pub held: bool,
+    /// Hold mode: pressed and let go of, be it within one frame, which `held`
+    /// does not see (output).
+    pub tapped: bool,
     /// Transmitting (button / push-to-talk key).
     pub talking: bool,
     /// Own voice level 0..1.
@@ -3840,6 +3843,7 @@ fn mic_button(
     let denied = mic.denied.is_some();
     if mic.hold {
         mic.held = !denied && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        mic.tapped = resp.clicked();
     } else if resp.clicked() && !denied {
         mic.on = !mic.on;
     }
@@ -5194,6 +5198,7 @@ mod tests {
         on: bool,
         hold: bool,
         held: bool,
+        tapped: bool,
         denied: Option<String>,
     }
 
@@ -5237,6 +5242,7 @@ mod tests {
             self.open_prefs = mic.open_prefs;
             self.on = mic.on;
             self.held = mic.held;
+            self.tapped = mic.tapped;
             output
         }
 
@@ -5311,6 +5317,26 @@ mod tests {
         }]);
         bench.click(Bench::arrow());
         assert!(bench.panel_shown(), "its options stay open");
+
+        // held to talk, a press and its release within one frame are seen
+        // (the controller's microphone closes on them)
+        let mut bench = Bench {
+            hold: true,
+            ..Bench::default()
+        };
+        bench.frame(vec![egui::Event::PointerMoved(centre)]);
+        assert!(!bench.tapped);
+        bench.frame(
+            [true, false]
+                .map(|pressed| egui::Event::PointerButton {
+                    pos: centre,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                })
+                .to_vec(),
+        );
+        assert!(bench.tapped && !bench.held);
 
         // allowed again, the same click switches it on
         let mut bench = Bench::default();

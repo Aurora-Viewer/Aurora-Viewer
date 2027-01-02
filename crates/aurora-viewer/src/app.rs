@@ -4717,6 +4717,8 @@ impl App {
         self.record_inventory_logout();
         // the session's photo reel and its copies
         self.photo_reel_end();
+        self.snapshots.end_upload();
+        self.game_control.session_ended();
         // the photo mode's kept framing belongs to this session (#5098):
         // a relog used to open on that shot, or on the avatar once the
         // shot no longer matched the new region
@@ -6984,7 +6986,7 @@ impl App {
         if self.minimized_mute.active || self.speak_denied().is_some() {
             false
         } else if self.settings.audio.mic_hold {
-            self.mic_button_held || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
+            self.mic_button_held || self.game_control.speaking || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
         } else {
             self.mic_on
         }
@@ -7069,9 +7071,17 @@ impl App {
             ui::toolbar::shortcuts::press_all(&self.egui_ctx, keys);
             return;
         }
-        // push-to-talk key in toggle mode: each press switches the microphone
-        if !self.settings.audio.mic_hold && self.settings.keybinds.held_actions_of(&input).contains(&Action::PushToTalk) {
-            self.toggle_mic();
+        // push-to-talk key in toggle mode: each press switches the microphone;
+        // held to talk, it takes over from the controller's, here and not
+        // only at the next frame (`game_control_frame`), which a short press
+        // can miss
+        if self.settings.keybinds.held_actions_of(&input).contains(&Action::PushToTalk) {
+            if !self.settings.audio.mic_hold {
+                self.toggle_mic();
+            } else if self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods()) {
+                // (with its modifiers, as `talking`: Up is not Ctrl+Up)
+                self.game_control.speaking = false;
+            }
         }
         if self
             .settings
@@ -10396,16 +10406,22 @@ impl App {
         }
         self.call_shown = call;
         // the microphone a call wants when it connects or ends (toggle mode)
-        if let Some(on) = self.world.calls.mic.take()
-            && !self.settings.audio.mic_hold
-        {
-            self.mic_on = on;
+        if let Some(on) = self.world.calls.mic.take() {
+            if !self.settings.audio.mic_hold {
+                self.mic_on = on;
+            } else if !on {
+                self.game_control.speaking = false;
+            }
         }
         // the land forbids voice: the microphone goes off, without the
         // toggle's sound (LLWebRTCVoiceClient::leaveChannel(true))
-        if self.mic_on && self.speak_denied().is_some() {
-            self.mic_on = false;
-            self.mic_was = false;
+        // (voice turned off too: LLVoiceChannel::deactivate)
+        if !self.settings.audio.voice_enabled || self.speak_denied().is_some() {
+            self.game_control.speaking = false;
+            if self.mic_on {
+                self.mic_on = false;
+                self.mic_was = false;
+            }
         }
         let world = &self.world;
         self.voice.apply_blocks(|id| world.voice_blocked(id));
@@ -11987,6 +12003,10 @@ impl App {
     fn update_move_input(&mut self, typing: bool, dt: f32) {
         if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() {
             self.input = MoveInput::default();
+            self.game_control_let_go();
+            // (no controller is read here: none could close the microphone
+            // it opened)
+            self.game_control.speaking = false;
             return;
         }
         self.poll_joystick(dt);
@@ -24379,6 +24399,10 @@ impl App {
                 }
                 self.mic_on = mic.on;
                 self.mic_button_held = mic.held;
+                if mic.tapped {
+                    // (as the talk key: `on_input`)
+                    self.game_control.speaking = false;
+                }
                 if mic.mode_changed || mic.devices_changed || mic.voice_output_changed || mic.processing_changed {
                     // the audio engine and the voice follow the settings
                     self.settings.audio.mic_hold = mic.hold;
@@ -30430,6 +30454,8 @@ impl ApplicationHandler for App {
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {
             return;
         }
+        // (first: what keeps an event below may keep a button's release)
+        self.game_control.buttons.window_event(&event);
         // an item in hand between two windows: the press of the click that
         // drops it, and what lets go of it, are no window's (outside/carry.rs)
         if self.carry_window_event(id, &event) {

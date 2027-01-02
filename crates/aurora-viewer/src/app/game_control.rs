@@ -71,11 +71,16 @@ pub struct State {
     actions: Option<actions::AgentActions>,
     /// The avatar runs because of the stick (sent as SetAlwaysRun).
     pub running: bool,
+    /// "Hold to talk", and the controller's Toggle speak keeps the
+    /// microphone open until its next press (mUserPTTState).
+    pub speaking: bool,
     mouse_bits: u32,
     last_cursor: Option<Instant>,
     cursor_rest: (f32, f32),
     /// Clicks of the controller waiting for the event loop.
     pub synthetic: Vec<(MouseButton, bool)>,
+    /// The same buttons on the mouse itself.
+    pub buttons: SharedButtons,
     /// The cursor's move waiting with them, when the real cursor is not
     /// ours to move (window_show.rs `stays_behind`).
     pointer: Option<winit::dpi::PhysicalPosition<f64>>,
@@ -86,6 +91,104 @@ pub struct State {
     /// AURORA_DEMO_GAME_CONTROL has started: its synthetic gamepad reads as
     /// focused, like the joystick demo's.
     demo_started: bool,
+}
+
+impl State {
+    /// A logout: the next session starts with the microphone closed and the
+    /// avatar walking.
+    pub fn session_ended(&mut self) {
+        self.speaking = false;
+        self.running = false;
+    }
+}
+
+/// The left and right buttons, that the mouse and a controller can hold at the
+/// same time: the window hears of the controller's only while the mouse does
+/// not hold the same one, so letting go of the controller's (or unplugging it)
+/// does not end a drag of the mouse.
+#[derive(Default)]
+pub struct SharedButtons {
+    /// Held on the mouse: left, right.
+    mouse: [bool; 2],
+    /// The controller's left and right pressed for the window, their release
+    /// still to be said: the button each was read as, the right one for a
+    /// left press with Command (app/command_click.rs).
+    said: [Option<usize>; 2],
+    /// The left button held on the mouse is read as the right one: a
+    /// Command-click (app/command_click.rs), until its release.
+    as_right: bool,
+    /// The event the window is reading is the controller's.
+    replaying: bool,
+}
+
+impl SharedButtons {
+    fn index(button: MouseButton) -> Option<usize> {
+        match button {
+            MouseButton::Left => Some(0),
+            MouseButton::Right => Some(1),
+            _ => None,
+        }
+    }
+
+    /// An event of the window, before anything can keep it: the mouse's
+    /// buttons are followed. The release of one held when the focus goes
+    /// never comes.
+    pub fn window_event(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::MouseInput { state, button, .. } if !self.replaying => {
+                if let Some(mut i) = Self::index(*button) {
+                    if i == 0 && std::mem::take(&mut self.as_right) && *state == ElementState::Released {
+                        i = 1;
+                    }
+                    self.mouse[i] = *state == ElementState::Pressed;
+                    // (its release ended the controller's press as well)
+                    if !self.mouse[i] {
+                        for said in &mut self.said {
+                            said.take_if(|read| *read == i);
+                        }
+                    }
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.mouse = [false; 2];
+                self.as_right = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// The left press just followed is a Command-click: what the viewer
+    /// holds from here on is the right button.
+    pub fn left_is_right(&mut self) {
+        if self.replaying {
+            self.said[0] = Some(1);
+        } else {
+            self.mouse = [false, true];
+            self.as_right = true;
+        }
+    }
+
+    /// Whether the event the window is reading is the controller's.
+    pub fn replaying(&self) -> bool {
+        self.replaying
+    }
+
+    /// What the window is to hear of the controller's button: nothing while
+    /// the same one is held already, and a release for the button its press
+    /// was read as.
+    fn tells(&mut self, button: MouseButton, pressed: bool) -> Option<MouseButton> {
+        let Some(i) = Self::index(button) else { return Some(button) };
+        let before = self.said[i].take();
+        if pressed {
+            if self.mouse[i] || self.said.contains(&Some(i)) {
+                return None;
+            }
+            self.said[i] = Some(i);
+            return Some(button);
+        }
+        let read = before.filter(|read| !self.mouse[*read])?;
+        Some([MouseButton::Left, MouseButton::Right][read])
+    }
 }
 
 /// updateFlycamCursorVisibility: the cursor hides while the flycam flies.
@@ -151,21 +254,33 @@ impl App {
         gc.keyboard_flags = 0;
         gc.actions = None;
         let due = gc.engine.compute(&self.settings.game_control, &frame);
-        if gc.capturing {
-            return;
-        }
+        let capturing = gc.capturing;
         let in_world = self.in_world();
         // (the deadline waits while the region does not take it: the first
         // frame where it does sends at once)
-        if due && in_world && self.world.game_control_enabled() {
+        if due && !capturing && in_world && self.world.game_control_enabled() {
             let packet = self.game_control.engine.packet(now);
             self.send(NetCommand::GameControlData(packet));
         }
         let s = &self.settings.game_control;
         let gc = &mut self.game_control;
-        let drives = !self.settings.gamepad.enabled && gc.engine.enabled() && in_world && mode != Mode::None && s.mode_enabled(mode);
+        let mode_on = s.mode_enabled(mode);
+        let drives = !self.settings.gamepad.enabled && gc.engine.enabled() && in_world && !capturing && mode != Mode::None && mode_on;
+        // the microphone it opened is not left on once no controller can close
+        // it (unplugged, its mode turned off), and the button or key held to talk closes it as it is let go of
+        // (LLVoiceClient::inputUserControlState)
+        let held = self.mic_button_held
+            || self
+                .settings
+                .keybinds
+                .held(crate::keybinds::Action::PushToTalk, &self.down, self.mods());
+        let gc = &mut self.game_control;
+        gc.speaking &=
+            !held && in_world && mode_on && self.settings.audio.mic_hold && !self.settings.gamepad.enabled && gc.engine.enabled();
         if !drives {
-            gc.mouse_bits = 0;
+            // unplugged, or its battery gone, with a button held: the window
+            // and the simulator still have to hear of the release
+            self.game_control_let_go();
             return;
         }
         let a = actions::agent_actions(&gc.engine, &mut gc.run);
@@ -325,7 +440,8 @@ impl App {
         if misc & actions::TOGGLE_SPEAK != 0 {
             // LLVoiceClient::toggleUserPTTState
             if self.settings.audio.mic_hold {
-                self.mic_button_held = !self.mic_button_held;
+                // (never opened where speaking is denied, as `toggle_mic`)
+                self.game_control.speaking = !self.game_control.speaking && self.speak_denied().is_none();
             } else {
                 self.toggle_mic();
             }
@@ -493,12 +609,17 @@ impl App {
             winit::application::ApplicationHandler::window_event(self, event_loop, id, event);
         }
         for (button, pressed) in std::mem::take(&mut self.game_control.synthetic) {
+            let Some(button) = self.game_control.buttons.tells(button, pressed) else {
+                continue;
+            };
             let event = WindowEvent::MouseInput {
                 device_id: winit::event::DeviceId::dummy(),
                 state: if pressed { ElementState::Pressed } else { ElementState::Released },
                 button,
             };
+            self.game_control.buttons.replaying = true;
             winit::application::ApplicationHandler::window_event(self, event_loop, id, event);
+            self.game_control.buttons.replaying = false;
         }
     }
 
@@ -517,12 +638,22 @@ impl App {
         }
     }
 
-    /// Step 10: the stick's run, sent like a run toggle.
+    /// Nothing is held on a controller any more: its mouse buttons are
+    /// released and its run ends.
+    pub(super) fn game_control_let_go(&mut self) {
+        self.game_control.run = Default::default();
+        self.game_control_clicks(0);
+        self.game_control_set_run(false);
+    }
+
+    /// Step 10: the stick's run, sent like a run toggle. A stick back at its
+    /// centre ends it, also at once from full deflection (or its controller
+    /// gone, another one still there).
     fn game_control_run(&mut self, a: &actions::AgentActions) {
-        if !a.analog_movement {
-            return;
-        }
-        let running = a.running && !self.world.rlva.has("temprun");
+        self.game_control_set_run(a.analog_movement && a.running && !self.world.rlva.has("temprun"));
+    }
+
+    fn game_control_set_run(&mut self, running: bool) {
         if running != self.game_control.running {
             self.game_control.running = running;
             if !self.always_run && self.temp_run.is_none() && !self.joystick.running {
@@ -673,5 +804,93 @@ impl App {
                 g.window.set_cursor_visible(!hidden);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mouse(button: MouseButton, pressed: bool) -> WindowEvent {
+        WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: if pressed { ElementState::Pressed } else { ElementState::Released },
+            button,
+        }
+    }
+
+    #[test]
+    fn a_controller_let_go_of_does_not_release_a_button_the_mouse_holds() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let mut b = SharedButtons::default();
+        // alone: both its press and its release are said
+        assert!(b.tells(right, true).is_some() && b.tells(right, false).is_some());
+        // the mouse holds it first
+        b.window_event(&mouse(right, true));
+        assert!(b.tells(right, true).is_none() && b.tells(right, false).is_none());
+        assert!(
+            b.tells(left, true).is_some() && b.tells(left, false).is_some(),
+            "the other button is its own"
+        );
+        // the mouse lets go while the controller holds: said once
+        assert!(b.tells(right, true).is_none());
+        b.window_event(&mouse(right, false));
+        assert!(b.tells(right, false).is_none());
+        // the controller first, the mouse after it
+        assert!(b.tells(right, true).is_some());
+        b.window_event(&mouse(right, true));
+        assert!(b.tells(right, false).is_none(), "the mouse still holds it");
+        b.window_event(&mouse(right, false));
+        // both, the mouse let go of first: that release ended the press
+        assert!(b.tells(right, true).is_some());
+        b.window_event(&mouse(right, true));
+        b.window_event(&mouse(right, false));
+        assert!(b.tells(right, false).is_none());
+        // the focus goes with the button held: its release never comes
+        b.window_event(&mouse(right, true));
+        b.window_event(&WindowEvent::Focused(false));
+        assert!(b.tells(right, true).is_some() && b.tells(right, false).is_some());
+        // a Command-click holds the right button, not the left one, and its
+        // release is the left button's
+        b.window_event(&mouse(left, true));
+        b.left_is_right();
+        assert!(
+            b.tells(left, true).is_some() && b.tells(left, false).is_some(),
+            "the left one is free"
+        );
+        assert!(b.tells(right, true).is_none() && b.tells(right, false).is_none());
+        b.window_event(&mouse(left, false));
+        assert_eq!(b.mouse, [false; 2]);
+        b.window_event(&mouse(left, true));
+        assert!(
+            b.tells(left, true).is_none() && b.tells(left, false).is_none(),
+            "a plain click after it"
+        );
+        b.window_event(&mouse(left, false));
+        // the controller's own Command-click: its release is the right
+        // button's, whatever the mouse's left one does meanwhile
+        assert_eq!(b.tells(left, true), Some(left));
+        b.replaying = true;
+        b.left_is_right();
+        b.replaying = false;
+        assert_eq!(b.mouse, [false; 2]);
+        assert!(b.tells(right, true).is_none(), "held already");
+        b.window_event(&mouse(left, true));
+        b.window_event(&mouse(left, false));
+        assert_eq!(b.tells(left, false), Some(right));
+        assert!(b.tells(left, false).is_none(), "said once");
+        // the mouse's right button let go of ended it
+        assert_eq!(b.tells(left, true), Some(left));
+        b.replaying = true;
+        b.left_is_right();
+        b.replaying = false;
+        b.window_event(&mouse(right, true));
+        b.window_event(&mouse(right, false));
+        assert!(b.tells(left, false).is_none());
+        // its own events are not the mouse's
+        b.replaying = true;
+        b.window_event(&mouse(right, true));
+        b.replaying = false;
+        assert_eq!(b.mouse, [false; 2]);
     }
 }
