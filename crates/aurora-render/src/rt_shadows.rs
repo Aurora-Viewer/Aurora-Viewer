@@ -4565,19 +4565,12 @@ impl TraceLight<'_> {
     }
 
     fn sky(&self) -> crate::rt_light_changes::SkyLight {
-        let rgb = |c: [f32; 4]| glam::Vec3::new(c[0], c[1], c[2]);
-        // the ambient gain (`ground_color`'s w), so that its jump is seen too
-        let ambient = |c: [f32; 4]| rgb(c) * self.ground_color[3];
-        crate::rt_light_changes::SkyLight {
-            sun: self.sun_up.then(|| self.sun_dir.normalize_or(glam::Vec3::Z)),
-            sun_color: rgb(self.sun_color),
-            zenith: ambient(self.sky_zenith),
-            horizon: ambient(self.sky_horizon),
-            ground: ambient(self.ground_color),
-            share: self.traced_ambient,
-            // (`sky_horizon`'s w)
-            mirror: self.sky_horizon[3],
-        }
+        crate::rt_light_changes::SkyLight::of_frame(
+            self.sun_up.then(|| self.sun_dir.normalize_or(glam::Vec3::Z)),
+            self.sun_color,
+            [self.sky_zenith, self.sky_horizon, self.ground_color],
+            self.traced_ambient,
+        )
     }
 }
 
