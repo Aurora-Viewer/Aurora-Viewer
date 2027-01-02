@@ -32,6 +32,8 @@ pub(crate) fn env_wgsl() -> &'static str {
 pub mod adapter_choice;
 #[cfg(test)]
 mod alpha_mask_tests;
+#[cfg(test)]
+mod alpha_tests;
 pub mod arena;
 mod aurora_map;
 /// How dark it is for what the sky shows at night only (the northern
@@ -674,6 +676,15 @@ fn object_joint_products(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<
 /// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let mut source = object_joint_products(water_shader_source(&["object.wgsl"], crate::object_wgsl()));
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1") && std::env::var("AURORA_ALPHA_CHECK").as_deref() == Ok("1") {
+        log::info!("alpha decision comparison: magenta marks a blended alpha mismatch");
+        source = source
+            .replace(
+                "const ALPHA_DECISION_CHECK: bool = false;",
+                "const ALPHA_DECISION_CHECK: bool = true;",
+            )
+            .into();
+    }
     if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
         source = two_lamp_walks(&source).into();
     }
@@ -1816,19 +1827,16 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         assert!(lines.contains(&line), "{what}: `{line}` not found in\n{}", lines.join("\n"));
     }
 
-    /// The four number tables of the Avatar Studio's sky stay vectors: as
-    /// arrays read by the loop's index they made AMD's Windows driver reset
-    /// the card once splashes were drawn, whose shader holds that sky too
-    /// (#6763).
+    /// Dynamically indexed local arrays in the studio sky made AMD's
+    /// Windows driver reset the card when drawing splashes (#6763).
     #[test]
-    fn the_studio_sky_reads_its_numbers_from_vectors() {
-        let sky = fn_lines(crate::common_wgsl(), "studio_sky_color");
-        for table in ["bases", "heights", "speeds", "phases"] {
-            let vector = format!("let {table} = vec4<f32>(");
-            assert!(sky.iter().any(|line| line.starts_with(&vector)), "{table} is not a vec4<f32>");
+    fn the_studio_sky_uses_four_waves_without_local_arrays() {
+        let common = crate::common_wgsl();
+        let sky = fn_lines(common, "studio_sky_color");
+        assert_eq!(sky.iter().filter(|line| line.contains("studio_aurora_wave(")).count(), 4);
+        for line in sky.iter().chain(&fn_lines(common, "studio_aurora_wave")) {
+            assert!(line.starts_with("//") || !line.contains("array<"), "{line}");
         }
-        let array = sky.iter().find(|line| !line.starts_with("//") && line.contains("array<f32"));
-        assert_eq!(array, None, "an array of numbers in the studio's sky");
     }
 
     /// Without MSAA the masked faces of scene pass A pass only the surface
@@ -1844,9 +1852,19 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         let src = crate::object_wgsl();
         // the scene pass: alpha of the material, tested against the cutoff
         let material = fn_lines(src, "eval_material_base");
-        has_line(&material, "var base_s = vec4<f32>(1.0);", "reserved white base texel");
-        has_line(&material, "if (kind == 0u || rec.tex.x != 0u) {", "always sample the generic path");
-        has_line(&material, "base_s = sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        let texel = fn_lines(src, "material_base_texel");
+        has_line(&texel, "return vec4<f32>(1.0);", "reserved white base texel");
+        has_line(
+            &texel,
+            "if ((!BLEND_DIFFUSE && blend_class() == 0u) || rec.tex.x != 0u) {",
+            "always sample the generic path",
+        );
+        has_line(&texel, "return sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        has_line(
+            &fn_lines(src, "eval_material"),
+            "return eval_material_sampled(in, front, material_base_texel(in));",
+            "material uses the base texel",
+        );
         has_line(
             &material,
             "m.color = vec4<f32>(base_s.rgb, base_s.a * rec.base_color.a);",
@@ -1885,7 +1903,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         for entry in ["fs_mask", "fs_mask_g"] {
             let lines = fn_lines(src, entry);
             has_line(&lines, "let m = eval_material(in, front);", entry);
-            has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
+            has_line(&lines, "let alpha = mask_color(*rec, m.color).a;", entry);
         }
         let mask = fn_lines(src, "mask_color");
         has_line(&mask, "let cutoff = mask_cutoff(rec);", "mask_color cutoff");

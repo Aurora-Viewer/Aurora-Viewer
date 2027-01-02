@@ -200,7 +200,8 @@ fn portal_noise(p: vec2<f32>) -> f32 {
         mix(portal_hash(cell + vec2<f32>(0.0, 1.0)), portal_hash(cell + vec2<f32>(1.0)), u.x), u.y);
 }
 
-fn portal_surface(rec: DrawRecord, uv: vec2<f32>, aa: f32) -> PortalSurface {
+fn portal_surface(rec_idx: u32, uv: vec2<f32>, aa: f32) -> PortalSurface {
+    let rec = &records[rec_idx];
     let q = (uv * 2.0 - vec2<f32>(1.0)) * PORTAL_SURFACE_SCALE;
     let r = length(q);
     let angle = atan2(q.y, q.x);
@@ -2866,14 +2867,13 @@ fn diffuse_shadow_surface(clip: vec4<f32>, p: vec3<f32>, normal: vec3<f32>, n: v
 
 // Leave the diffuse texel in sRGB until shade_material. Rejected
 // fragments need neither colour conversion nor lighting.
-fn diffuse_material(in: VsOut, front: bool) -> Material {
+fn diffuse_material(in: VsOut, front: bool, texel: vec4<f32>) -> Material {
     let rec = records[in.record];
     var m: Material;
     // An untiled glass pane often has only a face tint. Slot zero is
     // the reserved white texel, including its alpha (textures::WHITE).
     m.color = rec.base_color;
     if (rec.tex.x != 0u) {
-        let texel = sample_tex(rec.tex.x, in.uv);
         let tinted = texel * rec.base_color;
         m.color = vec4<f32>(select(tinted.rgb, texel.rgb, in.waterline.w < 0.0), tinted.a);
     }
@@ -2908,26 +2908,41 @@ fn diffuse_material(in: VsOut, front: bool) -> Material {
     return m;
 }
 
+// The generic material samples even slot zero. Specialized blends can
+// use the reserved white texel directly, including its alpha.
+fn material_base_texel(in: VsOut) -> vec4<f32> {
+    let rec = &records[in.record];
+    if ((!BLEND_DIFFUSE && blend_class() == 0u) || rec.tex.x != 0u) {
+        return sample_tex(rec.tex.x, in.uv);
+    }
+    return vec4<f32>(1.0);
+}
+
 fn eval_material(in: VsOut, front: bool) -> Material {
+    return eval_material_sampled(in, front, material_base_texel(in));
+}
+
+// The blended pass has already read the base texel for coverage.
+fn eval_material_sampled(in: VsOut, front: bool, base_s: vec4<f32>) -> Material {
     if (BLEND_DIFFUSE) {
-        return diffuse_material(in, front);
+        return diffuse_material(in, front, base_s);
     }
     // Each effect returns the material it is given where no palette carries
     // its mark: a scene with one alone is not drawn with the other's code.
     // snow_glint starts at zero for each fragment.
     if (FOLD_AVATAR_NO_WATER && FOLD_AVATAR_NO_SNOW) {
-        return eval_material_base(in, front);
+        return eval_material_base(in, front, base_s);
     }
     if (FOLD_AVATAR_NO_SNOW) {
-        return avatar_wet_on(eval_material_base(in, front), in);
+        return avatar_wet_on(eval_material_base(in, front, base_s), in);
     }
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
     if (FOLD_AVATAR_NO_WATER) {
-        return avatar_snow_on(eval_material_base(in, front), in, front, d);
+        return avatar_snow_on(eval_material_base(in, front, base_s), in, front, d);
     }
-    return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
+    return avatar_snow_on(avatar_wet_on(eval_material_base(in, front, base_s), in), in, front, d);
 }
 
 // Fragment override for dry Exact and sorted colour draws. Zero keeps all
@@ -2945,29 +2960,27 @@ fn blend_class() -> u32 {
 // The roughness a face's traced reflection is chosen by, widened by the grain
 // of its normal map (`eval_material_base` says why). `across`, `down`: the
 // map's coordinates from a pixel to the next.
-fn grain_roughness(rec: DrawRecord, roughness: f32, uv: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> f32 {
-    let map_size = tex_size(rec.tex.y);
+fn grain_roughness(normal_map: u32, roughness: f32, uv: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> f32 {
+    let map_size = tex_size(normal_map);
     let texels = max(length(across * map_size), length(down * map_size));
     let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
     let still = uv + across * frame_jitter().x + down * frame_jitter().y;
-    let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
+    let wide = sample_tex_level(normal_map, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
     let grain = toksvig_variance(length(wide)) * share;
     return max(roughness, min(specular_aa_roughness(roughness, grain), GRAIN_ROUGH_MAX));
 }
 
-fn eval_material_base(in: VsOut, front: bool) -> Material {
+fn eval_material_base(in: VsOut, front: bool, base_s: vec4<f32>) -> Material {
     set_shadow_surface(in.clip, in.world_pos, in.normal);
+    let rec = &records[in.record];
     let kind = blend_class();
     if (kind == 0u) {
-        portal_clip(records[in.record], in.world_pos);
+        if ((frame_light_mode_w() & NO_PORTAL) == 0u && (rec.flags.x & FLAG_PORTAL_CLIP) != 0u) {
+            portal_clip(*rec, in.world_pos);
+        }
         rez_fw = fwidth(in.world_pos);
     }
-    let rec = records[in.record];
     var m: Material;
-    var base_s = vec4<f32>(1.0);
-    if (kind == 0u || rec.tex.x != 0u) {
-        base_s = sample_tex(rec.tex.x, in.uv);
-    }
     blend_raw_alpha = base_s.a * rec.base_color.a;
     // each map with its own transform (legacy and PBR materials). A map the
     // face does not have is the one texel of its reserved texture
@@ -3102,7 +3115,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // same branch.)
     m.own_roughness = m.roughness;
     if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
-        m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));
+        m.own_roughness = grain_roughness(rec.tex.y, m.roughness, in.uv_n, dpdx(in.uv_n), dpdy(in.uv_n));
     }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if (legacy) {
@@ -3224,7 +3237,7 @@ fn legacy_glare_alpha(unlit: f32) -> f32 {
 // local light highlights are separate (legacy_local, legacy_local_spec), as
 // LL adds them in another pass (multiPointLightF).
 fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>,
-                world_pos: vec3<f32>, frag: vec2<f32>, shadow: f32, sun_lin: vec3<f32>, sky_scale: f32) -> vec3<f32> {
+                world_pos: vec3<f32>, frag: vec2<f32>, shadow: f32, sun_lin: vec3<f32>, reuse_probes: bool) -> vec3<f32> {
     var col = col_in;
     if (spec.a <= 0.0 && env <= 0.0) {
         return mix(col, base, unlit);
@@ -3233,7 +3246,12 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     // The glossy and sharp lookups can each replace the reflected sky.
     // Keep both validity checks, including when a probe misses.
     var both: ProbePair;
-    if (probes_on()) {
+    // Only legacy faces can reuse the probe walk. Snow can add a
+    // different gloss to PBR faces after their own radiance lookup.
+    if (reuse_probes) {
+        both.a = legacy_probe_gloss;
+        both.b = legacy_probe_env;
+    } else if (probes_on()) {
         both = sample_probes_pair(
             probe_point(world_pos, n),
             frag,
@@ -3250,7 +3268,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     let check = DEBUG_PATH && (frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u;
     var sky = vec3<f32>(0.0);
     if (!read_skip() || check || !glossy || (env > 0.0 && !sharp)) {
-        sky = sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * sky_scale * (0.35 + 0.65 * shadow) * screen_sky(frag);
+        sky = sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * (0.35 + 0.65 * shadow) * screen_sky(frag);
     }
     var gloss_sky = select(sky, both.a.rgb * probe_pass_radiance(), glossy);
     var env_sky = select(sky, both.b.rgb * probe_pass_radiance(), sharp);
@@ -3296,14 +3314,14 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
 // material with an environment, or a glossy one with a local light or a
 // projector over it (the sun's highlight never glares). A glossy hair far
 // from any local light keeps leaving before the lighting (fs_blend).
-fn legacy_may_glare(rec: DrawRecord, m: Material, world_pos: vec3<f32>, frag: vec2<f32>) -> bool {
-    if (blend_class() == FLAG_PBR || (rec.flags.x & FLAG_LEGACY_MAT) == 0u || !legacy_glare_on()) {
+fn legacy_may_glare(record: u32, env: f32, gloss: f32, world_pos: vec3<f32>, frag: vec2<f32>) -> bool {
+    if (blend_class() == FLAG_PBR || (records[record].flags.x & FLAG_LEGACY_MAT) == 0u || !legacy_glare_on()) {
         return false;
     }
-    if (m.legacy_env > 0.0) {
+    if (env > 0.0) {
         return true;
     }
-    if (m.legacy_spec.a <= 0.0) {
+    if (gloss <= 0.0) {
         return false;
     }
     let lights = light_walk(world_pos, frag);
@@ -3586,18 +3604,18 @@ fn rez_hologram(col: vec3<f32>, in: VsOut, n: vec3<f32>, g: f32, h: f32, t: f32,
 
 // The effect's progress, 0 to 1, over the time held above the mode's byte
 // (ms).
-fn rez_progress(rec: DrawRecord, elapsed: f32) -> f32 {
-    return clamp(elapsed * 1000.0 / max(f32((rec.rez.y >> 8u) & 0xfffu), 1.0), 0.0, 1.0);
+fn rez_progress(rez: vec4<u32>, elapsed: f32) -> f32 {
+    return clamp(elapsed * 1000.0 / max(f32((rez.y >> 8u) & 0xfffu), 1.0), 0.0, 1.0);
 }
 
 // Where the line is (world height) and its half width. A derez brings it
 // down in the first part of its time (`REZ_DEREZ_LINE`), then the grid it
 // left fades out from the top (`rez_alpha`).
-fn rez_line(rec: DrawRecord, elapsed: f32) -> vec2<f32> {
-    let bottom = bitcast<f32>(rec.rez.z);
-    let height = max(bitcast<f32>(rec.rez.w), 0.05);
-    var t = rez_progress(rec, elapsed);
-    let derez = (rec.rez.y & 0xffu) == REZ_DEREZ;
+fn rez_line(rez: vec4<u32>, elapsed: f32) -> vec2<f32> {
+    let bottom = bitcast<f32>(rez.z);
+    let height = max(bitcast<f32>(rez.w), 0.05);
+    var t = rez_progress(rez, elapsed);
+    let derez = (rez.y & 0xffu) == REZ_DEREZ;
     if (derez) {
         t = clamp(t / REZ_DEREZ_LINE, 0.0, 1.0);
     }
@@ -3611,74 +3629,78 @@ fn rez_line(rec: DrawRecord, elapsed: f32) -> vec2<f32> {
 }
 
 // A derez's fading front, in heights from the bottom (above 1: none yet).
-fn rez_fade_front(rec: DrawRecord, elapsed: f32) -> f32 {
-    let t = clamp((rez_progress(rec, elapsed) - REZ_DEREZ_LINE) / (1.0 - REZ_DEREZ_LINE), 0.0, 1.0);
+fn rez_fade_front(rez: vec4<u32>, elapsed: f32) -> f32 {
+    let t = clamp((rez_progress(rez, elapsed) - REZ_DEREZ_LINE) / (1.0 - REZ_DEREZ_LINE), 0.0, 1.0);
     return 1.08 - 1.16 * t;
 }
 
 // Opacity of a derezzing face (drawn blended while it lasts: rez.rs): the
 // grid goes from the top down. 1 for every other face.
-fn rez_alpha(rec: DrawRecord, in: VsOut) -> f32 {
+fn rez_alpha(record: u32, world_z: f32) -> f32 {
     if (BLEND_DIFFUSE || blend_class() != 0u) {
         return 1.0;
     }
-    if ((rec.rez.y & 0xffu) != REZ_DEREZ) {
+    let rez = records[record].rez;
+    if ((rez.y & 0xffu) != REZ_DEREZ) {
         return 1.0;
     }
-    let elapsed = f32(bitcast<i32>(frame.anim_clock.x - rec.rez.x)) * 0.001;
-    let bottom = bitcast<f32>(rec.rez.z);
-    let height = max(bitcast<f32>(rec.rez.w), 0.05);
-    let h = (in.world_pos.z - bottom) / height;
-    let front = rez_fade_front(rec, elapsed);
+    let elapsed = f32(bitcast<i32>(frame.anim_clock.x - rez.x)) * 0.001;
+    let bottom = bitcast<f32>(rez.z);
+    let height = max(bitcast<f32>(rez.w), 0.05);
+    let h = (world_z - bottom) / height;
+    let front = rez_fade_front(rez, elapsed);
     return 1.0 - smoothstep(front - 0.08, front, h);
 }
 
 // Whether a face still shows the grey texel of a texture loading: its
 // base texture's slot points at the shared placeholder layer
 // (`textures::PLACEHOLDER`, slot 4) until its first texels arrive.
-fn rez_still_grey(rec: DrawRecord) -> bool {
-    return tex_loc.values[rec.tex.x] == tex_loc.values[4u];
+fn rez_still_grey(tex_x: u32) -> bool {
+    return tex_loc.values[tex_x] == tex_loc.values[4u];
 }
 
 // Height of the fragment within its object (0 bottom, 1 top), for the
 // gradient: the record's own bounds, or (none given) from its placement,
 // the prim's height in its model matrix (a worn or rigged face, placed by
 // the GPU, takes the middle).
-fn rez_height(rec: DrawRecord, in: VsOut) -> f32 {
+fn rez_height(rec_idx: u32, world_z: f32) -> f32 {
+    let rec = &records[rec_idx];
     let height = bitcast<f32>(rec.rez.w);
     if (height > 0.0) {
-        return clamp((in.world_pos.z - bitcast<f32>(rec.rez.z)) / height, 0.0, 1.0);
+        return clamp((world_z - bitcast<f32>(rec.rez.z)) / height, 0.0, 1.0);
     }
     if ((rec.flags.x & (FLAG_ANCHORED | FLAG_SKINNED)) != 0u) {
         return 0.5;
     }
     let half = max(0.5 * length(rec.model[2].xyz), 0.025);
-    return clamp((in.world_pos.z - rec.model[3].z + half) / (2.0 * half), 0.0, 1.0);
+    return clamp((world_z - rec.model[3].z + half) / (2.0 * half), 0.0, 1.0);
 }
 
-fn rez_apply(rec: DrawRecord, in: VsOut, n: vec3<f32>, col: vec3<f32>) -> vec3<f32> {
+fn rez_apply(in: VsOut, n: vec3<f32>, col: vec3<f32>) -> vec3<f32> {
     if (BLEND_DIFFUSE) {
         return col;
     }
-    var mode = rec.rez.y & 0xffu;
+    let rec = &records[in.record];
+    let rez = rec.rez;
+    var mode = rez.y & 0xffu;
     if (mode == 0u) {
         // with the effect on (frame.rez_gradient[1].w), a face still
         // showing the grey of a texture loading is the grid instead, until
         // its own texture comes (no grey, and no face waits for another)
-        if (frame.rez_gradient[1].w < 0.5 || !rez_still_grey(rec)) {
+        if (frame.rez_gradient[1].w < 0.5 || !rez_still_grey(rec.tex.x)) {
             return col;
         }
         mode = REZ_HOLOGRAM;
     }
     // (a look of its own above the line's length, else the frame's)
-    let own_style = rec.rez.y >> 20u;
+    let own_style = rez.y >> 20u;
     let style = select(u32(frame.rez_gradient[0].w), own_style, own_style != 0u);
     // (the grid of a face with no effect of its own runs on the clock, its
     // lines already traced)
-    let elapsed = select(f32(frame.anim_clock.x) * 0.001, f32(bitcast<i32>(frame.anim_clock.x - rec.rez.x)) * 0.001, rec.rez.y != 0u);
-    let bottom = bitcast<f32>(rec.rez.z);
-    let height = max(bitcast<f32>(rec.rez.w), 0.05);
-    let h = rez_height(rec, in);
+    let elapsed = select(f32(frame.anim_clock.x) * 0.001, f32(bitcast<i32>(frame.anim_clock.x - rez.x)) * 0.001, rez.y != 0u);
+    let bottom = bitcast<f32>(rez.z);
+    let height = max(bitcast<f32>(rez.w), 0.05);
+    let h = rez_height(in.record, in.world_pos.z);
     let level = rez_level(n);
     if (mode == REZ_HOLOGRAM) {
         // the gradient from the bottom up; its lines trace in from the
@@ -3693,11 +3715,11 @@ fn rez_apply(rec: DrawRecord, in: VsOut, n: vec3<f32>, col: vec3<f32>) -> vec3<f
     }
     if (mode == REZ_FADE) {
         // loaded with no line for it: the grid gives way to the textures
-        let t = rez_progress(rec, elapsed);
+        let t = rez_progress(rez, elapsed);
         let holo = rez_hologram(col, in, n, h, h, elapsed, style);
         return mix(holo, col, t * t * (3.0 - 2.0 * t));
     }
-    let lb = rez_line(rec, elapsed);
+    let lb = rez_line(rez, elapsed);
     let above = in.world_pos.z - lb.x;
     let band = lb.y;
     if (mode == REZ_GLINT) {
@@ -3706,7 +3728,7 @@ fn rez_apply(rec: DrawRecord, in: VsOut, n: vec3<f32>, col: vec3<f32>) -> vec3<f
         // as without the glint), the others show their surface, with a
         // short trail under the line
         var base = col;
-        if (frame.rez_gradient[1].w >= 0.5 && rez_still_grey(rec)) {
+        if (frame.rez_gradient[1].w >= 0.5 && rez_still_grey(rec.tex.x)) {
             base = rez_hologram(col, in, n, h, h, f32(frame.anim_clock.x) * 0.001, style);
         }
         let below = 1.0 - smoothstep(-band * 0.5, band * 0.5, above);
@@ -3730,7 +3752,7 @@ fn rez_apply(rec: DrawRecord, in: VsOut, n: vec3<f32>, col: vec3<f32>) -> vec3<f
     c = c + mix(rez_gradient(0.0), vec3<f32>(1.0), 0.65) * core * 5.0 + rez_gradient(0.15) * halo * 1.6;
     if (mode == REZ_DEREZ) {
         // the fading front, in the gradient's deep end
-        let hf = (in.world_pos.z - bottom) / height - rez_fade_front(rec, elapsed);
+        let hf = (in.world_pos.z - bottom) / height - rez_fade_front(rez, elapsed);
         c = c + rez_gradient(1.0) * exp(-pow(hf / 0.03, 2.0)) * 2.0 * level;
     }
     return c;
@@ -3744,15 +3766,16 @@ fn rez_level(n: vec3<f32>) -> f32 {
 
 // What the effect adds to the glow pass (fs_glow): the line and, softly,
 // the lines of the grid.
-fn rez_glow(rec: DrawRecord, in: VsOut) -> f32 {
+fn rez_glow(rec_idx: u32, in: VsOut) -> f32 {
     if (BLEND_DIFFUSE || blend_class() != 0u) {
         return 0.0;
     }
-    let mode = rec.rez.y & 0xffu;
+    let rez = records[rec_idx].rez;
+    let mode = rez.y & 0xffu;
     if (mode == 0u) {
         return 0.0;
     }
-    let elapsed = f32(bitcast<i32>(frame.anim_clock.x - rec.rez.x)) * 0.001;
+    let elapsed = f32(bitcast<i32>(frame.anim_clock.x - rez.x)) * 0.001;
     let n = normalize(in.normal);
     let grid = rez_lines(in.world_pos, n, 0.25) * 0.25;
     if (mode == REZ_HOLOGRAM) {
@@ -3761,7 +3784,7 @@ fn rez_glow(rec: DrawRecord, in: VsOut) -> f32 {
     if (mode == REZ_FADE) {
         return 0.0;
     }
-    let lb = rez_line(rec, elapsed);
+    let lb = rez_line(rez, elapsed);
     let above = in.world_pos.z - lb.x;
     let line = exp(-pow(above / (lb.y * 1.2), 2.0)) * rez_level(n);
     if (mode == REZ_GLINT) {
@@ -3782,6 +3805,34 @@ fn face_glow(emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3
     return emissive + base * clamp(unlit, 0.0, 1.0) * (1.0 - clamp(env, 0.0, 1.0));
 }
 
+fn reset_traced_layer() {
+    if (!TRACE_PATH || !FOLD_BLEND_SHADE) { return; }
+    if (traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH) || (TRACE_PATH && (frame_light_mode_z() & LOCAL_TRACED) != 0u)) {
+        traced_room_share = 1.0;
+    }
+    if (traced_mode(TRACED_INDIRECT)) {
+        screen_gi_weight = 1.0;
+        fiber_sky = vec2<f32>(1.0);
+        fiber_bounce = vec3<f32>(0.0);
+        layer_sky = vec2<f32>(1.0);
+        layer_bounce = vec3<f32>(0.0);
+    }
+    if (traced_mode(TRACED_BLEND_DEPTH)) {
+        has_layer_direct = false;
+        layer_ao = 1.0;
+        layer_lamps = vec3<f32>(1.0);
+        layer_sun = vec4<f32>(1.0);
+        fiber_direct = false;
+        layer_confidence = 0.0;
+        layer_lamp_share = 0.0;
+    }
+}
+
+fn snow_glint_term(sh: f32) -> vec3<f32> {
+    if (FOLD_AVATAR_NO_SNOW) { return vec3<f32>(0.0); }
+    return snow_glint * sh;
+}
+
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
 // screen-space derivative (explicit levels and comparisons only): a fragment
 // may be discarded between `eval_material` and this (fs_blend).
@@ -3797,7 +3848,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         }
         m.color = vec4<f32>(linear, m.color.a);
     }
-    let rec = records[in.record];
+    let rec = &records[in.record];
     let kind = blend_class();
     if (kind == FLAG_PBR) {
         var base = rec.base_color.rgb;
@@ -3835,27 +3886,15 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     screen_share = 1.0;
     contact_share = 1.0;
     contact_glass = 1.0;
-    traced_room_share = 1.0;
-    screen_gi_weight = 1.0;
-    fiber_sky = vec2<f32>(1.0);
-    fiber_bounce = vec3<f32>(0.0);
-    layer_sky = vec2<f32>(1.0);
-    layer_bounce = vec3<f32>(0.0);
-    has_layer_direct = false;
-    layer_ao = 1.0;
-    layer_lamps = vec3<f32>(1.0);
-    layer_sun = vec4<f32>(1.0);
-    fiber_direct = false;
-    layer_confidence = 0.0;
-    layer_lamp_share = 0.0;
-    if (BLEND_DIFFUSE || kind != 0u || (rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
+    reset_traced_layer();
+    if (FOLD_BLEND_SHADE && (BLEND_DIFFUSE || kind != 0u || (rec.flags.x & FLAG_ALPHA_BLEND) != 0u)) {
         let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         var coverage = m.color.a;
         // A fibre guide can only reduce the alpha. Below the threshold
         // both shares are zero, and tracing alone reads the coverage again.
         // receiver_coverage leaves every alpha below 0.5 unchanged.
         if (coverage >= SCREEN_BLEND_ALPHA || (TRACE_PATH && coverage >= 0.5)) {
-            coverage = receiver_coverage(rec, in.uv, coverage);
+            coverage = receiver_coverage(*rec, in.uv, coverage);
         }
         let share = blend_screen_share(coverage);
         let screen = frame_misc().x > 0.5;
@@ -3894,7 +3933,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
                 read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
             }
         }
-        if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
+        if (TRACE_PATH && !fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
                 (traced_mode(TRACED_INDIRECT | TRACED_BLEND_DEPTH) || (TRACE_PATH && (frame_light_mode_z() & LOCAL_TRACED) != 0u))) {
             // The last mip gives the face's typical coverage, independent
             // of zoom. A tinted or uniformly translucent pane keeps the
@@ -4001,12 +4040,12 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             if (BLEND_DIFFUSE) {
                 local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy);
             } else {
-                col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
+                col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), false);
                 local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
             }
         }
         // (and the snow's glints on an avatar, in the sun only: avatar_snow_on)
-        col = (col + m.emissive) * ll_final_scale() + local + snow_glint * sh + caustic_light;
+        col = (col + m.emissive) * ll_final_scale() + local + snow_glint_term(sh) + caustic_light;
         col = darkened(col, face_glow(m.emissive, m.color.rgb, m.unlit, m.legacy_env) * ll_final_scale());
         // (ll_haze scales what it is given by a.atten, then adds its glow)
         own = (local * lamps_left + m.emissive * ll_final_scale()) * a.atten;
@@ -4024,6 +4063,10 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
         let legacy = !pbr_lit;
+        legacy_probe_want = select(0u, select(0u, 1u, m.legacy_spec.a > 0.0) | select(0u, 2u, m.legacy_env > 0.0), legacy);
+        legacy_probe_lod = (1.0 - m.legacy_spec.a) * probe_max_lod();
+        legacy_probe_gloss = vec4<f32>(0.0);
+        legacy_probe_env = vec4<f32>(0.0);
         let seen = seen_as_traced(m, in.clip, in.world_pos);
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, legacy) + m.emissive;
         var lamps = shade_pbr_local;
@@ -4034,7 +4077,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             // environment at the probes' radiance (legacy_light first: both
             // add to legacy_glare, whose sum depends on the order)
             col = legacy_light(col - m.emissive, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, sh,
-                               frame.sun_color.rgb * sun_glass / 3.0, 1.0);
+                               frame.sun_color.rgb * sun_glass / 3.0, legacy);
             let local_spec = legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
             col += local_spec + m.emissive;
             // (what a light below zero takes, by the share that a lamp gives)
@@ -4043,7 +4086,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             lamps_taken *= share;
         }
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
-        col += snow_glint * sh + caustic_light;
+        col += snow_glint_term(sh) + caustic_light;
         col = darkened(col, face_glow(m.emissive, m.color.rgb, m.unlit, m.legacy_env));
         own += lamps * lamps_left;
     }
@@ -4056,7 +4099,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     }
     // Specialized packets have no rez effect and their base map is ready.
     if (kind == 0u) {
-        col = rez_apply(rec, in, m.n, col);
+        col = rez_apply(in, m.n, col);
     }
     let in_water = water_fogs_source(in.world_pos);
     shaded_in_water = in_water;
@@ -4071,8 +4114,9 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // Studio isolation leaves the live avatar and attachments in this pass.
     // Blend the final radiance, preserving material alpha/cutouts and never
     // editing their records. HUDs use fs_hud and scenery carries its own bit.
-    let white = select(0.0, clamp(frame.studio_aurora[3].w, 0.0, 1.0),
-        frame.studio_aurora[3].w > 0.0 && (rec.flags.w & FLAG_STUDIO_STAGE) == 0u);
+    let studio_white = frame_studio_white();
+    let white = select(0.0, clamp(studio_white, 0.0, 1.0),
+        studio_white > 0.0 && (rec.flags.w & FLAG_STUDIO_STAGE) == 0u);
     col = mix(col, vec3<f32>(1.0), white);
     // materialF.glsl (blend): al = max(diffuse alpha, glare) x vertex alpha,
     // the vertex alpha being the face color's (a fullbright face takes the
@@ -4080,7 +4124,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     var alpha = m.color.a;
     let glare = select((rec.flags.x & (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) == (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND),
                        kind == FLAG_LEGACY_MAT, kind != 0u);
-    if (!BLEND_DIFFUSE && glare) {
+    if (FOLD_BLEND_SHADE && !BLEND_DIFFUSE && glare) {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
@@ -4171,12 +4215,12 @@ fn fs_opaque(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4
 
 @fragment
 fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let rec = records[in.record];
+    let rec = &records[in.record];
     let m = eval_material(in, front);
     // Evaluate derivatives before rejection, but do not light uncovered pixels.
     // Zero alpha-to-coverage contributes neither colour nor depth, just as discard.
-    lod_fade_clip(rec, in.clip.xy);
-    let alpha = mask_color(rec, m.color).a;
+    lod_fade_clip(*rec, in.clip.xy);
+    let alpha = mask_color(*rec, m.color).a;
     if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     return vec4<f32>(shade_material(in, m).color.rgb, alpha);
 }
@@ -4205,10 +4249,10 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 
 @fragment
 fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
-    let rec = records[in.record];
+    let rec = &records[in.record];
     let m = eval_material(in, front);
-    lod_fade_clip(rec, in.clip.xy);
-    let alpha = mask_color(rec, m.color).a;
+    lod_fade_clip(*rec, in.clip.xy);
+    let alpha = mask_color(*rec, m.color).a;
     if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     let s = shade_material(in, m);
     var o: GOut;
@@ -4221,7 +4265,7 @@ fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 // Planar reflection passes (water, mirror): clip plane + alpha test.
 @fragment
 fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let rec = records[in.record];
+    let rec = &records[in.record];
     // A mirrored view (water, mirror, the faces of a probe) flips the winding: the side facing
     // its camera is the one rasterized as a back face. Single-sided faces
     // show that side only, as in the Legacy Viewer's culled reflection and
@@ -4231,7 +4275,7 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if (!facing && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
     }
-    lod_fade_clip(rec, in.clip.xy);
+    lod_fade_clip(*rec, in.clip.xy);
     // The clip plane and the alpha mask before the lights, as fs_mask
     // (#2185): a grass blade's empty texels and what lies beyond the water
     // plane were lit in full, then thrown away (#3442: the water reflection
@@ -4265,7 +4309,7 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
 // renderGeomPostDeferred). fs_blend's rules with fs_reflect's side and clip.
 @fragment
 fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let rec = records[in.record];
+    let rec = &records[in.record];
     let facing = front != mirrored_pass();
     if ((!facing && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) || reflection_clip(in.world_pos)) {
         discard;
@@ -4275,11 +4319,11 @@ fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(
     var c = vec4<f32>(0.0);
     var shows = (rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w);
     if (shows && m.color.a < 0.004) {
-        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+        shows = legacy_may_glare(in.record, m.legacy_env, m.legacy_spec.a, in.world_pos, in.clip.xy);
     }
     if (shows) {
         c = shade_material(in, m).color;
-        c.a = c.a * rez_alpha(rec, in);
+        c.a = c.a * rez_alpha(in.record, in.world_pos.z);
     }
     if (c.a < 0.004) {
         if (BLEND_WRITES_DEPTH) {
@@ -4320,15 +4364,21 @@ override BLEND_SPLIT: u32 = 0u;
 // #7017, #6964).
 override BLEND_WRITES_DEPTH: bool = true;
 
+// Replaced only in the offline demo. Keep the reference material's alpha
+// independent of the shortcut so a change on either side is visible.
+const ALPHA_DECISION_CHECK: bool = false;
+
 @fragment
 fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let rec = records[in.record];
+    let rec = &records[in.record];
     // The batch mixes material sidedness: reject single-sided backs before
     // texture samples, keeping glTF doubleSided backs and their flipped normals.
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    // Keep the derivative outside the portal branch, as in fs_blend_once.
+    // Nesting the portal discard under the frame flag fails to compile on M5.
     let portal_aa = max(length(fwidth(in.uv)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
-    if (!BLEND_DIFFUSE && blend_class() == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
-        let surface = portal_surface(rec, in.uv, portal_aa);
+    if (!BLEND_DIFFUSE && blend_class() == 0u && (frame_light_mode_w() & NO_PORTAL) == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
+        let surface = portal_surface(in.record, in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
         let color = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true);
         return vec4<f32>(color * surface.alpha, surface.alpha);
@@ -4336,31 +4386,48 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     // RiggedBlendDepth::Split: the texels at least half covered, then the
     // fainter ones, by the alpha of fs_depth_contact; tested before the
     // material, which the other pass's texels then never evaluate
-    // diffuse_material uses its single colour read for this test.
+    // diffuse_material splits after taking the receiver derivatives.
+    let base = material_base_texel(in);
+    let raw = base.a * rec.base_color.a;
     if (!BLEND_DIFFUSE && BLEND_SPLIT != 0u) {
-        let half = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a >= 0.5;
+        let half = raw >= 0.5;
         if ((BLEND_SPLIT == 1u) != half) {
             discard;
         }
     }
-    let m = eval_material(in, front);
-    var c = vec4<f32>(0.0);
-    // Blended and alpha-tested: the hair, eyelashes and skirt of a system
-    // avatar (LLDrawPoolAvatar::beginPostDeferredPass, minimum alpha).
-    var shows = (rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w);
-    // a legacy material's empty texels may still glare (materialF.glsl has
-    // no early test): lit first, their alpha is known after shade_material
-    if (BLEND_EARLY_DISCARD && shows && m.color.a < 0.004) {
-        shows = !BLEND_DIFFUSE && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+    // The split uses raw texture coverage even for an emissive mask. Its
+    // material instead uses the face alpha, then the draw-distance fade.
+    let emissive_mask = !BLEND_DIFFUSE && blend_class() == 0u && (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u;
+    let alpha = select(raw, rec.base_color.a, emissive_mask) * edge_alpha(in.record);
+    // LLDrawPoolAvatar::beginPostDeferredPass tests the material before
+    // glare. An empty legacy texel can still reflect light (materialF.glsl),
+    // even from snow on a face with no gloss of its own.
+    let masked = (rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < rec.params.w;
+    let empty = BLEND_EARLY_DISCARD && alpha < 0.004;
+    // Decide coverage before branching. Keep the material's derivatives
+    // outside a per-texel branch, and never discard inside the glare test.
+    let skip = masked | (empty & ((rec.flags.x & FLAG_LEGACY_MAT) == 0u));
+    if (!BLEND_DIFFUSE && !ALPHA_DECISION_CHECK && skip) { discard; }
+    let m = eval_material_sampled(in, front, base);
+    let reject = skip || (empty && (BLEND_DIFFUSE || !legacy_may_glare(in.record, m.legacy_env, m.legacy_spec.a, in.world_pos, in.clip.xy)));
+    if (ALPHA_DECISION_CHECK) {
+        let reference = (BLEND_EARLY_DISCARD && m.color.a < 0.004 &&
+            (BLEND_DIFFUSE || !legacy_may_glare(in.record, m.legacy_env, m.legacy_spec.a, in.world_pos, in.clip.xy))) ||
+            ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w);
+        if (reference != reject || m.color.a != alpha) {
+            return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+        }
     }
+    var c = vec4<f32>(0.0);
     // Portals have already returned. Test the water only for surviving
     // texels, without a nested discard after the material.
+    var shows = !reject;
     if (shows && WATER_CLIP != 0u && !water_clip_camera_under()) {
         shows = (WATER_CLIP == 1u) == water_clip_above(in.world_pos);
     }
     if (shows) {
         c = shade_material(in, m).color;
-        c.a = c.a * rez_alpha(rec, in);
+        c.a = c.a * rez_alpha(in.record, in.world_pos.z);
     }
     if (c.a < 0.004) {
         // (the only way out from here on: BLEND_WRITES_DEPTH)
@@ -4512,23 +4579,23 @@ fn blend_alpha(in: VsOut, front: bool) -> f32 {
     }
     let portal_aa = max(length(fwidth(in.uv)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
     if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
-        return st_alpha(portal_surface(records[in.record], in.uv, portal_aa).alpha);
+        return st_alpha(portal_surface(in.record, in.uv, portal_aa).alpha);
     }
     if (water_clipped(in.world_pos)) {
         return -1.0;
     }
-    let rec = records[in.record];
-    let base_a = st_material_alpha(rec, in);
+    let rec = &records[in.record];
+    let base_a = st_material_alpha(*rec, in);
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && base_a < rec.params.w) {
         return -1.0;
     }
     var alpha = base_a;
     // (the glare only raises the alpha where the texel's is under the face
     // colour's: its share is the face colour's alpha)
-    if (glare_possible(rec) && base_a < rec.base_color.a) {
+    if (glare_possible(*rec) && base_a < rec.base_color.a) {
         alpha = shade_material(in, eval_material(in, front)).color.a;
     }
-    return st_alpha(alpha * rez_alpha(rec, in));
+    return st_alpha(alpha * rez_alpha(in.record, in.world_pos.z));
 }
 
 @fragment
@@ -4958,11 +5025,11 @@ fn blend_sample(idx: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f
 // The glow of a blended fragment (`glow_amount`, which leaves where this
 // gives 0).
 fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>, m: Material) -> f32 {
-    let rec = records[in.record];
+    let rec = &records[in.record];
     let kind = blend_class();
     if (!BLEND_DIFFUSE && kind == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
         let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
-        return max(portal_surface(rec, in.uv, portal_aa).glow, 0.0);
+        return max(portal_surface(in.record, in.uv, portal_aa).glow, 0.0);
     }
     var a = 0.0;
     if (rec.emissive.w > 0.0) {
@@ -4980,7 +5047,7 @@ fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>, m: Material) -> f32 {
             a = blend_sample(rec.tex.x, in.uv, dx, dy).a * rec.emissive.w;
         }
     }
-    return max(max(a, rez_glow(rec, in)), 0.0);
+    return max(max(a, rez_glow(in.record, in)), 0.0);
 }
 
 // What the pass of the blended faces draws, of the fragments that take no
@@ -5011,7 +5078,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     if (blend_class() == 0u) {
         rez_fw = fwidth(in.world_pos);
     }
-    let rec = records[in.record];
+    let rec = &records[in.record];
     // (the batch mixes material sidedness)
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
@@ -5019,15 +5086,15 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     }
     // its material and its alpha, as fs_blend: an empty texel, which most
     // are, leaves here unless it may glare or glow
-    let portal = !BLEND_DIFFUSE && blend_class() == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u;
+    let portal = !BLEND_DIFFUSE && blend_class() == 0u && (frame_light_mode_w() & NO_PORTAL) == 0u && (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u;
     var m: Material;
     var a: f32;
     var glare = false;
     var contact_only = false;
-    let rez = rez_alpha(rec, in);
+    let rez = rez_alpha(in.record, in.world_pos.z);
     if (portal) {
         let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
-        a = portal_surface(rec, in.uv, portal_aa).alpha;
+        a = portal_surface(in.record, in.uv, portal_aa).alpha;
         if (blend_order.contact != 0u && !(length((in.uv * 2.0 - vec2<f32>(1.0)) * PORTAL_SURFACE_SCALE) > 1.0)) {
             out.range.z = in.clip.z;
         }
@@ -5043,7 +5110,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             contact_only = true;
         }
         a = m.color.a * rez;
-        glare = !BLEND_DIFFUSE && m.color.a < 0.004 && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+        glare = !BLEND_DIFFUSE && m.color.a < 0.004 && legacy_may_glare(in.record, m.legacy_env, m.legacy_spec.a, in.world_pos, in.clip.xy);
     }
     var a8 = u32(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
     let shows = (a >= 0.004 && a8 != 0u) || glare;
@@ -5076,7 +5143,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     }
     let pixel = blend_pixel(in.clip);
     let head = pixel * 4u;
-    let place = blend_place(rec, in.clip.z);
+    let place = blend_place(*rec, in.clip.z);
     let key = place << 8u;
     // Ignore the count under the cut, including on an exact depth tie.
     let prior = atomicLoad(&blend_front[head + BLEND_HEAD_CUT]);
@@ -5095,7 +5162,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     if (shows) {
         if (portal) {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
-            let surface = portal_surface(rec, in.uv, portal_aa);
+            let surface = portal_surface(in.record, in.uv, portal_aa);
             light = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true) * surface.alpha;
         } else {
             let c = shade_material(in, m).color;
@@ -5881,20 +5948,22 @@ fn fs_glow(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
 fn glow_amount(in: VsOut, front: bool) -> f32 {
     let portal_aa = max(length(fwidth(in.uv)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
     if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
-        let surface = portal_surface(records[in.record], in.uv, portal_aa);
+        let surface = portal_surface(in.record, in.uv, portal_aa);
         if (surface.glow <= 0.0) { discard; }
         return surface.glow;
     }
     rez_fw = fwidth(in.world_pos);
-    let rec = records[in.record];
-    portal_clip(rec, in.world_pos);
+    let rec = &records[in.record];
+    if ((rec.flags.x & FLAG_PORTAL_CLIP) != 0u) {
+        portal_clip(*rec, in.world_pos);
+    }
     if (edge_out(in.record, in.clip.xy)) { discard; }
     // a change of level of detail: each level glows over the pixels its
     // fade keeps, as its colour does (the scene lists the old level's
     // glowing faces too), so a lamp's glow holds steady through it. A
     // blended face shows its new level at once, and its glow with it.
     if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
-        lod_fade_clip(rec, in.clip.xy);
+        lod_fade_clip(*rec, in.clip.xy);
     }
     water_clip(in.world_pos);
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
@@ -5914,7 +5983,7 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     } else {
         a = base.a * rec.emissive.w;
     }
-    a = max(a, rez_glow(rec, in));
+    a = max(a, rez_glow(in.record, in));
     if (a <= 0.0) {
         discard;
     }
@@ -7056,7 +7125,7 @@ fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @
     var c = vec4<f32>(0.0);
     var shows = (rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w);
     if (shows && m.color.a < IMPOSTOR_SOLID_ALPHA) {
-        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+        shows = legacy_may_glare(in.record, m.legacy_env, m.legacy_spec.a, in.world_pos, in.clip.xy);
     }
     if (shows) {
         c = shade_material(in, m).color;
@@ -7089,7 +7158,7 @@ fn fs_impostor_capture_faint(in: VsOut, @builtin(front_facing) front: bool) -> @
     var c = vec4<f32>(0.0);
     var shows = ((rec.flags.x & FLAG_ALPHA_MASK) == 0u || !(m.color.a < rec.params.w)) && !(m.color.a >= IMPOSTOR_SOLID_ALPHA);
     if (shows && m.color.a < IMPOSTOR_MIN_ALPHA) {
-        shows = legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+        shows = legacy_may_glare(in.record, m.legacy_env, m.legacy_spec.a, in.world_pos, in.clip.xy);
     }
     if (shows) {
         c = shade_material(in, m).color;
@@ -7730,7 +7799,7 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     let n_var = turn + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
     m.own_roughness = m.roughness;
     if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
-        m.own_roughness = grain_roughness(rec, m.roughness, in.uv_n, nx, ny);
+        m.own_roughness = grain_roughness(rec.tex.y, m.roughness, in.uv_n, nx, ny);
     }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {

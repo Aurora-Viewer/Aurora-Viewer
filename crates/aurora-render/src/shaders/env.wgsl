@@ -487,7 +487,7 @@ fn sky_full(dir: vec3<f32>) -> vec3<f32> {
 
 fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     let d = normalize(dir);
-    if (frame.studio_aurora[0].w > 0.0) {
+    if (frame_studio_sky_on()) {
         let c = studio_sky_color(d);
         return c + sky_stars(d, c, foot) * smoothstep(0.01, 0.08, d.z);
     }

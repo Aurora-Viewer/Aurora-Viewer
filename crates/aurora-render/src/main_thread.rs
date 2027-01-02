@@ -387,6 +387,7 @@ fn scene_gpu(
         object_count: cull.objects.gpu_len(),
         joint_boxes: cull.boxes.buffer().clone(),
         record_slots,
+        has_portal: records.has_portal(),
         textures: textures.bind_group.clone(),
         vertices: geometry.vertex_buffer.clone(),
         skin: geometry.skin_buffer.clone(),

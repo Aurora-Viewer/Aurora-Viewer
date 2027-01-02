@@ -6546,7 +6546,7 @@ mod imp {
             let lib = sl::loaded()?;
             // The scene's alpha is the glow amount, per frame: DLSS would
             // keep it in its history and trail it, so a pass of our own
-            // copies it as FSR does (encode_alpha). Debug:
+            // copies it as FSR does (encode_guide_or_alpha). Debug:
             // AURORA_DLSS_ALPHA=1 has Streamline upscale it instead, =0 leaves
             // whatever DLSS wrote (the reference of the fault).
             let ngx_alpha = is("AURORA_DLSS_ALPHA", "1");
@@ -7225,11 +7225,11 @@ mod imp {
             }
         }
 
-        /// The scene's alpha of this frame over the one DLSS wrote, into
-        /// the encoder submitted after DLSS's commands.
-        pub fn encode_alpha(&self, encoder: &mut wgpu::CommandEncoder) {
+        /// After DLSS, show the selected Ray Reconstruction guide even when
+        /// no pass needs the scene's alpha. Otherwise copy alpha on demand.
+        pub fn encode_guide_or_alpha(&self, encoder: &mut wgpu::CommandEncoder, need_alpha: bool) {
             let show = self.rr.as_ref().and_then(|rr| rr.show.as_ref());
-            let Some((pipeline, group)) = show.or(self.alpha.as_ref()) else {
+            let Some((pipeline, group)) = show.or(self.alpha.as_ref().filter(|_| need_alpha)) else {
                 return;
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -8799,7 +8799,7 @@ mod imp {
             match self.0 {}
         }
 
-        pub fn encode_alpha(&self, _: &mut wgpu::CommandEncoder) {
+        pub fn encode_guide_or_alpha(&self, _: &mut wgpu::CommandEncoder, _: bool) {
             match self.0 {}
         }
 
