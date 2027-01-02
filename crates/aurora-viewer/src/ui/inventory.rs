@@ -109,6 +109,7 @@ pub(crate) mod listings;
 mod markdown;
 pub use markdown::View as NotecardView;
 mod move_to;
+mod multi_rename;
 pub use document::document_demo_events;
 pub(crate) mod permissions;
 pub(crate) mod picker_menu;
@@ -680,7 +681,10 @@ struct Editing {
 impl Editing {
     fn of(st: &InventoryUi) -> Self {
         Self {
-            rename: st.rename.as_ref().map(|edit| edit.id),
+            rename: st.rename.as_ref().map(|edit| edit.id).or_else(|| {
+                // several names at once count as one rename
+                st.multi_rename.as_ref()?.rows.first().map(|row| row.id)
+            }),
             dialog: st.dialog.as_ref().map(std::mem::discriminant),
             delete: st.pending_delete.is_some(),
             menu: st.row_menu.map(|(id, _)| id),
@@ -856,8 +860,8 @@ pub(crate) fn keep_windows(main: &mut InventoryUi, windows: &mut Vec<InventoryWi
 }
 
 /// Whether an inventory window stays in the list this frame: open, a hosted
-/// panel, or closed with a document, confirmation or pending Detach and
-/// Delete of its own still running.
+/// panel, or closed with a document, confirmation, pending Detach and
+/// Delete or names to send of its own still running.
 fn keeps_window(w: &InventoryWindow) -> bool {
     w.hosted()
         || w.open
@@ -867,6 +871,7 @@ fn keeps_window(w: &InventoryWindow) -> bool {
         || w.state.thumbnail.item.is_some()
         || w.state.bulk_permissions.active()
         || w.state.detach_delete.is_some()
+        || w.state.multi_rename.is_some()
 }
 
 /// The additional window's id: one at a time, its place and size kept
@@ -1125,6 +1130,8 @@ pub struct InventoryUi {
     pub expand_all: Option<bool>,
     pub selected: Option<Uuid>,
     rename: Option<InlineRename>,
+    /// F2 over several rows: every name edited at once (`multi_rename`).
+    multi_rename: Option<multi_rename::MultiRename>,
     reveal: Option<Uuid>,
     /// A selection waiting for its row to be drawn (`show_copied_folder`).
     pending_select: Option<PendingSelect>,
@@ -3547,6 +3554,9 @@ fn row_width(
 }
 
 fn rename_row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid, st: &mut InventoryUi, actions: &mut Vec<InvAction>) -> bool {
+    if multi_rename::row(ui, p, st, id) {
+        return true;
+    }
     if st.rename.is_none()
         && st.selected == Some(id)
         && st.selection.len() == 1
@@ -3679,6 +3689,7 @@ fn finish_rename(inv: &Inventory, st: &mut InventoryUi, actions: &mut Vec<InvAct
 }
 
 fn finish_hidden_rename(inv: &Inventory, st: &mut InventoryUi, actions: &mut Vec<InvAction>) {
+    multi_rename::finish(inv, st, actions);
     // Closing the window, filtering or collapsing a parent also ends editing.
     if st.rename.as_ref().is_some_and(|edit| !st.visible.contains(&edit.id)) {
         finish_rename(inv, st, actions);
@@ -6642,7 +6653,13 @@ mod tests {
             name: String::new(),
             focus: true,
         };
-        for (case, already) in [("rename", false), ("menu", false), ("dialog", false), ("rename", true)] {
+        for (case, already) in [
+            ("rename", false),
+            ("several names", false),
+            ("menu", false),
+            ("dialog", false),
+            ("rename", true),
+        ] {
             let mut st = InventoryUi {
                 selected: Some(row),
                 selection: HashSet::from([row]),
@@ -6665,6 +6682,7 @@ mod tests {
             }
             match case {
                 "rename" => st.rename = Some(rename()),
+                "several names" => st.multi_rename = Some(multi_rename::MultiRename::new([(row, String::new())], 63)),
                 "menu" => st.row_menu = Some((row, egui::Pos2::ZERO)),
                 _ => {
                     st.dialog = Some(EditDialog::Delete {
