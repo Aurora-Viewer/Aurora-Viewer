@@ -29,6 +29,7 @@ use std::sync::{Arc, Once, OnceLock};
 
 pub mod fallback;
 pub mod preview;
+pub mod provider;
 
 pub const INTER: &str = "Inter";
 pub const NOTO: &str = "Noto Sans";
@@ -510,6 +511,8 @@ fn install(ctx: &egui::Context, definitions: egui::FontDefinitions) {
         data.insert_temp(egui::Id::unique(INSTALLED_ID), frame);
     });
     let scale = scale(ctx);
+    let shift = definitions.font_data.get(MAIN).map_or(0.0, |face| face.tweak.y_offset_factor);
+    provider::set_baseline(primary_row(&definitions), shift, scale);
     let mut scaled = definitions;
     for face in scaled.font_data.values_mut() {
         let face = Arc::make_mut(face);
@@ -517,6 +520,19 @@ fn install(ctx: &egui::Context, definitions: egui::FontDefinitions) {
         face.tweak.y_offset *= scale;
     }
     ctx.set_fonts(scaled);
+}
+
+/// The row metrics of the chosen font, as egui builds a text row from it.
+fn primary_row(definitions: &egui::FontDefinitions) -> Option<fallback::RowMetrics> {
+    let data = definitions.font_data.get(MAIN).or_else(|| {
+        definitions
+            .families
+            .get(&egui::FontFamily::Proportional)?
+            .iter()
+            .find_map(|name| definitions.font_data.get(name))
+    })?;
+    let face = ttf_parser::Face::parse(data.bytes(), data.index).ok()?;
+    fallback::RowMetrics::of(&face)
 }
 
 /// The fonts of `choice`: an embedded font with its own semi-bold face,

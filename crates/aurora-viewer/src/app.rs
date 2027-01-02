@@ -1516,6 +1516,8 @@ pub struct App {
     /// The system's fallback fonts were still being looked for when the
     /// fonts were installed: installed again once they are there.
     system_fonts_pending: bool,
+    /// The system's font lookup is not in egui yet: added once it is ready.
+    font_provider_pending: bool,
     /// Profile pictures by avatar id (egui textures).
     avatar_pics: std::collections::HashMap<uuid::Uuid, egui::TextureHandle>,
     /// The picture each of them shows: a profile that names another one
@@ -2482,6 +2484,7 @@ impl App {
     pub fn new() -> anyhow::Result<Box<App>> {
         // found on a background thread while the rest starts
         ui::fonts::fallback::start();
+        ui::fonts::provider::start();
         // the regional 12 / 24 hours and time zone of the bars' clock, read once
         ui::bars::clock::read_system_clock();
         // the grid's clock, refined from the event queues' replies (#4233)
@@ -3110,6 +3113,7 @@ impl App {
             device_lister: aurora_audio::DeviceLister::default(),
             emoji: ui::emoji::Emoji::load(),
             system_fonts_pending,
+            font_provider_pending: true,
             avatar_pics: Default::default(),
             avatar_pic_sources: Default::default(),
             avatar_pic_images: Default::default(),
@@ -16663,6 +16667,9 @@ impl App {
             .refresh(t_ui, |mesh| scene.meshes.finest_held(mesh), |job| scene.jobs.run(job));
         if self.system_fonts_pending && ui::fonts::fallback::ready().is_some() {
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
+        }
+        if self.font_provider_pending {
+            self.font_provider_pending = !ui::fonts::provider::install(&self.egui_ctx);
         }
         ui::fonts::preview::release_unused(&self.egui_ctx);
         let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
