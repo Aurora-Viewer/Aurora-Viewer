@@ -13272,12 +13272,15 @@ fn rule(v: vec4<f32>) -> f32 {{
         // was posed
         assert_eq!(next_budget(ceiling, 3000.0, 0.3, frame, POSE_SHARE, ceiling), ceiling);
         // a frame that stood still gives the share of POSE_FRAME_MS
-        assert_eq!(next_budget(least, 4.0e6, POSE_FRAME_MS * POSE_SHARE * 1.6, 5000.0, POSE_SHARE, ceiling), least);
+        assert_eq!(
+            next_budget(least, 4.0e6, POSE_FRAME_MS * POSE_SHARE * 1.6, 5000.0, POSE_SHARE, ceiling),
+            least
+        );
         let slow = next_budget(least, 4.0e6, POSE_FRAME_MS * POSE_SHARE * 0.8, 5000.0, POSE_SHARE, ceiling);
         assert!((4_900_000..5_100_000).contains(&slow), "{slow}");
-        // half the share of a frame twice as long: as much
-        let half = next_budget(least, 3.2e6, 1.06, frame * 2.0, POSE_SHARE / 2.0, ceiling);
-        assert!((5_900_000..6_100_000).contains(&half), "{half}");
+        // twice the share of a frame half as long: as much
+        let twice = next_budget(least, 3.2e6, 1.06, frame / 2.0, POSE_SHARE * 2.0, ceiling);
+        assert!((5_900_000..6_100_000).contains(&twice), "{twice}");
         // nothing posed, or no measure: as it was
         for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
             assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
