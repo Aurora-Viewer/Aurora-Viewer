@@ -288,7 +288,7 @@ impl State {
             let values = world
                 .avatar_lib
                 .shape_params
-                .edit_values(world.server_visual_params(), &draft.edited.params);
+                .edit_values(world.editor_base_params(), &draft.edited.params);
             world.preview_shape(Some(values));
         }
     }
@@ -354,6 +354,15 @@ impl State {
                 draft.item = item.clone();
                 draft.original = draft.edited.clone();
                 world.inventory.add_items(vec![item]);
+                // A copy has to be worn first and an item that is not worn
+                // any more shows nothing: only the worn shape itself is held.
+                if !copied && Some(draft.item.id) == worn_shape(world) {
+                    let values = world
+                        .avatar_lib
+                        .shape_params
+                        .edit_values(world.editor_base_params(), &draft.edited.params);
+                    world.hold_saved_shape(Some(values));
+                }
                 self.message = aurora_i18n::tr!("shape-saved").into();
                 self.copy_name = None;
                 self.closed_by_save = self.close_after_save;
@@ -408,7 +417,7 @@ impl State {
                 if let Some(draft) = &self.draft {
                     for (id, _, _) in &models {
                         self.hint_keys
-                            .insert(*id, hint_key(key, world.server_visual_params(), &draft.edited.params, *id));
+                            .insert(*id, hint_key(key, world.editor_base_params(), &draft.edited.params, *id));
                     }
                 }
                 let old: Vec<_> = models
@@ -478,7 +487,7 @@ impl State {
             .iter()
             .copied()
             .filter(|id| {
-                self.hint_keys.get(id) != Some(&hint_key(key, world.server_visual_params(), &draft.edited.params, *id))
+                self.hint_keys.get(id) != Some(&hint_key(key, world.editor_base_params(), &draft.edited.params, *id))
                     || !self.models.contains_key(&(*id, false))
                     || !self.models.contains_key(&(*id, true))
             })
@@ -488,7 +497,7 @@ impl State {
         }
         let snapshot = snapshot.clone();
         let lib = world.avatar_lib.clone();
-        let values = world.server_visual_params().to_vec();
+        let values = world.editor_base_params().to_vec();
         let params = draft.edited.params.clone();
         let generation = self.generation;
         let worker_generation = self.worker_generation.clone();

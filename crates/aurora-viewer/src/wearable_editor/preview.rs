@@ -314,7 +314,7 @@ impl Preview {
             })
             .collect();
         let lib = world.avatar_lib.clone();
-        let base = world.server_visual_params().to_vec();
+        let base = world.editor_base_params().to_vec();
         let regions = self.regions.clone();
         let token = self.generation.clone();
         let generation = token.load(Ordering::Relaxed);
