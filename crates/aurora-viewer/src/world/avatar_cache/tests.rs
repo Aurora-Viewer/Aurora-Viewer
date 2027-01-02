@@ -510,6 +510,22 @@ fn a_dropped_appearance_takes_the_object_bakes_with_it() {
 }
 
 #[test]
+fn an_answer_without_a_worn_list_keeps_the_one_held() {
+    let (mut world, _, _) = setup();
+    let listed = vec![(Uuid::from_u128(920), 2)];
+    world.apply(NetEvent::Appearance(appearance(OTHER, listed.clone())));
+    let mut answer = appearance(OTHER, Vec::new());
+    answer.cof_version = -1;
+    world.apply(NetEvent::Appearance(answer));
+    assert_eq!(world.listed_attachments(&OTHER), listed.as_slice());
+    // a look with a version and no list: nothing is worn any more
+    let mut bare = appearance(OTHER, Vec::new());
+    bare.cof_version = 7;
+    world.apply(NetEvent::Appearance(bare));
+    assert!(world.listed_attachments(&OTHER).is_empty());
+}
+
+#[test]
 fn a_kept_look_goes_with_the_setting_and_an_empty_one_is_not_drawn() {
     let (mut world, _, _) = setup();
     let look = capture::look_of(&shaped(OTHER, 40, 0xBA4E));

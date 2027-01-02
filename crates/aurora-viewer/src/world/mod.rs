@@ -4697,7 +4697,14 @@ impl World {
                 if dropped && !self.appearances.contains_key(&id) {
                     self.refresh_bakes(&id);
                 }
-                self.listed_worn.insert(id, a.attachments.clone());
+                // (the region's answer to an ask can carry COF version -1
+                // and no list: that says nothing about what is worn, the
+                // list held stays)
+                if a.cof_version >= 0 || !a.attachments.is_empty() {
+                    self.listed_worn.insert(id, a.attachments.clone());
+                } else {
+                    self.listed_worn.entry(id).or_default();
+                }
                 // (for the log line: what the message itself carried)
                 let had_textures = a.texture_entry.is_some();
                 if let Some((old, _)) = self.appearances.get(&id) {
