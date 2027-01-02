@@ -68,6 +68,11 @@
 
 // Alpha-masked faces use alpha-to-coverage with MSAA, an alpha test otherwise.
 override ALPHA_TO_COVERAGE: bool = true;
+// The MSAA scene pass's masked faces met with an Equal test on the samples
+// the MSAA prepass wrote (`mask msaa` pipelines): their alpha to coverage
+// must be the prepass's own, so it comes from the same function of the same
+// inputs (mask_coverage).
+override MASK_EQUAL: bool = false;
 // Only left-button pipelines enable the world Blend transparency rule.
 override WORLD_LEFT_PICK: bool = false;
 // AURORA_REFLECT_LATE_MASK=1: fs_reflect lights a fragment before its
@@ -1205,6 +1210,44 @@ fn fs_depth_mask(in: VsOut) {
     if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {
         discard;
     }
+}
+
+// The share of a pixel a masked texel of alpha `a` covers with MSAA: the
+// alpha-to-coverage value of mask_color. The Second Life viewer's alphaMask
+// compares at half an 8-bit step below the cutoff, so a flat texel equal to
+// the cutoff covers every sample; a cutoff of 0 draws the whole face.
+fn mask_cover(cutoff: f32, a: f32) -> f32 {
+    let edge = cutoff - 1.0 / 512.0;
+    let c = clamp((a - edge) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0);
+    return select(c, 1.0, cutoff <= 0.0);
+}
+
+// The alpha-to-coverage value of a masked face's pixel, as the MSAA prepass
+// and the scene pass that meets its depth with `Equal` both write it: the
+// same texel, the same derivatives, so the card picks the same samples.
+fn mask_coverage(rec: DrawRecord, uv: vec2<f32>) -> f32 {
+    let cutoff = mask_cutoff(rec);
+    let cover = mask_cover(cutoff, prepass_mask_alpha(rec, uv));
+    return select(cover, 1.0, cutoff <= 0.0 || lod_fade_opaque(rec));
+}
+
+// The MSAA depth prepass for alpha-masked faces: the samples alpha to
+// coverage gives them, which the scene pass then draws with an `Equal` test
+// and no depth write, so that a layer hidden behind a nearer blade, and the
+// empty texels in front of what shows through, are rejected before the
+// shader. Alpha to coverage needs a colour target: the scene's own, with
+// nothing written to it. The fades and the portal clip are the scene
+// pass's.
+@fragment
+fn fs_depth_mask_a2c(in: VsOut) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    portal_clip(rec, in.world_pos);
+    lod_fade_clip(rec, in.clip.xy);
+    let cover = mask_coverage(rec, in.uv);
+    if (cover <= 0.0 || edge_out(in.record, in.clip.xy)) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, cover);
 }
 
 // The depth prepass with GTAO's mesh normals (gtao.rs, AURORA_GTAO_NORMALS):
@@ -4156,11 +4199,8 @@ fn mask_color(rec: DrawRecord, c: vec4<f32>) -> vec4<f32> {
         }
         return vec4<f32>(c.rgb, 1.0);
     }
-    // The Legacy Viewer's alphaMask compares at half an 8-bit step below
-    // the cutoff. A flat texel equal to the cutoff covers every sample.
-    let edge = cutoff - 1.0 / 512.0;
-    let a = clamp((c.a - edge) / max(fwidth(c.a), 1e-4) + 0.5, 0.0, 1.0);
-    return vec4<f32>(c.rgb, a);
+    // (the MSAA prepass writes this very cover, mask_coverage)
+    return vec4<f32>(c.rgb, mask_cover(cutoff, c.a));
 }
 
 @fragment
@@ -4176,7 +4216,8 @@ fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     // Evaluate derivatives before rejection, but do not light uncovered pixels.
     // Zero alpha-to-coverage contributes neither colour nor depth, just as discard.
     lod_fade_clip(rec, in.clip.xy);
-    let alpha = mask_color(rec, m.color).a;
+    var alpha = mask_color(rec, m.color).a;
+    if (MASK_EQUAL) { alpha = mask_coverage(rec, in.uv); }
     if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     return vec4<f32>(shade_material(in, m).color.rgb, alpha);
 }
@@ -4208,7 +4249,8 @@ fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     let rec = records[in.record];
     let m = eval_material(in, front);
     lod_fade_clip(rec, in.clip.xy);
-    let alpha = mask_color(rec, m.color).a;
+    var alpha = mask_color(rec, m.color).a;
+    if (MASK_EQUAL) { alpha = mask_coverage(rec, in.uv); }
     if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     let s = shade_material(in, m);
     var o: GOut;

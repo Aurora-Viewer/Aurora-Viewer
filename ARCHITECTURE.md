@@ -5543,8 +5543,8 @@ for as long as the picture is up. egui-winit keeps the system cursors.
    written, so as to compute the colour only of what is seen: that of the
    single-sample prepass without MSAA; with MSAA, that of a second prepass
    in its own multisampled depth (terrain and opaque faces, the very draws
-   of the scene pass; the alpha-masked faces, whose edge then comes from
-   `alpha to coverage`, are not in it). The
+   of the scene pass, then the alpha-masked faces by `alpha to coverage`,
+   which the scene pass meets with an `Equal` test). The
    vertices of the objects and of the terrain are computed relative to the
    camera (the objects and the terrain like the depth prepasses, operation
    for operation: the scene pass tests them against that depth, and a

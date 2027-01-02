@@ -1885,7 +1885,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         for entry in ["fs_mask", "fs_mask_g"] {
             let lines = fn_lines(src, entry);
             has_line(&lines, "let m = eval_material(in, front);", entry);
-            has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
+            has_line(&lines, "var alpha = mask_color(rec, m.color).a;", entry);
         }
         let mask = fn_lines(src, "mask_color");
         has_line(&mask, "let cutoff = mask_cutoff(rec);", "mask_color cutoff");
@@ -1920,6 +1920,38 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             has_line(&lines, "let a = prepass_mask_alpha(rec, in.uv);", entry);
             has_line(&lines, "if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {", entry);
         }
+        // with MSAA: the scene pass's alpha to coverage and the MSAA
+        // prepass's samples come from the same cover of the same alpha
+        has_line(&mask, "return vec4<f32>(c.rgb, mask_cover(cutoff, c.a));", "mask_color cover");
+        // and the scene pass that meets those samples writes the very value
+        // the prepass wrote, after the same two fades
+        let coverage = fn_lines(src, "mask_coverage");
+        has_line(
+            &coverage,
+            "let cover = mask_cover(cutoff, prepass_mask_alpha(rec, uv));",
+            "mask_coverage cover",
+        );
+        has_line(
+            &coverage,
+            "return select(cover, 1.0, cutoff <= 0.0 || lod_fade_opaque(rec));",
+            "mask_coverage faces drawn whole",
+        );
+        for entry in ["fs_mask", "fs_mask_g"] {
+            has_line(
+                &fn_lines(src, entry),
+                "if (MASK_EQUAL) { alpha = mask_coverage(rec, in.uv); }",
+                entry,
+            );
+        }
+        let msaa = fn_lines(src, "fs_depth_mask_a2c");
+        has_line(&msaa, "portal_clip(rec, in.world_pos);", "fs_depth_mask_a2c portal");
+        has_line(&msaa, "lod_fade_clip(rec, in.clip.xy);", "fs_depth_mask_a2c level fade");
+        has_line(&msaa, "let cover = mask_coverage(rec, in.uv);", "fs_depth_mask_a2c cover");
+        has_line(
+            &msaa,
+            "if (cover <= 0.0 || edge_out(in.record, in.clip.xy)) {",
+            "fs_depth_mask_a2c edge fade",
+        );
         // the same texture coordinates: vs_main (the plain mask prepass and
         // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
         // PBR face, animated or not, through te_uv / pbr_uv
