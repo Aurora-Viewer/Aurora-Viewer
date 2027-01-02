@@ -50,6 +50,16 @@ impl App {
         }
     }
 
+    /// People in the Legacy look (Preferences › Aurora); a demo's People
+    /// scenario shows the look it was made for (`demo::people::classic_look`).
+    pub(super) fn people_classic(&self) -> bool {
+        if self.demo {
+            crate::demo::people::classic_look(self.settings.classic_people)
+        } else {
+            self.settings.classic_people
+        }
+    }
+
     /// Communicate › Friends / Groups / Contact Sets (togglePeoplePanel,
     /// llviewermenu.cpp): People closes when that tab shows, otherwise it
     /// opens, or expands, on the tab.
