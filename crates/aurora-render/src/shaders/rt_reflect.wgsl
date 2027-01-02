@@ -542,10 +542,10 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         // the face too, as ssr.wgsl's does)
         let gain = params.lit.clouds.z;
         // (where the gloss takes light from the face, a high gain takes no
-        // more of it, as object.wgsl `legacy_light`)
-        let each = select(vec3<f32>(min(gain, 1.0)), vec3<f32>(gain), m.xyz > vec3<f32>(0.0));
-        mirror = m.xyz * (1.0 - snow) * each;
-        let kept = mix(mix(1.0, m.w, min(gain, 1.0)), 1.0, snow);
+        // more of it, as object.wgsl `legacy_light`; nothing up to a gain of 1)
+        let spared = min(m.gloss, vec3<f32>(0.0)) * (min(gain, 1.0) - gain);
+        mirror = ((m.gloss + m.env) * gain + spared) * (1.0 - snow);
+        let kept = mix(mix(1.0, m.kept, min(gain, 1.0)), 1.0, snow);
         lit *= kept;
         // (by the share that a lamp gives it)
         hit_taken *= kept;

@@ -498,7 +498,9 @@ fn base_color(record: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> { return vec4<f
 fn snow_hit_albedo(lit: HitLight) -> vec3<f32> { return vec3<f32>(0.9); }
 fn pbr_packed(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> { return vec3<f32>(1.0, rough, 0.0); }
 fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> { return vec3<f32>(1.0, rough, 0.0); }
-fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> vec4<f32> { return vec4<f32>(vec3<f32>(0.2), 0.6); }
+var<private> glossy: f32 = 0.2;
+var<private> around_env: f32 = 0.0;
+fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> LegacyMirror { return LegacyMirror(vec3<f32>(glossy), vec3<f32>(around_env), 0.6); }
 fn sky_mirrored(lit: HitLight, r: vec3<f32>, roughness: f32) -> vec3<f32> { return AROUND; }
 fn sky_along(lit: HitLight, dir: vec3<f32>) -> vec3<f32> { return AROUND; }
 fn mirrored_at(lit: HitLight, p: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> { return AROUND; }
@@ -513,6 +515,7 @@ fn larger_of(p: vec3<f32>, t: vec3<f32>, sent: vec3<f32>) -> vec3<f32> { return 
 fn direct() -> Direct { return Direct(1.0, 1.0, vec3<f32>(0.3, 0.1, 0.0), vec3<f32>(taken)); }
 fn hit_direct(lit: HitLight, s: Surface, hit: vec3<f32>, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> Direct { return direct(); }
 ";
+    source += &shader_struct(&shared, "LegacyMirror");
     source += &shader_struct(&reflect, "Beside");
     source += &shader_struct(&reflect, "Sent");
     source += &shader_function(&reflect, "hit_color", &[]);
@@ -597,6 +600,49 @@ fn rule(v: vec4<f32>) -> f32 {
         for (case, left) in cases.iter().zip(evaluate(&dark, &cases).expect("the GPU of the first")) {
             assert!(left < 1e-5, "{left} left under the strongest light: {case:?} at {gain}");
         }
+    }
+}
+
+/// A legacy face's gloss and environment take the reflection gain each on its
+/// own, as in the view: where the gloss takes light from the face (a
+/// see-through pane lit above 1), a gain of 3 takes no more of it and still
+/// brightens what the environment adds.
+#[test]
+fn a_legacy_hit_takes_the_reflection_gain_on_gloss_and_environment_apart_gpu() {
+    let source = mirroring()
+        + "
+// what a legacy hit shows of `g` of gloss and `e` of environment at a gain
+fn shown(which: f32, sky: f32, gain: f32, g: f32, e: f32) -> vec3<f32> {
+    params.lit.clouds.z = gain;
+    params.lit.light = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    params.lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
+    params.lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, sky);
+    params.lit.amblit = vec4<f32>(0.3, 0.35, 0.5, 1.0);
+    pbr = false;
+    glossy = g;
+    around_env = e;
+    return all_of(which, 0.0);
+}
+// v: 0 for the indirect light and 1 for a reflection, the sky's model. At a
+// gain of 3 the two together add what the gloss adds (below zero: as at 1)
+// and what the environment adds at 3.
+fn rule(v: vec4<f32>) -> f32 {
+    let none = shown(v.x, v.y, 3.0, 0.0, 0.0);
+    let both = shown(v.x, v.y, 3.0, -0.02, 0.02) - none;
+    let gloss = shown(v.x, v.y, 1.0, -0.02, 0.0) - shown(v.x, v.y, 1.0, 0.0, 0.0);
+    let env = shown(v.x, v.y, 3.0, 0.0, 0.02) - none;
+    if (dot(both, LUMA) <= 1e-3) { return -1.0; }
+    return distance(both, gloss + env);
+}";
+    let cases: Vec<[f32; 4]> = [0.0, 1.0]
+        .iter()
+        .flat_map(|which| [0.0, 1.0, 2.0].map(|sky| [*which, sky, 0.0, 0.0]))
+        .collect();
+    let Some(apart) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, apart) in cases.iter().zip(apart) {
+        assert!((0.0..1e-5).contains(&apart), "{apart} (-1: nothing added): {case:?}");
     }
 }
 

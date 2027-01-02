@@ -565,12 +565,20 @@ fn pbr_packed(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 
 // What a legacy material mirrors, by its factors without its maps
 // (object.wgsl `legacy_light`'s glossy environment and its environment,
-// applyGlossEnv and applyLegacyEnv): xyz the share of what it mirrors that
-// it sends back, w what its environment leaves of its own lit colour `lit`,
+// applyGlossEnv and applyLegacyEnv): `gloss` and `env` the shares of what it
+// mirrors that each sends back, apart, as the reflection gain takes them
+// (`gloss` is below zero where `lit` is above 1: the gloss then takes light
+// from the face), `kept` what its environment leaves of its own lit colour `lit`,
 // which it dims as it covers it. `grazing`: 1 less the cosine between its
 // normal and where it is seen from. A face with neither mirrors nothing, as
 // it is drawn.
-fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> vec4<f32> {
+struct LegacyMirror {
+    gloss: vec3<f32>,
+    env: vec3<f32>,
+    kept: f32,
+};
+
+fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> LegacyMirror {
     let legacy = record_vecf(record, RECORD_LEGACY);
     let env = clamp(legacy.w, 0.0, 1.0);
     var mirror = vec3<f32>(0.0);
@@ -578,11 +586,13 @@ fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> vec4<f32> {
         let f = clamp(grazing, 0.3, 1.0);
         mirror = record_vecf(record, RECORD_SPEC_COLOR).rgb * (0.25 * f * f * legacy.z) * (vec3<f32>(1.0) - lit);
     }
+    var around = vec3<f32>(0.0);
     if (env > 0.0) {
         let f = min(grazing * grazing + env, 1.0);
-        mirror = mirror * (1.0 - env) + vec3<f32>(env * env * f * 0.5);
+        mirror = mirror * (1.0 - env);
+        around = vec3<f32>(env * env * f * 0.5);
     }
-    return vec4<f32>(mirror, 1.0 - env);
+    return LegacyMirror(mirror, around, 1.0 - env);
 }
 
 // The diffuse map's coordinates (object.wgsl `diffuse_uv`: the texture
