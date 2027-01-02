@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloaterstreamtitle.cpp
+//     Copyright (c) 2022 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! History of the notification center: every notification read, answered or
 //! closed, with what became of it, so that one acknowledged by mistake can be
 //! found again. Kept per account between sessions (`notification_history.json`
@@ -268,7 +279,9 @@ impl History {
     /// `song` starts again, or has just ended again, with no other song
     /// since its entry: that entry goes, so that the music stopped and
     /// started over and over leaves one. A song that comes back after
-    /// another one keeps an entry for each time (#7765).
+    /// another one keeps an entry for each time (#7765). The rule of
+    /// Firestorm's title history (FSStreamTitleManager::processMetadataUpdate,
+    /// indra/newview/fsfloaterstreamtitle.cpp, originally LGPL 2.1).
     pub fn song_again(&mut self, song: &str) {
         let last = self.entries().enumerate().find(|(_, e)| e.song);
         if let Some(i) = last.filter(|(_, e)| e.body == song).map(|(i, _)| i) {

@@ -237,6 +237,14 @@ pub(super) fn error_is_told(error: &aurora_audio::StreamError) -> bool {
     !matches!(error, aurora_audio::StreamError::Interrupted)
 }
 
+/// The song told last is not heard any more: its station failed, or plays
+/// without a title (a talk, adverts). Connecting alone is not enough: a
+/// short reconnection keeps the song (#7765).
+pub(super) fn song_over(status: &aurora_audio::StreamStatus) -> bool {
+    use aurora_audio::StreamStatus;
+    matches!(status, StreamStatus::Error(_) | StreamStatus::Playing { title: None, .. })
+}
+
 /// Bounded session history: retries and revisits never repeat a station notice.
 /// Once the history is full, stop notices rather than evicting/repeating them.
 pub(super) fn first_error_notice(seen: &mut std::collections::HashSet<String>, url: &str) -> bool {
@@ -252,6 +260,19 @@ mod tests {
         fade_in: 3.0,
         fade_out: 2.0,
     };
+
+    #[test]
+    fn a_song_is_over_when_its_station_fails_or_gives_no_title() {
+        use aurora_audio::{StreamError, StreamStatus};
+        let playing = |title: Option<&str>| StreamStatus::Playing {
+            title: title.map(str::to_owned),
+            certificate: None,
+        };
+        assert!(song_over(&StreamStatus::Error(StreamError::Interrupted)));
+        assert!(song_over(&playing(None)));
+        assert!(!song_over(&playing(Some("Low Tide - Lanterns"))));
+        assert!(!song_over(&StreamStatus::Connecting));
+    }
 
     fn at(start: std::time::Instant, secs: f32) -> std::time::Instant {
         start + std::time::Duration::from_secs_f32(secs)

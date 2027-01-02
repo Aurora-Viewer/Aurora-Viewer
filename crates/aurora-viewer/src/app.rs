@@ -9098,6 +9098,7 @@ impl App {
             Some(&status),
         );
         self.tell_music_error();
+        let silent = parcel_music::song_over(&status);
         // StreamTitleDisplay: metadata follows the actual connection, never the
         // radio toggle. Leave the offline title scenario's metadata in place.
         let title = match status {
@@ -9113,9 +9114,17 @@ impl App {
             self.stream_titles.update(now, self.settings.audio.stream_title_history as usize);
             if self.stream_url.is_empty() {
                 self.stream_title_said = None;
-            } else if let Some(title) = title.filter(|t| self.stream_title_said.as_ref() != Some(t)) {
-                self.stream_title_said = Some(title.clone());
-                self.tell_stream_title(&title);
+            } else if let Some(title) = title {
+                if self.stream_title_said.as_ref() != Some(&title) {
+                    self.stream_title_said = Some(title.clone());
+                    self.tell_stream_title(&title);
+                } else if as_song {
+                    self.world.resume_song();
+                }
+            } else if silent {
+                // the station failed, or gives no title: "To do" names no
+                // song until one is heard again
+                self.world.notifications.pause_song();
             }
             // the music stopped, or its title shows elsewhere now
             if !as_song || self.stream_url.is_empty() {

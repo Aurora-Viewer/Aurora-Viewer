@@ -582,3 +582,41 @@ fn a_song_stopped_and_started_again_is_in_the_history_once() {
         ]
     );
 }
+
+/// A station that falls silent takes its song out of "To do" (#7765). The
+/// same song heard again is back there without a second announcement, and
+/// leaves no entry of its own; one the user closed stays closed.
+#[test]
+fn a_song_leaves_to_do_while_its_station_is_silent() {
+    let mut w = world();
+    let song = "Low Tide - Lanterns";
+    let past = |w: &World| w.notification_history.entries().map(|e| e.body.clone()).collect::<Vec<_>>();
+    let now = |w: &World| w.notifications.listed().map(|n| (n.body.clone(), n.quiet)).collect::<Vec<_>>();
+    w.play_song(song);
+    w.record_notification_history();
+    for _ in 0..3 {
+        // the app says it again at each frame of the silence, and of the song
+        for _ in 0..2 {
+            w.notifications.pause_song();
+            w.record_notification_history();
+            assert_eq!((now(&w), past(&w)), (vec![], vec![song.to_owned()]));
+        }
+        for _ in 0..2 {
+            w.resume_song();
+            w.record_notification_history();
+            assert_eq!((now(&w), past(&w)), (vec![(song.to_owned(), true)], vec![]));
+        }
+    }
+    // closed by the user: the next silence does not bring it back
+    w.notifications.clear_all();
+    w.record_notification_history();
+    w.notifications.pause_song();
+    w.resume_song();
+    assert!(now(&w).is_empty());
+    // another station, or the music stopped, during the silence
+    w.play_song(song);
+    w.notifications.pause_song();
+    w.notifications.end_song();
+    w.resume_song();
+    assert!(now(&w).is_empty());
+}

@@ -767,6 +767,8 @@ pub struct Notifications {
     /// a notification once, and nothing rewrites a notification already
     /// shown when a restriction comes or goes.
     settled: HashSet<u64>,
+    /// The song `pause_song` put away, until it is heard again.
+    paused_song: Option<String>,
 }
 
 const MAX: usize = 100;
@@ -1039,7 +1041,8 @@ impl Notifications {
     /// of the one before, which leaves for the history (#7765).
     ///
     /// Firestorm shows a title as a passing tip, neither counted nor kept
-    /// (StreamMetadata, a notifytip of notifications.xml). Keeping the song
+    /// (StreamMetadata, a notifytip of
+    /// indra/newview/skins/default/xui/en/notifications.xml). Keeping the song
     /// that plays in "To do" and the earlier ones in the history is Aurora's
     /// own addition.
     pub fn play_song(&mut self, label: impl Into<String>, song: impl Into<String>) -> u64 {
@@ -1050,10 +1053,37 @@ impl Notifications {
     /// The song of "To do" is over (the next one, the music stopped, its
     /// title no longer shown as a notification): it leaves for the history.
     pub fn end_song(&mut self) {
+        self.paused_song = None;
         let song = |n: &Notification| matches!(n.data, Data::Song);
         if self.list.iter().any(song) {
             self.snapshot_fresh(song);
             self.list.retain(|n| !song(n));
+        }
+    }
+
+    /// The station of the song fell silent, or gives no title for now: the
+    /// song leaves "To do" like one that is over, and is remembered in case
+    /// the same one is heard again (`World::resume_song`). One the user
+    /// closed meanwhile is not.
+    pub fn pause_song(&mut self) {
+        let playing = self.list.iter().find(|n| matches!(n.data, Data::Song)).map(|n| n.body.clone());
+        if playing.is_some() {
+            self.end_song();
+            self.paused_song = playing;
+        }
+    }
+
+    /// The song `pause_song` put away, once.
+    pub fn take_paused_song(&mut self) -> Option<String> {
+        self.paused_song.take()
+    }
+
+    /// A song heard again after a silence: back in "To do", without a toast
+    /// since it was already announced.
+    pub fn resume_song(&mut self, label: impl Into<String>, song: impl Into<String>) {
+        let id = self.play_song(label, song);
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            n.quiet = true;
         }
     }
 

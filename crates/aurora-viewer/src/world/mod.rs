@@ -7671,11 +7671,26 @@ impl World {
     /// (`Notifications::play_song`), and no longer in the history if it is
     /// the last one there, the music stopped and started again.
     pub fn play_song(&mut self, song: &str) {
-        // the one before is filed first: it says whether this one is new
+        self.file_song_before(song);
+        self.notifications.play_song(aurora_i18n::tr!("app-stream-title-toast"), song);
+    }
+
+    /// The song of the last silence (`Notifications::pause_song`) is heard
+    /// again: back in "To do" without being announced twice. Nothing happens
+    /// when none was put away.
+    pub fn resume_song(&mut self) {
+        if let Some(song) = self.notifications.take_paused_song() {
+            self.file_song_before(&song);
+            self.notifications.resume_song(aurora_i18n::tr!("app-stream-title-toast"), song);
+        }
+    }
+
+    /// The song before `song` is filed first: it says whether `song` is new
+    /// in the history.
+    fn file_song_before(&mut self, song: &str) {
         self.notifications.end_song();
         self.file_departures();
         self.notification_history.song_again(song);
-        self.notifications.play_song(aurora_i18n::tr!("app-stream-title-toast"), song);
     }
 
     /// The message entries whose conversation has been read leave the bell.
