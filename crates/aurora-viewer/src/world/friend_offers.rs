@@ -58,6 +58,7 @@ impl World {
         self.set_invite_notification(invite, entry);
         let logged = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(sender));
         let line = self.notice_line(with_message(&logged));
+        self.direct_offer_logged(sender, ChatKind::Invite(invite), &line);
         self.transcript_only(sender, &line);
     }
 
