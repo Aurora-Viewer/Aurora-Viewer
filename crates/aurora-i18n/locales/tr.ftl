@@ -5298,7 +5298,6 @@ ui-profile-instant-message = Anlık ileti
 ui-people-instant-message-im = Anlık ileti (Aİ)
 world-groups-message-not-sent = İleti gönderilmedi
 world-groups-message-not-sent-reason = İleti gönderilmedi. { $reason }
-world-groups-message-still-processed = İleti hâlâ işleniyor. Birkaç dakika içinde görünmezse sunucu onu bırakmış olabilir: sohbeti kapatıp yeniden açın ya da oturumu yeniden açıp tekrar deneyin.
 world-groups-action-denied-reason = Eylem reddedildi. { $reason }
 world-groups-could-not-join-the-session-reason = Oturuma katılınamadı. { $reason }
 world-groups-the-session-was-closed-reason = Oturum kapatıldı. { $reason }

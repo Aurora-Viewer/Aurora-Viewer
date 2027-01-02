@@ -767,9 +767,13 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
         && let Some(range) = header.and_then(|h| h.skin)
         && let Some(section) = a.bytes.section(range)
     {
-        a.skin = Some(aurora_assets::decode_skin(section).map(Arc::new).map_err(|e| e.to_string()));
+        a.skin = Some(read_skin(section));
     }
     a
+}
+
+fn read_skin(section: &[u8]) -> Result<Arc<SkinInfo>, String> {
+    aurora_assets::decode_skin(section).map(Arc::new).map_err(|e| e.to_string())
 }
 
 /// Info about a mesh needed for placement.
@@ -2756,7 +2760,25 @@ impl MeshStreamer {
                 e.bytes.add(start, part);
             }
         }
+        let mut skin = a.skin;
         if let Some(h) = a.header {
+            // The disk cache forgets its oldest records first: it can have lost
+            // the start of an asset and still give its other blocks. Those came
+            // before this header, which alone tells what they are, and as they
+            // are held nothing asks for them again. (Seldom, and a skin is a few
+            // kilobytes: not worth a job.)
+            if skin.is_none()
+                && e.skin.is_none()
+                && !e.skin_bad
+                && let Some(section) = h.skin.and_then(|range| e.bytes.section(range))
+            {
+                skin = Some(read_skin(section));
+            }
+            if let Some((lod, count)) = finest_face_count(&h, &e.bytes)
+                && e.face_count.is_none_or(|(previous, _)| lod > previous)
+            {
+                e.face_count = Some((lod, count));
+            }
             e.header = Some(h);
             self.changed_meta.insert(id);
         }
@@ -2766,7 +2788,7 @@ impl MeshStreamer {
         if e.header.is_some() && matches!(e.stage, Stage::Reading | Stage::Fetching | Stage::ToFetch | Stage::Failed) {
             e.stage = Stage::Known;
         }
-        match a.skin {
+        match skin {
             Some(Ok(s)) => {
                 self.last_skin_revision += 1;
                 e.skin = Some(s);
@@ -7262,6 +7284,44 @@ mod tests {
         let secs: Vec<u64> = (1..=9).map(|n| retry_delay(n).as_secs()).collect();
         assert_eq!(secs, [5, 5, 5, 30, 60, 120, 240, 300, 300]);
         assert_eq!(retry_delay(u32::MAX).as_secs(), 300);
+    }
+
+    /// The disk cache is full: the record with the start of the asset was the
+    /// oldest and has left, those of its skin and levels are still there. They are
+    /// read before the header is known, and nothing asks for them again.
+    #[test]
+    fn a_skin_the_disk_gave_before_the_header_is_read_once_it_comes() {
+        let (jobs, rx) = Jobs::new();
+        let asset = rigged_asset(&crate::scene::avatar::AvatarLibrary::load());
+        let header = aurora_assets::parse_mesh_header(&asset).expect("a header");
+        let (skin, high) = (header.skin.expect("a skin"), header.lods[3].expect("a level"));
+        for damaged in [false, true] {
+            let mut s = mesh_streamer();
+            let id = Uuid::from_u128(1);
+            s.want(id, 3);
+            s.entries.get_mut(&id).expect("entry").stage = Stage::Reading;
+            let mut held = block_of(&asset, high);
+            held.add(
+                skin.0,
+                Arc::new(if damaged {
+                    vec![1; skin.1]
+                } else {
+                    asset[skin.0..skin.0 + skin.1].to_vec()
+                }),
+            );
+            s.on_cache(id, 0, Some(arrival(held, None, true)));
+            assert!(s.entries[&id].stage == Stage::ToFetch && !s.entries[&id].ready());
+
+            // (its start alone: neither the skin nor a level is in that reply)
+            let key = mesh_fetching(&mut s, id);
+            s.on_fetch(reply(key, &asset[..header.header_size], 0), &jobs);
+            take_part(&mut s, &jobs, &rx);
+            let e = &s.entries[&id];
+            assert!(e.missing().is_empty(), "every block is held");
+            assert!(e.ready() && e.buildable(), "{}", s.describe(&id));
+            assert_eq!((e.skin.is_some(), e.skin_bad), (!damaged, damaged));
+            assert!(e.face_count.is_some_and(|(lod, faces)| lod == 3 && faces > 0));
+        }
     }
 
     #[test]

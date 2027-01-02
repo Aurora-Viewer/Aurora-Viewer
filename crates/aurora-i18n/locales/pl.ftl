@@ -5392,7 +5392,6 @@ ui-profile-instant-message = Wiadomość IM
 ui-people-instant-message-im = Wiadomość prywatna (IM)
 world-groups-message-not-sent = Nie wysłano wiadomości
 world-groups-message-not-sent-reason = Nie wysłano wiadomości. { $reason }
-world-groups-message-still-processed = Wiadomość jest wciąż przetwarzana. Jeśli nie pojawi się w ciągu kilku minut, serwer mógł ją odrzucić: zamknij i otwórz ponownie rozmowę albo zaloguj się ponownie i spróbuj jeszcze raz.
 world-groups-action-denied-reason = Odmowa wykonania działania. { $reason }
 world-groups-could-not-join-the-session-reason = Nie udało się dołączyć do sesji. { $reason }
 world-groups-the-session-was-closed-reason = Sesję zamknięto. { $reason }

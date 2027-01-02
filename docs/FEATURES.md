@@ -282,7 +282,8 @@ simulator's physics.
 - **Group photos, sharp**: Shift + click adds every avatar of a group shot
   to the focus, while the background keeps its blur.
 - **Pose without leaving the shot**: your HUDs answer clicks in the
-  viewfinder, and its Poser button poses the avatar over the shot.
+  viewfinder, the menus of pose balls, furniture and HUDs open over it, and
+  its Poser button poses the avatar over the shot.
 - **Light the shot**: a light button above the shutter opens personal
   lighting, and the sky, water and day cycle can change for the photo only,
   or stay after it.
