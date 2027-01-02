@@ -688,6 +688,13 @@ impl World {
         self.inventory_offers.reveal = Some((what, Instant::now()));
     }
 
+    /// Demo (`AURORA_DEMO_INVENTORY=aurora-received-folder`): an object's
+    /// offer just kept with ShowInInventory on, what it gives still to come.
+    pub fn demo_keep_object_offer(&mut self) {
+        self.inventory_offers.show_accepted = true;
+        self.reveal_kept_offer(Uuid::nil(), true);
+    }
+
     /// A server update (BulkUpdateInventory, UpdateCreateInventoryItem),
     /// before it is applied: what it adds that the inventory did not know is
     /// what an object's kept offer gave, its top folder (llGiveInventoryList)

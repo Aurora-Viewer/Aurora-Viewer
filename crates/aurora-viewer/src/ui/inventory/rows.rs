@@ -228,6 +228,10 @@ pub struct PlainTree {
     pub groups: Vec<(String, usize)>,
     /// The groups closed, by name.
     closed_groups: HashSet<String>,
+    /// The entry whose group opens at the next listing (`open_group_of`).
+    opening: Option<Uuid>,
+    /// The entry the list follows while its items land (`follow`).
+    followed: Option<Uuid>,
 }
 
 impl PlainTree {
@@ -263,8 +267,22 @@ impl PlainTree {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Opens the group holding `id`, to show it there.
+    pub fn open_group_of(&mut self, id: Uuid) {
+        if !self.closed_groups.is_empty() {
+            self.opening = Some(id);
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// The entry the list keeps in place while its items land (`CopiedPin`):
+    /// a date they give it can move it into a closed group, which then opens.
+    pub fn follow(&mut self, id: Option<Uuid>) {
+        self.followed = id;
+    }
+
     /// Whether the folder filter keeps `id`.
-    fn kept(&self, inv: &Inventory, id: Uuid) -> bool {
+    pub fn kept(&self, inv: &Inventory, id: Uuid) -> bool {
         if self.filter.is_empty() {
             return true;
         }
@@ -325,6 +343,15 @@ impl PlainTree {
         let key = (view.built(), root, show_root, show_library, self.revision, tiles);
         if self.key == Some(key) {
             return false;
+        }
+        // listed until the inventory changed: it stays listed. A group the
+        // user closes, the inventory unchanged, stays closed.
+        if let Some(id) = self.followed
+            && !self.closed_groups.is_empty()
+            && self.key.is_some_and(|(built, listed, ..)| built != key.0 && listed == root)
+            && self.order.contains(&id)
+        {
+            self.opening = Some(id);
         }
         self.stamp = super::view::rebuild_stamp();
         self.rows.clear();
@@ -473,6 +500,7 @@ impl PlainTree {
     /// The explorer's folder in its groups: a header row each, then its
     /// entries while it is open.
     fn grouped(&mut self, view: &ViewCache, inv: &Inventory, show_library: bool, folder: Uuid) {
+        let opening = self.opening.take();
         let mut kept = Vec::new();
         for child in view.children_iter(folder, show_library, inv.lib_root) {
             if !self.kept(inv, child) {
@@ -493,6 +521,9 @@ impl PlainTree {
         }
         for (group, members) in super::groups::split(inv, view, &kept, self.group.0, super::view::now()) {
             let index = self.groups.len();
+            if opening.is_some_and(|id| members.contains(&id)) {
+                self.closed_groups.remove(&group.label);
+            }
             let open = !self.closed_groups.contains(&group.label);
             self.groups.push((group.label, members.len()));
             self.rows.push(Row {
