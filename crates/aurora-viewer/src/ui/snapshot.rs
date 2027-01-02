@@ -1386,7 +1386,8 @@ impl SnapshotUi {
     }
 
     /// The full-frame view (instead of the interface); `photo` the photo's
-    /// size. The exit button leaves it, and Escape, which the caller reads.
+    /// size, `window` the window's. The exit button leaves it, and Escape,
+    /// which the caller reads.
     pub fn full_frame(
         &mut self,
         ctx: &egui::Context,
@@ -1395,6 +1396,7 @@ impl SnapshotUi {
         fov: &mut f32,
         default_fov: f32,
         photo: (u32, u32),
+        window: (u32, u32),
     ) -> Vec<Action> {
         let mut out = Vec::new();
         let screen = ctx.content_rect();
@@ -1457,8 +1459,7 @@ impl SnapshotUi {
                         ] {
                             let label = a.short().unwrap_or(aurora_i18n::tr!("photo-aspect-window"));
                             if chip(ui, p, label, None, s.aspect == a, true).clicked() {
-                                s.aspect = a;
-                                s.custom_turned = false;
+                                s.set_aspect(a, window);
                             }
                         }
                         ui.add_space(8.0);
@@ -1485,13 +1486,7 @@ impl SnapshotUi {
                     });
                 });
             });
-        if *s != before {
-            out.push(if s.aspect != before.aspect || s.dof != before.dof {
-                Action::Changed
-            } else {
-                Action::Saved
-            });
-        }
+        changed(s, &before, &mut out);
         out
     }
 }
@@ -4232,6 +4227,57 @@ mod tests {
         let texts = frames.run(Vec::new(), |ui| draw(ui, &mut s));
         frames.click(button(place(&texts, &passes)), |ui| draw(ui, &mut s));
         assert!(s == before);
+    }
+
+    /// A format chosen in the full-frame view's strip reshapes the typed
+    /// size kept in proportion, as the photo window's own formats do.
+    #[test]
+    fn the_full_frame_strip_reshapes_a_typed_size() {
+        // (not the screen's proportions: the formats follow the window)
+        let window = (2_000, 1_000);
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        let p = theme.palette();
+        let mut panel = SnapshotUi::default();
+        let mut s = Settings {
+            aspect: Aspect::R16x9,
+            resolution: Resolution::Custom,
+            custom: [3_840, 2_160],
+            keep_ratio: true,
+            ..Settings::default()
+        };
+        let mut choose = |s: &mut Settings, format: &str| {
+            let mut asked = Vec::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                let photo = crate::snapshot::photo_size(s.aspect, s.resolution, s.custom, window);
+                let mut fov = 1.0;
+                asked.extend(panel.full_frame(ui.ctx(), &p, s, &mut fov, 1.0, photo, window));
+            };
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let chip = texts.iter().find(|t| t.source == format).expect("in the strip").rect.center();
+            frames.click(chip, &mut draw);
+            asked
+        };
+        assert_eq!(choose(&mut s, "1:1"), [Action::Changed]);
+        assert_eq!((s.aspect, s.custom), (Aspect::R1x1, [3_840, 3_840]));
+        assert_eq!(choose(&mut s, "4:5"), [Action::Changed]);
+        assert_eq!(s.custom, [3_072, 3_840]);
+        choose(&mut s, aurora_i18n::tr!("photo-aspect-window"));
+        assert_eq!(s.custom, [3_840, 1_920]);
+        // turned by its button, its format chosen again turns it back: the
+        // photo changes though the format does not
+        s.set_aspect(Aspect::R3x2, window);
+        s.flip_custom(window);
+        assert_eq!(s.custom, [2_560, 3_840]);
+        assert_eq!(choose(&mut s, "3:2"), [Action::Changed]);
+        assert_eq!(s.custom, [3_840, 2_560]);
+        // typed freely, it stays as it is
+        s.keep_ratio = false;
+        choose(&mut s, "9:16");
+        assert_eq!((s.aspect, s.custom), (Aspect::R9x16, [3_840, 2_560]));
     }
 
     /// The shutter stays under the pointer when the progress comes.
