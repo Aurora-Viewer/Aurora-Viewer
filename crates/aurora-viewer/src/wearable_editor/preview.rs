@@ -4,6 +4,9 @@
 //   newview/llvoavatarself.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewertexlayer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -36,6 +39,14 @@ use std::{
 use uuid::Uuid;
 
 const DEBOUNCE: Duration = Duration::from_millis(140);
+/// Wait for streamed layer maps to finish sharpening before the first local
+/// bake, as the Second Life viewer does (newview/llviewertexlayer.cpp,
+/// LLViewerTexLayerSetBuffer::isReadyToUpload). After this, accept whatever
+/// bake_ready pixels are resident so a stuck stream cannot block live edits
+/// forever.
+const SOURCE_WAIT: Duration = Duration::from_secs(5);
+/// Reads of a worn companion wearable before the preview gives up on it.
+const WEARABLE_TRIES: u32 = 3;
 
 struct Upload {
     generation: u64,
@@ -59,12 +70,17 @@ pub enum Target<'a> {
 pub struct Preview {
     assets: HashMap<(Uuid, Uuid), Wearable>,
     requested: HashSet<(Uuid, Uuid)>,
-    failed: HashSet<(Uuid, Uuid)>,
+    /// Failed reads of a worn companion: past [`WEARABLE_TRIES`] the preview
+    /// stops asking and surfaces an error instead of baking without it.
+    failed: HashMap<(Uuid, Uuid), u32>,
     removed_local: HashSet<Uuid>,
     inputs: Vec<(Uuid, Uuid)>,
     regions: Vec<usize>,
     generation: Arc<AtomicU64>,
     changed: Option<Instant>,
+    /// When every wanted map was at least bake_ready while some were still
+    /// growing. Used with [`SOURCE_WAIT`].
+    sources_ready_at: Option<Instant>,
     receiver: Option<crossbeam_channel::Receiver<Reply>>,
     waiting: Vec<Upload>,
     prepared: HashMap<usize, (Uuid, u32)>,
@@ -85,9 +101,22 @@ impl Preview {
         self.generation.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_sources_ready_at(&self) -> Option<Instant> {
+        self.sources_ready_at
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_sources_ready_at(&mut self, at: Option<Instant>) {
+        self.sources_ready_at = at;
+    }
+
     pub fn invalidate(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.changed = Some(Instant::now());
+        // Keep sources_ready_at: a slider or tint edit does not change texture
+        // inputs, so the source wait must not restart. Texture revisions clear
+        // it in update when the maps themselves change.
         self.error = false;
         self.retired.extend(self.prepared.drain().map(|(_, value)| value));
         self.waiting.clear();
@@ -118,6 +147,7 @@ impl Preview {
         self.regions.clear();
         self.wanted.clear();
         self.sources.clear();
+        self.sources_ready_at = None;
         self.requested.clear();
         self.failed.clear();
         world.preview_bakes(HashMap::new());
@@ -130,9 +160,10 @@ impl Preview {
         if let Ok(bytes) = result
             && let Ok(wearable) = Wearable::parse(bytes)
         {
+            self.failed.remove(&key);
             self.assets.insert(key, wearable);
         } else {
-            self.failed.insert(key);
+            *self.failed.entry(key).or_default() += 1;
         }
     }
     pub fn cache(&mut self, item: Uuid, asset: Uuid, value: Wearable) {
@@ -172,10 +203,11 @@ impl Preview {
         let mut commands = Vec::new();
         for item in &worn {
             let key = (item.id, item.asset_id);
+            let tries = self.failed.get(&key).copied().unwrap_or(0);
             if draft.is_none_or(|d| item.id != d.item.id)
                 && !self.assets.contains_key(&key)
                 && !self.requested.contains(&key)
-                && !self.failed.contains(&key)
+                && tries < WEARABLE_TRIES
                 && self.requested.len() < 4
             {
                 self.requested.insert(key);
@@ -211,6 +243,9 @@ impl Preview {
             self.regions = regions;
             self.wanted.clear();
             self.sources.clear();
+            // A new worn set gets fresh tries; a transient failure must not
+            // permanently block the next outfit's live preview.
+            self.failed.clear();
             self.invalidate();
         }
         if self.regions.is_empty() {
@@ -220,10 +255,15 @@ impl Preview {
             .iter()
             .any(|item| draft.is_none_or(|d| item.id != d.item.id) && !self.assets.contains_key(&(item.id, item.asset_id)))
         {
-            self.error = self
-                .inputs
-                .iter()
-                .any(|key| self.failed.contains(key) && draft.is_none_or(|d| d.item.id != key.0));
+            // Still reading, or every try failed: never bake without the
+            // missing companion (that is the wrong look on open). Keep the
+            // server bakes until the set is complete or give up with an error.
+            self.error = self.inputs.iter().any(|key| {
+                draft.is_none_or(|d| d.item.id != key.0)
+                    && !self.assets.contains_key(key)
+                    && !self.requested.contains(key)
+                    && self.failed.get(key).copied().unwrap_or(0) >= WEARABLE_TRIES
+            });
             return commands;
         }
         let mut values = Vec::new();
@@ -257,6 +297,7 @@ impl Preview {
         let mut sources = HashMap::new();
         let mut revisions = HashMap::new();
         let mut available = true;
+        let mut finalized = true;
         self.wanted.clear();
         for value in &values {
             for (&slot, &id) in &value.textures {
@@ -273,7 +314,12 @@ impl Preview {
                 scene.textures.note_usage_boosted(&texture, f32::MAX);
                 let source = scene.textures.bake_source(&texture);
                 revisions.insert(texture, source.bake_revision());
+                // bake_ready alone accepts a coarse streamed level. Baking
+                // that and publishing it replaces the worn server bake with a
+                // blurry or incomplete composite (the wrong look on open).
+                // Match local outfit baking: wait for bake_final.
                 available &= source.bake_ready(texture);
+                finalized &= source.bake_final(texture);
                 sources.insert(texture, source);
             }
         }
@@ -281,13 +327,30 @@ impl Preview {
         // A local ID stays stable; its shared pixel revision changes on upload.
         if self.sources != revisions {
             self.sources = revisions;
+            self.sources_ready_at = None;
             self.invalidate();
             if let Some(ctx) = ctx {
                 ctx.request_repaint_after(DEBOUNCE);
             }
             return commands;
         }
-        if !available || self.receiver.is_some() || self.built == Some(self.generation.load(Ordering::Relaxed)) {
+        if !available {
+            self.sources_ready_at = None;
+            return commands;
+        }
+        if !finalized {
+            let ready_at = *self.sources_ready_at.get_or_insert_with(Instant::now);
+            let wait = SOURCE_WAIT.saturating_sub(ready_at.elapsed());
+            if !wait.is_zero() {
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint_after(wait.min(DEBOUNCE));
+                }
+                return commands;
+            }
+        } else {
+            self.sources_ready_at = None;
+        }
+        if self.receiver.is_some() || self.built == Some(self.generation.load(Ordering::Relaxed)) {
             return commands;
         }
         if let Some(changed) = self.changed {
@@ -857,5 +920,121 @@ mod tests {
 
             state.close(&mut world);
         }
+    }
+
+    #[test]
+    fn a_missing_companion_in_the_same_bake_area_blocks_live_preview() {
+        // Skin shares the shirt's upper bake. Baking without it is the wrong
+        // look on open; keep the server bake until companions are present.
+        let (mut world, mut state, _) = super::super::tests::fixture(4);
+        let texture = Uuid::from_u128(1378004);
+        world.local_assets.insert(texture, ("shirt.png".into(), false));
+        assert!(state.set_texture(&world, 1, texture));
+        let mut scene = Scene::new(
+            std::env::temp_dir().join(format!("aurora-shirt-companion-{}", Uuid::new_v4())),
+            world.avatar_lib.clone(),
+        );
+        scene.textures.register_local(texture, 0);
+        scene.textures.set_local_pixels(
+            texture,
+            Arc::new(aurora_render::preview::Image {
+                size: [1, 1],
+                rgba: vec![255, 0, 0, 255].into(),
+            }),
+        );
+        let draft = state.draft.as_ref().expect("draft");
+        let commands = state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        assert!(!commands.is_empty(), "companions that share the bake area must be requested");
+        assert!(state.preview.wanted.is_empty(), "incomplete companions must not start a local bake");
+        assert!(!state.preview.error);
+    }
+
+    #[test]
+    fn a_failed_companion_is_retried_then_surfaces_an_error() {
+        let (world, mut state, shirt) = super::super::tests::fixture(4);
+        let mut scene = Scene::new(
+            std::env::temp_dir().join(format!("aurora-shirt-retry-{}", Uuid::new_v4())),
+            world.avatar_lib.clone(),
+        );
+        let draft = state.draft.as_ref().expect("draft");
+        // Cache every companion except skin so only one asset can fail.
+        let mut skin = None;
+        for item in world.inventory.items.values().filter(|item| matches!(item.asset_type, 5 | 13)) {
+            if item.id == shirt {
+                continue;
+            }
+            if item.flags & 0xff == 1 {
+                skin = Some((item.id, item.asset_id));
+                continue;
+            }
+            let bytes = crate::world::inventory::wearable::create((item.flags & 0xff) as u8, &item.name, world.agent_id).expect("wearable");
+            state.preview.cache(item.id, item.asset_id, Wearable::parse(&bytes).expect("asset"));
+        }
+        let (skin_id, skin_asset) = skin.expect("demo skin");
+        for attempt in 1..=WEARABLE_TRIES {
+            let requests = state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+            assert_eq!(requests.len(), 1, "only the missing skin is requested on try {attempt}");
+            let NetCommand::PreviewInventoryItem(item) = &requests[0] else {
+                panic!("wearable request");
+            };
+            assert_eq!(item.id, skin_id);
+            state.preview.loaded(skin_id, skin_asset, &Err("missing companion".into()));
+        }
+        let idle = state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        assert!(idle.is_empty(), "past the try limit the preview stops asking");
+        assert!(state.preview.error, "a permanent failure is visible to the UI");
+        assert!(state.preview.wanted.is_empty());
+    }
+
+    #[test]
+    fn parameter_edits_keep_the_source_wait_deadline() {
+        // A ready, non-final streamed map starts the source wait. Slider and
+        // tint edits call invalidate without changing texture inputs: the
+        // deadline must stay, so after it expires later edits use DEBOUNCE.
+        let (world, mut state, _) = super::super::tests::fixture(4);
+        let texture = Uuid::from_u128(1378005);
+        assert!(state.set_texture(&world, 1, texture));
+        for item in world.inventory.items.values().filter(|item| matches!(item.asset_type, 5 | 13)) {
+            let bytes = crate::world::inventory::wearable::create((item.flags & 0xff) as u8, &item.name, world.agent_id).expect("wearable");
+            state.preview.cache(item.id, item.asset_id, Wearable::parse(&bytes).expect("asset"));
+        }
+        let mut scene = Scene::new(
+            std::env::temp_dir().join(format!("aurora-source-wait-{}", Uuid::new_v4())),
+            world.avatar_lib.clone(),
+        );
+        // Coarse streamed level: bake_ready, not bake_final while a finer one grows.
+        scene.textures.test_used(texture, 1, Some(2));
+        let draft = state.draft.as_ref().expect("draft");
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        for &id in state.preview.wanted.iter().filter(|id| **id != texture) {
+            scene.textures.test_used(id, 1, Some(0));
+        }
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        let ready_at = state
+            .preview
+            .test_sources_ready_at()
+            .expect("ready non-final maps start the source wait");
+        assert!(state.preview.receiver.is_none(), "the wait blocks the first bake");
+
+        // Parameter-only edit (State::changed -> invalidate).
+        state.preview.invalidate();
+        assert_eq!(
+            state.preview.test_sources_ready_at(),
+            Some(ready_at),
+            "slider and tint edits must keep the source wait deadline"
+        );
+
+        // After the wait expires, another parameter edit still keeps it, and
+        // update does not start a fresh five second wait.
+        let expired = Instant::now() - SOURCE_WAIT - Duration::from_millis(1);
+        state.preview.test_set_sources_ready_at(Some(expired));
+        state.preview.invalidate();
+        assert_eq!(state.preview.test_sources_ready_at(), Some(expired));
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        let kept = state.preview.test_sources_ready_at().expect("deadline survives the parameter edit");
+        assert!(
+            kept.elapsed() >= SOURCE_WAIT,
+            "after the source wait expires, later edits use the normal debounce instead of restarting it"
+        );
     }
 }

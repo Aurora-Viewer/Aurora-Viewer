@@ -258,16 +258,13 @@ impl State {
             .map_err(Clone::clone)
             .and_then(|bytes| Wearable::parse(bytes).map_err(|_| aurora_i18n::tr!("wearable-error").to_owned()))
         {
-            Ok(mut original) if u32::from(original.kind) == item.flags & 0xff => {
+            Ok(original) if u32::from(original.kind) == item.flags & 0xff => {
+                // Keep omitted params omitted. The sliders already fall back
+                // with unwrap_or(default); filling defaults here made
+                // preview_shape and the local bake override the worn
+                // appearance with catalog whites and morph defaults, so the
+                // avatar jumped to another look as soon as editing started.
                 self.preview.cache(item.id, asset, original.clone());
-                for param in catalog::PARAMS.iter().filter(|param| param.kind == original.kind) {
-                    original.params.entry(param.id).or_insert(param.default);
-                }
-                if let Some(channels) = color_params(original.kind) {
-                    for channel in channels {
-                        original.params.entry(channel).or_insert(1.0);
-                    }
-                }
                 self.group = catalog::PARAMS
                     .iter()
                     .find(|param| param.kind == original.kind)
