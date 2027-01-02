@@ -688,6 +688,7 @@ impl PayUi {
             // made, as while a payment has no answer
             let locked = contactless && matches!(payee.stage, Stage::Sending { .. } | Stage::Sent { .. })
                 || matches!(payee.stage, Stage::Unanswered { .. });
+            let amount_before = payee.amount.clone();
             let mut amount = None;
             let mut enter = false;
             ui.add_enabled_ui(!locked, |ui| {
@@ -703,6 +704,7 @@ impl PayUi {
                         }
                     }
                 });
+                amount = parse_amount(&payee.amount);
                 if !payee.group {
                     let enabled = message_allowed(world, payee);
                     ui.add_enabled(
@@ -715,6 +717,12 @@ impl PayUi {
                     truncate_bytes(&mut payee.message, MESSAGE_BYTES);
                 }
             });
+            if payee.amount != amount_before {
+                if matches!(payee.stage, Stage::Confirm(_)) {
+                    payee.stage = Stage::Edit;
+                }
+                self.terminal.stop();
+            }
             let after = amount.zip(world.balance).map(|(a, b)| b - a).filter(|_| !locked);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-pay-balance")).size(12.0).color(p.muted));
@@ -1002,9 +1010,13 @@ impl PayUi {
                 });
             ui.horizontal(|ui| {
                 ui.label(aurora_i18n::tr!("ui-object-actions-or-choose-an-amount"));
+                let amount_before = payee.amount.clone();
                 widgets::restricted_text_field(ui, true, &mut payee.amount, widgets::TextPolicy::Digits, |b, _| {
                     egui::TextEdit::singleline(b).char_limit(AMOUNT_DIGITS).desired_width(90.0)
                 });
+                if payee.amount != amount_before && matches!(payee.stage, Stage::Confirm(_)) {
+                    payee.stage = Stage::Edit;
+                }
             });
             if !payee.group {
                 let enabled = message_allowed(world, payee);
@@ -1226,6 +1238,7 @@ impl PayUi {
             // and an amount that is none of them (the last one paid
             // elsewhere) is not.
             let chooses = free || contactless;
+            let amount_before = d.amount.clone();
             let mut amount = None;
             let mut pay = None;
             // (greyed once the payment is made)
@@ -1253,19 +1266,22 @@ impl PayUi {
                                 ("", ActionKind::Flat)
                             };
                             let h = if chooses { 28.0 } else { 40.0 };
-                            if widgets::action_button(col, p, icon, &money(value), kind, Vec2::new(col.available_width(), h)).clicked()
-                                && asked.is_none()
-                            {
+                            if widgets::action_button(col, p, icon, &money(value), kind, Vec2::new(col.available_width(), h)).clicked() {
                                 if chooses {
                                     d.amount = value.to_string();
-                                } else if available {
+                                } else if asked.is_none() && available {
                                     pay = Some(value);
                                 }
                             }
                         }
                     });
                 }
+                amount = if chooses { parse_amount(&d.amount) } else { None };
             });
+            if d.amount != amount_before {
+                asked = None;
+                self.object_terminal.stop();
+            }
             let after = amount.zip(world.balance).map(|(a, b)| b - a).filter(|_| !receipt);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-pay-balance")).size(12.0).color(p.muted));
@@ -2826,5 +2842,285 @@ mod tests {
         let mut text = "é".repeat(100);
         truncate_bytes(&mut text, MESSAGE_BYTES);
         assert_eq!(text.len(), 126);
+    }
+
+    fn settle(frames: &mut Frames, mut draw: impl FnMut(&mut egui::Ui)) {
+        for _ in 0..3 {
+            frames.run(Vec::new(), &mut draw);
+        }
+    }
+
+    fn replace_field(frames: &mut Frames, mut draw: impl FnMut(&mut egui::Ui), current: &str, replacement: &str) {
+        click(frames, &mut draw, current);
+        frames.run(
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text(replacement.to_owned()),
+            ],
+            &mut draw,
+        );
+    }
+
+    #[test]
+    fn editing_resident_amount_or_quick_chip_cancels_pending_confirmation() {
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library);
+        world.balance = Some(5000);
+        let to = Uuid::from_u128(42);
+        let confirm_rules = Rules {
+            classic: false,
+            contactless: false,
+            confirm: true,
+            threshold: 200,
+            reduce_motion: true,
+        };
+        let avatars = HashMap::new();
+        let images = HashMap::new();
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let mut pay = PayUi::default();
+        pay.open(to, false);
+        pay.payee.as_mut().unwrap().amount = "2000".into();
+
+        let actions = std::cell::RefCell::new(Vec::new());
+        let pay_2000 = aurora_i18n::tr!("ui-pay-amount", amount = money(2000));
+        let pay_1000 = aurora_i18n::tr!("ui-pay-amount", amount = money(1000));
+        let pay_confirm = aurora_i18n::tr!("common-pay");
+        let chip = money(QUICK_AMOUNTS[0]);
+
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                actions
+                    .borrow_mut()
+                    .extend(pay.show(ui.ctx(), &p, &world, (&avatars, &images), confirm_rules));
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, &pay_2000);
+        }
+        assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Confirm(2000));
+        assert!(actions.borrow().is_empty());
+
+        // Typing a new amount while the confirmation waits clears Stage::Confirm.
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                actions
+                    .borrow_mut()
+                    .extend(pay.show(ui.ctx(), &p, &world, (&avatars, &images), confirm_rules));
+            };
+            replace_field(&mut frames, &mut draw, "2000", "1000");
+        }
+        assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Edit);
+        assert_eq!(pay.payee.as_ref().unwrap().amount, "1000");
+        assert!(actions.borrow().is_empty());
+
+        // Paying again confirms and sends 1000, never 2000.
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                actions
+                    .borrow_mut()
+                    .extend(pay.show(ui.ctx(), &p, &world, (&avatars, &images), confirm_rules));
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, &pay_1000);
+        }
+        assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Confirm(1000));
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                actions
+                    .borrow_mut()
+                    .extend(pay.show(ui.ctx(), &p, &world, (&avatars, &images), confirm_rules));
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, pay_confirm);
+        }
+        assert!(
+            matches!(
+                actions.borrow().as_slice(),
+                [PayAction::Send(cmd)] if matches!(cmd.as_ref(), NetCommand::PayResident { amount: 1000, .. })
+            ),
+            "expected PayResident for 1000"
+        );
+
+        // Clicking a quick-amount chip also cancels a pending confirmation.
+        actions.borrow_mut().clear();
+        pay.open(to, false);
+        pay.payee.as_mut().unwrap().amount = "2000".into();
+        pay.payee.as_mut().unwrap().stage = Stage::Confirm(2000);
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                actions
+                    .borrow_mut()
+                    .extend(pay.show(ui.ctx(), &p, &world, (&avatars, &images), confirm_rules));
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, &chip);
+        }
+        assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Edit);
+        assert_eq!(pay.payee.as_ref().unwrap().amount, QUICK_AMOUNTS[0].to_string());
+
+        // Legacy style clears Stage::Confirm if the amount field receives text while confirmation is open.
+        let classic_rules = Rules {
+            classic: true,
+            ..confirm_rules
+        };
+        pay.payee.as_mut().unwrap().amount = "2000".into();
+        pay.payee.as_mut().unwrap().stage = Stage::Edit;
+        let mut frames_classic = Frames::new();
+        theme.apply(&frames_classic.ctx, 1.0);
+        // Focus the Legacy amount field first, then open Stage::Confirm and type a new digit.
+        settle(&mut frames_classic, |ui: &mut egui::Ui| {
+            let _ = pay.show(ui.ctx(), &p, &world, (&avatars, &images), classic_rules);
+        });
+        click(
+            &mut frames_classic,
+            &mut |ui: &mut egui::Ui| {
+                let _ = pay.show(ui.ctx(), &p, &world, (&avatars, &images), classic_rules);
+            },
+            "2000",
+        );
+        pay.payee.as_mut().unwrap().stage = Stage::Confirm(2000);
+        frames_classic.run(
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text("1000".into()),
+            ],
+            &mut |ui: &mut egui::Ui| {
+                let _ = pay.show(ui.ctx(), &p, &world, (&avatars, &images), classic_rules);
+            },
+        );
+        assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Edit);
+        assert_eq!(pay.payee.as_ref().unwrap().amount, "1000");
+    }
+
+    #[test]
+    fn editing_object_amount_or_quick_chip_cancels_pending_confirmation() {
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library);
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        world.balance = Some(5000);
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(972)).unwrap();
+        let target = crate::interaction::menu_target(&world, idx, Action::Pay).unwrap();
+        let mut state = Interactions::default();
+        state.open_unchecked(target);
+        state.on_properties(&[aurora_net::build::ObjectProps {
+            object_id: target.root,
+            name: "Tip Jar".into(),
+            ..Default::default()
+        }]);
+        state.on_prices(target.object, 0, vec![10, 50, 100, 500]);
+        state.dialog.as_mut().unwrap().amount = "2000".into();
+
+        let confirm_rules = Rules {
+            classic: false,
+            contactless: false,
+            confirm: true,
+            threshold: 200,
+            reduce_motion: true,
+        };
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let mut pay = PayUi::default();
+        let confirm = egui::Id::unique("pay_object_confirm");
+        let asked = |ctx: &egui::Context| ctx.data(|data| data.get_temp::<i32>(confirm));
+        let sent = std::cell::Cell::new(None);
+        let pay_2000 = aurora_i18n::tr!("ui-pay-amount", amount = money(2000));
+        let pay_1000 = aurora_i18n::tr!("ui-pay-amount", amount = money(1000));
+        let pay_confirm = aurora_i18n::tr!("common-pay");
+        let chip_10 = money(10);
+
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(a) = pay.show_object(ui.ctx(), &p, &mut state, &world, confirm_rules) {
+                    sent.set(Some(a));
+                }
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, &pay_2000);
+        }
+        assert_eq!(asked(&frames.ctx), Some(2000));
+        assert_eq!(sent.get(), None);
+
+        // Typing a new amount while the confirmation waits clears pay_object_confirm.
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(a) = pay.show_object(ui.ctx(), &p, &mut state, &world, confirm_rules) {
+                    sent.set(Some(a));
+                }
+            };
+            replace_field(&mut frames, &mut draw, "2000", "1000");
+        }
+        assert_eq!(asked(&frames.ctx), None);
+        assert_eq!(state.dialog.as_ref().unwrap().amount, "1000");
+        assert_eq!(sent.get(), None);
+
+        // Paying again confirms and returns 1000, never 2000.
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(a) = pay.show_object(ui.ctx(), &p, &mut state, &world, confirm_rules) {
+                    sent.set(Some(a));
+                }
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, &pay_1000);
+        }
+        assert_eq!(asked(&frames.ctx), Some(1000));
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(a) = pay.show_object(ui.ctx(), &p, &mut state, &world, confirm_rules) {
+                    sent.set(Some(a));
+                }
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, pay_confirm);
+        }
+        assert_eq!(sent.get(), Some(1000));
+
+        // Clicking a quick-amount chip while confirmation waits also clears it.
+        sent.set(None);
+        frames.ctx.data_mut(|data| data.insert_temp(confirm, 2000_i32));
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(a) = pay.show_object(ui.ctx(), &p, &mut state, &world, confirm_rules) {
+                    sent.set(Some(a));
+                }
+            };
+            settle(&mut frames, &mut draw);
+            click(&mut frames, &mut draw, &chip_10);
+        }
+        assert_eq!(asked(&frames.ctx), None);
+        assert_eq!(state.dialog.as_ref().unwrap().amount, "10");
+        assert_eq!(sent.get(), None);
     }
 }
