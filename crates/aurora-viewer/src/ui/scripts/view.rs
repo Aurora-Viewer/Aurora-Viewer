@@ -3342,21 +3342,6 @@ fn take_key(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> 
     })
 }
 
-/// Whether a zoom change now persists: on release or focus loss after a
-/// change, not only when both land on the same frame (a drag changes on
-/// movement frames and stops on a later release).
-fn zoom_save(changed: bool, drag_stopped: bool, lost_focus: bool, pending: &mut bool) -> bool {
-    if changed {
-        *pending = true;
-    }
-    if *pending && (drag_stopped || lost_focus) {
-        *pending = false;
-        true
-    } else {
-        false
-    }
-}
-
 /// Each line's (byte, char) start in `shown`, built once per paint so
 /// finding a problem line costs its own length, not the whole text.
 fn problem_line_starts(shown: &str) -> Vec<(usize, usize)> {
@@ -3464,54 +3449,6 @@ fn live_problem_message(diagnostic: &super::live_diagnostics::Diagnostic) -> Str
     }
 }
 
-/// The zoom unit: steppers around a draggable whole-point number. Every
-/// change writes the shared setting, so all editor windows follow.
-fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
-    // The bar runs right to left: plus first lands rightmost, minus last
-    // leftmost, so the unit reads minus, number, plus. Tight spacing
-    // inside the unit, restored for whatever follows it on the bar.
-    let spacing = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = 1.0;
-    let mut points = (settings.font_size.round() as i32).clamp(8, 32);
-    if crate::ui::widgets::icon_button_sized(ui, p, "plus", aurora_i18n::tr!("script-status-larger-text"), points < 32, 20.0) {
-        points = super::completion::zoomed(points as f32, 1) as i32;
-        settings.font_size = points as f32;
-        actions.push(Action::SettingsChanged);
-    }
-    // A fixed 44x20 slot like the steppers, so the number stays centred
-    // on the bar whatever its digits, with the compile-target picker's
-    // own flat, borderless face.
-    let response = ui
-        .scope(|ui| {
-            plain_face(ui, p);
-            ui.spacing_mut().button_padding = egui::vec2(3.0, 2.0);
-            ui.style_mut().drag_value_text_style = egui::TextStyle::Small;
-            ui.add(
-                egui::DragValue::new(&mut points)
-                    .range(8..=32)
-                    .suffix(" pt")
-                    .min_size(Vec2::new(44.0, 20.0)),
-            )
-        })
-        .inner
-        .on_hover_text(aurora_i18n::tr!("script-status-font-size"));
-    if response.changed() {
-        settings.font_size = points as f32;
-    }
-    let pending_id = Id::unique("script_zoom_pending");
-    let mut pending = ui.ctx().data(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false);
-    if zoom_save(response.changed(), response.drag_stopped(), response.lost_focus(), &mut pending) {
-        actions.push(Action::SettingsChanged);
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(pending_id, pending));
-    if crate::ui::widgets::icon_button_sized(ui, p, "minus", aurora_i18n::tr!("script-status-smaller-text"), points > 8, 20.0) {
-        points = super::completion::zoomed(points as f32, -1) as i32;
-        settings.font_size = points as f32;
-        actions.push(Action::SettingsChanged);
-    }
-    ui.spacing_mut().item_spacing.x = spacing;
-}
-
 /// The strip pinned to the editor's bottom: the single window mode
 /// toggle and the caret's place on the left, and on the right the zoom
 /// unit, the runtime picker, the running state and the wrap and
@@ -3587,7 +3524,7 @@ fn status_bar(
                             aurora_i18n::tr!("build-ui-contents-script-lsl")
                         })
                         .small()
-                        .color(muted),
+                        .color(p.amber),
                     );
                     bar_separator(ui, p);
                     ui.label(RichText::new(script_size_text(e.source.len())).small().color(muted));
@@ -3603,7 +3540,7 @@ fn status_bar(
                     // Right to left, so the first widget lands far right:
                     // the minimap and word-wrap toggles at the far end,
                     // right of whether it runs with its dot, then the
-                    // runtime picker to its left, then the zoom unit.
+                    // runtime picker to its left, then the caret place.
                     // Hairlines between the groups; one size and one
                     // colour for everything the bar says.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3721,8 +3658,8 @@ fn status_bar(
                         .response
                         .on_hover_text(aurora_i18n::tr!("script-target-hint"));
                         bar_separator(ui, p);
-                        // The caret's line and column, left of the zoom
-                        // unit at the right group's left end.
+                        // The caret's line and column at the right
+                        // group's left end.
                         ui.label(
                             RichText::new(aurora_i18n::tr!(
                                 "script-position",
@@ -3732,8 +3669,6 @@ fn status_bar(
                             .small()
                             .color(p.muted.lerp_to_gamma(p.ink, 0.5)),
                         );
-                        bar_separator(ui, p);
-                        zoom_unit(ui, p, settings, actions);
                     });
                 },
             );
@@ -8657,7 +8592,7 @@ mod tests {
     }
 
     #[test]
-    fn status_bar_zoom_and_toggles_write_the_shared_settings() {
+    fn status_bar_toggles_write_the_shared_settings() {
         use aurora_net::scripts::ScriptTarget;
         use uuid::Uuid;
 
@@ -8712,9 +8647,8 @@ mod tests {
         };
         e.running = Some(true);
         let (shapes, _) = run_bar(&ctx, &p, e, &mut settings, Vec::new());
-        // the five 20pt button faces, left to right: single window
-        // mode, minus, plus, wrap, minimap (the last two far right,
-        // right of the running state)
+        // the 20pt button faces, left to right: single window mode,
+        // then wrap and minimap far right, right of the running state
         let mut buttons: Vec<egui::Rect> = shapes
             .iter()
             .filter_map(|s| match &s.shape {
@@ -8723,24 +8657,10 @@ mod tests {
             })
             .collect();
         buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        assert!(buttons.len() >= 5, "zoom and toggle buttons painted: {buttons:?}");
+        assert!(buttons.len() >= 3, "toggle buttons painted: {buttons:?}");
         let single_window = buttons[0].center();
-        let minus = buttons[1].center();
-        let plus = buttons[2].center();
-        let zoom_box = shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Rect(rect) if rect.rect.width() == 44.0 && rect.rect.height() == 20.0 => Some(rect.rect),
-                _ => None,
-            })
-            .expect("the zoom number has its fixed slot");
-        assert!(
-            (zoom_box.center().y - minus.y).abs() < 0.6,
-            "the zoom number centres on the steppers: {} vs {minus:?}",
-            zoom_box.center().y
-        );
-        let wrap_icon = buttons[3].center();
-        let minimap_icon = buttons[4].center();
+        let wrap_icon = buttons[buttons.len() - 2].center();
+        let minimap_icon = buttons[buttons.len() - 1].center();
         // The runtime picker stands left of the running word, and the
         // two toggles right of both, at the far end.
         let word_x = |text: &str| {
@@ -8758,68 +8678,6 @@ mod tests {
         assert!(
             wrap_icon.x > running_x && minimap_icon.x > wrap_icon.x,
             "toggles far right: {wrap_icon:?} {minimap_icon:?}"
-        );
-        let drag_center = shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.job.text.starts_with("13") => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
-                _ => None,
-            })
-            .expect("the zoom number is painted");
-        assert_eq!(settings.font_size, 13.0);
-        // buttons left to right: single window, minus, plus, wrap, minimap
-        click(&ctx, &p, e, &mut settings, plus);
-        assert_eq!(settings.font_size, 14.0, "plus steps by one point");
-        click(&ctx, &p, e, &mut settings, minus);
-        assert_eq!(settings.font_size, 13.0, "minus steps back");
-        settings.font_size = 8.0;
-        click(&ctx, &p, e, &mut settings, minus);
-        assert_eq!(settings.font_size, 8.0, "the zoom clamps at 8");
-        // dragging the number writes whole points inside the range
-        run_bar(&ctx, &p, e, &mut settings, vec![egui::Event::PointerMoved(drag_center)]);
-        run_bar(
-            &ctx,
-            &p,
-            e,
-            &mut settings,
-            vec![egui::Event::PointerButton {
-                pos: drag_center,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        let (_, move_actions) = run_bar(
-            &ctx,
-            &p,
-            e,
-            &mut settings,
-            vec![egui::Event::PointerMoved(drag_center + Vec2::new(60.0, 0.0))],
-        );
-        assert!(
-            !move_actions.iter().any(|a| matches!(a, Action::SettingsChanged)),
-            "a drag does not persist mid-move"
-        );
-        let (_, release_actions) = run_bar(
-            &ctx,
-            &p,
-            e,
-            &mut settings,
-            vec![egui::Event::PointerButton {
-                pos: drag_center + Vec2::new(60.0, 0.0),
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        assert!(
-            release_actions.iter().any(|a| matches!(a, Action::SettingsChanged)),
-            "the release frame persists the dragged zoom"
-        );
-        assert!(
-            (9.0..=32.0).contains(&settings.font_size) && settings.font_size.fract() == 0.0,
-            "dragged to a whole-point size in range: {}",
-            settings.font_size
         );
         let (_, actions) = click(&ctx, &p, e, &mut settings, wrap_icon);
         assert!(!settings.word_wrap, "the wrap toggle flips the shared setting");

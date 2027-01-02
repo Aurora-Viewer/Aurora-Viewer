@@ -1639,11 +1639,6 @@ pub(super) fn changed_region(baseline: &str, shown: &str) -> Option<Range<usize>
     (head < end).then_some(head..end)
 }
 
-/// Zoom arithmetic for the status bar, clamped to the editor's range.
-pub(super) fn zoomed(size: f32, delta: i32) -> f32 {
-    (size.round() as i32 + delta).clamp(8, 32) as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2221,14 +2216,5 @@ end
         assert_eq!(changed_region("a\nb", "A\nb"), Some(0..1), "first line");
         assert_eq!(changed_region("a\nb", "a\nb\nc"), Some(2..3), "appended line");
         assert_eq!(changed_region("", "x"), Some(0..1));
-    }
-
-    #[test]
-    fn zoom_steps_and_clamps() {
-        assert_eq!(zoomed(13.0, 1), 14.0);
-        assert_eq!(zoomed(13.0, -1), 12.0);
-        assert_eq!(zoomed(8.0, -1), 8.0);
-        assert_eq!(zoomed(32.0, 1), 32.0);
-        assert_eq!(zoomed(13.4, 1), 14.0);
     }
 }
