@@ -2491,7 +2491,8 @@ fn the_line_of_dlsss_start_follows_the_anti_aliasing_row() {
         // (the second frame has the rows' measures)
         let mut frame = || {
             frames.run(Vec::new(), |ui| {
-                ui.set_width(700.0);
+                // (wide enough for each control beside its label)
+                ui.set_width(900.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let (mode, query) = match at {
                     Where::Phototools(section) => {
