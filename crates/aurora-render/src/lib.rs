@@ -186,6 +186,7 @@ mod host_memory;
 mod host_pool;
 pub mod hud;
 mod hud_layer;
+mod kept_choice;
 mod label_depth;
 mod lamp_casters;
 mod lens_points;

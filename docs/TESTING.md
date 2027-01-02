@@ -17784,7 +17784,7 @@ What the inventory must show with these scenarios:
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
 | `AURORA_KEPT_LAMPS=0` or `check` | The projectors' shadow maps drawn whole at each frame, as before, or kept and how each stands logged once a second |
-| `AURORA_KEPT_SUN=0` or `check` | The sun's cascades drawn whole at each frame, as before, or kept, how they stand logged once a second and each layer drawn again compared with what it held |
+| `AURORA_KEPT_SUN=0`, `1` or `check` | The sun's cascades drawn whole at each frame, as before; kept whatever the timings say; or kept, how they stand logged once a second and each layer drawn again compared with what it held |
 | `AURORA_SHADOW_OCCLUSION=0`, `alt`, `alt,1` or `check` | The sun's cascades draw the casters no light reaches too, by turns, or once more over the finished maps, the texels that this changes counted in the log |
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
@@ -22125,7 +22125,7 @@ What the inventory must show with these scenarios:
   the High preset's 1024 texels), one per map of the budget and a spare
   one. Where the lists are the CPU's (`AURORA_CPU_CULL`, or a device without
   indirect draws by count) the maps are drawn whole.
-- **`AURORA_KEPT_SUN=0|check`**: with the GPU culling, the sun's cascades
+- **`AURORA_KEPT_SUN=0|1|check`**: with the GPU culling, the sun's cascades
   are kept from frame to frame (`aurora-render/src/held_cascades.rs`), as
   the projectors' maps are (`AURORA_KEPT_LAMPS`). Each cascade has a layer
   aside that holds the depth of its casters that stand still (the same ones:
@@ -22144,16 +22144,22 @@ What the inventory must show with these scenarios:
   - A layer is drawn whole again when the eye has gone 5 to 7 m from where
     it was made (one cascade a frame), when the cascade's size, the shadow
     distance or the pixel scale leave what it was made for, when more than
-    half of it is to draw again, and every four seconds as it stands. All
-    three are when the sun has turned by 0.0005 radian from the direction
-    they were made along (about once a second under a four-hour day), the
-    atlas is made again or the changes were too many to follow.
+    half of it is to draw again, and every four seconds as it stands. Each
+    layer keeps the direction of the light it was made along, and is drawn
+    whole again as the sun turns away from it, one layer a frame at most
+    and the finest the most often: at 0.0003 to 0.00045 radian, and all
+    that are left at 0.0005 (under a four-hour day, a layer every third of
+    a second or so). All three are when the atlas is made again or the
+    changes were too many to follow.
+  - A masked or blended caster whose texture was written (finer levels
+    that arrived, a texture made smaller to free memory) is a caster that
+    changed: its shadow goes through that texture's alpha.
   - While one of these comes back within a fifth of a second (the sun
     dragged by hand, a zoom, a resize, flying at more than 25 m/s, more than
     64 casters changing at once), the cascades are drawn as before for half
     a second, with the matrices of a frame without layers.
-  - What differs from a frame drawn whole: the cascades look along the
-    direction their layers were made along, up to 0.0005 radian behind the
+  - What differs from a frame drawn whole: each cascade looks along the
+    direction its layer was made along, up to 0.0005 radian behind the
     sun's (a shadow 10 m long lags by 5 mm); their depths go by steps of
     16 m along the light; a coarser cascade holds its own still casters
     under the finer one's square too, where the nearest of the two depths
@@ -22164,8 +22170,23 @@ What the inventory must show with these scenarios:
     chessboard a half-clear face casts through is the layer's, so it stays
     on the face as the camera moves where it was the tile's. The texels are
     the same grid's.
+  - Keeping costs a copy of each layer at every frame, whatever stands in
+    it, so the cascades are kept only where that is quicker
+    (`aurora-render/src/kept_choice.rs`): three seconds after the layers
+    are there, then every 15 seconds, a trial of 48 frames draws 24 of them
+    the other way (12 as in use, 24 the other way, 12 as in use) and
+    compares the GPU's time for the shadow passes (`g_cull` and the three
+    `g_shadow` fields of the profile). The other way is taken when it is
+    quicker by a tenth and by 0.02 ms, and a trial during which the load
+    changed says nothing. While the answer stays the same the trials space
+    out, to every two minutes with the cascades kept and every 30 seconds
+    with them drawn whole. Each trial logs `kept sun: the shadow passes
+    take K ms with the cascades kept, W ms with them drawn whole: kept`
+    (or `drawn whole`). A card that does not time its passes keeps its
+    cascades and never tries. For a measurement, `1` keeps them without
+    trials.
   - `0` draws every cascade whole at each frame, as before. `check` keeps
-    them and logs `kept sun: kept=K rested=R wholes=W parts=P changes=N
+    them, without trials, and logs `kept sun: kept=K rested=R wholes=W parts=P changes=N
     unsettled=U checked=C off=O` once a second: the frames that kept and
     those drawn as before, the layers drawn whole and the parts drawn
     again, the still casters told changed, those drawn with what moves for

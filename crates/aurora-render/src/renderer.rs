@@ -2370,6 +2370,11 @@ struct GpuTimer {
     // The flag tags a trial slot with its own culling count in the same readback.
     slot_skin: [std::cell::Cell<(depth_choice::Sample, bool)>; 3],
     depth_choice: depth_choice::Choice,
+    /// What each readback slot's frame drew its cascades as (kept or whole,
+    /// kept_choice.rs), and the shadow passes' times that came back since
+    /// `plan_kept_sun` last took them.
+    slot_kept: [std::cell::Cell<Option<crate::kept_choice::Tag>>; 3],
+    kept_times: Vec<(crate::kept_choice::Tag, f32)>,
     skin_tables: std::cell::RefCell<skin_depth::Tables>,
     /// The stochastic transparency's pass times summed over `st_n` frames,
     /// logged every 120 (with `AURORA_PROFILE=1`).
@@ -2847,6 +2852,8 @@ impl GpuTimer {
             slot_prepass: Default::default(),
             slot_skin: Default::default(),
             depth_choice: Default::default(),
+            slot_kept: Default::default(),
+            kept_times: Vec::new(),
             skin_tables: Default::default(),
             compare: PrepassCompare::default(),
             fg_query,
@@ -2962,6 +2969,11 @@ impl GpuTimer {
         let Some(p) = passes else {
             return;
         };
+        // (the cull, the three cascades and the projectors: what keeping
+        // the cascades changes; bounded, should nothing take them)
+        if let Some(tag) = self.slot_kept[slot].get().filter(|_| self.kept_times.len() < 64) {
+            self.kept_times.push((tag, p.shadow[..4].iter().sum()));
+        }
         let comparing = self.depth_choice.evaluating();
         let held = self.depth_choice.keep_tables();
         self.depth_choice
@@ -3015,6 +3027,7 @@ impl GpuTimer {
                 self.sent += 1;
                 self.slot_sent[idx] = self.sent;
                 self.slot_skin[idx].set(Default::default());
+                self.slot_kept[idx].set(None);
                 if let Some(set) = self.slot_sets.get(idx) {
                     self.query_set = set.clone();
                 }
@@ -16223,11 +16236,39 @@ impl Backend {
         fits: [crate::held_cascades::Fit; CASCADES],
         shadow_texels: bool,
         changes: &crate::held_projectors::StillChanges,
-    ) -> Option<crate::held_cascades::Plan> {
+    ) -> (Option<crate::held_cascades::Plan>, Option<crate::kept_choice::Tag>) {
+        use crate::kept_choice::Mode;
         let now = Instant::now();
         let side = self.shadow_size;
         let held = &mut self.held_cascades;
-        let plan = match gpu.filter(|g| g.shadows && f.shadows && !f.projector_shadows_only && held.keeps(side)) {
+        if let Some(t) = &mut self.timer {
+            for (tag, ms) in t.kept_times.drain(..) {
+                held.choice.record(tag, ms);
+            }
+        }
+        let able = gpu.filter(|g| g.shadows && f.shadows && !f.projector_shadows_only && held.keeps(side));
+        // kept where that is quicker on this card, in this place
+        // (kept_choice.rs): a frame of a trial is told to the timer
+        let (keep, tag) = match (able.is_some(), crate::kept_choice::mode()) {
+            (false, _) => {
+                held.choice.idle();
+                (false, None)
+            }
+            (true, Mode::Measured) => {
+                let (keep, tag, verdict) = held.choice.frame(now);
+                if let Some(v) = verdict {
+                    log::info!(
+                        "kept sun: the shadow passes take {:.3} ms with the cascades kept, {:.3} ms with them drawn whole: {}",
+                        v.kept_ms,
+                        v.whole_ms,
+                        if v.keep { "kept" } else { "drawn whole" }
+                    );
+                }
+                (keep, Some(tag))
+            }
+            (true, _) => (true, None),
+        };
+        let plan = match able.filter(|_| keep) {
             Some(g) => held.sun.plan(&crate::held_cascades::Inputs {
                 fits,
                 light: -f.sun_dir.normalize_or(Vec3::Z),
@@ -16248,7 +16289,7 @@ impl Backend {
             }
         };
         held.log(now, changes.bounds.len());
-        plan
+        (plan, tag)
     }
 
     /// Fill the uniform block for a camera (main view or a reflection).
@@ -19156,7 +19197,7 @@ impl Backend {
         // what changed among the still casters, for the kept shadow maps:
         // the sun's here, the projectors' below
         let still_changes = std::mem::take(&mut self.held_projectors.pending);
-        let kept_sun = self.plan_kept_sun(f, lists.gpu.as_ref().filter(|_| self.gpu_cull), fits, shadow_texels, &still_changes);
+        let (kept_sun, kept_tag) = self.plan_kept_sun(f, lists.gpu.as_ref().filter(|_| self.gpu_cull), fits, shadow_texels, &still_changes);
         let cascades: [Mat4; CASCADES] = match &kept_sun {
             Some(plan) => std::array::from_fn(|k| plan.maps[k].vp),
             None => {
@@ -21350,6 +21391,7 @@ impl Backend {
             _ => None,
         };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_kept[slot].set(kept_tag);
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let snapshot = (self.snapshot_id, (self.config.width, self.config.height));
             t.slot_snapshot[slot].set(self.snapshot_window.is_some().then_some(snapshot));

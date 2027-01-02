@@ -36,7 +36,8 @@
 //! ([`REFRESH`]), as it stands: what it held is then what is drawn, which
 //! `AURORA_KEPT_SUN=check` verifies texel by texel and logs, with how the
 //! layers stand (docs/TESTING.md). `AURORA_KEPT_SUN=0` draws every cascade
-//! whole at each frame, as before.
+//! whole at each frame, as before; left to itself the renderer keeps them
+//! only where the GPU's timings say it is quicker (kept_choice.rs).
 
 use std::time::{Duration, Instant};
 
@@ -89,10 +90,9 @@ const SCALE_MOST: f32 = 1.5;
 /// to hold the casters that brought in.
 const REACH_MOST: f32 = 1.1;
 
-/// `AURORA_KEPT_SUN`: whether the cascades are kept (on unless 0).
+/// `AURORA_KEPT_SUN`: whether the cascades can be kept (unless 0).
 pub(crate) fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AURORA_KEPT_SUN").map_or(true, |v| v != "0"))
+    crate::kept_choice::mode() != crate::kept_choice::Mode::Off
 }
 
 /// `AURORA_KEPT_SUN=check`: how the layers stand is logged once a second.
@@ -821,6 +821,8 @@ pub(crate) fn tile_origin(cascade: usize, side: u32) -> (u32, u32) {
 /// The sun's kept cascades: the layers aside and how they stand.
 pub(crate) struct HeldCascades {
     pub sun: HeldSun,
+    /// Whether the cascades are kept at all, where the timings choose.
+    pub choice: crate::kept_choice::Choice,
     layers: Option<Layers>,
     lay: wgpu::RenderPipeline,
     save: wgpu::RenderPipeline,
@@ -844,6 +846,7 @@ impl HeldCascades {
         let atlas_layout = depth_copy_layout(device, "held cascades: atlas", 2, wgpu::TextureViewDimension::D2, size);
         HeldCascades {
             sun: HeldSun::default(),
+            choice: Default::default(),
             layers: None,
             lay: depth_copy_pipeline(device, "held cascades: lay", &shader, &layers_layout, "fs_lay", format),
             save: depth_copy_pipeline(device, "held cascades: save", &shader, &atlas_layout, "fs_save", format),
