@@ -5785,6 +5785,18 @@ pub fn action_button_trailing(
     action_button_inner(ui, p, icon, label, kind, size, true, None, trailing)
 }
 
+/// A shared action face for standard buttons and caller-painted content.
+/// The caller supplies hover/focus state and its existing palette fill.
+pub fn paint_action_face(ui: &egui::Ui, p: &Palette, rect: egui::Rect, fill: Color32, hot: bool, fade: f32, contrast_border: bool) {
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(rect, radius, fill.gamma_multiply(fade));
+    if p.high_contrast && contrast_border {
+        let edge = if hot { p.ink } else { p.muted_dim };
+        ui.painter()
+            .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn action_button_inner(
     ui: &mut egui::Ui,
@@ -5838,12 +5850,14 @@ fn action_button_inner(
         ActionKind::Flat | ActionKind::FlatDanger => (if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised }, p.ink),
     };
     let fade = if enabled { 1.0 } else { 0.45 };
-    let radius = ui.visuals().widgets.inactive.corner_radius;
-    ui.painter().rect_filled(rect, radius, fill.gamma_multiply(fade));
-    // high contrast: the dark faces get the buttons' light border, white
-    // when hovered (the accent's and the states' faces stand out already)
-    if p.high_contrast
-        && matches!(
+    paint_action_face(
+        ui,
+        p,
+        rect,
+        fill,
+        hot,
+        fade,
+        matches!(
             kind,
             ActionKind::Flat
                 | ActionKind::FlatDanger
@@ -5851,12 +5865,8 @@ fn action_button_inner(
                 | ActionKind::SoftAccent
                 | ActionKind::SoftCaution
                 | ActionKind::SoftTeal
-        )
-    {
-        let edge = if hot { p.ink } else { p.muted_dim };
-        ui.painter()
-            .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);
-    }
+        ),
+    );
     let ink = ink.gamma_multiply(fade);
     let galley = if elided {
         elided_galley(ui, RichText::new(label).font(font).color(ink), text_w)
