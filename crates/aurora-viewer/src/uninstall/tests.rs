@@ -88,6 +88,7 @@ fn the_plan_lists_only_what_is_ours_and_each_login_once() {
             Part::Links(vec![r"HKEY_CURRENT_USER\Software\Classes\secondlife".into()]),
             Part::NotificationId("AppUserModelId".into()),
             Part::Secret(Secret::CacheKey),
+            Part::Secret(Secret::ScriptHistoryKey),
             Part::Secret(Secret::Password(login(AGNI, "Jane Resident"))),
             Part::Secret(Secret::SecondFactor(login(AGNI, "Jane Resident"))),
             Part::Secret(Secret::Password(login(ADITI, "Jane Resident"))),
@@ -119,6 +120,13 @@ fn the_store_entries_are_the_ones_the_viewer_writes() {
     assert_eq!(mfa.0, "Aurora Viewer MFA");
     assert_eq!(password.1, format!("{AGNI}|jane resident"));
     assert_eq!(Secret::CacheKey.entry(), ("Aurora Viewer cache", "disk cache key v1".to_owned()));
+    assert_eq!(
+        Secret::ScriptHistoryKey.entry(),
+        (
+            crate::ui::scripts::HISTORY_STORE_ENTRY.0,
+            crate::ui::scripts::HISTORY_STORE_ENTRY.1.to_owned()
+        )
+    );
     assert_eq!(Secret::CrashReports.entry(), ("Aurora Viewer GitHub", "crash-reports".to_owned()));
     assert_eq!(Secret::Proxy.entry(), ("Aurora Viewer Proxy", "SOCKS5".to_owned()));
 }
@@ -151,9 +159,10 @@ fn the_run_removes_every_part_and_reports_absent_and_failed_ones() {
             &Done::Failed("access denied".into()),
             &Done::Removed,
             &Done::Failed("store locked".into()),
+            // never saved: the script history key
+            &Done::Absent,
             &Done::Removed,
-            // never saved: the cache key, the crash reports' and the
-            // proxy's credentials
+            // never saved: the crash reports' and the proxy's credentials
             &Done::Absent,
             &Done::Absent,
             &Done::Absent,
@@ -970,4 +979,43 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
         Some(default) => assert_eq!(dlss, [&default]),
         None => assert!(dlss.is_empty(), "{dlss:?}"),
     }
+}
+
+#[test]
+fn run_does_not_hold_the_history_vault_lock_around_deletion() {
+    // Regression: run() must not take the vault lock itself, because the
+    // real system impl takes it around key deletion (a non-reentrant lock
+    // would deadlock / time out).
+    struct Locking;
+    impl System for Locking {
+        fn links(&self) -> Vec<String> {
+            vec![]
+        }
+        fn remove_links(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn notification_id(&self) -> Option<String> {
+            None
+        }
+        fn remove_notification_id(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete_secret(&mut self, service: &str, account: &str) -> Result<bool, String> {
+            if (service, account) == crate::ui::scripts::HISTORY_STORE_ENTRY {
+                let _lock = crate::ui::scripts::history_vault_lock().map_err(|e| e.to_string())?;
+            }
+            Ok(true)
+        }
+        fn remove_blender_addon(&mut self) -> Vec<AddonRemoval> {
+            vec![]
+        }
+    }
+    let plan = Plan {
+        parts: vec![Part::Secret(Secret::ScriptHistoryKey)],
+    };
+    let (steps, _) = run(&plan, &mut Locking);
+    assert!(matches!(
+        steps.as_slice(),
+        [(Part::Secret(Secret::ScriptHistoryKey), Done::Removed)]
+    ));
 }

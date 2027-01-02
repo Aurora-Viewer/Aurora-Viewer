@@ -5029,7 +5029,7 @@
     "name": "default",
     "group": "constants",
     "type": "",
-    "signature": " default = ",
+    "signature": "default",
     "tooltip": "All scripts must have a default state, which is the first state entered when the script starts.\nIf another state is defined before the default state, the compiler will report a syntax error."
   },
   {

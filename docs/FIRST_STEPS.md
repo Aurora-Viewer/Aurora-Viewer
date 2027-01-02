@@ -139,8 +139,10 @@ Preferences › Language and updates › "Remove Aurora from this computer"
 what Aurora registered outside its own folders: the `secondlife://`,
 `hop://` and `x-grid-location-info://` link handler when it opens this
 Aurora (another viewer's stays), the Windows notification identity, the
-cache key and saved logins of the system's credential store, and Aurora's
-Blender add-on. It then lists Aurora's own folders that remain (settings,
+cache key, script history key and saved logins of the system's credential
+store, and Aurora's Blender add-on. Removing the script history key makes
+any sealed script revisions that remain unreadable, even if their files
+are kept. It then lists Aurora's own folders that remain (settings,
 cache, logs, media plugins…), each with an "Open folder" button: quit
 Aurora, then delete them and the viewer. Folders of yours that Aurora saves
 files in (one you chose for the chat history, your photos and films) are

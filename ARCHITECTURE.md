@@ -3484,7 +3484,7 @@ keep their editor/draft.
 `ui/widgets/cascade.rs` ports Firestorm's inventory floater registry placement:
 same-type instances follow creation order, skipping hidden/minimized anchors,
 with a human-requested 32 px right/down offset (twice Firestorm's default) and fitting to the work area. Raising an existing
-item preserves its geometry. Inventory and object script editors share a group;
+item preserves its geometry. Inventory and object script editors share one window (below);
 textures and materials use separate groups and retain their size preferences.
 Notecard, script, animation, sound and gesture groups remember their primary
 window's geometry. `ui/inventory/document.rs` creates independent document states
@@ -3774,16 +3774,31 @@ When accounts exceed the central capacity, neighbours remain visible at reduced 
 
 The derez transition emits one login request after 0.1 seconds while centering the chosen card in 0.62 seconds and finishing fragments by 0.7 seconds. Its action-area snapshot anchors live server progress, preserving the Aurora background until authentication returns. Fragment preparation never delays the connection request. Login success/failure clears this presentation before region loading or a credential challenge; first/Add forms display the same progress helper and disable editing while pending.
 
-`ui/scripts/indent.rs` handles the four-column stops for Tab and Backspace
-and keeps the indentation on Enter in both editors, with egui's native cursor
-and undo history. `ui/scripts/graphemes.rs` makes the cursor of both editors
-move and delete by whole characters (an emoji with its selectors and
-joiners), like Alchemy's LLTextEditor, without holding any key, in a text
-shown read-only too. Pasting stays exact. `ui/scripts/experiences.rs` tracks the association and the
-choices available in object scripts; `aurora-net/src/scripts/experiences.rs`
-loads GetMetadata / GetCreatorExperiences / GetExperienceInfo in the
-background. The chosen association is part of the document and of the saved
-snapshot: saving no longer needs to read the metadata again.
+`ui/scripts/live_diagnostics.rs` runs conservative local LSL checks on a
+per-document worker, separate from server compiler diagnostics; its built-in
+signatures come from the region-aware catalogue. Directives defer checks to
+the compiler. The Problems tab lists findings and jumps to their source;
+the editor underlines affected lines.
+
+`ui/scripts/indent.rs` handles the tab stops for Tab and Backspace
+(four columns in the shared editors, the script editor's own tab-size
+setting in scripts) and keeps the indentation on Enter in both editors, with
+egui's native cursor and undo history. `ui/scripts/graphemes.rs` makes the
+cursor of both editors move and delete by whole characters (an emoji with
+its selectors and joiners), like Alchemy's LLTextEditor, without holding
+any key, in a text shown read-only too. Pasting stays exact.
+`ui/scripts/completion.rs` holds the script editor's completion list (the
+catalogue in use, the names that hold at the caret, the script's own words
+and the snippets), snippet fills, and the pure helpers behind its reading
+aids (indent levels, changed lines, zoom steps); the same scans also back
+the hover popover's own-name declarations and go-to-definition. `view.rs`
+paints the popup and the aids and owns the status bar's zoom, wrap and
+minimap controls. `ui/scripts/experiences.rs` tracks the
+association and the choices available in object scripts;
+`aurora-net/src/scripts/experiences.rs` loads GetMetadata /
+GetCreatorExperiences / GetExperienceInfo in the background. The chosen
+association is part of the document and of the saved snapshot: saving no
+longer needs to read the metadata again.
 
 Typing `}` aligns its indentation with the matching `{`, outside strings,
 comments and directives. `ui/scripts/colors.rs` shows swatches next to
@@ -3819,7 +3834,11 @@ parsed once by `lsl_keywords::lua`.
 The lexical analysis and the formats stay cached per document as long as the
 source, the theme, the font and that catalogue do not change; the
 source sent to the simulator keeps its bytes exactly when the preprocessor is
-disabled.
+disabled. `ui/scripts/arg_pills.rs` finds each call's arguments (in code
+tokens only, LSL `<...>` literals counting as one argument) and resolves
+their names from the catalogue signatures or the script's own declarations;
+`view.rs` reserves each pill's room as leading space in the layout job being
+built and paints the pills into it, so the text itself never changes.
 
 `editor_sync.rs` (tests in `editor_sync/tests.rs`) is the viewer's side of
 the external script editor sync (`aurora-editor-sync`): the server started
@@ -3836,8 +3855,16 @@ files of `language.syntax*`, read on the runtime's blocking threads.
 (`ui/scripts/files.rs`): one private folder per run, the name the editors
 read the script's id from.
 
-`ui/scripts/view.rs` composes the menus, the toolbar, the line gutter and the
-clickable diagnostics. `editing.rs` shares the native cursor and history
+`ui/scripts/view.rs` composes the menus, the toolbar and the line gutter.
+Its strip over the top of the source carries the editor's status word
+(progress, done or failed), any standing condition (too large, read-only,
+running state unknown) and the diagnostics themselves (collapsed to the
+first, with a show-all action opening a bounded scrolling list in the
+height the panel has left inside the source frame; clicking a located one
+lands the caret on its line), on the shared opaque overlay surface:
+painted over the laid-out source, it never moves the editor's layout, scroll
+or caret, and putting it away hides it until the next word or condition.
+`editing.rs` shares the native cursor and history
 between the commands and typing; `dialogs.rs` carries search/replace, the
 preferences and the keyword help.
 Object-script reset availability follows the live object/item, independently
@@ -3880,6 +3907,14 @@ when its editor saves or closes, and stays when the connection is lost.
 `ui/scripts/recovery.rs` lists those copies at the next login, and
 `app/script_recovery.rs` recreates the chosen ones in Lost and Found
 (`NetCommand::CreateScriptItem`: CreateInventoryItem, then UpdateScriptAgent).
+`ui/scripts/history.rs` shows the editor's Revisions. It captures the
+pending source when a save is acknowledged and restores a revision through
+the editor's undo history. The storage worker keeps bounded sealed records
+under the account's `script-history` folder using a persistent OS-vault key
+and a file lock for concurrent viewers. Records are scoped to the account,
+grid and item, so they follow a script when its attachment is taken off
+and worn again under a new prim id. The active account must own, have created
+and still be able to edit the script. Crash recovery keeps unsaved drafts.
 `reference.rs` exposes the signatures and descriptions of the viewers'
 former in-tree `keywords_lsl_default.xml`, embedded in
 `assets/lsl/reference.json`.
@@ -3892,7 +3927,17 @@ all together or per object.
 `ui/scripts/preprocessor/` prepares the save on a separate thread: lexing,
 C macros and conditional expressions, includes of scripts from the
 inventory, optional local includes, LSL transformations of extended lists
-and `switch`, removal of unused functions/variables. The include requests
+and `switch`, then the optimization passes of
+`preprocessor/passes.rs` on the lowered standard LSL, each behind its own
+switch in the script preferences (`settings.rs`: inlining of single-use
+void helpers, constant-global substitution, pure-builtin and constant
+expression folding with dead-branch removal, local constant propagation
+and dead locals, removal of default initializers and redundant casts,
+integer `++`/`--` rewriting, removal of unused functions/variables,
+name shortening, in that order; the unused-code pass is the long-standing
+`lsl::optimize`). The passes rewrite spans of the generated text only and
+skip whatever they cannot prove safe, so line markers and the wrapped
+original source survive. The include requests
 and their replies go through the editor's actions; no network or file wait
 blocks a frame. The original source is wrapped with Firestorm's markers and
 decoded on opening, while the simulator compiles the preprocessed result.
@@ -3902,7 +3947,7 @@ source nor its undo history.
 Windows, with a system call limited to the SYSTEMTIME structure; UTC for the
 other platforms.
 
-Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for inventory items and the contents of a prim. Each document keeps its source, its saved version and its pending requests. `aurora-net/src/session/scripts.rs` loads the sources with `TransferRequest` and the inventory's permission context, including when the asset UUID is hidden: the simulator resolves the source from the item and its owner / object. A null asset UUID does not mean a new script and does not trigger the local template. `aurora-net/src/scripts.rs` saves and compiles through `UpdateScriptAgent` / `UpdateScriptTask`, with separate returns for the saved asset and the compile diagnostics. No transfer blocks the frame loop.
+Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for inventory items and the contents of a prim. With the "Single window mode" preference on (the status bar's far-left toggle, or Script Preferences; on by default), all open scripts take document tabs in the one editor window (identity: object plus item), under the toolbar: only the selected document renders, keeping its draft, caret, selection, scroll and Source/Preprocessed view, while loads, saves, preprocessing and file jobs keep running for the tabs behind it and land on their own document. Tabs drag to reorder (the carried tab floats under the pointer, a line marks its place) and carry a Close / Close others / Close all menu. Reopening a script shows its tab without reloading it or moving its caret; a tab closes through the same Save / Discard / Cancel prompt, its neighbour takes its place, and the window's close cross runs through the unsaved tabs one at a time (Cancel stops it). Under the source, an output console (the status bar's terminal toggle) collects what scripts say to their owner and their run-time errors — kept by the world store whether or not the Script debug window routes them — beside the editor's own words: compile errors naming their source lines (clicking a line shows its script there), save outcomes and failures. Its top edge drags its height (kept in the settings); its header filters the lines and scopes them to the shown script's object or to every object, and copies or clears the shown lines. With the preference off, each script keeps its own window as before. Each document keeps its source, its saved version and its pending requests. `aurora-net/src/session/scripts.rs` loads the sources with `TransferRequest` and the inventory's permission context, including when the asset UUID is hidden: the simulator resolves the source from the item and its owner / object. A null asset UUID does not mean a new script and does not trigger the local template. `aurora-net/src/scripts.rs` saves and compiles through `UpdateScriptAgent` / `UpdateScriptTask`, with separate returns for the saved asset and the compile diagnostics. No transfer blocks the frame loop.
 
 | Folder / file | Contents |
 |---|---|

@@ -46,6 +46,16 @@ default {
 }
 "#;
 
+const LIVE_DIAGNOSTICS_DEMO_SOURCE: &str = r#"// Edit the call to clear the local warning.
+default
+{
+    state_entry()
+    {
+        llSay(PUBLIC_CHANNEL);
+    }
+}
+"#;
+
 const COLORS_DEMO_SOURCE: &str = r#"vector red = <1.0, 0.0, 0.0>;
 vector blue = <0, .25, 1>;
 list colors = [<.8, .2, .6>, <0, 1, .5>];
@@ -77,6 +87,111 @@ LLEvents:on("touch_start", function(events)
 end)
 "#;
 
+/// A script long enough that the minimap compresses hundreds of lines.
+/// `AURORA_DEMO_SCRIPTS=tabs`: an inventory script and two object
+/// scripts sharing the one tabbed editor window (the inventory tab is
+/// left dirty at frame 320).
+const TABS_INV_SOURCE: &str = r#"// Inventory script
+integer touches = 0;
+
+default
+{
+    touch_start(integer total)
+    {
+        touches += total;
+        llSay(PUBLIC_CHANNEL, "inventory touches: " + (string)touches);
+    }
+}
+"#;
+
+const TABS_OBJECT_SOURCE: &str = r#"// Object script (first object)
+default
+{
+    state_entry()
+    {
+        llSetText("first object's script", <1.0, 1.0, 1.0>, 1.0);
+    }
+}
+"#;
+
+/// `AURORA_DEMO_SCRIPTS=lua-tabs`: the torus script in SLua, with
+/// named top-level functions for the caret path to climb.
+const LUA_TABS_SOURCE: &str = r#"-- A Lua (SLua) object script, tabbed beside LSL ones
+local touches = 0
+
+local function greet(resident: string): string
+    return `Hello, {ll.Key2Name(resident)}!`
+end
+
+local function on_touch(events)
+    touches += 1
+    ll.Say(PUBLIC_CHANNEL, greet(events[1]:getKey()))
+    ll.SetText(string.format("%d touches", touches), vector(1, 1, 1), 1.0)
+end
+
+LLEvents:on("touch_start", on_touch)
+"#;
+
+const TABS_SECOND_SOURCE: &str = r#"// Object script (second object)
+default
+{
+    state_entry()
+    {
+        llSetText("second object's script", <1.0, 1.0, 1.0>, 1.0);
+    }
+
+    touch_start(integer total)
+    {
+        llSay(PUBLIC_CHANNEL, "opened from a different object");
+    }
+}
+"#;
+
+fn long_script_source() -> String {
+    let mut source = String::from("integer counter = 0;\n\ndefault {\n    state_entry() {\n        llSetTimerEvent(1.0);\n    }\n");
+    for step in 0..80 {
+        source.push_str(&format!(
+            "    timer_{step}(integer value_{step}) {{\n        integer local_{step} = value_{step} * 2;\n        if (local_{step} > 0) llSay(PUBLIC_CHANNEL, \"step {step}: \" + (string)local_{step});\n        llSetTimerEvent(0.5);\n    }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    source
+}
+
+/// A script of roughly half a megabyte, for the editor latency
+/// measurement (`AURORA_DEMO_SCRIPTS=large`, with `large-no-aids` and
+/// `large-no-wrap` shapes; see `AURORA_EDITOR_TIMING` in
+/// docs/TESTING.md).
+fn large_script_source() -> String {
+    let mut source = String::from(
+        "integer counter = 0;\n\ndefault {\n    state_entry() {\n        llSetTimerEvent(1.0);\n        llSay(0, \"large demo script\");\n    }\n",
+    );
+    for step in 0..1500 {
+        source.push_str(&format!(
+            "    step_{step}(integer value_{step}) {{\n        integer local_{step} = value_{step} * {step};\n        string label_{step} = \"step {step}\";\n        if (local_{step} > 0 && label_{step} != \"\") {{\n            counter += local_{step};\n            llSay(PUBLIC_CHANNEL, label_{step} + \": \" + (string)counter);\n        }}\n        llSetTimerEvent(0.5);\n    }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    source
+}
+
+const COMPLETION_DEMO_SOURCE: &str = r#"integer count = 0;
+string greet(string who) { return "Bonjour, " + who; }
+
+default {
+    state_entry() {
+        count = 0;
+        llSay(PUBLIC_CHANNEL, greet("Avatar"));
+        llSay(0, (string)count);
+        f
+    }
+    touch_start(integer total) {
+        count += total;
+        llSay(PUBLIC_CHANNEL, "count=" + (string)count);
+    }
+}
+"#;
+
 const WORD_WRAP_DEMO_SOURCE: &str = r#"// A long comment stays readable when the editor is resized: each continuation belongs to the same source line, and saving or copying keeps the original text exactly as written.
 string message = "This long string wraps visually inside the script editor without inserting any newline into the script or changing the string sent to nearby chat.";
 default
@@ -97,13 +212,55 @@ end
 greet("Avatar")
 "#;
 
+fn personal_script(agent: Uuid, owner: Uuid, creator: Uuid) -> bool {
+    !agent.is_nil() && owner == agent && creator == agent
+}
+
+fn history_demo() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AURORA_DEMO_SCRIPTS").is_ok_and(|mode| mode == "history"))
+}
+
+/// Whether a script may enter the local history: personally owned and
+/// authored (see [`ScriptInfo::history_owned`]), not hidden by RLVa, and
+/// saveable in its object.
+fn history_eligible(info: &ScriptInfo, view_blocked: bool, can_save: bool) -> bool {
+    info.history_owned && !view_blocked && can_save
+}
+
+/// The capture for an acknowledged save when recording applies: the scope
+/// to record under and the revision limit. The caller supplies the RLVa
+/// answers read from the world.
+fn history_capture(
+    recording: bool,
+    scope: Option<crate::ui::scripts::HistoryScope>,
+    info: Option<&ScriptInfo>,
+    view_blocked: bool,
+    can_save: bool,
+    limit: usize,
+) -> Option<(crate::ui::scripts::HistoryScope, usize)> {
+    if !recording {
+        return None;
+    }
+    let info = info?;
+    let scope = scope?;
+    history_eligible(info, view_blocked, can_save).then_some((scope, limit))
+}
+
 struct ScriptInfo {
     name: String,
+    /// The container the script lives in: its object's name, or its
+    /// inventory folder's, for the editor breadcrumb's first step.
+    container: String,
+    /// That inventory folder (nil for an object script): the folder
+    /// crumb opens it.
+    folder: Uuid,
     handle: u64,
     owner: Uuid,
     asset: Uuid,
     can_read: bool,
     can_edit: bool,
+    history_owned: bool,
     /// The item's flags: its low byte is the script language.
     flags: u32,
 }
@@ -181,12 +338,26 @@ impl App {
         }
     }
 
-    pub(super) fn demo_script_input(&self, raw: &mut egui::RawInput) {
+    pub(super) fn demo_script_input(&mut self, raw: &mut egui::RawInput) {
         if !self.demo {
             return;
         }
         let Ok(mode) = std::env::var("AURORA_DEMO_SCRIPTS") else { return };
-        if matches!(mode.as_str(), "insert-filter" | "insert-empty") {
+        // Resting on the strip would also settle the source's hover docs
+        // popover over the capture, so the demo pointer toggles on and
+        // off it every other frame: settled on neither, faded on even ones.
+        if mode == "error-hover"
+            && self.frame_count > 340
+            && let Some(pos) = self.script_editors.demo_strip_point()
+        {
+            let pos = if self.frame_count.is_multiple_of(2) {
+                pos
+            } else {
+                pos - egui::vec2(0.0, 30.0)
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+        }
+        if matches!(mode.as_str(), "insert-filter" | "insert-empty" | "insert-docs" | "hover-docs") {
             raw.events
                 .extend(self.script_editors.demo_insertion_events(&self.egui_ctx, self.frame_count, &mode));
         }
@@ -249,6 +420,51 @@ impl App {
                 modifiers: egui::Modifiers::NONE,
             });
         }
+        if matches!(self.frame_count, 322 | 324) && mode == "aids" {
+            self.script_editors.demo_aids_caret(&self.egui_ctx);
+        }
+        if matches!(self.frame_count, 400 | 402) && mode == "live-diagnostics" {
+            self.script_editors.demo_live_caret(&self.egui_ctx);
+        }
+        if matches!(self.frame_count, 400 | 402) && mode == "lua-tabs" {
+            self.script_editors.demo_lua_caret(&self.egui_ctx);
+        }
+        if self.frame_count == 321 && mode == "completion" {
+            raw.events.push(egui::Event::Text("y".into()));
+        }
+        if self.frame_count == 321 && mode == "snippet" {
+            raw.events.push(egui::Event::Text("o".into()));
+        }
+        if self.frame_count == 324 && mode == "snippet" {
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        // The latency measurement shapes type into the large script:
+        // a two-letter word typed and erased in cycle at the caret
+        // (the document start), so every frame in the window
+        // re-lexes, re-layouts and re-indexes the whole text as a
+        // keystroke does, and the completion list opens on the
+        // second letter as it does for a person typing.
+        if matches!(mode.as_str(), "large" | "large-no-aids" | "large-no-wrap") && (400..520).contains(&self.frame_count) {
+            match self.frame_count % 4 {
+                0 => raw.events.push(egui::Event::Text("x".into())),
+                1 => raw.events.push(egui::Event::Text("y".into())),
+                _ => {
+                    raw.events.push(egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+        }
         if self.frame_count == 321 && matches!(mode.as_str(), "indent" | "object-indent") {
             raw.events.push(egui::Event::Key {
                 key: egui::Key::Enter,
@@ -263,6 +479,37 @@ impl App {
 
     pub(super) fn demo_script_steps(&mut self) {
         let Ok(mode) = std::env::var("AURORA_DEMO_SCRIPTS") else { return };
+        if mode == "history" {
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(8102),
+            };
+            match self.frame_count {
+                320 => {
+                    if let Some(action) =
+                        self.script_editors
+                            .demo_edit(target, DEFAULT_SOURCE.replace("Hello, Avatar!", "First saved revision"), true)
+                    {
+                        self.apply_script_action(action);
+                    }
+                }
+                350 => {
+                    if let Some(action) = self.script_editors.demo_edit(
+                        target,
+                        DEFAULT_SOURCE.replace("llSay(0, \"Hello, Avatar!\");", "AURORA_DEMO_SYNTAX_ERROR"),
+                        true,
+                    ) {
+                        self.apply_script_action(action);
+                    }
+                }
+                390 => {
+                    self.script_editors
+                        .demo_edit(target, DEFAULT_SOURCE.replace("Hello, Avatar!", "The current edit"), false);
+                    self.apply_script_action(Action::LocalHistory(target));
+                }
+                _ => {}
+            }
+        }
         let syntax_demo = matches!(
             mode.as_str(),
             "syntax"
@@ -292,12 +539,36 @@ impl App {
                 | "word-wrap"
                 | "no-word-wrap"
                 | "word-wrap-preferences"
+                | "completion"
+                | "live-diagnostics"
+                | "snippet"
+                | "aids"
+                | "long"
+                | "large"
+                | "large-no-aids"
+                | "large-no-wrap"
                 | "slua"
         );
         if self.frame_count == 280 {
             self.panels.perf = false;
             if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
                 self.settings.script_editor.word_wrap = mode != "no-word-wrap";
+            }
+            if mode == "large-no-wrap" {
+                self.settings.script_editor.word_wrap = false;
+            }
+            if mode == "large-no-aids" {
+                // The latency comparison shape: every reading aid off,
+                // word wrap left as the user's setting has it. Demo
+                // settings only (the demo profile's own settings).
+                let s = &mut self.settings.script_editor;
+                s.completion_popup = false;
+                s.highlight_word = false;
+                s.highlight_current_line = false;
+                s.param_pills = false;
+                s.minimap = false;
+                s.indent_guides = false;
+                s.change_bars = false;
             }
             if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
                 self.world.notifications.list.clear();
@@ -317,9 +588,20 @@ impl App {
                     | "experience-save"
                     | "object-workbench"
                     | "object-preprocessor"
+                    | "object-running"
+                    | "tabs"
+                    | "tabs-overflow"
+                    | "tabs-detach"
+                    | "split"
+                    | "lua-tabs"
             ) {
                 crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
                 let item = Uuid::from_u128(8102);
+                if mode == "history"
+                    && let Some(it) = self.world.inventory.items.get_mut(&item)
+                {
+                    it.creator = self.world.agent_id;
+                }
                 if mode == "slua" {
                     // SST_LUA in the item's flags, on a region that runs SLua
                     if let Some(it) = self.world.inventory.items.get_mut(&item) {
@@ -355,19 +637,30 @@ impl App {
                     self.demo_script_sources.insert(target, LUA_DEMO_SOURCE.into());
                 }
                 if syntax_demo {
-                    self.demo_script_sources.insert(
-                        target,
-                        if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
-                            COLORS_DEMO_SOURCE
-                        } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
-                            WORD_WRAP_DEMO_SOURCE
-                        } else if mode == "slua" {
-                            SLUA_DEMO_SOURCE
-                        } else {
-                            SYNTAX_DEMO_SOURCE
-                        }
-                        .into(),
-                    );
+                    if matches!(
+                        mode.as_str(),
+                        "large" | "large-no-aids" | "large-no-wrap" | "live-diagnostics" | "optimizations"
+                    ) {
+                        self.script_editors.demo_wide_window(&self.egui_ctx);
+                    }
+                    let source: String = if mode == "live-diagnostics" {
+                        LIVE_DIAGNOSTICS_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
+                        COLORS_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
+                        WORD_WRAP_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "completion" | "snippet" | "aids") {
+                        COMPLETION_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "large" | "large-no-aids" | "large-no-wrap") {
+                        large_script_source()
+                    } else if mode == "long" {
+                        long_script_source()
+                    } else if mode == "slua" {
+                        SLUA_DEMO_SOURCE.to_owned()
+                    } else {
+                        SYNTAX_DEMO_SOURCE.to_owned()
+                    };
+                    self.demo_script_sources.insert(target, source);
                 }
                 self.open_script(target);
             }
@@ -387,6 +680,7 @@ impl App {
                     | "both"
                     | "object-workbench"
                     | "object-preprocessor"
+                    | "object-running"
             ) {
                 let idx = self
                     .world
@@ -420,9 +714,123 @@ impl App {
                         if syntax_demo {
                             self.demo_script_sources.insert(target, SYNTAX_DEMO_SOURCE.into());
                         }
+                        if mode == "object-running" {
+                            // A running reply from the simulator: the pause
+                            // icon and the bar's green running dot.
+                            self.script_editors.running(target, true, None);
+                        }
                         self.open_script(target);
                     }
                 }
+            }
+            if matches!(mode.as_str(), "console" | "live-diagnostics") {
+                // The console demo is about the editor: keep the
+                // inventory that opened it from covering it.
+                self.panels.inventory = false;
+            }
+            if mode == "live-diagnostics" {
+                // Open on Problems so the demo shows the local warning.
+                self.script_editors.show_problems();
+            }
+            if matches!(mode.as_str(), "tabs" | "tabs-overflow" | "tabs-detach" | "split" | "lua-tabs") {
+                // An inventory script, then a script of the plaza torus
+                // and of another object: all three take tabs in the one
+                // editor window, the last opened on show. The overflow
+                // mode opens six more objects' scripts, past the bar.
+                crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
+                let inv = ScriptTarget {
+                    object: Uuid::nil(),
+                    item: Uuid::from_u128(8102),
+                };
+                self.demo_script_sources.insert(inv, TABS_INV_SOURCE.into());
+                self.open_script(inv);
+                let torus = self
+                    .world
+                    .objects
+                    .iter()
+                    .find(|(_, o)| o.key.local_id == 117 && Some(o.key.region) == self.world.main_region)
+                    .map(|(i, _)| i);
+                let other = self
+                    .world
+                    .objects
+                    .iter()
+                    .filter(|(_, o)| o.key.local_id != 117 && Some(o.key.region) == self.world.main_region)
+                    .min_by_key(|(_, o)| o.key.local_id)
+                    .map(|(i, _)| i);
+                let mut picks: Vec<(Option<usize>, &str)> = vec![
+                    (torus, if mode == "lua-tabs" { LUA_TABS_SOURCE } else { TABS_OBJECT_SOURCE }),
+                    (other, TABS_SECOND_SOURCE),
+                ];
+                if mode == "tabs-overflow" {
+                    let taken: Vec<usize> = picks.iter().filter_map(|(i, _)| *i).collect();
+                    let mut extra: Vec<(u32, usize)> = self
+                        .world
+                        .objects
+                        .iter()
+                        .filter(|(i, o)| !taken.contains(i) && Some(o.key.region) == self.world.main_region)
+                        .map(|(i, o)| (o.key.local_id, i))
+                        .collect();
+                    extra.sort();
+                    for (_, idx) in extra.into_iter().take(6) {
+                        picks.push((Some(idx), TABS_OBJECT_SOURCE));
+                    }
+                }
+                for (idx, source) in picks {
+                    let Some(idx) = idx else { continue };
+                    self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+                    self.build.open_build(crate::build::Tool::Edit);
+                    self.build.tab = 4;
+                    self.build.request_contents(&self.world, idx, true);
+                    self.flush_build();
+                    if let Some(object) = self.world.objects.get(idx).map(|o| o.full_id)
+                        && let Some(item) = self
+                            .build
+                            .contents
+                            .objects
+                            .get(&object)
+                            .and_then(|inv| inv.items.iter().find(|i| i.asset_type == 10))
+                            .map(|it| it.item_id)
+                    {
+                        let target = ScriptTarget { object, item };
+                        if mode == "lua-tabs" && source == LUA_TABS_SOURCE {
+                            if let Some(it) = self
+                                .build
+                                .contents
+                                .objects
+                                .get_mut(&object)
+                                .and_then(|inv| inv.items.iter_mut().find(|i| i.item_id == item))
+                            {
+                                it.flags |= 1;
+                            }
+                            if let Some(region) = self.world.main_region.and_then(|h| self.world.regions.get_mut(&h)) {
+                                region.lua_scripts = true;
+                            }
+                        }
+                        self.demo_script_sources.insert(target, source.into());
+                        self.open_script(target);
+                    }
+                }
+            }
+        }
+        if self.frame_count == 320 && matches!(mode.as_str(), "tabs" | "tabs-overflow" | "tabs-detach" | "split" | "lua-tabs") {
+            // The inventory tab is left with an unsaved draft (its dot).
+            let inv = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(8102),
+            };
+            self.script_editors
+                .demo_edit(inv, format!("{TABS_INV_SOURCE}// unsaved draft\n"), false);
+            if matches!(mode.as_str(), "split" | "lua-tabs") {
+                // The first two tabs side by side in the one window
+                // (the Lua tab on the right for lua-tabs).
+                self.script_editors.demo_split(&self.egui_ctx);
+            }
+            if mode == "tabs-detach"
+                && let Some(target) = self.script_editors.documents.get(1).map(|e| e.target)
+            {
+                // The middle tab (the torus script) in a window of
+                // its own, beside the window holding the rest.
+                self.script_editors.detach_tab(&self.egui_ctx, target, None);
             }
         }
         if self.frame_count == 320
@@ -433,7 +841,12 @@ impl App {
         {
             self.script_editors.demo_selection(&self.egui_ctx, mode == "multiline-outdent");
         }
-        if self.frame_count == 300 && matches!(mode.as_str(), "preprocessor" | "processed" | "object-preprocessor") {
+        if self.frame_count == 300
+            && matches!(
+                mode.as_str(),
+                "preprocessor" | "processed" | "object-preprocessor" | "optimizations"
+            )
+        {
             crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
             if let Some(mut include) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned() {
                 include.id = Uuid::from_u128(8103);
@@ -459,18 +872,24 @@ impl App {
                     | "search-outside"
                     | "preferences"
                     | "word-wrap-preferences"
+                    | "completion"
+                    | "snippet"
+                    | "aids"
                     | "help"
                     | "preprocessor"
                     | "processed"
                     | "object-preprocessor"
                     | "preprocessor-error"
+                    | "optimizations"
+                    | "optimizations-preferences"
+                    | "console"
             )
             && let Some(target) = self.script_editors.documents.first().map(|e| e.target)
         {
             self.script_editors
                 .demo_tools(target, &self.egui_ctx, &mode, &mut self.settings.script_editor);
         }
-        if self.frame_count == 430 && mode == "processed" {
+        if self.frame_count == 430 && matches!(mode.as_str(), "processed" | "optimizations") {
             self.script_editors.demo_processed(&self.egui_ctx);
         }
         if self.frame_count == 320
@@ -510,7 +929,12 @@ impl App {
                 self.apply_script_action(action);
             }
         }
-        if self.frame_count == 320 && matches!(mode.as_str(), "error" | "object-error" | "save" | "object-save") {
+        // save-status edits after the world shows, so the save button's
+        // spinner can be caught on screen; the others save through the
+        // loading overlay.
+        if (self.frame_count == 320 && matches!(mode.as_str(), "error" | "error-hover" | "object-error" | "save" | "object-save"))
+            || (self.frame_count == 800 && mode == "save-status")
+        {
             let target = if matches!(mode.as_str(), "object-error" | "object-save") {
                 let Some(target) = self
                     .script_editors
@@ -528,7 +952,7 @@ impl App {
                     item: Uuid::from_u128(8102),
                 }
             };
-            let source = if matches!(mode.as_str(), "error" | "object-error") {
+            let source = if matches!(mode.as_str(), "error" | "error-hover" | "object-error") {
                 DEFAULT_SOURCE.replace("llSay(0, \"Hello, Avatar!\");", "AURORA_DEMO_SYNTAX_ERROR")
             } else {
                 DEFAULT_SOURCE.replace("Hello, Avatar!", "Bonjour, Aurora !")
@@ -540,7 +964,7 @@ impl App {
         if self.frame_count == 360
             && matches!(
                 mode.as_str(),
-                "save" | "object-save" | "experience-save" | "preprocessor" | "processed" | "object-preprocessor"
+                "save" | "object-save" | "experience-save" | "preprocessor" | "processed" | "object-preprocessor" | "optimizations"
             )
         {
             let Some(target) = self.script_editors.documents.first().map(|e| e.target) else {
@@ -565,47 +989,61 @@ impl App {
     }
 
     fn script_info(&self, target: ScriptTarget) -> Option<ScriptInfo> {
+        Self::script_info_in(&self.world, &self.build, target)
+    }
+
+    fn script_info_in(world: &crate::world::World, build: &crate::build::BuildTool, target: ScriptTarget) -> Option<ScriptInfo> {
         if target.object.is_nil() {
-            let inv = &self.world.inventory;
+            let inv = &world.inventory;
             let it = inv.items.get(&target.item).filter(|it| it.asset_type == 10)?;
             let library = !inv.lib_root.is_nil() && crate::world::inventory::actions::under(inv, it.id, inv.lib_root);
-            let (can_read, can_edit) = permissions(rules::held(inv, it), library, self.world.god_level);
+            let (can_read, can_edit) = permissions(rules::held(inv, it), library, world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
-                handle: self.world.main_region.unwrap_or_default(),
+                container: inv.folders.get(&it.parent).map_or_else(String::new, |f| f.info.name.clone()),
+                folder: it.parent,
+                handle: world.main_region.unwrap_or_default(),
                 owner: it.owner,
                 asset: it.asset_id,
                 can_read,
                 can_edit,
+                history_owned: !it.group_owned
+                    && personal_script(world.agent_id, it.owner, it.creator)
+                    && permissions(rules::held(inv, it), library, 0).1,
                 flags: it.flags,
             })
         } else {
-            let idx = self.world.objects.index_of_uuid(&target.object)?;
-            let object = self.world.objects.get(idx)?;
-            let it = self
-                .build
+            let idx = world.objects.index_of_uuid(&target.object)?;
+            let object = world.objects.get(idx)?;
+            let it = build
                 .contents
                 .objects
                 .get(&target.object)?
                 .items
                 .iter()
                 .find(|it| it.item_id == target.item && it.asset_type == 10)?;
-            let group = self.world.groups.group(&it.group_id).filter(|_| !it.group_id.is_nil());
+            let group = world.groups.group(&it.group_id).filter(|_| !it.group_id.is_nil());
             let mask = rules::task_script_mask(
                 it,
-                self.world.agent_id,
+                world.agent_id,
                 group.is_some(),
                 group.is_some_and(|g| g.powers & GP_OBJECT_MANIPULATE != 0),
             );
-            let modify = !task_script_refused(&self.build, &self.world, target.object);
-            let (can_read, can_edit) = task_permissions(mask, self.world.god_level);
+            let modify = !task_script_refused(build, world, target.object);
+            let (can_read, can_edit) = task_permissions(mask, world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
+                container: build.props.get(&target.object).map_or_else(String::new, |p| p.name.clone()),
+                folder: Uuid::nil(),
                 handle: object.key.region,
                 owner: it.owner_id,
                 asset: it.asset_id,
                 can_read: can_read && modify,
                 can_edit: can_edit && modify,
+                history_owned: !it.group_owned
+                    && personal_script(world.agent_id, it.owner_id, it.creator_id)
+                    && modify
+                    && task_permissions(mask, 0).1,
                 flags: it.flags,
             })
         }
@@ -639,11 +1077,15 @@ impl App {
             return;
         }
         let Some(info) = self.script_info(target) else { return };
+        let container = info.container.clone();
+        let folder = info.folder;
         let request = self
             .script_editors
             .open(target, info.name, info.can_read, info.can_edit, info.flags);
         if let Some(editor) = self.script_editors.documents.iter_mut().find(|e| e.target == target) {
             editor.inventory_owner = owner;
+            editor.container = container;
+            editor.container_folder = folder;
         }
         if let Some(request) = request {
             // an SLua script, or one that may become one: its keywords are
@@ -671,7 +1113,30 @@ impl App {
         }
     }
 
+    pub(super) fn script_history_scope(&self) -> Option<crate::ui::scripts::HistoryScope> {
+        if !self.in_world() || self.world.agent_id.is_nil() || (self.demo && !history_demo()) {
+            return None;
+        }
+        let grid = if self.demo {
+            "demo".into()
+        } else {
+            crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri)
+        };
+        Some(crate::ui::scripts::HistoryScope::new(self.world.agent_id, grid, self.demo))
+    }
+
+    fn script_history_allowed(&self, target: ScriptTarget, info: &ScriptInfo) -> bool {
+        history_eligible(
+            info,
+            self.world.rlva.has("viewscript"),
+            self.world.rlva_can_save_script(target.object),
+        )
+    }
+
     pub(super) fn show_scripts(&mut self, ctx: &egui::Context, p: &Palette) {
+        let scope = self.script_history_scope();
+        let available = scope.is_some();
+        self.script_editors.set_history_scope(scope.clone());
         self.script_editors.agent = self.world.agent_id;
         self.script_editors.agent_name = self.world.social.name_of(&self.world.agent_id);
         // shortcut: the agent's region, not the object's (have_lua_enabled); fine
@@ -684,20 +1149,47 @@ impl App {
             .map(|e| (e.target, self.script_info(e.target)))
             .collect();
         for (target, info) in rights {
+            let history = available && info.as_ref().is_some_and(|info| self.script_history_allowed(target, info));
             if let Some(e) = self.script_editors.documents.iter_mut().find(|e| e.target == target) {
                 e.can_read = info.as_ref().is_some_and(|i| i.can_read);
                 e.can_edit = info.as_ref().is_some_and(|i| i.can_edit);
                 e.can_reset = info.is_some() && !target.object.is_nil();
+                e.history_allowed = history && scope.as_ref().is_some_and(|s| e.history_baseline_is(s));
                 if let Some(info) = info {
                     e.name = info.name;
+                    // The breadcrumb's container follows a rename of
+                    // the object or folder while the script is open,
+                    // and a move to another folder with it.
+                    e.container = info.container;
+                    e.container_folder = info.folder;
                 }
             }
         }
+        // What scripts said since the last frame joins the editors'
+        // output console before they draw (the login screen feeds
+        // the same buffer the same way).
+        self.script_editors.console_from(&self.world.script_debug.console);
         for action in self
             .script_editors
             .show(ctx, p, &mut self.settings.script_editor, &mut self.settings.build.color_picker)
         {
             self.apply_script_action(action);
+        }
+        let write_failed = self
+            .script_editors
+            .show_history(ctx, p, &self.settings.script_editor, self.demo && history_demo());
+        if self.script_editors.take_history_key_notice() {
+            // No system wallet: say so once per session, with the
+            // reason, instead of the generic warning at every save.
+            self.world.system_notice(
+                aurora_i18n::tr!("script-history-no-wallet"),
+                crate::world::notice_topics::Topic::Warning,
+            );
+        } else if write_failed {
+            self.world.system_notice(
+                aurora_i18n::tr!("script-history-write-failed"),
+                crate::world::notice_topics::Topic::Warning,
+            );
         }
         // the copies of the unsaved scripts (ui/scripts/backup.rs)
         self.sync_script_backup_dir();
@@ -708,6 +1200,40 @@ impl App {
     pub(super) fn apply_script_action(&mut self, action: Action) {
         match action {
             Action::Debug => self.script_editors.open_debug(),
+            Action::SelectObject(object) => {
+                // The breadcrumb container's click: select the object
+                // and open it in the Edit tool, contents showing —
+                // only once the selection actually took (Replace or
+                // an RLVa-kept object refuses it, leaving the
+                // previous selection in Edit).
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false)
+                {
+                    self.build.open_build(crate::build::Tool::Edit);
+                    self.build.tab = 4;
+                    self.build.request_contents(&self.world, idx, true);
+                    self.flush_build();
+                }
+            }
+            Action::OpenFolder(folder) => {
+                // The breadcrumb folder crumb's click: show the
+                // folder in the inventory, selected and expanded.
+                if self.world.inventory.folders.contains_key(&folder) {
+                    self.inventory_ui.show_folder(&self.world.inventory, folder);
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+                }
+            }
+            Action::LocalHistory(target) => {
+                if self
+                    .script_info(target)
+                    .as_ref()
+                    .is_some_and(|info| self.script_history_allowed(target, info))
+                    && let Some(scope) = self.script_history_scope()
+                {
+                    self.script_editors.set_history_scope(Some(scope));
+                    self.script_editors.open_history(&self.egui_ctx, target);
+                }
+            }
             Action::Rename { target, name } => {
                 // Permissions are rechecked when the UI action is executed.
                 if self.script_info(target).is_some_and(|info| info.can_edit) {
@@ -836,6 +1362,7 @@ impl App {
                         .loaded(request, target, Err(aurora_i18n::tr!("script-no-permission").into()));
                     return;
                 };
+                self.script_editors.begin_load_clear_epoch(target);
                 self.send(NetCommand::LoadScript {
                     request,
                     target,
@@ -1008,7 +1535,22 @@ impl App {
     }
 
     pub(super) fn script_saved(&mut self, request: Uuid, target: ScriptTarget, result: Result<ScriptSaved, String>) {
-        if !self.script_editors.saved(request, target, &result) {
+        let recording = self.settings.script_editor.local_history || self.demo && history_demo();
+        let capture = if result.is_ok() && recording {
+            let info = self.script_info(target);
+            history_capture(
+                recording,
+                self.script_history_scope(),
+                info.as_ref(),
+                self.world.rlva.has("viewscript"),
+                self.world.rlva_can_save_script(target.object),
+                usize::from(self.settings.script_editor.local_history_limit),
+            )
+            .map(|(scope, limit)| (&self.egui_ctx, scope, limit))
+        } else {
+            None
+        };
+        if !self.script_editors.saved_with_history(request, target, &result, capture) {
             return;
         }
         if let Some(running) = self.script_editors.take_running_correction(target) {
@@ -1136,6 +1678,214 @@ fn task_script_refused(build: &crate::build::BuildTool, world: &crate::world::Wo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_requires_both_personal_ownership_and_authorship() {
+        let agent = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        assert!(personal_script(agent, agent, agent));
+        assert!(!personal_script(agent, other, agent));
+        assert!(!personal_script(agent, agent, other));
+        assert!(!personal_script(Uuid::nil(), Uuid::nil(), Uuid::nil()));
+    }
+
+    fn history_info(history_owned: bool) -> ScriptInfo {
+        ScriptInfo {
+            name: "Test".into(),
+            container: String::new(),
+            folder: Uuid::nil(),
+            handle: 0,
+            owner: Uuid::from_u128(1),
+            asset: Uuid::from_u128(2),
+            can_read: true,
+            can_edit: true,
+            history_owned,
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn history_capture_allows_eligible_inventory_and_prim_scripts() {
+        use crate::ui::scripts::HistoryScope;
+
+        let scope = HistoryScope::new(Uuid::from_u128(1), "demo".into(), true);
+        // Inventory and prim scripts decide on the same ScriptInfo fields:
+        // script_info derives history_owned for both shapes.
+        let info = history_info(true);
+        assert_eq!(
+            history_capture(true, Some(scope.clone()), Some(&info), false, true, 50),
+            Some((scope.clone(), 50))
+        );
+        assert!(history_eligible(&info, false, true));
+        assert_eq!(
+            history_capture(true, Some(scope), Some(&info), false, true, 7).map(|(_, limit)| limit),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn history_capture_refuses_recording_off_and_revoked_permission() {
+        use crate::ui::scripts::HistoryScope;
+
+        let scope = HistoryScope::new(Uuid::from_u128(1), "demo".into(), true);
+        let info = history_info(true);
+        assert!(
+            history_capture(false, Some(scope.clone()), Some(&info), false, true, 50).is_none(),
+            "recording off"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&history_info(false)), false, true, 50).is_none(),
+            "not personally owned and authored"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&info), true, true, 50).is_none(),
+            "viewscript blocked"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&info), false, false, 50).is_none(),
+            "cannot save"
+        );
+        assert!(history_capture(true, None, Some(&info), false, true, 50).is_none(), "no scope");
+        assert!(
+            history_capture(true, Some(scope), None, false, true, 50).is_none(),
+            "no such script"
+        );
+    }
+
+    /// `history_owned` through the real derivation for inventory scripts:
+    /// only a personally owned and created script this account may modify
+    /// qualifies (the creators' permissions test shapes).
+    #[test]
+    fn history_owned_for_inventory_scripts() {
+        use aurora_net::inventory::InvItem;
+
+        let (me, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let full = perm::COPY | perm::MODIFY | perm::TRANSFER;
+        let item = |id: u128, parent: Uuid, owner: Uuid, creator: Uuid, owner_mask: u32, everyone_mask: u32, group_owned: bool| InvItem {
+            id: Uuid::from_u128(id),
+            parent,
+            name: "Test".into(),
+            asset_type: 10,
+            owner,
+            creator,
+            owner_mask,
+            everyone_mask,
+            group_owned,
+            ..Default::default()
+        };
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = me;
+        crate::world::inventory::demo::seed(&mut world.inventory, me);
+        world.inventory.owner = me;
+        let lib_folder = world.inventory.lib_root;
+        let mut add = |it: InvItem| {
+            world.inventory.items.insert(it.id, it);
+        };
+        add(item(91, Uuid::nil(), me, me, full, 0, false));
+        add(item(92, Uuid::nil(), me, me, full, 0, true));
+        add(item(93, Uuid::nil(), other, other, full, full, false));
+        add(item(94, lib_folder, me, me, full, 0, false));
+        add(item(95, Uuid::nil(), me, me, perm::COPY | perm::TRANSFER, 0, false));
+        add(item(96, Uuid::nil(), me, me, perm::MODIFY | perm::TRANSFER, 0, false));
+        add(item(97, Uuid::nil(), me, me, perm::COPY | perm::MODIFY, 0, false));
+        let build = crate::build::BuildTool::default();
+        let owned = |id: u128| {
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: Uuid::nil(),
+                    item: Uuid::from_u128(id),
+                },
+            )
+            .map(|info| info.history_owned)
+        };
+        assert_eq!(owned(91), Some(true), "own full-permission script");
+        assert_eq!(owned(92), Some(false), "group-owned");
+        assert_eq!(owned(93), Some(false), "someone else's, even if editable through everyone");
+        assert_eq!(owned(94), Some(false), "Library item");
+        assert_eq!(owned(95), Some(false), "no modify");
+        assert_eq!(owned(96), Some(false), "no copy");
+        assert_eq!(owned(97), Some(true), "no transfer: local sealed recording needs no transfer right");
+    }
+
+    /// The same derivation for a script inside a prim, through
+    /// `script_info` itself.
+    #[test]
+    fn history_owned_for_prim_scripts() {
+        use aurora_net::build::TaskItem;
+
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).unwrap();
+        let object_id = world.objects.get(idx).unwrap().full_id;
+        // Only the items' own rights should decide: make the root modifiable.
+        let root = crate::build::root_of(&world, idx);
+        world.objects.get_mut_untracked(root).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+        let (me, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        world.agent_id = me;
+        let full = perm::COPY | perm::MODIFY | perm::TRANSFER;
+        let task_item = |id: u128, creator: Uuid, owner_id: Uuid, group_owned: bool, mask: u32| TaskItem {
+            item_id: Uuid::from_u128(id),
+            creator_id: creator,
+            owner_id,
+            group_owned,
+            base_mask: mask,
+            owner_mask: mask,
+            group_mask: mask,
+            everyone_mask: mask,
+            next_owner_mask: mask,
+            asset_type: 10,
+            name: "Test".into(),
+            ..Default::default()
+        };
+        let mut build = crate::build::BuildTool::default();
+        let mut contents = crate::build::contents::TaskInventory::default();
+        contents.items = vec![
+            task_item(201, me, me, false, full),
+            task_item(202, me, me, true, full),
+            task_item(203, other, me, false, full),
+            task_item(204, me, me, false, perm::COPY | perm::TRANSFER),
+            task_item(205, me, other, false, full),
+            task_item(206, me, me, false, perm::MODIFY | perm::TRANSFER),
+        ];
+        build.contents.objects.insert(object_id, contents);
+        let owned = |id: u128| {
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: object_id,
+                    item: Uuid::from_u128(id),
+                },
+            )
+            .map(|info| info.history_owned)
+        };
+        assert_eq!(owned(201), Some(true), "own full-permission prim script");
+        assert_eq!(owned(202), Some(false), "group-owned");
+        assert_eq!(owned(203), Some(false), "created by someone else");
+        assert_eq!(owned(204), Some(false), "no modify");
+        assert_eq!(owned(205), Some(false), "someone else's prim script, created by me");
+        assert_eq!(owned(206), Some(false), "no copy");
+        // A prim that may not be modified records nothing, even for
+        // one's own script inside it.
+        world.objects.get_mut_untracked(root).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MODIFY;
+        assert_eq!(
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: object_id,
+                    item: Uuid::from_u128(201),
+                },
+            )
+            .map(|info| info.history_owned),
+            Some(false),
+            "the prim may not be modified"
+        );
+    }
 
     #[test]
     fn script_source_requires_copy_and_modify_except_read_only_library() {

@@ -44,6 +44,12 @@ impl System for Computer {
         if aurora_updater::test_environment().is_some() {
             return Ok(false);
         }
+        let history_key = crate::ui::scripts::HISTORY_STORE_ENTRY;
+        let _vault = if (service, account) == history_key {
+            Some(crate::ui::scripts::history_vault_lock().map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
         let entry = keyring::Entry::new(service, account).map_err(|e| e.to_string())?;
         match entry.delete_credential() {
             Ok(()) => {

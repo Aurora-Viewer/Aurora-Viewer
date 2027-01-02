@@ -3135,7 +3135,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PARTICLE_EDITOR=1\|fountain\|inject` | Build › Edit particles on the object selected by `AURORA_DEMO_BUILD` |
 | `AURORA_DEMO_BUILD_OPTIONS=hidden,light,probes,locked,copyable,no-group` | Build › Options switched from the start |
 | `AURORA_DEMO_COLOR_PICKER=<mode>` | Colour picker and gestures offline |
-| `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline, including `object-error` for compile recovery |
+| `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline, including local revision history and `object-error` compile recovery |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
 | `AURORA_DEMO_LSL_BRIDGE=1` | Messages of the Firestorm LSL bridge (hidden) |
@@ -4129,16 +4129,28 @@ tests compare the complete physical trajectories at 30–500 fps, variable
 rates, the smoothing between steps, the anchoring, the change of origin and
 the catch-up after a long frame.
 
-**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|both|save|object-save|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua`**:
+**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|object-running|both|save|object-save|save-status|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|insert-docs|hover-docs|completion|live-diagnostics|snippet|aids|long|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua|tabs|tabs-overflow|tabs-detach|split|lua-tabs|console|large|large-no-aids|large-no-wrap`**:
+
+`live-diagnostics` opens an LSL script with an incorrect built-in call. The
+Problems tab lists the local warning and jumps to it; adding the
+missing argument clears it. The compiler remains authoritative.
+`tabs` opens an inventory script and scripts of two different objects in the one script editor window, as document tabs; the inventory tab carries an unsaved draft (its dot). Switch between the tabs: each draft, caret and view survives; close the dirty tab to see the Save / Discard / Cancel prompt. `tabs-overflow` opens six more objects' scripts past the bar's chevrons; use the rightmost dropdown to search and select a tab. `tabs-detach` is `tabs` with the middle tab detached into a window of its own beside the first. `split` is `tabs` with the first two tabs side by side in the one window (drag a tab onto either half of the source to split or swap panes; drag the divider to resize). `lua-tabs` is `tabs` with the torus script in SLua (its tab carries the Lua script glyph) and the first two tabs side by side, the Lua one on the right with the caret inside its touch handler, so its breadcrumb shows the enclosing function; drag it between panes or detach it as with any tab. `console` opens the output console under the source: a compile error of the demo script (click its line to jump there), what it says to its owner and another object's run-time error. Drag the panel's top edge to resize it; filter, scope, copy and clear from its header.
+`large` opens a script of roughly half a megabyte for editor latency measurement: from frame 400 it types into the document (a two-letter word typed and erased in cycle, opening the completion list) until frame 520, so read the `editor timing` log lines with `AURORA_EDITOR_TIMING=1` for the typing frames against the quiet ones before. `large-no-aids` is the same script with the completion popup, word/bracket/current-line highlights, parameter pills, minimap, indent guides and change bars off; `large-no-wrap` leaves the aids on but turns word wrap off.
+**`AURORA_EDITOR_TIMING=1`**: the script editor logs its per-phase timings every 60 frames (`editor timing at frame …: layout …, post-edit …, paint … per frame`, with layout and edit counts). Launch-only; compare the same scenario with and without it to see its own cost.
 `slua` opens an SLua script (the SLua subtype in its item flags, on a demo region with SLua enabled): Lua colors, `ll.` names and Lua help, the compile target on Lua.
 `object-readonly` opens an object script without Modify permission: its source
 and save controls stay unavailable, but Reset remains usable without waiting
 for running-state information. The demo does not execute LSL or prove a simulator reset.
+`object-running` opens an object script with a simulated running reply: the
+toolbar's pause and reset icons are enabled and the status bar reads the
+running state with its dot, a middot and the runtime.
 The other modes open a script editor from the inventory, the contents of an object or both
 at frame 280. `object-error` saves a synthetic syntax error into an object script at frame 320;
 the editor shows its compile-recovery control after the simulated failure. `save` and `object-save` save a modified source then close and
 reopen the editor at frame 360 with a masked asset UUID, to check the
-read-back; `error` simulates a compile diagnostic; `readonly` refuses the
+read-back; `save-status` saves like `save` but leaves the editor open with
+the saved status on its own row, for screenshots of the moved
+status text; `error` simulates a compile diagnostic; `readonly` refuses the
 reading of a personal script without the Modify right. Saved sources can be
 closed then reopened in the same session. Typing `AURORA_DEMO_SYNTAX_ERROR`
 simulates a server error; the demo does not run a local LSL compiler.
@@ -4201,7 +4213,16 @@ offer an experience association, like Firestorm.
 toolbar, the line numbers, the cursor and the function selector.
 `insert-filter` opens Insert, scrolls the results then types `color`: the
 filter must stay visible and the source unchanged. `insert-empty` types a
-missing name and shows "No matching functions".
+missing name and shows "No matching functions". `insert-docs` types `say`
+then rests the pointer on the first match: its docs popover opens beside
+the menu after half a second. `hover-docs` rests the pointer on the
+`llSay` of the source: the same popover follows the cursor.
+`completion` types the last letter of a name so the completion popup opens
+under the caret with its signature band; `snippet` accepts the `for`
+snippet and shows its first placeholder selected; `aids` shows the reading
+aids (indent guides, current line, occurrences, a bracket pair, a change
+bar) and the status bar's zoom, wrap and minimap controls. `long` opens a
+script of several hundred lines so the minimap compresses it visibly.
 `search`, `preferences` and `help` open respectively the find/replace, the
 colours/options with preview and the local help of `llSay` with its
 signature. The typing commands use the native history; the settings are
@@ -4260,6 +4281,12 @@ frame 280 and types in it at frame 320 without saving: within ten seconds
 the log says `script backup: unsaved changes copied`, and a run killed then
 started again with `edit` offers that text (`1` replaces it with its own). The copies are in the
 demo's account folder, `script-backups`, sealed with the cache key.
+
+**`AURORA_DEMO_SCRIPTS=history`** saves two edits to an inventory script,
+including one with a compile error, makes another unsaved edit, and opens
+File → Revisions. Select the successful save, switch between Changes and
+Source, use the revision, and undo the replacement in the editor. The demo
+uses a temporary folder and an ephemeral key for its synthetic source.
 
 **`AURORA_DEMO_EDITOR_SYNC=1|<port>`**: the external script editor sync
 (WebSocket, `crate::editor_sync`) turned on for the run, on its port (9020)

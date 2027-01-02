@@ -43,7 +43,7 @@
 //! and "Select reflection probes", which the Second Life viewer and
 //! Firestorm turn off at each start (SelectReflectionProbes, Persist=0).
 
-use super::super::cx::{Cx, field};
+use super::super::cx::{Cx, Nothing, field};
 use super::super::{Page, SLIDER_W};
 use crate::build::face_buttons::ModifierClick;
 use crate::build::{CtrlRightClick, DISTANCE_LIMIT_RANGE, GIZMO_SCALE_RANGE};
@@ -350,6 +350,46 @@ fn scripts(cx: &mut Cx) {
         cx.toggle(tr!("script-preferences-owner-say"), "", &field!(script_editor.owner_say_debug));
         cx.toggle(tr!("script-preferences-recompile"), "", &field!(script_editor.recompile));
     });
+    cx.group(tr!("script-history-title"), |cx| {
+        cx.toggle(
+            tr!("script-history-keep"),
+            tr!("script-history-keep-hint-owned"),
+            &field!(script_editor.local_history),
+        );
+        let disabled = !cx.s.script_editor.local_history;
+        cx.subs(disabled, |cx| {
+            cx.row(
+                tr!("script-history-limit"),
+                tr!("script-history-limit-hint"),
+                &field!(script_editor.local_history_limit),
+                |ui, s| {
+                    ui.add(
+                        egui::DragValue::new(&mut s.script_editor.local_history_limit)
+                            .range(1..=crate::ui::scripts::settings::MAX_HISTORY_REVISIONS as u16),
+                    )
+                    .changed()
+                },
+            );
+        });
+        let p = cx.p;
+        cx.link_as("script_editor.clear_local_history")
+            .row_with(tr!("script-history-clear"), "", &Nothing, |ui, _, st, result| {
+                if widgets::action_button_if(
+                    ui,
+                    &p,
+                    "trash-filled",
+                    tr!("common-delete-2"),
+                    widgets::ActionKind::FlatDanger,
+                    egui::Vec2::ZERO,
+                    st.script_history_available,
+                )
+                .clicked()
+                {
+                    result.request_clear_script_history = true;
+                }
+                false
+            });
+    });
     // Firestorm's LSL preprocessor (_NACL_LSLPreprocessor and its options)
     cx.group(tr!("ui-options-scripts-preprocessor"), |cx| {
         cx.keywords("_NACL_LSLPreprocessor")
@@ -357,7 +397,52 @@ fn scripts(cx: &mut Cx) {
         let off = !cx.s.script_editor.preprocessor;
         cx.subs(off, |cx| {
             cx.keywords("_NACL_PreProcLSLOptimizer")
-                .toggle(tr!("script-preferences-optimize"), "", &field!(script_editor.optimize));
+                .toggle(tr!("script-opt-unused"), "", &field!(script_editor.optimize));
+            cx.toggle(
+                tr!("script-opt-defaults"),
+                tr!("script-opt-defaults-hint"),
+                &field!(script_editor.optimize_defaults),
+            );
+            cx.toggle(
+                tr!("script-opt-casts"),
+                tr!("script-opt-casts-hint"),
+                &field!(script_editor.optimize_casts),
+            );
+            cx.toggle(
+                tr!("script-opt-const-globals"),
+                tr!("script-opt-const-globals-hint"),
+                &field!(script_editor.optimize_const_globals),
+            );
+            cx.toggle(
+                tr!("script-opt-short-names"),
+                tr!("script-opt-short-names-hint"),
+                &field!(script_editor.optimize_short_names),
+            );
+            cx.toggle(
+                tr!("script-opt-inline"),
+                tr!("script-opt-inline-hint"),
+                &field!(script_editor.optimize_inline),
+            );
+            cx.toggle(
+                tr!("script-opt-folding"),
+                tr!("script-opt-folding-hint"),
+                &field!(script_editor.optimize_folding),
+            );
+            cx.toggle(
+                tr!("script-opt-local-constants"),
+                tr!("script-opt-local-constants-hint"),
+                &field!(script_editor.optimize_local_constants),
+            );
+            cx.toggle(
+                tr!("script-opt-increments"),
+                tr!("script-opt-increments-hint"),
+                &field!(script_editor.optimize_increments),
+            );
+            cx.toggle(
+                tr!("script-opt-builtins"),
+                tr!("script-opt-builtins-hint"),
+                &field!(script_editor.optimize_builtin_folds),
+            );
             cx.keywords("_NACL_PreProcLSLSwitch")
                 .toggle(tr!("script-preferences-switches"), "", &field!(script_editor.switches));
             cx.keywords("_NACL_PreProcLSLLazyLists")

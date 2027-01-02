@@ -35,9 +35,21 @@ const CHANNEL_BURST: f32 = 5.0;
 /// ...then one per second: a looping error must not flood the channel.
 const CHANNEL_PER_SECOND: f32 = 1.0;
 
+/// Lines kept for the script editors' console: what a script says to
+/// its owner and its run-time errors, whoever owns the object.
+const CONSOLE_KEEP: usize = 500;
+
 #[derive(Default)]
 pub struct Messages {
     pub lines: VecDeque<ChatLine>,
+    /// Every owner-say and run-time error line an object sends, kept
+    /// whether or not the lines above route it: the script editor's
+    /// console shows what the object it shows answered.
+    /// Sequence-numbered: ingestion dedupes by this, never by the
+    /// line's timestamp (equal stamps and backward clock steps made
+    /// timestamp cursors drop lines).
+    pub console: VecDeque<(u64, ChatLine)>,
+    console_seq: u64,
     /// Bumped by a line that opens the window.
     pub opens: u64,
     pub owner_say: bool,
@@ -54,21 +66,27 @@ pub struct Messages {
 }
 
 impl Messages {
+    /// Drops the lines kept for the script editors' console, as a
+    /// session ends: the editors reset their ingestion cursor with
+    /// the session, so anything left here would replay into the next
+    /// account's console on login. The sequence counter keeps
+    /// running, so lines kept after the clear never collide with
+    /// the dropped ones' numbers.
+    pub fn clear_console(&mut self) {
+        self.console.clear();
+    }
+
     /// Returns true when the message belongs exclusively to script debug.
     pub fn route(&mut self, message: &ChatMessage, agent: Uuid, now: Instant) -> bool {
-        if message.source_type != ChatSourceType::Object
-            || !(message.chat_type == ChatType::Debug || (self.owner_say && message.chat_type == ChatType::OwnerSay))
-        {
+        if message.source_type != ChatSourceType::Object {
             return false;
         }
-        // EXT-7762: errors from another resident's objects are not ours.
-        if message.owner_id != agent || agent.is_nil() {
-            return true;
+        let error = message.chat_type == ChatType::Debug;
+        let owner_say = message.chat_type == ChatType::OwnerSay;
+        if !error && !owner_say {
+            return false;
         }
-        if self.lines.len() == 500 {
-            self.lines.pop_front();
-        }
-        self.lines.push_back(ChatLine {
+        let line = ChatLine {
             time: SystemTime::now(),
             from: message.from_name.clone(),
             text: message.message.clone(),
@@ -79,8 +97,21 @@ impl Messages {
             beyond_range: false,
             speaker: Default::default(),
             private_history: false,
-        });
-        let error = message.chat_type == ChatType::Debug;
+        };
+        self.keep_for_console(line.clone());
+        // EXT-7762: errors from another resident's objects are not ours.
+        if message.owner_id != agent || agent.is_nil() {
+            return error || (owner_say && self.owner_say);
+        }
+        if !error && !self.owner_say {
+            // Ours, but the debug window is not asked to route
+            // owner-say: it stays in the nearby chat.
+            return false;
+        }
+        if self.lines.len() == 500 {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
         if error && let Some(channel) = self.channel {
             self.queue_for_channel(channel, &message.from_name, &message.message, now);
         }
@@ -90,6 +121,23 @@ impl Messages {
             self.opens = self.opens.wrapping_add(1);
         }
         !in_chat
+    }
+
+    /// Keeps a line for the script editors' console, dropping the
+    /// oldest once the store is full. Unlike the debug window's
+    /// routing above (which drops other residents' run-time errors,
+    /// EXT-7762, as the Second Life viewer does), the console is the
+    /// user's own opt-in surface inside their editor: it keeps those
+    /// lines too, shown only under its "all objects" scope and
+    /// never navigable to a script, while the debug window's
+    /// behaviour is unchanged.
+    fn keep_for_console(&mut self, line: ChatLine) {
+        if self.console.len() == CONSOLE_KEEP {
+            self.console.pop_front();
+        }
+        self.console_seq = self.console_seq.wrapping_add(1);
+        let seq = self.console_seq;
+        self.console.push_back((seq, line));
     }
 
     /// Queues "Object: error" for the channel while the rate allows it.
@@ -180,6 +228,45 @@ mod tests {
 
     /// Only our own script errors are said on the channel, with their
     /// object's name, five at once then one a second.
+    #[test]
+    fn console_keeps_lines_the_debug_window_does_not_route() {
+        let agent = Uuid::from_u128(1);
+        let now = Instant::now();
+        let mut messages = Messages::default();
+        // Another resident's run-time error: kept for the console,
+        // dropped from the debug window as before.
+        assert!(messages.route(&message(Uuid::from_u128(3), ChatType::Debug), agent, now));
+        // Another resident's owner-say, not routed to the window:
+        // nowhere exclusive, but the console still keeps it.
+        assert!(!messages.route(&message(Uuid::from_u128(3), ChatType::OwnerSay), agent, now));
+        assert_eq!(messages.console.len(), 2, "the console: both lines");
+        assert!(messages.lines.is_empty(), "the debug window: neither");
+        // Our own owner-say with routing off stays in the chat, and
+        // in the console.
+        assert!(!messages.route(&message(agent, ChatType::OwnerSay), agent, now));
+        assert_eq!(messages.console.len(), 3);
+        assert!(messages.lines.is_empty());
+        // The store is bounded however chatty the script is.
+        for _ in 0..510 {
+            messages.route(&message(agent, ChatType::Debug), agent, now);
+        }
+        assert_eq!(messages.console.len(), CONSOLE_KEEP);
+    }
+
+    #[test]
+    fn clearing_the_console_drops_its_lines_but_keeps_the_sequence_running() {
+        let agent = Uuid::from_u128(1);
+        let now = Instant::now();
+        let mut messages = Messages::default();
+        messages.route(&message(agent, ChatType::Debug), agent, now);
+        let last = messages.console.back().map(|(seq, _)| *seq).expect("one line kept");
+        messages.clear_console();
+        assert!(messages.console.is_empty(), "the session's lines are gone");
+        messages.route(&message(agent, ChatType::Debug), agent, now);
+        let next = messages.console.back().map(|(seq, _)| *seq).expect("kept again");
+        assert!(next > last, "sequence numbers never restart: {last} -> {next}");
+    }
+
     #[test]
     fn errors_go_on_the_channel_at_a_bounded_rate() {
         let agent = Uuid::from_u128(1);

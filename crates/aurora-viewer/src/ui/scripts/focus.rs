@@ -13,7 +13,7 @@
 //! popups. LLFloaterSearchReplace::handleKeyHere routes through its editor
 //! and parent chain; the requested window-wide activation outlives field focus.
 
-use super::{Editor, dialogs::Search};
+use super::{Editors, WINDOW_ID};
 use egui::{Id, LayerId};
 
 #[derive(Clone)]
@@ -26,6 +26,9 @@ struct Claim {
 #[derive(Clone, Default)]
 struct State {
     claims: Vec<Claim>,
+    /// Source fields that could complete on Ctrl+Space when last drawn:
+    /// the source claims the chord only while it can complete.
+    completion: Vec<(Id, u64)>,
     active: Option<Id>,
     keyboard: Option<Id>,
     frame: u64,
@@ -71,46 +74,80 @@ fn resolve(ctx: &egui::Context, state: &State) -> Option<Id> {
     state.active
 }
 
+/// Register a source field that can complete while it has the focus.
+pub(super) fn claim_completion(ctx: &egui::Context, owner: Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        state.completion.retain(|(id, claimed)| *id != owner && claimed + 1 >= frame);
+        state.completion.push((owner, frame));
+    });
+}
+
+/// Drop a source's claim at once (the caret left a completable word), so
+/// the chord is the viewer's again this frame, not after the tolerance.
+pub(super) fn release_completion(ctx: &egui::Context, owner: Id) {
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        state.completion.retain(|(id, _)| *id != owner);
+    });
+}
+
+/// Whether the field with the keyboard focus is a source that claimed
+/// Ctrl+Space for completion: a search field or a source that cannot
+/// complete leaves the viewer's chord (the texture library) its own.
+pub fn completion_source_focused(ctx: &egui::Context) -> bool {
+    let state = ctx.data(|d| d.get_temp::<State>(state_id())).unwrap_or_default();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let focused = ctx.memory(|m| m.focused());
+    focused.is_some_and(|field| state.completion.iter().any(|(id, claimed)| *id == field && claimed + 1 >= frame))
+}
+
 /// Used by the app's Ctrl+F arbitration before it runs the viewer shortcut.
 pub fn editor_focused(ctx: &egui::Context) -> bool {
     let state = ctx.data(|d| d.get_temp::<State>(state_id())).unwrap_or_default();
     state.frame + 1 >= ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) && resolve(ctx, &state).is_some()
 }
 
-/// Run once after all editors handled clicks, before drawing the shared find.
-pub(super) fn find(ctx: &egui::Context, editors: &mut [Editor], search: &mut Search) {
+/// Run once after the selected editor handled clicks, before drawing
+/// the shared find. Every document keeps its own source field id, so a
+/// claim still names its document: Ctrl+F shows that document's tab
+/// (the one window expands) and binds Find to it there.
+pub(super) fn find(ctx: &egui::Context, editors: &mut Editors) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    let windows: Vec<_> = editors
+    let owners: Vec<_> = editors
+        .documents
         .iter()
         .map(|e| {
-            let window = format!("script_editor_{}_{}", e.target.object, e.target.item);
-            let owner = Id::unique((&window, "source_text"));
-            (window, owner)
+            let key = format!("script_editor_{}_{}", e.target.object, e.target.item);
+            Id::unique((&key, "source_text"))
         })
         .collect();
     let mut state = ctx.data(|d| d.get_temp::<State>(state_id())).unwrap_or_default();
-    state
-        .claims
-        .retain(|c| c.frame + 1 >= frame && windows.iter().any(|(_, id)| *id == c.owner));
-    state.active = resolve(ctx, &state).filter(|id| windows.iter().any(|(_, live)| live == id));
+    state.claims.retain(|c| c.frame + 1 >= frame && owners.contains(&c.owner));
+    state.active = resolve(ctx, &state).filter(|id| owners.contains(id));
     state.keyboard = ctx.memory(|m| m.focused());
     state.frame = frame;
     let active = state.active;
     ctx.data_mut(|d| d.insert_temp(state_id(), state));
     if let Some(owner) = active
         && crate::ui::find_shortcut::consume_find(ctx)
-        && let Some(index) = windows.iter().position(|(_, id)| *id == owner)
-        && editors[index].loaded
+        && let Some(index) = owners.iter().position(|id| *id == owner)
+        && editors.documents[index].loaded
     {
         egui::Popup::close_all(ctx);
-        crate::ui::widgets::expand_floater(ctx, &windows[index].0);
-        let e = &editors[index];
+        let target = editors.documents[index].target;
+        if editors.single_window {
+            crate::ui::widgets::expand_floater(ctx, WINDOW_ID);
+            editors.select_tab(target);
+        } else {
+            let key = format!("script_editor_{}_{}", target.object, target.item);
+            crate::ui::widgets::expand_floater(ctx, &key);
+            editors.documents[index].raise = true;
+        }
+        let e = &editors.documents[index];
         let id = if e.tools.processed { owner.with("processed") } else { owner };
-        search.begin(
-            ctx,
-            owner,
-            id,
-            if e.tools.processed { &e.tools.processed_source } else { &e.source },
-        );
+        let source: &str = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+        editors.panels.search.begin(ctx, owner, id, source);
     }
 }

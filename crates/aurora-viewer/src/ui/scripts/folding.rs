@@ -25,20 +25,16 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn sync(&mut self, source: &str) {
+    pub fn sync(&mut self, source: &str, shared: Option<&[syntax::Token]>) {
         if self.source == source {
             return;
         }
-        let mut prefix = self.source.bytes().zip(source.bytes()).take_while(|(a, b)| a == b).count();
+        let mut prefix = super::syntax::common_prefix_bytes(self.source.as_bytes(), source.as_bytes());
         while !source.is_char_boundary(prefix) {
             prefix -= 1;
         }
-        let mut suffix = self.source[prefix..]
-            .bytes()
-            .rev()
-            .zip(source[prefix..].bytes().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let room = self.source.len().min(source.len()) - prefix;
+        let mut suffix = super::syntax::common_suffix_bytes(self.source.as_bytes(), source.as_bytes(), room);
         while !source.is_char_boundary(source.len() - suffix) {
             suffix -= 1;
         }
@@ -58,20 +54,36 @@ impl State {
             })
             .collect();
         let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        self.blocks = syntax::brace_pairs(source)
-            .into_iter()
-            .filter_map(|(open, close)| {
-                let first = starts.partition_point(|&start| start <= open) - 1;
-                let last = starts.partition_point(|&start| start <= close) - 1;
-                (last > first + 1).then(|| Block {
-                    open,
-                    hidden: starts[first + 1]..starts[last],
-                    lines: last - first - 1,
-                })
+        // The shared tokens are the editor's own lexing; brace pairs
+        // historically read the LSL lexing even for Lua (the layouter
+        // passes them only for LSL), so Lua keeps its own scan here.
+        self.blocks = match shared {
+            Some(tokens) => syntax::brace_pairs_tokens(tokens, source),
+            None => syntax::brace_pairs(source),
+        }
+        .into_iter()
+        .filter_map(|(open, close)| {
+            let first = starts.partition_point(|&start| start <= open) - 1;
+            let last = starts.partition_point(|&start| start <= close) - 1;
+            (last > first + 1).then(|| Block {
+                open,
+                hidden: starts[first + 1]..starts[last],
+                lines: last - first - 1,
             })
-            .collect();
+        })
+        .collect();
         self.collapsed.retain(|open| self.blocks.iter().any(|b| b.open == *open));
         self.source = source.to_owned();
+    }
+
+    /// Fingerprint of what `layout` would change: the blocked count
+    /// plus the collapsed set, for the editor's galley cache key.
+    pub fn layout_stamp(&self) -> u64 {
+        let mut fp = (self.blocks.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for &open in &self.collapsed {
+            fp = (fp ^ (open as u64).wrapping_add(1)).wrapping_mul(0x100_0000_01B3);
+        }
+        fp
     }
 
     pub fn reveal(&mut self, cursor: CCursor) -> bool {
@@ -142,23 +154,33 @@ impl State {
         let mut clicked = None;
         let mut previous = 0;
         let mut chars = 0;
-        let mut previous_row = None;
+        // One row-start table, then a binary search per block:
+        // pos_from_cursor per block rescanned the rows from the top
+        // every time (every block × every row above it, each frame),
+        // however far down the file it sat.
+        let starts = super::arg_pills::row_starts(&output.galley);
+        let clip = ui.clip_rect();
+        let mut previous_row: Option<usize> = None;
         for block in &self.blocks {
             chars += self.source[previous..block.open].chars().count();
             previous = block.open;
-            let cursor = output
-                .galley
-                .pos_from_cursor(CCursor::new(chars))
-                .translate(output.galley_pos.to_vec2());
-            if cursor.height() < 1.0 {
+            let row_index = starts.partition_point(|&s| s <= chars).saturating_sub(1);
+            let Some(row) = output.galley.rows.get(row_index) else {
+                continue;
+            };
+            if row.height() < 1.0 {
                 continue;
             }
-            if previous_row == Some(cursor.top()) {
+            let top = output.galley_pos.y + row.pos.y;
+            if top > clip.bottom() {
+                break;
+            }
+            if previous_row == Some(row_index) {
                 continue;
             }
-            previous_row = Some(cursor.top());
-            let rect = Rect::from_center_size(egui::pos2(left + 9.0, cursor.center().y), Vec2::splat(14.0));
-            if !ui.clip_rect().intersects(rect) {
+            previous_row = Some(row_index);
+            let rect = Rect::from_center_size(egui::pos2(left + 9.0, top + row.height() * 0.5), Vec2::splat(14.0));
+            if !clip.intersects(rect) {
                 continue;
             }
             self.controls.push((block.open, rect));
@@ -238,7 +260,7 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         let source = format!("default {{ // {}\n    llOwnerSay(\"hidden\");\n}}", "long header ".repeat(15));
         let mut state = State::default();
-        state.sync(&source);
+        state.sync(&source, None);
         state.collapse_all();
         let mut expected_y = 0.0;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -272,7 +294,7 @@ mod tests {
         let ctx = egui::Context::default();
         let source = "default {\n    event() {\n        // éあ\n        llSay(0, \"{}\");\n    }\n}\n";
         let mut state = State::default();
-        state.sync(source);
+        state.sync(source, None);
         assert_eq!(state.blocks.len(), 2);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let job = LayoutJob::simple(source.into(), egui::FontId::monospace(14.0), egui::Color32::WHITE, f32::INFINITY);
@@ -367,11 +389,11 @@ mod tests {
     fn fold_positions_follow_edits_and_navigation_reveals_the_destination() {
         let original = "// {\ndefault {\n    event() {\n        code;\n    }\n}";
         let mut state = State::default();
-        state.sync(original);
+        state.sync(original, None);
         assert_eq!(state.blocks.len(), 2);
         state.collapse_all();
         let updated = format!("// éあ\n{original}");
-        state.sync(&updated);
+        state.sync(&updated, None);
         assert_eq!(state.collapsed.len(), 2);
         let at = updated[..updated.find("code").expect("code")].chars().count();
         assert!(state.reveal(CCursor::new(at)));
