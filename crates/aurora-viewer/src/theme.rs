@@ -375,6 +375,13 @@ impl Theme {
         v.popup_shadow = v.window_shadow;
         v.selection.bg_fill = p.violet;
         v.selection.stroke = Stroke::new(1.0, p.on_accent);
+        // The text cursor takes the text's colour, as in Firestorm's
+        // LLLineEditor::draw (indra/llui/lllineeditor.cpp); its multi-line
+        // editors take the skin's TextCursorColor
+        // (indra/newview/skins/default/colors.xml), black for near-black text.
+        // egui's own is a pale blue made for dark grounds, lost on a light
+        // field (#7491).
+        v.text_cursor.stroke.color = p.ink;
         // LLLineEditor::draw (indra/llui/lllineeditor.cpp) and
         // LLTextEditor::drawPreeditMarker (indra/llui/lltexteditor.cpp)
         // underline the composition and distinguish its active segment.
@@ -555,6 +562,27 @@ mod tests {
             assert_eq!(green.window(), usual);
             assert_eq!(green.written_on_bar(muted), green.muted, "a colour of its own too");
             assert_eq!(green.window().written_on_bar(muted), muted);
+        }
+    }
+
+    /// The text cursor reads as well as the text, on dark and light fields
+    /// (#7491).
+    #[test]
+    fn the_text_cursor_follows_the_text() {
+        let light = Theme {
+            ink: "#000000".into(),
+            panel: "#FFFFFF".into(),
+            field: "#FFFFFF".into(),
+            ..Theme::default()
+        };
+        for theme in [Theme::default(), light] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let visuals = ctx.global_style().visuals.clone();
+            let cursor = visuals.text_cursor.stroke.color;
+            assert_eq!(Some(cursor), visuals.override_text_color);
+            let contrast = crate::interface_colors::contrast(cursor, visuals.extreme_bg_color);
+            assert!(contrast >= 4.5, "{cursor:?} on {:?}: {contrast}", visuals.extreme_bg_color);
         }
     }
 
