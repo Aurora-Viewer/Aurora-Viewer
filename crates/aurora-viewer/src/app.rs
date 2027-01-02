@@ -17157,6 +17157,34 @@ impl App {
                 }
             }
         }
+        // the pointer goes with a button its click moved
+        if let Some(jump) = ui::widgets::pointer_follow::take(&ctx) {
+            let inside = jump.viewport == egui::ViewportId::ROOT;
+            // (a scripted click leaves the user's pointer alone)
+            let went = if ui::chat::members_demo() || self.cursor_hold.held() {
+                false
+            } else if inside {
+                let pixels = |at: egui::Pos2| (at.x * ctx.pixels_per_point(), at.y * ctx.pixels_per_point());
+                let (from, to) = (pixels(jump.from), pixels(jump.to));
+                let drift = ui::widgets::pointer_follow::DRIFT * ctx.pixels_per_point();
+                // (moved since the interface's pass read it)
+                let there = (self.cursor_pos.0 - from.0).hypot(self.cursor_pos.1 - from.1) <= drift;
+                let went = self.focused
+                    && there
+                    && ui::widgets::pointer_follow::go(&gfx.window, winit::dpi::PhysicalPosition::new(f64::from(to.0), f64::from(to.1)));
+                if went {
+                    self.cursor_pos = to;
+                }
+                went
+            } else {
+                self.outside.move_pointer(jump.viewport, jump.to, ctx.zoom_factor())
+            };
+            log::debug!(
+                "the pointer follows its button by {:?} (outside {}): {went}",
+                jump.to - jump.from,
+                !inside
+            );
+        }
         let previews = ui::sound_cues::take_previews(&ctx);
         if self.in_world() {
             self.world.ui_sounds.extend(cues);

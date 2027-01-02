@@ -73,7 +73,9 @@ pub(crate) mod hero;
 pub(crate) mod keycap;
 pub(crate) mod local_texture;
 mod modal_keys;
+pub(crate) mod panel_room;
 pub(crate) mod pills;
+pub(crate) mod pointer_follow;
 #[cfg(test)]
 mod pointer_over_ui_tests;
 pub(crate) mod reorder;
@@ -1407,7 +1409,10 @@ impl<'a> Floater<'a> {
             // "Reset window positions and sizes": back inside the viewer's,
             // where it takes its default place and size below
             crate::outside::want(ctx, window_id, false);
-            ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
+            ctx.data_mut(|d| {
+                d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE));
+                panel_room::forget(d, window_id, true);
+            });
         }
         let min_id = egui::Id::unique((self.id, "minimized"));
         // `place_floater` asked a position and a size: they beat the rect a
@@ -1435,6 +1440,7 @@ impl<'a> Floater<'a> {
                 d.remove::<bool>(min_id);
                 if !placed {
                     d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                    panel_room::forget(d, window_id, false);
                 }
             });
             if self.cascade.is_some() {
@@ -1704,11 +1710,16 @@ impl<'a> Floater<'a> {
                 None => rect,
             }
         });
-        // A reset window is kept in reach with the size it takes this frame,
-        // not the one it had: egui constrains with the last frame's size, and
-        // a window left larger than its default was pushed off its default
-        // place by that excess, a second reset needed to bring it there.
-        let reset_size = reset.then(|| {
+        // A window reset, or given a place and a size (`place_floater`), is
+        // kept in reach with the size it takes this frame, not the one it
+        // had: egui constrains with the last frame's size, and a window left
+        // larger than its default was pushed off its default place by that
+        // excess, a second reset needed to bring it there; a window brought
+        // back narrower at the right edge (`panel_room::give_back`), off the
+        // place it had.
+        let placed = ctx.data(|d| d.get_temp::<egui::Pos2>(window_id.with(PLACE_POS))).is_some();
+        let sized = placed && restore && !minimized && !self.auto_height;
+        let reset_size = (reset || sized).then(|| {
             if let Some(size) = group_size {
                 size
             } else if restore && !self.auto_height {
@@ -2294,6 +2305,7 @@ impl<'a> Floater<'a> {
                 .data_mut(|d| d.get_persisted::<Vec2>(window_id.with(OUTSIDE_SIZE)))
                 .or_else(|| inside.and_then(|s| s.size))
                 .unwrap_or(self.default_size);
+            panel_room::opens_outside(ctx, window_id);
             let mut min = inside.map_or(self.default_pos, |s| s.left_top_pos());
             let tearoff = crate::outside::take_start_drag(ctx, window_id);
             if let Some(pointer) = tearoff {

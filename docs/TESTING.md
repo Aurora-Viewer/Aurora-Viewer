@@ -9812,6 +9812,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GROUP_ERROR=kept\|late\|lost` | We write in a group chat and the server answers with its "message" error, with or without its copy of our message: no notice, or the notice a minute later |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
+| `AURORA_DEMO_CONV_MEMBERS=1` | Press "Show the members" at frame 700, "Hide the members" at frame 800 (with `AURORA_DEMO_CONV=aurora:group:medium`) |
 | `AURORA_DEMO_CONV_LINE_MENU=1\|object` | Open a visible message's context menu in Aurora or Compact (with `AURORA_DEMO_CONV`), or an object line's in any style (with `AURORA_DEMO_OBJECT_CHAT`) |
 | `AURORA_DEMO_CONV_MODERATE=menu\|eject\|ban\|banned\|error\|ban-all\|unban-all\|ban-all-run\|profile` | A group chat's moderator options on a member: the menu, the eject and ban questions, a ban sent, a refused text mute, a ban in all our groups and its report, the profile's menu (with `AURORA_DEMO_CONV=aurora:group`) |
 | `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|narrow\|stack\|classic\|form\|publish\|new-pick]` | An avatar's profile window |
@@ -12327,6 +12328,19 @@ Viewer's upload window.
   `AURORA_DEMO_OBJECT_CHAT=aurora|compact|bubbles|legacy`, right-click the
   name of the last object line at frame 702: Inspect and Ignore, after Copy
   and Quote in the Aurora and Compact styles. Capture at frame 780.
+- **`AURORA_DEMO_CONV_MEMBERS=1`** (#7354): with `AURORA_DEMO_CONV=aurora:group:medium`
+  (also `compact`, `narrow`, `collapsed` or a width in points), real clicks
+  on the head's members button at frames 700 and 800. Capture frames 690,
+  780 and 880 at `AURORA_FPS_LIMIT=60`: the window without room for the
+  panel, the window widened by what the panel lacked with the members
+  beside the messages, then the very window of frame 690. With
+  `AURORA_DEMO_CONV=aurora:im` and `AURORA_DEMO_CONV_POPOUT=1`, the group's
+  own window at the left does the same; with `AURORA_DEMO_OUTSIDE=conversations`,
+  the Conversations window outside the viewer's. By hand: resize the window
+  before opening the panel, or while it is open, and close it: the size is
+  the one you gave it. The pointer goes with the button at each click, not
+  when the button ends off the screen; the scripted clicks leave yours
+  alone, and `RUST_LOG=info,aurora_viewer::app=debug` logs each move.
 - **`AURORA_DEMO_CONV_LINE_MENU=1`**: with `AURORA_DEMO_CONV=aurora:group`
   or `aurora:compact:group`, right-click a visible message at frame 702.
   `AURORA_DEMO_OBJECT_CHAT=aurora|compact` works too: the menu of the line

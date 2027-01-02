@@ -110,6 +110,7 @@ pub mod thumbnails;
 mod typing;
 mod view;
 mod workspace;
+pub(crate) use workspace::{members_demo, members_demo_step};
 
 #[cfg(test)]
 mod action_marker_tests;
@@ -300,6 +301,11 @@ pub struct ChatUi {
     /// the edge at once, without easing (`workspace::ease`).
     layout_width: Option<f32>,
     layout_dragged: bool,
+    /// This frame's change of width comes from the members' button
+    /// (`workspace::members_asked`): no easing either.
+    layout_jump: bool,
+    /// The conversation pane's width last frame.
+    layout_pane: Option<f32>,
     /// `style` was given once: a change after it is the preferences'.
     style_given: bool,
     /// Voice is enabled (calls possible), given every frame by the app.
@@ -376,6 +382,12 @@ pub struct ChatUi {
     /// Aurora's workspace (`workspace.rs`): the members' panel of a group
     /// or a conference is open.
     pub members_open: bool,
+    /// The members' button was pressed: taken before the window's next
+    /// frame, which may widen or narrow it (`workspace::members_asked`).
+    members_ask: bool,
+    /// The panel was asked for where the messages leave it no room: it
+    /// shows all the same, until there is room or it closes.
+    members_forced: bool,
     /// The stage of the call is reduced to its strip.
     pub stage_mini: bool,
     /// Where the "New" line of each conversation sits.
@@ -4900,6 +4912,18 @@ pub fn show(
     if style.workspace() {
         floater = floater.flush_body();
     }
+    // the last group or conference left with its panel open: nothing in the
+    // window needs the width it took any more
+    if st.members_open
+        && super::widgets::panel_room::taken(ctx, "conversations")
+        && !entries
+            .iter()
+            .flatten()
+            .any(|id| sidebar::kind(world, id) != sidebar::Kind::Private && !st.popped.contains(Some(*id)))
+    {
+        st.members_open = false;
+    }
+    workspace::members_asked(ctx, "conversations", style.workspace(), st);
     // about the least the window lays out without overflowing (the
     // workspace's rail, head, 60 points of messages and field; the Legacy
     // style's tabs and field): smaller, it grew back to its content during
@@ -6252,6 +6276,10 @@ pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let reorder = reorder::demo_events(ctx, frame);
     if !reorder.is_empty() {
         return reorder;
+    }
+    let members = workspace::members_demo_events(ctx, frame);
+    if !members.is_empty() {
+        return members;
     }
     let give = workspace::give_demo_events(ctx, frame);
     if !give.is_empty() {

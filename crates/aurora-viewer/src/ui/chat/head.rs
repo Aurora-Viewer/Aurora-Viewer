@@ -21,7 +21,7 @@
 //! members' panel, find, and the menu of the others (those of
 //! Firestorm's IM toolbar, FSFloaterIM, kept in `header::more_menu`).
 
-use super::{ChatUi, ConvAction, find, header, presence, sidebar};
+use super::{ChatUi, ConvAction, find, header, presence, sidebar, workspace};
 use crate::theme::Palette;
 use crate::world::World;
 use egui::Color32;
@@ -240,16 +240,16 @@ pub(super) fn show(
             } else {
                 aurora_i18n::tr!("ui-chat-show-members")
             };
-            let r = tool(
-                ui,
-                p,
-                slot(),
-                "users",
-                tip,
-                if members_room { Tone::active(open) } else { Tone::Off },
-            );
-            if r.clicked() && members_room {
-                st.members_open = !st.members_open;
+            // without room for the panel the window widens for it
+            // (`workspace::members_asked`); FSFloaterIM::onSlide
+            // (Firestorm, indra/newview/fsfloaterim.cpp) opens it at any
+            // width, taking it from the messages
+            let r = tool(ui, p, slot(), "users", tip, Tone::active(open));
+            workspace::members_demo_mark(&r);
+            crate::ui::widgets::pointer_follow::follow(&r);
+            if r.clicked() {
+                st.members_ask = true;
+                ui.ctx().request_repaint();
             }
         }
         // a resident: their profile, and a teleport offered or requested (one

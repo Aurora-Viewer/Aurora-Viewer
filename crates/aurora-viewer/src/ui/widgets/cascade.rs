@@ -209,7 +209,10 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         if windows.iter().any(|w| w.id == id) {
             return Vec::new();
         }
-        windows.iter().filter(|w| w.group == group).map(|w| w.id).collect()
+        let siblings = windows.iter().filter(|w| w.group == group).map(|w| w.id).collect();
+        // placed anew, at a size no panel added to
+        super::panel_room::forget(data, id, false);
+        siblings
     });
     leaving.retain(|&sibling| crate::ui::layout::reset_pending(ctx, sibling));
     ctx.data_mut(|data| {
@@ -382,6 +385,7 @@ pub(super) fn shown(ctx: &Context, id: Id, rect: Rect, minimized: bool, closing:
             (w.primary && !minimized && w.group.saves_rect()).then_some((w.group.saved_id(), rect))
         };
         if let Some((key, rect)) = saved {
+            let rect = super::panel_room::own_rect(data, id, rect);
             data.insert_persisted(key, rect);
         }
     });
