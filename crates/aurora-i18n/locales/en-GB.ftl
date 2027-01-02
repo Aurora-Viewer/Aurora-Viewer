@@ -147,6 +147,7 @@ favorites-row-fold = Collapse favourites bar
 favorites-row-unfold = Expand favourites bar
 
 favorites-no-match = No favourite matches the filter.
+favorites-drop-not-landmark = Only landmarks can be added to the favourites.
 
 bug-demo-title = Example: a texture stays grey
 

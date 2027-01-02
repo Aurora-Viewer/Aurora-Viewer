@@ -81,6 +81,14 @@ pub enum FavAction {
     OpenPlaces,
     Access(FavoritesAccess),
     Fold(bool),
+    /// Landmarks dropped on the favourites (from the inventory or Places):
+    /// copied into the Favorites folder (LLFavoritesBarCtrl::
+    /// handleNewFavoriteDragAndDrop). This build's own.
+    Add(Vec<Uuid>),
+    /// The favourite to the Trash (Firestorm's menu_favorites.xml Delete).
+    Delete(Uuid),
+    /// The favourite moved to the Landmarks folder.
+    ToLandmarks(Uuid),
 }
 
 impl From<FavAction> for BarAction {
@@ -190,15 +198,22 @@ fn fav_menu(resp: &egui::Response, p: &Palette, fav: &Favorite, out: &mut Option
         if menu::item(ui, p, "info-circle-filled", aurora_i18n::tr!("favorites-view-edit")) {
             *out = Some(FavAction::Edit(fav.item));
         }
-        menu::todo(ui, p, "map-pin-filled", aurora_i18n::tr!("ui-places-move-to-landmarks"));
+        if menu::item(ui, p, "map-pin-filled", aurora_i18n::tr!("ui-places-move-to-landmarks")) {
+            *out = Some(FavAction::ToLandmarks(fav.item));
+        }
         if menu::item_if(ui, p, "link-filled", aurora_i18n::tr!("common-copy-slurl"), fav.slurl.is_some())
             && let Some(s) = &fav.slurl
         {
             ui.ctx().copy_text(s.clone());
         }
         menu::separator(ui, p);
-        menu::todo(ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"));
-        menu::todo(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"));
+        // the landmark's own window renames it
+        if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("common-rename")) {
+            *out = Some(FavAction::Edit(fav.item));
+        }
+        if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("common-delete")) {
+            *out = Some(FavAction::Delete(fav.item));
+        }
     });
 }
 
@@ -356,7 +371,17 @@ fn paint_drop(ui: &egui::Ui, p: &Palette, rects: &[Rect], rank: usize, vertical:
 /// While a favourite is dragged over `zone`: the marker, and its new rank
 /// once dropped.
 fn drop_on(ui: &egui::Ui, p: &Palette, zone: Rect, rects: &[(usize, Rect)], vertical: bool) -> Option<FavAction> {
-    let dragged = egui::DragAndDrop::payload::<Dragged>(ui.ctx())?.favorite?;
+    // a favourite moved, or landmarks brought in (Places, the inventory)
+    let place = egui::DragAndDrop::payload::<Dragged>(ui.ctx());
+    let dragged = place.as_ref().and_then(|d| d.favorite);
+    let brought: Vec<Uuid> = match (&place, dragged) {
+        (_, Some(_)) => Vec::new(),
+        (Some(d), None) => d.target.item().into_iter().collect(),
+        (None, None) => crate::ui::inventory::drag::dragged_items(ui.ctx()),
+    };
+    if dragged.is_none() && brought.is_empty() {
+        return None;
+    }
     // in the rows' own points: a bar's, or its menu's
     let pointer = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())?;
     if !ui.rect_contains_pointer(zone) {
@@ -369,7 +394,10 @@ fn drop_on(ui: &egui::Ui, p: &Palette, zone: Rect, rects: &[(usize, Rect)], vert
     let rank = rects.get(local).map_or_else(|| rects.last().map_or(0, |(i, _)| i + 1), |(i, _)| *i);
     if ui.input(|i| i.pointer.any_released()) {
         egui::DragAndDrop::clear_payload(ui.ctx());
-        return Some(FavAction::Move(dragged, rank));
+        return Some(match dragged {
+            Some(dragged) => FavAction::Move(dragged, rank),
+            None => FavAction::Add(brought),
+        });
     }
     None
 }
@@ -668,6 +696,10 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
             let icon = Rect::from_center_size(Pos2::new(x + 6.0 + 7.5, cy), Vec2::splat(15.0));
             paint_icon(ui, icons, "bookmarks-filled", icon, 15.0, p.muted_dim);
             crate::ui::widgets::paint_ink_left(ui.painter(), hint, Pos2::new(icon.right() + 6.0, cy), p.muted_dim);
+            // the hint's promise: a landmark dropped on the empty bar
+            if let Some(a) = drop_on(ui, p, rect, &[], false) {
+                out = Some(a);
+            }
             return;
         }
         // as many pills as fit before the "more" slot and the fold button

@@ -255,6 +255,17 @@ pub(super) fn source(ui: &egui::Ui, r: &egui::Response, id: Uuid, folder: bool, 
     }
 }
 
+/// The inventory items being dragged (one, or a selection), for drop
+/// targets outside the inventory (the favourites bar: this build's own).
+pub(crate) fn dragged_items(ctx: &egui::Context) -> Vec<Uuid> {
+    if let Some(one) = egui::DragAndDrop::payload::<super::InvDrag>(ctx) {
+        return vec![one.0];
+    }
+    egui::DragAndDrop::payload::<SelectionDrag>(ctx)
+        .map(|s| s.0.clone())
+        .unwrap_or_default()
+}
+
 #[derive(Clone)]
 struct Cached {
     ids: Vec<Uuid>,
