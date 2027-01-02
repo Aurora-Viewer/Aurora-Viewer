@@ -22,7 +22,6 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-
 /// Side of the thumbnail given back for the gallery.
 pub const THUMB_SIDE: u32 = 192;
 
@@ -101,7 +100,7 @@ pub fn save(job: Job, progress: &AtomicU32) -> Result<Saved, String> {
     }
     let thumb = thumbnail(width, height, &rgba);
     set(progress, 0.05);
-    let rgb: Vec<u8> = if alpha && format == FileFormat::Png {
+    let rgb: Vec<u8> = if alpha && format.alpha_support() {
         rgba
     } else {
         rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
@@ -180,6 +179,17 @@ pub fn encode(
         FileFormat::Bmp => {
             let enc = image::codecs::bmp::BmpEncoder::new(&mut *out);
             let r = image::ImageEncoder::write_image(enc, rgb, width, height, image::ExtendedColorType::Rgb8);
+            set(progress, 0.98);
+            r.map_err(|e| e.to_string())
+        }
+        FileFormat::WebP => {
+            let channels = if rgb.len() == width as usize * height as usize * 4 {
+                image::ExtendedColorType::Rgba8
+            } else {
+                image::ExtendedColorType::Rgb8
+            };
+            let enc = image::codecs::webp::WebPEncoder::new_lossless(&mut *out);
+            let r = image::ImageEncoder::write_image(enc, rgb, width, height, channels);
             set(progress, 0.98);
             r.map_err(|e| e.to_string())
         }
