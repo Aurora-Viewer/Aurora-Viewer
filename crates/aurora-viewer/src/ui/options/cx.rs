@@ -1667,7 +1667,10 @@ impl<'a> Cx<'a> {
         if super::segmented_width(self.ui, choices) > 230.0 {
             self.wide();
         }
-        self.steady().row(label, hint, f, |ui, s| super::segmented(ui, &p, get(s), choices))
+        // AccessKit announces "`label`: `option`" on each segment
+        let setting = label.to_owned();
+        self.steady()
+            .row(label, hint, f, move |ui, s| super::segmented(ui, &p, &setting, get(s), choices))
     }
 
     /// A colour.

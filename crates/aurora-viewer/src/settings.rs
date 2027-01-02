@@ -552,6 +552,20 @@ pub enum CrashReports {
     Never,
 }
 
+/// Preferences › Accessibility › Screen reader: when the main window builds
+/// egui's AccessKit tree (`accesskit_tree.rs`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ScreenReader {
+    /// Build the tree only while a screen reader is running (Windows and
+    /// macOS poll; Linux follows the platform's activate / deactivate).
+    #[default]
+    Automatic,
+    /// Always build the tree.
+    Always,
+    /// Never build the tree.
+    Never,
+}
+
 /// The look of the world's hover tips (Preferences › Interface): a bubble
 /// next to the pointer, a card with the details and the actions (the
 /// default), or a fixed readout in a corner.
@@ -1954,6 +1968,9 @@ pub struct Settings {
     /// Surfaces stay opaque, without frosting the world. High contrast
     /// already does this.
     pub disable_glass: bool,
+    /// Preferences › Accessibility › Screen reader: when the main window
+    /// builds the AccessKit tree (`accesskit_tree.rs`).
+    pub screen_reader: ScreenReader,
     /// Preferences › Accessibility › Scrolling: the width, look and
     /// behaviour of every scroll bar (`crate::scroll_bars`).
     pub scroll_bars: crate::scroll_bars::ScrollBars,
@@ -2715,7 +2732,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 62;
+const SETTINGS_VERSION: u32 = 63;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3507,6 +3524,7 @@ impl Default for Settings {
             color_blindness_strength: 1.0,
             high_contrast: false,
             disable_glass: false,
+            screen_reader: ScreenReader::Automatic,
             scroll_bars: crate::scroll_bars::ScrollBars::DEFAULT,
             interface_colors: Default::default(),
             classic_controls: false,
@@ -4654,6 +4672,10 @@ impl Settings {
             self.conversation_options.plain_text = false;
         }
         // version 62 (`command_search_usage`) migrates nothing, as version 60
+        // version 63 (Preferences › Accessibility › Screen reader:
+        // `screen_reader`) migrates nothing: its number tells an earlier
+        // Aurora, which reads the file as newer, to keep this choice when
+        // it saves
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }

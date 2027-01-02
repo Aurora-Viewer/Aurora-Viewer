@@ -17,23 +17,31 @@ use winit::{
     window::{Window, WindowId},
 };
 
-/// What the reader thread hands the window.
+/// What the reader thread and AccessKit hand the window.
 #[derive(Debug)]
 enum Input {
     Message(Message),
     /// The viewer closed our input: it is gone, or done with us.
     Closed,
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for Input {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::AccessKit(event)
+    }
 }
 
 pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<Input>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
-    spawn_reader(proxy)?;
+    spawn_reader(proxy.clone())?;
     let mut app = Splash {
         card: Card::new(),
         surface: None,
         window: None,
         input: None,
+        proxy,
         opened: Instant::now(),
         hold: card::hold(),
         closing: false,
@@ -70,6 +78,7 @@ struct Splash {
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
     window: Option<Arc<Window>>,
     input: Option<egui_winit::State>,
+    proxy: EventLoopProxy<Input>,
     opened: Instant,
     hold: Option<Duration>,
     closing: bool,
@@ -100,7 +109,12 @@ impl Splash {
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no splash input"))?
             .take_egui_input(&window);
-        let delay = self.card.draw(raw, [size.width as usize, size.height as usize]);
+        let (delay, platform_output) = self.card.draw(raw, [size.width as usize, size.height as usize]);
+        // as the crash window: AccessKit's tree lives in platform_output
+        self.input
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("no splash input"))?
+            .handle_platform_output_with_event_loop(&window, event_loop, platform_output);
         let surface = self.surface.as_mut().ok_or_else(|| anyhow::anyhow!("no splash surface"))?;
         surface.resize(width, height).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut buffer = surface.buffer_mut().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -132,7 +146,6 @@ impl Splash {
         if delay < Duration::from_secs(1) {
             self.next_repaint = Some(Instant::now() + delay.max(Duration::from_millis(16)));
         }
-        let _ = event_loop;
         Ok(())
     }
 }
@@ -176,7 +189,7 @@ impl ApplicationHandler<Input> for Splash {
             let window = Arc::new(event_loop.create_window(attrs)?);
             let display = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let surface = softbuffer::Surface::new(&display, window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let input = egui_winit::State::new(
+            let mut input = egui_winit::State::new(
                 self.card.context().clone(),
                 egui::ViewportId::ROOT,
                 &window,
@@ -184,6 +197,8 @@ impl ApplicationHandler<Input> for Splash {
                 None,
                 None,
             );
+            // still hidden here: AccessKit's adapter panics on a visible window
+            input.init_accesskit(event_loop, &window, self.proxy.clone());
             Ok((window, surface, input))
         };
         match setup() {
@@ -213,6 +228,22 @@ impl ApplicationHandler<Input> for Splash {
                 }
             }
             Input::Message(Message::Done) | Input::Closed => self.close(event_loop),
+            Input::AccessKit(event) => {
+                let Some(window) = self.window.as_ref() else {
+                    return;
+                };
+                let Some(window_event) = crate::accesskit_events::for_window(event, window.id()) else {
+                    return;
+                };
+                let route = crate::accesskit_events::route(window_event);
+                let ctx = self.card.context().clone();
+                let Some(input) = self.input.as_mut() else {
+                    return;
+                };
+                if crate::accesskit_events::apply(route, &ctx, input) {
+                    self.next_repaint = Some(Instant::now());
+                }
+            }
         }
     }
 

@@ -212,9 +212,24 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
+
+/// User events the main window's event loop receives.
+///
+/// AccessKit's adapter posts [`accesskit_winit::Event`] values here; the
+/// `From` impl lets `egui_winit::State::init_accesskit` own the proxy type.
+#[derive(Debug)]
+pub enum AppEvent {
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for AppEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::AccessKit(event)
+    }
+}
 
 /// Time one call of the frame and name it in the log when it is slow
 /// (`frame_profile::slow_step`).
@@ -657,6 +672,8 @@ pub struct App {
     skin: Skin,
     palette: Palette,
     net: NetClient,
+    /// Proxy for AccessKit user events on the main event loop.
+    event_proxy: EventLoopProxy<AppEvent>,
     gfx: Option<Gfx>,
     /// The restored size, position and maximize state before fullscreen.
     fullscreen_restore: Option<WindowedGeometry>,
@@ -1707,6 +1724,8 @@ pub struct App {
     /// "Reload avatar": when each avatar was last reloaded.
     avatar_reloads: avatar_reload::Reloads,
     last_social_poll: Instant,
+    /// When the main window builds egui's AccessKit tree (`accesskit_tree.rs`).
+    accesskit_tree: crate::accesskit_tree::Tree,
     /// Last keyboard / mouse button input (automatic away, AFKTimeout), and
     /// whether the current away status was set by that timer.
     last_input: Instant,
@@ -2479,7 +2498,7 @@ fn restore_suppressed_sounds(
 impl App {
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
-    pub fn new() -> anyhow::Result<Box<App>> {
+    pub fn new(event_proxy: EventLoopProxy<AppEvent>) -> anyhow::Result<Box<App>> {
         // found on a background thread while the rest starts
         ui::fonts::fallback::start();
         // the regional 12 / 24 hours and time zone of the bars' clock, read once
@@ -2630,6 +2649,7 @@ impl App {
             skin,
             palette,
             net,
+            event_proxy,
             gfx: None,
             fullscreen_restore: None,
             fullscreen_applied: false,
@@ -3227,6 +3247,7 @@ impl App {
             avatar_health: Default::default(),
             avatar_reloads: Default::default(),
             last_social_poll: Instant::now(),
+            accesskit_tree: Default::default(),
             last_input: Instant::now(),
             auto_away: false,
             neighbours_refused: false,
@@ -13295,6 +13316,19 @@ impl App {
                 return;
             }
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        }
+        // AccessKit tree: Automatic polls for a live screen reader on Windows
+        // and macOS only after a request; Always / Never follow the setting
+        // (`accesskit_tree.rs`).
+        {
+            let mode = self.settings.screen_reader;
+            let now = Instant::now();
+            let reader = self.accesskit_tree.refresh_reader(mode, now);
+            if self.accesskit_tree.poll(mode, &self.egui_ctx, now, reader)
+                && let Some(g) = &self.gfx
+            {
+                g.window.request_redraw();
+            }
         }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
@@ -26645,7 +26679,44 @@ impl UiActions {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<AppEvent> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
+        let AppEvent::AccessKit(event) = event;
+        let Some(window_id) = self.gfx.as_ref().map(|gfx| gfx.window.id()) else {
+            return;
+        };
+        let Some(window_event) = crate::accesskit_events::for_window(event, window_id) else {
+            return;
+        };
+        let route = crate::accesskit_events::route(window_event);
+        // a screen reader action is input: renew away. Enable / Disable are not.
+        if crate::accesskit_events::renews_away(&route) {
+            self.last_input = Instant::now();
+        }
+        let ctx = self.egui_ctx.clone();
+        let mode = self.settings.screen_reader;
+        let Some(gfx) = self.gfx.as_mut() else {
+            return;
+        };
+        let redraw = match route {
+            crate::accesskit_events::Route::Enable => {
+                // remember the request first so refresh_reader can start the
+                // Windows detector; macOS about two seconds, Windows about four
+                self.accesskit_tree.mark_requested();
+                let reader = self.accesskit_tree.refresh_reader(mode, Instant::now());
+                self.accesskit_tree.on_requested(mode, &ctx, reader)
+            }
+            crate::accesskit_events::Route::Action(request) => {
+                gfx.egui_state.on_accesskit_action_request(request);
+                true
+            }
+            crate::accesskit_events::Route::Disable => self.accesskit_tree.on_deactivated(mode, &ctx),
+        };
+        if redraw {
+            gfx.window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -26789,7 +26860,12 @@ impl ApplicationHandler for App {
         self.login_form.camera_limits_restored = std::mem::take(&mut self.settings.camera_limits_restored)
             || (self.demo && std::env::var_os("AURORA_DEMO_CAMERA_LIMITS").is_some());
         self.screen_rate.poll(&window, Instant::now());
-        let egui_state = self.egui_state_for(&window, &renderer);
+        let mut egui_state = self.egui_state_for(&window, &renderer);
+        // AccessKit before the window is visible: its adapter panics once
+        // the window is already on screen (macOS open_unseen included).
+        egui_state.init_accesskit(event_loop, &window, self.event_proxy.clone());
+        #[cfg(target_os = "macos")]
+        crate::window_show::open_unseen(&window, plan.active, plan.maximized);
         self.cursor_shown.forget();
         let layout_watch = crate::keybinds::LayoutWatch::new(&window);
         self.gfx = Some(Gfx {

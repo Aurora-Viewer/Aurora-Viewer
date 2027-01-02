@@ -132,6 +132,19 @@ pub fn page(cx: &mut Cx) {
             &["inventory.show_hover_tooltips", "inventory.thumbnail_tooltips"],
         );
     });
+    cx.group(tr!("ui-options-screen-reader"), |cx| {
+        use crate::settings::ScreenReader;
+        cx.choice(
+            tr!("ui-options-screen-reader-tree"),
+            tr!("ui-options-screen-reader-tree-help"),
+            &field!(screen_reader),
+            &[
+                (ScreenReader::Automatic, tr!("screen-reader-automatic"), false),
+                (ScreenReader::Always, tr!("screen-reader-always"), false),
+                (ScreenReader::Never, tr!("screen-reader-never"), false),
+            ],
+        );
+    });
     cx.group(tr!("ui-options-previews"), |cx| {
         cx.toggle(
             tr!("ui-options-preview-camera-buttons"),

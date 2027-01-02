@@ -77,8 +77,10 @@ impl Card {
     }
 
     /// Draws the card `size` pixels large, and says when it changes again
-    /// by itself (the bar sliding).
-    pub fn draw(&mut self, raw: egui::RawInput, size: [usize; 2]) -> Duration {
+    /// by itself (the bar sliding). The platform output holds the AccessKit
+    /// tree when a screen reader asked for it: the splash window hands it to
+    /// egui-winit so the adapter can publish the update.
+    pub fn draw(&mut self, raw: egui::RawInput, size: [usize; 2]) -> (Duration, egui::PlatformOutput) {
         let context = self.context.clone();
         let mut output = context.run_ui(raw, |ui| self.content(ui));
         let ppp = output.pixels_per_point;
@@ -100,10 +102,11 @@ impl Card {
         // the painter has applied them: egui asserts, in a build with debug
         // assertions, that none is dropped unhandled
         output.textures_delta.clear();
-        output
+        let delay = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
-            .map_or(Duration::MAX, |o| o.repaint_delay)
+            .map_or(Duration::MAX, |o| o.repaint_delay);
+        (delay, output.platform_output)
     }
 
     /// The last frame drawn, 0x00RRGGBB from the top left.
@@ -226,4 +229,39 @@ fn background(p: &Palette, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::e
             transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, Rect};
+
+    fn named_nodes(update: &egui::accesskit::TreeUpdate) -> Vec<String> {
+        // egui's Role::Label puts the text in value, not label
+        update
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().or_else(|| n.description()).or_else(|| n.value()).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn draw_returns_accesskit_tree_when_enabled() {
+        let mut card = Card::new();
+        card.context().enable_accesskit();
+        let size = [SIZE.x as usize, SIZE.y as usize];
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+            ..Default::default()
+        };
+        // first frame may measure only; the second carries the labelled tree
+        let (_delay, _) = card.draw(raw.clone(), size);
+        let (_delay, platform) = card.draw(raw, size);
+        let update = platform.accesskit_update.expect("splash with AccessKit enabled must emit a tree");
+        let names = named_nodes(&update);
+        assert!(
+            names.iter().any(|n| n.contains("Aurora Viewer")),
+            "splash AccessKit tree must name the title, got {names:?}"
+        );
+    }
 }
