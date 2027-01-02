@@ -37,11 +37,12 @@ fn bare() -> Features {
 /// (`open_device`), on top of the bindless pages. The depth test before the
 /// fragment shader (`SHADER_EARLY_DEPTH_TEST`) is never on Metal: the
 /// renderer's builders then leave its attributes out of the modules. What
-/// Metal offers and the renderer does not take (subgroups, clip distances,
+/// Metal offers and the renderer does not take (clip distances,
 /// arrays of buffers) is left out too: its device would refuse a shader
 /// that needs it.
 fn metal() -> Features {
     bare()
+        | Features::SUBGROUP
         | Features::PARTIALLY_BOUND_BINDING_ARRAY
         | Features::DUAL_SOURCE_BLENDING
         | Features::PRIMITIVE_INDEX
@@ -210,7 +211,13 @@ fn modules() -> Vec<Module> {
             crate::water_effects::caustics_source().into_owned()
         }),
         module("water wake", &["water_wake.wgsl"], |_| crate::water_wake::source().into_owned()),
-        plain!("water_ocean.wgsl"),
+        module("water ocean", &["water_ocean.wgsl"], |features| {
+            crate::water_ocean_gpu::ocean_shader_source(
+                include_str!("shaders/water_ocean.wgsl").into(),
+                features.contains(Features::SUBGROUP),
+            )
+            .into_owned()
+        }),
         plain!("water_ocean_mip.wgsl"),
         plain!("water_shore.wgsl"),
         // the screen-space passes
@@ -239,7 +246,9 @@ fn modules() -> Vec<Module> {
         module("true lens", &["iris.wgsl", "true_lens.wgsl"], |_| crate::true_lens::source()),
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
-        plain!("exposure.wgsl"),
+        module("exposure", &["exposure.wgsl"], |features| {
+            crate::exposure::shader_source(features.contains(Features::SUBGROUP)).into_owned()
+        }),
         plain!("local_exposure.wgsl"),
         plain!("histogram.wgsl"),
         plain!("shutter.wgsl"),

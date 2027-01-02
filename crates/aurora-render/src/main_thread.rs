@@ -3411,6 +3411,11 @@ fn open_device(
     if afeat.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
         features |= wgpu::Features::MULTI_DRAW_INDIRECT_COUNT;
     }
+    // Subgroup operations (exposure.wgsl, water_ocean.wgsl): collapse
+    // workgroup reductions and early FFT butterfly stages into simdgroup ops.
+    if afeat.contains(wgpu::Features::SUBGROUP) {
+        features |= wgpu::Features::SUBGROUP;
+    }
     // The depth test before the fragment shader that files blended
     // fragments (blend_exact.rs): only what shows is filed
     features |= afeat & crate::blend_exact::EARLY_TEST;

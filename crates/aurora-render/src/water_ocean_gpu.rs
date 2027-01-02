@@ -107,9 +107,9 @@ impl OceanGpu {
         let spare = buffer("water fine fields (rows)", complex);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("water fine maps"),
-            source: wgpu::ShaderSource::Wgsl(crate::water_shader_source(
-                &["water_ocean.wgsl"],
-                include_str!("shaders/water_ocean.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(ocean_shader_source(
+                crate::water_shader_source(&["water_ocean.wgsl"], include_str!("shaders/water_ocean.wgsl")),
+                device.features().contains(wgpu::Features::SUBGROUP),
             )),
         });
         let mip_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
@@ -348,6 +348,128 @@ fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// Replaces `cs_rows`/`cs_columns` with a subgroup-shuffle variant
+/// when the device supports `Features::SUBGROUP`: stages up to `2 * sg_size`
+/// (stages 2..=64 on Apple Silicon / NVIDIA, 2..=128 on AMD) run in registers
+/// via `subgroupShuffleXor` with no workgroup barriers or shared-memory traffic,
+/// leaving only the scatter and the cross-subgroup stages to synchronize.
+pub(crate) fn ocean_shader_source(base: std::borrow::Cow<'static, str>, subgroups: bool) -> std::borrow::Cow<'static, str> {
+    if !subgroups {
+        return base;
+    }
+    const START: &str = "// --- line_fft ---";
+    const END: &str = "// --- line_fft end ---";
+    const SUBGROUP_FFT: &str = r#"fn line_fft_subgroup(t: u32, sg_size: u32, first: vec2<f32>, second: vec2<f32>) {
+    // Stage len = 2 (half = 1): w = (1, 0), already in registers.
+    var v0 = first + second;
+    var v1 = first - second;
+    // Stages half = 2, 4, ..., sg_size stay within a single subgroup:
+    // each step swaps one value with lane (t ^ m) where m = half / 2 < sg_size.
+    let reg_max_half = min(sg_size, N >> 1u);
+    for (var half = 2u; half <= reg_max_half; half = half << 1u) {
+        let m = half >> 1u;
+        let hi = (t & m) != 0u;
+        let send = select(v1, v0, hi);
+        let recv = subgroupShuffleXor(send, m);
+        let a = select(v0, recv, hi);
+        let b_in = select(recv, v1, hi);
+        let j = t & (half - 1u);
+        let len = half << 1u;
+        let angle = TAU * f32(j) / f32(len);
+        let b = cmul(b_in, vec2<f32>(cos(angle), sin(angle)));
+        v0 = a + b;
+        v1 = a - b;
+    }
+    // Scatter register results back to `line` for the remaining cross-subgroup stages.
+    let span = reg_max_half << 1u;
+    let low = t & (reg_max_half - 1u);
+    let base_idx = (t / reg_max_half) * span + low;
+    line[base_idx] = v0;
+    line[base_idx + reg_max_half] = v1;
+    workgroupBarrier();
+    for (var len = span << 1u; len <= N; len = len << 1u) {
+        let half = len >> 1u;
+        let j = t % half;
+        let i0 = (t / half) * len + j;
+        let i1 = i0 + half;
+        let angle = TAU * f32(j) / f32(len);
+        let w = vec2<f32>(cos(angle), sin(angle));
+        let a = line[i0];
+        let b = cmul(line[i1], w);
+        line[i0] = a + b;
+        line[i1] = a - b;
+        workgroupBarrier();
+    }
+}
+
+// Rows: `fields` into `spare`. One workgroup per row of each field.
+@compute @workgroup_size(128, 1, 1)
+fn cs_rows(
+    @builtin(local_invocation_id) local: vec3<u32>,
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(subgroup_size) sg_size: u32,
+    @builtin(subgroup_id) sg_id: u32,
+    @builtin(subgroup_invocation_id) lane: u32,
+    @builtin(num_subgroups) count: u32,
+) {
+    // A shuffle pairs lanes, independent of the order of local invocations.
+    // If any subgroup is partial, use the shared-memory FFT for the whole line.
+    let full = count * sg_size == 128u;
+    let t = select(local.x, sg_id * sg_size + lane, full);
+    let y = group.x;
+    let slot = group.y;
+    let base = (slot * N + y) * N;
+    if (full) {
+        let i = reverse8(2u * t);
+        line_fft_subgroup(t, sg_size, fields[base + i], fields[base + (i + 128u)]);
+    } else {
+        line[reverse8(t)] = fields[base + t];
+        line[reverse8(t + 128u)] = fields[base + (t + 128u)];
+        workgroupBarrier();
+        line_fft(t);
+    }
+    spare[base + t] = line[t];
+    spare[base + t + 128u] = line[t + 128u];
+}
+
+// Columns: `spare` back into `fields`.
+@compute @workgroup_size(128, 1, 1)
+fn cs_columns(
+    @builtin(local_invocation_id) local: vec3<u32>,
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(subgroup_size) sg_size: u32,
+    @builtin(subgroup_id) sg_id: u32,
+    @builtin(subgroup_invocation_id) lane: u32,
+    @builtin(num_subgroups) count: u32,
+) {
+    // A shuffle pairs lanes, independent of the order of local invocations.
+    // If any subgroup is partial, use the shared-memory FFT for the whole line.
+    let full = count * sg_size == 128u;
+    let t = select(local.x, sg_id * sg_size + lane, full);
+    let x = group.x;
+    let slot = group.y;
+    let base = slot * N * N + x;
+    if (full) {
+        let i = reverse8(2u * t);
+        line_fft_subgroup(t, sg_size, spare[base + i * N], spare[base + (i + 128u) * N]);
+    } else {
+        line[reverse8(t)] = spare[base + t * N];
+        line[reverse8(t + 128u)] = spare[base + (t + 128u) * N];
+        workgroupBarrier();
+        line_fft(t);
+    }
+    fields[base + t * N] = line[t];
+    fields[base + (t + 128u) * N] = line[t + 128u];
+}"#;
+    let Some((head, rest)) = base.split_once(START) else {
+        return base;
+    };
+    let Some((_, tail)) = rest.split_once(END) else {
+        return base;
+    };
+    std::borrow::Cow::Owned(format!("{head}{SUBGROUP_FFT}{tail}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +601,94 @@ mod tests {
         let total = (cpu_rms(0).powi(2) + rms(1).powi(2) + rms(3).powi(2)).sqrt();
         assert!((0.15..0.4).contains(&total), "{total}");
         assert!((rms(1) - cpu_rms(1)).abs() < 0.01, "{} vs {}", rms(1), cpu_rms(1));
+    }
+
+    #[test]
+    fn subgroup_ocean_fft_validates_and_matches_portable_on_gpu() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let portable_src = ocean_shader_source(include_str!("shaders/water_ocean.wgsl").into(), false);
+        let subgroup_src = ocean_shader_source(include_str!("shaders/water_ocean.wgsl").into(), true);
+        assert!(subgroup_src.contains("subgroupShuffleXor"));
+        for (src, caps) in [(&*portable_src, Capabilities::empty()), (&*subgroup_src, Capabilities::SUBGROUP)] {
+            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            Validator::new(ValidationFlags::all(), caps)
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        }
+
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        if !adapter.features().contains(wgpu::Features::SUBGROUP) {
+            return;
+        }
+        let mut ocean = Ocean::new();
+        let maps = ocean.update(
+            5.0 * 3600.0 + 7.25,
+            Vec2::new(0.8, 0.6),
+            12.0,
+            Spectrum::Jonswap,
+            0.9,
+            FETCH,
+            1.0,
+            true,
+        );
+        let run = |features: wgpu::Features| -> Vec<u8> {
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                ..Default::default()
+            }))
+            .expect("GPU device");
+            let mut gpu = OceanGpu::new(&device);
+            gpu.prepare(&queue, &maps);
+            let n = FINE_N as u32;
+            let row = n * 8;
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: crate::readback::readback_size(u64::from(row * n * LAYERS)),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            gpu.encode(&mut encoder);
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &gpu.maps,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(n),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: n,
+                    height: n,
+                    depth_or_array_layers: LAYERS,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("readback"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+            readback.get_mapped_range(..).expect("mapped").to_vec()
+        };
+        let portable = run(wgpu::Features::empty());
+        let subgroup = run(wgpu::Features::SUBGROUP);
+        let n = FINE_N as u32;
+        let mut worst = 0.0f32;
+        for i in (0..portable.len()).step_by(2) {
+            let a = half(u16::from_le_bytes([portable[i], portable[i + 1]]));
+            let b = half(u16::from_le_bytes([subgroup[i], subgroup[i + 1]]));
+            assert!(a.is_finite() && b.is_finite(), "non-finite ocean sample at {i}");
+            worst = worst.max((a - b).abs());
+        }
+        assert!(worst < 1e-3, "subgroup vs portable FFT diff: {worst} ({n}x{n})");
     }
 }
