@@ -175,6 +175,18 @@ impl Editor {
                 pole: None,
                 mode,
             };
+            // the follower takes the leader's mode: its remembered FK choice
+            // says the same, so that picked again after a key it shows the
+            // mode its keyed pose was made in (#5358). Not with Location
+            // keying: the leader's FK is forced there (`free_joint`), not
+            // chosen, and the follower keeps its own choice.
+            if rig.parent[bone].is_some() && !self.clip.frees_joints() {
+                if mode == Mode::Direct {
+                    self.chosen_fk.insert(bone);
+                } else {
+                    self.chosen_fk.remove(&bone);
+                }
+            }
             self.disabled.retain(|b| *b != bone);
             self.clip.mark(&goal);
             if let Some(old) = self.goals.iter_mut().find(|g| g.bone == bone) {
