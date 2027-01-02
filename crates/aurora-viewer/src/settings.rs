@@ -1557,6 +1557,13 @@ pub struct Settings {
     /// How many script dialogs an object keeps open (ScriptDialogLimitations,
     /// one per channel; `world/script_dialog_limit.rs`).
     pub script_dialog_limit: crate::world::script_dialog_limit::Limit,
+    /// A script's dialog, its message and its buttons, draws its emoji as
+    /// chat does: ▶ ♥ ☕ in colour, as the 0.9.15 betas drew them (#5446).
+    /// Off: Firestorm's dialog rule (#7104), which keeps the symbols
+    /// its text fonts have as text (#6686, `ui::emoji::Emoji::has`). An
+    /// Aurora option (Preferences › Chat › Notifications); Firestorm has no
+    /// such switch.
+    pub script_dialog_color_emoji: bool,
     /// Windows notifications for messages, mentions, offers and alerts
     /// while the window is not in front (FSEnableGrowl, off).
     pub system_notifications: bool,
@@ -3380,6 +3387,7 @@ impl Default for Settings {
             flash_on_object_im: true,
             flash_on_script_dialog: false,
             script_dialog_limit: crate::world::script_dialog_limit::Limit::PerChannel,
+            script_dialog_color_emoji: false,
             system_notifications: false,
             system_notifications_when_active: false,
             chat_toast_seconds: 20.0,

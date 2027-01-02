@@ -3111,6 +3111,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_HOVER_TIPS=<form>[:all][:noland][:avatars]` | Hover tips over objects, avatars and land (`avatars`: avatars alone) |
 | `AURORA_DEMO_WORLD_CLICKS=<mode>` | Camera transparency, name-plate clicks, scripted attachments and the left button's script clicks |
 | `AURORA_DEMO_DIALOG=<mode>` | llDialog menu, every scripted object's window |
+| `AURORA_DEMO_DIALOG_COLOR=1` | Script dialogs' color emoji switch on (with `AURORA_DEMO_DIALOG=symbols`) |
 | `AURORA_DEMO_BUILD="<script>"` | Script of the build tools |
 | `AURORA_DEMO_TORTURED_PRIMS=1` | Hollow reversed sphere and ordinary prim controls |
 | `AURORA_DEMO_BEACONS=1` | Object beacons and World overlays |
@@ -4470,6 +4471,13 @@ U+FE0F); the message holds text symbols, the same with U+FE0F (text too),
 then ⌚ ☕ ⚡ ⬜ as text, and as pictures ⭐ ⏱ ⏩ ❓ ❗ ⚽ ⛔ ⬛, which no text font
 of Firestorm has, and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 (⏯ and ❣ have no text glyph: never
 an empty box).
+With `AURORA_DEMO_DIALOG_COLOR=1` (Preferences › Chat › Notifications ›
+"Color emoji in script dialogs" on, in the demo's own profile; its row with
+`AURORA_DEMO_OPTIONS=chat/1:script-dialog-color`), the same dialog
+draws its emoji as chat does: ▶ ◀ ✔ ♥ ⌚ ☕ ⚡ in colour too, ► and the other
+look-alikes, which are no emoji, still as text. Each demo start sets the
+switch from the variable: without it (or with another value) the dialog
+starts with the text symbols again, even after a run that had it on.
 `scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's
