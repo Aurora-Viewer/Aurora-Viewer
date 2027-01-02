@@ -25,7 +25,7 @@ use egui::{Pos2, Rect, Shape};
 
 /// The demo's group as a member sees it (a builder), its data answered by
 /// the demo group server.
-fn world(member: bool, powers: u64) -> World {
+pub(super) fn world(member: bool, powers: u64) -> World {
     let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     world.agent_id = DEMO_AGENT;
     if member {
@@ -84,7 +84,14 @@ fn texts_sized(st: &mut GroupProfileUi, world: &World, classic: bool, size: egui
 }
 
 fn frames(st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
-    frames_in(&egui::Context::default(), st, world, classic)
+    let ctx = egui::Context::default();
+    // (the creation window alone has no group window)
+    if classic && let Some(window) = st.current() {
+        // tall enough for every row in every language: French wraps some
+        let size = egui::Vec2::new(430.0, 960.0);
+        widgets::place_floater(&ctx, &window.win_id, Pos2::new(40.0, 40.0), size);
+    }
+    frames_in(&ctx, st, world, classic)
 }
 
 fn frames_in(ctx: &egui::Context, st: &mut GroupProfileUi, world: &World, classic: bool) -> (Vec<String>, Vec<GroupAction>, Vec<String>) {
@@ -151,23 +158,23 @@ fn frames_in(ctx: &egui::Context, st: &mut GroupProfileUi, world: &World, classi
 }
 
 /// A text of the window, or a card title (in capitals).
-fn has(texts: &[String], key: &'static str) -> bool {
+pub(super) fn has(texts: &[String], key: &'static str) -> bool {
     let want = aurora_i18n::text(key);
     texts.iter().any(|t| *t == want || *t == aurora_i18n::upper(want))
 }
 
 /// The window opened last.
-fn win(st: &mut GroupProfileUi) -> &mut GroupWindow {
+pub(super) fn win(st: &mut GroupProfileUi) -> &mut GroupWindow {
     st.current().expect("a group window is open")
 }
 
-fn opened(world: &mut World) -> GroupProfileUi {
+pub(super) fn opened(world: &mut World) -> GroupProfileUi {
     let mut st = GroupProfileUi::default();
     st.open(world, DEMO_GROUP1);
     st
 }
 
-const MEMBER: u64 = powers::NOTICES_RECEIVE | powers::SESSION_JOIN;
+pub(super) const MEMBER: u64 = powers::NOTICES_RECEIVE | powers::SESSION_JOIN;
 
 #[test]
 fn a_member_gets_chat_leave_and_their_settings() {
@@ -278,8 +285,8 @@ fn the_classic_window_keeps_the_general_pane_and_adds_the_members() {
 }
 
 /// LLPanelGroupGeneral's "My Group Settings" in the classic window: a
-/// member's four settings in Firestorm's order, none for a guest; the title
-/// worn is no longer repeated read only above them.
+/// member's active group, then the four settings in Firestorm's order, none
+/// for a guest; the title worn is no longer repeated read only above them.
 #[test]
 fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
     let mut world = world(true, MEMBER);
@@ -295,6 +302,7 @@ fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
     };
     let order = [
         "ui-group-profile-my-settings",
+        "ui-group-profile-active",
         "ui-group-profile-show-in-profile",
         "people-groups-receive-notices",
         "ui-group-profile-receive-chat",
@@ -302,7 +310,6 @@ fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
     ]
     .map(at);
     assert!(order.is_sorted(), "{order:?} in {texts:?}");
-    assert!(!has(&texts, "ui-group-profile-active"), "Firestorm's General has no active switch");
     assert!(!has(&texts, "search-group-my-title"));
 
     let mut guest = self::world(false, 0);
@@ -489,7 +496,8 @@ fn the_classic_window_manages_members_and_administers_with_the_abilities() {
         st.show_member(crate::demo::DEMO_LOUP);
         let (shown, _) = texts_sized(&mut st, &world, true, tall);
         assert_eq!(has(&shown, "ui-group-admin-eject"), manages, "{abilities:x}: {shown:?}");
-        // the Legacy panel's columns in the narrow window
+        // the managers' columns in the narrow window: no title beside the
+        // donation (`classic_tests` has the others')
         assert!(!manages || !has(&shown, "ui-group-profile-col-title"), "{shown:?}");
         if !administers {
             continue;

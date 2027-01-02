@@ -1,12 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
+//   [Second Life viewer] newview/llpanelgroup.cpp, newview/llpanelgroup.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llfloatergroupinvite.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llfloatergroupinvite.cpp,
 //   newview/llfloatergroupinvite.h, newview/llgroupactions.cpp,
 //   newview/llgroupactions.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
-//   newview/llpanelgroup.cpp, newview/llpanelgroup.h,
 //   newview/llpanelgroupbulkban.cpp, newview/llpanelgroupbulkban.h,
 //   newview/llpanelgroupexperiences.cpp, newview/llpanelgroupexperiences.h,
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
@@ -14,6 +17,10 @@
 //   newview/llpanelgrouproles.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/panel_group_info_sidetray.xml,
+//   newview/skins/default/xui/en/panel_group_roles.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -38,7 +45,7 @@
 //! - classic: the general information of LLPanelGroupGeneral drawn by the
 //!   group pane of "Search" (`search/details.rs`), for a member its "My
 //!   Group Settings" (`home::me`), then collapsing sections, as the Legacy
-//!   Viewer's accordions: the members (managed with a management ability),
+//!   Viewer's accordions: the members (the Aurora window's list),
 //!   Administration (roles, identity, abilities, bans, invitations, with an
 //!   administration ability), notices, land and experiences.
 //!
@@ -677,9 +684,9 @@ impl GroupWindow {
     }
 
     /// The classic look: the pane of "Search", then the Legacy Viewer's
-    /// accordions (panel_group_info_sidetray.xml): "Members and roles", whose
-    /// members are managed with a management ability (the Members sub-tab
-    /// of panel_group_roles.xml), "Administration" with an administration
+    /// accordions (panel_group_info_sidetray.xml): "Members and roles", the
+    /// Aurora window's list for everyone (the Members sub-tab of
+    /// panel_group_roles.xml), "Administration" with an administration
     /// ability (its Roles, Abilities and Banned Residents sub-tabs and the
     /// editable General panel), Notices, Land and L$, Experiences. A section
     /// opens on its own the first time for the tab the window was asked on.
@@ -703,23 +710,23 @@ impl GroupWindow {
                 super::search::group_details(ui, c, v.id, &v.name, true, &mut pane_actions);
                 ui.add_space(6.0);
                 // LLPanelGroupGeneral's "My Group Settings", for a member:
-                // show in my profile, notices, group chat and the title worn
+                // the active group, show in my profile, notices, group chat
+                // and the title worn
                 if v.member.is_some() {
                     home::me(ui, c, v, actions, true);
                     ui.add_space(6.0);
                 }
-                // the managed members and Administration fit the window under
+                // the members and Administration fit the window under
                 // their header, so that their buttons show with them
                 let fit = (ui.clip_rect().height() - 44.0).max(380.0);
                 let title = aurora_i18n::tr!("ui-group-profile-members-and-roles");
                 let open = self.tab == Tab::Members;
                 scroll_here(ui, open);
                 widgets::collapsing(ui, c.p, "group_profile_classic_members", title, open, |ui| {
-                    if members::manages(v) {
-                        members::show(self, &mut part(ui, fit), c, env, v, actions);
-                    } else {
-                        members::classic_list(self, ui, c, v, fit);
-                    }
+                    // a guest reads the list too, as in the Aurora window,
+                    // where the three viewers hide it (LLPanelGroup::setGroupID)
+                    let height = members::classic_height(v, ui.available_width(), fit);
+                    members::show(self, &mut part(ui, height), c, env, v, actions);
                 });
                 if administration::visible(v) {
                     let title = aurora_i18n::tr!("ui-group-admin-tab");
@@ -874,5 +881,7 @@ fn part(ui: &mut egui::Ui, height: f32) -> egui::Ui {
     )
 }
 
+#[cfg(test)]
+mod classic_tests;
 #[cfg(test)]
 mod tests;
