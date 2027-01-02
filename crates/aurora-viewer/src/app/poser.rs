@@ -101,6 +101,9 @@ impl App {
                 objects: vec![crate::demo::poser::peer()],
             });
         }
+        if mode == "consent-away" {
+            self.poser_away_demo();
+        }
         if mode == "compact-crowd" {
             self.poser_crowd_demo();
         }
@@ -271,6 +274,42 @@ impl App {
         if self.frame_count == 500 {
             self.egui_ctx
                 .data_mut(|d| d.insert_temp(egui::Id::unique("poser-subjects-open"), true));
+        }
+    }
+    /// `consent-away`: the resident, who accepted at 480, goes out of view at
+    /// 520 (their avatar is unloaded, the region still lists them) and is back
+    /// at 580, still accepted.
+    fn poser_away_demo(&mut self) {
+        let peer = crate::demo::poser::PEER;
+        let Some(handle) = self.world.main_region else { return };
+        // each frame: the demo's own list, which does not know them, comes
+        // again in the meantime
+        if (520..580).contains(&self.frame_count) {
+            let here = self.world.coarse.entry(handle).or_default();
+            if !here.iter().any(|(id, _)| *id == peer) {
+                here.push((peer, Vec3::new(20.0, 20.0, 24.0)));
+            }
+        }
+        if self.frame_count == 520
+            && let Some(key) = self
+                .world
+                .objects
+                .index_of_uuid(&peer)
+                .and_then(|i| self.world.objects.get(i))
+                .map(|o| o.key)
+        {
+            log::info!("demo poser: the resident goes out of view");
+            self.world.apply(aurora_net::NetEvent::ObjectsKilled {
+                handle: key.region,
+                local_ids: vec![key.local_id],
+            });
+        }
+        if self.frame_count == 580 {
+            log::info!("demo poser: the resident is back");
+            self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                handle,
+                objects: vec![crate::demo::poser::peer()],
+            });
         }
     }
     pub(super) fn tick_poser_consent(&mut self) {
