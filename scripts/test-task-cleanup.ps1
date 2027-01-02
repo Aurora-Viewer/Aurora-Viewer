@@ -136,13 +136,30 @@ try {
 
     # Where a branch was pushed, in a fixture repository whose git reads no
     # global or system setting (a pushDefault of the PC would change it).
+    # The fixture is inside the real clone: the ceiling keeps git from looking
+    # for a repository above it, should one of the fixture's be missing.
     $repo = Join-Path $fixture 'repo'
     $savedGlobal = $env:GIT_CONFIG_GLOBAL; $savedNoSystem = $env:GIT_CONFIG_NOSYSTEM
-    $env:GIT_CONFIG_GLOBAL = Join-Path $fixture 'empty.gitconfig'; $env:GIT_CONFIG_NOSYSTEM = '1'
-    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
+    $savedCeiling = $env:GIT_CEILING_DIRECTORIES
+    # Git sets some of these for a hook or a `rebase -x` in a linked worktree:
+    # they name the real clone, and win over the folder given with -C.
+    $savedPlaces = @{}
+    foreach ($name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG') {
+        $savedPlaces[$name] = [Environment]::GetEnvironmentVariable($name)
+    }
     try {
+        foreach ($name in $savedPlaces.Keys) { Set-Item -LiteralPath "Env:$name" -Value $null }
+        $env:GIT_CEILING_DIRECTORIES = $fixture
+        $env:GIT_CONFIG_GLOBAL = Join-Path $fixture 'empty.gitconfig'; $env:GIT_CONFIG_NOSYSTEM = '1'
+        [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
+        # a clone in a deep folder: the PC's own core.longpaths is hidden here
+        git config --file $env:GIT_CONFIG_GLOBAL core.longpaths true
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git config of the test's own configuration file failed (exit code $LASTEXITCODE, git's own message is above): $env:GIT_CONFIG_GLOBAL"
         git init -q $repo
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git init of the fixture repository failed (exit code $LASTEXITCODE, git's own message is above): $repo"
         git -C $repo -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
+        # git init can succeed in a folder whose path is too long for the rest
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git can't use the fixture repository (exit code $LASTEXITCODE, git's own message is above); if the path is very long, use a clone in a shorter one: $repo"
         git -C $repo remote add origin https://github.com/Upstream/Aurora-Viewer.git
         git -C $repo remote add fork git@github.com:Me/Aurora-Viewer.git
         git -C $repo remote add mirror https://gitlab.com/Me/Aurora-Viewer.git
@@ -175,7 +192,9 @@ try {
         # a clone of a personal fork: origin is the fork, upstream the main one
         $forkClone = Join-Path $fixture 'fork-clone'
         git init -q $forkClone
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git init of the fixture's fork clone failed (exit code $LASTEXITCODE, git's own message is above): $forkClone"
         git -C $forkClone remote add origin git@github.com:Me/Aurora-Viewer.git
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git can't use the fixture's fork clone (exit code $LASTEXITCODE, git's own message is above); if the path is very long, use a clone in a shorter one: $forkClone"
         Assert-CleanupTest ((Get-MainRepo $forkClone) -eq 'Me/Aurora-Viewer') 'Only origin: origin.'
         # gh repo set-default with no remote for the chosen repository writes
         # its owner/name on origin
@@ -229,6 +248,8 @@ try {
         Assert-CleanupTest ((Select-BranchPr $ours @('Upstream', 'Me') $repo $head).number -eq 6) 'Every head holds an older branch: the newest PR.'
     } finally {
         $env:GIT_CONFIG_GLOBAL = $savedGlobal; $env:GIT_CONFIG_NOSYSTEM = $savedNoSystem
+        $env:GIT_CEILING_DIRECTORIES = $savedCeiling
+        foreach ($name in $savedPlaces.Keys) { Set-Item -LiteralPath "Env:$name" -Value $savedPlaces[$name] }
     }
 
     # git config of an unset key and show-ref of a missing ref exit with 1:
