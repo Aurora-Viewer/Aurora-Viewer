@@ -754,11 +754,16 @@ const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// of each pixel (zw, `screen_motion` in common.wgsl).
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+fn shader_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    crate::renderer::f16_shader_source(include_str!("shaders/gtao.wgsl"), f16)
+}
+
 impl Gtao {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gtao"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gtao.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source(f16)),
         });
         let make = |entry: &'static str, entries: &[wgpu::BindGroupLayoutEntry]| {
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1346,6 +1351,8 @@ mod tests {
     fn levels_sample_more_as_they_go_up_and_low_is_half_resolution() {
         let q: Vec<Quality> = (0..4).map(quality).collect();
         assert!(q[0].half_res && q[1..].iter().all(|q| !q.half_res));
+        assert_eq!((q[0].slices, q[0].steps, q[0].denoise_passes), (2, 2, 2));
+        assert_eq!(BENT_BLUR, 3);
         let samples: Vec<u32> = q.iter().map(|q| q.slices * q.steps).collect();
         assert!(samples.windows(2).all(|w| w[0] <= w[1]), "{samples:?}");
         assert!(q.iter().all(|q| q.denoise_passes >= 1));
@@ -1535,6 +1542,9 @@ mod tests {
         // without a history the frame samples more slices; without the
         // accumulation, as before
         let slices = |t| uniforms(proj, Mat4::IDENTITY, 1.0, (64, 64), quality(2), t, None).misc[2];
+        let low = |t| uniforms(proj, Mat4::IDENTITY, 1.0, (64, 64), quality(0), t, None).misc[2];
+        assert_eq!(low(None), 2.0);
+        assert_eq!(low(Some((3, false))), 2.0 * NO_HISTORY_SLICES as f32);
         assert_eq!(slices(None), 3.0);
         assert_eq!(slices(Some((3, true))), 3.0);
         assert_eq!(slices(Some((3, false))), 3.0 * NO_HISTORY_SLICES as f32);
@@ -2192,6 +2202,37 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
         for w in at.windows(2) {
             let d = w[0].0.abs_diff(w[1].0) + w[0].1.abs_diff(w[1].1);
             assert_eq!(d, 1, "{:?} -> {:?}", w[0], w[1]);
+        }
+    }
+
+    #[test]
+    fn gtao_f32_and_f16_shaders_validate_and_emit_msl() {
+        let base = naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+        for (f16, caps) in [(false, base), (true, base | naga::valid::Capabilities::SHADER_FLOAT16)] {
+            let src = shader_source(f16);
+            let module =
+                naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("gtao (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+            let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let info = validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("gtao (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+            let options = naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            };
+            let mut denoise_has_half4 = false;
+            for ep in &module.entry_points {
+                let pipeline = naga::back::msl::PipelineOptions {
+                    entry_point: Some((ep.stage, ep.name.clone())),
+                    ..Default::default()
+                };
+                let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                    .unwrap_or_else(|e| panic!("gtao (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                if ep.name == "denoise" {
+                    denoise_has_half4 = msl.contains("half4");
+                }
+            }
+            assert_eq!(denoise_has_half4, f16, "gtao (f16={f16}) half4 usage mismatch in denoise");
         }
     }
 }

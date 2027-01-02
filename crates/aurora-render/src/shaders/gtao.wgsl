@@ -972,9 +972,16 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // ---- 4: the blur
 
-fn edges_at(p: vec2<i32>) -> vec4<f32> {
+// Only the spatial filters use reduced precision. Sampling, history,
+// bent-normal reconstruction and upsampling keep their f32 inputs.
+alias h1 = f32;
+alias h2 = vec2<f32>;
+alias h3 = vec3<f32>;
+alias h4 = vec4<f32>;
+
+fn edges_at(p: vec2<i32>) -> h4 {
     let size = vec2<i32>(textureDimensions(edges_in));
-    return textureLoad(edges_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0);
+    return h4(textureLoad(edges_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0));
 }
 
 fn ao_at(p: vec2<i32>) -> vec4<f32> {
@@ -982,9 +989,9 @@ fn ao_at(p: vec2<i32>) -> vec4<f32> {
     return textureLoad(ao_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0);
 }
 
-fn il_at(p: vec2<i32>) -> vec4<f32> {
+fn il_at(p: vec2<i32>) -> h4 {
     let size = vec2<i32>(textureDimensions(il_in));
-    return textureLoad(il_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0);
+    return h4(textureLoad(il_in, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0));
 }
 
 // XeGTAO_Denoise's weights for one pixel: its own (`centre`), its four
@@ -993,29 +1000,29 @@ fn il_at(p: vec2<i32>) -> vec4<f32> {
 // last pass weights the centre more (DenoiseBlurBeta) so the image stays
 // sharp.
 struct BlurWeights {
-    centre: f32,
-    sides: vec4<f32>,
-    diagonals: vec4<f32>,
+    centre: h1,
+    sides: h4,
+    diagonals: h4,
 };
 
 fn blur_weights(px: vec2<i32>, final_apply: bool) -> BlurWeights {
-    let beta = g.misc.x;
-    let diag = 0.85 * 0.5;
+    let beta = h1(g.misc.x);
+    let diag = h1(0.85 * 0.5);
     let el = edges_at(px + vec2<i32>(-1, 0));
     let er = edges_at(px + vec2<i32>(1, 0));
     let et = edges_at(px + vec2<i32>(0, -1));
     let eb = edges_at(px + vec2<i32>(0, 1));
     // the edges are not symmetric (slope adjusted): make them so
-    var ec = edges_at(px) * vec4<f32>(el.y, er.x, et.w, eb.z);
+    var ec = edges_at(px) * h4(el.y, er.x, et.w, eb.z);
     // a little leak where three or four edges close the pixel in
-    let leak_threshold = 2.5;
-    let leak_strength = 0.5;
-    let edginess = (saturate(4.0 - leak_threshold - dot(ec, vec4<f32>(1.0))) / (4.0 - leak_threshold)) * leak_strength;
-    ec = saturate(ec + vec4<f32>(edginess));
+    let leak_threshold = h1(2.5);
+    let leak_strength = h1(0.5);
+    let edginess = (saturate(h1(4.0) - leak_threshold - dot(ec, h4(1.0))) / (h1(4.0) - leak_threshold)) * leak_strength;
+    ec = saturate(ec + h4(edginess));
     var w: BlurWeights;
-    w.centre = select(beta / 5.0, beta, final_apply);
+    w.centre = select(beta / h1(5.0), beta, final_apply);
     w.sides = ec;
-    w.diagonals = diag * vec4<f32>(
+    w.diagonals = diag * h4(
         ec.x * el.z + ec.z * et.x,
         ec.z * et.y + ec.y * er.z,
         ec.w * eb.x + ec.x * el.w,
@@ -1026,7 +1033,7 @@ fn blur_weights(px: vec2<i32>, final_apply: bool) -> BlurWeights {
 
 // The light of the indirect pass blurred with the same weights as the
 // occlusion.
-fn denoised_il(px: vec2<i32>, final_apply: bool) -> vec4<f32> {
+fn denoised_il(px: vec2<i32>, final_apply: bool) -> h4 {
     let w = blur_weights(px, final_apply);
     var sum = il_at(px) * w.centre;
     sum += il_at(px + vec2<i32>(-1, 0)) * w.sides.x;
@@ -1037,7 +1044,7 @@ fn denoised_il(px: vec2<i32>, final_apply: bool) -> vec4<f32> {
     sum += il_at(px + vec2<i32>(1, -1)) * w.diagonals.y;
     sum += il_at(px + vec2<i32>(-1, 1)) * w.diagonals.z;
     sum += il_at(px + vec2<i32>(1, 1)) * w.diagonals.w;
-    return sum / (w.centre + dot(w.sides, vec4<f32>(1.0)) + dot(w.diagonals, vec4<f32>(1.0)));
+    return sum / (w.centre + dot(w.sides, h4(1.0)) + dot(w.diagonals, h4(1.0)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -1046,7 +1053,7 @@ fn denoise_il(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let px = vec2<i32>(id.xy);
-    textureStore(il_out, px, denoised_il(px, false));
+    textureStore(il_out, px, vec4<f32>(denoised_il(px, false)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -1055,22 +1062,22 @@ fn denoise_il_final(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let px = vec2<i32>(id.xy);
-    textureStore(il_final, px, denoised_il(px, true));
+    textureStore(il_final, px, vec4<f32>(denoised_il(px, true)));
 }
 
 // XeGTAO_Denoise for one pixel: the visibility and the bent normal.
-fn denoised(px: vec2<i32>, final_apply: bool) -> vec4<f32> {
+fn denoised(px: vec2<i32>, final_apply: bool) -> h4 {
     let w = blur_weights(px, final_apply);
-    var sum = ao_at(px) * w.centre;
-    sum += ao_at(px + vec2<i32>(-1, 0)) * w.sides.x;
-    sum += ao_at(px + vec2<i32>(1, 0)) * w.sides.y;
-    sum += ao_at(px + vec2<i32>(0, -1)) * w.sides.z;
-    sum += ao_at(px + vec2<i32>(0, 1)) * w.sides.w;
-    sum += ao_at(px + vec2<i32>(-1, -1)) * w.diagonals.x;
-    sum += ao_at(px + vec2<i32>(1, -1)) * w.diagonals.y;
-    sum += ao_at(px + vec2<i32>(-1, 1)) * w.diagonals.z;
-    sum += ao_at(px + vec2<i32>(1, 1)) * w.diagonals.w;
-    return sum / (w.centre + dot(w.sides, vec4<f32>(1.0)) + dot(w.diagonals, vec4<f32>(1.0)));
+    var sum = h4(ao_at(px)) * w.centre;
+    sum += h4(ao_at(px + vec2<i32>(-1, 0))) * w.sides.x;
+    sum += h4(ao_at(px + vec2<i32>(1, 0))) * w.sides.y;
+    sum += h4(ao_at(px + vec2<i32>(0, -1))) * w.sides.z;
+    sum += h4(ao_at(px + vec2<i32>(0, 1))) * w.sides.w;
+    sum += h4(ao_at(px + vec2<i32>(-1, -1))) * w.diagonals.x;
+    sum += h4(ao_at(px + vec2<i32>(1, -1))) * w.diagonals.y;
+    sum += h4(ao_at(px + vec2<i32>(-1, 1))) * w.diagonals.z;
+    sum += h4(ao_at(px + vec2<i32>(1, 1))) * w.diagonals.w;
+    return sum / (w.centre + dot(w.sides, h4(1.0)) + dot(w.diagonals, h4(1.0)));
 }
 
 // The specular occlusion's visibility and the bent normal blurred once
@@ -1084,7 +1091,7 @@ fn denoise_bent(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let px = vec2<i32>(id.xy);
-    textureStore(ao_out, px, vec4<f32>(ao_at(px).r, denoised(px, false).gba));
+    textureStore(ao_out, px, vec4<f32>(ao_at(px).r, vec3<f32>(denoised(px, false).gba)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -1093,7 +1100,7 @@ fn denoise(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let px = vec2<i32>(id.xy);
-    textureStore(ao_out, px, denoised(px, false));
+    textureStore(ao_out, px, vec4<f32>(denoised(px, false)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -1102,7 +1109,7 @@ fn denoise_final(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let px = vec2<i32>(id.xy);
-    let d = denoised(px, true);
+    let d = vec4<f32>(denoised(px, true));
     let v = saturate(d.rg * OCCLUSION_TERM_SCALE);
     let b = bent_of(d.ba);
     textureStore(final_out, px, vec4<f32>(v, b.xy * 0.5 + vec2<f32>(0.5)));

@@ -52,6 +52,14 @@
 
 // Tonemapping (Khronos PBR Neutral or ACES), optional FXAA, output encoding.
 
+// Default portable precision; `renderer.rs::f16_shader_source` switches these
+// aliases to native `f16` (with `enable f16;`) when `SHADER_F16` is enabled.
+// Tonemapping, sRGB curves, bloom extraction and dithering remain `f32`.
+alias h1 = f32;
+alias h2 = vec2<f32>;
+alias h3 = vec3<f32>;
+alias h4 = vec4<f32>;
+
 @group(0) @binding(0) var hdr: texture_2d<f32>;
 @group(0) @binding(1) var hdr_sampler: sampler;
 
@@ -218,8 +226,8 @@ fn legacy_gamma(m: vec3<f32>) -> vec3<f32> {
     return srgb_to_linear_post(vec3<f32>(1.0) - pow(c, vec3<f32>(post.legacy_gamma)));
 }
 
-fn luma(c: vec3<f32>) -> f32 {
-    return dot(sqrt(c), vec3<f32>(0.299, 0.587, 0.114));
+fn luma(c: h3) -> h1 {
+    return dot(sqrt(c), h3(0.299, 0.587, 0.114));
 }
 
 // The part of a scene color the bloom spreads: what goes over the
@@ -311,28 +319,28 @@ fn tap(uv: vec2<f32>) -> vec3<f32> {
 // FXAA (Lottes, "FXAA 2" PC variant) on tonemapped color.
 fn fxaa(uv: vec2<f32>) -> vec3<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(hdr));
-    let rgb_m = tap(uv);
-    let l_nw = luma(tap(uv + vec2<f32>(-1.0, -1.0) * texel));
-    let l_ne = luma(tap(uv + vec2<f32>(1.0, -1.0) * texel));
-    let l_sw = luma(tap(uv + vec2<f32>(-1.0, 1.0) * texel));
-    let l_se = luma(tap(uv + vec2<f32>(1.0, 1.0) * texel));
+    let rgb_m = h3(tap(uv));
+    let l_nw = luma(h3(tap(uv + vec2<f32>(-1.0, -1.0) * texel)));
+    let l_ne = luma(h3(tap(uv + vec2<f32>(1.0, -1.0) * texel)));
+    let l_sw = luma(h3(tap(uv + vec2<f32>(-1.0, 1.0) * texel)));
+    let l_se = luma(h3(tap(uv + vec2<f32>(1.0, 1.0) * texel)));
     let l_m = luma(rgb_m);
     let l_min = min(l_m, min(min(l_nw, l_ne), min(l_sw, l_se)));
     let l_max = max(l_m, max(max(l_nw, l_ne), max(l_sw, l_se)));
-    if (l_max - l_min < max(0.0312, l_max * 0.125)) {
-        return rgb_m;
+    if (l_max - l_min < max(h1(0.0312), l_max * h1(0.125))) {
+        return vec3<f32>(rgb_m);
     }
-    var dir = vec2<f32>(-((l_nw + l_ne) - (l_sw + l_se)), (l_nw + l_sw) - (l_ne + l_se));
-    let reduce = max((l_nw + l_ne + l_sw + l_se) * (0.25 / 8.0), 1.0 / 128.0);
+    var dir = vec2<f32>(-f32((l_nw + l_ne) - (l_sw + l_se)), f32((l_nw + l_sw) - (l_ne + l_se)));
+    let reduce = max(f32(l_nw + l_ne + l_sw + l_se) * (0.25 / 8.0), 1.0 / 128.0);
     let rcp_min = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
     dir = clamp(dir * rcp_min, vec2<f32>(-8.0), vec2<f32>(8.0)) * texel;
-    let rgb_a = 0.5 * (tap(uv + dir * (1.0 / 3.0 - 0.5)) + tap(uv + dir * (2.0 / 3.0 - 0.5)));
-    let rgb_b = rgb_a * 0.5 + 0.25 * (tap(uv + dir * -0.5) + tap(uv + dir * 0.5));
+    let rgb_a = h1(0.5) * (h3(tap(uv + dir * (1.0 / 3.0 - 0.5))) + h3(tap(uv + dir * (2.0 / 3.0 - 0.5))));
+    let rgb_b = rgb_a * h1(0.5) + h1(0.25) * (h3(tap(uv + dir * -0.5)) + h3(tap(uv + dir * 0.5)));
     let l_b = luma(rgb_b);
     if (l_b < l_min || l_b > l_max) {
-        return rgb_a;
+        return vec3<f32>(rgb_a);
     }
-    return rgb_b;
+    return vec3<f32>(rgb_b);
 }
 
 // AMD FidelityFX CAS, no-scaling path with the diagonals (CASF.glsl, as
@@ -610,14 +618,14 @@ fn fs_shafts_mask(in: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_shafts_blur(in: Out) -> @location(0) vec4<f32> {
     let offset = in.uv - shafts.sun.xy;
-    var sum = vec3<f32>(0.0);
+    var sum = h3(0.0);
     for (var i = 0u; i < SHAFT_TAPS; i++) {
         let uv = shafts.sun.xy + offset * exp(-shafts.sun.w * f32(i) / f32(SHAFT_TAPS));
         let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-        let s = textureSampleLevel(shafts_src, hdr_sampler, uv, 0.0).rgb;
-        sum += select(vec3<f32>(0.0), s, inside);
+        let s = h3(textureSampleLevel(shafts_src, hdr_sampler, uv, 0.0).rgb);
+        sum += select(h3(0.0), s, inside);
     }
-    return vec4<f32>(sum / f32(SHAFT_TAPS), 1.0);
+    return vec4<f32>(vec3<f32>(sum / h1(f32(SHAFT_TAPS))), 1.0);
 }
 
 // The image with the shafts added (back in scene units), its alpha (the

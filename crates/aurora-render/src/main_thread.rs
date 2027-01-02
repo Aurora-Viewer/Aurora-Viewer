@@ -3397,6 +3397,10 @@ fn open_device(
     if afeat.contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY) {
         features |= wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY;
     }
+    // Let compatible filters use half precision where the adapter supports it.
+    if afeat.contains(wgpu::Features::SHADER_F16) {
+        features |= wgpu::Features::SHADER_F16;
+    }
     // BC7 texture pages (textures.rs): a quarter of the video memory of
     // RGBA8 for the streamed textures; without it they stay RGBA8
     if afeat.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {

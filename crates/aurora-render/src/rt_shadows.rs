@@ -7742,6 +7742,10 @@ fn sun_more_named(value: Option<&str>) -> Option<u32> {
     value?.trim().parse::<u32>().ok().map(|more| more.min(SUN_MORE_MOST))
 }
 
+fn denoise_source(f16: bool) -> std::borrow::Cow<'static, str> {
+    crate::renderer::f16_shader_source(include_str!("shaders/rt_denoise.wgsl"), f16)
+}
+
 impl Denoise {
     /// `pair`: two numbers filtered at once, each by its own variance
     /// (rt_denoise.wgsl `cs_variance_pair`), in place of one colour, with a
@@ -7784,9 +7788,10 @@ impl Denoise {
         atrous: &'static str,
         passes: usize,
     ) -> Self {
+        let f16 = device.features().contains(wgpu::Features::SHADER_F16);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_denoise.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(denoise_source(f16)),
         });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let mut entries = vec![
@@ -15798,6 +15803,102 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // a pass that did not run this frame keeps an earlier frame's time
         assert!(!one_frame(&[50, 60, 25, 40]));
         assert!(!one_frame(&[10, 20, 0, 0]));
+    }
+
+    // A flat surface with nonzero variance must keep its brightness in
+    // the first pass, which becomes next frame's GI history. These three
+    // binary16 colours round in opposite directions if the nine weighted
+    // samples are added in half precision before stochastic rounding.
+    #[test]
+    fn gi_denoise_keeps_a_flat_history_at_its_input_brightness_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let features = adapter.features() & wgpu::Features::SHADER_F16;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .expect("denoise device");
+        // 32 RGBA16F pixels make one aligned row.
+        let size = (32, 8);
+        let image = |usage| crate::renderer::make_view(&device, "GI history", size.0, size.1, DENOISE_FORMAT, 1, usage);
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(256),
+            rows_per_image: None,
+        };
+        let input = |pixel: [u16; 4]| {
+            let (texture, view) = image(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            queue.write_texture(texture.as_image_copy(), bytemuck::cast_slice(&[pixel; 256]), layout, texture.size());
+            view
+        };
+        let rgb = [0x3a84, 0x3a7c, 0x2e66];
+        let history = input([rgb[0], rgb[1], rgb[2], 0x4800]); // eight frames
+        let guide = input([0, 0, 0x3c00, 0x3c00]); // depth and second moment both one
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        let ping = std::array::from_fn(|_| image(usage).1);
+        let (result, first) = image(usage | wgpu::TextureUsages::COPY_SRC);
+        let mut denoise = Denoise::new(&device, "GI history", GI_NOISE_FLOOR, false);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        denoise.prepare(&device, &queue, &mut encoder, size, false, Some(1), Round::Live);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            denoise.encode(&device, &mut pass, size, &history, &guide, &ping, Some(&first), None);
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            result.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout },
+            result.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let pixels = crate::test_gpu::read::<[u16; 4]>(&device, &queue, &buffer);
+        for (c, expected) in rgb.into_iter().enumerate() {
+            // Allow the odd adjacent half value, but no systematic drift.
+            let error: u32 = pixels.iter().map(|p| u32::from(p[c].abs_diff(expected))).sum();
+            assert!(error < 64, "{features:?} channel {c} differs by {error} half steps over 256 pixels");
+        }
+    }
+
+    #[test]
+    fn rt_denoise_f32_and_f16_shaders_validate_and_emit_msl() {
+        for (f16, caps) in [
+            (false, naga::valid::Capabilities::empty()),
+            (true, naga::valid::Capabilities::SHADER_FLOAT16),
+        ] {
+            let src = denoise_source(f16);
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) parse failed:\n{}", e.emit_to_string(&src)));
+            let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps);
+            let info = validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) validation failed:\n{}", e.emit_to_string(&src)));
+            let options = naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            };
+            let mut atrous_has_half = false;
+            for ep in &module.entry_points {
+                let pipeline = naga::back::msl::PipelineOptions {
+                    entry_point: Some((ep.stage, ep.name.clone())),
+                    ..Default::default()
+                };
+                let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline)
+                    .unwrap_or_else(|e| panic!("rt_denoise (f16={f16}) {} MSL failed: {e:?}", ep.name));
+                if ep.name == "cs_atrous_pair" {
+                    atrous_has_half = msl.contains("half");
+                }
+            }
+            assert_eq!(atrous_has_half, f16, "rt_denoise (f16={f16}) half usage mismatch in cs_atrous_pair");
+        }
     }
 
     /// A device with timestamps, for [`Timer`]'s test: none (skipped)
