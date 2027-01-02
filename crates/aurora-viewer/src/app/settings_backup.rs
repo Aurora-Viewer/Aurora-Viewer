@@ -10,7 +10,12 @@ use std::sync::mpsc::Receiver;
 
 /// What a dialog's thread found, or what a restore wrote.
 enum Outcome {
-    Saved(PathBuf),
+    /// The backup is written; `notes_missing` when it lacks block notes that
+    /// did not reach the disk, or whose file could not be read.
+    Saved {
+        path: PathBuf,
+        notes_missing: bool,
+    },
     Read(Backup),
     NotABackup,
     Failed,
@@ -35,11 +40,22 @@ impl App {
         let mut backup = Backup::new(&self.settings, ui::layout::text(ctx));
         let date = crate::snapshot::local_stamp();
         let name = format!("aurora-settings-{}.json", date.get(..10).unwrap_or(&date));
+        let notes = self
+            .world
+            .block_notes
+            .for_backup(self.world.agent_id, self.world.block_notes_dir().as_deref());
         self.settings_backup.0 = Some(spawn(move || {
             let Some(path) = file_dialog().set_file_name(name).save_file() else {
                 return Outcome::Cancelled;
             };
-            backup.read_files(&crate::settings::config_dir());
+            let config = crate::settings::config_dir();
+            let accounts = config.join("accounts");
+            let notes = notes.settle(&accounts, crate::saves::BEFORE_READ);
+            let unread = backup.read_files(&config);
+            let notes_missing = notes.lacks(&accounts, &unread);
+            for (id, text) in notes.texts {
+                backup.put_account_file(id, crate::world::block_notes::FILE, text);
+            }
             match backup
                 .to_bytes()
                 .map_err(std::io::Error::other)
@@ -47,7 +63,7 @@ impl App {
             {
                 Ok(()) => {
                     log::info!("settings backed up to {}", path.display());
-                    Outcome::Saved(path)
+                    Outcome::Saved { path, notes_missing }
                 }
                 Err(e) => {
                     log::warn!("settings backup: cannot write {} ({e})", path.display());
@@ -91,8 +107,13 @@ impl App {
         self.settings_backup.0 = None;
         let ui = &mut self.options_ui;
         match outcome {
-            Outcome::Saved(path) => {
-                ui.backup_status = aurora_i18n::tr!("ui-options-backup-saved", path = path.display().to_string());
+            Outcome::Saved { path, notes_missing } => {
+                let path = path.display().to_string();
+                ui.backup_status = if notes_missing {
+                    aurora_i18n::tr!("ui-options-backup-saved-without-notes", path = path)
+                } else {
+                    aurora_i18n::tr!("ui-options-backup-saved", path = path)
+                };
             }
             Outcome::Failed => ui.backup_status = aurora_i18n::tr!("ui-options-backup-save-failed").to_owned(),
             Outcome::Read(backup) => {
@@ -135,9 +156,10 @@ impl App {
         self.settings.save();
         // the account logged in saves its own files over them
         let skip = self.world.login.as_ref().map(|l| l.agent_id);
+        let notes = self.world.block_notes.for_restore();
         let (tx, rx) = std::sync::mpsc::channel();
         self.settings_backup.0 = Some(rx);
-        crate::saves::change(config.join("settings-backup-restore"), move || {
+        crate::saves::change(config.join(crate::settings::backup::RESTORE), move || {
             if parts.skin
                 && let Err(e) = backup.write_skin(&config)
             {
@@ -145,7 +167,7 @@ impl App {
                 failed = true;
             }
             if parts.accounts {
-                match backup.write_accounts(&config, skip) {
+                match backup.write_accounts(&config, skip, &|agent, path, text| notes.write(path, agent, text)) {
                     Ok(count) => log::info!("settings backup: files of {count} accounts restored"),
                     Err(e) => {
                         log::warn!("settings backup: account files not all restored ({e})");
