@@ -12,14 +12,16 @@
 
 //! "Experiences" (LLPanelLandExperiences with two LLPanelExperienceListEditor:
 //! allowed and blocked experiences, sent as access lists
-//! AL_ALLOW_EXPERIENCE / AL_BLOCK_EXPERIENCE).
+//! AL_ALLOW_EXPERIENCE / AL_BLOCK_EXPERIENCE). The classic list shows the name
+//! only, as Firestorm's list does; the Aurora Manage section and the
+//! experience pickers add the muted creator line (see `describe`).
 
 use super::{Dialog, LandUi, View};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::land::powers;
 use aurora_net::land::{AL_ALLOW_EXPERIENCE, AL_BLOCK_EXPERIENCE, PARCEL_MAX_EXPERIENCE_LIST};
-use egui::{RichText, Vec2};
+use egui::{FontId, RichText, Vec2};
 use uuid::Uuid;
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World) {
@@ -57,6 +59,17 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         }
         let mut remove = None;
         let mut add = false;
+        // The classic Legacy list shows the name only (LLPanelExperienceListEditor).
+        let rows: Vec<(Uuid, String)> = list
+            .iter()
+            .map(|id| {
+                let name = world
+                    .land
+                    .experience_name(id)
+                    .unwrap_or_else(|| aurora_i18n::tr!("common-loading").to_owned());
+                (*id, name)
+            })
+            .collect();
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), half_h),
             egui::Layout::left_to_right(egui::Align::Min),
@@ -89,14 +102,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                                 .show(ui, |ui| {
                                     ui.vertical(|ui| {
                                         ui.set_width(list_w - 12.0);
-                                        if list.is_empty() {
+                                        if rows.is_empty() {
                                             ui.label(RichText::new(aurora_i18n::tr!("status-empty")).size(12.0).color(p.muted));
                                         }
-                                        for id in list {
-                                            let name = world
-                                                .land
-                                                .experience_name(id)
-                                                .unwrap_or_else(|| aurora_i18n::tr!("common-loading").into());
+                                        for (id, name) in &rows {
                                             let (rect, r) = ui.allocate_exact_size(Vec2::new(list_w - 12.0, 20.0), egui::Sense::click());
                                             let fill = if *selected == Some(*id) {
                                                 p.violet.gamma_multiply(0.6)
@@ -110,7 +119,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                                                 rect.left_center() + Vec2::new(6.0, 0.0),
                                                 egui::Align2::LEFT_CENTER,
                                                 name,
-                                                egui::FontId::proportional(12.0),
+                                                FontId::proportional(12.0),
                                                 p.ink,
                                             );
                                             if r.clicked() {
@@ -168,6 +177,31 @@ pub(super) fn open_picker(s: &mut LandUi, world: &mut World, kind: u32) {
     let maturity = world.maturity.preferred.unwrap_or(42);
     world.land.experience_search = None;
     s.dialog = Some(Dialog::ExperiencePicker(super::dialogs::ExperiencePicker::new(kind, maturity)));
+}
+
+/// The two lines of an experience's row in the Aurora Manage section and the
+/// experience pickers: its name and its creator's display name. The details
+/// are asked once when unknown. An empty name, and one whose details could
+/// not be read, shows untitled, as LLPanelExperienceListEditor::onExperienceDetails
+/// does (ExperienceNameUntitled, indra/newview/llpanelexperiencelisteditor.cpp).
+///
+/// The creator line is Aurora's: Firestorm's lists, including About Land's
+/// classic list, show the name only, and two experiences with the same name
+/// cannot be told apart without their creator. The classic list keeps
+/// Firestorm's name-only rows; this helper is not used there.
+pub(super) fn describe(world: &mut World, id: Uuid) -> (String, Option<String>) {
+    let Some(owner) = world
+        .land
+        .experience(&id)
+        .map(|d| (!d.invalid()).then_some(d.owner).filter(|o| !o.is_nil()))
+    else {
+        return (aurora_i18n::tr!("common-loading").into(), None);
+    };
+    let name = world
+        .land
+        .experience_name(&id)
+        .unwrap_or_else(|| aurora_i18n::tr!("common-loading").into());
+    (name, owner.and_then(|owner| super::creator_name(world, owner)))
 }
 
 /// experienceRemoved: EXPERIENCE_KEY_TYPE_NONE, then the list goes out.

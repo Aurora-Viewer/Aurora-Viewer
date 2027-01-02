@@ -708,33 +708,12 @@ impl Session<'_> {
     /// LLExperienceCache::requestExperiences: GetExperienceInfo's `id/`
     /// resource with public_id parameters (crate::experience::info_urls).
     fn request_experience_info(&mut self, ids: Vec<Uuid>) {
-        let Some(base) = self.main_cap("GetExperienceInfo") else {
-            return;
-        };
+        let base = self.main_cap("GetExperienceInfo");
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            for (url, _) in crate::experience::info_urls(&base, &ids) {
-                match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                    Ok(r) if r.status().is_success() => {
-                        if let Some(v) = crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
-                            .await
-                            .ok()
-                            .and_then(|b| aurora_llsd::from_xml(&b).ok())
-                        {
-                            let list = v["experience_keys"]
-                                .as_array()
-                                .iter()
-                                .map(|e| (e["public_id"].as_uuid(), e["name"].to_string_value()))
-                                .filter(|(id, _)| !id.is_nil())
-                                .collect();
-                            let _ = events.send(NetEvent::Land(LandEvent::ExperienceInfo(list)));
-                        }
-                    }
-                    Ok(r) => log::warn!("GetExperienceInfo: HTTP {}", r.status().as_u16()),
-                    Err(e) => log::warn!("GetExperienceInfo failed: {}", e.without_url()),
-                }
-            }
+            let list = crate::experience::fetch_info(&http, base.as_deref(), &ids).await;
+            let _ = events.send(NetEvent::Land(LandEvent::ExperienceInfo(list)));
         });
     }
 

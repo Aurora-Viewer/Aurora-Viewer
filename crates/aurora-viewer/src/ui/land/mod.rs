@@ -10,6 +10,8 @@
 //   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
 //   newview/llpanelenvironment.cpp, newview/llpanellandaudio.cpp,
 //   newview/llpanellandmedia.cpp, llui/llresmgr.cpp, llui/llresmgr.h,
+//   [Firestorm] newview/llpanelexperiencepicker.cpp,
+//   newview/llpanelexperiencepicker.h,
 //   newview/llslurl.cpp, newview/llslurl.h, newview/llviewerparcelmgr.cpp,
 //   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
 //   newview/llviewerregion.h
@@ -61,7 +63,7 @@ mod sound;
 
 use aurora::Page;
 pub(crate) use aurora::band_image;
-pub(crate) use dialogs::{pick_row, settings_flags};
+pub(crate) use dialogs::{pick_row, pick_row_note, settings_flags};
 pub(crate) use environment::day_hours;
 pub(crate) use overview::day;
 
@@ -1502,6 +1504,21 @@ fn group_link(ui: &mut egui::Ui, p: &Palette, id: Uuid, label: &str) {
     {
         super::group_profile::request_open(ui.ctx(), id);
     }
+}
+
+/// The name of an experience's creator, its lookup asked once when unknown
+/// ("…" meanwhile). None for a missing owner.
+///
+/// The experience's `agent_id` is the resident the grid names as its
+/// creator; Firestorm shows it as the picker's owner column
+/// (LLPanelExperiencePicker::filterContent / name_callback,
+/// indra/newview/llpanelexperiencepicker.cpp).
+pub(crate) fn creator_name(world: &mut World, owner: Uuid) -> Option<String> {
+    if owner.is_nil() {
+        return None;
+    }
+    world.social.want_name(owner);
+    Some(world.social.display_name_in(crate::world::names::NameScope::Roster, &owner))
 }
 
 /// A flat button, greyed when `enabled` is false.
