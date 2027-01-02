@@ -1025,6 +1025,155 @@ fn a_faint_layer_takes_the_screen_terms_of_the_surface_it_lies_on_gpu() {
     }
 }
 
+/// The rule in front of the surfaces `scene` puts in the solid depth: WGSL
+/// for `wall(ray: vec2<f32>, px: vec2<i32>) -> f32`, how far along the view
+/// axis (m) the surface seen in the pixel `px` is, `ray` its direction from
+/// the camera for one metre along that axis (x right, y up; 0: the sky). The
+/// input is the pixel (xy), and which way the face is turned: 0 up, 1
+/// towards the camera, 2 out of a ball 2 m ahead.
+fn turned_rule(scene: &str) -> String {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    // a pixel 1.2 mm wide at 2 m, the near plane at 5 cm, the camera looking
+    // 30 degrees down
+    let seen = "
+fn ray_of(px: vec2<i32>) -> vec2<f32> { return (vec2<f32>(px) + 0.5) * vec2<f32>(1.0, -1.0) * 0.0006; }
+fn solid_depth_at(px: vec2<i32>) -> f32 {
+    let along = wall(ray_of(px), px);
+    return select(0.0, 0.05 / max(along, 1e-6), along > 0.0);
+}
+fn solid_point(px: vec2<i32>, depth: f32) -> vec3<f32> { return vec3<f32>(ray_of(px), 1.0) * 0.05 / max(depth, 1e-7); }
+// up, and level along the view, in the camera's axes
+const UP = vec3<f32>(0.0, 0.8660254, -0.5);
+const LEVEL = vec3<f32>(0.0, 0.5, 0.8660254);
+fn at_plane(ray: vec2<f32>, n: vec3<f32>, off: f32) -> f32 { return off / dot(vec3<f32>(ray, 1.0), n); }
+";
+    let rule = "
+fn rule(v: vec4<f32>) -> f32 {
+    let px = vec2<i32>(v.xy);
+    var n = UP;
+    if (v.z == 1.0) { n = -LEVEL; }
+    if (v.z == 2.0) { n = solid_point(px, solid_depth_at(px)) - vec3<f32>(0.0, 0.0, 2.0); }
+    return turned_share(px, n);
+}";
+    [
+        seen.to_owned(),
+        scene.to_owned(),
+        shader_function(&common, "solid_step", &["SURFACE_BEND", "SURFACE_BEND_PIXELS"]),
+        shader_function(&common, "solid_turn", &[]),
+        shader_function(&common, "turned_share", &["SURFACE_TURN_CLEAR", "SURFACE_TURN"]),
+        rule.to_owned(),
+    ]
+    .concat()
+}
+
+/// How high over the bed, 1 m under the camera, the pixel row `y` meets the
+/// upright plane 1.7 m off (m).
+fn over_bed(y: i32) -> f32 {
+    let ray = -(y as f32 + 0.5) * 0.0006;
+    1.7 / (0.5 * ray + 0.866_025_4) * (0.866_025_4 * ray - 0.5) + 1.0
+}
+
+/// A sheet of water 2.6 cm over its bed, a post standing in it: the sheet is
+/// near both (`layer_on_surface` is whole for the few centimetres of the
+/// post just behind it), and lies on the bed alone. It took the occlusion
+/// and the shadows of the post, dark dots that changed with each pixel the
+/// camera moved. So for posts from one pixel wide, whose slope across has no
+/// second neighbour to be read from.
+#[test]
+fn a_flat_sheet_does_not_lie_on_the_post_that_stands_in_it_gpu() {
+    // the bed 1 m under the camera; the post's front, upright, 1.7 m off
+    // along the level and 5 cm tall, over the pixels 0 to `width` across
+    for width in [1, 2, 3, 4, 8] {
+        let source = turned_rule(&format!(
+            "fn wall(ray: vec2<f32>, px: vec2<i32>) -> f32 {{
+    let bed = at_plane(ray, UP, -1.0);
+    let post = at_plane(ray, LEVEL, 1.7);
+    if (px.x >= 0 && px.x < {width} && post < bed && post * dot(vec3<f32>(ray, 1.0), UP) < -0.95) {{ return post; }}
+    return bed;
+}}"
+        ));
+        let rows: Vec<i32> = (-200..200).filter(|&y| (0.003..0.047).contains(&over_bed(y))).collect();
+        assert!(rows.len() > 10, "{rows:?}");
+        let pixels: Vec<(i32, i32)> = rows.iter().flat_map(|&y| (0..width).map(move |x| (x, y))).collect();
+        let inputs = |way: f32| -> Vec<[f32; 4]> { pixels.iter().map(|&(x, y)| [x as f32, y as f32, way, 0.0]).collect() };
+        let Some(sheet) = evaluate(&source, &inputs(0.0)) else {
+            return;
+        };
+        for (pixel, share) in pixels.iter().zip(&sheet) {
+            assert_eq!(*share, 0.0, "a post {width} wide, the sheet at {pixel:?}");
+        }
+        // the bed beside the post, up to its edge: the sheet lies on it, a
+        // face across it does not
+        let beside: Vec<[f32; 4]> = rows
+            .iter()
+            .flat_map(|&y| [-3, -2, -1, width, width + 1].map(|x| [x as f32, y as f32, 0.0, 0.0]))
+            .collect();
+        let bed = evaluate(&source, &beside).expect("the adapter of the first run");
+        assert!(
+            bed.iter().all(|&share| share > 0.999),
+            "the bed beside a post {width} wide: {bed:?}"
+        );
+        let across: Vec<[f32; 4]> = beside.iter().map(|&[x, y, _, w]| [x, y, 1.0, w]).collect();
+        let upright = evaluate(&source, &across).expect("the adapter of the first run");
+        assert!(
+            upright.iter().all(|&share| share == 0.0),
+            "an upright face on the bed beside a post {width} wide: {upright:?}"
+        );
+        // a sticker on the post, as near to it, lies on it as before (on a
+        // post of up to three pixels the depths tell no slope, and there is
+        // next to nothing to see of one)
+        if width < 4 {
+            continue;
+        }
+        let sticker = evaluate(&source, &inputs(1.0)).expect("the adapter of the first run");
+        for (pixel, share) in pixels.iter().zip(&sticker) {
+            assert!(*share > 0.999, "a post {width} wide, a sticker at {pixel:?}: {share}");
+        }
+    }
+}
+
+/// A layer worn on a round thing, and at the bottom of a crease: it lies on
+/// it as far as its outline, the layer's smooth normal being the surface's.
+/// A pixel of it lit back up there would be a hard edge again.
+#[test]
+fn a_layer_on_a_round_or_creased_surface_still_lies_on_it_gpu() {
+    // a floor that meets an upright wall, seen from the front: up to the
+    // last row on both sides
+    let corner =
+        turned_rule("fn wall(ray: vec2<f32>, px: vec2<i32>) -> f32 { return min(at_plane(ray, UP, -1.0), at_plane(ray, LEVEL, 1.7)); }");
+    let inputs: Vec<[f32; 4]> = (-60..200)
+        .map(|y| [3.0, y as f32, if over_bed(y) > 0.0 { 1.0 } else { 0.0 }, 0.0])
+        .collect();
+    let Some(shares) = evaluate(&corner, &inputs) else {
+        return;
+    };
+    assert!(shares.iter().all(|&share| share > 0.999), "along the seam: {shares:?}");
+    // a ball 40 cm wide, 2 m off, as far as the last pixel before its outline
+    let ball = turned_rule(
+        "fn wall(ray: vec2<f32>, px: vec2<i32>) -> f32 {
+    let dir = vec3<f32>(ray, 1.0);
+    let inside = 4.0 - dot(dir, dir) * (4.0 - 0.04);
+    if (inside < 0.0) { return 0.0; }
+    return (2.0 - sqrt(inside)) / dot(dir, dir);
+}",
+    );
+    let inputs: Vec<[f32; 4]> = (-167..167).map(|x| [x as f32, 3.0, 2.0, 0.0]).collect();
+    let shares = evaluate(&ball, &inputs).expect("the adapter of the first run");
+    assert!(shares.iter().all(|&share| share > 0.999), "across the ball: {shares:?}");
+    // a floor as far as the edges of the screen, past which there is no depth
+    let edge = turned_rule(
+        "fn wall(ray: vec2<f32>, px: vec2<i32>) -> f32 {
+    if (any(px < vec2<i32>(0)) || any(px >= vec2<i32>(40))) { return 0.0; }
+    return at_plane(ray, UP, -1.0);
+}",
+    );
+    let inputs: Vec<[f32; 4]> = (0..40)
+        .flat_map(|i| [[i, 0], [i, 39], [0, i], [39, i]].map(|[x, y]| [x as f32, y as f32, 0.0, 0.0]))
+        .collect();
+    let shares = evaluate(&edge, &inputs).expect("the adapter of the first run");
+    assert!(shares.iter().all(|&share| share > 0.999), "along the screen's edges: {shares:?}");
+}
+
 /// The same layer in the occlusion's depth: it rises out of the skin it
 /// lies on, from the skin's depth at one half to its own where it is opaque
 /// to the eye, where it stood as a ledge the occlusion drew a line along.
@@ -1126,7 +1275,21 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
     assert!(on_surface.contains("textureLoad(solid_depth,"), "the depth it is measured against");
     assert!(!common.contains("var occlusion_depth"), "one depth for it");
     let shade = body(&object, "shade_material");
-    assert!(shade.contains("on = on_occlusion_surface(in.clip.xy, in.world_pos);"));
+    assert!(
+        shade.contains("on = face_on_solid(rec, in, m.geo_n);"),
+        "turned as the surface too, by the geometry's normal"
+    );
+    let face = body(&object, "face_on_solid");
+    assert!(face.contains("FLAG_SKINNED"), "a layer worn on a body: by the distance alone");
+    assert!(face.contains("return lies_on_solid(in.clip.xy, in.world_pos, n);"));
+    let lies = body(&common, "lies_on_solid");
+    assert!(lies.contains("let near = on_occlusion_surface(frag, world_pos);"), "near it");
+    assert!(lies.contains("return near * turned_share(px, n);"), "and turned as it");
+    let depth = body(&common, "solid_depth_at");
+    assert!(
+        depth.contains("if (any(px < vec2<i32>(0)) || any(px >= size)) {\n        return 0.0;"),
+        "no surface past the edges of the screen"
+    );
     assert!(shade.contains("max(share, on)"), "the larger of the two shares");
     // the solid depth is copied between the solid texels and the others;
     // the rising ones read it and write the depth alone

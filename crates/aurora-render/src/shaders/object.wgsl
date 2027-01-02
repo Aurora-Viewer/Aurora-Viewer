@@ -3782,6 +3782,18 @@ fn face_glow(emissive: vec3<f32>, base: vec3<f32>, unlit: f32, env: f32) -> vec3
     return emissive + base * clamp(unlit, 0.0, 1.0) * (1.0 - clamp(env, 0.0, 1.0));
 }
 
+// How much the blended face of `rec` lies on the solid surface in its
+// pixel, `n` its geometry's normal (`shade_material`). A rigged one by the
+// distance alone: a layer worn on a body is a few millimetres off it all
+// over, and a strand of hair that stands across the scalp is held to lie on
+// it too.
+fn face_on_solid(rec: DrawRecord, in: VsOut, n: vec3<f32>) -> f32 {
+    if ((rec.flags.x & FLAG_SKINNED) != 0u) {
+        return on_occlusion_surface(in.clip.xy, in.world_pos);
+    }
+    return lies_on_solid(in.clip.xy, in.world_pos, n);
+}
+
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
 // screen-space derivative (explicit levels and comparisons only): a fragment
 // may be discarded between `eval_material` and this (fs_blend).
@@ -3825,8 +3837,8 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // behind it, and a step drew a ragged line along the texels of a glass
     // whose opacity crosses that limit.
     // A blended face not yet solid also takes them where it lies on a
-    // solid surface (common.wgsl `on_occlusion_surface`): a layer fading
-    // out over a skin takes the skin's occlusion and contact shadow.
+    // solid surface (`face_on_solid`): a layer fading out over a skin takes
+    // the skin's occlusion and contact shadow.
     // Without that it lit the skin back up, as far as the line where its
     // opacity crosses the limit: a hard edge in every crease. The Legacy
     // Viewer has neither on its alpha pass (alphaF.glsl, materialF.glsl),
@@ -3862,7 +3874,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         let contact = SHADOW_PATH && frame_contact().x > 0.5 && frame_contact().y > 0.5;
         var on = 0.0;
         if (SCREEN_PATH && in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
-            on = on_occlusion_surface(in.clip.xy, in.world_pos);
+            on = face_on_solid(rec, in, m.geo_n);
         }
         screen_share = select(0.0, max(share, on), in_depth);
         contact_share = max(select(0.0, share, frame_contact().y > 0.5), select(0.0, on, contact));
@@ -3911,7 +3923,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
                 // sees, as its own rays say. The probes' answer for the
                 // layer, metres apart, differs from it in a niche or under
                 // a roof, and the layer's fading patches showed on the skin.
-                let lies = on_occlusion_surface(in.clip.xy, in.world_pos);
+                let lies = face_on_solid(rec, in, m.geo_n);
                 if (lies > 0.0) {
                     layer_sky = mix(layer_sky, solid_sky(in.clip.xy), lies);
                 }

@@ -7457,7 +7457,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ALPHA_MATERIAL=pbr\|legacy\|mixed` | With `AURORA_DEMO_ALPHA_PLANES`, give the panes normal-mapped PBR or Legacy materials, or alternate them starting with Legacy |
 | `AURORA_DEMO_GLASS_PATCH=<percent>[,<alpha>]` | One translucent pane covering that part of the view (10 % by default), the rest holding no blended face: what the stochastic transparency spends outside the transparency |
 | `AURORA_DEMO_OIT_COLUMN=<tubes>[,<alpha>]` | A tall translucent column of nested tubes with a fine woven texture, left of the start view: many curved blended layers for the transparency in each anti-aliasing mode |
-| `AURORA_DEMO_BLEND_AO=1` or `layer` | A face whose two halves differ in alpha mode, under a hat brim, ahead and left of the start position (#882); `layer`: two skin spheres in niches, one under a layer that fades in soft patches |
+| `AURORA_DEMO_BLEND_AO=1`, `layer` or `water` | A face whose two halves differ in alpha mode, under a hat brim, ahead and left of the start position (#882); `layer`: two skin spheres in niches, one under a layer that fades in soft patches; `water`: a small harbor, thin posts in shallow see-through water |
 | `AURORA_DEMO_SOFT_BLEND=1` | A glass desk top and a pane of streaked glass over shelves, left of the start view: glass whose opacity varies within a face, under things that occlude it |
 | `AURORA_DEMO_WET_LAYER=1` | Three spheres under transparent shells, two with a shiny blended legacy material: the wet layers of mesh bodies (#1420) |
 | `AURORA_DEMO_MIRROR=1` | A closed room with a mirror, our avatar facing it, lace, red glass and a black shiny ball between them (#3479) |
@@ -21007,9 +21007,14 @@ What the inventory must show with these scenarios:
   neither, as the Legacy Viewer's alpha pass, and what stands behind them
   keeps its own (see `AURORA_DEMO_SOFT_BLEND`), unless they lie on a
   solid surface (within 3 cm of it, or a hundredth of their distance
-  from the camera, fading out to twice that: `on_occlusion_surface`): a
-  layer that fades out over a skin then takes the skin's occlusion, and
-  its contact shadow by the same rule, whatever its opacity (see
+  from the camera, fading out to twice that: `on_occlusion_surface`;
+  and, but for the rigged faces, turned the same way, whole within 45
+  degrees and none from 60: `lies_on_solid`, the surface's slope read
+  from the depths around the pixel, so that shallow water does not take
+  the shadows of the posts that stand in it, see
+  `AURORA_DEMO_BLEND_AO=water`): a layer that fades out over a skin
+  then takes the skin's occlusion, and its contact shadow by the same
+  rule, whatever its opacity (see
   `AURORA_DEMO_BLEND_AO=layer`). The solid surfaces are the prepass and
   the blended texels from an opacity of 0.95, drawn first and kept as a
   depth of their own (the solid depth): in the occlusion's depth a texel
@@ -21358,6 +21363,20 @@ What the inventory must show with these scenarios:
   `AURORA_RT_GI=1`) the layered sphere takes the sky's share of the skin
   under it, each pixel's own rays' (rt_gi.wgsl `gi_sky_pixel`): the
   patches must not show there either.
+  **`water`**: a tabletop harbor 90 cm above the floor: a sheet of
+  see-through water (glTF, opacity 0.42, metallic 0.6, a normal map)
+  2.6 cm over a bed of sand, two fainter sheets over its left half, a
+  jetty and twelve posts 8 mm wide standing in it. With
+  `AURORA_DEMO_CAMERA=close,650,615,55` in a 1600 x 1000 window,
+  `AURORA_DEMO_SUN=30,50` (or `330,50`), `AURORA_SHADOWS=3` and
+  `AURORA_CONTACT_SHADOWS=1`, captures at frames 780 to 900 every 20
+  with `AURORA_BLEND_AO=alt`: the water in front of the posts stays the
+  same from one second to the next, but for a pixel or two at their edges
+  (up to ten with `AURORA_RT_SHADOWS=1`, against more than 500 before).
+  Before, the water took the posts' own shadow mask: dark dots in front
+  of each, or the whole of its foot with the ray-traced shadows, which
+  changed with each pixel the camera moved
+  (`AURORA_DEMO_CAMERA=drift,650,615,55,0.25,1100` turns it slowly).
 - **`AURORA_DEMO_SOFT_BLEND=1`**: a set against a wall 2 m along the start
   view and 3 m to its left (`AURORA_DEMO_POS`): a glass desk top (face
   alpha 0.72, a texture whose alpha wanders around 0.7 with the grain of a
@@ -21376,7 +21395,8 @@ What the inventory must show with these scenarios:
   beside it, and hard jagged streaks on the pane, white where the glass
   hid the occlusion of what stands behind it. (The pane stands a
   centimetre from the balls and the shelves' edges: there it takes their
-  occlusion, as a face lying on a surface does, see `AURORA_BLEND_AO`.)
+  occlusion where they are turned as it is, as a face lying on a surface
+  does, see `AURORA_BLEND_AO`.)
 - **`AURORA_FONT_FALLBACK=0`**: uses only the embedded fonts, as before the
   system fallback fonts were added: the characters they lack (Georgian,
   CJK, Arabic, mathematical letters…) become squares again. To compare with
