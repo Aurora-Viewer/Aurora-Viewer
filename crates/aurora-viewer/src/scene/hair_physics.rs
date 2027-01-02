@@ -1562,6 +1562,7 @@ fn back_contacts(
     back: &BackProfile,
     forward: Vec3,
     left: Vec3,
+    release: [f32; HAIR_LINKS],
 ) -> [BackContact; HAIR_LINKS] {
     let [chest, waist, hip] = back.spine;
     let scale = back.scale;
@@ -1601,14 +1602,54 @@ fn back_contacts(
             // pivot still lies on it. Measure the occupied span of the link.
             let pivot = if k == 0 { root } else { tips[k - 1].unwrap_or(tip) };
             let side = ((tip.lerp(pivot, 0.48) - anchor).dot(left) - bounds.z).abs() - bounds.y;
-            load *= 1.0 - smootherstep(0.025 * scale, 0.125 * scale, gap.max(side));
+            // The free end should only follow the back near the skin.
+            let reach = release[k];
+            let air = smootherstep((0.025 - 0.018 * reach) * scale, (0.125 - 0.050 * reach) * scale, gap);
+            load *= 1.0 - air.max(smootherstep(0.025 * scale, 0.125 * scale, side));
         }
         BackContact { inward, load }
     })
 }
 
+// Use distance along the lock, independent of its current height or
+// pose. A short fringe stays close to its authored orientation. Long
+// sections progressively stop inheriting a rotation of the scalp.
+fn orientation_release(sg: &HairStrandGeom) -> [f32; HAIR_LINKS] {
+    let mut arc = 0.0;
+    sg.chain.link_lens.map(|length| {
+        arc += length;
+        smoothstep(0.16, 0.70, arc - 0.5 * length)
+    })
+}
+
+// The solver stores rest bends relative to the previous link. Restore
+// part of the previous world direction before easing toward the new
+// gravity target. Distribute only the increase in release at each joint
+// so a head turn is never subtracted repeatedly down the chain.
+fn transport_drape(
+    current: &mut [Quat; HAIR_LINKS],
+    target: [Quat; HAIR_LINKS],
+    undo_head_turn: Quat,
+    release: [f32; HAIR_LINKS],
+    alpha: f32,
+) {
+    let mut parent = Quat::IDENTITY;
+    let mut previous = 0.0;
+    for k in 0..HAIR_LINKS {
+        let share = release[k] - previous;
+        previous = release[k];
+        let mut prior = current[k];
+        if share > 0.0 {
+            let offset = Quat::IDENTITY.lerp(undo_head_turn, share);
+            prior = (parent.inverse() * offset * parent * prior).normalize();
+        }
+        parent = (parent * prior).normalize();
+        current[k] = prior.slerp(target[k], alpha).normalize();
+    }
+}
+
 /// Gravity targets for a four-link strand. Preserve the authored roots and
-/// steer the loose ends down the back or around the shoulder before contact.
+/// ease out of pose guidance toward gravity, with a slope only on contact.
 #[allow(clippy::too_many_arguments)]
 fn compute_gravity_drape_rots(
     sg: &HairStrandGeom,
@@ -1620,15 +1661,15 @@ fn compute_gravity_drape_rots(
     prone_w: f32,
     support: f32,
     contacts: &[BackContact; HAIR_LINKS],
+    release: [f32; HAIR_LINKS],
     default_side_w: Vec3,
     forward_trail_w: Vec3,
     head_off_neutral: f32,
     yaw_center_bias: f32,
     root_fwd_clear: f32,
 ) -> [Quat; HAIR_LINKS] {
-    // Progressive downward gravity drape: preserves sculpted upright bangs/locks at neutral while
-    // ramping smoothly into strong vertical drape whenever the head tilts or twists so ponytails
-    // and loose strands curve cleanly out of the hair-tie and settle straight downward!
+    // Preserve sculpted bangs at rest. Distance down the lock releases
+    // the lower links even while the head is between upright and bent.
     let neutral_pull: [f32; HAIR_LINKS] = if strand_idx >= 3 {
         [0.28, 0.52, 0.74, 0.88]
     } else {
@@ -1675,13 +1716,14 @@ fn compute_gravity_drape_rots(
     for k in 0..HAIR_LINKS {
         let cur_dir_w = (cur_rot_w * dir_local).normalize_or(Vec3::NEG_Z);
         let BackContact { inward, load } = contacts[k];
+        let guided = 1.0 - release[k];
         let mut target_w = if load > 0.0 {
             let gravity_in = (-inward.z).max(0.0);
             let tangent = g - inward * gravity_in;
             let slope = tangent - inward.cross(chest_left_w) * (0.38 * smoothstep(0.35, 0.95, gravity_in));
             let pressure = [0.015, 0.025, 0.055, 0.095][k];
             let shoulder = [0.48, 0.372, 0.168, 0.054][k];
-            let downhill = (slope + g * pressure + across * shoulder).normalize_or(g);
+            let downhill = (slope + g * pressure + across * shoulder * guided).normalize_or(g);
             g.lerp(downhill, load).normalize_or(g)
         } else {
             g
@@ -1690,7 +1732,7 @@ fn compute_gravity_drape_rots(
             let back_amt = (yaw_center_bias.abs() * YAW_BACK_CLEAR[k] + root_fwd_clear * FWD_BACK_CLEAR[k]) * upright_back;
             let lat_amt = yaw_center_bias * YAW_CENTER_W[k] * upright_back;
             if back_amt > 1e-4 || lat_amt.abs() > 1e-4 {
-                target_w = (target_w + chest_left_w * lat_amt + back_w * back_amt).normalize_or(target_w);
+                target_w = (target_w + (chest_left_w * lat_amt + back_w * back_amt) * guided).normalize_or(target_w);
             }
         }
         // Upright front/side locks sculpted slightly forward over the breasts should settle gently
@@ -1701,7 +1743,7 @@ fn compute_gravity_drape_rots(
             let already_down = smootherstep(-0.55, -0.88, cur_dir_w.z);
             let upright = smootherstep(0.35, 0.78, (1.0 - chest_fwd_w.z.abs()).max(0.0));
             if fwd_hang > 1e-3 && already_down > 1e-3 && upright > 1e-3 {
-                target_w = (target_w + chest_fwd_w * (fwd_hang * already_down * upright * 0.25)).normalize_or(target_w);
+                target_w = (target_w + chest_fwd_w * (fwd_hang * already_down * upright * 0.25 * guided)).normalize_or(target_w);
             }
         }
         // Sustained airflow sweeps the loose ends back. Keep most of the
@@ -1721,7 +1763,10 @@ fn compute_gravity_drape_rots(
             raw_target_w
         };
         let q_world = Quat::from_rotation_arc(cur_dir_w, down_target_w);
-        let pull = (base_pull[k] * len_scale).clamp(0.0, 0.99);
+        // At full release only gravity, contact and forward motion
+        // set the target. The spring can still swing past it.
+        let authored = (base_pull[k] * len_scale).clamp(0.0, 0.99);
+        let pull = authored + (1.0 - authored) * release[k];
         let q_step_w = Quat::IDENTITY.slerp(q_world, pull).normalize();
         let q_local = (cur_rot_w.inverse() * q_step_w * cur_rot_w).normalize();
         let q_local = if q_local.is_finite() { q_local } else { Quat::IDENTITY };
@@ -1977,6 +2022,9 @@ impl HairPhysics {
         } else {
             self.smooth_head_omega_w = Vec3::ZERO;
         }
+        let undo_head_turn = self
+            .prev_head_world_rot
+            .map_or(Quat::IDENTITY, |prev| (head_world_rot.inverse() * prev).normalize());
         self.prev_head_world_rot = Some(head_world_rot);
         let head_omega_h = head_world_rot.inverse() * self.smooth_head_omega_w;
         let wind_base_w = if pose.wind_world.is_finite() {
@@ -2185,6 +2233,15 @@ impl HairPhysics {
                 self.cur_grav_rot[s] = [Quat::IDENTITY; HAIR_LINKS];
                 continue;
             }
+            let release = orientation_release(sg);
+            // Loose locks can trail immediately. A gathered tail still
+            // transmits the tie's motion through its upper section. Let
+            // the same free tip emerge progressively below the tie.
+            let gathered = s <= 2 && geom.ponytail_gathered;
+            let rotation_filter: [f32; HAIR_LINKS] = std::array::from_fn(|k| {
+                let t = k as f32 / (HAIR_LINKS - 1) as f32;
+                0.90 * release[k] * if gathered { t * t } else { 1.0 }
+            });
             let tuning = hair_strand_tuning(sg.total_length, s);
             let strand_side = if s <= 2 && geom.ponytail_gathered {
                 coherent_side
@@ -2241,7 +2298,7 @@ impl HairPhysics {
                 && let Some(profile) = &back
             {
                 let root = pose.skel_pos + pose.skel_rot * (pose.head_pos * pose.skel_scale) + head_world_rot * (sg.root_h * scale);
-                back_links = back_contacts(sg, root, self.strands[s].sim_tips(), profile, chest_fwd_w, chest_left_w);
+                back_links = back_contacts(sg, root, self.strands[s].sim_tips(), profile, chest_fwd_w, chest_left_w, release);
             }
             // Smooth the change in load at a shoulder edge. Keep the
             // collision normals and the actual contact response live.
@@ -2267,6 +2324,7 @@ impl HairPhysics {
                 prone_w,
                 support,
                 &back_links,
+                release,
                 default_side_w,
                 forward_trail_w,
                 self.smooth_head_off,
@@ -2278,9 +2336,7 @@ impl HairPhysics {
                 self.cur_grav_rot[s] = target_grav;
             } else {
                 self.prev_grav_rot[s] = self.cur_grav_rot[s];
-                for k in 0..HAIR_LINKS {
-                    self.cur_grav_rot[s][k] = self.cur_grav_rot[s][k].slerp(target_grav[k], grav_alpha).normalize();
-                }
+                transport_drape(&mut self.cur_grav_rot[s], target_grav, undo_head_turn, release, grav_alpha);
             }
 
             let mut local_pos = [Vec3::ZERO; HAIR_LINKS];
@@ -2312,6 +2368,7 @@ impl HairPhysics {
                 // for the resting curve. Otherwise the links keep accelerating
                 // through the back even when the curve runs along it.
                 gravity_support_w: &reactions,
+                rotation_filter: &rotation_filter,
                 ambient_wind_w: strand_wind_w,
                 anisotropic_drag: 1.0,
                 surface_friction: 0.48,
@@ -5630,6 +5687,7 @@ mod tests {
             &back,
             Vec3::NEG_Z,
             Vec3::Y,
+            orientation_release(&strand),
         );
         assert!(resting.reaction().z > 0.75);
         for link in [lifted, off_side, end] {
@@ -5651,6 +5709,61 @@ mod tests {
         assert_eq!(known.floor_z_world, Some(1.0));
         assert_eq!(pose(None).floor_z_world, None);
         assert_eq!(known.lerp(&pose(None), 0.5).floor_z_world, None);
+    }
+
+    #[test]
+    fn a_head_turn_reaches_the_roots_before_the_loose_ends() {
+        let mut geom = HairGeometry {
+            active_mask: 0b001001,
+            max_length: 1.05,
+            ..Default::default()
+        };
+        for s in [0, 3] {
+            // Put both roots at the axis to isolate rotation from translation.
+            geom.strands[s] = build_strand_geom(s, Vec3::ZERO, Vec3::NEG_Z, geom.max_length);
+        }
+        let contacts = HairContacts::default();
+        let mut hair = HairPhysics::default();
+        let mut pose = HairPose {
+            valid: true,
+            skel_pos: Vec3::Z * 1.8,
+            ..Default::default()
+        };
+        let dt = 1.0 / 120.0;
+        for _ in 0..72 {
+            hair.substep(&geom, &pose, &contacts, dt);
+        }
+        let mut quick_turn = hair.clone();
+        let mut tilted = pose;
+        tilted.head_rot = Quat::from_rotation_x(8.0_f32.to_radians());
+        hair.substep(&geom, &tilted, &contacts, dt);
+        for s in [0, 3] {
+            let mut pivot = pose.skel_pos;
+            let angles = hair.sim_probes().tips[s].map(|tip| {
+                let end = tip.unwrap();
+                let angle = (end - pivot).angle_between(Vec3::NEG_Z).to_degrees();
+                pivot = end;
+                angle
+            });
+            assert!(angles[0] > 6.0 && angles[1] < angles[0] && angles[2] < angles[1], "{angles:?}");
+            assert!(angles[3] < 1.0, "tip rotated with the head: {angles:?}");
+        }
+
+        // A rapid continuous turn still gets some follow-through, but
+        // changing the rest direction must not launch the loose tip.
+        let mut peak = 0.0_f32;
+        let mut last = 0.0;
+        for tick in 0..360 {
+            let degrees = 32.0 * smoothstep(0.0, 0.18, tick as f32 * dt);
+            pose.skel_rot = Quat::from_rotation_y(degrees.to_radians());
+            quick_turn.substep(&geom, &pose, &contacts, dt);
+            let tips = quick_turn.sim_probes().tips[0];
+            let segment = tips[3].unwrap() - tips[2].unwrap();
+            last = segment.angle_between(Vec3::NEG_Z).to_degrees();
+            peak = peak.max(last);
+        }
+        assert!((2.0..19.0).contains(&peak), "peak tip swing: {peak}");
+        assert!(last < 1.0, "tip didn't settle: {last}");
     }
 
     #[test]
@@ -5715,6 +5828,7 @@ mod tests {
                         inward: forward,
                         load: back_load(forward, Vec3::Y),
                     }; HAIR_LINKS],
+                    orientation_release(&strand),
                     side,
                     Vec3::ZERO,
                     1.0,

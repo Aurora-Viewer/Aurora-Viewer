@@ -756,6 +756,8 @@ impl<const N: usize> Default for ChainState<N> {
 pub(super) struct ChainStepExtras<'a> {
     /// Per-link reaction in units of gravity. Missing entries are freely suspended.
     pub gravity_support_w: &'a [Vec3],
+    /// Fraction of each link's rotational acceleration to suppress for hair.
+    pub rotation_filter: &'a [f32],
     /// Ambient world-space wind velocity (m/s) including outdoor breezes & per-strand gust eddies.
     pub ambient_wind_w: Vec3,
     /// Blend (`0..1`) from legacy isotropic root air drag to anisotropic cross-strand air cushioning.
@@ -835,12 +837,20 @@ impl<const N: usize> ChainState<N> {
         {
             let mut ap = parent_pos_w;
             let mut ar = parent_rot_w;
+            let root = parent_pos_w + parent_rot_w * (pose.local_pos[0] * avg_scale);
             for i in 0..N {
                 ap += ar * (pose.local_pos[i] * avg_scale);
                 ar = (ar * pose.local_rot[i]).normalize();
                 let b_len = (geom.link_lens[i] * avg_scale).max(0.02);
                 let b_dir = (ar * geom.link_vecs[i]).normalize_or(Vec3::NEG_X);
-                anim_mid_w[i] = ap + b_dir * (0.55 * b_len);
+                let middle = ap + b_dir * (0.55 * b_len);
+                // Changing the gravity target turns a guide even when the
+                // scalp is still. Shorten its inertial lever while retaining
+                // all motion of the root. Other chains use the full lever.
+                anim_mid_w[i] = match extras.rotation_filter.get(i) {
+                    Some(&fraction) => middle.lerp(root, fraction),
+                    None => middle,
+                };
                 anim_tip_w[i] = ap + b_dir * b_len;
             }
         }
