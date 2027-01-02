@@ -306,8 +306,8 @@ fn closing_the_conversation_shown_shows_its_neighbour() {
     assert_eq!(h.st.selected, Some(first), "the last one: the one above");
 }
 
-/// The right-click menu of a message: Quote puts "> text" in the field,
-/// which takes the keyboard.
+/// The right-click menu of a message: Quote puts "> text" in the field, the
+/// answer to go on the line under it, and the field takes the keyboard.
 #[test]
 fn a_line_is_quoted_from_its_menu() {
     let mut h = Harness::new(ChatStyle::Aurora);
@@ -327,7 +327,7 @@ fn a_line_is_quoted_from_its_menu() {
     let texts = h.settle();
     h.click(last(&texts, aurora_i18n::tr!("ui-chat-quote-message")).center());
     h.settle();
-    assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane ");
+    assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane\n");
     assert!(h.frames.ctx.memory(|m| m.has_focus(egui::Id::unique(("conv_input", Some(JANE))))));
 }
 

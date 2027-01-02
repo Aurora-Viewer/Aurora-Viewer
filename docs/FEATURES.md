@@ -431,6 +431,9 @@ simulator's physics.
   changed in Preferences › Controls › Shortcuts. Arabic and Hebrew read right
   to left, in name tags, bubbles, floating text and conversations. A long
   IM goes out as several messages instead of being cut off.
+- **Quote a message**: right-click it, Quote, and write your answer on the
+  line under it. Aurora shows the quoted lines (`> ` at their start) dimmed
+  behind a bar; other viewers show the same text as it is written.
 - **Messages that matter, in front of you**: a message an estate manager
   sends to the region shows as a card in the middle of the screen, like a
   friendship offer, and a group notice shows its group, its insignia and
